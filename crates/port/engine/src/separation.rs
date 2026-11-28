@@ -9,21 +9,16 @@ use djsugar_separation::spleeter;
 
 use crate::dsp::Lr4;
 use crate::stems::{
-    default_info, split, split_drums, to_i16, Quality, StemFrame, StemSource, Stems, CHUNK, KICK_SPLIT_HZ, MAX_STEMS,
+    default_info, split, split_drums, to_i16, Quality, StemFrame, Stems, CHUNK, KICK_SPLIT_HZ, MAX_STEMS,
 };
 use crate::track::Audio;
 
 /// The Spleeter weights (`scripts/models/convert_spleeter.py`).
 pub const SPLEETER: &str = "spleeter-4stems.safetensors";
-/// The HTDemucs weights.
-pub const HTDEMUCS: &str = "htdemucs.safetensors";
 
 /// Each model file and its SHA-256, as the `stem-models` release of DJ Sugar
 /// has them (`.github/workflows/stem-models.yml`).
-pub const MODELS: [(&str, &str); 2] = [
-    (SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5"),
-    (HTDEMUCS, "8193504cdfb3943adaf039b8acb524a46e87ebf232c383ac7a32c80a6578423e"),
-];
+pub const MODELS: [(&str, &str); 1] = [(SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5")];
 
 /// Downloads a model file: `(name, sha256, to)`. The app sets it, so the
 /// engine itself never goes online.
@@ -232,61 +227,6 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     }
     stems.finish();
     Ok(())
-}
-
-/// Separates the file at `path` into high-quality stems with HTDemucs, leaving four FLAC files at
-/// the track's own rate where [`crate::stems::find`] looks. Uses the GPU (Metal on macOS, Vulkan on
-/// Linux). Without the model, or when it fails, the Demucs command does it if it is installed.
-pub fn separate_hq(path: &Path) -> Result<StemSource, String> {
-    let weights = match model_or_fetch(HTDEMUCS, &MODELS) {
-        Ok(w) => w,
-        Err(e) => return crate::stems::run_demucs(path).map_err(|_| e),
-    };
-    let result = std::panic::catch_unwind(|| htdemucs(path, &weights))
-        .unwrap_or_else(|_| Err("the GPU separation crashed".into()));
-    match result {
-        Ok(s) => Ok(s),
-        Err(e) => {
-            eprintln!("HTDemucs: {e}; trying the Demucs command");
-            crate::stems::run_demucs(path).map_err(|_| e)
-        }
-    }
-}
-
-fn htdemucs(path: &Path, weights: &Path) -> Result<StemSource, String> {
-    use djsugar_separation::htdemucs::HtDemucs;
-    let audio = crate::decode::decode(path)?;
-    let rate = audio.sample_rate;
-    let [l, r] = channels(&audio);
-    let bytes = crate::packed::read(weights)?;
-    let model = HtDemucs::load(&bytes, &djsugar_separation::gpu())?;
-    let stems = model.separate([&l, &r])?;
-    let model_rate = djsugar_separation::SAMPLE_RATE;
-    let dir = crate::cache::stems_dir(path).ok_or("no cache folder")?;
-    let work = dir.with_extension(format!("work{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let written = (|| -> Result<(), String> {
-        // HTDemucs's order is ours: drums, bass, other, vocals.
-        for (name, [sl, sr]) in djsugar_separation::htdemucs::STEMS.iter().zip(&stems) {
-            let fit = |x: &[f32]| -> Result<Vec<f32>, String> {
-                let mut y = djsugar_separation::resample(x, model_rate, rate)?;
-                y.resize(audio.len(), 0.0);
-                Ok(y)
-            };
-            let (sl, sr) = (fit(sl)?, fit(sr)?);
-            crate::recorder::write_flac(&work.join(format!("{name}.flac")), rate, [&sl, &sr])
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_dir_all(&work);
-        return Err(e);
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&work, &dir).map_err(|e| e.to_string())?;
-    crate::stems::find(path).ok_or_else(|| "the stems weren't written".into())
 }
 
 #[cfg(test)]

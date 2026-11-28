@@ -1,9 +1,8 @@
 //! Deezer's Spleeter 4-stem model (MIT): one U-Net per stem predicts a magnitude spectrogram, and the four predictions become ratio masks on the mix's spectrogram, so the stems add
 //! up to the mix exactly. Weights come from `scripts/models/convert_spleeter.py`. The network follows `spleeter/model/functions/unet.py` with the 4-stem settings (ELU in both halves,
-//! TensorFlow "same" padding). It runs on burn ([`gpu::Net`]) or on plain CPU matrix products ([`cpu::Net`]), which are much faster than burn's CPU backend for these convolutions.
+//! TensorFlow "same" padding). It runs on plain CPU matrix products ([`cpu::Net`]).
 
 pub mod cpu;
-pub mod gpu;
 
 use realfft::num_complex::Complex32;
 use safetensors::SafeTensors;

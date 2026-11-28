@@ -674,43 +674,6 @@ impl AudioEngine {
         self.output.borrow_mut().watch_input(device);
     }
 
-    /// Prepares high-quality stems for `track` in the background (see
-    /// [`stems::separate`]); when they are ready, they take over on any deck
-    /// the track is loaded on. Check on it with [`stems::separation`].
-    pub fn prepare_hq_stems(&self, track: &Track) {
-        let Source::File(path) = &track.source else {
-            return;
-        };
-        if stems::find(path).is_some() {
-            return;
-        }
-        let loaded = self.loaded.clone();
-        let file = path.clone();
-        stems::separate(path, move |result| {
-            let source = match result {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("stem separation failed: {e}");
-                    return;
-                }
-            };
-            let decks: Vec<_> = loaded.read().unwrap().iter().flatten().cloned().collect();
-            // Room for these: the stems used longest ago go, never ones
-            // loaded on a deck.
-            let mut keep = loaded_paths(&decks);
-            keep.push(file.clone());
-            separation::trim_cache(&keep);
-            for t in decks {
-                let here = matches!(&t.source, Source::File(p) if *p == file);
-                if let (true, Some(audio)) = (here, &t.audio) {
-                    if let Err(e) = loader::load_stems(audio, &source, || true) {
-                        eprintln!("could not load stems: {e}");
-                    }
-                }
-            }
-        });
-    }
-
     /// The device running the engine, or why there is no sound.
     pub fn status(&self) -> String {
         self.output.borrow().main_status.clone()
@@ -720,15 +683,4 @@ impl AudioEngine {
     pub fn route_status(&self) -> Vec<String> {
         self.output.borrow().route_status.clone()
     }
-}
-
-/// The files of `tracks`.
-fn loaded_paths(tracks: &[Arc<Track>]) -> Vec<std::path::PathBuf> {
-    tracks
-        .iter()
-        .filter_map(|t| match &t.source {
-            Source::File(p) => Some(p.clone()),
-            _ => None,
-        })
-        .collect()
 }

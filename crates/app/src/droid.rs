@@ -35,6 +35,9 @@ impl HasDisplayHandle for Window {
     }
 }
 
+/// The short side of a phone held sideways, in dp.
+const PHONE_SHORT_DP: f32 = 411.0;
+
 struct Shell {
     app: AndroidApp,
     ui: Ui,
@@ -58,6 +61,8 @@ impl Shell {
             self.ui.rescan();
         }
         self.started = true;
+        // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
+        let _ = native.set_buffers_geometry(0, 0, None);
         let window = Arc::new(Window(native));
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
@@ -79,7 +84,10 @@ impl Shell {
             renderer.resize(size.0, size.1);
         }
         let dpi = self.app.config().density().unwrap_or(160) as f32;
-        self.ui.resize(size.0, size.1, dpi / 160.0 * crate::UI_SCALE);
+        // On a big window (Samsung DeX) the density can be low or stale; the controls must still be the size they
+        // are on a phone, whose short side is about this many dp across.
+        let phone = size.0.min(size.1) as f32 / PHONE_SHORT_DP * crate::UI_SCALE;
+        self.ui.resize(size.0, size.1, (dpi / 160.0 * crate::UI_SCALE).max(phone));
         self.dirty = true;
     }
 
