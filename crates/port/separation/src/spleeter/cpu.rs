@@ -6,12 +6,53 @@ use safetensors::SafeTensors;
 
 use super::{tensor, F, STEMS, T};
 
-#[derive(Clone)]
 struct Map {
     h: usize,
     w: usize,
     c: usize,
     data: Vec<f32>,
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        give(std::mem::take(&mut self.data));
+    }
+}
+
+impl Clone for Map {
+    fn clone(&self) -> Self {
+        let mut data = take(self.data.len());
+        data.copy_from_slice(&self.data);
+        Map { h: self.h, w: self.w, c: self.c, data }
+    }
+}
+
+/// Buffers a window's layers hand on to each other: fresh ones of tens of megabytes cost the system more to map
+/// and zero than the arithmetic in them. Emptied after each window, so nothing is held between tracks.
+static POOL: std::sync::Mutex<Vec<Vec<f32>>> = std::sync::Mutex::new(Vec::new());
+
+/// A buffer of `len` values whose contents are whatever was there: the caller writes every one.
+fn take(len: usize) -> Vec<f32> {
+    let mut pool = POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let best = (0..pool.len()).filter(|&i| pool[i].capacity() >= len).min_by_key(|&i| pool[i].capacity());
+    let mut v = match best.or_else(|| (0..pool.len()).max_by_key(|&i| pool[i].capacity())) {
+        Some(i) => pool.swap_remove(i),
+        None => Vec::new(),
+    };
+    drop(pool);
+    v.resize(len, 0.0);
+    v.truncate(len);
+    v
+}
+
+fn give(v: Vec<f32>) {
+    if v.capacity() > 0 {
+        POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(v);
+    }
+}
+
+fn empty_pool() {
+    POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
 struct Layer {
@@ -133,13 +174,13 @@ impl Layer {
     fn down(&self, x: &Map) -> Map {
         let (oh, ow) = (x.h / 2, x.w / 2);
         let depth = K * K * self.inp;
-        let mut out = vec![0.0f32; oh * ow * self.out];
+        let mut out = take(oh * ow * self.out);
         let rows = oh.div_ceil(threads());
         std::thread::scope(|scope| {
             for (part, block) in out.chunks_mut(rows * ow * self.out).enumerate() {
                 scope.spawn(move || {
                     let n = block.len() / self.out;
-                    let mut patches = vec![0.0f32; n * depth];
+                    let mut patches = take(n * depth);
                     for (p, patch) in patches.chunks_exact_mut(depth).enumerate() {
                         let (oy, ox) = (part * rows + p / ow, p % ow);
                         for dy in 0..K {
@@ -157,6 +198,7 @@ impl Layer {
                         }
                     }
                     matmul(&patches, &self.weights, block, n, depth, self.out);
+                    give(patches);
                     for px in block.chunks_exact_mut(self.out) {
                         for (v, b) in px.iter_mut().zip(&self.bias) {
                             *v += b;
@@ -175,7 +217,7 @@ impl Layer {
         let spread = K * K * self.out;
         let pixels = x.h * x.w;
         // Each input pixel's contribution to its 5x5 neighbourhood.
-        let mut cols = vec![0.0f32; pixels * spread];
+        let mut cols = take(pixels * spread);
         let rows = pixels.div_ceil(threads());
         std::thread::scope(|scope| {
             for (part, block) in cols.chunks_mut(rows * spread).enumerate() {
@@ -186,9 +228,9 @@ impl Layer {
         });
         // Each output row gathers from the (at most three) input rows whose 5x5 neighbourhood reaches it, so
         // rows are shared out between threads.
-        let mut out = vec![0.0f32; oh * ow * self.out];
+        let mut out = take(oh * ow * self.out);
         let row = ow * self.out;
-        let (cols, x_w) = (&cols, x.w);
+        let (spread_of, x_w) = (&cols, x.w);
         par_chunks(&mut out, row, |oy, dst| {
             for chunk in dst.chunks_exact_mut(self.out) {
                 chunk.copy_from_slice(&self.bias);
@@ -200,7 +242,7 @@ impl Layer {
                 }
                 let iy = iy2 as usize / 2;
                 for ix in 0..x_w {
-                    let col = &cols[(iy * x_w + ix) * spread..][..spread];
+                    let col = &spread_of[(iy * x_w + ix) * spread..][..spread];
                     for dx in 0..K {
                         let ox = (2 * ix + dx) as isize - 1;
                         if !(0..ow as isize).contains(&ox) {
@@ -214,6 +256,7 @@ impl Layer {
                 }
             }
         });
+        give(cols);
         Map { h: oh, w: ow, c: self.out, data: out }
     }
 }
@@ -235,10 +278,10 @@ fn par_chunks(data: &mut [f32], len: usize, f: impl Fn(usize, &mut [f32]) + Sync
 
 fn concat(a: &Map, b: &Map) -> Map {
     let c = a.c + b.c;
-    let mut data = Vec::with_capacity(a.h * a.w * c);
-    for (pa, pb) in a.data.chunks_exact(a.c).zip(b.data.chunks_exact(b.c)) {
-        data.extend_from_slice(pa);
-        data.extend_from_slice(pb);
+    let mut data = take(a.h * a.w * c);
+    for ((px, pa), pb) in data.chunks_exact_mut(c).zip(a.data.chunks_exact(a.c)).zip(b.data.chunks_exact(b.c)) {
+        px[..a.c].copy_from_slice(pa);
+        px[a.c..].copy_from_slice(pb);
     }
     Map { h: a.h, w: a.w, c, data }
 }
@@ -268,7 +311,7 @@ impl UNet {
         }
         // 4x4 convolution, dilation 2, "same" (3 each side), sigmoid, then
         // the mask times the input.
-        let mut est = vec![0.0f32; T * F * 2];
+        let mut est = take(T * F * 2);
         par_chunks(&mut est, F * 2, |y, row| {
             for xx in 0..F {
                 for o in 0..2 {
@@ -347,6 +390,8 @@ impl super::OneStem for Net {
             out[i] = *l;
             out[T * F + i] = *r;
         }
+        drop(est);
+        empty_pool();
         out
     }
 }
@@ -362,7 +407,9 @@ impl super::Net for Net {
                 dst[i] = *l;
                 dst[T * F + i] = *r;
             }
+            give(est);
         }
+        empty_pool();
         out
     }
 }
