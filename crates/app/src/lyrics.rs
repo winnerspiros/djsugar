@@ -240,6 +240,30 @@ pub fn video(path: &std::path::Path) -> Option<&str> {
     (made && matches!(path.extension()?.to_str()?, "m4a" | "webm" | "aac")).then_some(stem)
 }
 
+/// The sites with plain words only, in the order they are trusted.
+const PAGES: [(&str, Page); 8] = [
+    ("genius", sugar_net::genius::find),
+    ("lyrics.ovh", sugar_net::lyricsovh::find),
+    ("azlyrics", sugar_net::pages::azlyrics),
+    ("lyricstranslate", sugar_net::pages::lyricstranslate),
+    ("stixoi.info", sugar_net::pages::stixoi),
+    ("greeklyrics", sugar_net::pages::greeklyrics),
+    ("hiphoplyrics", sugar_net::pages::hiphoplyrics),
+    ("j-lyric", sugar_net::pages::jlyric),
+];
+
+/// Each of [`PAGES`] asked by `names` (the likeliest two), all at once: what each had, in their order.
+fn plain_pages(names: &[(String, String)]) -> Vec<(&'static str, Option<String>)> {
+    let jobs: Vec<Job<String>> = PAGES
+        .iter()
+        .map(|&(_, find)| {
+            let names = names.to_vec();
+            Box::new(move || names.iter().find_map(|(a, t)| find(a, t).ok().flatten())) as Job<String>
+        })
+        .collect();
+    PAGES.iter().map(|p| p.0).zip(at_once(jobs)).collect()
+}
+
 /// What was found online for a track.
 #[derive(Default)]
 struct Found {
@@ -270,6 +294,18 @@ fn at_once<T: Send + 'static>(jobs: Vec<Job<T>>) -> Vec<Option<T>> {
         out[i] = got;
     }
     out
+}
+
+/// Starts `job` on a thread of its own; its answer is taken, with [`taken`]. Every source is started at once, so the slowest is waited for once rather than one after another.
+fn started<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> std::sync::mpsc::Receiver<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(job()));
+    rx
+}
+
+/// What a [`started`] job came back with, waiting for it no later than `until`.
+fn taken<T>(rx: std::sync::mpsc::Receiver<T>, until: std::time::Instant) -> Option<T> {
+    rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok()
 }
 
 /// Asks each of `from` for lyrics by each of `names`, all at once: the answers, with which name and who.
@@ -366,14 +402,40 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     // given, of the one service that still goes by the name then. The others take their first hit.
     let most = names.len().min(1);
     let rounds =
-        [(&names[..most], seconds, &all[..]), (&names[most..], seconds, &all[..]), (&names[..], 0.0, &all[..1])];
-    for (round, length, from) in rounds {
-        // With no length to go by at all, nobody's first hit is to be trusted.
-        if round.is_empty() || seconds <= 0.0 {
-            continue;
-        }
-        asked += round.len() * from.len();
-        let mut got = ask(from, round, length);
+        [(0..most, seconds, 0..all.len()), (most..names.len(), seconds, 0..all.len()), (0..names.len(), 0.0, 0..1)];
+    // Every round, and every later source, is asked at once; they are still weighed in this order.
+    let asking: Vec<_> = rounds
+        .into_iter()
+        .map(|(range, length, from)| {
+            // With no length to go by at all, nobody's first hit is to be trusted.
+            let round = names[range].to_vec();
+            if round.is_empty() || seconds <= 0.0 {
+                return None;
+            }
+            asked += round.len() * from.len();
+            let from = all[from].to_vec();
+            let answers = {
+                let round = round.clone();
+                started(move || ask(&from, &round, length))
+            };
+            Some((round, answers))
+        })
+        .collect();
+    let first = names.first().cloned();
+    let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
+    let under = {
+        let (video, name) = (video.map(str::to_owned), first.clone().filter(|n| !n.0.is_empty()));
+        started(move || written(video.as_deref(), name.as_ref(), seconds))
+    };
+    let pages = (sure.is_none()).then(|| {
+        let two: Vec<_> = names.iter().take(2).cloned().collect();
+        started(move || plain_pages(&two))
+    });
+    // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
+    let until = std::time::Instant::now() + WAIT * 2;
+    for (round, answers) in asking.into_iter().flatten() {
+        let round = &round[..];
+        let mut got = taken(answers, until).unwrap_or_default();
         got.retain(|(_, who, text)| fits(who, text));
         let agreed = |text: &str| {
             let all = got.iter().map(|g| &g.2).chain(seen.iter());
@@ -397,8 +459,8 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         plain = plain.or_else(|| got.first().map(|g| g.2.clone()));
         seen.extend(got.into_iter().map(|g| g.2));
     }
-    if let Some((a, t)) = names.first() {
-        let got = crate::spotify::words(a, t, seconds).filter(|text| fits("spotify", text));
+    if let (Some((a, t)), Some(spotify)) = (names.first(), spotify) {
+        let got = taken(spotify, until).flatten().filter(|text| fits("spotify", text));
         if timed(&got) {
             crate::log::note(&format!("lyrics timed from spotify as \"{a}\" \"{t}\""));
             found.text = got;
@@ -406,32 +468,15 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         }
         plain = plain.or(got);
     }
-    let under = written(video, names.first().filter(|n| !n.0.is_empty()), seconds).filter(|text| fits("YouTube", text));
+    let under = taken(under, until).flatten().filter(|text| fits("YouTube", text));
     if timed(&under) {
         crate::log::note("lyrics timed from what is written under an upload of the song, or in its captions");
         found.text = under;
         return found;
     }
     if plain.is_none() {
-        let pages: [(&'static str, Page); 8] = [
-            ("genius", sugar_net::genius::find),
-            ("lyrics.ovh", sugar_net::lyricsovh::find),
-            ("azlyrics", sugar_net::pages::azlyrics),
-            ("lyricstranslate", sugar_net::pages::lyricstranslate),
-            ("stixoi.info", sugar_net::pages::stixoi),
-            ("greeklyrics", sugar_net::pages::greeklyrics),
-            ("hiphoplyrics", sugar_net::pages::hiphoplyrics),
-            ("j-lyric", sugar_net::pages::jlyric),
-        ];
-        // Each site is asked by the likeliest two names, all at once; the first in this order that has it wins.
-        let mut jobs: Vec<Job<String>> = Vec::new();
-        for (_, find) in pages {
-            let names: Vec<_> = names.iter().take(2).cloned().collect();
-            jobs.push(Box::new(move || names.iter().find_map(|(a, t)| find(a, t).ok().flatten())));
-        }
-        let got = at_once(jobs);
-        let had =
-            got.into_iter().zip(pages).find_map(|(text, (who, _))| Some((who, text.filter(|t| spoken(title, t))?)));
+        let got = pages.and_then(|p| taken(p, until)).unwrap_or_default();
+        let had = got.into_iter().find_map(|(who, text)| Some((who, text.filter(|t| spoken(title, t))?)));
         if let Some((who, text)) = had {
             crate::log::note(&format!("lyrics: plain words from {who}"));
             plain = Some(text);

@@ -294,7 +294,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             .min(lower);
             crate::classic::dj(p, s, Rect::new(0.0, y, w, dh), tall);
             if lower - dh > 60.0 {
-                library(p, s, Rect::new(0.0, y + dh + 4.0, w, lower - dh - 4.0));
+                under_decks(p, s, Rect::new(0.0, y + dh + 4.0, w, lower - dh - 4.0));
             }
         }
         View::Wave => {
@@ -365,7 +365,7 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
     let lh = bottom - y - 1.0;
     let side = if s.side_panel { (r.w * 0.24).clamp(260.0, 360.0) } else { 0.0 };
-    library(p, s, Rect::new(r.x, y + 1.0, r.w - side, lh));
+    under_decks(p, s, Rect::new(r.x, y + 1.0, r.w - side, lh));
     if side > 0.0 {
         p.rect(r.x + r.w - side, y + 1.0, 1.0, lh, 0.0, theme::SEPARATOR);
         side_panel(p, s, Rect::new(r.x + r.w - side + 1.0, y + 1.0, side - 1.0, lh));
@@ -1453,7 +1453,7 @@ fn rail(p: &mut Painter, s: &mut State, r: Rect) {
     let heading = if labelled { 26.0 } else { 0.0 };
     let rh = ((r.h - 10.0 - heading) / (services.len() + 2) as f32).clamp(26.0, 48.0).floor();
     let icon = (rh - 10.0).min(30.0);
-    let lib = s.view != View::Stream;
+    let lib = !s.streaming();
     let name = Style::new(13.0, Weight::Regular, GREY);
     let mut y = r.y + 5.0;
     let row = |p: &mut Painter, s: &mut State, y: &mut f32, label: &str, on: bool, t: Target| -> Rect {
@@ -1563,7 +1563,7 @@ fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
         *y += 22.0;
         open
     };
-    let lib = s.view != View::Stream;
+    let lib = !s.streaming();
     if head(p, s, &mut y, "COLLECTION", 0) {
         let all = s.entries.len().saturating_sub(crate::state::SAMPLES.len());
         row(
@@ -1663,7 +1663,7 @@ fn pulled(p: &mut Painter, s: &State) {
     if s.gap <= 0.0 {
         return;
     }
-    let (area, top) = if s.view == View::Stream { (s.hub_area, 0.0) } else { (s.library, 30.0) };
+    let (area, top) = if s.streaming() { (s.hub_area, 0.0) } else { (s.library, 30.0) };
     let turning = s.pull <= 0.0 && s.refresh.is_some();
     let armed = s.pull > 0.0 && s.gap >= crate::state::PULL;
     let near = (s.gap / crate::state::PULL).min(1.0);
@@ -2226,7 +2226,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, Rect::new(list.x, list.y + 29.0, list.w, list.h - 29.0), Target::Library);
     let cell = Style::new(12.0, Weight::Regular, TEXT);
     for (n, &i) in s.shown.iter().skip(first).take(rows).enumerate() {
-        let y = r.y + 30.0 + n as f32 * row - (s.scroll % row) + if s.view == View::Stream { 0.0 } else { s.gap };
+        let y = r.y + 30.0 + n as f32 * row - (s.scroll % row) + if s.streaming() { 0.0 } else { s.gap };
         if y < r.y + 29.0 || y + row > list.y + list.h {
             continue;
         }
@@ -2315,9 +2315,10 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
 fn library_head(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
     let tab = Style::new(11.0, Weight::Bold, ACCENT);
     let mut x = r.x + 12.0;
-    for (label, on, t) in
-        [("LOCAL MUSIC", true, Target::View(View::Lib)), ("STREAMING HUB", false, Target::View(View::Stream))]
-    {
+    for (label, on, t) in [
+        ("LOCAL MUSIC", true, Target::Shelf(crate::state::Shelf::Tracks)),
+        ("STREAMING HUB", false, Target::StreamFrom(s.hub.service)),
+    ] {
         let w = p.text_width(tab, label);
         let st = Style { colour: if on { ACCENT } else { rgb(0xff99ca) }, ..tab };
         p.text(x, r.y + 17.0, st, label);
@@ -2593,6 +2594,12 @@ fn cut(p: &mut Painter, s: &mut State, area: Rect, foot: Rect, colour: u32) {
 }
 
 pub const HUB_ROW: f32 = 44.0;
+
+/// The browser under the decks: the collection, or the streaming service
+/// picked from its rail.
+fn under_decks(p: &mut Painter, s: &mut State, r: Rect) {
+    if s.lib_hub { hub(p, s, r) } else { library(p, s, r) }
+}
 
 /// Streaming hub: service tabs, search, results with a load button per deck.
 fn hub(p: &mut Painter, s: &mut State, r: Rect) {

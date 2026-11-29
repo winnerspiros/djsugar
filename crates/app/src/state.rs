@@ -24,6 +24,8 @@ pub fn queue_slot(top: f32, shown: usize, y: f32) -> usize {
 /// The view switch fade, as long as the reference's reflow transition.
 pub const VIEW_FADE: std::time::Duration = std::time::Duration::from_millis(150);
 const TAP: f32 = 8.0;
+/// Shown while a rescan the DJ asked for looks through the music folders.
+const LOOKING: &str = "Looking for new tracks";
 /// Seconds of track one turn of a platter is: a record at 33 1/3.
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
@@ -878,6 +880,8 @@ pub struct State {
     pub show_waves: bool,
     /// The library over the whole wide Perform mode.
     pub lib_expanded: bool,
+    /// The browser under the decks shows the streaming hub, not the collection.
+    pub lib_hub: bool,
     /// The side panel right of the library.
     pub side_panel: bool,
     pub side_tab: u8,
@@ -1105,6 +1109,7 @@ impl State {
             show_samplers: false,
             show_waves: true,
             lib_expanded: false,
+            lib_hub: false,
             wave_zoom: 0,
             wave_height: 0,
             filters: 0,
@@ -1238,7 +1243,7 @@ impl State {
 
     /// Whether the refresh a pull asked for is still under way. It shows for a moment even when done at once.
     pub fn refreshing(&self) -> bool {
-        let busy = if self.view == View::Stream { self.hub.searching } else { self.scans > 0 };
+        let busy = if self.streaming() { self.hub.searching } else { self.scans > 0 };
         self.refresh.is_some_and(|t| busy || t.elapsed() < REFRESH_SHOWN)
     }
 
@@ -1379,6 +1384,14 @@ impl State {
                         .filter(|t| !self.entries.iter().any(|e| entry_key(e) == entry_key(t)))
                         .collect();
                     self.entries.extend(kept);
+                    // The rescan said it was looking; say what it found once
+                    // the last scan is in.
+                    if self.scans == 0 && self.status.as_deref() == Some(LOOKING) {
+                        self.status = Some(match self.found {
+                            1 => "Found 1 track".into(),
+                            n => format!("Found {n} tracks"),
+                        });
+                    }
                     self.mixes = self.recorded().len();
                     self.check_health();
                     self.selected = None;
@@ -1902,16 +1915,19 @@ impl State {
         });
     }
 
-    pub fn scan(&mut self) {
+    /// Looks through the music folders for tracks in the background; false
+    /// when there are no folders to look in.
+    pub fn scan(&mut self) -> bool {
         let roots = library::scan_roots();
         if roots.is_empty() {
-            return;
+            return false;
         }
         self.scans += 1;
         let tx = self.jobs.0.clone();
         std::thread::spawn(move || {
             let _ = tx.send((Job::Scan(library::scan(&roots)), None));
         });
+        true
     }
 
     fn track_key(d: &DeckUi) -> Option<String> {
@@ -2207,7 +2223,13 @@ impl State {
     }
 
     fn hub_typing(&self) -> bool {
-        self.view == View::Stream && self.hub.focus
+        self.streaming() && self.hub.focus
+    }
+
+    /// Whether the streaming hub is what the browser shows: its own view, or
+    /// in the browser under the decks.
+    pub fn streaming(&self) -> bool {
+        self.view == View::Stream || (self.view == View::Dj && self.lib_hub)
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -3585,8 +3607,7 @@ impl State {
             }
             Target::Rescan => {
                 self.app_menu = false;
-                self.scan();
-                self.status = Some("Looking for new tracks".into());
+                self.status = Some(if self.scan() { LOOKING.into() } else { "No music folders to look in".into() });
             }
             Target::MenuBody => {}
             Target::Grid(d) if self.decks[d].loaded.is_some() => {
@@ -3608,7 +3629,13 @@ impl State {
             }
             Target::StreamFrom(sv) => {
                 self.hub.switch(sv);
-                self.view = View::Stream;
+                // Under the decks the browser shows the service in place; the
+                // decks stay where they are unless the browser is expanded.
+                if self.view == View::Dj {
+                    self.lib_hub = true;
+                } else {
+                    self.view = View::Stream;
+                }
             }
             Target::HubSearch => {
                 self.hub.focus = false;
@@ -3643,6 +3670,7 @@ impl State {
                 if self.view == View::Stream {
                     self.view = View::Lib;
                 }
+                self.lib_hub = false;
                 self.shelf = sh;
                 self.selected = None;
                 let q = std::mem::take(&mut self.query);
@@ -4102,7 +4130,7 @@ impl State {
         }
         if self.prefs.is_some() {
             self.prefs_scroll_by(-dy);
-        } else if self.view == View::Stream {
+        } else if self.view == View::Stream || (self.streaming() && self.hub_area.hit(x, y)) {
             self.hub_scroll(-dy);
         } else if self.library.hit(x, y) {
             self.scroll_by(-dy);
