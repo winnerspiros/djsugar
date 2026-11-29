@@ -150,6 +150,7 @@ fn threads() -> usize {
 }
 
 fn load_aligner(model: &std::path::Path) -> Result<Aligner, String> {
+    djsugar_asr::on_thread_start(crate::background::lower_priority);
     std::panic::catch_unwind(|| Aligner::load(model, threads())).map_err(|_| "the aligner crashed")?
 }
 
@@ -276,6 +277,7 @@ pub fn write_down(
     // Written down first, then placed: the two models are never in memory together.
     let mut said = Vec::with_capacity(pieces.len());
     {
+        djsugar_asr::on_thread_start(crate::background::lower_priority);
         let ear = std::panic::catch_unwind(|| Recognizer::load(&recognizer, plan.threads))
             .map_err(|_| "the recognizer crashed")??;
         for (n, piece) in pieces.iter().enumerate() {

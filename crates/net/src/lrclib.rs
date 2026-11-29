@@ -47,9 +47,37 @@ pub fn find(artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
     Ok(best(&v, seconds))
 }
 
+/// Lookups that may be out at once: LRCLIB answers a burst of them with 429 to all.
+const AT_ONCE: usize = 2;
+/// How long LRCLIB is left alone after it says too many.
+const REST: Duration = Duration::from_secs(60);
+
+static OUT: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+static RESTING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 fn get(url: &str) -> Result<Value> {
-    match read(agent().get(url).header("User-Agent", AGENT).config().timeout_global(Some(TIMEOUT)).build().call())? {
+    let resting = |at: &Option<std::time::Instant>| at.is_some_and(|t| t.elapsed() < REST);
+    if resting(&RESTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+        return Err(Error::Status(429));
+    }
+    let (count, freed) = &OUT;
+    {
+        let mut n = count.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *n >= AT_ONCE {
+            n = freed.wait(n).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *n += 1;
+    }
+    let got = read(agent().get(url).header("User-Agent", AGENT).config().timeout_global(Some(TIMEOUT)).build().call());
+    *count.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+    freed.notify_one();
+    match got? {
         (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
+        (429, _) => {
+            crate::note("lrclib: too many asks; resting a minute");
+            *RESTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+            Err(Error::Status(429))
+        }
         (s, _) => Err(Error::Status(s)),
     }
 }

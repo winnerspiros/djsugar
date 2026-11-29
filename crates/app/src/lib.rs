@@ -184,7 +184,7 @@ impl Ui {
             let playing = self.state.telemetry.decks.iter().filter(|d| d.playing).count();
             let (dropouts, usage) = self.state.audio_health().unwrap_or_default();
             log::note(&format!(
-                "{} frames in {:.1} s (slowest {} ms), {playing} decks playing, audio {usage}% of its time, {dropouts} dropouts",
+                "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, {dropouts} dropouts",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis()

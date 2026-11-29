@@ -182,11 +182,23 @@ pub fn pack(dir: &Path, to: &Path, bits: weights::Bits) -> Result<(), String> {
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
 
+static THREAD_START: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// What each model thread runs first, such as lowering its priority so the audio and the screen come first.
+pub fn on_thread_start(f: fn()) {
+    let _ = THREAD_START.set(f);
+}
+
 /// A worker pool of `threads`.
 pub(crate) fn pool(threads: usize, name: &'static str) -> Result<rayon::ThreadPool, String> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
         .thread_name(move |i| format!("{name}-{i}"))
+        .start_handler(|_| {
+            if let Some(f) = THREAD_START.get() {
+                f();
+            }
+        })
         .build()
         .map_err(|e| e.to_string())
 }
