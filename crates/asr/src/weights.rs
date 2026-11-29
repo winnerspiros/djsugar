@@ -1,7 +1,6 @@
-//! Where the numbers come from: the published safetensors checkpoints (read
-//! one tensor at a time, so a 4 GB file never sits in memory whole), or our
-//! own packed file, which holds the weights already quantized and loads with
-//! one read per tensor and no arithmetic.
+//! Where the numbers come from: the published safetensors checkpoints (read one tensor at a time, so a 4 GB
+//! file never sits in memory whole), or our own packed file, which holds the weights already quantized and
+//! loads with one read per tensor and no arithmetic.
 
 use crate::linear::Linear;
 use crate::quant;

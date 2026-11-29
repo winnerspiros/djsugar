@@ -1,8 +1,6 @@
-//! Qwen3-ASR's two halves. The audio encoder turns each second of log-mel
-//! into 13 vectors (three stride-2 convolutions, then a transformer that
-//! looks 8 seconds at a time); the text decoder is a Qwen3 language model
-//! that reads those vectors in place of placeholder tokens and writes the
-//! words. Every big product goes through the int8 kernels in `linear`.
+//! Qwen3-ASR's two halves. The audio encoder turns each second of log-mel into 13 vectors (three stride-2
+//! convolutions, then a transformer that looks 8 seconds at a time); the text decoder is a Qwen3 language model
+//! that reads those vectors in place of placeholder tokens and writes the words, its big products int8.
 
 use crate::linear::{Kernel, Linear, Scratch};
 use crate::weights::{Source, Table};
@@ -578,10 +576,8 @@ pub struct Decoder {
 impl Decoder {
     pub fn load(k: &Kernel, src: &mut Source, cfg: &Config) -> Result<Self, String> {
         let p = "thinker.model";
-        // The head is tiled for products. The embedding table, which a tied
-        // head shares, is read a row at a time from a packed file; from a
-        // checkpoint, a tied one is kept in rows as well as tiled. A tied head
-        // saved twice in the checkpoint is packed once.
+        // The head is tiled for products. The embedding table, which a tied head shares, is read a row at a time
+        // from a packed file; from a checkpoint, a tied one is kept in rows as well as tiled (and packed once).
         let embed_name = format!("{p}.embed_tokens");
         let head_name = "thinker.lm_head";
         let separate = cfg.classes > 0
@@ -671,13 +667,9 @@ impl Decoder {
         }
     }
 
-    /// Run `x` (`[rows][hidden]`, positions after the cache) through every
-    /// layer, appending to the cache; returns the final hidden states of the
-    /// rows `keep` selects (normed), `[kept][hidden]`.
-    /// Run `x` (`[rows][hidden]`, after what `cache` holds) through the
-    /// layers, and return the final hidden states of the rows in `keep`
-    /// (ascending). The last layer works only on those rows: the others are
-    /// needed there only for the keys and values they leave in the cache.
+    /// Run `x` (`[rows][hidden]`, after what `cache` holds) through the layers, and return the final hidden states
+    /// (normed) of the rows in `keep` (ascending). The last layer works only on those rows: the others are needed
+    /// there only for the keys and values they leave in the cache.
     pub fn forward(&self, k: &Kernel, mut x: Vec<f32>, cache: &mut Cache, keep: &[usize]) -> Vec<f32> {
         let c = &self.cfg;
         let (h, hd) = (c.hidden, c.head_dim);

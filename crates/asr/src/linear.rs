@@ -1,8 +1,6 @@
-//! Weights as 8-bit integers with one scale per output, multiplied by
-//! rten-gemm's int8 kernels (NEON, dot product, i8mm, AVX2, AVX-512 VNNI:
-//! whichever this CPU has, picked once). The input is quantized per row on
-//! the fly; a quarter of the bytes of f32 to stream through memory, which is
-//! what bounds decoding speed.
+//! Weights as 8-bit integers with one scale per output, multiplied by rten-gemm's int8 kernels (NEON, dot
+//! product, i8mm, AVX2, AVX-512 VNNI: whichever this CPU has, picked once). The input is quantized per row on
+//! the fly; a quarter of the bytes of f32 to stream through memory, which is what bounds decoding speed.
 
 use rayon::prelude::*;
 use rten_gemm::{GemmExecutor, GemmInputA, GemmInputB, GemmOptions, PackedBMatrix};
@@ -35,15 +33,9 @@ impl Kernel {
     }
 }
 
-/// `y = x Wᵀ + b`, with `W` stored `[out][inp]`.
-///
-/// The input's zero points are taken out by hand (`Σ(a - z)w = Σaw - zΣw`,
-/// with `Σw` kept per output): rten-gemm 0.24's own zero-point handling
-/// gives wrong sums from the fifth row on.
-///
-/// Once [`Linear::ready`], the weights live in the kernel's own tiled layout,
-/// which a single input row streams through at memory speed (the plain
-/// layout runs ten times slower for one row: one dependent sum per output).
+/// `y = x Wᵀ + b`, `W` stored `[out][inp]`; zero points taken out by hand (`Σ(a - z)w = Σaw - zΣw`), as rten-gemm
+/// 0.24's own handling gives wrong sums from the fifth row on. Once [`Linear::ready`], the weights are in the
+/// kernel's tiled layout, which one input row streams through at memory speed (the plain layout is ten times slower).
 pub struct Linear {
     pub out: usize,
     pub inp: usize,

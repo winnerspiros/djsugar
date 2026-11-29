@@ -1,9 +1,6 @@
-//! Words from Qwen3-ASR and Qwen3-ForcedAligner (Apache-2.0, run by `djsugar-asr`). The aligner places the
-//! lyrics' own words in the vocals directly, where Whisper must first write down what it hears and the two be
-//! lined up; a track without lyrics is written down by the recognizer and its words placed the same way. Only
-//! the stretches the vocal levels mark as sung are listened to. The models are downloaded when first needed;
-//! their weights are kept at 7 bits (the aligner's word table at 5; the small recognizer, which loses words
-//! below 8, at 8), where they hear and place words as at 8.
+//! Words from Qwen3-ASR and Qwen3-ForcedAligner (Apache-2.0, run by `djsugar-asr`): the aligner places the
+//! lyrics' own words in the sung stretches of the vocals; a track without lyrics is first written down by the
+//! recognizer. The models, downloaded when first needed, keep 7-bit weights (the small recognizer 8).
 
 use djsugar_asr::aligner::{self, Aligner};
 use djsugar_asr::{Plan, Recognizer, Size};

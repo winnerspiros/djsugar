@@ -2,9 +2,8 @@
 //! (b from 4 to 8) with one scale, the levels a multiple of 2^(8-b) so that
 //! they are exact int8 values for the kernels. Packed eight to b bytes.
 
-/// Quantize `row` to `bits`, writing int8 grid values; returns the scale of
-/// one int8 step. The scale is searched for the least squared error rather
-/// than set by the largest weight, which lets a lone outlier clip a little
+/// Quantize `row` to `bits`, writing int8 grid values; returns the scale of one int8 step. The scale is searched
+/// for the least squared error rather than set by the largest weight, which lets a lone outlier clip a little
 /// for finer steps everywhere else.
 pub fn row(row: &[f32], bits: u8, out: &mut [i8]) -> f32 {
     debug_assert!((4..=8).contains(&bits));

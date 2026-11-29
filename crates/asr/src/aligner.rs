@@ -1,8 +1,6 @@
-//! When each word is sung: Qwen3-ForcedAligner reads the sound and the
-//! words, with two timestamp slots after each, in one pass; each slot's
-//! answer is a multiple of 80 ms (times put back in order by [`repair`]
-//! can fall between). No writing, so it costs about what the recognizer's
-//! prompt does.
+//! When each word is sung: Qwen3-ForcedAligner reads the sound and the words, with two timestamp slots after
+//! each, in one pass; each slot's answer is a multiple of 80 ms (times put back in order by `repair` can fall
+//! between). No writing, so it costs about what the recognizer's prompt does.
 
 use crate::features::Mel;
 use crate::linear::Kernel;

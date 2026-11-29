@@ -54,11 +54,9 @@ fn going() -> bool {
 /// Where [`time_words`] reports its [`Stage`].
 pub type Report = std::sync::Arc<dyn Fn(Stage) + Send + Sync>;
 
-/// Times each word of `lines` by listening to the track at `path`: its vocal stem when it has one, else the whole
-/// mix. Lines keep their text; each sung line gets its words' times.
-///
-/// The lyrics' words are placed by Qwen3-ForcedAligner where it can be used ([`crate::aligner`]), else heard by
-/// Whisper and lined up with what it heard.
+/// Times each word of `lines` by listening to the track at `path` (its vocal stem when it has one, else the
+/// mix): placed by Qwen3-ForcedAligner where it can be used ([`crate::aligner`]), else heard by Whisper and
+/// lined up. Lines keep their text; each sung line gets its words' times.
 pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Line>, String> {
     match by_aligner(path, lines, &report) {
         Ok(Some(timed)) => return Ok(timed),

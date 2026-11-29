@@ -1,7 +1,6 @@
-//! Packs a published checkpoint folder into one model file:
-//! `pack <checkpoint dir> <out file> [rules]`, where rules are comma-separated
-//! `part=bits`: a layer takes the bits of the first rule whose part is in its
-//! name, `*` matching any (default: 8 bits throughout).
+//! Packs a published checkpoint folder into one model file: `pack <checkpoint dir> <out file> [rules]`.
+//! Rules are comma-separated `part=bits`: a layer takes the bits of the first rule whose part is in its name,
+//! `*` matching any (default: 8 bits throughout).
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (Some(dir), Some(to)) = (a.get(1), a.get(2)) else {
