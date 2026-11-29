@@ -110,10 +110,20 @@ impl Layer {
         Layer { weights, bias, inp, out, scale, shift }
     }
 
-    fn norm(&self, x: &mut Map) {
-        for px in x.data.chunks_exact_mut(x.c) {
+    /// Batch norm, then ELU, over whole pixels.
+    fn norm_elu(&self, row: &mut [f32]) {
+        for px in row.chunks_exact_mut(self.scale.len()) {
             for ((v, s), b) in px.iter_mut().zip(&self.scale).zip(&self.shift) {
-                *v = *v * s + b;
+                *v = elu(*v * s + b);
+            }
+        }
+    }
+
+    /// ELU, then batch norm, over whole pixels.
+    fn elu_norm(&self, row: &mut [f32]) {
+        for px in row.chunks_exact_mut(self.scale.len()) {
+            for ((v, s), b) in px.iter_mut().zip(&self.scale).zip(&self.shift) {
+                *v = elu(*v) * s + b;
             }
         }
     }
@@ -174,34 +184,53 @@ impl Layer {
                 scope.spawn(move || matmul(src, &self.weights, block, n, self.inp, spread));
             }
         });
+        // Each output row gathers from the (at most three) input rows whose 5x5 neighbourhood reaches it, so
+        // rows are shared out between threads.
         let mut out = vec![0.0f32; oh * ow * self.out];
-        for (p, col) in cols.chunks_exact(spread).enumerate() {
-            let (iy, ix) = (p / x.w, p % x.w);
+        let row = ow * self.out;
+        let (cols, x_w) = (&cols, x.w);
+        par_chunks(&mut out, row, |oy, dst| {
+            for chunk in dst.chunks_exact_mut(self.out) {
+                chunk.copy_from_slice(&self.bias);
+            }
             for dy in 0..K {
-                let oy = (2 * iy + dy) as isize - 1;
-                if !(0..oh as isize).contains(&oy) {
+                let iy2 = oy as isize + 1 - dy as isize;
+                if iy2 < 0 || iy2 % 2 != 0 || iy2 / 2 >= x.h as isize {
                     continue;
                 }
-                for dx in 0..K {
-                    let ox = (2 * ix + dx) as isize - 1;
-                    if !(0..ow as isize).contains(&ox) {
-                        continue;
-                    }
-                    let dst = &mut out[(oy as usize * ow + ox as usize) * self.out..][..self.out];
-                    let add = &col[(dy * K + dx) * self.out..][..self.out];
-                    for (d, a) in dst.iter_mut().zip(add) {
-                        *d += a;
+                let iy = iy2 as usize / 2;
+                for ix in 0..x_w {
+                    let col = &cols[(iy * x_w + ix) * spread..][..spread];
+                    for dx in 0..K {
+                        let ox = (2 * ix + dx) as isize - 1;
+                        if !(0..ow as isize).contains(&ox) {
+                            continue;
+                        }
+                        let d = &mut dst[ox as usize * self.out..][..self.out];
+                        for (d, a) in d.iter_mut().zip(&col[(dy * K + dx) * self.out..][..self.out]) {
+                            *d += a;
+                        }
                     }
                 }
             }
-        }
-        for px in out.chunks_exact_mut(self.out) {
-            for (v, b) in px.iter_mut().zip(&self.bias) {
-                *v += b;
-            }
-        }
+        });
         Map { h: oh, w: ow, c: self.out, data: out }
     }
+}
+
+/// Runs `f(row, chunk)` on each `len`-long chunk of `data`, the chunks shared out between threads.
+fn par_chunks(data: &mut [f32], len: usize, f: impl Fn(usize, &mut [f32]) + Sync) {
+    let per = (data.len() / len).div_ceil(threads()).max(1);
+    let f = &f;
+    std::thread::scope(|scope| {
+        for (part, block) in data.chunks_mut(per * len).enumerate() {
+            scope.spawn(move || {
+                for (r, chunk) in block.chunks_mut(len).enumerate() {
+                    f(part * per + r, chunk);
+                }
+            });
+        }
+    });
 }
 
 fn concat(a: &Map, b: &Map) -> Map {
@@ -222,8 +251,7 @@ impl UNet {
         for layer in &self.enc {
             let c = layer.down(h.as_ref().unwrap_or(x));
             let mut a = c.clone();
-            layer.norm(&mut a);
-            a.data.iter_mut().for_each(|v| *v = elu(*v));
+            par_chunks(&mut a.data, a.w * a.c, |_, row| layer.norm_elu(row));
             convs.push(c);
             h = Some(a);
         }
@@ -232,8 +260,7 @@ impl UNet {
         let mut h = convs.pop().expect("six encoder layers");
         for layer in &self.dec {
             let mut u = layer.up(&h);
-            u.data.iter_mut().for_each(|v| *v = elu(*v));
-            layer.norm(&mut u);
+            par_chunks(&mut u.data, u.w * u.c, |_, row| layer.elu_norm(row));
             h = match convs.pop() {
                 Some(skip) => concat(&skip, &u),
                 None => u,
@@ -242,7 +269,7 @@ impl UNet {
         // 4x4 convolution, dilation 2, "same" (3 each side), sigmoid, then
         // the mask times the input.
         let mut est = vec![0.0f32; T * F * 2];
-        for y in 0..T {
+        par_chunks(&mut est, F * 2, |y, row| {
             for xx in 0..F {
                 for o in 0..2 {
                     let mut s = self.out_bias[o];
@@ -258,11 +285,11 @@ impl UNet {
                             }
                         }
                     }
-                    let i = (y * F + xx) * 2 + o;
-                    est[i] = x.data[i] / (1.0 + (-s).exp());
+                    let i = xx * 2 + o;
+                    row[i] = x.data[y * F * 2 + i] / (1.0 + (-s).exp());
                 }
             }
-        }
+        });
         est
     }
 }
