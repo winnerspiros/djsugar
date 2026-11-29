@@ -277,7 +277,7 @@ fn store_overview(file: &Path, o: &[OverviewSlice]) {
         replace(file, &data, |d| decode_overview(d).is_some())
     };
     if let Err(e) = write() {
-        eprintln!("could not keep overview {}: {e}", file.display());
+        crate::note(&format!("could not keep overview {}: {e}", file.display()));
     }
 }
 
@@ -327,7 +327,7 @@ pub fn store(path: &Path, analysis: &Analysis) {
         })
     };
     if let Err(e) = write() {
-        eprintln!("could not cache analysis of {}: {e}", path.display());
+        crate::note(&format!("could not cache analysis of {}: {e}", path.display()));
         return;
     }
     if let Some(file) = overview_file(&entry) {

@@ -37,8 +37,9 @@ const PIECE: f64 = 120.0;
 /// Where a stretch longer than that is cut: at its quietest tenth of a second in the last this many seconds.
 const CUT_SEARCH: f64 = 10.0;
 
-/// Whether `text` is in the scripts the aligner learned (Latin, Cyrillic, Han, kana, Hangul): at least nine
-/// letters in ten. Other scripts (Georgian, Greek, Arabic, Hebrew, the Indian ones, Thai) are left to Whisper.
+/// Whether `text` is in the scripts the aligner learned (Latin, Cyrillic, Han, kana, Hangul) or in Greek, which
+/// it is given in Latin letters: at least nine letters in ten. Other scripts (Georgian, Arabic, Hebrew, the
+/// Indian ones, Thai) are left to Whisper.
 pub fn covers(text: &str) -> bool {
     let (mut letters, mut known) = (0usize, 0usize);
     for c in text.chars().filter(|c| c.is_alphabetic()) {
@@ -47,6 +48,7 @@ pub fn covers(text: &str) -> bool {
         if matches!(u,
             0x41..=0x24F | 0x1E00..=0x1EFF // Latin
             | 0x400..=0x52F                // Cyrillic
+            | 0x370..=0x3FF | 0x1F00..=0x1FFF // Greek
             | 0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F // kana
             | 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF // Hangul
             | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2CEAF // Han
@@ -164,7 +166,7 @@ fn place(
     let mut owner = Vec::new();
     for (i, w) in words.iter().enumerate() {
         for p in aligner::words(w, language) {
-            pieces.push(p);
+            pieces.push(aligner::romanize(&p));
             owner.push(i);
         }
     }
@@ -288,7 +290,8 @@ pub fn write_down(
             told(((n + 1) * 70 / pieces.len()) as i32);
         }
     }
-    let known = |l: &str| aligner::LANGUAGES.iter().any(|k| k.eq_ignore_ascii_case(l));
+    let known =
+        |l: &str| l.eq_ignore_ascii_case("Greek") || aligner::LANGUAGES.iter().any(|k| k.eq_ignore_ascii_case(l));
     if said.iter().any(|t| !t.text.is_empty() && (!known(&t.language) || !covers(&t.text))) {
         return Ok(None);
     }
@@ -354,7 +357,7 @@ mod tests {
         assert!(covers("Привет мир"));
         assert!(covers("我爱你 사랑해 あいしてる"));
         assert!(!covers("გამარჯობა მსოფლიო"));
-        assert!(!covers("Καλημέρα κόσμε"));
+        assert!(covers("Καλημέρα κόσμε"));
         assert!(!covers("...!"));
     }
 

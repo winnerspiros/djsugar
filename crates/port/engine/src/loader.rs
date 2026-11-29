@@ -150,7 +150,7 @@ pub fn analyse_file_keeping(track: &Track, fresh: bool) -> Result<(Track, Analys
                 changed = true;
                 base.info.fixed_grid = false;
             }
-            Err(e) => eprintln!("no beats from Beat This!: {e}"),
+            Err(e) => crate::note(&format!("no beats from Beat This!: {e}")),
         }
     }
     if changed {
@@ -418,11 +418,11 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
             return;
         }
         if let Err(e) = separation::separate_fast(&audio, from, latest) {
-            eprintln!("no stems on load: {e}");
+            crate::note(&format!("no stems on load: {e}"));
         }
     });
     if let Err(e) = spawned {
-        eprintln!("could not start separating stems: {e}");
+        crate::note(&format!("could not start separating stems: {e}"));
     }
 }
 
@@ -457,7 +457,7 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
         // One thread per load, so loading one deck never waits for another.
         let spawned = std::thread::Builder::new().name(format!("load-deck-{}", req.deck + 1)).spawn(move || {
             if let Err(e) = load(&shared, req.deck, generation, &req.track) {
-                eprintln!("could not load track: {e}");
+                crate::note(&format!("could not load track: {e}"));
                 let name = if req.track.title.is_empty() {
                     "The track".to_string()
                 } else {
@@ -467,7 +467,7 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
             }
         });
         if let Err(e) = spawned {
-            eprintln!("could not start loading a track: {e}");
+            crate::note(&format!("could not start loading a track: {e}"));
         }
     }
 }
@@ -549,7 +549,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             let audio = audio.clone();
             scope.spawn(move || {
                 if let Err(e) = load_stems(&audio, &source, latest) {
-                    eprintln!("could not load stems: {e}");
+                    crate::note(&format!("could not load stems: {e}"));
                 }
             });
         }
@@ -631,7 +631,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     }
     if let (Some(analysis), Some(path)) = (later.as_mut(), path) {
         if let Err(e) = beatthis::refine(analysis, &audio, analysis_hint(base)) {
-            eprintln!("no beats from Beat This!: {e}");
+            crate::note(&format!("no beats from Beat This!: {e}"));
             return Ok(());
         }
         cache::store(path, analysis);

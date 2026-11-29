@@ -88,6 +88,7 @@ pub fn keep(text: &str) {
 pub fn hook() {
     START.get_or_init(Instant::now);
     sugar_net::notes_to(note);
+    djsugar_engine::notes_to(note);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         note(&format!("PANIC {info}"));

@@ -208,7 +208,7 @@ pub(crate) fn open(
     match connected {
         Ok(c) => Some(c),
         Err(e) => {
-            eprintln!("{port}: cannot open MIDI input for clock: {e}");
+            crate::note(&format!("{port}: cannot open MIDI input for clock: {e}"));
             None
         }
     }

@@ -502,7 +502,7 @@ fn keep_picks(list: &Mutex<List>, key: &str, picks: &[(usize, u32)]) {
     let text: String = picks.iter().map(|(k, id)| format!("{k} {id}\n")).collect();
     let _ = std::fs::create_dir_all(&folder);
     if let Err(e) = std::fs::write(&file, text) {
-        eprintln!("plugin {key}: its knob picks weren't kept: {e}");
+        crate::note(&format!("plugin {key}: its knob picks weren't kept: {e}"));
     }
 }
 
@@ -521,7 +521,7 @@ fn with_pick(mut picks: Vec<(usize, u32)>, knob: usize, id: Option<u32>) -> Vec<
 fn kept_sound(list: &Mutex<List>, key: &str) -> Option<Vec<u8>> {
     let folder = list.lock().unwrap().sounds.clone()?;
     let data = std::fs::read(sound_file(&folder, key)).ok()?;
-    eprintln!("plugin {key}: starting from its kept sound ({} bytes)", data.len());
+    crate::note(&format!("plugin {key}: starting from its kept sound ({} bytes)", data.len()));
     Some(data)
 }
 
@@ -535,13 +535,13 @@ fn keep_sound(list: &Mutex<List>, key: &str, helper: &Helper) {
         return;
     }
     if helper.is_gone() || helper.missed_in_row() > 0 {
-        eprintln!("plugin {key}: crashed or stuck, so its last kept sound stays");
+        crate::note(&format!("plugin {key}: crashed or stuck, so its last kept sound stays"));
         return;
     }
     let data = match helper.save_state() {
         Ok(data) => data,
         Err(e) => {
-            eprintln!("plugin {key}: its sound wasn't kept: {e}");
+            crate::note(&format!("plugin {key}: its sound wasn't kept: {e}"));
             return;
         }
     };
@@ -550,8 +550,8 @@ fn keep_sound(list: &Mutex<List>, key: &str, helper: &Helper) {
     let _ = std::fs::create_dir_all(&folder);
     let kept = std::fs::write(&tmp, &data).and_then(|()| std::fs::rename(&tmp, &file));
     match kept {
-        Ok(()) => eprintln!("plugin {key}: sound kept ({} bytes)", data.len()),
-        Err(e) => eprintln!("plugin {key}: its sound wasn't kept: {e}"),
+        Ok(()) => crate::note(&format!("plugin {key}: sound kept ({} bytes)", data.len())),
+        Err(e) => crate::note(&format!("plugin {key}: its sound wasn't kept: {e}")),
     }
 }
 
@@ -1140,9 +1140,7 @@ impl Supervisor {
                     if let Some((_, reference)) = ins.pending_preset.take_if(|(k, _)| *k == entry.key) {
                         match helper.load_preset(&reference) {
                             Ok(()) => keep_sound(&self.list, &entry.key, &helper),
-                            Err(e) => {
-                                eprintln!("plugin {}: its preset didn't load: {e}", entry.key)
-                            }
+                            Err(e) => crate::note(&format!("plugin {}: its preset didn't load: {e}", entry.key)),
                         }
                     }
                     ins.running = Some((plugin, helper));

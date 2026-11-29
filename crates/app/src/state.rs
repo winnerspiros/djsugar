@@ -2254,6 +2254,11 @@ impl State {
 
     /// Whether the streaming hub is what the browser shows: its own view, or
     /// in the browser under the decks.
+    /// The audio's dropouts since the start and its slowest callback lately (see [`Control::audio_health`]).
+    pub fn audio_health(&self) -> Option<(u32, u32)> {
+        self.control.as_ref().map(Control::audio_health)
+    }
+
     pub fn streaming(&self) -> bool {
         self.view == View::Stream || (self.view == View::Dj && self.lib_hub)
     }

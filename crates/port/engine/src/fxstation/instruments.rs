@@ -155,7 +155,7 @@ impl Loader {
             }
         });
         if let Err(e) = spawned {
-            eprintln!("X-Pad: cannot start the sound loader: {e}");
+            crate::note(&format!("X-Pad: cannot start the sound loader: {e}"));
         }
     }
 }

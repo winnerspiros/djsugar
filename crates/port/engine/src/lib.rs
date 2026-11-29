@@ -73,6 +73,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 
+static NOTES: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Where the engine's notes go: the app's log, when it keeps one; else standard error.
+pub fn notes_to(sink: fn(&str)) {
+    let _ = NOTES.set(sink);
+}
+
+pub(crate) fn note(text: &str) {
+    match NOTES.get() {
+        Some(sink) => sink(text),
+        None => eprintln!("{text}"),
+    }
+}
+
 use djsugar_control::ControlRegistry;
 
 pub use beats::{BeatGrid, GridMarker};
@@ -462,12 +476,12 @@ impl AudioEngine {
                             send(audio);
                         }
                     }
-                    Err(e) => eprintln!("can't preview {}: {e}", path.display()),
+                    Err(e) => crate::note(&format!("can't preview {}: {e}", path.display())),
                 },
             }
         });
         if let Err(e) = spawned {
-            eprintln!("could not start the preview: {e}");
+            crate::note(&format!("could not start the preview: {e}"));
         }
     }
 
@@ -495,11 +509,11 @@ impl AudioEngine {
                     }
                     let _ = d.run(|_| latest());
                 }
-                Err(e) => eprintln!("can't preview {}: {e}", path.display()),
+                Err(e) => crate::note(&format!("can't preview {}: {e}", path.display())),
             }
         });
         if let Err(e) = spawned {
-            eprintln!("could not start the preview: {e}");
+            crate::note(&format!("could not start the preview: {e}"));
         }
     }
 
@@ -538,7 +552,7 @@ impl AudioEngine {
                     }
                 });
                 if let Err(e) = spawned {
-                    eprintln!("could not load the sample: {e}");
+                    crate::note(&format!("could not load the sample: {e}"));
                 }
             }
         }
@@ -562,7 +576,7 @@ impl AudioEngine {
                 let _ = std::thread::Builder::new().name("preview".into()).spawn(move || {
                     match sampler::Sample::load(&path, rate) {
                         Ok(s) => play(s),
-                        Err(e) => eprintln!("can't preview {}: {e}", path.display()),
+                        Err(e) => crate::note(&format!("can't preview {}: {e}", path.display())),
                     }
                 });
             }

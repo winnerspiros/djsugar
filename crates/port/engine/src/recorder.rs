@@ -282,7 +282,7 @@ impl Recorder {
                         if rec.is_recording() {
                             rec.stop();
                         } else if let Err(e) = rec.start() {
-                            eprintln!("could not start recording: {e}");
+                            crate::note(&format!("could not start recording: {e}"));
                         }
                         toggle.set(0.0);
                     }
@@ -411,7 +411,7 @@ impl Recorder {
     }
 
     fn fail(&self, e: String) {
-        eprintln!("recording failed: {e}");
+        crate::note(&format!("recording failed: {e}"));
         self.0.state.lock().unwrap().last_error = Some(e);
     }
 }
@@ -721,7 +721,7 @@ fn write_audio(
     };
     let dropped = inner.shared.dropped.load(Ordering::Relaxed);
     if dropped > 0 {
-        eprintln!("recording: {:.2} s of audio lost while the disk was busy", dropped as f64 / inner.rate);
+        crate::note(&format!("recording: {:.2} s of audio lost while the disk was busy", dropped as f64 / inner.rate));
     }
     // Hand the buffer back for the next recording.
     inner.state.lock().unwrap().feed = Some(feed);
@@ -918,7 +918,7 @@ fn log_controls(
     let _ = out.flush();
     let parts = parts.lock().unwrap().clone();
     if let Err(e) = write_cue(&base, &started, &parts, &cues, rate) {
-        eprintln!("could not write the cue sheet: {e}");
+        crate::note(&format!("could not write the cue sheet: {e}"));
     }
 }
 

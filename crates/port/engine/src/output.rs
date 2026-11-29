@@ -287,13 +287,13 @@ impl Health {
             ErrorKind::Xrun => self.count_overload(),
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
                 self.lost.store(true, Ordering::Release);
-                eprintln!("audio output lost: {err}");
+                crate::note(&format!("audio output lost: {err}"));
             }
             ErrorKind::RealtimeDenied => {
                 self.realtime_denied.store(true, Ordering::Relaxed);
-                eprintln!("audio output: {err}");
+                crate::note(&format!("audio output: {err}"));
             }
-            _ => eprintln!("audio output error: {err}"),
+            _ => crate::note(&format!("audio output error: {err}")),
         }
     }
 }
@@ -755,7 +755,7 @@ impl Outputs {
             let levels = levels.clone();
             move |data: &[f32]| levels.meter(channels, data)
         })
-        .map_err(|e| eprintln!("audio input {device}: {e}"))
+        .map_err(|e| crate::note(&format!("audio input {device}: {e}")))
         .ok()?;
         self.levels.push((device.to_string(), levels));
         Some(stream)
@@ -914,7 +914,7 @@ impl Outputs {
         self.retry_at = None;
         self.route_status = vec![String::new(); setup.routes.len()];
         if let Err(e) = self.open(setup) {
-            eprintln!("audio output unavailable ({e}); running without sound");
+            crate::note(&format!("audio output unavailable ({e}); running without sound"));
             self.streams.clear();
             self.timer = Some(self.start_timer());
             self.main_status = if no_audio() { "No audio output".into() } else { e };
@@ -1258,9 +1258,9 @@ pub(crate) fn input_stream(
             ErrorKind::Xrun => {}
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
                 lost.store(true, Ordering::Release);
-                eprintln!("audio input lost: {err}");
+                crate::note(&format!("audio input lost: {err}"));
             }
-            _ => eprintln!("audio input error: {err}"),
+            _ => crate::note(&format!("audio input error: {err}")),
         };
         match config.sample_format() {
             SampleFormat::F32 => build_input::<f32>(device, config, size, take, error),
@@ -1273,7 +1273,7 @@ pub(crate) fn input_stream(
     let size = buffer_frames(config, frames);
     let stream = match open(size) {
         Err(e) if size != BufferSize::Default => {
-            eprintln!("audio input: {size:?} refused ({e}); using the device's default");
+            crate::note(&format!("audio input: {size:?} refused ({e}); using the device's default"));
             open(BufferSize::Default)
         }
         other => other,
@@ -1346,7 +1346,7 @@ fn stream(
     let size = buffer_frames(config, frames);
     let stream = match open(size) {
         Err(e) if size != BufferSize::Default => {
-            eprintln!("audio output: {size:?} refused ({e}); using the device's default");
+            crate::note(&format!("audio output: {size:?} refused ({e}); using the device's default"));
             open(BufferSize::Default)
         }
         other => other,

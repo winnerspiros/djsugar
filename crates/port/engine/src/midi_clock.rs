@@ -487,7 +487,7 @@ fn open(port: &str) -> Option<Box<dyn Sink>> {
             return match out.create_virtual(VIRTUAL_PORT) {
                 Ok(c) => Some(Box::new(c)),
                 Err(e) => {
-                    eprintln!("could not make the {VIRTUAL_PORT} MIDI port: {e}");
+                    crate::note(&format!("could not make the {VIRTUAL_PORT} MIDI port: {e}"));
                     None
                 }
             };
@@ -499,7 +499,7 @@ fn open(port: &str) -> Option<Box<dyn Sink>> {
     match out.connect(&p, "DJ Sugar clock") {
         Ok(c) => Some(Box::new(c)),
         Err(e) => {
-            eprintln!("{port}: cannot open MIDI output for clock: {e}");
+            crate::note(&format!("{port}: cannot open MIDI output for clock: {e}"));
             None
         }
     }
@@ -602,7 +602,7 @@ pub(crate) fn start(
         .name("midi-clock".into())
         .spawn(move || run(beat_clock, clock_in, link, weak, shared, c));
     if let Err(e) = spawned {
-        eprintln!("could not start MIDI clock: {e}");
+        crate::note(&format!("could not start MIDI clock: {e}"));
     }
     clock
 }

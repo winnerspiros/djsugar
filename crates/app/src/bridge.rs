@@ -123,6 +123,11 @@ impl Bridge {
         self.engine.status()
     }
 
+    /// Dropouts since the start and the slowest callback lately, in percent of its buffer's time.
+    pub fn audio_health(&self) -> (u32, u32) {
+        (self.get("[App]", "audio_latency_overload_count") as u32, self.get("[App]", "audio_latency_usage") as u32)
+    }
+
     pub fn rate(&self) -> u32 {
         self.engine.sample_rate() as u32
     }

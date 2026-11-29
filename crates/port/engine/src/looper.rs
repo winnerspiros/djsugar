@@ -744,7 +744,7 @@ pub fn supply(mut s: LooperSupply, registry: Weak<ControlRegistry>, decks: usize
         }
     });
     if let Err(e) = spawned {
-        eprintln!("could not start the looper memory thread: {e}");
+        crate::note(&format!("could not start the looper memory thread: {e}"));
     }
 }
 

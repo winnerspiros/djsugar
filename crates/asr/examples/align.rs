@@ -12,7 +12,10 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let sound = wav(&a[2]);
     let text = std::fs::read_to_string(&a[3]).expect("text");
-    let words = aligner::words(&text, a.get(4).map_or("English", String::as_str));
+    let words: Vec<String> = aligner::words(&text, a.get(4).map_or("English", String::as_str))
+        .iter()
+        .map(|w| aligner::romanize(w))
+        .collect();
     let t = Instant::now();
     let al = Aligner::load(a[1].as_ref(), 1).expect("aligner");
     println!("loaded in {:.1}s, {al:?}, {} MB, {}", t.elapsed().as_secs_f32(), al.bytes() >> 20, memory());

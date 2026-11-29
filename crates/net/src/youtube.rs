@@ -188,6 +188,8 @@ pub struct YouTube {
     state: Mutex<Pacing>,
     /// The cookies of the account that asks for what nobody is given, when one is signed in.
     account: Mutex<String>,
+    /// Caption links from the player replies downloads were given, by video: asking again is often refused.
+    caption_links: Mutex<std::collections::HashMap<String, String>>,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -388,15 +390,23 @@ impl YouTube {
     /// The captions somebody wrote for a video, as timed lyrics: None where there are none, or only those a
     /// machine made by ear, which are no use for a song. One client is asked, with no account.
     pub fn captions(&self, video: &str) -> Result<Option<String>> {
-        if !valid_id(video) || self.resting() {
+        if !valid_id(video) {
             return Ok(None);
         }
-        let body = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
-        let (status, v, raw) = self.post("player", &VR, body, SEARCH_TIMEOUT)?;
-        if let Some(why) = bot_check(status, &v, &raw) {
-            return Err(Error::Refused(why));
-        }
-        let Some(link) = caption_link(&v) else { return Ok(None) };
+        let kept = self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(video).cloned();
+        let link = match kept {
+            Some(link) => link,
+            None if self.resting() => return Ok(None),
+            None => {
+                let body = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
+                let (status, v, raw) = self.post("player", &VR, body, SEARCH_TIMEOUT)?;
+                if let Some(why) = bot_check(status, &v, &raw) {
+                    return Err(Error::Refused(why));
+                }
+                let Some(link) = caption_link(&v) else { return Ok(None) };
+                link
+            }
+        };
         let call = agent().get(&link).header("User-Agent", VR.agent).config().timeout_global(Some(SEARCH_TIMEOUT));
         match read(call.build().call())? {
             (200..=299, text) => Ok(caption_lines(&serde_json::from_str(&text).unwrap_or_default())),
@@ -494,6 +504,12 @@ impl YouTube {
                         Ok(f.into_iter().filter(|f| f.sig.is_none()).collect())
                     }
                 });
+                if let Some(link) = caption_link(&v) {
+                    self.caption_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(video.to_owned(), link);
+                }
                 match formats.and_then(|f| take(f, c.agent)) {
                     Ok(t) => return Ok(t),
                     Err(Error::Stopped) => return Err(Error::Stopped),

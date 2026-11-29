@@ -137,7 +137,7 @@ pub(crate) fn watch(link: Arc<LinkSession>, reg: std::sync::Weak<ControlRegistry
         std::thread::sleep(Duration::from_millis(100));
     });
     if let Err(e) = spawned {
-        eprintln!("could not start Link: {e}");
+        crate::note(&format!("could not start Link: {e}"));
     }
 }
 

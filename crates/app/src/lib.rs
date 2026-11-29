@@ -46,6 +46,9 @@ pub struct Ui {
     full: Option<(u32, u32)>,
     /// Since when frames are counted for the log, and how many.
     frames: (std::time::Instant, u32),
+    /// When the last frame was drawn, and the longest gap between two since the last note.
+    last_frame: std::time::Instant,
+    slowest: std::time::Duration,
 }
 
 /// The mini player's window, in points.
@@ -79,6 +82,8 @@ impl Ui {
             device: 1.0,
             full: None,
             frames: (std::time::Instant::now(), 0),
+            last_frame: std::time::Instant::now(),
+            slowest: std::time::Duration::ZERO,
         }
     }
 
@@ -170,12 +175,22 @@ impl Ui {
         if !log::on() {
             return;
         }
+        let now = std::time::Instant::now();
         self.frames.1 += 1;
-        let since = self.frames.0.elapsed();
+        self.slowest = self.slowest.max(now - self.last_frame);
+        self.last_frame = now;
+        let since = now - self.frames.0;
         if since.as_secs() >= 10 {
             let playing = self.state.telemetry.decks.iter().filter(|d| d.playing).count();
-            log::note(&format!("{} frames in {:.1} s, {playing} decks playing", self.frames.1, since.as_secs_f32()));
-            self.frames = (std::time::Instant::now(), 0);
+            let (dropouts, usage) = self.state.audio_health().unwrap_or_default();
+            log::note(&format!(
+                "{} frames in {:.1} s (slowest {} ms), {playing} decks playing, audio {usage}% of its time, {dropouts} dropouts",
+                self.frames.1,
+                since.as_secs_f32(),
+                self.slowest.as_millis()
+            ));
+            self.frames = (now, 0);
+            self.slowest = std::time::Duration::ZERO;
         }
     }
 

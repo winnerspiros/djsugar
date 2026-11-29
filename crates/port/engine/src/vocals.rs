@@ -103,7 +103,7 @@ fn store(path: &Path, levels: &[u8]) {
         fs::rename(&tmp, &file)
     };
     if let Err(e) = write() {
-        eprintln!("could not keep vocals {}: {e}", file.display());
+        crate::note(&format!("could not keep vocals {}: {e}", file.display()));
     }
 }
 

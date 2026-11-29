@@ -61,7 +61,7 @@ pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Lin
     match by_aligner(path, lines, &report) {
         Ok(Some(timed)) => return Ok(timed),
         Ok(None) => {}
-        Err(e) => eprintln!("word times: the aligner failed ({e}); listening with Whisper"),
+        Err(e) => crate::note(&format!("word times: the aligner failed ({e}); listening with Whisper")),
     }
     if !going() {
         return Err("stopped".into());
@@ -89,12 +89,20 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
     if crate::aligner::MODELS.iter().any(|(name, _)| crate::separation::model(name).is_none()) {
         report(Stage::Downloading);
     }
+    let began = std::time::Instant::now();
     let samples = vocals(path)?;
+    let read = began.elapsed();
     report(Stage::Listening(0));
     let levels = crate::vocals::cached(path);
     let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going)? else {
         return Ok(None);
     };
+    crate::note(&format!(
+        "aligner: {} words, sound read in {} ms, placed in {} ms",
+        words.len(),
+        read.as_millis(),
+        (began.elapsed() - read).as_millis()
+    ));
     report(Stage::Listening(100));
     Ok(Some(lay(lines, &written, times)))
 }
@@ -662,7 +670,7 @@ pub fn transcribe(path: &Path, report: Report) -> Result<Vec<Line>, String> {
         Ok(Some(heard)) => heard,
         Ok(None) => hear(path, report)?,
         Err(e) => {
-            eprintln!("lyrics: the recognizer failed ({e}); listening with Whisper");
+            crate::note(&format!("lyrics: the recognizer failed ({e}); listening with Whisper"));
             hear(path, report)?
         }
     };
