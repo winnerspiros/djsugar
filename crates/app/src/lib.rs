@@ -644,6 +644,14 @@ pub(crate) mod android {
         APP.get().is_some_and(|app| permit(app, |_| vec!["android.permission.RECORD_AUDIO"]).unwrap_or(false))
     }
 
+    /// Keeps the screen on while `on` (a deck plays), lets it sleep again after.
+    pub(crate) fn keep_awake(on: bool) {
+        use android_activity::WindowManagerFlags as F;
+        let Some(app) = APP.get() else { return };
+        let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
+        app.set_window_flags(add, remove);
+    }
+
     /// Hides the status and navigation bars; a swipe from the edge shows them for a moment.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
     pub(crate) fn immersive(app: &AndroidApp) {

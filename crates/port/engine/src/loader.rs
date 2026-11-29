@@ -410,6 +410,8 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let shared = shared.clone();
     let spawned = std::thread::Builder::new().name(format!("stems-deck-{}", deck + 1)).spawn(move || {
+        // Separating gives way to the sound and the screen; the threads it starts take the same priority.
+        crate::background::lower_priority();
         let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let latest = || shared.is_latest(deck, generation);
         if !latest() {

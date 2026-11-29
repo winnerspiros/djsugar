@@ -806,6 +806,9 @@ struct Drag {
 
 pub struct State {
     control: Option<Control>,
+    /// Whether the screen is held on, as it is while a deck plays.
+    #[cfg(target_os = "android")]
+    awake: bool,
     /// The controllers plugged in.
     pub desk: Option<crate::controllers::Desk>,
     pub telemetry: Telemetry,
@@ -858,6 +861,8 @@ pub struct State {
     pub refresh: Option<std::time::Instant>,
     gap_at: std::time::Instant,
     scans: u32,
+    /// Whether a scan was asked for while one was under way.
+    scan_again: bool,
     /// The lyrics: how far the reader moved them off the line being sung, how far down they are shown, when
     /// the wheel last moved them, when they were last drawn and where.
     pub lyrics_pull: f32,
@@ -1085,6 +1090,7 @@ impl State {
             refresh: None,
             gap_at: std::time::Instant::now(),
             scans: 0,
+            scan_again: false,
             lyrics_pull: 0.0,
             lyrics_at: 0.0,
             lyrics_touch: None,
@@ -1099,6 +1105,8 @@ impl State {
             toast: None,
             hearing: None,
             tour: None,
+            #[cfg(target_os = "android")]
+            awake: false,
             mini: false,
             last_msgs: Default::default(),
             out_rate,
@@ -1393,6 +1401,9 @@ impl State {
                         });
                     }
                     self.mixes = self.recorded().len();
+                    if std::mem::take(&mut self.scan_again) {
+                        self.scan();
+                    }
                     self.check_health();
                     self.selected = None;
                     let q = std::mem::take(&mut self.query);
@@ -1423,7 +1434,13 @@ impl State {
                 }
             }
             self.telemetry = c.poll();
-            djsugar_engine::background::set_playing(self.telemetry.decks.iter().any(|d| d.playing));
+            let playing = self.telemetry.decks.iter().any(|d| d.playing);
+            djsugar_engine::background::set_playing(playing);
+            #[cfg(target_os = "android")]
+            if playing != self.awake {
+                self.awake = playing;
+                crate::android::keep_awake(playing);
+            }
             if let Some((d, slot)) = self.fx_edit {
                 self.fx_params = c.fx_params(d, slot);
             }
@@ -1922,10 +1939,19 @@ impl State {
         if roots.is_empty() {
             return false;
         }
+        // One walk at a time: asked again meanwhile, it walks once more after.
+        if self.scans > 0 {
+            self.scan_again = true;
+            return true;
+        }
         self.scans += 1;
         let tx = self.jobs.0.clone();
         std::thread::spawn(move || {
-            let _ = tx.send((Job::Scan(library::scan(&roots)), None));
+            let began = std::time::Instant::now();
+            // Whatever happens, the scan is answered, so a refresh waiting on it ends.
+            let found = std::panic::catch_unwind(|| library::scan(&roots)).unwrap_or_default();
+            crate::log::note(&format!("{} tracks found in {} ms", found.len(), began.elapsed().as_millis()));
+            let _ = tx.send((Job::Scan(found), None));
         });
         true
     }

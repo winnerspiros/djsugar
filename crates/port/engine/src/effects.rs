@@ -1512,8 +1512,10 @@ impl EffectRack {
             self.show_instrument(None, 0);
             return false;
         }
+        // A buffer it gave nothing for, late or asleep, is as silent as one it played quietly.
         if !std::mem::take(&mut self.instrument_sent) {
             buf.fill([0.0; 2]);
+            self.instrument_quiet = self.instrument_quiet.saturating_add(frames);
             return true;
         }
         let Some(a) = self.instrument.as_deref_mut() else {
@@ -1534,6 +1536,7 @@ impl EffectRack {
             self.show_instrument(Some(buf), held);
         } else {
             buf.fill([0.0; 2]);
+            self.instrument_quiet = self.instrument_quiet.saturating_add(frames);
         }
         true
     }

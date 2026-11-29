@@ -675,7 +675,9 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
             }
         }
     }
-    crate::log::note(&format!("lyrics timed in {:.0} s", began.elapsed().as_secs_f64()));
+    let words: String = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
+    let by = if djsugar_engine::aligner::covers(&words) { "Qwen3-ForcedAligner" } else { "Whisper" };
+    crate::log::note(&format!("lyrics timed by {by} in {:.0} s", began.elapsed().as_secs_f64()));
     let _ = std::fs::write(path.with_extension("lrc"), format!("{CHECKED}\n{}", lrc::to_lrc(&lyrics.lines)));
     Ok(lyrics)
 }
