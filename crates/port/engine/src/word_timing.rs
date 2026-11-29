@@ -56,7 +56,18 @@ pub type Report = std::sync::Arc<dyn Fn(Stage) + Send + Sync>;
 
 /// Times each word of `lines` by listening to the track at `path`: its vocal stem when it has one, else the whole
 /// mix. Lines keep their text; each sung line gets its words' times.
+///
+/// The lyrics' words are placed by Qwen3-ForcedAligner where it can be used ([`crate::aligner`]), else heard by
+/// Whisper and lined up with what it heard.
 pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Line>, String> {
+    match by_aligner(path, lines, &report) {
+        Ok(Some(timed)) => return Ok(timed),
+        Ok(None) => {}
+        Err(e) => eprintln!("word times: the aligner failed ({e}); listening with Whisper"),
+    }
+    if !going() {
+        return Err("stopped".into());
+    }
     let told = report.clone();
     listen(path, report, |ear, samples| {
         let heard = ear.hear(samples, &|p| {
@@ -67,6 +78,27 @@ pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Lin
         place(ear, samples, &mut timed, false, &|p| told(Stage::Listening(66 + p / 3)))?;
         Ok(timed)
     })
+}
+
+/// `lines` timed by the forced aligner; None where it can't be used.
+fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec<Line>>, String> {
+    let written = spoken(lines);
+    let words: Vec<String> = written.iter().map(|w| w.1.clone()).collect();
+    if words.is_empty() || !crate::aligner::covers(&words.concat()) {
+        return Ok(None);
+    }
+    STOP.store(false, Relaxed);
+    if crate::aligner::MODELS.iter().any(|(name, _)| crate::separation::model(name).is_none()) {
+        report(Stage::Downloading);
+    }
+    let samples = vocals(path)?;
+    report(Stage::Listening(0));
+    let levels = crate::vocals::cached(path);
+    let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going)? else {
+        return Ok(None);
+    };
+    report(Stage::Listening(100));
+    Ok(Some(lay(lines, &written, times)))
 }
 
 /// The tag of lyrics whose times this app has held against the track, so that it doesn't again.
@@ -538,12 +570,7 @@ fn words_of(text: &str) -> Vec<String> {
 /// Lines `lines` up with the words Whisper heard and gives each sung line
 /// its words' times. Errors when too few of the words were heard to trust.
 pub fn align(lines: &[Line], heard: &[Heard]) -> Result<Vec<Line>, String> {
-    let mut written = written(lines);
-    for i in 0..written.len() {
-        if written.get(i + 1).is_none_or(|next| next.0 != written[i].0) {
-            written[i].1.pop();
-        }
-    }
+    let written = spoken(lines);
     let heard_plain: Vec<String> = heard.iter().map(|h| plain(&h.text)).collect();
     let keys: Vec<String> = written.iter().map(|w| w.2.clone()).collect();
     let found = matches(&keys, &heard_plain);
@@ -552,10 +579,24 @@ pub fn align(lines: &[Line], heard: &[Heard]) -> Result<Vec<Line>, String> {
     if counted == 0 || (hit as f64) < counted as f64 * ENOUGH {
         return Err("Whisper couldn't make out enough of the words".into());
     }
-    // Each written word's (start, end), from its match or spread between
-    // the matched words around it by length.
-    let mut times: Vec<Option<(f64, f64)>> =
-        found.iter().map(|f| f.map(|j| (heard[j].start, heard[j].end.max(heard[j].start)))).collect();
+    let times = found.iter().map(|f| f.map(|j| (heard[j].start, heard[j].end.max(heard[j].start)))).collect();
+    Ok(lay(lines, &written, times))
+}
+
+/// [`written`], without the space after each line's last word.
+fn spoken(lines: &[Line]) -> Vec<(usize, String, String)> {
+    let mut written = written(lines);
+    for i in 0..written.len() {
+        if written.get(i + 1).is_none_or(|next| next.0 != written[i].0) {
+            written[i].1.pop();
+        }
+    }
+    written
+}
+
+/// `lines` with their [`spoken`] words timed: each by its `(start, end)` where it has one, the rest spread
+/// between the timed words around them by length.
+fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Option<(f64, f64)>>) -> Vec<Line> {
     let length = |k: usize| written[k].1.chars().count().max(1) as f64;
     let mut k = 0;
     while k < times.len() {
@@ -613,22 +654,46 @@ pub fn align(lines: &[Line], heard: &[Heard]) -> Result<Vec<Line>, String> {
         }
         out.push(Line { start, text: line.text.trim().to_owned(), words, end });
     }
-    Ok(out)
+    out
 }
 
-/// Writes down the words sung in the track at `path`, as [`time_words`]
-/// hears them, timed by word.
+/// Writes down the words sung in the track at `path`, timed by word: by Qwen3-ASR and the aligner where they
+/// can be used ([`crate::aligner::write_down`]), else as Whisper hears them.
 pub fn transcribe(path: &Path, report: Report) -> Result<Vec<Line>, String> {
-    let heard = hear(path, report)?;
+    let heard = match by_recognizer(path, &report) {
+        Ok(Some(heard)) => heard,
+        Ok(None) => hear(path, report)?,
+        Err(e) => {
+            eprintln!("lyrics: the recognizer failed ({e}); listening with Whisper");
+            hear(path, report)?
+        }
+    };
     let lines = lines_from(&heard);
     if lines.is_empty() {
-        return Err("Whisper didn't hear any singing".into());
+        return Err("no singing was heard".into());
     }
     // A few lines are no song: the words of one that could not be made out come in scraps.
     if lines.iter().filter(|l| !l.text.is_empty()).count() < 6 {
-        return Err("Whisper could not make out the words".into());
+        return Err("the words could not be made out".into());
     }
     Ok(lines)
+}
+
+/// The words sung in the track at `path`, written down by Qwen3-ASR and placed by the aligner; None where
+/// they can't be.
+fn by_recognizer(path: &Path, report: &Report) -> Result<Option<Vec<Heard>>, String> {
+    STOP.store(false, Relaxed);
+    let plan = djsugar_asr::Plan::for_device(&djsugar_asr::device::Device::probe());
+    let wanted = [crate::aligner::MODELS[0].0, crate::aligner::recognizer(&plan)];
+    if wanted.iter().any(|name| crate::separation::model(name).is_none()) {
+        report(Stage::Downloading);
+    }
+    let samples = vocals(path)?;
+    report(Stage::Listening(0));
+    let levels = crate::vocals::cached(path);
+    crate::aligner::write_down(&samples, levels.as_deref(), crate::vocals::RATE, &going, &|p| {
+        report(Stage::Listening(p))
+    })
 }
 
 /// A pause this long starts a new line.

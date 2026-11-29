@@ -2,6 +2,7 @@
 //! effect units, mixes them with the crossfader and sends the result to the sound card. The UI only talks to controls. Threads: the audio callback runs [`engine::Engine`];
 //! loader threads put tracks on decks over a wait-free queue as soon as their files are open, then decode and analyse them while they play.
 
+pub mod aligner;
 pub mod analysis;
 pub mod arp;
 mod auto_trim;

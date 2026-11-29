@@ -1214,6 +1214,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "djsugar-asr"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "rayon",
+ "realfft",
+ "rten-gemm",
+ "rten-tensor",
+ "serde_json",
+]
+
+[[package]]
 name = "djsugar-control"
 version = "0.1.0"
 
@@ -1238,6 +1250,7 @@ version = "0.1.0"
 dependencies = [
  "beat-this",
  "cpal",
+ "djsugar-asr",
  "djsugar-control",
  "djsugar-link",
  "djsugar-plugin-host",
