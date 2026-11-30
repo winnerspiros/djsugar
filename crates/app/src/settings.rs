@@ -512,7 +512,6 @@ pub fn page(
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),
             Row::Opt(Opt::Stems),
-            Row::Opt(Opt::CleanStems),
             Row::Heading("LAYOUT"),
             Row::Opt(Opt::FourDecks),
             Row::Heading("TEMPO AND KEY ON LOAD"),
@@ -557,7 +556,7 @@ pub fn page(
             }
             v
         }
-        5 => vec![Row::Heading("TEMPO"), Row::Opt(Opt::BpmRange)],
+        5 => vec![Row::Heading("TEMPO"), Row::Opt(Opt::BpmRange), Row::Heading("STEMS"), Row::Opt(Opt::CleanStems)],
         6 => vec![
             Row::Heading("SIZE"),
             Row::Opt(Opt::UiScale),
