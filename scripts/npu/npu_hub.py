@@ -10,11 +10,25 @@ import torch
 import transformers
 
 MODEL = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
-# One phone per Snapdragon generation with an NPU worth using, so the app knows where it pays off.
-DEVICES = [hub.Device(d) for d in (sys.argv[1:] or [
-    "Samsung Galaxy S21 (Family)", "Samsung Galaxy A73 5G", "Samsung Galaxy S22 (Family)",
-    "Samsung Galaxy S23 (Family)", "Samsung Galaxy S24 (Family)", "Samsung Galaxy S25", "Samsung Galaxy S26",
-])]
+def every_npu():
+    """One device per Hexagon NPU generation, v68 on (QNN's HTP): a build for each serves every phone, tablet, laptop
+    and board with that generation, so between them they cover every Snapdragon that has one."""
+    picked = {}
+    for d in hub.get_devices():
+        a = d.attributes
+        hexagon = next((x for x in a if x.startswith("hexagon:v")), None)
+        if hexagon and int(hexagon[9:]) >= 68:
+            os_ = next((x for x in a if x.startswith("os:")), "os:?")
+            # The systems the app ships on: phones and tablets, and Windows on Snapdragon laptops.
+            if os_ not in ("os:android", "os:windows"):
+                continue
+            picked.setdefault((hexagon, os_), d)
+    for (h, o), d in sorted(picked.items()):
+        print(f"target {h} {o}: {d.name}")
+    return list(picked.values())
+
+
+DEVICES = [hub.Device(d) for d in sys.argv[1:]] or every_npu()
 # A 30 s piece: 100 mel frames a second; the text side sees the audio's tokens plus the words.
 FRAMES, TOKENS = 3000, 512
 
