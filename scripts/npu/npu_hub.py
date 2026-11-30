@@ -139,13 +139,15 @@ for name, module, shape, arg in parts:
                 print(f"{name} {precision} on {DEVICE.name}: compile submit failed: {e}")
 
 for label, c, DEVICE in jobs:
-    target = c.get_target_model()
-    if target is None:
-        print(f"{label}: compile failed: {c.get_status().message}")
-        continue
-    p = hub.submit_profile_job(target, device=DEVICE, name=f"profile {label}")
-    prof = p.download_profile()
-    s = prof["execution_summary"]
-    print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, "
-          f"peak {s.get('inference_memory_peak_range', ['?'])[-1]} bytes, "
-          f"{prof.get('execution_detail', [{}]) and sum(1 for d in prof['execution_detail'] if d.get('compute_unit') == 'NPU')} ops on the NPU")
+    # One failure is reported and the rest still timed.
+    try:
+        target = c.get_target_model()
+        if target is None:
+            print(f"{label}: compile failed: {c.get_status().message}")
+            continue
+        prof = hub.submit_profile_job(target, device=DEVICE, name=f"profile {label}").download_profile()
+        s = prof["execution_summary"]
+        print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, "
+              f"peak {s.get('inference_memory_peak_range', ['?'])[-1]} bytes")
+    except Exception as e:  # noqa: BLE001
+        print(f"{label}: failed: {e}")
