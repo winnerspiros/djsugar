@@ -172,23 +172,20 @@ fn main() {
         save(&r, &out.join(format!("{name}-menu.png")));
         settings(&mut ui, &mut r, &out, name, &mut faults);
         four(&mut ui, &mut r, &out, name, &mut faults);
-        // Whatever was fading in has finished, so two frames differ only if the new GPU draws differently.
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        ui.render(&mut r);
-        let mut before = pixels(&r);
-        // Still moving (a bar filling, a caret): drawn again until two frames on the same GPU agree.
-        for _ in 0..20 {
+        // The same moment on the old GPU, the new one, the old again: only where the old drew it the same both
+        // times (nothing moving) must the new agree.
+        let mut fresh = Renderer::offscreen(w, h).expect("second renderer");
+        let still = (0..20).find_map(|_| {
             ui.render(&mut r);
-            let now = pixels(&r);
-            if now == before {
-                break;
-            }
-            before = now;
+            let old = pixels(&r);
+            ui.render(&mut fresh);
+            let new = pixels(&fresh);
+            ui.render(&mut r);
             std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        r = Renderer::offscreen(w, h).expect("second renderer");
-        ui.render(&mut r);
-        if pixels(&r) != before {
+            (pixels(&r) == old).then_some(old == new)
+        });
+        r = fresh;
+        if still == Some(false) {
             faults.push(format!("{name}: frame changes when the GPU is recreated, as after leaving the app"));
         }
         typing(&mut ui, &mut r, name, &out, &mut faults);
