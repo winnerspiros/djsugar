@@ -76,8 +76,10 @@ class Audio(torch.nn.Module):
         block = torch.arange(n) // window
         self.register_buffer("mask", torch.where(block[:, None] == block[None, :], 0.0, -1e4))
 
-    def forward(self, mel):
+    def forward(self, mel, keep):
+        """`keep` is 1 for each of the piece's real tokens, 0 for the padding after them: never attended to."""
         m, mel = self.m, mel[0]
+        mask = self.mask + (1.0 - keep) * -1e4
         b, bins, frames = mel.shape
         chunks = frames // self.chunk
         x = mel.view(b, bins, chunks, self.chunk).permute(0, 2, 1, 3).reshape(chunks, 1, bins, self.chunk)
@@ -92,7 +94,7 @@ class Audio(torch.nn.Module):
             a = layer.self_attn
             h = layer.self_attn_layer_norm(x)
             q, k, v = (p(h).view(-1, a.num_heads, a.head_dim).transpose(0, 1) for p in (a.q_proj, a.k_proj, a.v_proj))
-            w = torch.softmax(q @ k.transpose(1, 2) * a.scaling + self.mask, dim=-1)
+            w = torch.softmax(q @ k.transpose(1, 2) * a.scaling + mask, dim=-1)
             x = x + a.out_proj((w @ v).transpose(0, 1).reshape(x.shape[0], -1))
             h = layer.final_layer_norm(x)
             x = x + layer.fc2(layer.activation_fn(layer.fc1(h)))
@@ -118,8 +120,9 @@ audio, text = model.audio_tower, model.language_model
 hidden = text.config.hidden_size
 
 parts = [
-    ("audio encoder", Audio(audio, model.multi_modal_projector), (1, 1, 128, FRAMES), "mel"),
-    ("text decoder", Text(text), (1, TOKENS, hidden), "embeds"),
+    ("audio encoder", Audio(audio, model.multi_modal_projector),
+     {"mel": (1, 1, 128, FRAMES), "keep": (1, FRAMES // 100 * 13)}),
+    ("text decoder", Text(text), {"embeds": (1, TOKENS, hidden)}),
 ]
 import os  # noqa: E402
 
@@ -127,24 +130,25 @@ import numpy as np  # noqa: E402
 
 os.makedirs("dist", exist_ok=True)
 jobs = []
-for name, module, shape, arg in parts:
-    x = torch.randn(shape)
+for name, module, specs in parts:
+    # Real-looking input: random values, the last part of a piece left out.
+    x = tuple(torch.randn(s) if k != "keep" else (torch.arange(s[1]) < s[1] - 26).float()[None] for k, s in specs.items())
     try:
         with torch.no_grad():
             traced = torch.jit.trace(module, x, strict=False)
-            want = module(x).numpy()
+            want = module(*x).numpy()
     except Exception as e:  # noqa: BLE001 - reported and the next part tried
         print(f"{name}: trace failed: {e}")
         continue
     for DEVICE in DEVICES:
         try:
-            c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape},
+            c = hub.submit_compile_job(traced, device=DEVICE, input_specs=specs,
                                        options="--target_runtime precompiled_qnn_onnx", name=f"aligner {name}")
-            jobs.append((name, c, DEVICE, arg, x, want))
+            jobs.append((name, c, DEVICE, specs, x, want))
         except Exception as e:  # noqa: BLE001
             print(f"{name} on {DEVICE.name}: compile submit failed: {e}")
 
-for name, c, DEVICE, arg, x, want in jobs:
+for name, c, DEVICE, specs, x, want in jobs:
     # One failure is reported and the rest still timed.
     label = f"{name} on {DEVICE.name}"
     try:
@@ -156,7 +160,7 @@ for name, c, DEVICE, arg, x, want in jobs:
         system = next(a for a in DEVICE.attributes if a.startswith("os:"))[3:]
         target.download(f"dist/aligner-{name.split()[0]}-{hexagon}-{system}")
         # The NPU's answer to the same input as the model's own, so a build that computes wrong is seen.
-        run = hub.submit_inference_job(target, device=DEVICE, inputs={arg: [x.numpy()]}, profile=True,
+        run = hub.submit_inference_job(target, device=DEVICE, inputs={k: [v.numpy()] for k, v in zip(specs, x)}, profile=True,
                                        name=f"profile {label}")
         got = np.asarray(next(iter(run.download_output_data().values()))[0]).reshape(want.shape)
         err = float(np.abs(got - want).max() / (np.abs(want).max() + 1e-9))
