@@ -454,10 +454,14 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         };
         // The likelier name first; then words a person timed one by one over lines; then those more agree with.
         let rank = |g: &&(usize, &str, String)| (std::cmp::Reverse(g.0), worded(&Some(g.2.clone())), agreed(&g.2));
-        if let Some((n, who, text)) = got.iter().filter(|g| g.2.contains('[')).max_by_key(rank) {
+        // Found by a title alone, or by a loose service, with nobody agreeing: as likely another song's ("2100"
+        // brought Spanish words). Not shown; words written by ear do better than another song's. Itself agrees once.
+        let doubted = |g: &(usize, &str, String)| {
+            (round[g.0].0.is_empty() || LOOSE.contains(&g.1)) && sure.is_none() && agreed(&g.2) < 2
+        };
+        if let Some((n, who, text)) = got.iter().filter(|g| g.2.contains('[') && !doubted(g)).max_by_key(rank) {
             let (a, t) = &round[*n];
-            // Itself is one of those it agrees with.
-            found.unsure = (a.is_empty() || LOOSE.contains(who)) && sure.is_none() && agreed(text) < 2;
+            found.unsure = false;
             let how = if worded(&Some(text.clone())) { "timed by word" } else { "timed" };
             let doubt = if found.unsure { ", unsure" } else { "" };
             let took = began.elapsed().as_millis();
@@ -467,7 +471,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             found.text = Some(text.clone());
             return found;
         }
-        plain = plain.or_else(|| got.first().map(|g| g.2.clone()));
+        plain = plain.or_else(|| got.iter().find(|g| !doubted(g)).map(|g| g.2.clone()));
         seen.extend(got.into_iter().map(|g| g.2));
     }
     if let (Some((a, t)), Some(spotify)) = (names.first(), spotify) {

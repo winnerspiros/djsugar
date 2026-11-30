@@ -354,25 +354,6 @@ jobs:
           name: djsugar-lints
           path: lints.txt
 
-  streaming:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Live YouTube search and download from a clean network
-        run: |
-          mkdir -p yt
-          cargo run --release --locked -p sugar-net --example youtube -- "daft punk around the world" yt 2>&1 | tee yt.log
-          ls -la yt | tee -a yt.log
-          echo '### YouTube live check' >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          tail -20 yt.log >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          ls yt/*.* > /dev/null 2>&1 || { echo "::warning::YouTube download failed, see the log"; }
-
   release:
     if: github.event_name == 'push'
     needs: [android, linux, emulator]

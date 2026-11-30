@@ -196,8 +196,9 @@ pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) 
         }
         keep_going()
     };
-    // At the track's own rate the stems play as each stretch is done, taking over from Spleeter's there.
-    let live = (rate == model_rate && audio.stems().is_some()).then(|| {
+    // The stems play as each stretch is done, taking over from Spleeter's there; at another rate (YouTube's 48 kHz)
+    // brought to the track's on the way, linearly, until the whole is done and properly resampled in the cache.
+    let live = audio.stems().is_some().then(|| {
         let mut info = default_info();
         split_drums(&mut info);
         Arc::new(Stems::separated(info, rate, audio.len(), Quality::High))
@@ -206,16 +207,29 @@ pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) 
     let mut low = Lr4::lowpass(rate as f64, KICK_SPLIT_HZ);
     let mut pending: Vec<StemFrame> = Vec::with_capacity(CHUNK);
     let mut chunk = 0;
+    let step = f64::from(model_rate) / f64::from(rate);
+    let (mut prev, mut seen, mut made) = ([[0.0f32; 2]; 4], 0usize, 0usize);
     let done = |_: usize, parts: [[&[f32]; 2]; 4]| {
         let Some(up) = live.as_ref().filter(|_| given) else { return };
         for i in 0..parts[0][0].len() {
-            let at = |s: usize| [parts[s][0][i], parts[s][1][i]];
-            let (k, h) = split(&mut low, at(0));
-            pending.push([k.map(to_i16), at(1).map(to_i16), at(2).map(to_i16), at(3).map(to_i16), h.map(to_i16)]);
-            if pending.len() == CHUNK {
-                up.fill(chunk, std::mem::replace(&mut pending, Vec::with_capacity(CHUNK)).into_boxed_slice());
-                chunk += 1;
+            let cur: [[f32; 2]; 4] = std::array::from_fn(|s| [parts[s][0][i], parts[s][1][i]]);
+            if seen == 0 {
+                prev = cur;
             }
+            // Every frame at the track's rate that falls between the last model frame and this one.
+            while made < audio.len() && made as f64 * step <= seen as f64 {
+                let f = (made as f64 * step - (seen as f64 - 1.0)).clamp(0.0, 1.0) as f32;
+                let at = |s: usize| std::array::from_fn::<f32, 2, _>(|c| prev[s][c] + (cur[s][c] - prev[s][c]) * f);
+                let (k, h) = split(&mut low, at(0));
+                pending.push([k.map(to_i16), at(1).map(to_i16), at(2).map(to_i16), at(3).map(to_i16), h.map(to_i16)]);
+                made += 1;
+                if pending.len() == CHUNK {
+                    up.fill(chunk, std::mem::replace(&mut pending, Vec::with_capacity(CHUNK)).into_boxed_slice());
+                    chunk += 1;
+                }
+            }
+            prev = cur;
+            seen += 1;
         }
     };
     let Some(stems) = scnet::separate_with(&net, [&l, &r], SCNET_SEGMENT, going, done) else {

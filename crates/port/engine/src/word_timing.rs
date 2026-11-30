@@ -110,7 +110,8 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
 }
 
 /// The tag of lyrics whose times this app has held against the track, so that it doesn't again.
-pub const CHECKED: &str = "[re:DJ Sugar checked]";
+/// Raised when the check grows stricter, so files passed by an older one are heard again.
+pub const CHECKED: &str = "[re:DJ Sugar checked 2]";
 
 /// How far, in seconds, lyrics that came with times may be from the singing and be left as they are.
 const CLOSE: f64 = 0.2;
@@ -236,7 +237,7 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
             }
         }
         // Where the voice is says how far off they are, even in a language the model barely makes out.
-        let voiced = crate::vocals::analyse(path, None, going)
+        let voiced: Option<Vec<Line>> = crate::vocals::analyse(path, None, going)
             .ok()
             .and_then(|levels| by_voice(lines, &levels, crate::vocals::RATE))
             .map(|(speed, offset)| retimed(lines, speed, offset));
@@ -254,7 +255,8 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
         };
         match mend(ear, samples, lines, hear, &|p| told(Stage::Listening(p)))? {
             Some(lines) => Ok(Checked::Mended(lines)),
-            None => Ok(voiced.map_or(Checked::Wrong, Checked::Mended)),
+            // Only lined up with where somebody sings: that says nothing of whether these are the words sung.
+            None => Ok(Checked::Wrong),
         }
     })
 }
