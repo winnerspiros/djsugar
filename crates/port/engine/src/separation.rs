@@ -1,11 +1,11 @@
-//! Stem separation inside DJ Sugar (`crates/separation`), without Python: Spleeter whenever a track loads, so its stems are there within a second or two, starting where
-//! the DJ will play from; HTDemucs when the DJ asks for high-quality stems, kept in the cache. The model files are downloaded to [`models_dir`] the first time they are
-//! needed, through the app's [`set_fetch`]; without them a track simply has no stems on load, and high-quality stems fall back to the Demucs command if it is installed.
+//! Stem separation inside DJ Sugar (`crates/separation`), without Python: Spleeter whenever a track loads, so its
+//! stems are there within a second or two from where the DJ will play; then SCNet in the background, much cleaner,
+//! kept in the cache and taking over once done. Models download to [`models_dir`] when first needed ([`set_fetch`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use djsugar_separation::spleeter;
+use djsugar_separation::{scnet, spleeter};
 
 use crate::dsp::Lr4;
 use crate::stems::{
@@ -18,7 +18,14 @@ pub const SPLEETER: &str = "spleeter-4stems.safetensors";
 
 /// Each model file and its SHA-256, as the `stem-models` release of DJ Sugar
 /// has them (`.github/workflows/stem-models.yml`).
-pub const MODELS: [(&str, &str); 1] = [(SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5")];
+pub const MODELS: [(&str, &str); 2] = [
+    (SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5"),
+    (SCNET, "5312c3be6fb32144d6ff4df9f44c7ec86c31f6a51449953c402874c330adfaaf"),
+];
+/// SCNet's weights (Tong et al. 2024, MIT), from the authors' checkpoint.
+pub const SCNET: &str = "scnet-4stems.safetensors";
+/// Seconds SCNet separates at a time: what it was trained on.
+const SCNET_SEGMENT: f32 = 11.0;
 
 /// Downloads a model file: `(name, sha256, to)`. The app sets it, so the
 /// engine itself never goes online.
@@ -52,9 +59,9 @@ pub(crate) fn model_or_fetch(name: &str, models: &[(&str, &str)]) -> Result<Path
     result.map(|()| path).map_err(|e| format!("couldn't download {name}: {e}"))
 }
 
-/// Has the model that splits tracks on hand, downloading it if it isn't yet.
+/// Has the models that split tracks on hand, downloading them if they aren't yet.
 pub fn fetch() -> Result<(), String> {
-    model_or_fetch(SPLEETER, &MODELS).map(drop)
+    MODELS.iter().try_for_each(|(name, _)| model_or_fetch(name, &MODELS).map(drop))
 }
 
 /// Where the separation models are kept: `DJSUGAR_MODELS`, else `models`
@@ -75,6 +82,17 @@ pub fn model(name: &str) -> Option<PathBuf> {
 /// Whether loaded tracks are separated with Spleeter (Settings › Analysis ›
 /// Stems on load); on unless the app turns it off.
 static ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether SCNet makes cleaner stems after Spleeter's (Settings › Analysis); on unless the app turns it off.
+static HIGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_high_in_background(on: bool) {
+    HIGH.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn high_in_background() -> bool {
+    HIGH.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The most bytes of high-quality stems kept in the cache; 0 keeps all.
 static CACHE_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(DEFAULT_CACHE_LIMIT);
@@ -134,6 +152,66 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
     spleeter::cpu::set_threads((cores / 2).max(1));
     *net = Some(n.clone());
     Ok(n)
+}
+
+/// SCNet, loaded once.
+fn scnet_net() -> Result<Arc<scnet::Net>, String> {
+    static NET: Mutex<Option<Arc<scnet::Net>>> = Mutex::new(None);
+    let mut net = NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(n) = net.as_ref() {
+        return Ok(n.clone());
+    }
+    let bytes = crate::packed::read(&model_or_fetch(SCNET, &MODELS)?)?;
+    let n = Arc::new(scnet::Net::load(&bytes)?);
+    *net = Some(n.clone());
+    Ok(n)
+}
+
+/// Separates the track at `path` with SCNet into the stems cache, then gives the loaded `audio` those stems in
+/// place of Spleeter's. Does nothing if the cache has them already; stops when `keep_going` turns false.
+pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) -> Result<(), String> {
+    use crate::stems::StemSource;
+    if crate::stems::find(path).is_some() || audio.is_empty() {
+        return Ok(());
+    }
+    let dir = crate::cache::stems_dir(path).ok_or("no cache folder")?;
+    let net = scnet_net()?;
+    let began = std::time::Instant::now();
+    let (rate, model_rate) = (audio.sample_rate, djsugar_separation::SAMPLE_RATE);
+    let resample = |x: &[f32], from, to| djsugar_separation::resample(x, from, to);
+    let [mut l, mut r] = channels(audio);
+    if rate != model_rate {
+        (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
+    }
+    let Some(stems) = scnet::separate(&net, [&l, &r], SCNET_SEGMENT, |_, _| keep_going()) else {
+        return Ok(());
+    };
+    drop((l, r));
+    // Written aside and moved in whole, so a half-written separation is never taken for one.
+    let part = dir.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+    for (name, [sl, sr]) in scnet::STEMS.iter().zip(stems) {
+        let (sl, sr) = if rate == model_rate {
+            (sl, sr)
+        } else {
+            let fit = |x: &[f32]| -> Result<Vec<f32>, String> {
+                let mut y = resample(x, model_rate, rate)?;
+                y.resize(audio.len(), 0.0);
+                Ok(y)
+            };
+            (fit(&sl)?, fit(&sr)?)
+        };
+        crate::recorder::write_flac(&part.join(format!("{name}.flac")), rate, &sl, &sr).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&part, &dir).map_err(|e| e.to_string())?;
+    let secs = audio.len() as f64 / f64::from(rate);
+    crate::note(&format!("scnet: {secs:.0} s of track separated in {:.0} s", began.elapsed().as_secs_f64()));
+    let Some(source @ StemSource::Files(_)) = crate::stems::find(path) else {
+        return Err("the separated stems went missing".into());
+    };
+    crate::loader::load_stems(audio, &source, keep_going)
 }
 
 /// The track's channels, whole.

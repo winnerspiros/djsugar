@@ -48,11 +48,22 @@ pub fn open(make: impl FnOnce(Format) -> Engine) -> Result<(Stream, Format), Err
     drop(probe);
 
     let mut engine = make(Format { rate: rate as u32, burst, buffer: burst * 2 });
+    let mut seen_runs = 0;
     let stream = builder(sharing)?
         .sample_rate(rate)
-        .data_callback(Box::new(move |_, data, frames| {
+        .data_callback(Box::new(move |stream, data, frames| {
             let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * 2) };
             engine.process(out);
+            // Underruns mean the buffer is too small for this phone: one burst more each time, up to what the
+            // stream holds (Android's own advice), so latency stays as low as the device allows.
+            let runs = stream.x_run_count();
+            if runs > seen_runs {
+                seen_runs = runs;
+                let now = stream.buffer_size_in_frames();
+                if now + (burst as i32) <= stream.buffer_capacity_in_frames() {
+                    let _ = stream.set_buffer_size_in_frames(now + burst as i32);
+                }
+            }
             AudioCallbackResult::Continue
         }))
         .open_stream()

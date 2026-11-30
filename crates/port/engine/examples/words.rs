@@ -14,9 +14,16 @@ fn main() {
         Some(lyrics) => {
             let words: Vec<String> =
                 std::fs::read_to_string(lyrics).expect("lyrics").split_whitespace().map(str::to_owned).collect();
-            let times = djsugar_engine::aligner::times(&sound, None, 1.0, &words, &|| true, &|_| ())
-                .expect("place")
-                .expect("the aligner can be used");
+            let place = || {
+                djsugar_engine::aligner::times(&sound, None, 1.0, &words, &|| true, &|_| ())
+                    .expect("place")
+                    .expect("the aligner can be used")
+            };
+            let times = place();
+            // Again, as for the next song: the aligner is kept loaded.
+            let again = Instant::now();
+            assert_eq!(place(), times);
+            eprintln!("first {:.1}s, again {:.1}s", (again - t).as_secs_f32(), again.elapsed().as_secs_f32());
             words.into_iter().zip(times).filter_map(|(w, t)| t.map(|(s, e)| (s, e, w))).collect()
         }
         None => djsugar_engine::aligner::write_down(&sound, None, 1.0, &|| true, &|p| eprint!("\r{p:3}%"))

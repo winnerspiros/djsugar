@@ -52,6 +52,9 @@ const PLAYSTATION: Client = client(
 );
 
 /// Who to ask for audio, in order.
+/// The index in [`PLAYER_CLIENTS`] of the client whose links last gave a file.
+static WON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub const PLAYER_CLIENTS: [Client; 8] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
@@ -431,13 +434,21 @@ impl YouTube {
         let cookies = self.account.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         // Nobody asks first. Where that is refused a signed in account asks, whatever the pacing: it is not
         // what gets flagged.
-        let asked = PLAYER_CLIENTS.iter().filter(|_| !self.resting()).map(|c| (c, false));
+        // The client that last got a file goes first: the ones before it are mostly refused alike again.
+        let won = WON.load(std::sync::atomic::Ordering::Relaxed).min(PLAYER_CLIENTS.len() - 1);
+        let order = std::iter::once(won).chain((0..PLAYER_CLIENTS.len()).filter(move |&i| i != won));
+        let asked = order.filter(|_| !self.resting()).map(|i| (&PLAYER_CLIENTS[i], false));
         let asked = asked.chain(SIGNED_CLIENTS.iter().filter(|_| !cookies.is_empty()).map(|c| (c, true)));
         {
             let mut player: Option<Result<crate::cipher::Player>> = None;
             for (c, signed) in asked {
                 let sts = if c.js {
-                    match player.get_or_insert_with(crate::cipher::load) {
+                    let loading = player.is_none().then(Instant::now);
+                    let p = player.get_or_insert_with(crate::cipher::load);
+                    if let Some(at) = loading {
+                        crate::note(&format!("youtube: player script in {} ms", at.elapsed().as_millis()));
+                    }
+                    match p {
                         Ok(p) => Some(p.sts),
                         Err(e) => {
                             last = Error::Refused(format!("player script: {e}"));
@@ -447,6 +458,7 @@ impl YouTube {
                 } else {
                     None
                 };
+                let asked_at = Instant::now();
                 let mut body = json!({
                     "videoId": video,
                     "contentCheckOk": true,
@@ -510,8 +522,18 @@ impl YouTube {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(video.to_owned(), link);
                 }
+                crate::note(&format!(
+                    "youtube {video} as {}: answered and unlocked in {} ms",
+                    c.name,
+                    asked_at.elapsed().as_millis()
+                ));
                 match formats.and_then(|f| take(f, c.agent)) {
-                    Ok(t) => return Ok(t),
+                    Ok(t) => {
+                        if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
+                            WON.store(i, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        return Ok(t);
+                    }
                     Err(Error::Stopped) => return Err(Error::Stopped),
                     Err(e) => {
                         crate::note(&format!("youtube {video} as {}: {e}", c.name));

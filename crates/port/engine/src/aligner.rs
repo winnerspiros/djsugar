@@ -113,13 +113,7 @@ pub fn times(
     }
     let japanese = all.chars().any(|c| matches!(u32::from(c), 0x3040..=0x30FF));
     let language = if japanese { "Japanese" } else { "" };
-    let began = std::time::Instant::now();
-    let ear = load_aligner(&model)?;
-    crate::note(&format!(
-        "aligner: loaded in {} ms, {} s of singing",
-        began.elapsed().as_millis(),
-        sung.sound.len() / RATE as usize
-    ));
+    crate::note(&format!("aligner: {} s of singing", sung.sound.len() / RATE as usize));
     told(5);
     // Piece by piece: each is given its share of the words left and more, and keeps those placed before its
     // crowded end; the next begins where the last kept word ends.
@@ -134,7 +128,7 @@ pub fn times(
         let share = (left as f64 * (to - from) as f64 / (len - from).max(1) as f64 * SHARE).ceil() as usize;
         let given = if last { left } else { left.min(share + SPARE) };
         let at = std::time::Instant::now();
-        let Some(times) = place(&ear, &sung.sound[from..to], &words[next..next + given], language, going)? else {
+        let Some(times) = place(&model, &sung.sound[from..to], &words[next..next + given], language, going)? else {
             return Ok(None);
         };
         crate::note(&format!(
@@ -164,14 +158,91 @@ fn threads() -> usize {
     Plan::for_device(&djsugar_asr::device::Device::probe()).threads
 }
 
-fn load_aligner(model: &std::path::Path) -> Result<Aligner, String> {
-    djsugar_asr::on_thread_start(crate::background::lower_priority);
-    std::panic::catch_unwind(|| Aligner::load(model, threads())).map_err(|_| "the aligner crashed")?
+/// A piece to place: its sound, the aligner's words, and where to send each word's (start, end).
+type Ask = (Vec<f32>, Vec<String>, std::sync::mpsc::Sender<Result<Vec<(f64, f64)>, String>>);
+
+/// How long the loaded aligner waits for the next song before letting its memory go.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The aligner's own thread, which loads the model once and keeps it between songs: loading takes seconds, and
+/// the model can't move between threads. Started on first use, gone after [`KEPT`] idle.
+static EAR: std::sync::Mutex<Option<std::sync::mpsc::Sender<Ask>>> = std::sync::Mutex::new(None);
+
+fn ear() -> std::sync::MutexGuard<'static, Option<std::sync::mpsc::Sender<Ask>>> {
+    EAR.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Places `pieces` in `sound` on the aligner's thread, starting it if need be.
+fn align(model: &std::path::Path, sound: &[f32], pieces: Vec<String>) -> Result<Vec<(f64, f64)>, String> {
+    let (give, got) = std::sync::mpsc::channel();
+    let mut ask: Ask = (sound.to_vec(), pieces, give);
+    for _ in 0..2 {
+        let mut slot = ear();
+        let sender = slot.get_or_insert_with(|| start_ear(model.to_owned()));
+        match sender.send(ask) {
+            Ok(()) => {
+                drop(slot);
+                return got.recv().map_err(|_| "the aligner stopped".to_owned())?;
+            }
+            // The thread had just let go: start another.
+            Err(std::sync::mpsc::SendError(back)) => {
+                ask = back;
+                *slot = None;
+            }
+        }
+    }
+    Err("the aligner would not start".into())
+}
+
+fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
+    let (give, asks) = std::sync::mpsc::channel::<Ask>();
+    let spawned = std::thread::Builder::new().name("aligner".into()).spawn(move || {
+        crate::background::lower_priority();
+        djsugar_asr::on_thread_start(crate::background::lower_priority);
+        let began = std::time::Instant::now();
+        let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads()))
+            .map_err(|_| "the aligner crashed".to_owned())
+            .and_then(|r| r);
+        crate::note(&format!("aligner: loaded in {} ms, kept for the next song", began.elapsed().as_millis()));
+        loop {
+            let ask = match asks.recv_timeout(KEPT) {
+                Ok(ask) => ask,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Gone from the slot before the last look, so nothing is asked of a thread that has left.
+                    let mut slot = ear();
+                    match asks.try_recv() {
+                        Ok(ask) => ask,
+                        Err(_) => {
+                            *slot = None;
+                            return;
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            let (sound, pieces, answer) = ask;
+            let placed = match &loaded {
+                Ok(ear) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ear.align(&sound, &pieces)))
+                    .map(|p| p.iter().map(|w| (w.start, w.end)).collect())
+                    .map_err(|_| "the aligner crashed".to_owned()),
+                Err(e) => Err(e.clone()),
+            };
+            let _ = answer.send(placed);
+            if loaded.is_err() {
+                *ear() = None;
+                return;
+            }
+        }
+    });
+    if spawned.is_err() {
+        crate::note("aligner: no thread to run on");
+    }
+    give
 }
 
 /// Each of `words`' (start, end) in `sound`, in seconds; None in all when the aligner gave out or was stopped.
 fn place(
-    ear: &Aligner,
+    model: &std::path::Path,
     sound: &[f32],
     words: &[String],
     language: &str,
@@ -189,16 +260,15 @@ fn place(
     if pieces.is_empty() || !going() {
         return Ok(None);
     }
-    let placed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ear.align(sound, &pieces)))
-        .map_err(|_| "the aligner crashed")?;
-    if placed.len() != pieces.len() || !going() {
+    let placed = align(model, sound, pieces)?;
+    if placed.len() != owner.len() || !going() {
         return Ok(None);
     }
     let mut out: Times = vec![None; words.len()];
-    for (p, &i) in placed.iter().zip(&owner) {
+    for (&(start, end), &i) in placed.iter().zip(&owner) {
         out[i] = Some(match out[i] {
-            Some((s, e)) => (s.min(p.start), e.max(p.end)),
-            None => (p.start, p.end.max(p.start)),
+            Some((s, e)) => (s.min(start), e.max(end)),
+            None => (start, end.max(start)),
         });
     }
     Ok(Some(out))
@@ -319,7 +389,6 @@ pub fn write_down(
     if said.iter().any(|t| !t.text.is_empty() && (!known(&t.language) || !covers(&t.text))) {
         return Ok(None);
     }
-    let ear = load_aligner(&model)?;
     let mut out = Vec::new();
     for (n, (piece, heard)) in pieces.iter().zip(&said).enumerate() {
         let words = written(&heard.text, &heard.language);
@@ -327,7 +396,7 @@ pub fn write_down(
             continue;
         }
         let plain: Vec<String> = words.iter().map(|w| w.trim().to_owned()).collect();
-        let Some(times) = place(&ear, &sung.sound[piece.clone()], &plain, &heard.language, going)? else {
+        let Some(times) = place(&model, &sung.sound[piece.clone()], &plain, &heard.language, going)? else {
             return Ok(None);
         };
         let offset = piece.start as f64 / RATE;

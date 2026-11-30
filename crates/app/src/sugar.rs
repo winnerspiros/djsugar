@@ -248,6 +248,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     picker(p, s, w, h);
     tour(p, s, w, h);
     toast(p, s, w, h);
+    getting(p, w, h);
     pulled(p, s);
     carried(p, s);
     track_menu(p, s, w, h);
@@ -3124,4 +3125,21 @@ fn knob(p: &mut Painter, s: &mut State, r: Rect, v: f32, colour: u32, label: &st
 /// A count of tracks in words.
 fn tracks(n: usize) -> String {
     if n == 1 { "1 track".to_string() } else { format!("{n} tracks") }
+}
+
+/// A model on its way down: what for, how far, as a bar at the foot of the screen.
+fn getting(p: &mut Painter, w: f32, h: f32) {
+    let Some((what, done, all)) = crate::models::getting() else { return };
+    let mb = |b: u64| b >> 20;
+    let label = match (done * 100).checked_div(all) {
+        Some(pc) => format!("Downloading {what}: {pc}% of {} MB", mb(all)),
+        None => format!("Downloading {what}: {} MB", mb(done)),
+    };
+    let (bw, bh) = ((w - 32.0).min(420.0), 44.0);
+    let (x, y) = ((w - bw) * 0.5, h - bh - 24.0);
+    p.rect(x, y, bw, bh, 8.0, theme::PANEL);
+    p.text_in(x + 12.0, y + 18.0, bw - 24.0, SMALL, &label);
+    p.rect(x + 12.0, y + bh - 14.0, bw - 24.0, 4.0, 2.0, theme::RAISED);
+    let f = if all > 0 { done as f32 / all as f32 } else { 0.0 };
+    p.rect(x + 12.0, y + bh - 14.0, (bw - 24.0) * f.clamp(0.0, 1.0), 4.0, 2.0, ACCENT);
 }

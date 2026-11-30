@@ -45,6 +45,7 @@ pub enum Opt {
     SkipNonMusic,
     VinylStop,
     Stems,
+    CleanStems,
     LyricsByEar,
 }
 
@@ -95,7 +96,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 41] = [
+pub const OPTIONS: [Spec; 42] = [
     Spec {
         opt: Opt::RateRange,
         key: "rate_range",
@@ -417,6 +418,14 @@ pub const OPTIONS: [Spec; 41] = [
         default: 1,
     },
     Spec {
+        opt: Opt::CleanStems,
+        key: "clean_stems",
+        title: "Clean stems",
+        detail: "After the quick split, the track is split again with less bleed between stems, kept for next time.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
         opt: Opt::LyricsByEar,
         key: "lyrics_by_ear",
         title: "Lyrics by ear",
@@ -503,6 +512,7 @@ pub fn page(
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),
             Row::Opt(Opt::Stems),
+            Row::Opt(Opt::CleanStems),
             Row::Heading("LAYOUT"),
             Row::Opt(Opt::FourDecks),
             Row::Heading("TEMPO AND KEY ON LOAD"),

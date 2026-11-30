@@ -12,5 +12,7 @@ realfft = "3.5"
 matrixmultiply = { version = "0.3", features = ["std"] }
 safetensors = "0.7"
 half = "2"
+rayon = "1"
+djsugar-asr = { path = "../../asr" }
 
 [lints]

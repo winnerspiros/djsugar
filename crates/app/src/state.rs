@@ -1197,6 +1197,7 @@ impl State {
         s.send_phones();
         s.send(Command::VinylStop(s.settings.on(crate::settings::Opt::VinylStop)));
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
+        djsugar_engine::separation::set_high_in_background(s.settings.on(crate::settings::Opt::CleanStems));
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
     }
@@ -1241,6 +1242,7 @@ impl State {
             || self.toast.as_ref().is_some_and(|t| t.1.elapsed() < TOAST)
             || self.hub.busy()
             || self.hearing.is_some()
+            || crate::models::getting().is_some()
             || self.settling()
     }
 
@@ -2956,6 +2958,7 @@ impl State {
             Opt::CueMix | Opt::SplitCue | Opt::Ducking | Opt::DuckDepth => self.send_phones(),
             Opt::VinylStop => self.send(Command::VinylStop(v != 0)),
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
+            Opt::CleanStems => djsugar_engine::separation::set_high_in_background(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {

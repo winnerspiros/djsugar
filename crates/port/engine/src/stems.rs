@@ -19,7 +19,7 @@ use symphonia::core::meta::MetadataOptions;
 /// Stems per track, as in NI's stem format.
 pub const MAX_STEMS: usize = 5;
 
-/// Stems in an NI STEM file or a Demucs separation.
+/// Stems in an NI STEM file or an SCNet separation.
 const FILE_STEMS: usize = 4;
 
 /// Where a drums stem splits into kick (below) and hi-hats (above, with the
@@ -57,7 +57,7 @@ pub(crate) type StemFrame = [[i16; 2]; MAX_STEMS];
 pub enum Quality {
     /// Spleeter, when the track was loaded: quick, with some bleed.
     Fast,
-    /// HTDemucs (or an NI STEM file): kept in the cache.
+    /// SCNet (or an NI STEM file): kept in the cache.
     High,
 }
 
