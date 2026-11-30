@@ -5,6 +5,7 @@
 pub mod aligner;
 pub mod device;
 pub mod features;
+pub mod gpu;
 pub mod linear;
 pub mod model;
 pub mod quant;

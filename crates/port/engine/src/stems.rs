@@ -231,16 +231,14 @@ impl Stems {
     /// stems aren't separated yet. Stems from an NI file play as their sum.
     #[inline]
     pub fn mix(&self, i: usize, gains: &[f32; MAX_STEMS], original: impl FnOnce() -> [f32; 2]) -> [f32; 2] {
-        match self.ready_upgrade() {
-            Some(up) => up.mix_blend(None, 0.0, i, gains, original),
-            None => self.mix_blend(None, 0.0, i, gains, original),
-        }
+        self.mix_blend(self.ready_upgrade(), 1.0, i, gains, original)
     }
 
-    /// The better stems that take over from these, once they are complete.
+    /// The better stems that take over from these, as soon as they have any: where they aren't made yet, these
+    /// play on (see [`Stems::mix_blend`]).
     #[inline]
     pub(crate) fn ready_upgrade(&self) -> Option<&Stems> {
-        self.upgrade.get().filter(|u| u.is_complete()).map(|u| &**u)
+        self.upgrade.get().filter(|u| u.decoded() > 0).map(|u| &**u)
     }
 
     #[inline]
@@ -265,7 +263,7 @@ impl Stems {
         gains: &[f32; MAX_STEMS],
         original: impl FnOnce() -> [f32; 2],
     ) -> [f32; 2] {
-        let (up, w) = match up {
+        let (up, w) = match up.filter(|u| u.frame_at(i).is_some()) {
             Some(u) if w >= 1.0 => return u.mix_blend(None, 0.0, i, gains, original),
             Some(u) if w > 0.0 => (Some(u), w),
             _ => (None, 0.0),
@@ -333,7 +331,7 @@ impl Stems {
             }
             [out[0] / 32_768.0, out[1] / 32_768.0]
         };
-        match up {
+        match up.filter(|u| u.frame_at(i).is_some()) {
             Some(u) if w >= 1.0 => sum(u.frame_at(i)),
             Some(u) if w > 0.0 => {
                 let (a, b) = (sum(self.frame_at(i)), sum(u.frame_at(i)));
@@ -758,6 +756,25 @@ mod tests {
         assert_eq!(info[0].name, "A");
         assert_eq!(info[0].color, 0x010203);
         assert!(find_box(&mut cur, &[b"moov", b"trak"]).is_none());
+    }
+
+    #[test]
+    fn upgrade_plays_where_it_is_made() {
+        let info = || {
+            let mut i = default_info();
+            split_drums(&mut i);
+            i
+        };
+        let fast = Stems::separated(info(), 44_100, 3 * CHUNK, Quality::Fast);
+        (0..3).for_each(|k| fast.fill(k, vec![[[1000, 1000]; MAX_STEMS]; CHUNK].into_boxed_slice()));
+        fast.finish();
+        let up = Arc::new(Stems::separated(info(), 44_100, 3 * CHUNK, Quality::High));
+        assert!(fast.set_upgrade(up.clone()));
+        assert!(fast.ready_upgrade().is_none());
+        up.fill(0, vec![[[2000, 2000]; MAX_STEMS]; CHUNK].into_boxed_slice());
+        let cut = |i| fast.mix(i, &[0.0; MAX_STEMS], || [0.0; 2])[0];
+        assert!((cut(10) + 5.0 * 2000.0 / 32_768.0).abs() < 1e-6, "made: the upgrade plays");
+        assert!((cut(CHUNK + 10) + 5.0 * 1000.0 / 32_768.0).abs() < 1e-6, "not yet: the first stems do");
     }
 
     #[test]

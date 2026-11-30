@@ -213,11 +213,26 @@ pub fn file(path: PathBuf, title: &str, artist: &str, folder: &str) -> Entry {
 const NOT_MUSIC: [&str; 9] =
     ["Android", "Ringtones", "Notifications", "Alarms", "Recordings", "Podcasts", "DCIM", "Pictures", "Screenshots"];
 
-pub fn scan(roots: &[PathBuf]) -> Vec<Entry> {
+/// Folders deep with no audio in them or above them that are still looked in: music sits a few folders down
+/// (artist, album, disc); deeper than that without a sound file is an app's or a game's data.
+const DRY: u8 = 5;
+
+#[cfg(test)]
+fn scan(roots: &[PathBuf]) -> Vec<Entry> {
+    scan_until(roots, None)
+}
+
+/// As [`scan`], stopping at `until` with what it has found by then.
+pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<Entry> {
     let mut out = Vec::new();
-    let mut stack: Vec<PathBuf> = roots.to_vec();
+    // Each folder with how many folders above it, up to the last that had audio, had none.
+    let mut stack: Vec<(PathBuf, u8)> = roots.iter().map(|r| (r.clone(), 0)).collect();
     let (began, mut told, mut folders) = (std::time::Instant::now(), std::time::Instant::now(), 0usize);
-    while let Some(dir) = stack.pop() {
+    while let Some((dir, dry)) = stack.pop() {
+        if until.is_some_and(|u| std::time::Instant::now() >= u) {
+            crate::log::note(&format!("scan: stopped after {folders} folders, {} left unread", stack.len() + 1));
+            break;
+        }
         folders += 1;
         // A walk that takes long says where it is, so a folder that holds it up shows in the log.
         if told.elapsed().as_secs() >= 5 {
@@ -227,6 +242,7 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Entry> {
         }
         let at = std::time::Instant::now();
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let (had, deeper) = (out.len(), stack.len());
         for e in rd.flatten() {
             let p = e.path();
             let Ok(kind) = e.file_type() else { continue };
@@ -234,7 +250,7 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Entry> {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 if !name.starts_with('.') && !NOT_MUSIC.contains(&&*name) {
-                    stack.push(p);
+                    stack.push((p, dry + 1));
                 }
                 continue;
             }
@@ -245,6 +261,12 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Entry> {
             let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let folder = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             out.push(Entry::new(Source::File(p.into()), &title, &folder));
+        }
+        // Audio here starts the count again below; too deep and dry, the folders below are left.
+        if out.len() > had {
+            stack[deeper..].iter_mut().for_each(|(_, d)| *d = 1);
+        } else if dry + 1 > DRY {
+            stack.truncate(deeper);
         }
         if at.elapsed().as_secs() >= 2 {
             crate::log::note(&format!("scan: {} took {} ms", dir.display(), at.elapsed().as_millis()));
@@ -303,5 +325,21 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(names.contains(&"b"));
+    }
+
+    #[test]
+    fn scan_leaves_deep_folders_with_no_audio() {
+        let root = std::env::temp_dir().join(format!("djsugar-deep-{}", std::process::id()));
+        let game = root.join("Download/game/content/stadiums/a/model/bg/tex");
+        let album = root.join("Music/Artist/Album/CD1/extra/more/still");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&album).unwrap();
+        for f in [game.join("x.mp3"), root.join("Music/Artist/Album/CD1/a.mp3"), album.join("b.mp3")] {
+            std::fs::write(f, b"").unwrap();
+        }
+        let found = scan(std::slice::from_ref(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        let names: Vec<_> = found.iter().map(|e| &*e.title).collect();
+        assert_eq!(names, ["a", "b"]);
     }
 }

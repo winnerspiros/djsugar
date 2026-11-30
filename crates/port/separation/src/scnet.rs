@@ -751,6 +751,18 @@ pub fn separate(
     segment: f32,
     going: impl Fn(usize, usize) -> bool,
 ) -> Option<[[Vec<f32>; 2]; 4]> {
+    separate_with(net, mix, segment, going, |_, _| {})
+}
+
+/// As [`separate`], handing `done` each stretch as it is final: its start and the stems there, so they can play
+/// while the rest is still separated.
+pub fn separate_with(
+    net: &Net,
+    mix: [&[f32]; 2],
+    segment: f32,
+    going: impl Fn(usize, usize) -> bool,
+    mut done: impl FnMut(usize, [[&[f32]; 2]; 4]),
+) -> Option<[[Vec<f32>; 2]; 4]> {
     let len = mix[0].len();
     let seg = ((segment * crate::SAMPLE_RATE as f32) as usize).min(len.max(1));
     // A quarter overlapping: a fifth less work than the authors' half, for 0.05 dB.
@@ -760,9 +772,11 @@ pub fn separate(
     let mut out: [[Vec<f32>; 2]; 4] = std::array::from_fn(|_| [vec![0.0; len], vec![0.0; len]]);
     let mut total = vec![0.0f32; len];
     let pieces = (0..len).step_by(step).count();
+    let mut fixed = 0;
     for (n, at) in (0..len).step_by(step).enumerate() {
         let to = (at + seg).min(len);
         // Too short for the transform's mirrored ends: covered by the piece before.
+        let last = to == len || (at + step < len && (at + step + seg).min(len) - (at + step) <= NFFT);
         if to - at <= NFFT && at > 0 {
             break;
         }
@@ -777,16 +791,20 @@ pub fn separate(
         for i in 0..to - at {
             total[at + i] += weight[i];
         }
+        // No later piece reaches before the next one's start.
+        let upto = if last { len } else { (at + step).min(len) };
+        for stem in &mut out {
+            for ch in stem {
+                ch[fixed..upto].iter_mut().zip(&total[fixed..upto]).for_each(|(v, w)| *v /= w.max(f32::MIN_POSITIVE));
+            }
+        }
+        done(fixed, std::array::from_fn(|s| [&out[s][0][fixed..upto], &out[s][1][fixed..upto]]));
+        fixed = upto;
         if !going(n + 1, pieces) {
             return None;
         }
-        if to == len {
+        if last {
             break;
-        }
-    }
-    for stem in &mut out {
-        for ch in stem {
-            ch.iter_mut().zip(&total).for_each(|(v, w)| *v /= w.max(f32::MIN_POSITIVE));
         }
     }
     Some(out)

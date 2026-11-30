@@ -1223,6 +1223,7 @@ dependencies = [
  "rten-gemm",
  "rten-tensor",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]

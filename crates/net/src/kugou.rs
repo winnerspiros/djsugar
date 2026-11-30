@@ -20,7 +20,7 @@ pub fn find(artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
         &format!("http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={q}&page=1&pagesize=10"),
         SITE,
     )?;
-    let Some(hash) = pick(&hits, seconds) else { return Ok(None) };
+    let Some(hash) = pick(&hits, title, seconds) else { return Ok(None) };
     let sent = get_from(&format!("https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&hash={hash}"), SITE)?;
     let Some((id, key)) = best(&sent) else { return Ok(None) };
     let sent = |fmt: &str| {
@@ -43,9 +43,10 @@ pub fn find(artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
 }
 
 /// The first hit whose length is the track's, or the first of all when the length is unknown.
-fn pick(v: &Value, seconds: f64) -> Option<&str> {
+fn pick<'a>(v: &'a Value, title: &str, seconds: f64) -> Option<&'a str> {
     let near = |h: &&Value| seconds <= 0.0 || h["duration"].as_f64().is_some_and(|s| (s - seconds).abs() <= SLACK);
-    v["data"]["info"].as_array()?.iter().find(near)?["hash"]
+    let named = |h: &&Value| h["songname"].as_str().is_some_and(|n| crate::netease::named(n, title));
+    v["data"]["info"].as_array()?.iter().filter(named).find(near)?["hash"]
         .as_str()
         .filter(|h| h.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
@@ -64,10 +65,10 @@ mod tests {
 
     #[test]
     fn picks_by_length_and_takes_the_best_rated_lyrics() {
-        let v = serde_json::json!({"data": {"info": [{"hash": "aa11", "duration": 234}, {"hash": "bb22", "duration": 320}]}});
-        assert_eq!(pick(&v, 321.0), Some("bb22"));
-        assert_eq!(pick(&v, 0.0), Some("aa11"));
-        assert_eq!(pick(&v, 100.0), None);
+        let v = serde_json::json!({"data": {"info": [{"hash": "aa11", "songname": "X", "duration": 234}, {"hash": "bb22", "songname": "X", "duration": 320}, {"hash": "cc33", "songname": "Y", "duration": 100}]}});
+        assert_eq!(pick(&v, "x", 321.0), Some("bb22"));
+        assert_eq!(pick(&v, "x", 0.0), Some("aa11"));
+        assert_eq!(pick(&v, "x", 100.0), None);
         let sent = serde_json::json!({"candidates": [
             {"id": "7", "accesskey": "K1", "score": 40}, {"id": "9", "accesskey": "K2", "score": 60}]});
         assert_eq!(best(&sent), Some(("9".to_string(), "K2")));

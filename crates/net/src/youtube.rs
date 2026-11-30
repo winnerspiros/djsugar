@@ -441,7 +441,17 @@ impl YouTube {
         let asked = asked.chain(SIGNED_CLIENTS.iter().filter(|_| !cookies.is_empty()).map(|c| (c, true)));
         {
             let mut player: Option<Result<crate::cipher::Player>> = None;
+            // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
+            // without the advert answers at once; still held when none does, they are taken once it would end.
+            let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
             for (c, signed) in asked {
+                if let Some((f, ..)) = &held
+                    && f.first()
+                        .and_then(|f| f.ready)
+                        .is_none_or(|at| at <= Instant::now() + Duration::from_millis(500))
+                {
+                    break;
+                }
                 let sts = if c.js {
                     let loading = player.is_none().then(Instant::now);
                     let p = player.get_or_insert_with(crate::cipher::load);
@@ -527,6 +537,15 @@ impl YouTube {
                     c.name,
                     asked_at.elapsed().as_millis()
                 ));
+                let formats = match formats {
+                    Ok(f) if held.is_none() && f.first().is_some_and(|f| f.ready.is_some()) => {
+                        let wait = f[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
+                        crate::note(&format!("youtube {video} as {}: an advert ahead, {wait} ms; asking on", c.name));
+                        held = Some((f, c, signed));
+                        continue;
+                    }
+                    f => f,
+                };
                 match formats.and_then(|f| take(f, c.agent)) {
                     Ok(t) => {
                         if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
@@ -539,6 +558,18 @@ impl YouTube {
                         crate::note(&format!("youtube {video} as {}: {e}", c.name));
                         last = e;
                     }
+                }
+            }
+            if let Some((f, c, signed)) = held {
+                match take(f, c.agent) {
+                    Ok(t) => {
+                        if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
+                            WON.store(i, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        return Ok(t);
+                    }
+                    Err(Error::Stopped) => return Err(Error::Stopped),
+                    Err(e) => last = e,
                 }
             }
             // Every client refused: back off before asking again.

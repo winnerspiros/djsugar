@@ -437,9 +437,12 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         let round = &round[..];
         let mut got = taken(answers, until).unwrap_or_default();
         got.retain(|(_, who, text)| fits(who, text));
+        // Services that agree, each once: one service asked under two names gives its one answer twice.
         let agreed = |text: &str| {
-            let all = got.iter().map(|g| &g.2).chain(seen.iter());
-            all.filter(|other| alike(text, other) >= SAME).count()
+            let mut who: Vec<&str> = got.iter().filter(|g| alike(text, &g.2) >= SAME).map(|g| g.1).collect();
+            who.sort_unstable();
+            who.dedup();
+            who.len() + seen.iter().filter(|other| alike(text, other) >= SAME).count()
         };
         // The likelier name first; then words a person timed one by one over lines; then those more agree with.
         let rank = |g: &&(usize, &str, String)| (std::cmp::Reverse(g.0), worded(&Some(g.2.clone())), agreed(&g.2));

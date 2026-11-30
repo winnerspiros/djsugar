@@ -1955,15 +1955,20 @@ impl State {
             // Whatever happens, the scan is answered, so a refresh waiting on it ends.
             // Each place on its own: a card or mount that never answers holds up only itself, not the refresh.
             let (give, got) = std::sync::mpsc::channel();
+            // Each walk stops by itself in time and answers with what it has; the wait after is for a mount whose
+            // reads hang, which is then let go.
+            let stop = began + SCAN_WAIT;
             for root in &roots {
                 let (give, root) = (give.clone(), root.clone());
                 std::thread::spawn(move || {
-                    let found = std::panic::catch_unwind(|| library::scan(std::slice::from_ref(&root)));
+                    djsugar_engine::background::lower_priority();
+                    let found =
+                        std::panic::catch_unwind(|| library::scan_until(std::slice::from_ref(&root), Some(stop)));
                     let _ = give.send((root, found.unwrap_or_default()));
                 });
             }
             drop(give);
-            let until = began + SCAN_WAIT;
+            let until = stop + std::time::Duration::from_secs(5);
             let mut found = Vec::new();
             let mut left = roots.len();
             while left > 0 {

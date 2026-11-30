@@ -384,7 +384,7 @@ fn conv(k: &Kernel, l: &Linear, x: &[f32], h: usize, w: usize, c: usize, s: &mut
 impl Encoder {
     pub fn load(k: &Kernel, src: &mut Source, cfg: &Config) -> Result<Self, String> {
         let p = "thinker.audio_tower";
-        let mut lin = |name: String| src.linear(&name).map(|l| l.ready(k, false));
+        let mut lin = |name: String| src.linear(&name).map(|l| l.on_gpu(k));
         let convs = [lin(format!("{p}.conv2d1"))?, lin(format!("{p}.conv2d2"))?, lin(format!("{p}.conv2d3"))?];
         let conv_out = lin(format!("{p}.conv_out"))?;
         let layers = (0..cfg.enc_layers)
@@ -397,11 +397,11 @@ impl Encoder {
                         src.linear(&format!("{l}.self_attn.k_proj"))?,
                         src.linear(&format!("{l}.self_attn.v_proj"))?,
                     ])
-                    .ready(k, false),
-                    out: src.linear(&format!("{l}.self_attn.out_proj"))?.ready(k, false),
+                    .on_gpu(k),
+                    out: src.linear(&format!("{l}.self_attn.out_proj"))?.on_gpu(k),
                     ln2: Norm::layer(src, &format!("{l}.final_layer_norm"))?,
-                    fc1: src.linear(&format!("{l}.fc1"))?.ready(k, false),
-                    fc2: src.linear(&format!("{l}.fc2"))?.ready(k, false),
+                    fc1: src.linear(&format!("{l}.fc1"))?.on_gpu(k),
+                    fc2: src.linear(&format!("{l}.fc2"))?.on_gpu(k),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -410,8 +410,8 @@ impl Encoder {
             conv_out,
             layers,
             ln_post: Norm::layer(src, &format!("{p}.ln_post"))?,
-            proj1: src.linear(&format!("{p}.proj1"))?.ready(k, false),
-            proj2: src.linear(&format!("{p}.proj2"))?.ready(k, false),
+            proj1: src.linear(&format!("{p}.proj1"))?.on_gpu(k),
+            proj2: src.linear(&format!("{p}.proj2"))?.on_gpu(k),
             cfg: cfg.clone(),
         })
     }
@@ -584,10 +584,16 @@ impl Decoder {
             || src.has(head_name)
             || (src.has(&format!("{head_name}.weight")) && !src.same(head_name, &embed_name)?);
         let (embed, head) = match (separate, src.is_packed()) {
-            (true, _) => (src.table(&embed_name)?, Some(src.linear(head_name)?.ready(k, false))),
+            (true, _) => (
+                src.table(&embed_name)?,
+                Some(src.linear(head_name)?.pipe(|l| if cfg.classes > 0 { l.on_gpu(k) } else { l.ready(k, false) })),
+            ),
             (false, true) => (src.table(&embed_name)?, Some(src.linear(&embed_name)?.ready(k, false))),
             (false, false) => (Table::Memory(src.linear(&embed_name)?.ready(k, true)), None),
         };
+        // The aligner reads everything in one pass, many rows a product: its layers suit the GPU. The recognizer
+        // writes a word at a time, one row a product, which the CPU's kernels do with no round trip.
+        let ready = |l: Linear| if cfg.classes > 0 { l.on_gpu(k) } else { l.ready(k, false) };
         let layers = (0..cfg.layers)
             .map(|i| {
                 let l = format!("{p}.layers.{i}");
@@ -598,17 +604,17 @@ impl Decoder {
                         src.linear(&format!("{l}.self_attn.k_proj"))?,
                         src.linear(&format!("{l}.self_attn.v_proj"))?,
                     ])
-                    .ready(k, false),
+                    .pipe(ready),
                     q_norm: Norm::rms(src, &format!("{l}.self_attn.q_norm"), cfg.eps)?,
                     k_norm: Norm::rms(src, &format!("{l}.self_attn.k_norm"), cfg.eps)?,
-                    o: src.linear(&format!("{l}.self_attn.o_proj"))?.ready(k, false),
+                    o: src.linear(&format!("{l}.self_attn.o_proj"))?.pipe(ready),
                     ln2: Norm::rms(src, &format!("{l}.post_attention_layernorm"), cfg.eps)?,
                     gate_up: Linear::stack(vec![
                         src.linear(&format!("{l}.mlp.gate_proj"))?,
                         src.linear(&format!("{l}.mlp.up_proj"))?,
                     ])
-                    .ready(k, false),
-                    down: src.linear(&format!("{l}.mlp.down_proj"))?.ready(k, false),
+                    .pipe(ready),
+                    down: src.linear(&format!("{l}.mlp.down_proj"))?.pipe(ready),
                 })
             })
             .collect::<Result<_, String>>()?;

@@ -42,6 +42,8 @@ pub struct Linear {
     /// Plain rows: kept for packing, stacking and embedding lookups.
     q: Vec<i8>,
     packed: Option<PackedBMatrix<i8>>,
+    /// On the GPU in place of `packed`, for layers that always see many rows.
+    gpu: Option<Box<crate::gpu::Weights>>,
     sums: Vec<i32>,
     scale: Vec<f32>,
     bias: Option<Vec<f32>>,
@@ -71,7 +73,24 @@ impl Linear {
         assert_eq!(q.len(), out * inp);
         assert_eq!(scale.len(), out);
         let sums = q.chunks_exact(inp).map(|r| r.iter().map(|&v| i32::from(v)).sum()).collect();
-        Linear { out, inp, q, packed: None, sums, scale, bias }
+        Linear { out, inp, q, packed: None, gpu: None, sums, scale, bias }
+    }
+
+    /// `f(self)`, for choosing how a layer is readied in a chain.
+    pub fn pipe(self, f: impl FnOnce(Self) -> Self) -> Self {
+        f(self)
+    }
+
+    /// For a layer whose products all have many rows (an encoder's, a single pass's): its weights go to the GPU
+    /// when there is one, else as [`Linear::ready`].
+    pub fn on_gpu(self, k: &Kernel) -> Self {
+        match crate::gpu::get() {
+            Some(g) => {
+                let gpu = Some(Box::new(g.weights(&self.q, self.out, self.inp, &self.scale, self.bias.as_deref())));
+                Linear { gpu, q: Vec::new(), packed: None, ..self }
+            }
+            None => self.ready(k, false),
+        }
     }
 
     /// Tile the weights for the kernel. Plain rows are dropped unless
@@ -116,7 +135,7 @@ impl Linear {
             sums.extend(p.sums);
             scale.extend(p.scale);
         }
-        Linear { out, inp, q, packed: None, sums, scale, bias }
+        Linear { out, inp, q, packed: None, gpu: None, sums, scale, bias }
     }
 
     /// One dequantized row (an embedding lookup).
@@ -128,7 +147,8 @@ impl Linear {
     }
 
     pub fn bytes(&self) -> usize {
-        self.packed.as_ref().map_or(self.q.len(), |_| self.out * self.inp + self.q.len())
+        let tiled = self.packed.is_some() || self.gpu.is_some();
+        (if tiled { self.out * self.inp + self.q.len() } else { self.q.len() })
             + 4 * (self.scale.len() + self.bias.as_ref().map_or(0, Vec::len))
     }
 
@@ -138,6 +158,11 @@ impl Linear {
         y.clear();
         y.resize(rows * self.out, 0.0);
         if rows == 0 {
+            return;
+        }
+        if let Some(w) = &self.gpu {
+            let g = crate::gpu::get().expect("weights on the GPU were put there by it");
+            g.product(w, x, rows, y).unwrap_or_else(|| crate::gpu::failed());
             return;
         }
         s.quantize(x, rows, self.inp);
@@ -176,7 +201,14 @@ impl Linear {
 }
 impl std::fmt::Debug for Linear {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Linear({}x{}{})", self.out, self.inp, if self.packed.is_some() { ", packed" } else { "" })
+        let on = if self.gpu.is_some() {
+            ", GPU"
+        } else if self.packed.is_some() {
+            ", packed"
+        } else {
+            ""
+        };
+        write!(f, "Linear({}x{}{on})", self.out, self.inp)
     }
 }
 

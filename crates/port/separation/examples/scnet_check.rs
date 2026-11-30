@@ -26,6 +26,25 @@ fn main() {
             }
         }
     }
+    // Stretches handed out while separating are the whole run's, and cover the track once.
+    let mut streamed: [[Vec<f32>; 2]; 4] = Default::default();
+    let whole = scnet::separate_with(
+        &net,
+        [&mix[..n], &mix[n..]],
+        3.0,
+        |_, _| true,
+        |at, parts| {
+            for (s, p) in parts.iter().enumerate() {
+                for c in 0..2 {
+                    assert_eq!(streamed[s][c].len(), at);
+                    streamed[s][c].extend_from_slice(p[c]);
+                }
+            }
+        },
+    )
+    .expect("ran");
+    assert!(streamed == whole, "streamed stems differ from the whole run's");
+    println!("streamed stems match the whole run's");
     println!(
         "worst {worst:.2e}, mean {:.2e} of mean size {:.2e}, {:.2} s for {:.1} s",
         sum / (8 * n) as f64,

@@ -162,6 +162,8 @@ fn scnet_net() -> Result<Arc<scnet::Net>, String> {
         return Ok(n.clone());
     }
     let bytes = crate::packed::read(&model_or_fetch(SCNET, &MODELS)?)?;
+    // Its threads give way to the sound and the screen, as the one that asks does.
+    scnet::on_thread_start(|_| crate::background::lower_priority());
     let n = Arc::new(scnet::Net::load(&bytes)?);
     *net = Some(n.clone());
     Ok(n)
@@ -183,10 +185,51 @@ pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) 
     if rate != model_rate {
         (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
     }
-    let Some(stems) = scnet::separate(&net, [&l, &r], SCNET_SEGMENT, |_, _| keep_going()) else {
+    let secs = l.len() as f64 / f64::from(model_rate);
+    crate::note(&format!("scnet: separating {secs:.0} s of track (loaded in {} ms)", began.elapsed().as_millis()));
+    let told = std::sync::atomic::AtomicUsize::new(0);
+    let going = |done: usize, all: usize| {
+        // A note each quarter, so a slow phone shows in the log.
+        let quarter = done * 4 / all.max(1);
+        if quarter > told.swap(quarter, std::sync::atomic::Ordering::Relaxed) && quarter < 4 {
+            crate::note(&format!("scnet: {}% in {:.0} s", quarter * 25, began.elapsed().as_secs_f64()));
+        }
+        keep_going()
+    };
+    // At the track's own rate the stems play as each stretch is done, taking over from Spleeter's there.
+    let live = (rate == model_rate && audio.stems().is_some()).then(|| {
+        let mut info = default_info();
+        split_drums(&mut info);
+        Arc::new(Stems::separated(info, rate, audio.len(), Quality::High))
+    });
+    let given = live.as_ref().is_some_and(|u| audio.stems().is_some_and(|s| s.set_upgrade(u.clone())));
+    let mut low = Lr4::lowpass(rate as f64, KICK_SPLIT_HZ);
+    let mut pending: Vec<StemFrame> = Vec::with_capacity(CHUNK);
+    let mut chunk = 0;
+    let done = |_: usize, parts: [[&[f32]; 2]; 4]| {
+        let Some(up) = live.as_ref().filter(|_| given) else { return };
+        for i in 0..parts[0][0].len() {
+            let at = |s: usize| [parts[s][0][i], parts[s][1][i]];
+            let (k, h) = split(&mut low, at(0));
+            pending.push([k.map(to_i16), at(1).map(to_i16), at(2).map(to_i16), at(3).map(to_i16), h.map(to_i16)]);
+            if pending.len() == CHUNK {
+                up.fill(chunk, std::mem::replace(&mut pending, Vec::with_capacity(CHUNK)).into_boxed_slice());
+                chunk += 1;
+            }
+        }
+    };
+    let Some(stems) = scnet::separate_with(&net, [&l, &r], SCNET_SEGMENT, going, done) else {
+        crate::note(&format!(
+            "scnet: stopped after {:.0} s, the deck took another track",
+            began.elapsed().as_secs_f64()
+        ));
         return Ok(());
     };
     drop((l, r));
+    if let Some(up) = live.filter(|_| given) {
+        up.fill(chunk, pending.into_boxed_slice());
+        up.finish();
+    }
     // Written aside and moved in whole, so a half-written separation is never taken for one.
     let part = dir.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
@@ -206,11 +249,13 @@ pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) 
     }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&part, &dir).map_err(|e| e.to_string())?;
-    let secs = audio.len() as f64 / f64::from(rate);
     crate::note(&format!("scnet: {secs:.0} s of track separated in {:.0} s", began.elapsed().as_secs_f64()));
     let Some(source @ StemSource::Files(_)) = crate::stems::find(path) else {
         return Err("the separated stems went missing".into());
     };
+    if given {
+        return Ok(());
+    }
     crate::loader::load_stems(audio, &source, keep_going)
 }
 
