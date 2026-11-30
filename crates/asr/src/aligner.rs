@@ -40,6 +40,10 @@ pub struct Aligner {
     pool: rayon::ThreadPool,
     stamp: u32,
     step: f64,
+    #[cfg(target_os = "android")]
+    npu: Option<crate::npu::Npu>,
+    /// Why the NPU last gave a piece back to the CPU.
+    npu_fault: std::sync::Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for Aligner {
@@ -58,7 +62,72 @@ impl Aligner {
         let top: serde_json::Value = serde_json::from_slice(&config).map_err(|e| e.to_string())?;
         let stamp = top["timestamp_token_id"].as_u64().ok_or("config lacks timestamp_token_id")? as u32;
         let step = top["timestamp_segment_time"].as_f64().unwrap_or(80.0) / 1000.0;
-        Ok(Aligner { encoder, decoder, tokens, kernel, mel: Mel::new(cfg.mels), pool, stamp, step })
+        Ok(Aligner {
+            encoder,
+            decoder,
+            tokens,
+            kernel,
+            mel: Mel::new(cfg.mels),
+            pool,
+            stamp,
+            step,
+            #[cfg(target_os = "android")]
+            npu: None,
+            npu_fault: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Runs on the NPU from now on, with the parts and libraries in `dir`; Err, and the CPU kept, where it can't.
+    #[cfg(target_os = "android")]
+    pub fn use_npu(&mut self, dir: &Path) -> Result<(), String> {
+        self.npu = Some(crate::npu::Npu::load(dir, self.decoder.cfg.hidden)?);
+        Ok(())
+    }
+
+    /// Whether pieces go to the NPU.
+    pub fn on_npu(&self) -> bool {
+        #[cfg(target_os = "android")]
+        return self.npu.is_some();
+        #[cfg(not(target_os = "android"))]
+        false
+    }
+
+    /// Why the NPU last handed a piece to the CPU, once.
+    pub fn npu_fault(&self) -> Option<String> {
+        self.npu_fault.lock().ok()?.take()
+    }
+
+    /// The encoder's rows for a piece, on the NPU where there is one and it takes it.
+    fn encode(&self, mel: &[f32], frames: usize) -> Vec<f32> {
+        #[cfg(target_os = "android")]
+        if let Some(n) = &self.npu {
+            match n.encode(mel, self.encoder.cfg.mels, frames, self.encoder.cfg.tokens(frames)) {
+                Ok(rows) => return rows,
+                Err(e) => self.fault(e),
+            }
+        }
+        self.encoder.forward(&self.kernel, mel, frames)
+    }
+
+    /// The text model's normed rows at `slots`.
+    fn text(&self, x: Vec<f32>, slots: &[usize]) -> Vec<f32> {
+        let h = self.decoder.cfg.hidden;
+        #[cfg(target_os = "android")]
+        if let Some(n) = &self.npu {
+            match n.text(&x) {
+                Ok(all) => return slots.iter().flat_map(|&r| all[r * h..][..h].iter().copied()).collect(),
+                Err(e) => self.fault(e),
+            }
+        }
+        let _ = h;
+        self.decoder.forward(&self.kernel, x, &mut self.decoder.single_pass(), slots)
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn fault(&self, e: String) {
+        if let Ok(mut f) = self.npu_fault.lock() {
+            *f = Some(e);
+        }
     }
 
     pub fn bytes(&self) -> usize {
@@ -75,7 +144,7 @@ impl Aligner {
             let k = &self.kernel;
             let d = &self.decoder;
             let frames = Mel::frames(sound.len());
-            let audio = self.encoder.forward(k, &self.mel.picture(sound), frames);
+            let audio = self.encode(&self.mel.picture(sound), frames);
             let c = &d.cfg;
             let mut ids = vec![c.audio_start];
             let mut x = Vec::new();
@@ -88,11 +157,10 @@ impl Aligner {
             }
             d.embed(&ids, &mut x);
             let before = 1 + audio.len() / c.hidden;
-            let mut cache = d.single_pass();
             // Only the timestamp slots are scored.
             let slots: Vec<usize> =
                 ids.iter().enumerate().filter(|&(_, &t)| t == self.stamp).map(|(i, _)| before + i).collect();
-            let picked = d.forward(k, x, &mut cache, &slots);
+            let picked = self.text(x, &slots);
             let scores = d.logits(k, &picked);
             let classes = scores.len() / slots.len().max(1);
             // Repaired in whole milliseconds, as the reference does.

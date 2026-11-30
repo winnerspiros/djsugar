@@ -355,7 +355,7 @@ pub struct Encoder {
     ln_post: Norm,
     proj1: Linear,
     proj2: Linear,
-    cfg: Config,
+    pub(crate) cfg: Config,
 }
 
 /// 3x3, stride 2, padding 1, over `[h][w][c]` (channels last), then GELU.

@@ -21,6 +21,11 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["vulkan"] }
 
+# The Snapdragon NPU, through ONNX Runtime's QNN provider: both loaded at run time from what was downloaded for
+# the phone, so nothing of them is in the build.
+[target.'cfg(target_os = "android")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "qnn", "api-24"] }
+
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan"] }
 
