@@ -10,9 +10,16 @@ import torch
 import transformers
 
 MODEL = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
-DEVICE = hub.Device(sys.argv[1] if len(sys.argv) > 1 else "Samsung Galaxy S23 Ultra")
+# One phone per Snapdragon generation with an NPU worth using, so the app knows where it pays off.
+DEVICES = [hub.Device(d) for d in (sys.argv[1:] or [
+    "Samsung Galaxy S21 (Family)", "Samsung Galaxy A73 5G", "Samsung Galaxy S22 (Family)",
+    "Samsung Galaxy S23 (Family)", "Samsung Galaxy S24 (Family)", "Samsung Galaxy S25", "Samsung Galaxy S26",
+])]
 # A 30 s piece: 100 mel frames a second; the text side sees the audio's tokens plus the words.
 FRAMES, TOKENS = 3000, 512
+
+# Imported directly, so a missing requirement shows itself instead of a lazy-import error.
+import transformers.models.qwen3_asr.modeling_qwen3_asr  # noqa: E402,F401
 
 model = transformers.AutoModel.from_pretrained(MODEL, torch_dtype=torch.float32).eval()
 print(type(model).__name__)
@@ -68,16 +75,17 @@ for name, module, shape, arg in parts:
     except Exception as e:  # noqa: BLE001 - reported and the next part tried
         print(f"{name}: trace failed: {e}")
         continue
-    for precision, options in [("fp16", "--target_runtime qnn_context_binary"),
-                               ("w8a16", "--target_runtime qnn_context_binary --quantize_full_type w8a16")]:
-        try:
-            c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape}, options=options,
-                                       name=f"aligner {name} {precision}")
-            jobs.append((f"{name} {precision}", c))
-        except Exception as e:  # noqa: BLE001
-            print(f"{name} {precision}: compile submit failed: {e}")
+    for DEVICE in DEVICES:
+        for precision, options in [("fp16", "--target_runtime qnn_context_binary"),
+                                   ("w8a16", "--target_runtime qnn_context_binary --quantize_full_type w8a16")]:
+            try:
+                c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape}, options=options,
+                                           name=f"aligner {name} {precision}")
+                jobs.append((f"{name} {precision} on {DEVICE.name}", c, DEVICE))
+            except Exception as e:  # noqa: BLE001
+                print(f"{name} {precision} on {DEVICE.name}: compile submit failed: {e}")
 
-for label, c in jobs:
+for label, c, DEVICE in jobs:
     target = c.get_target_model()
     if target is None:
         print(f"{label}: compile failed: {c.get_status().message}")
@@ -85,6 +93,6 @@ for label, c in jobs:
     p = hub.submit_profile_job(target, device=DEVICE, name=f"profile {label}")
     prof = p.download_profile()
     s = prof["execution_summary"]
-    print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms on {DEVICE.name}, "
+    print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, "
           f"peak {s.get('inference_memory_peak_range', ['?'])[-1]} bytes, "
           f"{prof.get('execution_detail', [{}]) and sum(1 for d in prof['execution_detail'] if d.get('compute_unit') == 'NPU')} ops on the NPU")
