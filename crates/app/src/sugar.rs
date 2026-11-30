@@ -644,6 +644,7 @@ fn side_related(p: &mut Painter, s: &mut State, r: Rect) {
     }
     s.related_reach = (y + s.related_scroll - top - area.h).max(0.0);
     s.related_scroll = s.related_scroll.min(s.related_reach);
+    scroll_bar(p, area, s.related_scroll, s.related_reach + area.h);
 }
 
 /// Automix: its switch, how it mixes, and the tracks it has waiting.
@@ -1245,6 +1246,16 @@ fn waveforms(p: &mut Painter, s: &mut State, r: Rect) {
     for (n, d) in decks.into_iter().enumerate() {
         scrolling(p, s, Rect::new(r.x, r.y + n as f32 * h, r.w, h - 1.0), d);
     }
+}
+
+/// A thin bar at the right of a scrolled list, sized and placed by how much of it shows; none when all of it does.
+fn scroll_bar(p: &mut Painter, area: Rect, scroll: f32, content: f32) {
+    if content <= area.h + 1.0 {
+        return;
+    }
+    let h = (area.h * area.h / content).max(24.0);
+    let y = area.y + (area.h - h) * (scroll / (content - area.h)).clamp(0.0, 1.0);
+    p.rect(area.x + area.w - 4.0, y, 3.0, h, 1.5, EDGE);
 }
 
 fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
@@ -2290,6 +2301,8 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
             };
         }
     }
+    let body = Rect::new(list.x, list.y + 30.0, list.w, list.h - 30.0);
+    scroll_bar(p, body, s.scroll, s.shown.len() as f32 * row);
     if s.shown.is_empty() {
         p.text(r.x + 12.0, r.y + 52.0, ARTIST, "No matches");
     }
@@ -2795,6 +2808,7 @@ fn hub(p: &mut Painter, s: &mut State, r: Rect) {
             }
         }
     }
+    scroll_bar(p, list, s.hub.scroll, s.hub.hits.len() as f32 * HUB_ROW);
 }
 
 /// DJ Sugar's `section.svg`: a black frame lit along the top, shaded along the bottom.
