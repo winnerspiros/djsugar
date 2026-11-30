@@ -211,6 +211,9 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
             .map_err(|_| "the aligner crashed".to_owned())
             .and_then(|r| r);
         let on = djsugar_asr::gpu::get().map_or("the CPU".to_owned(), |g| g.name.clone());
+        if let Some(m) = djsugar_asr::gpu::MEASURED.get() {
+            crate::note(&format!("gpu measured, {m}"));
+        }
         crate::note(&format!("aligner: loaded on {on} in {} ms, kept for the next song", began.elapsed().as_millis()));
         loop {
             let ask = match asks.recv_timeout(KEPT) {

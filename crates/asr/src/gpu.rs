@@ -77,6 +77,9 @@ impl std::fmt::Debug for Gpu {
     }
 }
 
+/// What the GPU and the CPU each took for a layer, when they were measured: for the log.
+pub static MEASURED: OnceLock<String> = OnceLock::new();
+
 static USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The GPU failed a product its weights live for: models loaded from now on stay on the CPU, and the one at work
@@ -97,7 +100,7 @@ pub fn get() -> Option<&'static Gpu> {
     if !USE.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    GPU.get_or_init(|| std::panic::catch_unwind(Gpu::open).ok().flatten()).as_ref()
+    GPU.get_or_init(|| std::panic::catch_unwind(|| Gpu::open().filter(Gpu::pays)).ok().flatten()).as_ref()
 }
 
 impl Gpu {
@@ -140,6 +143,44 @@ impl Gpu {
             cache: None,
         });
         Some(Gpu { device, queue, pipeline, name: format!("{} ({:?})", info.name, info.backend), turn: Mutex::new(()) })
+    }
+
+    /// Whether a product the size of a model layer's is done sooner here than by the CPU's own kernels: on many
+    /// phones a GPU shared with the screen is the slower, so each machine is measured, once, rather than guessed.
+    fn pays(&self) -> bool {
+        if std::env::var("DJSUGAR_SOFT_GPU").as_deref() == Ok("1") {
+            return true;
+        }
+        let (out, inp, rows) = (1024, 1024, 256);
+        let q: Vec<i8> = (0..out * inp).map(|i| (i * 31 % 255) as i8).collect();
+        let scale = vec![1e-3; out];
+        let x: Vec<f32> = (0..rows * inp).map(|i| (i % 97) as f32 / 97.0).collect();
+        let w = self.weights(&q, out, inp, &scale, None);
+        let mut y = Vec::new();
+        // Once to warm the pipeline, then timed.
+        if self.product(&w, &x, rows, &mut y).is_none() {
+            return false;
+        }
+        let best = |f: &mut dyn FnMut() -> bool| {
+            (0..3)
+                .map(|_| {
+                    let at = std::time::Instant::now();
+                    if f() { at.elapsed() } else { std::time::Duration::MAX }
+                })
+                .min()
+                .unwrap_or(std::time::Duration::MAX)
+        };
+        let gpu = best(&mut || self.product(&w, &x, rows, &mut y).is_some());
+        let k = crate::linear::Kernel::default();
+        let rows_f: Vec<f32> = q.iter().map(|&v| f32::from(v) * 1e-3).collect();
+        let lin = crate::linear::Linear::new(&rows_f, out, inp, None).ready(&k, false);
+        let mut s = crate::linear::Scratch::default();
+        let cpu = best(&mut || {
+            lin.forward(&k, &x, rows, &mut y, &mut s);
+            true
+        });
+        let _ = MEASURED.set(format!("{}: {} us a layer, the CPU {} us", self.name, gpu.as_micros(), cpu.as_micros()));
+        gpu < cpu
     }
 
     fn storage(&self, bytes: &[u8]) -> wgpu::Buffer {

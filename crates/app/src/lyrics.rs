@@ -650,15 +650,14 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
     let checked = djsugar_engine::word_timing::check_words(path, &lyrics.lines, moved, report(said))?;
     let lrc = path.with_extension("lrc");
     let kept = std::fs::read_to_string(&lrc).unwrap_or_default();
-    let unsure = kept.lines().next().is_some_and(|l| l.trim() == UNSURE);
     let what = match &checked {
         Checked::Mended(_) => "the times were off and are set by ear",
-        Checked::Wrong if unsure => "they are another song's, and are put aside",
-        Checked::Wrong => "little of them was made out, and they are left as they came",
+        Checked::Wrong => "they are not what is sung, and are put aside for words written by ear",
         Checked::Right => "the times are left as they came",
     };
     crate::log::note(&format!("lyrics checked in {:.0} s: {what}", began.elapsed().as_secs_f64()));
-    if checked == Checked::Wrong && unsure {
+    // Not what is sung: another song's, found by its name. Kept, they would show every time the track plays.
+    if checked == Checked::Wrong {
         let _ = std::fs::rename(&lrc, path.with_extension(REFUSED));
         return Ok(None);
     }
