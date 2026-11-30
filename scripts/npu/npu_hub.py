@@ -30,7 +30,7 @@ def every_npu():
 
 DEVICES = [hub.Device(d) for d in sys.argv[1:]] or every_npu()
 # A 32 s piece (whole attention windows): 100 mel frames a second; the text side sees the audio's tokens plus the words.
-FRAMES, TOKENS = 3200, 512
+FRAMES, TOKENS = 3200, 768
 
 # Imported directly, so a missing requirement shows itself instead of a lazy-import error.
 import transformers.models.qwen3_asr.modeling_qwen3_asr  # noqa: E402,F401
@@ -62,9 +62,9 @@ class Audio(torch.nn.Module):
     nonzero/index_select and splits attention by window at run time, which the NPU cannot hold. Every frame is
     valid here, so the packing is the identity and the windows are a block-diagonal mask made once."""
 
-    def __init__(self, m):
+    def __init__(self, m, proj):
         super().__init__()
-        self.m = m
+        self.m, self.proj = m, proj
         c = m.config
         self.chunk = c.n_window * 2
         chunks = FRAMES // self.chunk
@@ -96,7 +96,8 @@ class Audio(torch.nn.Module):
             x = x + a.out_proj((w @ v).transpose(0, 1).reshape(x.shape[0], -1))
             h = layer.final_layer_norm(x)
             x = x + layer.fc2(layer.activation_fn(layer.fc1(h)))
-        return m.ln_post(x)
+        # With the projector, the output is what the text model takes in: the app's encoder ends the same way.
+        return self.proj(m.ln_post(x))
 
 
 class Text(torch.nn.Module):
@@ -117,38 +118,49 @@ audio, text = model.audio_tower, model.language_model
 hidden = text.config.hidden_size
 
 parts = [
-    ("audio encoder", Audio(audio), (1, 1, 128, FRAMES), "mel"),
+    ("audio encoder", Audio(audio, model.multi_modal_projector), (1, 1, 128, FRAMES), "mel"),
     ("text decoder", Text(text), (1, TOKENS, hidden), "embeds"),
 ]
+import os  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+os.makedirs("dist", exist_ok=True)
 jobs = []
 for name, module, shape, arg in parts:
     x = torch.randn(shape)
     try:
         with torch.no_grad():
             traced = torch.jit.trace(module, x, strict=False)
+            want = module(x).numpy()
     except Exception as e:  # noqa: BLE001 - reported and the next part tried
         print(f"{name}: trace failed: {e}")
         continue
     for DEVICE in DEVICES:
-        for precision, options in [("qnn", "--target_runtime qnn_dlc"),
-                                   ("onnx-qnn", "--target_runtime precompiled_qnn_onnx")]:
-            try:
-                c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape}, options=options,
-                                           name=f"aligner {name} {precision}")
-                jobs.append((f"{name} {precision} on {DEVICE.name}", c, DEVICE))
-            except Exception as e:  # noqa: BLE001
-                print(f"{name} {precision} on {DEVICE.name}: compile submit failed: {e}")
+        try:
+            c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape},
+                                       options="--target_runtime precompiled_qnn_onnx", name=f"aligner {name}")
+            jobs.append((name, c, DEVICE, arg, x, want))
+        except Exception as e:  # noqa: BLE001
+            print(f"{name} on {DEVICE.name}: compile submit failed: {e}")
 
-for label, c, DEVICE in jobs:
+for name, c, DEVICE, arg, x, want in jobs:
     # One failure is reported and the rest still timed.
+    label = f"{name} on {DEVICE.name}"
     try:
         target = c.get_target_model()
         if target is None:
             print(f"{label}: compile failed: {c.get_status().message}")
             continue
-        prof = hub.submit_profile_job(target, device=DEVICE, name=f"profile {label}").download_profile()
-        s = prof["execution_summary"]
-        print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, "
-              f"peak {s.get('inference_memory_peak_range', ['?'])[-1]} bytes")
+        hexagon = next(a for a in DEVICE.attributes if a.startswith("hexagon:"))[8:]
+        system = next(a for a in DEVICE.attributes if a.startswith("os:"))[3:]
+        target.download(f"dist/aligner-{name.split()[0]}-{hexagon}-{system}")
+        # The NPU's answer to the same input as the model's own, so a build that computes wrong is seen.
+        run = hub.submit_inference_job(target, device=DEVICE, inputs={arg: [x.numpy()]}, profile=True,
+                                       name=f"profile {label}")
+        got = np.asarray(next(iter(run.download_output_data().values()))[0]).reshape(want.shape)
+        err = float(np.abs(got - want).max() / (np.abs(want).max() + 1e-9))
+        s = run.download_profile()["execution_summary"]
+        print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, worst error {err:.2e} of the largest")
     except Exception as e:  # noqa: BLE001
         print(f"{label}: failed: {e}")

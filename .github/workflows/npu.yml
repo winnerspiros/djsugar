@@ -10,7 +10,7 @@ on:
         description: AI Hub devices, quoted; empty for one phone per Snapdragon generation
         default: ""
 permissions:
-  contents: read
+  contents: write
 jobs:
   profile:
     runs-on: ubuntu-latest
@@ -26,3 +26,11 @@ jobs:
           QAI_HUB_API_TOKEN: ${{ secrets.QAI_HUB_API_TOKEN }}
       - run: eval "python scripts/npu/npu_hub.py ${{ inputs.device }}" | tee npu.txt
       - run: grep RESULT npu.txt >> "$GITHUB_STEP_SUMMARY" || true
+      # The compiled parts, one per NPU generation, where the app downloads the one for its phone.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && for f in *; do [ -d "$f" ] && (cd "$f" && zip -qr "../$f.zip" .) || true; done
+          gh release view npu >/dev/null 2>&1 || gh release create npu --title "NPU models" --notes "Aligner parts for Snapdragon NPUs, by Hexagon generation" --prerelease
+          ls -p | grep -v / | xargs -r gh release upload npu --clobber
