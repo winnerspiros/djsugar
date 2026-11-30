@@ -339,9 +339,12 @@ const SAME_LENGTH: u32 = 2;
 
 /// What is written under a video and in its captions, and under and in the other uploads of the song: timed
 /// lines where anybody has them, else the plain words under the video itself.
-fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -> Option<String> {
+fn youtube() -> &'static sugar_net::youtube::YouTube {
     static YOUTUBE: std::sync::OnceLock<sugar_net::youtube::YouTube> = std::sync::OnceLock::new();
-    let youtube = || YOUTUBE.get_or_init(|| sugar_net::youtube::YouTube::new("US", ""));
+    YOUTUBE.get_or_init(|| sugar_net::youtube::YouTube::new("US", ""))
+}
+
+fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -> Option<String> {
     let mut videos: Vec<String> = video.iter().map(|v| v.to_string()).collect();
     let long = seconds.round() as u32;
     if let Some((a, t)) = name.filter(|_| long > 0)
@@ -429,6 +432,16 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             Some((round, answers))
         })
         .collect();
+    // The playing video's own captions, written by a person: its very words, timed to this upload. Before any
+    // service, which can only guess the song by its name.
+    let own = video.map(str::to_owned).map(|v| started(move || youtube().captions(&v).ok().flatten()));
+    if let Some(text) =
+        own.and_then(|own| taken(own, std::time::Instant::now() + WAIT)).flatten().filter(|t| fits("YouTube", t))
+    {
+        crate::log::note(&format!("lyrics from the video's own captions in {} ms", began.elapsed().as_millis()));
+        found.text = Some(text);
+        return found;
+    }
     let first = names.first().cloned();
     let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
     let under = {
