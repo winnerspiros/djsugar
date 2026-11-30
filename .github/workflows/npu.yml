@@ -1,0 +1,25 @@
+name: NPU
+# The aligner compiled for a Snapdragon NPU and timed on a real phone, on Qualcomm AI Hub. Run by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: AI Hub device
+        default: Samsung Galaxy S23 Ultra
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q torch --index-url https://download.pytorch.org/whl/cpu && pip install -q "transformers>=5" qai-hub
+      - run: qai-hub configure --api_token "$QAI_HUB_API_TOKEN" > /dev/null
+        env:
+          QAI_HUB_API_TOKEN: ${{ secrets.QAI_HUB_API_TOKEN }}
+      - run: python scripts/npu/profile.py "${{ inputs.device }}" | tee npu.txt
+      - run: grep RESULT npu.txt >> "$GITHUB_STEP_SUMMARY" || true
