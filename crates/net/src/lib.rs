@@ -1,6 +1,7 @@
 //! Streaming services: search them and fetch their audio for the decks.
 //! Calls block, so the app runs them on worker threads. Pure Rust down to TLS.
 
+pub mod apple;
 pub mod archive;
 pub mod audius;
 pub mod bandcamp;

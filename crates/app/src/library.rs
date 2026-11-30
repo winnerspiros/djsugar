@@ -217,6 +217,9 @@ const NOT_MUSIC: [&str; 9] =
 /// (artist, album, disc); deeper than that without a sound file is an app's or a game's data.
 const DRY: u8 = 5;
 
+/// Bytes below which a sound file is a game's or an app's effect, not a track: a minute of the leanest MP3 is more.
+const TRACK_MIN: u64 = 256 << 10;
+
 #[cfg(test)]
 fn scan(roots: &[PathBuf]) -> Vec<Entry> {
     scan_until(roots, None)
@@ -256,6 +259,10 @@ pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<E
             }
             let ext = p.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
             if !ext.is_some_and(|x| AUDIO.contains(&x.as_str())) {
+                continue;
+            }
+            // Small sound files are effects; a folder of only those counts as dry, so a game's data is left soon.
+            if e.metadata().is_ok_and(|m| m.len() < TRACK_MIN) {
                 continue;
             }
             let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -318,8 +325,9 @@ mod tests {
         std::fs::create_dir_all(root.join("House/.cache")).unwrap();
         std::fs::create_dir_all(root.join("Ringtones")).unwrap();
         for f in ["House/a.mp3", "House/b.FLAC", "House/notes.txt", "House/.cache/c.mp3", "d.wav", "Ringtones/e.mp3"] {
-            std::fs::write(root.join(f), b"").unwrap();
+            sized(&root.join(f), TRACK_MIN);
         }
+        sized(&root.join("House/click.ogg"), 4096);
         let found = scan(std::slice::from_ref(&root));
         let names: Vec<_> = found.iter().map(|e| &*e.title).collect();
         std::fs::remove_dir_all(&root).unwrap();
@@ -335,11 +343,16 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         std::fs::create_dir_all(&album).unwrap();
         for f in [game.join("x.mp3"), root.join("Music/Artist/Album/CD1/a.mp3"), album.join("b.mp3")] {
-            std::fs::write(f, b"").unwrap();
+            sized(&f, TRACK_MIN);
         }
         let found = scan(std::slice::from_ref(&root));
         std::fs::remove_dir_all(&root).unwrap();
         let names: Vec<_> = found.iter().map(|e| &*e.title).collect();
         assert_eq!(names, ["a", "b"]);
+    }
+
+    /// A file of `len` bytes, holes and all.
+    fn sized(f: &std::path::Path, len: u64) {
+        std::fs::File::create(f).unwrap().set_len(len).unwrap();
     }
 }
