@@ -59,7 +59,11 @@ class Text(torch.nn.Module):
         self.m = m
 
     def forward(self, embeds):
-        out = self.m(inputs_embeds=embeds, use_cache=False)
+        # An explicit mask and positions: left to itself the model looks for packed sequences with an op (diff)
+        # that has no ONNX form.
+        n = embeds.shape[1]
+        mask = torch.ones(1, n, dtype=torch.long)
+        out = self.m(inputs_embeds=embeds, attention_mask=mask, position_ids=torch.arange(n)[None], use_cache=False)
         return out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
 
 
@@ -80,7 +84,8 @@ for name, module, shape, arg in parts:
         print(f"{name}: trace failed: {e}")
         continue
     for DEVICE in DEVICES:
-        for precision, options in [("fp16", "--target_runtime precompiled_qnn_onnx")]:
+        for precision, options in [("qnn", "--target_runtime qnn_context_binary"),
+                                   ("onnx-qnn", "--target_runtime precompiled_qnn_onnx")]:
             try:
                 c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape}, options=options,
                                            name=f"aligner {name} {precision}")
