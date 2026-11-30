@@ -164,6 +164,25 @@ def calibration(n=8):
 
 
 calibrate = dict(zip(["audio encoder", "text decoder"], calibration()))
+def keep(target, part, hexagon):
+    """Into dist/npu-<hexagon>/: the part as `<part>.onnx` (the app's name for it) with the context binaries it
+    names, kept under theirs."""
+    import shutil
+    import tempfile
+
+    out = f"dist/npu-{hexagon}"
+    os.makedirs(out, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        got = target.download(os.path.join(tmp, part))
+        root = got if os.path.isdir(got) else os.path.dirname(got)
+        for dirpath, _, files in os.walk(root):
+            for f in files:
+                to = f"{part}.onnx" if f.endswith(".onnx") else f
+                if os.path.exists(os.path.join(out, to)):
+                    raise RuntimeError(f"{to} is in both parts")
+                shutil.move(os.path.join(dirpath, f), os.path.join(out, to))
+
+
 jobs = []
 for name, module, specs in parts:
     x = tuple(torch.from_numpy(calibrate[name][k][0]) for k in specs)
@@ -200,13 +219,14 @@ for name, c, DEVICE, specs, x, want in jobs:
             continue
         hexagon = next(a for a in DEVICE.attributes if a.startswith("hexagon:"))[8:]
         system = next(a for a in DEVICE.attributes if a.startswith("os:"))[3:]
-        target.download(f"dist/aligner-{name.split()[0]}-{hexagon}-{system}")
         # The NPU's answer to the same input as the model's own, so a build that computes wrong is seen.
-        run = hub.submit_inference_job(target, device=DEVICE, inputs={k: [v.numpy()] for k, v in zip(specs, x)}, profile=True,
-                                       name=f"profile {label}")
+        run = hub.submit_inference_job(target, device=DEVICE, inputs={k: [v.numpy()] for k, v in zip(specs, x)},
+                                       profile=True, name=f"profile {label}")
         got = np.asarray(next(iter(run.download_output_data().values()))[0]).reshape(want.shape)
         err = float(np.abs(got - want).max() / (np.abs(want).max() + 1e-9))
         s = run.download_profile()["execution_summary"]
         print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, worst error {err:.2e} of the largest")
+        if err < 0.05 and system == "android":
+            keep(target, name.split()[0], hexagon)
     except Exception as e:  # noqa: BLE001
         print(f"{label}: failed: {e}")
