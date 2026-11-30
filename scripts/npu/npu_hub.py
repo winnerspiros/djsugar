@@ -85,8 +85,9 @@ class Audio(torch.nn.Module):
         x = torch.nn.functional.gelu(m.conv2d2(x))
         x = torch.nn.functional.gelu(m.conv2d3(x))
         n, ch, f, t = x.shape
-        x = m.conv_out(x.permute(0, 3, 1, 2).reshape(n, t, ch * f))
-        x = (x + m.positional_embedding.positional_embedding[:t]).reshape(n * t, -1)
+        # Positions added at full shape: folded into the projection as a broadcast bias, the NPU refuses it.
+        x = m.conv_out(x.permute(0, 3, 1, 2).reshape(n * t, ch * f))
+        x = x + m.positional_embedding.positional_embedding[:t].repeat(n, 1)
         for layer in m.layers:
             a = layer.self_attn
             h = layer.self_attn_layer_norm(x)
