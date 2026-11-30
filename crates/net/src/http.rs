@@ -20,7 +20,8 @@ pub fn agent() -> &'static ureq::Agent {
                     .root_certs(ureq::tls::RootCerts::new_with_certs(&roots()))
                     .build(),
             )
-            .timeout_connect(Some(Duration::from_secs(10)))
+            // A phone connects in well under a second; a server that takes longer is down or blocked.
+            .timeout_connect(Some(Duration::from_secs(3)))
             .http_status_as_error(false)
             .build();
         ureq::Agent::new_with_config(config)
@@ -64,7 +65,7 @@ pub fn length(url: &str, headers: &[(&str, &str)]) -> Result<Option<u64>> {
 const ANSWER: Duration = Duration::from_secs(15);
 const SENDING: Duration = Duration::from_secs(40);
 /// How long connecting to the server holding a file may take: where another holds it too, and where none does.
-const REACHING: Duration = Duration::from_secs(2);
+const REACHING: Duration = Duration::from_millis(800);
 const REACHING_LAST: Duration = Duration::from_secs(6);
 
 /// The server a link names, for the log: never the link itself, which can carry a signature.

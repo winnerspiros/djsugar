@@ -276,6 +276,8 @@ struct Found {
 
 /// How long the services are waited for, at each round of asking: one that hangs is left behind.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(7);
+/// How much longer the others are waited for once one service has answered.
+const LATE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Something to be asked, on a thread of its own.
 type Job<T> = Box<dyn FnOnce() -> Option<T> + Send>;
@@ -289,8 +291,12 @@ fn at_once<T: Send + 'static>(jobs: Vec<Job<T>>) -> Vec<Option<T>> {
         std::thread::spawn(move || tx.send((i, job())));
     }
     drop(tx);
-    let until = std::time::Instant::now() + WAIT;
+    let mut until = std::time::Instant::now() + WAIT;
     while let Ok((i, got)) = rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+        // Once one has answered, the rest get a moment more, not the whole wait: one slow service holds none up.
+        if got.is_some() {
+            until = until.min(std::time::Instant::now() + LATE);
+        }
         out[i] = got;
     }
     out
