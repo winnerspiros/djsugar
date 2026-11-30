@@ -69,6 +69,10 @@ impl Ui {
         let mut state = State::new(engine, read, status, out_rate);
         log::set(state.settings.on(settings::Opt::Log));
         models::ready(state.settings.on(settings::Opt::Stems), state.settings.on(settings::Opt::LyricsByEar));
+        #[cfg(target_os = "android")]
+        if state.settings.on(settings::Opt::LyricsByEar) {
+            models::npu();
+        }
         state.scan();
         // The YouTube player script takes seconds to load; have it ready before the first download.
         std::thread::spawn(|| sugar_net::cipher::load().ok());

@@ -33,6 +33,14 @@ impl Npu {
     /// refer to. Err where any is missing or the NPU refuses them, so the CPU takes over.
     pub fn load(dir: &Path, width: usize) -> Result<Self, String> {
         let e = |e: ort::Error| e.to_string();
+        // QNN finds its stub by name: loaded first from `dir`, the name is already known.
+        for lib in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            let name = lib.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("libQnn") && !name.ends_with("Skel.so") {
+                ort::util::preload_dylib(lib.path()).map_err(|e| format!("{name}: {e}"))?;
+            }
+        }
         let env = ort::init_from(dir.join("libonnxruntime.so")).map_err(|e| e.to_string())?.build().map_err(e)?;
         let qnn = ort::ep::qnn::QNN::default()
             .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())

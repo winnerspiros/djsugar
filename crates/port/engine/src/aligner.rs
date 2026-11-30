@@ -201,6 +201,16 @@ fn align(model: &std::path::Path, sound: &[f32], pieces: Vec<String>) -> Result<
     Err("the aligner would not start".into())
 }
 
+/// Where the parts and runtime for this phone's NPU are, once the app has them.
+static NPU: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Runs the aligner on the NPU, with what is in `dir`, from the next time it loads.
+pub fn set_npu(dir: std::path::PathBuf) {
+    // The NPU side finds its half of QNN here.
+    std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    let _ = NPU.set(dir);
+}
+
 fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
     let (give, asks) = std::sync::mpsc::channel::<Ask>();
     let spawned = std::thread::Builder::new().name("aligner".into()).spawn(move || {
@@ -210,7 +220,19 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
         let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads()))
             .map_err(|_| "the aligner crashed".to_owned())
             .and_then(|r| r);
-        let on = djsugar_asr::gpu::get().map_or("the CPU".to_owned(), |g| g.name.clone());
+        #[cfg(target_os = "android")]
+        let loaded = loaded.map(|mut al| {
+            if let Some(dir) = NPU.get() {
+                if let Err(e) = al.use_npu(dir) {
+                    crate::note(&format!("aligner: the NPU would not take it: {e}"));
+                }
+            }
+            al
+        });
+        let on = match &loaded {
+            Ok(al) if al.on_npu() => "the NPU".to_owned(),
+            _ => djsugar_asr::gpu::get().map_or("the CPU".to_owned(), |g| g.name.clone()),
+        };
         if let Some(m) = djsugar_asr::gpu::MEASURED.get() {
             crate::note(&format!("gpu measured, {m}"));
         }
@@ -238,6 +260,9 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
                     .map_err(|_| "the aligner crashed".to_owned()),
                 Err(e) => Err(e.clone()),
             };
+            if let Some(why) = loaded.as_ref().ok().and_then(Aligner::npu_fault) {
+                crate::note(&format!("aligner: a piece went back to the CPU: {why}"));
+            }
             let _ = answer.send(placed);
             if loaded.is_err() {
                 *ear() = None;

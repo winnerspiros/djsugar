@@ -34,6 +34,66 @@ fn set_getting(v: Option<(&'static str, u64, u64)>) {
     *GETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = v;
 }
 
+/// The Hexagon NPU generation of this phone's Snapdragon, where the NPU parts are built for it.
+#[cfg(target_os = "android")]
+fn hexagon() -> Option<&'static str> {
+    let out = std::process::Command::new("getprop").arg("ro.soc.model").output().ok()?;
+    Some(match String::from_utf8_lossy(&out.stdout).trim() {
+        "SM8350" | "SM7325" => "v68",
+        "SM8450" | "SM8475" | "SM7450" | "SM7475" => "v69",
+        "SM8550" | "SM8635" | "QCS8550" => "v73",
+        "SM8650" => "v75",
+        "SM8750" => "v79",
+        "SM8850" => "v81",
+        _ => return None,
+    })
+}
+
+/// Has the aligner's NPU parts and their runtime for this phone on hand, quietly, and hands them to the engine.
+/// Each file comes once, checked against the list's hash; a phone without a supported NPU keeps the CPU.
+#[cfg(target_os = "android")]
+pub fn npu() {
+    const NPU: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu";
+    std::thread::spawn(|| {
+        let got = (|| -> Result<std::path::PathBuf, String> {
+            let v = hexagon().ok_or("no NPU parts for this chip")?;
+            let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join(format!("npu-{v}"));
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let list = dir.join("list.txt");
+            sugar_net::http::download(&format!("{NPU}/npu-{v}.txt"), &[], &list, None, 1, &|_, _| true)
+                .map_err(|e| e.to_string())?;
+            for line in std::fs::read_to_string(&list).map_err(|e| e.to_string())?.lines() {
+                let [name, size, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
+                let to = dir.join(name);
+                if std::fs::metadata(&to).is_ok_and(|m| m.len().to_string() == size) {
+                    continue;
+                }
+                let part = to.with_extension("part");
+                set_getting(Some(("the NPU", 0, 0)));
+                let got = sugar_net::http::download(&format!("{NPU}/npu-{v}-{name}"), &[], &part, None, 4, &|d, a| {
+                    set_getting(Some(("the NPU", d, a)));
+                    true
+                });
+                set_getting(None);
+                got.map_err(|e| e.to_string())?;
+                if sugar_net::http::sha256(&part).map_err(|e| e.to_string())? != hash {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(format!("{name} came damaged"));
+                }
+                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+            }
+            Ok(dir)
+        })();
+        match got {
+            Ok(dir) => {
+                crate::log::note("the NPU parts are on hand");
+                djsugar_engine::aligner::set_npu(dir);
+            }
+            Err(why) => crate::log::note(&format!("the NPU: {why}")),
+        }
+    });
+}
+
 pub fn install() {
     djsugar_engine::separation::set_fetch(Box::new(|name, hash, to| {
         let what = purpose(name);

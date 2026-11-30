@@ -58,7 +58,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Where downloaded models are kept (see [`crate::separation::models_dir`]).
-pub(crate) fn models_dir() -> Option<PathBuf> {
+pub fn models_dir() -> Option<PathBuf> {
     cache_dir().map(|d| d.join("models"))
 }
 
