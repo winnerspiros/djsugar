@@ -38,13 +38,18 @@ def find(kind):
     raise SystemExit(f"no {kind} module")
 
 
+import inspect  # noqa: E402
+
+print("audio forward:", inspect.signature(model.audio_tower.forward))
+
+
 class Audio(torch.nn.Module):
     def __init__(self, m):
         super().__init__()
         self.m = m
 
     def forward(self, mel):
-        out = self.m(mel[0], feature_lens=torch.tensor([FRAMES]))
+        out = self.m(mel[0])
         return out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
 
 
@@ -58,9 +63,8 @@ class Text(torch.nn.Module):
         return out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
 
 
-audio = find("audioencoder") if any("audioencoder" in type(m).__name__.lower() for m in model.modules()) else find("audio")
-text = find("textmodel") if any("textmodel" in type(m).__name__.lower() for m in model.modules()) else find("model")
-hidden = text.config.hidden_size if hasattr(text, "config") else 1024
+audio, text = model.audio_tower, model.language_model
+hidden = text.config.hidden_size
 
 parts = [
     ("audio encoder", Audio(audio), (1, 1, 128, FRAMES), "mel"),
