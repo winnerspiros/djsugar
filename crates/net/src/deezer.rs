@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::http::{agent, read};
-use crate::{Error, Result};
+use crate::{Error, Hit, Result};
 
 const SEARCH: &str = "https://api.deezer.com/search";
 /// Hands out the pass a visitor reads lyrics with.
@@ -92,9 +92,187 @@ pub fn find(artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
     Ok(lrc(&json_of(call.send(asked))?["data"]["track"]["lyrics"]))
 }
 
+/// Signing in to Deezer: its page, the site, and the cookie that is the account.
+pub const SIGN_IN: (&str, &str, &str) = ("https://www.deezer.com/login", "www.deezer.com", "arl");
+/// The account's lists among hits: a playlist's ID starts with [`LIST`], a track's is bare.
+pub const LIST: &str = "playlist:";
+pub const LIKED: &str = "liked";
+pub const LISTS: &str = "playlists";
+const GW: &str = "https://www.deezer.com/ajax/gw-light.php";
+/// Tracks asked for at a time.
+const PAGE: usize = 100;
+
+/// A Deezer account, signed in by its `arl` cookie: the songs it loves and its playlists.
+#[derive(Debug, Default)]
+pub struct Account {
+    /// The `arl` cookie, the session's, and the token asked along with each call.
+    pass: std::sync::Mutex<(String, String, String)>,
+    name: std::sync::Mutex<(u64, String)>,
+}
+
+impl Account {
+    pub fn signed_in(&self) -> bool {
+        !self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.is_empty()
+    }
+
+    pub fn sign_out(&self) {
+        *self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+    }
+
+    /// Takes a cookie kept from an earlier sign-in, unchecked: the first list asked checks it.
+    pub fn restore(&self, arl: &str) {
+        self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 = arl.trim().to_owned();
+    }
+
+    /// Takes the account's cookie; its name when Deezer knows it.
+    pub fn sign_in(&self, arl: &str) -> Result<String> {
+        *self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (arl.trim().to_owned(), String::new(), String::new());
+        match self.user() {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                self.sign_out();
+                Err(e)
+            }
+        }
+    }
+
+    /// Who is signed in; renews the session and its token.
+    fn user(&self) -> Result<String> {
+        let v = self.call("deezer.getUserData", json!({}), false)?;
+        let user = &v["results"]["USER"];
+        let id = user["USER_ID"].as_u64().or_else(|| user["USER_ID"].as_str()?.parse().ok()).unwrap_or(0);
+        if id == 0 {
+            return Err(Error::Refused("Deezer did not accept the sign-in. Sign in again".into()));
+        }
+        let name = user["BLOG_NAME"].as_str().unwrap_or_default().to_owned();
+        self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).2 =
+            v["results"]["checkForm"].as_str().unwrap_or_default().to_owned();
+        *self.name.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (id, name.clone());
+        Ok(name)
+    }
+
+    fn call(&self, method: &str, body: Value, tokened: bool) -> Result<Value> {
+        let v = self.once(method, &body, tokened)?;
+        // A token that ran out is renewed, once.
+        if tokened && v["error"].get("VALID_TOKEN_REQUIRED").is_some() {
+            self.user()?;
+            return self.once(method, &body, true);
+        }
+        Ok(v)
+    }
+
+    fn once(&self, method: &str, body: &Value, tokened: bool) -> Result<Value> {
+        if tokened && self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).2.is_empty() {
+            self.user()?;
+        }
+        let (arl, sid, token) = self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let token = if tokened { token } else { String::new() };
+        let url = format!("{GW}?method={method}&input=3&api_version=1.0&api_token={token}");
+        let mut cookie = format!("arl={arl}");
+        if !sid.is_empty() {
+            let _ = write!(cookie, "; sid={sid}");
+        }
+        let sent =
+            agent().post(&url).header("Cookie", &cookie).config().timeout_global(Some(TIMEOUT)).build().send_json(body);
+        if let Ok(r) = &sent
+            && let Some(sid) = r
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .filter_map(|h| h.to_str().ok())
+                .find_map(|c| c.strip_prefix("sid=").map(|v| v.split(';').next().unwrap_or_default().to_owned()))
+        {
+            self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = sid;
+        }
+        json_of(sent)
+    }
+
+    /// A page of the songs loved, the playlists, or one playlist; `more` is how many were given already.
+    pub fn list(&self, list: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+        let start: usize = more.and_then(|m| m.parse().ok()).unwrap_or(0);
+        let user = self.name.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        let user = if user == 0 {
+            self.user()?;
+            self.name.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0
+        } else {
+            user
+        };
+        let (v, path) = if let Some(id) = list.strip_prefix(LIST) {
+            let body = json!({"playlist_id": id, "lang": "en", "nb": PAGE, "start": start, "tab": 0, "tags": true, "header": true});
+            (self.call("deezer.pagePlaylist", body, true)?, ["results", "SONGS"])
+        } else {
+            let tab = if list == LISTS { "playlists" } else { "loved" };
+            let body = json!({"user_id": user.to_string(), "tab": tab, "nb": PAGE, "start": start});
+            (self.call("deezer.pageProfile", body, true)?, ["results", "TAB"])
+        };
+        let mut part = &v[path[0]][path[1]];
+        if list == LISTS {
+            part = &part["playlists"];
+        } else if !list.starts_with(LIST) {
+            part = &part["loved"];
+        }
+        let all = part["data"].as_array().cloned().unwrap_or_default();
+        let hits: Vec<Hit> = all.iter().filter_map(if list == LISTS { playlist } else { track }).collect();
+        let total = part["total"].as_u64().unwrap_or(0) as usize;
+        let given = start + all.len();
+        Ok((hits, (!all.is_empty() && given < total).then(|| given.to_string())))
+    }
+}
+
+fn field(v: &Value, k: &str) -> String {
+    match &v[k] {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn cover(kind: &str, md5: &str) -> String {
+    if md5.is_empty() {
+        String::new()
+    } else {
+        format!("https://e-cdns-images.dzcdn.net/images/{kind}/{md5}/500x500-000000-80-0-0.jpg")
+    }
+}
+
+fn track(t: &Value) -> Option<Hit> {
+    let id = field(t, "SNG_ID");
+    (!id.is_empty()).then(|| Hit {
+        title: [field(t, "SNG_TITLE"), field(t, "VERSION")].join(" ").trim().to_owned(),
+        artist: field(t, "ART_NAME"),
+        seconds: field(t, "DURATION").parse().unwrap_or(0),
+        art: cover("cover", &field(t, "ALB_PICTURE")),
+        id,
+    })
+}
+
+fn playlist(p: &Value) -> Option<Hit> {
+    let id = field(p, "PLAYLIST_ID");
+    (!id.is_empty()).then(|| Hit {
+        id: format!("{LIST}{id}"),
+        title: field(p, "TITLE"),
+        artist: format!("{} tracks", field(p, "NB_SONG")),
+        seconds: 0,
+        art: cover("playlist", &field(p, "PLAYLIST_PICTURE")),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_account_lists() {
+        let t = json!({"SNG_ID": "42", "SNG_TITLE": "T", "VERSION": "(Live)", "ART_NAME": "A", "DURATION": "201",
+            "ALB_PICTURE": "ab"});
+        let h = track(&t).unwrap();
+        assert_eq!((h.id.as_str(), h.title.as_str(), h.seconds), ("42", "T (Live)", 201));
+        assert!(h.art.contains("/cover/ab/"));
+        let p = playlist(&json!({"PLAYLIST_ID": 7, "TITLE": "P", "NB_SONG": 12})).unwrap();
+        assert_eq!((p.id.as_str(), p.artist.as_str()), ("playlist:7", "12 tracks"));
+        assert!(track(&json!({})).is_none());
+    }
 
     #[test]
     fn writes_the_finest_timing_it_is_given() {

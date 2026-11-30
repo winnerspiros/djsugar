@@ -117,6 +117,7 @@ impl Service {
         let ((url, host, cookie), wide) = match self {
             Self::YouTube => (ytmusic::SIGN_IN, false),
             Self::SoundCloud => (sugar_net::soundcloud::SIGN_IN, true),
+            Self::Deezer => (sugar_net::deezer::SIGN_IN, true),
             _ => return None,
         };
         Some(crate::signin::Form { url, host, cookie, wide })
@@ -161,6 +162,9 @@ struct Clients {
     /// The YouTube Music account, and the file SoundCloud's token and name are kept in.
     ytmusic: ytmusic::Account,
     soundcloud_file: PathBuf,
+    /// The Deezer account, and the file its cookie and name are kept in.
+    deezer: sugar_net::deezer::Account,
+    deezer_file: PathBuf,
     /// Where a sign-in page leaves its answer.
     answer: PathBuf,
 }
@@ -178,6 +182,7 @@ impl Clients {
                 }
                 Err(e) => Err(e),
             },
+            Service::Deezer if listed => self.deezer.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::YouTube => self.youtube.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::SoundCloud => self.soundcloud.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::Audius => self.audius.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
@@ -222,6 +227,12 @@ impl Clients {
     fn signed(&self, sv: Service, cookies: &str) -> Option<String> {
         if sv == Service::YouTube {
             return self.ytmusic.sign_in(cookies).then(|| self.ytmusic.whose().unwrap_or_default());
+        }
+        if sv == Service::Deezer {
+            let arl = cookies.split(';').find_map(|p| p.trim().strip_prefix("arl="))?;
+            let name = self.deezer.sign_in(arl).ok()?;
+            keep(&self.deezer_file, &format!("{arl}\n{name}"));
+            return Some(name);
         }
         let token = cookies.split(';').find_map(|p| p.trim().strip_prefix("oauth_token="))?;
         self.soundcloud.sign_in(token);
@@ -325,7 +336,13 @@ impl Hub {
         let kept = std::fs::read_to_string(&soundcloud_file).unwrap_or_default();
         let (token, name) = kept.split_once('\n').unwrap_or((&kept, ""));
         soundcloud.sign_in(token);
+        let deezer_file = cache.with_file_name("deezer_account");
+        let deezer = sugar_net::deezer::Account::default();
+        let kept_dz = std::fs::read_to_string(&deezer_file).unwrap_or_default();
+        let (arl, dz_name) = kept_dz.split_once('\n').unwrap_or((&kept_dz, ""));
+        deezer.restore(arl);
         let mut accounts = [const { None }; Service::ALL.len()];
+        accounts[Service::Deezer as usize] = deezer.signed_in().then(|| dz_name.to_owned());
         accounts[Service::YouTube as usize] = youtube.signed_in().then(|| youtube.name());
         accounts[Service::SoundCloud as usize] = soundcloud.signed_in().then(|| name.to_owned());
         accounts[Service::Spotify as usize] = djsugar_spotify::logged_in(&spotify).then(String::new);
@@ -371,6 +388,8 @@ impl Hub {
                 spotify,
                 ytmusic: youtube,
                 soundcloud_file,
+                deezer,
+                deezer_file,
                 answer: cache.with_file_name("signin_answer"),
             }),
             cache,
@@ -505,6 +524,10 @@ impl Hub {
             Service::SoundCloud => {
                 self.clients.soundcloud.sign_out();
                 let _ = std::fs::remove_file(&self.clients.soundcloud_file);
+            }
+            Service::Deezer => {
+                self.clients.deezer.sign_out();
+                let _ = std::fs::remove_file(&self.clients.deezer_file);
             }
             _ => return,
         }

@@ -37,6 +37,8 @@ impl HasDisplayHandle for Window {
 
 /// The short side of a phone held sideways, in dp.
 const PHONE_SHORT_DP: f32 = 411.0;
+/// Pixels across a 1080p desktop's short side, at its own scale.
+const DESK_SHORT: f32 = 1080.0;
 
 struct Shell {
     app: AndroidApp,
@@ -47,6 +49,9 @@ struct Shell {
     /// A right or middle click is down; its release is not a tap.
     side_click: bool,
     keyboard: bool,
+    /// The last key press taken, by key and when it went down: a keyboard that hands the same press over twice
+    /// (some do, when the app has no text box of Android's own) types it once.
+    pressed: (Keycode, i64),
     started: bool,
     drawn: bool,
     dirty: bool,
@@ -84,10 +89,12 @@ impl Shell {
             renderer.resize(size.0, size.1);
         }
         let dpi = self.app.config().density().unwrap_or(160) as f32;
-        // On a big window (Samsung DeX) the density can be low or stale; the controls must still be the size they
-        // are on a phone, whose short side is about this many dp across.
-        let phone = size.0.min(size.1) as f32 / PHONE_SHORT_DP * crate::UI_SCALE;
-        self.ui.resize(size.0, size.1, (dpi / 160.0 * crate::UI_SCALE).max(phone));
+        // On a big window (Samsung DeX, up to 4K) the density can be low or stale: the controls are then drawn so the
+        // short side holds what a 1080p desktop's does, never smaller than on a phone. Sharp at any size, as the
+        // drawing is at the window's own pixels.
+        let short = size.0.min(size.1) as f32;
+        let floor = short / (PHONE_SHORT_DP / crate::UI_SCALE).max(DESK_SHORT);
+        self.ui.resize(size.0, size.1, (dpi / 160.0 * crate::UI_SCALE).max(floor));
         self.dirty = true;
     }
 
@@ -230,6 +237,14 @@ impl Shell {
             }
         };
         self.dirty = true;
+        if e.action() == KeyAction::Down && e.repeat_count() == 0 {
+            let press = (code, e.down_time());
+            if press == self.pressed {
+                crate::log::note(&format!("keyboard: {code:?} handed over twice, taken once"));
+                return InputStatus::Handled;
+            }
+            self.pressed = press;
+        }
         match e.action() {
             KeyAction::Up => self.ui.key_up(key),
             KeyAction::Down => match key {
@@ -237,7 +252,7 @@ impl Shell {
                 Key::F(_) | Key::Char(_) if e.repeat_count() > 0 => {}
                 key => self.ui.key(key, mods),
             },
-            _ => {}
+            other => crate::log::note(&format!("keyboard: {other:?} of {code:?} not taken")),
         }
         if self.ui.quit() {
             crate::android::finish(&self.app);
@@ -257,6 +272,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         cursor: (0.0, 0.0),
         side_click: false,
         keyboard: false,
+        pressed: (Keycode::Unknown, 0),
         started: false,
         drawn: false,
         dirty: true,
