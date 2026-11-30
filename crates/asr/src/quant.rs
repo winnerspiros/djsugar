@@ -96,7 +96,7 @@ pub fn unpack(raw: &[u8], bits: u8, out: &mut [i8]) {
 /// [`unpack`] for `B` bits, known to the compiler so each group unrolls.
 fn unpack_n<const B: usize>(raw: &[u8], out: &mut [i8]) {
     let (shift, offset, mask) = (8 - B, 1i32 << (B - 1), (1u64 << B) - 1);
-    for (c, d) in raw.chunks_exact(B).zip(out.as_chunks_mut::<8>().0) {
+    for (c, d) in raw.as_chunks::<B>().0.iter().zip(out.as_chunks_mut::<8>().0) {
         let mut w = [0u8; 8];
         w[..B].copy_from_slice(c);
         let word = u64::from_le_bytes(w);
