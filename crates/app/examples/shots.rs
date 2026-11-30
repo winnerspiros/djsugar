@@ -175,7 +175,17 @@ fn main() {
         // Whatever was fading in has finished, so two frames differ only if the new GPU draws differently.
         std::thread::sleep(std::time::Duration::from_millis(250));
         ui.render(&mut r);
-        let before = pixels(&r);
+        let mut before = pixels(&r);
+        // Still moving (a bar filling, a caret): drawn again until two frames on the same GPU agree.
+        for _ in 0..20 {
+            ui.render(&mut r);
+            let now = pixels(&r);
+            if now == before {
+                break;
+            }
+            before = now;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         r = Renderer::offscreen(w, h).expect("second renderer");
         ui.render(&mut r);
         if pixels(&r) != before {
