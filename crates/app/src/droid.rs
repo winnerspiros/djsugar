@@ -49,9 +49,9 @@ struct Shell {
     /// A right or middle click is down; its release is not a tap.
     side_click: bool,
     keyboard: bool,
-    /// The last key press taken, by key and when it went down: a keyboard that hands the same press over twice
+    /// The last key press taken, by key, when it went down and when it came (a held key repeats with one down time): a keyboard that hands the same press over twice
     /// (some do, when the app has no text box of Android's own) types it once.
-    pressed: (Keycode, i64),
+    pressed: (Keycode, i64, i64),
     started: bool,
     drawn: bool,
     dirty: bool,
@@ -238,7 +238,7 @@ impl Shell {
         };
         self.dirty = true;
         if e.action() == KeyAction::Down && e.repeat_count() == 0 {
-            let press = (code, e.down_time());
+            let press = (code, e.down_time(), e.event_time());
             if press == self.pressed {
                 crate::log::note(&format!("keyboard: {code:?} handed over twice, taken once"));
                 return InputStatus::Handled;
@@ -272,7 +272,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         cursor: (0.0, 0.0),
         side_click: false,
         keyboard: false,
-        pressed: (Keycode::Unknown, 0),
+        pressed: (Keycode::Unknown, 0, 0),
         started: false,
         drawn: false,
         dirty: true,
