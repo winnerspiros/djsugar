@@ -29,8 +29,8 @@ def every_npu():
 
 
 DEVICES = [hub.Device(d) for d in sys.argv[1:]] or every_npu()
-# A 30 s piece: 100 mel frames a second; the text side sees the audio's tokens plus the words.
-FRAMES, TOKENS = 3000, 512
+# A 32 s piece (whole attention windows): 100 mel frames a second; the text side sees the audio's tokens plus the words.
+FRAMES, TOKENS = 3200, 512
 
 # Imported directly, so a missing requirement shows itself instead of a lazy-import error.
 import transformers.models.qwen3_asr.modeling_qwen3_asr  # noqa: E402,F401
@@ -58,13 +58,44 @@ print("audio forward:", inspect.signature(model.audio_tower.forward))
 
 
 class Audio(torch.nn.Module):
+    """The audio encoder for a fixed 32 s piece, in static ops only: the model's own forward packs sequences with
+    nonzero/index_select and splits attention by window at run time, which the NPU cannot hold. Every frame is
+    valid here, so the packing is the identity and the windows are a block-diagonal mask made once."""
+
     def __init__(self, m):
         super().__init__()
         self.m = m
+        c = m.config
+        self.chunk = c.n_window * 2
+        chunks = FRAMES // self.chunk
+        steps = self.chunk
+        for _ in range(3):
+            steps = (steps - 1) // 2 + 1
+        window = steps * (c.n_window_infer // self.chunk)
+        n = chunks * steps
+        block = torch.arange(n) // window
+        self.register_buffer("mask", torch.where(block[:, None] == block[None, :], 0.0, -1e4))
 
     def forward(self, mel):
-        out = self.m(mel[0], torch.ones(mel.shape[0], mel.shape[-1], dtype=torch.long))
-        return out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
+        m, mel = self.m, mel[0]
+        b, bins, frames = mel.shape
+        chunks = frames // self.chunk
+        x = mel.view(b, bins, chunks, self.chunk).permute(0, 2, 1, 3).reshape(chunks, 1, bins, self.chunk)
+        x = torch.nn.functional.gelu(m.conv2d1(x))
+        x = torch.nn.functional.gelu(m.conv2d2(x))
+        x = torch.nn.functional.gelu(m.conv2d3(x))
+        n, ch, f, t = x.shape
+        x = m.conv_out(x.permute(0, 3, 1, 2).reshape(n, t, ch * f))
+        x = (x + m.positional_embedding.positional_embedding[:t]).reshape(n * t, -1)
+        for layer in m.layers:
+            a = layer.self_attn
+            h = layer.self_attn_layer_norm(x)
+            q, k, v = (p(h).view(-1, a.num_heads, a.head_dim).transpose(0, 1) for p in (a.q_proj, a.k_proj, a.v_proj))
+            w = torch.softmax(q @ k.transpose(1, 2) * a.scaling + self.mask, dim=-1)
+            x = x + a.out_proj((w @ v).transpose(0, 1).reshape(x.shape[0], -1))
+            h = layer.final_layer_norm(x)
+            x = x + layer.fc2(layer.activation_fn(layer.fc1(h)))
+        return m.ln_post(x)
 
 
 class Text(torch.nn.Module):
