@@ -98,7 +98,7 @@ for name, module, shape, arg in parts:
         print(f"{name}: trace failed: {e}")
         continue
     for DEVICE in DEVICES:
-        for precision, options in [("qnn", "--target_runtime qnn_context_binary"),
+        for precision, options in [("qnn", "--target_runtime qnn_dlc"),
                                    ("onnx-qnn", "--target_runtime precompiled_qnn_onnx")]:
             try:
                 c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape}, options=options,
