@@ -26,6 +26,8 @@ pub const VIEW_FADE: std::time::Duration = std::time::Duration::from_millis(150)
 const TAP: f32 = 8.0;
 /// Shown while a rescan the DJ asked for looks through the music folders.
 const LOOKING: &str = "Looking for new tracks";
+/// The longest a refresh waits on the music folders.
+const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 /// Seconds of track one turn of a platter is: a record at 33 1/3.
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
@@ -1949,7 +1951,31 @@ impl State {
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             // Whatever happens, the scan is answered, so a refresh waiting on it ends.
-            let found = std::panic::catch_unwind(|| library::scan(&roots)).unwrap_or_default();
+            // Each place on its own: a card or mount that never answers holds up only itself, not the refresh.
+            let (give, got) = std::sync::mpsc::channel();
+            for root in &roots {
+                let (give, root) = (give.clone(), root.clone());
+                std::thread::spawn(move || {
+                    let found = std::panic::catch_unwind(|| library::scan(std::slice::from_ref(&root)));
+                    let _ = give.send((root, found.unwrap_or_default()));
+                });
+            }
+            drop(give);
+            let until = began + SCAN_WAIT;
+            let mut found = Vec::new();
+            let mut left = roots.len();
+            while left > 0 {
+                let Ok((_, mut more)) = got.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                else {
+                    crate::log::note(&format!("scan: {left} places did not answer in {} s", SCAN_WAIT.as_secs()));
+                    break;
+                };
+                found.append(&mut more);
+                left -= 1;
+            }
+            found.sort_by(|a, b| a.folder.cmp(&b.folder).then_with(|| a.title.cmp(&b.title)));
+            // One place inside another (a card also under the phone's storage) gives its tracks once.
+            found.dedup_by(|a, b| a.source == b.source);
             crate::log::note(&format!("{} tracks found in {} ms", found.len(), began.elapsed().as_millis()));
             let _ = tx.send((Job::Scan(found), None));
         });

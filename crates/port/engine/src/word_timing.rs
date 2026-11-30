@@ -94,7 +94,9 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
     let read = began.elapsed();
     report(Stage::Listening(0));
     let levels = crate::vocals::cached(path);
-    let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going)? else {
+    let told = |p| report(Stage::Listening(p));
+    let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going, &told)?
+    else {
         return Ok(None);
     };
     crate::note(&format!(
@@ -434,7 +436,12 @@ pub fn hear(path: &Path, report: Report) -> Result<Vec<Heard>, String> {
 /// Has the model, fetched if it must be, do `work` on the sound of the track at `path`.
 /// Has the model on hand, downloading it if it isn't yet.
 pub fn fetch() -> Result<(), String> {
-    MODELS.iter().try_for_each(|(name, _)| crate::separation::model_or_fetch(name, &MODELS).map(drop))
+    MODELS.iter().try_for_each(|(name, _)| crate::separation::model_or_fetch(name, &MODELS).map(drop))?;
+    crate::aligner::MODELS
+        .iter()
+        .try_for_each(|(n, _)| crate::separation::model_or_fetch(n, &crate::aligner::MODELS).map(drop))?;
+    let plan = djsugar_asr::Plan::for_device(&djsugar_asr::device::Device::probe());
+    crate::separation::model_or_fetch(crate::aligner::recognizer(&plan), &crate::aligner::RECOGNIZERS).map(drop)
 }
 
 fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Result<T, String>) -> Result<T, String> {
@@ -693,6 +700,10 @@ fn by_recognizer(path: &Path, report: &Report) -> Result<Option<Vec<Heard>>, Str
     let wanted = [crate::aligner::MODELS[0].0, crate::aligner::recognizer(&plan)];
     if wanted.iter().any(|name| crate::separation::model(name).is_none()) {
         report(Stage::Downloading);
+        let began = std::time::Instant::now();
+        crate::separation::model_or_fetch(wanted[1], &crate::aligner::RECOGNIZERS)?;
+        crate::separation::model_or_fetch(wanted[0], &crate::aligner::MODELS)?;
+        crate::note(&format!("recognizer: models downloaded in {} s", began.elapsed().as_secs()));
     }
     let samples = vocals(path)?;
     report(Stage::Listening(0));

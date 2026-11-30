@@ -33,7 +33,7 @@ const VOICE: u8 = 40;
 const PAD: f64 = 0.4;
 const GAP: f64 = 1.5;
 /// The longest sound written down at once, in seconds: the recognizer's work grows with the square of it.
-const PIECE: f64 = 120.0;
+const PIECE: f64 = 30.0;
 /// Where a stretch longer than that is cut: at its quietest tenth of a second in the last this many seconds.
 const CUT_SEARCH: f64 = 10.0;
 
@@ -100,6 +100,7 @@ pub fn times(
     level_rate: f64,
     words: &[String],
     going: &dyn Fn() -> bool,
+    told: &dyn Fn(i32),
 ) -> Result<Option<Times>, String> {
     let all: String = words.concat();
     if !covers(&all) {
@@ -112,7 +113,14 @@ pub fn times(
     }
     let japanese = all.chars().any(|c| matches!(u32::from(c), 0x3040..=0x30FF));
     let language = if japanese { "Japanese" } else { "" };
+    let began = std::time::Instant::now();
     let ear = load_aligner(&model)?;
+    crate::note(&format!(
+        "aligner: loaded in {} ms, {} s of singing",
+        began.elapsed().as_millis(),
+        sung.sound.len() / RATE as usize
+    ));
+    told(5);
     // Piece by piece: each is given its share of the words left and more, and keeps those placed before its
     // crowded end; the next begins where the last kept word ends.
     let len = sung.sound.len();
@@ -125,15 +133,22 @@ pub fn times(
         let left = words.len() - next;
         let share = (left as f64 * (to - from) as f64 / (len - from).max(1) as f64 * SHARE).ceil() as usize;
         let given = if last { left } else { left.min(share + SPARE) };
+        let at = std::time::Instant::now();
         let Some(times) = place(&ear, &sung.sound[from..to], &words[next..next + given], language, going)? else {
             return Ok(None);
         };
+        crate::note(&format!(
+            "aligner: {} s piece, {given} words in {} ms",
+            (to - from) / RATE as usize,
+            at.elapsed().as_millis()
+        ));
         let limit = (to - from) as f64 / RATE - CROWDED;
         let kept =
             if last { given } else { times.iter().position(|t| t.is_some_and(|(_, e)| e > limit)).unwrap_or(given) };
         let offset = from as f64 / RATE;
         out.extend(times[..kept].iter().map(|t| t.map(|(s, e)| (sung.track(s + offset), sung.track(e + offset)))));
         next += kept;
+        told((5 + next * 95 / words.len()) as i32);
         from += match times[..kept].iter().rev().find_map(|t| t.map(|(_, e)| e)) {
             Some(end) => (end * RATE) as usize,
             None => ((SPAN - CROWDED) * RATE) as usize,
@@ -278,8 +293,14 @@ pub fn write_down(
     let mut said = Vec::with_capacity(pieces.len());
     {
         djsugar_asr::on_thread_start(crate::background::lower_priority);
+        let began = std::time::Instant::now();
         let ear = std::panic::catch_unwind(|| Recognizer::load(&recognizer, plan.threads))
             .map_err(|_| "the recognizer crashed")??;
+        crate::note(&format!(
+            "recognizer: {ear:?} loaded in {} ms, {} pieces",
+            began.elapsed().as_millis(),
+            pieces.len()
+        ));
         for (n, piece) in pieces.iter().enumerate() {
             let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ear.transcribe(&sung.sound[piece.clone()], None, &|| !going())
@@ -288,6 +309,7 @@ pub fn write_down(
             if !going() {
                 return Ok(None);
             }
+            crate::note(&format!("recognizer: piece {} heard as {} in {:?}", n + 1, heard.language, heard.took));
             said.push(heard);
             told(((n + 1) * 70 / pieces.len()) as i32);
         }
@@ -320,7 +342,10 @@ pub fn write_down(
 
 /// The recognizer file for this machine.
 pub fn recognizer(plan: &Plan) -> &'static str {
-    RECOGNIZERS[usize::from(plan.size == Size::Small)].0
+    // The 0.6B: twice as quick as the 1.7B and nearly as right on songs (2 words wrong in 158 against 1), and a
+    // gigabyte less to download. The 1.7B stays for machines that would run it as fast.
+    let quick = plan.size == Size::Large && plan.threads >= 8;
+    RECOGNIZERS[usize::from(!quick)].0
 }
 
 /// The words of a transcript as they are written, each with the space before it: split at spaces, and in

@@ -14,7 +14,7 @@ fn main() {
         Some(lyrics) => {
             let words: Vec<String> =
                 std::fs::read_to_string(lyrics).expect("lyrics").split_whitespace().map(str::to_owned).collect();
-            let times = djsugar_engine::aligner::times(&sound, None, 1.0, &words, &|| true)
+            let times = djsugar_engine::aligner::times(&sound, None, 1.0, &words, &|| true, &|_| ())
                 .expect("place")
                 .expect("the aligner can be used");
             words.into_iter().zip(times).filter_map(|(w, t)| t.map(|(s, e)| (s, e, w))).collect()

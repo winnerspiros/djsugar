@@ -210,12 +210,22 @@ pub fn file(path: PathBuf, title: &str, artist: &str, folder: &str) -> Entry {
 }
 
 /// Folders a phone keeps sounds in that are not music, and other apps' own data.
-const NOT_MUSIC: [&str; 6] = ["Android", "Ringtones", "Notifications", "Alarms", "Recordings", "Podcasts"];
+const NOT_MUSIC: [&str; 9] =
+    ["Android", "Ringtones", "Notifications", "Alarms", "Recordings", "Podcasts", "DCIM", "Pictures", "Screenshots"];
 
 pub fn scan(roots: &[PathBuf]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = roots.to_vec();
+    let (began, mut told, mut folders) = (std::time::Instant::now(), std::time::Instant::now(), 0usize);
     while let Some(dir) = stack.pop() {
+        folders += 1;
+        // A walk that takes long says where it is, so a folder that holds it up shows in the log.
+        if told.elapsed().as_secs() >= 5 {
+            told = std::time::Instant::now();
+            let s = began.elapsed().as_secs();
+            crate::log::note(&format!("scan: {folders} folders, {} tracks in {s} s, now {}", out.len(), dir.display()));
+        }
+        let at = std::time::Instant::now();
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
@@ -235,6 +245,9 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Entry> {
             let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let folder = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             out.push(Entry::new(Source::File(p.into()), &title, &folder));
+        }
+        if at.elapsed().as_secs() >= 2 {
+            crate::log::note(&format!("scan: {} took {} ms", dir.display(), at.elapsed().as_millis()));
         }
     }
     out.sort_by(|a, b| a.folder.cmp(&b.folder).then_with(|| a.title.cmp(&b.title)));
