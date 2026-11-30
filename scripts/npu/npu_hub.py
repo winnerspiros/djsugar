@@ -49,7 +49,7 @@ class Audio(torch.nn.Module):
         self.m = m
 
     def forward(self, mel):
-        out = self.m(mel[0])
+        out = self.m(mel[0], torch.ones(mel.shape[0], mel.shape[-1], dtype=torch.long))
         return out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
 
 
@@ -80,8 +80,7 @@ for name, module, shape, arg in parts:
         print(f"{name}: trace failed: {e}")
         continue
     for DEVICE in DEVICES:
-        for precision, options in [("fp16", "--target_runtime qnn_context_binary"),
-                                   ("w8a16", "--target_runtime qnn_context_binary --quantize_full_type w8a16")]:
+        for precision, options in [("fp16", "--target_runtime precompiled_qnn_onnx")]:
             try:
                 c = hub.submit_compile_job(traced, device=DEVICE, input_specs={arg: shape}, options=options,
                                            name=f"aligner {name} {precision}")
