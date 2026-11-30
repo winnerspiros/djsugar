@@ -77,22 +77,31 @@ pub fn pack(q: &[i8], bits: u8) -> Vec<u8> {
     out
 }
 
-/// [`pack`] undone into `out`.
+/// [`pack`] undone into `out`, across the cores: the bulk of a model's loading.
 pub fn unpack(raw: &[u8], bits: u8, out: &mut [i8]) {
-    if bits == 8 {
-        for (d, &b) in out.iter_mut().zip(raw) {
-            *d = b as i8;
-        }
-        return;
-    }
-    let (shift, offset, mask) = (8 - bits, 1i32 << (bits - 1), (1u64 << bits) - 1);
-    let b = bits as usize;
-    for (c, d) in raw.chunks_exact(b).zip(out.as_chunks_mut::<8>().0) {
+    use rayon::prelude::*;
+    // Groups of eight values, a whole number of bytes each.
+    const GROUPS: usize = 1 << 14;
+    let b = usize::from(bits);
+    out.par_chunks_mut(8 * GROUPS).zip(raw.par_chunks(b * GROUPS)).for_each(|(o, r)| match bits {
+        8 => o.iter_mut().zip(r).for_each(|(d, &v)| *d = v as i8),
+        4 => unpack_n::<4>(r, o),
+        5 => unpack_n::<5>(r, o),
+        6 => unpack_n::<6>(r, o),
+        7 => unpack_n::<7>(r, o),
+        _ => unreachable!("{bits}-bit weights"),
+    });
+}
+
+/// [`unpack`] for `B` bits, known to the compiler so each group unrolls.
+fn unpack_n<const B: usize>(raw: &[u8], out: &mut [i8]) {
+    let (shift, offset, mask) = (8 - B, 1i32 << (B - 1), (1u64 << B) - 1);
+    for (c, d) in raw.chunks_exact(B).zip(out.as_chunks_mut::<8>().0) {
         let mut w = [0u8; 8];
-        w[..b].copy_from_slice(c);
+        w[..B].copy_from_slice(c);
         let word = u64::from_le_bytes(w);
         for (i, v) in d.iter_mut().enumerate() {
-            *v = ((((word >> (i * b)) & mask) as i32 - offset) << shift) as i8;
+            *v = ((((word >> (i * B)) & mask) as i32 - offset) << shift) as i8;
         }
     }
 }
