@@ -147,9 +147,9 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
     let path = model_or_fetch(SPLEETER, &MODELS)?;
     let bytes = crate::packed::read(&path)?;
     let n = Arc::new(spleeter::cpu::Net::load(&bytes)?);
-    // Half the cores, so a playing deck keeps its share.
+    // All the cores but two, at low priority: the decks' audio and the screen keep theirs, the rest separates.
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    spleeter::cpu::set_threads((cores / 2).max(1));
+    spleeter::cpu::set_threads(cores.saturating_sub(2).max(1));
     *net = Some(n.clone());
     Ok(n)
 }

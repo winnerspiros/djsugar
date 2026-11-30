@@ -385,8 +385,9 @@ impl Lstm {
                 }
                 input_w.mul(&x.d[first * x.c..], m, chunk, true);
             });
-            // Each thread runs its share of the sequences start to end: no waiting on each other per step.
-            let per = batch.div_ceil(threads()).max(1);
+            // Sequences run start to end in parts, no waiting on each other per step; four parts a thread, so on a
+            // phone's mixed cores the fast ones take over parts from the slow rather than wait on them.
+            let per = batch.div_ceil(4 * threads()).max(1);
             let parts: Vec<(usize, Vec<f32>)> = pool().install(|| {
                 use rayon::prelude::*;
                 let starts: Vec<usize> = (0..batch).step_by(per).collect();
