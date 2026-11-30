@@ -363,6 +363,8 @@ fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -
 /// are passed over. Plain words are the last resort.
 fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: Option<&str>) -> Found {
     let began = std::time::Instant::now();
+    // Its seconds of loading go while the words are looked for.
+    djsugar_engine::aligner::warm();
     let mut names = names(artist, title);
     let song = video.and_then(|v| sugar_net::ytmusic::song_of(v).ok()).unwrap_or_default();
     let mut found = Found::default();

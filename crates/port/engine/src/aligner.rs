@@ -172,6 +172,13 @@ fn ear() -> std::sync::MutexGuard<'static, Option<std::sync::mpsc::Sender<Ask>>>
     EAR.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Starts loading the aligner, if its model is here, so it is ready by the time a song's words are found.
+pub fn warm() {
+    if let Some(model) = crate::separation::model(MODELS[0].0) {
+        ear().get_or_insert_with(|| start_ear(model));
+    }
+}
+
 /// Places `pieces` in `sound` on the aligner's thread, starting it if need be.
 fn align(model: &std::path::Path, sound: &[f32], pieces: Vec<String>) -> Result<Vec<(f64, f64)>, String> {
     let (give, got) = std::sync::mpsc::channel();
@@ -203,7 +210,8 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
         let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads()))
             .map_err(|_| "the aligner crashed".to_owned())
             .and_then(|r| r);
-        crate::note(&format!("aligner: loaded in {} ms, kept for the next song", began.elapsed().as_millis()));
+        let on = djsugar_asr::gpu::get().map_or("the CPU".to_owned(), |g| g.name.clone());
+        crate::note(&format!("aligner: loaded on {on} in {} ms, kept for the next song", began.elapsed().as_millis()));
         loop {
             let ask = match asks.recv_timeout(KEPT) {
                 Ok(ask) => ask,

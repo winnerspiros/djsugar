@@ -123,14 +123,16 @@ impl Dense {
     /// `y = x · W`, or `y += x · W` when `add`, for `m` rows of `x`.
     fn mul(&self, x: &[f32], m: usize, y: &mut [f32], add: bool) {
         INT8.with(|(k, s)| {
-            let (scratch, tmp) = &mut *s.borrow_mut();
-            self.q.forward(k, &x[..m * self.q.inp], m, tmp, scratch);
+            // Taken, not borrowed: waiting on the pool, this thread may run another product meanwhile.
+            let (mut scratch, mut tmp) = s.take();
+            self.q.forward(k, &x[..m * self.q.inp], m, &mut tmp, &mut scratch);
             let y = &mut y[..m * self.out];
             if add {
                 y.iter_mut().zip(tmp.iter()).for_each(|(a, b)| *a += b);
             } else {
-                y.copy_from_slice(tmp);
+                y.copy_from_slice(&tmp);
             }
+            s.replace((scratch, tmp));
         });
     }
 }
