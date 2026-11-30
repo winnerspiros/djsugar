@@ -21,7 +21,7 @@ FRAMES, TOKENS = 3000, 512
 # Imported directly, so a missing requirement shows itself instead of a lazy-import error.
 import transformers.models.qwen3_asr.modeling_qwen3_asr  # noqa: E402,F401
 
-model = transformers.AutoModel.from_pretrained(MODEL, torch_dtype=torch.float32).eval()
+model = transformers.AutoModel.from_pretrained(MODEL, dtype=torch.float32).eval()
 print(type(model).__name__)
 for name, child in model.named_children():
     print(" ", name, type(child).__name__)
