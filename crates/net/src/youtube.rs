@@ -328,6 +328,83 @@ impl YouTube {
     }
 
     /// Asks as `c`; with `cookies`, as the account they are of.
+    /// One client's links for `video`, unlocked; Err with whether a bot check refused it.
+    fn answer(
+        &self,
+        video: &str,
+        c: &'static Client,
+        signed: bool,
+        tokens: Option<&PoTokens>,
+        cookies: &str,
+    ) -> std::result::Result<Vec<Format>, (Error, bool)> {
+        let sts = if c.js {
+            let at = Instant::now();
+            let p = crate::cipher::load().map_err(|e| (Error::Refused(format!("player script: {e}")), false))?;
+            crate::note(&format!("youtube: player script in {} ms", at.elapsed().as_millis()));
+            Some(p.sts)
+        } else {
+            None
+        };
+        let asked_at = Instant::now();
+        let mut body = json!({
+            "videoId": video,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+            "playbackContext": { "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" } },
+        });
+        if let Some(sts) = sts {
+            body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"] = sts.into();
+        }
+        if c.name == "WEB_EMBEDDED_PLAYER" {
+            // The page a site sets the player in carries a mark the player sends back.
+            let page = agent()
+                .get(format!("https://www.youtube.com/embed/{video}"))
+                .config()
+                .timeout_global(Some(SEARCH_TIMEOUT))
+                .build()
+                .header("User-Agent", c.agent)
+                .header("Referer", "https://www.reddit.com/")
+                .header("Cookie", cookies);
+            let text = read(page.call()).map(|r| r.1).unwrap_or_default();
+            let mark = text.split_once("\"encryptedHostFlags\":\"").and_then(|(_, rest)| rest.split('"').next());
+            if let Some(mark) = mark {
+                body["playbackContext"]["contentPlaybackContext"]["encryptedHostFlags"] = mark.into();
+            }
+        }
+        if let Some(t) = tokens.filter(|t| !t.player.is_empty()) {
+            body["playbackContext"]["serviceIntegrityDimensions"] = json!({ "poToken": t.player });
+        }
+        let whose = if signed { cookies } else { "" };
+        let (status, v, raw) = self.post_as("player", c, body, SEARCH_TIMEOUT, whose).map_err(|e| (e, false))?;
+        // A bot check gates that client only; the next may still answer.
+        if let Some(why) = bot_check(status, &v, &raw) {
+            crate::note(&format!("youtube {video} as {}: {why}", c.name));
+            return Err((Error::Refused(why), true));
+        }
+        let formats = player_formats(&v).and_then(|f| {
+            if c.js {
+                // One link that will not unlock leaves the others.
+                let open: Vec<Format> = f.into_iter().filter_map(|f| unlocked(f).ok()).collect();
+                if open.is_empty() {
+                    Err(Error::Refused("The player script unlocked no link".into()))
+                } else {
+                    Ok(open)
+                }
+            } else {
+                Ok(f.into_iter().filter(|f| f.sig.is_none()).collect())
+            }
+        });
+        if let Some(link) = caption_link(&v) {
+            self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
+        }
+        crate::note(&format!(
+            "youtube {video} as {}: answered and unlocked in {} ms",
+            c.name,
+            asked_at.elapsed().as_millis()
+        ));
+        formats.map_err(|e| (e, false))
+    }
+
     fn post_as(
         &self,
         endpoint: &str,
@@ -435,16 +512,23 @@ impl YouTube {
         // Nobody asks first. Where that is refused a signed in account asks, whatever the pacing: it is not
         // what gets flagged.
         // The client that last got a file goes first: the ones before it are mostly refused alike again.
-        let won = WON.load(std::sync::atomic::Ordering::Relaxed).min(PLAYER_CLIENTS.len() - 1);
-        let order = std::iter::once(won).chain((0..PLAYER_CLIENTS.len()).filter(move |&i| i != won));
+        let first = WON.load(std::sync::atomic::Ordering::Relaxed).min(PLAYER_CLIENTS.len() - 1);
+        let order = std::iter::once(first).chain((0..PLAYER_CLIENTS.len()).filter(move |&i| i != first));
         let asked = order.filter(|_| !self.resting()).map(|i| (&PLAYER_CLIENTS[i], false));
         let asked = asked.chain(SIGNED_CLIENTS.iter().filter(|_| !cookies.is_empty()).map(|c| (c, true)));
-        {
-            let mut player: Option<Result<crate::cipher::Player>> = None;
-            // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
-            // without the advert answers at once; still held when none does, they are taken once it would end.
-            let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
-            for (c, signed) in asked {
+        let asked: Vec<(&'static Client, bool)> = asked.collect();
+        // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
+        // without the advert answers at once; still held when none does, they are taken once it would end.
+        let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
+        let cookies = cookies.as_str();
+        let got = std::thread::scope(|scope| {
+            let ask = |&(c, signed): &(&'static Client, bool)| {
+                scope.spawn(move || self.answer(video, c, signed, tokens, cookies))
+            };
+            // The second client is asked alongside the first: when the first fails or has an advert, its answer
+            // is already here. Only the two, so the asks per song stay few.
+            let mut next = asked.first().map(&ask);
+            for (i, &(c, signed)) in asked.iter().enumerate() {
                 if let Some((f, ..)) = &held
                     && f.first()
                         .and_then(|f| f.ready)
@@ -452,130 +536,49 @@ impl YouTube {
                 {
                     break;
                 }
-                let sts = if c.js {
-                    let loading = player.is_none().then(Instant::now);
-                    let p = player.get_or_insert_with(crate::cipher::load);
-                    if let Some(at) = loading {
-                        crate::note(&format!("youtube: player script in {} ms", at.elapsed().as_millis()));
-                    }
-                    match p {
-                        Ok(p) => Some(p.sts),
-                        Err(e) => {
-                            last = Error::Refused(format!("player script: {e}"));
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
-                let asked_at = Instant::now();
-                let mut body = json!({
-                    "videoId": video,
-                    "contentCheckOk": true,
-                    "racyCheckOk": true,
-                    "playbackContext": { "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" } },
-                });
-                if let Some(sts) = sts {
-                    body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"] = sts.into();
+                let now = next.take().unwrap_or_else(|| ask(&asked[i]));
+                if i == 0 {
+                    next = asked.get(1).map(&ask);
                 }
-                if c.name == "WEB_EMBEDDED_PLAYER" {
-                    // The page a site sets the player in carries a mark the player sends back.
-                    let page = agent()
-                        .get(format!("https://www.youtube.com/embed/{video}"))
-                        .config()
-                        .timeout_global(Some(SEARCH_TIMEOUT))
-                        .build()
-                        .header("User-Agent", c.agent)
-                        .header("Referer", "https://www.reddit.com/")
-                        .header("Cookie", &cookies);
-                    let text = read(page.call()).map(|r| r.1).unwrap_or_default();
-                    let mark =
-                        text.split_once("\"encryptedHostFlags\":\"").and_then(|(_, rest)| rest.split('"').next());
-                    if let Some(mark) = mark {
-                        body["playbackContext"]["contentPlaybackContext"]["encryptedHostFlags"] = mark.into();
-                    }
-                }
-                if let Some(t) = tokens.filter(|t| !t.player.is_empty()) {
-                    body["playbackContext"]["serviceIntegrityDimensions"] = json!({ "poToken": t.player });
-                }
-                let whose = if signed { cookies.as_str() } else { "" };
-                let (status, v, raw) = match self.post_as("player", c, body, SEARCH_TIMEOUT, whose) {
-                    Ok(r) => r,
-                    Err(e) => {
+                let formats = match now.join().unwrap_or(Err((Error::Parse("a client's ask crashed"), false))) {
+                    Ok(f) => f,
+                    Err((e, bot)) => {
+                        refused += usize::from(bot && !signed);
                         last = e;
                         continue;
                     }
                 };
-                // A bot check gates that client only; the next may still answer.
-                if let Some(why) = bot_check(status, &v, &raw) {
-                    crate::note(&format!("youtube {video} as {}: {why}", c.name));
-                    refused += usize::from(!signed);
-                    last = Error::Refused(why);
+                if held.is_none() && formats.first().is_some_and(|f| f.ready.is_some()) {
+                    let wait =
+                        formats[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
+                    crate::note(&format!("youtube {video} as {}: an advert ahead, {wait} ms; asking on", c.name));
+                    held = Some((formats, c, signed));
                     continue;
                 }
-                let formats = player_formats(&v).and_then(|f| {
-                    if c.js {
-                        // One link that will not unlock leaves the others.
-                        let open: Vec<Format> = f.into_iter().filter_map(|f| unlocked(f).ok()).collect();
-                        if open.is_empty() {
-                            Err(Error::Refused("The player script unlocked no link".into()))
-                        } else {
-                            Ok(open)
-                        }
-                    } else {
-                        Ok(f.into_iter().filter(|f| f.sig.is_none()).collect())
-                    }
-                });
-                if let Some(link) = caption_link(&v) {
-                    self.caption_links
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(video.to_owned(), link);
-                }
-                crate::note(&format!(
-                    "youtube {video} as {}: answered and unlocked in {} ms",
-                    c.name,
-                    asked_at.elapsed().as_millis()
-                ));
-                let formats = match formats {
-                    Ok(f) if held.is_none() && f.first().is_some_and(|f| f.ready.is_some()) => {
-                        let wait = f[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
-                        crate::note(&format!("youtube {video} as {}: an advert ahead, {wait} ms; asking on", c.name));
-                        held = Some((f, c, signed));
-                        continue;
-                    }
-                    f => f,
-                };
-                match formats.and_then(|f| take(f, c.agent)) {
-                    Ok(t) => {
-                        if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
-                            WON.store(i, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        return Ok(t);
-                    }
-                    Err(Error::Stopped) => return Err(Error::Stopped),
+                match take(formats, c.agent) {
+                    Ok(t) => return Some(Ok(won(c, signed, t))),
+                    Err(Error::Stopped) => return Some(Err(Error::Stopped)),
                     Err(e) => {
                         crate::note(&format!("youtube {video} as {}: {e}", c.name));
                         last = e;
                     }
                 }
             }
-            if let Some((f, c, signed)) = held {
-                match take(f, c.agent) {
-                    Ok(t) => {
-                        if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
-                            WON.store(i, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        return Ok(t);
-                    }
-                    Err(Error::Stopped) => return Err(Error::Stopped),
-                    Err(e) => last = e,
-                }
+            None
+        });
+        if let Some(r) = got {
+            return r;
+        }
+        if let Some((f, c, signed)) = held {
+            match take(f, c.agent) {
+                Ok(t) => return Ok(won(c, signed, t)),
+                Err(Error::Stopped) => return Err(Error::Stopped),
+                Err(e) => last = e,
             }
-            // Every client refused: back off before asking again.
-            if refused >= PLAYER_CLIENTS.len() {
-                self.flag();
-            }
+        }
+        // Every client refused: back off before asking again.
+        if refused >= PLAYER_CLIENTS.len() {
+            self.flag();
         }
         for host in PIPED {
             let resp = agent()
@@ -709,6 +712,14 @@ impl YouTube {
 fn jitter() -> f64 {
     let n = Instant::now().elapsed().subsec_nanos() ^ std::process::id().rotate_left(13);
     f64::from(n.wrapping_mul(2_654_435_761) >> 8) / f64::from(1u32 << 24)
+}
+
+/// `t`, noting `c` as the client to ask first next time.
+fn won<T>(c: &Client, signed: bool, t: T) -> T {
+    if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
+        WON.store(i, std::sync::atomic::Ordering::Relaxed);
+    }
+    t
 }
 
 /// Checks whether a video ID looks valid (11 chars, URL-safe base64 alphabet).
