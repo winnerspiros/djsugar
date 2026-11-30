@@ -94,6 +94,13 @@ pub fn threads(most: usize) -> usize {
     }
 }
 
+/// Held by the work that takes every core for minutes (clean stems, listening for words): one at a time, each done
+/// in half the time, rather than both at once and each late.
+pub fn heavy() -> std::sync::MutexGuard<'static, ()> {
+    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    HEAVY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,11 +121,4 @@ mod tests {
     fn beat_this_takes_a_few_cores() {
         assert!((2..=4).contains(&beat_threads()));
     }
-}
-
-/// Held by the work that takes every core for minutes (clean stems, listening for words): one at a time, each done
-/// in half the time, rather than both at once and each late.
-pub fn heavy() -> std::sync::MutexGuard<'static, ()> {
-    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    HEAVY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
