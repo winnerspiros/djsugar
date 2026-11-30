@@ -155,7 +155,7 @@ def calibration(n=8):
         mel = torch.nn.functional.pad(mel, (0, FRAMES - mel.shape[-1]))[None]
         keep = torch.ones(1, audio_tokens)
         with torch.no_grad():
-            rows = encoder(mel, keep)[0]
+            rows = encoder(mel, keep).reshape(-1, hidden)[:audio_tokens]
             words = embed(torch.randint(0, embed.num_embeddings, (TOKENS - audio_tokens,)))
         mels.append(mel.numpy())
         keeps.append(keep.numpy())
