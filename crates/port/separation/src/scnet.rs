@@ -374,14 +374,14 @@ impl Lstm {
         let row = move |step: usize, b: usize| if along_f { step * t + b } else { b * t + step };
         let rows = x.f * x.t;
         let mut out = vec![0.0f32; rows * 2 * h];
-        for (dir, (wih, whh, bias)) in self.dirs.iter().enumerate() {
+        for (dir, (input_w, hidden_w, bias)) in self.dirs.iter().enumerate() {
             let mut gx = vec![0.0f32; rows * 4 * h];
             par_rows(&mut gx, 4 * h, |first, chunk| {
                 let m = chunk.len() / (4 * h);
                 for r in chunk.chunks_exact_mut(4 * h) {
                     r.copy_from_slice(bias);
                 }
-                wih.mul(&x.d[first * x.c..], m, chunk, true);
+                input_w.mul(&x.d[first * x.c..], m, chunk, true);
             });
             // Each thread runs its share of the sequences start to end: no waiting on each other per step.
             let per = batch.div_ceil(threads()).max(1);
@@ -399,7 +399,7 @@ impl Lstm {
                             for b in 0..nb {
                                 g[b * 4 * h..][..4 * h].copy_from_slice(&gx[row(step, b0 + b) * 4 * h..][..4 * h]);
                             }
-                            whh.mul(&hs, nb, &mut g, true);
+                            hidden_w.mul(&hs, nb, &mut g, true);
                             for b in 0..nb {
                                 let gb = &mut g[b * 4 * h..][..4 * h];
                                 let (ifs, rest) = gb.split_at_mut(2 * h);
@@ -438,7 +438,7 @@ struct DualPath {
     norms: [Norm; 2],
     lstms: [Lstm; 2],
     /// Linear and bias, per path.
-    lins: [(Dense, Vec<f32>); 2],
+    linears: [(Dense, Vec<f32>); 2],
 }
 
 impl DualPath {
@@ -447,7 +447,7 @@ impl DualPath {
             let mut y = X { f: x.f, t: x.t, c: x.c, d: x.d.clone() };
             self.norms[path].run(&mut y, false);
             let hs = self.lstms[path].run(&y, path == 0);
-            let (w, b) = &self.lins[path];
+            let (w, b) = &self.linears[path];
             let two_h = 2 * self.lstms[path].h;
             let mut lin = vec![0.0f32; x.d.len()];
             par_rows(&mut lin, x.c, |first, chunk| {
@@ -634,15 +634,15 @@ impl Net {
             let lstm = |k: usize| -> Result<Lstm, String> {
                 let dirs = ["", "_reverse"].map(|r| -> Result<_, String> {
                     let q = format!("{p}.lstm_layers.{k}");
-                    let (wih, s) = get(&format!("{q}.weight_ih_l0{r}"))?;
-                    let (whh, sh) = get(&format!("{q}.weight_hh_l0{r}"))?;
+                    let (input_w, s) = get(&format!("{q}.weight_ih_l0{r}"))?;
+                    let (hidden_w, sh) = get(&format!("{q}.weight_hh_l0{r}"))?;
                     let b: Vec<f32> = get(&format!("{q}.bias_ih_l0{r}"))?
                         .0
                         .iter()
                         .zip(get(&format!("{q}.bias_hh_l0{r}"))?.0)
                         .map(|(a, b)| a + b)
                         .collect();
-                    Ok((Dense::new(&wih, s[0], s[1]), Dense::new(&whh, sh[0], sh[1]), b))
+                    Ok((Dense::new(&input_w, s[0], s[1]), Dense::new(&hidden_w, sh[0], sh[1]), b))
                 });
                 let [a, b] = dirs;
                 Ok(Lstm { h: get(&format!("{p}.lstm_layers.{k}.weight_hh_l0"))?.1[1], dirs: [a?, b?] })
@@ -654,7 +654,7 @@ impl Net {
             paths.push(DualPath {
                 norms: [norm(&format!("{p}.norm_layers.0"))?, norm(&format!("{p}.norm_layers.1"))?],
                 lstms: [lstm(0)?, lstm(1)?],
-                lins: [lin(0)?, lin(1)?],
+                linears: [lin(0)?, lin(1)?],
             });
         }
         Ok(Net { down, paths, up })
