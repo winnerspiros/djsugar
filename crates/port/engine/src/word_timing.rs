@@ -456,6 +456,7 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
         files.push(crate::separation::model_or_fetch(name, &MODELS)?);
     }
     let samples = vocals(path)?;
+    let _heavy = crate::background::heavy();
     report(Stage::Listening(0));
     if crate::background::is_low() {
         crate::background::lower_rten_priority();

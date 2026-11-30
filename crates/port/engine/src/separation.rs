@@ -177,6 +177,10 @@ pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) 
         return Ok(());
     }
     let dir = crate::cache::stems_dir(path).ok_or("no cache folder")?;
+    let _heavy = crate::background::heavy();
+    if !keep_going() || crate::stems::find(path).is_some() {
+        return Ok(());
+    }
     let net = scnet_net()?;
     let began = std::time::Instant::now();
     let (rate, model_rate) = (audio.sample_rate, djsugar_separation::SAMPLE_RATE);
