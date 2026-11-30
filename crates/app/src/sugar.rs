@@ -483,7 +483,11 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
     use crate::hub::Service;
     let u = r.w;
     let at = |x: f32, y: f32| (r.x + x * u, r.y + y * u);
-    let ink = rgb(if matches!(sv, Service::Archive | Service::Spotify) { 0x121214 } else { 0xffffff });
+    let ink = rgb(if matches!(sv, Service::Archive | Service::Spotify | Service::Tidal | Service::Beatport) {
+        0x121214
+    } else {
+        0xffffff
+    });
     p.rect(r.x, r.y, r.w, r.h, u * 0.24, rgb(sv.colour()));
     let stroke = (u * 0.09).max(1.2);
     match sv {
@@ -561,6 +565,22 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
             p.disc(cx, cy, u * 0.13, ink, ink);
             p.line(at(0.5, 0.7), at(0.5, 0.24), stroke, ink);
             p.line(at(0.5, 0.24), at(0.74, 0.32), stroke, ink);
+        }
+        // Four diamonds, three in a row and one beneath the middle.
+        Service::Tidal => {
+            let d = 0.13;
+            for (x, y) in [(0.24, 0.4), (0.5, 0.4), (0.76, 0.4), (0.5, 0.66)] {
+                let (top, right, bottom, left) = (at(x, y - d), at(x + d, y), at(x, y + d), at(x - d, y));
+                for (a, b) in [(top, right), (right, bottom), (bottom, left), (left, top)] {
+                    p.line(a, b, stroke * 0.8, ink);
+                }
+            }
+        }
+        // A record's ring on a stem: a lower-case b.
+        Service::Beatport => {
+            let (cx, cy) = at(0.54, 0.6);
+            p.arc(cx, cy, u * 0.18, stroke, 0.0, 1.0, ink);
+            p.line(at(0.36, 0.2), at(0.36, 0.78), stroke, ink);
         }
         Service::Spotify => {
             let (cx, cy) = at(0.5, 1.0);

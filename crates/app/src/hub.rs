@@ -49,15 +49,19 @@ pub enum Service {
     Mixcloud,
     Deezer,
     AppleMusic,
+    Tidal,
+    Beatport,
 }
 
 impl Service {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::YouTube,
         Self::SoundCloud,
         Self::Spotify,
         Self::AppleMusic,
         Self::Deezer,
+        Self::Tidal,
+        Self::Beatport,
         Self::Mixcloud,
         Self::Bandcamp,
         Self::Audius,
@@ -77,6 +81,8 @@ impl Service {
             Self::Mixcloud => "MIXCLOUD",
             Self::Deezer => "DEEZER",
             Self::AppleMusic => "APPLE MUSIC",
+            Self::Tidal => "TIDAL",
+            Self::Beatport => "BEATPORT",
         }
     }
 
@@ -93,6 +99,8 @@ impl Service {
             Self::Mixcloud => "Mixcloud",
             Self::Deezer => "Deezer",
             Self::AppleMusic => "Apple Music",
+            Self::Tidal => "TIDAL",
+            Self::Beatport => "Beatport",
         }
     }
 
@@ -119,6 +127,7 @@ impl Service {
             Self::SoundCloud => (sugar_net::soundcloud::SIGN_IN, true),
             Self::Deezer => (sugar_net::deezer::SIGN_IN, true),
             Self::AppleMusic => (sugar_net::apple::SIGN_IN, true),
+            Self::Beatport => (sugar_net::beatport::SIGN_IN, true),
             _ => return None,
         };
         Some(crate::signin::Form { url, host, cookie, wide })
@@ -137,6 +146,8 @@ impl Service {
             Self::Mixcloud => 0x5000ff,
             Self::Deezer => 0xa238ff,
             Self::AppleMusic => 0xfa243c,
+            Self::Tidal => 0x33ffee,
+            Self::Beatport => 0x01ff95,
         }
     }
 }
@@ -169,6 +180,11 @@ struct Clients {
     /// The Apple Music account, and the file its cookie is kept in.
     apple: sugar_net::apple::Account,
     apple_file: PathBuf,
+    /// The TIDAL and Beatport accounts, and the files they are kept in.
+    tidal: sugar_net::tidal::Account,
+    tidal_file: PathBuf,
+    beatport: sugar_net::beatport::Account,
+    beatport_file: PathBuf,
     /// Where a sign-in page leaves its answer.
     answer: PathBuf,
 }
@@ -186,6 +202,12 @@ impl Clients {
                 }
                 Err(e) => Err(e),
             },
+            Service::Tidal if listed => self.tidal.list(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Beatport if listed => self.beatport.list(q, more).map(|(hits, more)| Page { hits, more }),
+            // Searched by name in Deezer's catalogue: the tracks are the same, and the sound is the match anyway.
+            Service::Tidal | Service::Beatport => {
+                catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })
+            }
             Service::AppleMusic if listed => self.apple.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Deezer if listed => self.deezer.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::YouTube => self.youtube.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
@@ -220,7 +242,7 @@ impl Clients {
             Service::HearThis => self.hearthis.fetch(id, dir, progress),
             Service::Mixcloud => self.mixcloud.fetch(id, dir, progress),
             // These name the track; the sound is its match on YouTube.
-            Service::Deezer | Service::AppleMusic => {
+            Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => {
                 crate::spotify::matched(&self.youtube, hit, dir, sv.name(), progress)
             }
         }
@@ -232,6 +254,11 @@ impl Clients {
     fn signed(&self, sv: Service, cookies: &str) -> Option<String> {
         if sv == Service::YouTube {
             return self.ytmusic.sign_in(cookies).then(|| self.ytmusic.whose().unwrap_or_default());
+        }
+        if sv == Service::Beatport {
+            let name = self.beatport.sign_in(cookies).ok()?;
+            keep(&self.beatport_file, cookies);
+            return Some(name);
         }
         if sv == Service::AppleMusic {
             let token = cookies.split(';').find_map(|p| p.trim().strip_prefix("media-user-token="))?;
@@ -355,7 +382,14 @@ impl Hub {
         let apple_file = cache.with_file_name("apple_account");
         let apple = sugar_net::apple::Account::default();
         apple.restore(&std::fs::read_to_string(&apple_file).unwrap_or_default());
+        let (tidal_file, beatport_file) =
+            (cache.with_file_name("tidal_account"), cache.with_file_name("beatport_account"));
+        let (tidal, beatport) = (sugar_net::tidal::Account::default(), sugar_net::beatport::Account::default());
+        tidal.restore(&std::fs::read_to_string(&tidal_file).unwrap_or_default());
+        beatport.restore(&std::fs::read_to_string(&beatport_file).unwrap_or_default());
         let mut accounts = [const { None }; Service::ALL.len()];
+        accounts[Service::Tidal as usize] = tidal.signed_in().then(String::new);
+        accounts[Service::Beatport as usize] = beatport.signed_in().then(String::new);
         accounts[Service::AppleMusic as usize] = apple.signed_in().then(String::new);
         accounts[Service::Deezer as usize] = deezer.signed_in().then(|| dz_name.to_owned());
         accounts[Service::YouTube as usize] = youtube.signed_in().then(|| youtube.name());
@@ -407,6 +441,10 @@ impl Hub {
                 deezer_file,
                 apple,
                 apple_file,
+                tidal,
+                tidal_file,
+                beatport,
+                beatport_file,
                 answer: cache.with_file_name("signin_answer"),
             }),
             cache,
@@ -478,7 +516,8 @@ impl Hub {
 
     /// Whether the shown service can be signed in to here.
     pub fn can_sign_in(&self) -> bool {
-        self.service == Service::Spotify || (crate::signin::HERE && self.service.form().is_some())
+        matches!(self.service, Service::Spotify | Service::Tidal)
+            || (crate::signin::HERE && self.service.form().is_some())
     }
 
     /// Gives up the wait for a sign-in page.
@@ -504,6 +543,23 @@ impl Hub {
                 let r = djsugar_spotify::login(&c.spotify, |url| {
                     crate::open::open(url);
                 });
+                let _ = tx.send(Reply::Account(sv, r, signs));
+            });
+            return;
+        }
+        if sv == Service::Tidal {
+            self.signing = Some(sv);
+            self.status = "Sign in on the page that opened".into();
+            std::thread::spawn(move || {
+                let r = c
+                    .tidal
+                    .sign_in(|url| {
+                        crate::open::open(url);
+                    })
+                    .map_err(|e| e.to_string());
+                if r.is_ok() {
+                    keep(&c.tidal_file, &c.tidal.kept());
+                }
                 let _ = tx.send(Reply::Account(sv, r, signs));
             });
             return;
@@ -541,6 +597,14 @@ impl Hub {
             Service::SoundCloud => {
                 self.clients.soundcloud.sign_out();
                 let _ = std::fs::remove_file(&self.clients.soundcloud_file);
+            }
+            Service::Tidal => {
+                self.clients.tidal.sign_out();
+                let _ = std::fs::remove_file(&self.clients.tidal_file);
+            }
+            Service::Beatport => {
+                self.clients.beatport.sign_out();
+                let _ = std::fs::remove_file(&self.clients.beatport_file);
             }
             Service::AppleMusic => {
                 self.clients.apple.sign_out();
