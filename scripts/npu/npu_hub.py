@@ -129,21 +129,63 @@ import os  # noqa: E402
 import numpy as np  # noqa: E402
 
 os.makedirs("dist", exist_ok=True)
+
+
+def sung(seconds):
+    """A voice-like sound: a gliding tone with overtones and a little noise, as calibration the NPU's 8-bit ranges are
+    set from (random numbers would set them for sounds no song makes)."""
+    t = np.arange(int(16000 * seconds)) / 16000
+    f = 220 * 2 ** (np.sin(t * np.random.uniform(0.3, 2)) * np.random.uniform(0.2, 1))
+    phase = 2 * np.pi * np.cumsum(f) / 16000
+    wave = sum(np.sin(k * phase) / k for k in range(1, 8)) * (0.5 + 0.5 * np.sin(t * 3)) + np.random.randn(len(t)) * 0.02
+    return (wave / np.abs(wave).max() * 0.6).astype(np.float32)
+
+
+features = transformers.AutoProcessor.from_pretrained(MODEL).feature_extractor
+encoder = parts[0][1]
+embed = text.get_input_embeddings()
+audio_tokens = FRAMES // 100 * 13
+
+
+def calibration(n=8):
+    """Pairs of (encoder inputs, text model inputs) as the app gives them: a sung piece, and its rows with words after."""
+    mels, keeps, embeds = [], [], []
+    for _ in range(n):
+        mel = features(sung(FRAMES / 100), sampling_rate=16000, return_tensors="pt").input_features[..., :FRAMES]
+        mel = torch.nn.functional.pad(mel, (0, FRAMES - mel.shape[-1]))[None]
+        keep = torch.ones(1, audio_tokens)
+        with torch.no_grad():
+            rows = encoder(mel, keep)[0]
+            words = embed(torch.randint(0, embed.num_embeddings, (TOKENS - audio_tokens,)))
+        mels.append(mel.numpy())
+        keeps.append(keep.numpy())
+        embeds.append(torch.cat([rows, words])[None].numpy())
+    return {"mel": mels, "keep": keeps}, {"embeds": embeds}
+
+
+calibrate = dict(zip(["audio encoder", "text decoder"], calibration()))
 jobs = []
 for name, module, specs in parts:
-    # Real-looking input: random values, the last part of a piece left out.
-    x = tuple(torch.randn(s) if k != "keep" else (torch.arange(s[1]) < s[1] - 26).float()[None] for k, s in specs.items())
+    x = tuple(torch.from_numpy(calibrate[name][k][0]) for k in specs)
     try:
         with torch.no_grad():
             traced = torch.jit.trace(module, x, strict=False)
             want = module(*x).numpy()
+        # Weights in 8 bits, activations in 16: a quarter of the size, the NPU's fastest form that keeps the timing.
+        onnx = hub.submit_compile_job(traced, device=DEVICES[0], input_specs=specs, options="--target_runtime onnx",
+                                      name=f"aligner {name} onnx").get_target_model()
+        small = hub.submit_quantize_job(onnx, calibrate[name], weights_dtype=hub.QuantizeDtype.INT8,
+                                        activations_dtype=hub.QuantizeDtype.INT16,
+                                        name=f"aligner {name} w8a16").get_target_model()
+        if small is None:
+            raise RuntimeError("quantizing failed")
     except Exception as e:  # noqa: BLE001 - reported and the next part tried
-        print(f"{name}: trace failed: {e}")
+        print(f"{name}: export failed: {e}")
         continue
     for DEVICE in DEVICES:
         try:
-            c = hub.submit_compile_job(traced, device=DEVICE, input_specs=specs,
-                                       options="--target_runtime precompiled_qnn_onnx", name=f"aligner {name}")
+            c = hub.submit_compile_job(small, device=DEVICE, options="--target_runtime precompiled_qnn_onnx",
+                                       name=f"aligner {name}")
             jobs.append((name, c, DEVICE, specs, x, want))
         except Exception as e:  # noqa: BLE001
             print(f"{name} on {DEVICE.name}: compile submit failed: {e}")
