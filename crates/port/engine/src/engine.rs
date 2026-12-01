@@ -5003,6 +5003,40 @@ mod tests {
         assert_eq!((c("pitch").get(), c("keylock").get_bool()), (-2.0, true));
     }
 
+    /// What a second of one deck playing costs the audio thread, plain and with stems: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn times_a_playing_deck() {
+        let plain = short_track(124.0, 40.0);
+        let mut t = (*plain).clone();
+        let n = (SR * 40.0) as usize;
+        let frames: Vec<_> = (0..n)
+            .map(|i| {
+                let v = (std::f64::consts::TAU * 220.0 * i as f64 / SR).sin() as f32 * 0.3;
+                [[v, v]; 5]
+            })
+            .collect();
+        let audio = Audio::from_frames(SR as u32, frames.iter().map(|f| f[0]).collect());
+        assert!(audio.set_stems(crate::stems::Stems::from_frames(crate::stems::default_info(), SR as u32, &frames)));
+        t.audio = Some(Arc::new(audio));
+        for (name, track, lock) in
+            [("plain", plain.clone(), false), ("stems", Arc::new(t), false), ("plain, key lock +3%", plain, true)]
+        {
+            let (reg, mut engine, mut input) = setup();
+            load(&mut input, 0, track);
+            let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+            ctl("keylock").set_bool(lock);
+            if lock {
+                ctl("rate").set(0.375);
+            }
+            ctl("play").set_bool(true);
+            run(&mut engine, 1.0);
+            let at = std::time::Instant::now();
+            run(&mut engine, 20.0);
+            eprintln!("{name}: {:.1}% of a core", at.elapsed().as_secs_f64() / 20.0 * 100.0);
+        }
+    }
+
     #[test]
     fn plays_audio_and_loops() {
         let (reg, mut engine, mut input) = setup();

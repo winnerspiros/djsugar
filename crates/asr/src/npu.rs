@@ -19,23 +19,40 @@ pub const TOKENS: usize = 768;
 pub struct Part(Mutex<Session>);
 
 impl Part {
-    /// `name` in `dir`, where the runtime and QNN libraries are too. Err where anything is missing or the NPU
-    /// refuses it, so the CPU takes over.
+    /// `name` in `dir`, with the runtime and QNN libraries; Err where the NPU refuses it, so the CPU takes over.
+    /// The compiled model is kept as `<name>.ctx` and loaded from then on, or made again where it won't load.
     pub fn open(dir: &Path, name: &str) -> Result<Self, String> {
         static RUNTIME: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
         let env = RUNTIME.get_or_init(|| runtime(dir)).as_ref().map_err(Clone::clone)?;
-        let qnn = ort::ep::qnn::QNN::default()
-            .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
-            .with_performance_mode(ort::ep::qnn::PerformanceMode::Burst)
-            .build()
-            .error_on_failure();
-        let session = Session::builder(env)
-            .map_err(|e| e.to_string())?
-            .with_execution_providers([qnn])
-            .map_err(|e| e.to_string())?
-            .commit_from_file(dir.join(name))
-            .map_err(|e| e.to_string())?;
-        Ok(Part(Mutex::new(session)))
+        let kept = dir.join(format!("{name}.ctx"));
+        let session = |file: &Path, keep: bool| -> Result<Session, String> {
+            let qnn = ort::ep::qnn::QNN::default()
+                .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
+                .with_performance_mode(ort::ep::qnn::PerformanceMode::Burst)
+                .build()
+                .error_on_failure();
+            let mut b = Session::builder(env).map_err(|e| e.to_string())?;
+            if keep {
+                b = b
+                    .with_config_entry("ep.context_enable", "1")
+                    .and_then(|b| b.with_config_entry("ep.context_embed_mode", "1"))
+                    .and_then(|b| b.with_config_entry("ep.context_file_path", kept.to_string_lossy()))
+                    .map_err(|e| e.to_string())?;
+            }
+            b.with_execution_providers([qnn])
+                .map_err(|e| e.to_string())?
+                .commit_from_file(file)
+                .map_err(|e| e.to_string())
+        };
+        if kept.is_file() {
+            match session(&kept, false) {
+                Ok(s) => return Ok(Part(Mutex::new(s))),
+                Err(_) => {
+                    let _ = std::fs::remove_file(&kept);
+                }
+            }
+        }
+        Ok(Part(Mutex::new(session(&dir.join(name), true)?)))
     }
 
     /// The first output for these inputs, each its shape and values.

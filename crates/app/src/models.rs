@@ -104,6 +104,8 @@ pub fn npu() {
                     return Err(format!("{name} came damaged"));
                 }
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+                // What was compiled from the part it replaces is not of it.
+                let _ = std::fs::remove_file(dir.join(format!("{name}.ctx")));
             }
             Ok(dir)
         })();

@@ -204,6 +204,8 @@ pub fn on_npu() -> bool {
 pub fn set_npu(dir: std::path::PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    // On the NPU the aligner leaves the GPU alone, so it is not woken and measured for nothing.
+    djsugar_asr::gpu::set_enabled(false);
     let _ = NPU.set(dir);
 }
 

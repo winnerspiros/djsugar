@@ -264,6 +264,9 @@ const HEALTH_WINDOW: f64 = 0.5;
 const HEALTH_WARMUP: f64 = 1.0;
 /// A callback this many buffers after the one before means audio was missed.
 const LATE_CALLBACK: f64 = 3.0;
+/// Whether the system counts the audio it missed (AAudio, Core Audio on macOS, WASAPI, ASIO, ALSA, PipeWire,
+/// JACK). Where it does, slow and late callbacks are near misses its buffer covered, not dropouts.
+const DEVICE_COUNTS: bool = !cfg!(target_os = "ios");
 /// How often a lost device is looked for.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -282,8 +285,10 @@ impl Health {
         })
     }
 
-    fn count_overload(&self, why: &ControlHandle) {
-        why.set(why.get() + 1.0);
+    fn count_overload(&self, why: Option<&ControlHandle>) {
+        if let Some(why) = why {
+            why.set(why.get() + 1.0);
+        }
         self.overloads.set(self.overloads.get() + 1.0);
         self.overload.set_bool(true);
     }
@@ -292,7 +297,7 @@ impl Health {
     fn stream_error(&self, err: &cpal::Error) {
         match err.kind() {
             // Counted, not logged: this can come from the audio thread.
-            ErrorKind::Xrun => self.count_overload(&self.device),
+            ErrorKind::Xrun => self.count_overload(Some(&self.device)),
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
                 self.lost.store(true, Ordering::Release);
                 crate::note(&format!("audio output lost: {err}"));
@@ -336,7 +341,11 @@ impl Meter {
             return;
         }
         if used > 1.0 || late {
-            self.health.count_overload(if late { &self.health.late } else { &self.health.slow });
+            let why = if late { &self.health.late } else { &self.health.slow };
+            why.set(why.get() + 1.0);
+            if !DEVICE_COUNTS {
+                self.health.count_overload(None);
+            }
             self.overload_left = HEALTH_WINDOW;
         } else if self.overload_left > 0.0 {
             self.overload_left -= period;
@@ -1560,10 +1569,15 @@ mod tests {
         let (reg, mut meter) = metered(2.0, 0.01, 0.2);
         // Took longer than its buffer.
         meter.measure(Instant::now() - Duration::from_millis(15), 0.01);
-        assert_eq!(app(&reg, "audio_latency_overload_count"), 1.0);
-        assert_eq!(app(&reg, "audio_latency_overload"), 1.0);
+        assert_eq!(app(&reg, "audio_dropouts_slow"), 1.0);
         // Came four buffers after the one before.
         meter.measure(Instant::now() + Duration::from_millis(40), 0.01);
+        assert_eq!(app(&reg, "audio_dropouts_late"), 1.0);
+        if DEVICE_COUNTS {
+            // The system's buffer covered both: only what it says it missed is a dropout.
+            assert_eq!(app(&reg, "audio_latency_overload_count"), 0.0);
+            return;
+        }
         assert_eq!(app(&reg, "audio_latency_overload_count"), 2.0);
         // The light goes out half a second later.
         for _ in 0..60 {
