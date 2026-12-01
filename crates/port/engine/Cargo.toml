@@ -48,7 +48,7 @@ jiff = { version = "1.0.2", default-features = false, features = ["std", "tz-sys
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 cpal = { version = "0.18", features = ["realtime"] }
 
 # Whisper on the Mac's GPU.
