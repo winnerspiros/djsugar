@@ -39,7 +39,6 @@ fn set_getting(v: Option<(&'static str, u64, u64)>) {
 fn hexagon() -> Option<&'static str> {
     let out = std::process::Command::new("getprop").arg("ro.soc.model").output().ok()?;
     Some(match String::from_utf8_lossy(&out.stdout).trim() {
-        "SM8350" | "SM7325" => "v68",
         "SM8450" | "SM8475" | "SM7450" | "SM7475" => "v69",
         "SM8550" | "SM8635" | "QCS8550" => "v73",
         "SM8650" => "v75",

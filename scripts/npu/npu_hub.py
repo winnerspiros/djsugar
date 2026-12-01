@@ -11,13 +11,13 @@ import transformers
 
 MODEL = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 def every_npu():
-    """One device per Hexagon NPU generation, v68 on (QNN's HTP): a build for each serves every phone, tablet, laptop
+    """One device per Hexagon NPU generation, v69 on (v68 takes no floating point) (QNN's HTP): a build for each serves every phone, tablet, laptop
     and board with that generation, so between them they cover every Snapdragon that has one."""
     picked = {}
     for d in hub.get_devices():
         a = d.attributes
         hexagon = next((x for x in a if x.startswith("hexagon:v")), None)
-        if hexagon and int(hexagon[9:]) >= 68:
+        if hexagon and int(hexagon[9:]) >= 69:
             os_ = next((x for x in a if x.startswith("os:")), "os:?")
             # The systems the app ships on: phones and tablets, and Windows on Snapdragon laptops.
             if os_ not in ("os:android", "os:windows"):
@@ -191,20 +191,15 @@ for name, module, specs in parts:
         with torch.no_grad():
             traced = torch.jit.trace(module, x, strict=False)
             want = module(*x).numpy()
-        # Weights in 8 bits, activations in 16: a quarter of the size, the NPU's fastest form that keeps the timing.
-        onnx = hub.submit_compile_job(traced, device=DEVICES[0], input_specs=specs, options="--target_runtime onnx",
-                                      name=f"aligner {name} onnx").get_target_model()
-        small = hub.submit_quantize_job(onnx, calibrate[name], weights_dtype=hub.QuantizeDtype.INT8,
-                                        activations_dtype=hub.QuantizeDtype.INT16,
-                                        name=f"aligner {name} w8a16").get_target_model()
-        if small is None:
-            raise RuntimeError("quantizing failed")
+        # Full precision: 8-bit weights measured both slower and wrong (95% off) on every generation.
+        small = traced
     except Exception as e:  # noqa: BLE001 - reported and the next part tried
         print(f"{name}: export failed: {e}")
         continue
     for DEVICE in DEVICES:
         try:
-            c = hub.submit_compile_job(small, device=DEVICE, options="--target_runtime precompiled_qnn_onnx",
+            c = hub.submit_compile_job(small, device=DEVICE, input_specs=specs,
+                                       options="--target_runtime precompiled_qnn_onnx",
                                        name=f"aligner {name}")
             jobs.append((name, c, DEVICE, specs, x, want))
         except Exception as e:  # noqa: BLE001
@@ -223,7 +218,10 @@ for name, c, DEVICE, specs, x, want in jobs:
         # The NPU's answer to the same input as the model's own, so a build that computes wrong is seen.
         run = hub.submit_inference_job(target, device=DEVICE, inputs={k: [v.numpy()] for k, v in zip(specs, x)},
                                        profile=True, name=f"profile {label}")
-        got = np.asarray(next(iter(run.download_output_data().values()))[0]).reshape(want.shape)
+        out = run.download_output_data()
+        if out is None:
+            raise RuntimeError(f"ran nothing: {run.get_status().message}")
+        got = np.asarray(next(iter(out.values()))[0]).reshape(want.shape)
         err = float(np.abs(got - want).max() / (np.abs(want).max() + 1e-9))
         s = run.download_profile()["execution_summary"]
         print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms, worst error {err:.2e} of the largest")
