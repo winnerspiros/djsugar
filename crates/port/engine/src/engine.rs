@@ -5019,6 +5019,13 @@ mod tests {
         let audio = Audio::from_frames(SR as u32, frames.iter().map(|f| f[0]).collect());
         assert!(audio.set_stems(crate::stems::Stems::from_frames(crate::stems::default_info(), SR as u32, &frames)));
         t.audio = Some(Arc::new(audio));
+        {
+            let (_reg, mut engine, _input) = setup();
+            run(&mut engine, 1.0);
+            let at = std::time::Instant::now();
+            run(&mut engine, 20.0);
+            eprintln!("nothing playing: {:.1}% of a core", at.elapsed().as_secs_f64() / 20.0 * 100.0);
+        }
         for (name, track, lock) in
             [("plain", plain.clone(), false), ("stems", Arc::new(t), false), ("plain, key lock +3%", plain, true)]
         {

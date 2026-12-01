@@ -345,6 +345,8 @@ pub(crate) struct Input {
     queue: Queue,
     eq: Isolator,
     eq_gains: [f32; 3],
+    /// The EQ has nothing left ringing: silence in gives silence out without running it.
+    eq_quiet: bool,
     pregain: f32,
     level: f32,
     /// The pan's left and right gains at the end of the last buffer.
@@ -404,6 +406,7 @@ impl Input {
             queue: Queue::default(),
             eq: Isolator::new(sample_rate),
             eq_gains: [1.0; 3],
+            eq_quiet: false,
             pregain: 1.0,
             level: 0.0,
             pan: [1.0; 2],
@@ -574,11 +577,20 @@ impl Input {
             std::array::from_fn(|k| if self.c.eq_kill[k].get_bool() { 0.0 } else { self.c.eq[k].get() as f32 });
         self.eq_gains = eq_to;
 
-        for (f, s) in buf.iter_mut().enumerate() {
-            let r = (f + 1) as f32 / frames as f32;
-            let g = pre.0 + (pre.1 - pre.0) * r;
-            let gains = std::array::from_fn(|k| eq_from[k] + (eq_to[k] - eq_from[k]) * r);
-            *s = self.eq.process([s[0] * g, s[1] * g], gains);
+        // Silence through a settled EQ stays silence: an input with nothing coming in, as most are, costs nothing here.
+        let silent = buf.iter().all(|s| *s == [0.0; 2]);
+        if !(silent && self.eq_quiet) {
+            for (f, s) in buf.iter_mut().enumerate() {
+                let r = (f + 1) as f32 / frames as f32;
+                let g = pre.0 + (pre.1 - pre.0) * r;
+                let gains = std::array::from_fn(|k| eq_from[k] + (eq_to[k] - eq_from[k]) * r);
+                *s = self.eq.process([s[0] * g, s[1] * g], gains);
+            }
+            // Its ring after the sound stops has died out once a silent buffer comes out (near) silent.
+            self.eq_quiet = silent && buf.iter().all(|s| s[0].abs() < 1e-9 && s[1].abs() < 1e-9);
+            if self.eq_quiet {
+                buf.fill([0.0; 2]);
+            }
         }
         fx.process_block(target, buf);
         if let Some(pan) = &self.c.pan {
