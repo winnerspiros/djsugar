@@ -1141,6 +1141,8 @@ impl Outputs {
 
 /// The buffer size to ask `config`'s device for: `frames` within its range.
 fn buffer_frames(config: &cpal::SupportedStreamConfig, frames: Option<u32>) -> BufferSize {
+    // Android's low-latency path calls back every 2 ms by default, a fixed cost each time; 10 ms costs a fifth.
+    let frames = frames.or(cfg!(target_os = "android").then_some(480));
     match (frames, config.buffer_size()) {
         (None, _) => BufferSize::Default,
         (Some(n), &SupportedBufferSize::Range { min, max }) => BufferSize::Fixed(n.clamp(min, max)),
