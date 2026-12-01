@@ -1,7 +1,5 @@
-//! Times each word of a track's lyrics by listening to it: Whisper follows the words through the track half a minute at a
-//! time ([`time_words`]), and holds lyrics that came with times against where they are sung ([`check_words`]), setting
-//! them again when off and putting them aside when they are another song's. The model (OpenAI Whisper base, MIT) is
-//! downloaded when first needed.
+//! Times each word of a track's lyrics by listening: Whisper follows the words through the track ([`time_words`]) and
+//! checks timed lyrics against the singing ([`check_words`]), mending or refusing them. Whisper base (MIT), downloaded.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -9,11 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use crate::lyrics::{Line, Word};
 use crate::whisper::Ear;
 
-/// The model: what hears the sound, what follows the words in it, and the words it knows. Whisper base from
-/// `onnx-community/whisper-base_timestamped`: its encoder with int8 weights (`onnxruntime` `quantize_dynamic`, MatMul
-/// only, signed), a third faster and as precise; its decoder that reads the tokens whole, in full precision (the one
-/// that keeps what it read runs everything, the scores for every word too, where only where it listened is wanted).
-/// The weights packed by [`crate::packed`]: 77 MB together.
+/// Whisper base from `onnx-community/whisper-base_timestamped`, packed by [`crate::packed`]: the encoder with int8
+/// MatMul weights (`quantize_dynamic`, signed; a third faster, as precise), and the decoder that reads tokens whole.
 pub const MODELS: [(&str, &str); 3] = [
     ("whisper-base-encoder-int8.onnx", "dc0b87cb868222d489e104fdf77ac074d939be03c22387bcb7594d4bdf3da201"),
     ("whisper-base-decoder-plain.onnx", "56c12ab7c2b7e4143a519680248db709f33386e7169d1ff0572041a84eba3060"),
@@ -46,10 +41,8 @@ fn going() -> bool {
 /// Where [`time_words`] reports its [`Stage`].
 pub type Report = std::sync::Arc<dyn Fn(Stage) + Send + Sync>;
 
-/// Times each word of `lines` by listening to the track at `path` (its vocal stem when it has one, else the
-/// mix): placed by Qwen3-ForcedAligner on the phone's NPU where it has one ([`crate::aligner::on_npu`]), else
-/// followed through the track by Whisper ([`Ear::follow`]), half a minute at a time, the lines timed so far
-/// shown after each ([`Stage::Timed`]). Lines keep their text; each sung line gets its words' times.
+/// Times each word of `lines` from the track at `path` (its vocal stem if any): Qwen3-ForcedAligner on an NPU
+/// ([`crate::aligner::on_npu`]), else Whisper ([`Ear::follow`]), lines shown as timed ([`Stage::Timed`]).
 pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Line>, String> {
     if crate::aligner::on_npu() {
         match by_aligner(path, lines, &report) {
@@ -625,7 +618,7 @@ mod tests {
     /// the next track's words laid over the same times.
     #[test]
     #[ignore = "the model files and marked tracks of one's own"]
-    fn tells_a_songs_words_from_anothers() {
+    fn tells_a_songs_words_from_other_songs() {
         let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
         let mut tracks: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).collect();
         tracks.retain(|p| p.extension().is_some_and(|e| e == "mp3"));

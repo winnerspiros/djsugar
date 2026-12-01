@@ -12,10 +12,8 @@ pub const MODELS: [(&str, &str); 1] =
 /// The longest sound placed in one pass. The aligner was trained on at most 180 s (its 5000 classes of 80 ms
 /// reach further), and beyond that places words seconds off.
 const SPAN: f64 = 170.0;
-/// With the NPU on hand, pieces are cut to what its fixed shapes hold ([`djsugar_asr::npu::FRAMES`], 32 s, and
-/// [`djsugar_asr::npu::TOKENS`] rows): a longer one went back to the CPU whole and took every core for minutes
-/// while a deck played. Each piece gives way to the next this far before its end, and is given at most so many
-/// words; dense singing then moves on in more, smaller pieces.
+/// NPU pieces fit its fixed shapes ([`djsugar_asr::npu::FRAMES`], [`djsugar_asr::npu::TOKENS`]); longer ones fell
+/// back to the CPU for minutes. Each gives way to the next this far before its end, with at most so many words.
 const NPU_SPAN: f64 = 30.0;
 const NPU_CROWDED: f64 = 8.0;
 const NPU_WORDS: usize = 90;

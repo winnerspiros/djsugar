@@ -590,13 +590,9 @@ impl Ear {
         Ok(spoken.unwrap_or(t.languages.start))
     }
 
-    /// The second each of `words` starts at in `samples`, with no times to go by: the words are followed through
-    /// the track in order, one window at a time from `from` seconds. Each window is given the words from the last
-    /// one placed on, as many as it holds; the model, made to write just those, says where each is, and those
-    /// placed before the window's last few seconds are kept (the rest, crowded there, are looked for again in the
-    /// next window, which opens at the last kept). One encoder pass and one decoder pass a window: a song is
-    /// done in about as many windows as it has half-minutes. `progress` hears the words placed so far after each
-    /// window, and stops the following by answering false.
+    /// The second each of `words` starts at in `samples`, followed in order a window at a time from `from`: words
+    /// placed before a window's last seconds are kept, the rest looked for again in the next. One pass of each half
+    /// of the model a window. `progress` hears the words placed so far, and stops it by answering false.
     pub fn follow(
         &self,
         samples: &[f32],
@@ -680,10 +676,8 @@ impl Ear {
                 kept += 1;
             }
             if kept == 0 && piled < found.len() && !last_window {
-                // Piled at once: the window may have opened after the next words were sung, the last kept a little
-                // late; those are let go and looked for again from before them, once. Otherwise the singing has a
-                // break here, gone past a step at a time: backing up first keeps the step from passing the words to
-                // where a line comes again.
+                // Piled at once: the last words kept may be late, the next already sung; they are looked for again
+                // from before them, once, so a step on does not pass the words to where a line comes again.
                 if out.len() > BACK && out.len() > backed {
                     backed = out.len();
                     out.truncate(out.len() - BACK);
