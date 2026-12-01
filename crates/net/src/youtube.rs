@@ -477,17 +477,31 @@ impl YouTube {
         let link = match kept {
             Some(link) => link,
             None if self.resting() => return Ok(None),
+            // Asked as each client in turn: the one that isn't turned away for a bot answers.
             None => {
-                let body = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
-                let (status, v, raw) = self.post("player", &VR, body, SEARCH_TIMEOUT)?;
-                if let Some(why) = bot_check(status, &v, &raw) {
-                    return Err(Error::Refused(why));
+                let mut last = Error::Refused("no client asked".into());
+                let mut found = None;
+                for c in std::iter::once(&VR).chain(&PLAYER_CLIENTS) {
+                    let body = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
+                    match self.post("player", c, body, SEARCH_TIMEOUT) {
+                        Ok((status, v, raw)) => match bot_check(status, &v, &raw) {
+                            Some(why) => last = Error::Refused(why),
+                            None => {
+                                found = Some(caption_link(&v));
+                                break;
+                            }
+                        },
+                        Err(e) => last = e,
+                    }
                 }
-                let Some(link) = caption_link(&v) else { return Ok(None) };
-                link
+                match found {
+                    Some(Some(link)) => link,
+                    Some(None) => return Ok(None),
+                    None => return Err(last),
+                }
             }
         };
-        let call = agent().get(&link).header("User-Agent", VR.agent).config().timeout_global(Some(SEARCH_TIMEOUT));
+        let call = agent().get(&link).config().timeout_global(Some(SEARCH_TIMEOUT));
         match read(call.build().call())? {
             (200..=299, text) => Ok(caption_lines(&serde_json::from_str(&text).unwrap_or_default())),
             (s, _) => Err(Error::Status(s)),

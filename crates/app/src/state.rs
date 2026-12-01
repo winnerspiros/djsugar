@@ -774,7 +774,11 @@ fn words(
     let said: crate::lyrics::Said = std::sync::Arc::new(move |now| {
         let _ = line.send((Job::Hearing(Some((file.clone(), now))), None));
     });
-    if let Some(heard) = crate::lyrics::by_ear(path, kept, said) {
+    let again = || match online {
+        true => crate::lyrics::find_named(path, &entry.artist, &entry.title, secs, true).0,
+        false => crate::lyrics::Lyrics::default(),
+    };
+    if let Some(heard) = crate::lyrics::by_ear(path, kept, said, again) {
         let _ = tx.send((Job::Lyrics(d, path.clone(), heard), None));
     }
     let _ = tx.send((Job::Hearing(None), None));

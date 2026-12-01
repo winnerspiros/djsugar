@@ -526,7 +526,7 @@ pub fn known(artist: &str, title: &str, song: Option<(String, String)>) -> (Stri
 }
 
 /// Marks a kept `.lrc` whose video was asked for its own captions: they are in it, or the video has none.
-const CAPTIONS: &str = "[re:DJ Sugar asked the video]";
+const CAPTIONS: &str = "[re:DJ Sugar asked the video v2]";
 
 /// Lyrics for a file: its `.lrc` beside it, else what is found online, saved beside it for next time. Words kept
 /// without times are asked for again, in case somebody has timed them since.
@@ -552,7 +552,14 @@ pub fn find_named(
         if let (true, Some(v), Some(text)) = (online, video(path), &kept)
             && !text.lines().take(20).any(|l| l.trim() == CAPTIONS)
         {
-            let own = youtube().captions(v).ok().flatten().filter(|t| spoken(title, t));
+            // Only a clear answer is kept: turned away now, they are asked for again next time.
+            let own = match youtube().captions(v) {
+                Ok(own) => own.filter(|t| spoken(title, t)),
+                Err(e) => {
+                    crate::log::note(&format!("lyrics: the video's own captions not asked: {e}"));
+                    return (Lyrics::parse(text), None);
+                }
+            };
             crate::log::note(&format!(
                 "lyrics: the video's own captions {}",
                 if own.is_some() { "replace those kept" } else { "aren't there" }
@@ -635,7 +642,7 @@ pub fn want(deck: usize, path: &std::path::Path) {
 
 /// Gives a file's lyrics what they lack by listening to it, one track at a time: times for words that have none,
 /// or the words themselves. None when the track has left its deck meanwhile, or nothing sung was made out.
-pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyrics> {
+pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn() -> Lyrics) -> Option<Lyrics> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     if called_off(path) || !WANTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p == path) {
@@ -648,7 +655,15 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     } else if unchecked(path) {
         check(path, &lyrics, said.clone()).and_then(|checked| match checked {
             Some(lines) => Ok(lines),
-            None => write(path, said).map(Some),
+            // Not what is sung: looked for again without them, another site may have the song's own words.
+            None => match again() {
+                found if found.lines.is_empty() => write(path, said).map(Some),
+                found if found.untimed() => time(path, found, said).map(Some),
+                found => check(path, &found, said.clone()).and_then(|c| match c {
+                    Some(lines) => Ok(lines),
+                    None => write(path, said).map(Some),
+                }),
+            },
         })
     } else {
         Ok(None)
@@ -749,7 +764,7 @@ mod tests {
         want(0, path);
         call_off(path);
         let said: Said = std::sync::Arc::new(|now| panic!("listened: {now}"));
-        assert!(by_ear(path, Lyrics { lines: Vec::new() }, said).is_none());
+        assert!(by_ear(path, Lyrics { lines: Vec::new() }, said, Lyrics::default).is_none());
     }
 
     /// Run with `DJSUGAR_TRACK` naming a sung track that has untimed words in the `.lrc` beside it.
