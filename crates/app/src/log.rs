@@ -103,3 +103,66 @@ pub fn tail() -> String {
     let from = text[from..].iter().position(|b| *b == b'\n').map_or(from, |n| from + n + 1);
     String::from_utf8_lossy(&text[from.min(text.len())..]).into_owned()
 }
+
+/// What the app took of the CPU since the last call, its busiest threads, and the battery: for the log, to show
+/// where the power goes. Empty where the system does not tell (all but Linux and Android).
+pub fn power() -> String {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        /// Each thread's CPU ticks at the last call, and when that was.
+        static LAST: Mutex<Option<(std::time::Instant, HashMap<String, u64>)>> = Mutex::new(None);
+        // A thread's name and its ticks (user and system) from its `stat`: the name sits in brackets.
+        let ticks = |stat: &str| -> Option<(String, u64)> {
+            let (name, rest) = stat.split_once(" (")?.1.rsplit_once(") ")?;
+            let f: Vec<&str> = rest.split(' ').collect();
+            Some((name.to_owned(), f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
+        };
+        let mut now: HashMap<String, u64> = HashMap::new();
+        for task in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            if let Some((name, t)) = std::fs::read_to_string(task.path().join("stat")).ok().as_deref().and_then(ticks) {
+                *now.entry(format!("{name}#{}", task.file_name().to_string_lossy())).or_default() += t;
+            }
+        }
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = String::new();
+        if let Some((at, before)) = last.as_ref() {
+            // Ticks are hundredths of a second on both.
+            let secs = at.elapsed().as_secs_f64().max(0.1);
+            let mut used: HashMap<&str, u64> = HashMap::new();
+            for (id, t) in &now {
+                let name = id.split('#').next().unwrap_or(id);
+                *used.entry(name).or_default() += t.saturating_sub(*before.get(id).unwrap_or(&0));
+            }
+            let all: u64 = used.values().sum();
+            let mut top: Vec<_> = used.into_iter().filter(|(_, t)| *t > 0).collect();
+            top.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+            let pct = |t: u64| (t as f64 / secs).round();
+            out = format!("cpu {}% of a core", pct(all));
+            let names: Vec<String> = top.iter().take(3).map(|(n, t)| format!("{n} {}%", pct(*t))).collect();
+            if !names.is_empty() {
+                out += &format!(" ({})", names.join(", "));
+            }
+        }
+        *last = Some((std::time::Instant::now(), now));
+        let read = |f: &str| {
+            std::fs::read_to_string(format!("/sys/class/power_supply/battery/{f}"))
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+        };
+        if let Some(level) = read("capacity") {
+            out += &format!(", battery {level}%");
+            // Microamps; drawn is negative on some phones, positive on others.
+            if let Some(ua) = read("current_now") {
+                out += &format!(" {} mA", (ua / 1000).abs());
+            }
+            if let Some(temp) = read("temp") {
+                out += &format!(" {:.1} C", temp as f64 / 10.0);
+            }
+        }
+        out
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    String::new()
+}

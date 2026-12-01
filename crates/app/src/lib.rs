@@ -190,10 +190,11 @@ impl Ui {
             let [slow, late, device] = self.state.dropout_causes();
             log::note(&format!(
                 "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
-                 {dropouts} dropouts ({slow} slow, {late} late, {device} by the device)",
+                 {dropouts} dropouts ({slow} slow, {late} late, {device} by the device); {}",
                 self.frames.1,
                 since.as_secs_f32(),
-                self.slowest.as_millis()
+                self.slowest.as_millis(),
+                log::power()
             ));
             self.frames = (now, 0);
             self.slowest = std::time::Duration::ZERO;

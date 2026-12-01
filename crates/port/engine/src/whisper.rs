@@ -606,7 +606,16 @@ impl Ear {
         let (mut heard_ms, mut read_ms, mut windows) = (0u128, 0u128, 0);
         // How many words were kept when the follower last backed up: it backs up once from each place.
         let mut backed = 0;
+        // Misses in a row step on twice as far each: words not sung cost a few windows, not one every few seconds.
+        let mut missed = 0u32;
+        let most = samples.len().div_ceil(WINDOW) * 3 / 2 + 2;
         while out.len() < words.len() {
+            if windows >= most {
+                let last = out.last().copied().unwrap_or(from);
+                crate::note(&format!("whisper follow: lost the words after {} of {}", out.len(), words.len()));
+                out.resize(words.len(), last);
+                break;
+            }
             if !progress(&out) {
                 return Err("stopped".into());
             }
@@ -684,9 +693,11 @@ impl Ear {
                     opens = (out[out.len() - 1] - FOLLOW_LEAD).max(0.0);
                     continue;
                 }
-                opens = at_start + PILE_STEP;
+                opens = at_start + PILE_STEP * f64::from(1u32 << missed.min(3));
+                missed += 1;
                 continue;
             }
+            missed = 0;
             if last_window && kept == 0 {
                 // The track ends here: what is left is placed where it was, crowded or not.
                 let last = out.last().copied().unwrap_or(at_start);

@@ -55,7 +55,34 @@ const REST: Duration = Duration::from_secs(60);
 static OUT: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
 static RESTING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
+/// Answers lately had, by address: a song's lyrics are looked for in rounds, and the last asks the same searches
+/// again with no length to go by. Kept, they are not asked twice; the oldest go past [`REMEMBERED`].
+const REMEMBERED: usize = 64;
+static ANSWERS: std::sync::Mutex<Vec<(String, std::result::Result<Value, u16>)>> = std::sync::Mutex::new(Vec::new());
+
 fn get(url: &str) -> Result<Value> {
+    let remembered = ANSWERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, answer)) = remembered.iter().find(|(u, _)| u == url) {
+        return answer.clone().map_err(Error::Status);
+    }
+    drop(remembered);
+    let got = ask(url);
+    let kept = match &got {
+        Ok(v) => Some(Ok(v.clone())),
+        Err(Error::Status(s @ (400 | 404))) => Some(Err(*s)),
+        _ => None,
+    };
+    if let Some(answer) = kept {
+        let mut remembered = ANSWERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if remembered.len() >= REMEMBERED {
+            remembered.drain(..1);
+        }
+        remembered.push((url.to_owned(), answer));
+    }
+    got
+}
+
+fn ask(url: &str) -> Result<Value> {
     let resting = |at: &Option<std::time::Instant>| at.is_some_and(|t| t.elapsed() < REST);
     if resting(&RESTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
         return Err(Error::Status(429));
