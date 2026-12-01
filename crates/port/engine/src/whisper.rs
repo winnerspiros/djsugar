@@ -49,6 +49,8 @@ const FOLLOW_LEAD: f64 = 0.5;
 const PILE: usize = 4;
 const PILE_SPAN: f64 = 0.2;
 const PILE_STEP: f64 = 5.0;
+/// How many of the last words kept are let go and looked for again when the next are not found.
+const BACK: usize = 4;
 /// How many windows the encoder has been through are kept, for words looked for in the same place again.
 const KEPT: usize = 8;
 /// How long after a word starts the model listens hardest for it: measured against words marked by hand.
@@ -606,6 +608,8 @@ impl Ear {
         let mut out: Vec<f64> = Vec::with_capacity(words.len());
         let mut opens = from.max(0.0);
         let (mut heard_ms, mut read_ms, mut windows) = (0u128, 0u128, 0);
+        // How many words were kept when the follower last backed up: it backs up once from each place.
+        let mut backed = 0;
         while out.len() < words.len() {
             if !progress(&out) {
                 return Err("stopped".into());
@@ -676,7 +680,16 @@ impl Ear {
                 kept += 1;
             }
             if kept == 0 && piled < found.len() && !last_window {
-                // Piled at once: the singing has a break here, gone past a step at a time.
+                // Piled at once: the window may have opened after the next words were sung, the last kept a little
+                // late; those are let go and looked for again from before them, once. Otherwise the singing has a
+                // break here, gone past a step at a time: backing up first keeps the step from passing the words to
+                // where a line comes again.
+                if out.len() > BACK && out.len() > backed {
+                    backed = out.len();
+                    out.truncate(out.len() - BACK);
+                    opens = (out[out.len() - 1] - FOLLOW_LEAD).max(0.0);
+                    continue;
+                }
                 opens = at_start + PILE_STEP;
                 continue;
             }

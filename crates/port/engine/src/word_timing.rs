@@ -10,11 +10,12 @@ use crate::lyrics::{Line, Word};
 use crate::whisper::Ear;
 
 /// The model: what hears the sound, what follows the words in it, and the words it knows. Whisper base from
-/// `onnx-community/whisper-base_timestamped` (its decoder that reads the tokens whole: the one that keeps what it read
-/// runs everything, the scores for every word too, where only where it listened is wanted), its weights packed by
-/// [`crate::packed`]: 78 MB together.
+/// `onnx-community/whisper-base_timestamped`: its encoder with int8 weights (`onnxruntime` `quantize_dynamic`, MatMul
+/// only, signed), a third faster and as precise; its decoder that reads the tokens whole, in full precision (the one
+/// that keeps what it read runs everything, the scores for every word too, where only where it listened is wanted).
+/// The weights packed by [`crate::packed`]: 77 MB together.
 pub const MODELS: [(&str, &str); 3] = [
-    ("whisper-base-encoder.onnx", "32485cd13b70b0d2e0f77a6f8829f473ffa532a9d82dd77bda069731b8c27c41"),
+    ("whisper-base-encoder-int8.onnx", "dc0b87cb868222d489e104fdf77ac074d939be03c22387bcb7594d4bdf3da201"),
     ("whisper-base-decoder-plain.onnx", "56c12ab7c2b7e4143a519680248db709f33386e7169d1ff0572041a84eba3060"),
     ("whisper-base-tokens.json", "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
 ];

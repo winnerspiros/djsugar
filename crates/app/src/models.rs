@@ -18,15 +18,19 @@ pub fn ready(stems: bool, lyrics: bool) {
     });
 }
 
-/// Removes models the app no longer runs (SCNet, the Qwen3-ASR recognizers, the Whisper decoder that kept what it
-/// had read): gigabytes otherwise left behind.
+/// Removes models the app no longer runs (SCNet, the Qwen3-ASR recognizers, the full-precision Whisper encoder and
+/// the decoder that kept what it had read): gigabytes otherwise left behind.
 fn forget_retired() {
     let Some(dir) = djsugar_engine::separation::models_dir() else { return };
     let Ok(read) = std::fs::read_dir(&dir) else { return };
     for e in read.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("scnet") || name.starts_with("qwen3-asr") || name == "whisper-base-decoder.onnx" {
+        if name.starts_with("scnet")
+            || name.starts_with("qwen3-asr")
+            || name == "whisper-base-decoder.onnx"
+            || name == "whisper-base-encoder.onnx"
+        {
             let _ = std::fs::remove_file(e.path());
         }
     }
