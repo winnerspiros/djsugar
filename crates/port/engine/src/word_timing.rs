@@ -265,6 +265,9 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
             return Ok(Checked::Right);
         }
         told(Stage::Listening(20));
+        let off: Vec<String> =
+            places.iter().map(|(said, heard)| format!("{:+.2} at {said:.0} s", heard - said)).collect();
+        crate::note(&format!("lyrics check: off by {}", off.join(", ")));
         // Moved or stretched as a whole, as most are: the four places say by how much, in a few seconds.
         if let Some((speed, offset)) = line_through(&places) {
             let set = retimed(lines, speed, offset);
