@@ -48,6 +48,8 @@ pub struct Ui {
     frames: (std::time::Instant, u32),
     /// The audio callbacks' count, sound made and time taken at the last log line.
     audio_was: [f64; 3],
+    /// Time since the last log line spent laying out frames, then handing them to the GPU.
+    frame_work: (std::time::Duration, std::time::Duration),
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -89,6 +91,7 @@ impl Ui {
             full: None,
             frames: (std::time::Instant::now(), 0),
             audio_was: [0.0; 3],
+            frame_work: Default::default(),
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
         }
@@ -134,11 +137,15 @@ impl Ui {
 
     pub fn render(&mut self, renderer: &mut sugar_ui::Renderer<'_>) {
         self.count_frame();
+        let began = std::time::Instant::now();
         self.state.tick();
         self.fit();
         self.painter.begin(self.scale);
         sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
+        let painted = std::time::Instant::now();
         renderer.render(&mut self.painter, 0);
+        self.frame_work.0 += painted - began;
+        self.frame_work.1 += painted.elapsed();
     }
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {
@@ -194,6 +201,13 @@ impl Ui {
             let work = self.state.audio_work();
             let [calls, made, busy] = [0, 1, 2].map(|i| work[i] - self.audio_was[i]);
             self.audio_was = work;
+            let frames = self.frames.1.max(1);
+            let laid = format!(
+                "each frame {:.2} ms laid out, {:.2} ms handed to the GPU; ",
+                self.frame_work.0.as_secs_f64() * 1e3 / f64::from(frames),
+                self.frame_work.1.as_secs_f64() * 1e3 / f64::from(frames)
+            );
+            self.frame_work = Default::default();
             let callbacks = if calls > 0.0 {
                 format!(
                     "{:.0} audio callbacks a second of {:.1} ms each, {:.0} us each, {:.1}% of a core; ",
@@ -207,7 +221,7 @@ impl Ui {
             };
             log::note(&format!(
                 "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
-                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {callbacks}{}",
+                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{callbacks}{}",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis(),

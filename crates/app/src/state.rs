@@ -790,6 +790,11 @@ fn words(
     let _ = tx.send((Job::Hearing(None), None));
 }
 
+/// A lyric line laid out: its rows, each word with where it starts and how it is drawn.
+pub type Laid = Vec<Vec<(f32, String, sugar_ui::Style)>>;
+/// What lyrics were laid out for: the deck, the lines (where they are kept, how many), the width and the line sung.
+pub type LaidFor = (usize, usize, usize, u32, Option<usize>);
+
 enum Job {
     /// A deck's track, with the deck's load number when it was asked for.
     Deck(usize, u64),
@@ -880,6 +885,8 @@ pub struct State {
     /// the wheel last moved them, when they were last drawn and where.
     pub lyrics_pull: f32,
     pub lyrics_at: f32,
+    /// The lyrics as last laid out, and what they were laid out for: only the line being sung changes each frame.
+    pub lyrics_laid: Option<(LaidFor, Vec<Laid>)>,
     pub lyrics_touch: Option<std::time::Instant>,
     pub lyrics_seen: std::time::Instant,
     pub lyrics_area: Rect,
@@ -1106,6 +1113,7 @@ impl State {
             scan_again: false,
             lyrics_pull: 0.0,
             lyrics_at: 0.0,
+            lyrics_laid: None,
             lyrics_touch: None,
             lyrics_seen: std::time::Instant::now(),
             lyrics_area: Rect::default(),

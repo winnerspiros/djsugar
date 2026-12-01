@@ -2923,7 +2923,14 @@ fn lyrics(p: &mut Painter, s: &mut State, r: Rect) {
         let mix = fade(DECK[d], 0x60 + (159.0 * f.part.clamp(0.0, 1.0)) as u32);
         flow(p, &[(&f.sung, lit), (&f.word, Style { colour: mix, ..lit }), (&f.rest, Style { colour: TEXT, ..lit })], w)
     };
-    let lines: Vec<_> = (0..l.lyrics.lines.len()).map(|n| set(p, n)).collect();
+    let key = (d, l.lyrics.lines.as_ptr() as usize, l.lyrics.lines.len(), w.to_bits(), cur);
+    let mut lines = match s.lyrics_laid.take() {
+        Some((k, lines)) if k == key => lines,
+        _ => (0..l.lyrics.lines.len()).map(|n| set(p, n)).collect(),
+    };
+    if let Some(c) = cur {
+        lines[c] = set(p, c);
+    }
     let mut tops = Vec::with_capacity(lines.len());
     let mut total = 0.0;
     for rows in &lines {
@@ -2950,6 +2957,7 @@ fn lyrics(p: &mut Painter, s: &mut State, r: Rect) {
             }
         }
     }
+    s.lyrics_laid = Some((key, lines));
     (s.lyrics_at, s.lyrics_pull, s.lyrics_seen) = (down, pull, std::time::Instant::now());
     if !held {
         s.lyrics_touch = None;
