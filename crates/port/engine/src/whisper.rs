@@ -435,10 +435,7 @@ fn path(cost: &[f32], tokens: usize, frames: usize) -> Vec<usize> {
 
 /// The model, loaded and ready to listen.
 pub struct Ear {
-    t: Tokens,
-    listener: Model,
-    writer: Writer,
-    bands: Vec<(usize, Vec<f32>)>,
+    parts: Arc<Parts>,
     /// The language of what was last heard.
     language: std::cell::Cell<Option<usize>>,
     /// Windows the encoder has been through, by the sample each starts at.
@@ -447,17 +444,32 @@ pub struct Ear {
     voice: RefCell<Option<(Vec<u8>, f64)>>,
 }
 
+/// What an [`Ear`] is made of that is the same for every track, opened once and kept for the next song.
+struct Parts {
+    t: Tokens,
+    listener: Model,
+    writer: Writer,
+    bands: Vec<(usize, Vec<f32>)>,
+}
+
 impl Ear {
     pub fn open(encoder: &Path, decoder: &Path, tokens: &Path) -> Result<Self, String> {
-        Ok(Self {
-            t: Tokens::read(tokens)?,
-            listener: Model::load(crate::packed::read(encoder)?).map_err(fault)?,
-            writer: Writer::load(decoder)?,
-            bands: bands(),
-            language: std::cell::Cell::new(None),
-            sounds: RefCell::default(),
-            voice: RefCell::default(),
-        })
+        static KEPT_PARTS: std::sync::Mutex<Option<(std::path::PathBuf, Arc<Parts>)>> = std::sync::Mutex::new(None);
+        let mut kept = KEPT_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let parts = match kept.as_ref() {
+            Some((from, parts)) if from == encoder => parts.clone(),
+            _ => {
+                let parts = Arc::new(Parts {
+                    t: Tokens::read(tokens)?,
+                    listener: Model::load(crate::packed::read(encoder)?).map_err(fault)?,
+                    writer: Writer::load(decoder)?,
+                    bands: bands(),
+                });
+                *kept = Some((encoder.to_owned(), parts.clone()));
+                parts
+            }
+        };
+        Ok(Self { parts, language: std::cell::Cell::new(None), sounds: RefCell::default(), voice: RefCell::default() })
     }
 
     /// Tells the ear where the track has a voice: `levels`, `rate` a second.
@@ -479,9 +491,9 @@ impl Ear {
         if let Some((_, sound)) = self.sounds.borrow().iter().find(|(at, _)| *at == seek) {
             return Ok(sound.clone());
         }
-        let picture = picture(&samples[seek.min(samples.len())..samples.len().min(seek + WINDOW)], &self.bands);
+        let picture = picture(&samples[seek.min(samples.len())..samples.len().min(seek + WINDOW)], &self.parts.bands);
         let input = ValueView::from_shape([1, MELS, FRAMES], &picture[..]).map_err(fault)?;
-        let sound = Rc::new(self.listener.run_one(input.into(), Some(threads())).map_err(fault)?);
+        let sound = Rc::new(self.parts.listener.run_one(input.into(), Some(threads())).map_err(fault)?);
         let mut sounds = self.sounds.borrow_mut();
         if sounds.len() == KEPT {
             sounds.remove(0);
@@ -498,7 +510,7 @@ impl Ear {
         known: &[(&str, f64)],
         progress: &dyn Fn(i32) -> bool,
     ) -> Result<Vec<f64>, String> {
-        let (t, writer) = (&self.t, &self.writer);
+        let (t, writer) = (&self.parts.t, &self.parts.writer);
         let mut out: Vec<f64> = Vec::with_capacity(known.len());
         while out.len() < known.len() {
             if !progress((out.len() * 100 / known.len()) as i32) {
@@ -547,7 +559,7 @@ impl Ear {
     /// each of their tokens, written there, over the windows they fall in. Near 0 when they are what is sung; far
     /// below when they are another song's.
     pub fn fit(&self, samples: &[f32], known: &[(&str, f64)]) -> Result<f32, String> {
-        let t = &self.t;
+        let t = &self.parts.t;
         let (mut sum, mut count) = (0.0f32, 0usize);
         let mut first = 0;
         while first < known.len() {
@@ -569,7 +581,7 @@ impl Ear {
                 ids.extend(spelled);
                 taken += 1;
             }
-            let each = self.writer.chances_of(&ids, &sound, lead)?;
+            let each = self.parts.writer.chances_of(&ids, &sound, lead)?;
             sum += each.iter().sum::<f32>();
             count += each.len();
             first += taken;
@@ -582,8 +594,8 @@ impl Ear {
         if let Some(spoken) = self.language.get() {
             return Ok(spoken);
         }
-        let t = &self.t;
-        let mut scores = self.writer.next(&[t.start], sound)?;
+        let t = &self.parts.t;
+        let mut scores = self.parts.writer.next(&[t.start], sound)?;
         chances(&mut scores);
         let spoken = t.languages.clone().max_by(|a, b| scores[*a].total_cmp(&scores[*b]));
         self.language.set(spoken);
@@ -600,7 +612,7 @@ impl Ear {
         from: f64,
         progress: &dyn Fn(&[f64]) -> bool,
     ) -> Result<Vec<f64>, String> {
-        let (t, writer) = (&self.t, &self.writer);
+        let (t, writer) = (&self.parts.t, &self.parts.writer);
         let mut out: Vec<f64> = Vec::with_capacity(words.len());
         let mut opens = from.max(0.0);
         let (mut heard_ms, mut read_ms, mut windows) = (0u128, 0u128, 0);
