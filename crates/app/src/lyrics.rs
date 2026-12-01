@@ -372,8 +372,6 @@ fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -
 /// are passed over. Plain words are the last resort.
 fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: Option<&str>) -> Found {
     let began = std::time::Instant::now();
-    // Its seconds of loading go while the words are looked for.
-    djsugar_engine::aligner::warm();
     let mut names = names(artist, title);
     let song = video.and_then(|v| sugar_net::ytmusic::song_of(v).ok()).unwrap_or_default();
     let mut found = Found::default();
@@ -667,7 +665,8 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
             Some(lines) => Ok(lines),
             // Not what is sung: looked for again without them, another site may have the song's own words.
             None => match again() {
-                found if found.lines.is_empty() => Ok(None),
+                // Nothing else: the shown words, another song's, are taken away.
+                found if found.lines.is_empty() => Ok(Some(Lyrics::default())),
                 found if found.untimed() => time(path, found, said).map(Some),
                 found => check(path, &found, said.clone()).map(Option::flatten),
             },

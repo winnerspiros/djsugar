@@ -1943,6 +1943,11 @@ impl State {
         });
     }
 
+    /// Whether a look through the music folders is under way.
+    pub fn scanning(&self) -> bool {
+        self.scans > 0
+    }
+
     /// Looks through the music folders for tracks in the background; false
     /// when there are no folders to look in.
     pub fn scan(&mut self) -> bool {
@@ -2330,6 +2335,10 @@ impl State {
     /// The audio's dropouts since the start and its slowest callback lately (see [`Control::audio_health`]).
     pub fn audio_health(&self) -> Option<(u32, u32)> {
         self.control.as_ref().map(Control::audio_health)
+    }
+
+    pub fn dropout_causes(&self) -> [u32; 3] {
+        self.control.as_ref().map(Control::dropout_causes).unwrap_or_default()
     }
 
     pub fn streaming(&self) -> bool {

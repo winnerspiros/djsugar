@@ -128,6 +128,11 @@ impl Bridge {
         (self.get("[App]", "audio_latency_overload_count") as u32, self.get("[App]", "audio_latency_usage") as u32)
     }
 
+    /// The dropouts so far by cause: callbacks too slow, late, and those the device reported.
+    pub fn dropout_causes(&self) -> [u32; 3] {
+        ["audio_dropouts_slow", "audio_dropouts_late", "audio_dropouts_device"].map(|c| self.get("[App]", c) as u32)
+    }
+
     pub fn rate(&self) -> u32 {
         self.engine.sample_rate() as u32
     }

@@ -247,6 +247,10 @@ pub(crate) struct Health {
     /// Dropouts since the start: callbacks that took longer than their
     /// buffer, came late, or that the device reported (xruns).
     overloads: ControlHandle,
+    /// The dropouts by what showed them: a callback longer than its buffer, one that came late, the device's word.
+    slow: ControlHandle,
+    late: ControlHandle,
+    device: ControlHandle,
     /// An output stream reported its device gone or its stream invalid.
     lost: AtomicBool,
     /// The system refused the audio thread real-time priority.
@@ -270,12 +274,16 @@ impl Health {
             peak: reg.indicator("[App]", "audio_latency_peak", 1000.0),
             overload: reg.indicator("[App]", "audio_latency_overload", 1.0),
             overloads: reg.indicator("[App]", "audio_latency_overload_count", f64::MAX),
+            slow: reg.indicator("[App]", "audio_dropouts_slow", f64::MAX),
+            late: reg.indicator("[App]", "audio_dropouts_late", f64::MAX),
+            device: reg.indicator("[App]", "audio_dropouts_device", f64::MAX),
             lost: AtomicBool::new(false),
             realtime_denied: AtomicBool::new(false),
         })
     }
 
-    fn count_overload(&self) {
+    fn count_overload(&self, why: &ControlHandle) {
+        why.set(why.get() + 1.0);
         self.overloads.set(self.overloads.get() + 1.0);
         self.overload.set_bool(true);
     }
@@ -284,7 +292,7 @@ impl Health {
     fn stream_error(&self, err: &cpal::Error) {
         match err.kind() {
             // Counted, not logged: this can come from the audio thread.
-            ErrorKind::Xrun => self.count_overload(),
+            ErrorKind::Xrun => self.count_overload(&self.device),
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
                 self.lost.store(true, Ordering::Release);
                 crate::note(&format!("audio output lost: {err}"));
@@ -328,7 +336,7 @@ impl Meter {
             return;
         }
         if used > 1.0 || late {
-            self.health.count_overload();
+            self.health.count_overload(if late { &self.health.late } else { &self.health.slow });
             self.overload_left = HEALTH_WINDOW;
         } else if self.overload_left > 0.0 {
             self.overload_left -= period;

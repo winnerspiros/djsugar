@@ -187,8 +187,10 @@ impl Ui {
         if since.as_secs() >= 10 {
             let playing = self.state.telemetry.decks.iter().filter(|d| d.playing).count();
             let (dropouts, usage) = self.state.audio_health().unwrap_or_default();
+            let [slow, late, device] = self.state.dropout_causes();
             log::note(&format!(
-                "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, {dropouts} dropouts",
+                "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
+                 {dropouts} dropouts ({slow} slow, {late} late, {device} by the device)",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis()
@@ -266,7 +268,7 @@ impl Ui {
 
     /// Looks again when the last look found nothing: the DJ may just have let the app read the music.
     pub fn rescan_if_empty(&mut self) {
-        if self.state.found == 0 {
+        if self.state.found == 0 && !self.state.scanning() {
             self.state.scan();
         }
     }

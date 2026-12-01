@@ -280,7 +280,7 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
                 return Ok(Checked::Mended(set.clone()));
             }
         }
-        match mend(ear, samples, lines, &|p| told(Stage::Listening(p)))? {
+        match mend(ear, samples, lines, &|stage| told(stage))? {
             Some(lines) => Ok(Checked::Mended(lines)),
             None => Ok(Checked::Wrong),
         }
@@ -331,14 +331,18 @@ fn right(ear: &Ear, samples: &[f32], worded: &[Line]) -> Result<bool, String> {
 
 /// Lines whose times are off, found again: the words are followed through the whole track from its start, as
 /// lyrics with no times are, then held against what is sung there. None when they are not what is sung.
-fn mend(ear: &Ear, samples: &[f32], lines: &[Line], told: &dyn Fn(i32)) -> Result<Option<Vec<Line>>, String> {
+fn mend(ear: &Ear, samples: &[f32], lines: &[Line], told: &dyn Fn(Stage)) -> Result<Option<Vec<Line>>, String> {
     let written = spoken(lines);
     let words: Vec<&str> = written.iter().map(|w| w.1.as_str()).collect();
     if words.is_empty() {
         return Ok(None);
     }
+    // The lines are shown as they are set, as when timed from nothing.
     let times = ear.follow(samples, &words, 0.0, &|so_far| {
-        told(30 + (so_far.len() * 60 / words.len()) as i32);
+        told(Stage::Listening(30 + (so_far.len() * 60 / words.len()) as i32));
+        if !so_far.is_empty() && so_far.len() < words.len() {
+            told(Stage::Timed(lay(lines, &written, partial(so_far, words.len()))));
+        }
         going()
     })?;
     // A dozen words at five places along the track, where they were followed to.
@@ -349,7 +353,7 @@ fn mend(ear: &Ear, samples: &[f32], lines: &[Line], told: &dyn Fn(i32)) -> Resul
         })
         .collect();
     let fit = ear.fit(samples, &sample)?;
-    told(100);
+    told(Stage::Listening(100));
     crate::note(&format!("lyrics check: the words fit what is sung by {fit:.2} (another song's below {WRONG_FIT})"));
     Ok((fit >= WRONG_FIT).then(|| gathered(lay(lines, &written, partial(&times, words.len())))))
 }
