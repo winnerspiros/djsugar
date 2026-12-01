@@ -154,8 +154,9 @@ pub fn times(
 /// The sample rate the models listen at.
 const RATE: f64 = djsugar_asr::features::RATE as f64;
 
+/// Every fast core but one: that one stays with the audio and the screen, which dropped out when all were taken.
 fn threads() -> usize {
-    Plan::for_device(&djsugar_asr::device::Device::probe()).threads
+    Plan::for_device(&djsugar_asr::device::Device::probe()).threads.saturating_sub(1).max(1)
 }
 
 /// A piece to place: its sound, the aligner's words, and where to send each word's (start, end).

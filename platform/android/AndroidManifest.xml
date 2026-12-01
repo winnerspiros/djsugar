@@ -23,6 +23,8 @@
         android:enableOnBackInvokedCallback="false"
         android:resizeableActivity="true"
         android:extractNativeLibs="true">
+        <!-- The Snapdragon NPU's driver, which the NPU runtime the app downloads talks through; absent elsewhere. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true" />
         <meta-data android:name="com.samsung.android.keepalive.density" android:value="true" />
         <activity

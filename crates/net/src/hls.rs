@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 const ANSWER: Duration = Duration::from_secs(20);
-const WORKERS: usize = 6;
+const WORKERS: usize = 16;
 const TRIES: usize = 4;
 
 fn get(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
