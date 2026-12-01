@@ -166,22 +166,30 @@ def calibration(n=8):
 
 calibrate = dict(zip(["audio encoder", "text decoder"], calibration()))
 def keep(target, part, hexagon):
-    """Into dist/npu-<hexagon>/: the part as `<part>.onnx` (the app's name for it) with the context binaries it
-    names, kept under theirs."""
-    import shutil
+    """Into dist/npu-<hexagon>/: the part as `<part>.onnx` with its context binary as `<part>.bin` (both parts come
+    as `model.onnx` and `model.bin`, so the reference inside is renamed too)."""
     import tempfile
+    import zipfile
+
+    import onnx
 
     out = f"dist/npu-{hexagon}"
     os.makedirs(out, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         got = target.download(os.path.join(tmp, part))
-        root = got if os.path.isdir(got) else os.path.dirname(got)
-        for dirpath, _, files in os.walk(root):
-            for f in files:
-                to = f"{part}.onnx" if f.endswith(".onnx") else f
-                if os.path.exists(os.path.join(out, to)):
-                    raise RuntimeError(f"{to} is in both parts")
-                shutil.move(os.path.join(dirpath, f), os.path.join(out, to))
+        with zipfile.ZipFile(got) as z:
+            names = [n for n in z.namelist() if not n.endswith("/")]
+            [onnx_name] = [n for n in names if n.endswith(".onnx")]
+            [binary] = [n for n in names if not n.endswith(".onnx")]
+            m = onnx.load_from_string(z.read(onnx_name))
+            for node in m.graph.node:
+                for a in node.attribute:
+                    if a.name == "ep_cache_context":
+                        a.s = f"./{part}.bin".encode()
+            onnx.save(m, os.path.join(out, f"{part}.onnx"))
+            with z.open(binary) as src, open(os.path.join(out, f"{part}.bin"), "wb") as dst:
+                while chunk := src.read(1 << 24):
+                    dst.write(chunk)
 
 
 jobs = []

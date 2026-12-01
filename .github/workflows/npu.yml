@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -q torch --index-url https://download.pytorch.org/whl/cpu && pip install -q "transformers>=5" qai-hub
+      - run: pip install -q torch --index-url https://download.pytorch.org/whl/cpu && pip install -q "transformers>=5" qai-hub onnx
       - run: qai-hub configure --api_token "$QAI_HUB_API_TOKEN" > /dev/null
         env:
           QAI_HUB_API_TOKEN: ${{ secrets.QAI_HUB_API_TOKEN }}
