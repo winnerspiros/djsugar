@@ -155,6 +155,12 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         return Ok(());
     }
     let net = spleeter_net()?;
+    // Between pieces, a hot device gets the separation down to one core until it cools.
+    let keep_going = || {
+        let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
+        spleeter::cpu::set_threads(if crate::background::heat() >= crate::background::HOT { 1 } else { half });
+        keep_going()
+    };
     let rate = audio.sample_rate;
     let mut info = default_info();
     split_drums(&mut info);

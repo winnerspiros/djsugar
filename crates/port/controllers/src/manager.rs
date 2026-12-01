@@ -18,7 +18,8 @@ use crate::hid;
 use crate::mapping::Mapping;
 
 const CLIENT: &str = "DJ Sugar";
-const RESCAN: Duration = Duration::from_secs(1);
+/// On Android each look asks the system's MIDI service across Java, so it is made less often.
+const RESCAN: Duration = Duration::from_secs(if cfg!(target_os = "android") { 3 } else { 1 });
 /// LEDs and connection callbacks are refreshed at least this often.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -449,6 +450,10 @@ fn watch_devices(
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
 ) {
+    // Each look at the devices goes through Java there; attached for good, the thread is not made a Java thread anew
+    // for every call (a new "Thread-N" and its garbage each time).
+    #[cfg(target_os = "android")]
+    jni_min_helper::jni_attach_permanently();
     let stand_ins = stand_in_devices();
     let mut input = MidiInput::new(CLIENT).ok();
     let hid_mappings = hid::list_mappings(&dir);

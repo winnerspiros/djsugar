@@ -159,6 +159,10 @@ pub fn power() -> String {
             }
         }
         *last = Some((std::time::Instant::now(), now));
+        let heat = djsugar_engine::background::heat();
+        if heat > 0 {
+            out += &format!(", heat level {heat} of 4");
+        }
         let read = |f: &str| {
             std::fs::read_to_string(format!("/sys/class/power_supply/battery/{f}"))
                 .ok()

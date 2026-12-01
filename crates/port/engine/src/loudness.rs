@@ -165,7 +165,8 @@ const TP_TAPS: usize = 12;
 pub struct TruePeak {
     /// Coefficients of the three in-between phases (1/4, 2/4, 3/4).
     phases: [[f32; TP_TAPS]; 3],
-    history: [[f32; TP_TAPS]; 2],
+    /// Each channel's last frames, newest at `at`, written twice so any window of them is one run in memory.
+    history: [[f32; 2 * TP_TAPS]; 2],
     at: usize,
 }
 
@@ -200,7 +201,7 @@ impl TruePeak {
                 *c = (t / sum) as f32;
             }
         }
-        Self { phases, history: [[0.0; TP_TAPS]; 2], at: 0 }
+        Self { phases, history: [[0.0; 2 * TP_TAPS]; 2], at: 0 }
     }
 
     /// Takes the next frame and returns the true peak (a linear level) of
@@ -211,12 +212,11 @@ impl TruePeak {
         for (c, &x) in frame.iter().enumerate() {
             let h = &mut self.history[c];
             h[self.at] = x;
-            peak = peak.max(h[(self.at + Self::LATENCY) % TP_TAPS].abs());
+            h[self.at + TP_TAPS] = x;
+            let window = &h[self.at..self.at + TP_TAPS];
+            peak = peak.max(window[Self::LATENCY].abs());
             for phase in &self.phases {
-                let mut y = 0.0f32;
-                for (j, &k) in phase.iter().enumerate() {
-                    y += k * h[(self.at + j) % TP_TAPS];
-                }
+                let y: f32 = phase.iter().zip(window).map(|(k, v)| k * v).sum();
                 peak = peak.max(y.abs());
             }
         }
@@ -224,7 +224,7 @@ impl TruePeak {
     }
 
     pub fn clear(&mut self) {
-        self.history = [[0.0; TP_TAPS]; 2];
+        self.history = [[0.0; 2 * TP_TAPS]; 2];
     }
 }
 

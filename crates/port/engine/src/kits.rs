@@ -103,6 +103,16 @@ pub fn build(rate: f64) -> Vec<Kit> {
         .collect()
 }
 
+/// The kits at `rate`, made once: a new engine at the same rate (the output changing) takes them as they are.
+pub fn shared(rate: f64) -> Arc<[Kit]> {
+    static MADE: std::sync::Mutex<Option<(u64, Arc<[Kit]>)>> = std::sync::Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match made.as_ref() {
+        Some((r, kits)) if *r == rate.to_bits() => kits.clone(),
+        _ => made.insert((rate.to_bits(), build(rate).into())).1.clone(),
+    }
+}
+
 /// The pitch a drum rings at once its attack has passed, in Hz (30-250),
 /// by autocorrelation over the body of the sound; 0 when there is none.
 pub fn pitch_of(sound: &[f32], sr: f32) -> f32 {
@@ -533,5 +543,13 @@ mod tests {
     fn steps_parse_to_sixteen_bits() {
         assert_eq!(parse_steps("x...x...x...x..."), 0b0001_0001_0001_0001);
         assert_eq!(parse_steps("o.X."), 0b0101);
+    }
+
+    #[test]
+    #[ignore]
+    fn times_building() {
+        let at = std::time::Instant::now();
+        let kits = build(48_000.0);
+        eprintln!("{} kits built in {} ms", kits.len(), at.elapsed().as_millis());
     }
 }

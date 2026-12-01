@@ -3,7 +3,7 @@
 //! first. While a deck plays it goes gentler still: see [`playing`].
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Once;
 
 static PLAYING: AtomicBool = AtomicBool::new(false);
@@ -87,11 +87,58 @@ pub fn playing() -> bool {
 /// How many threads background work may share a step out to, from `most`:
 /// one while a deck plays.
 pub fn threads(most: usize) -> usize {
-    if is_low() && playing() {
+    if (is_low() && playing()) || heat() >= HOT {
         1
     } else {
         most.max(1)
     }
+}
+
+/// From the system's heat levels on, background work takes one core: the phone then stays cool enough not to
+/// slow every core, the audio's with them.
+pub const HOT: u8 = 2;
+
+/// How hot the system says the device is: 0 none, 1 light, 2 moderate, 3 severe, 4 critical and up. Asked at most
+/// every few seconds; 0 where the system does not tell (all but Android 11 and later).
+pub fn heat() -> u8 {
+    use std::sync::atomic::AtomicU64;
+    static LEVEL: AtomicU8 = AtomicU8::new(0);
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+    let was = ASKED.load(Ordering::Relaxed);
+    if now >= was + 5 && ASKED.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        LEVEL.store(ask_heat(), Ordering::Relaxed);
+    }
+    LEVEL.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "android")]
+fn ask_heat() -> u8 {
+    type Acquire = unsafe extern "C" fn() -> *mut std::ffi::c_void;
+    type Status = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
+    static API: std::sync::OnceLock<Option<(usize, Status)>> = std::sync::OnceLock::new();
+    // Looked up rather than linked: the calls came with Android 11, and the app runs on older ones too.
+    let api = API.get_or_init(|| unsafe {
+        let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+        if lib.is_null() {
+            return None;
+        }
+        let acquire = libc::dlsym(lib, c"AThermal_acquireManager".as_ptr());
+        let status = libc::dlsym(lib, c"AThermal_getCurrentThermalStatus".as_ptr());
+        if acquire.is_null() || status.is_null() {
+            return None;
+        }
+        let acquire = std::mem::transmute::<*mut std::ffi::c_void, Acquire>(acquire);
+        let manager = acquire();
+        (!manager.is_null()).then(|| (manager as usize, std::mem::transmute::<*mut std::ffi::c_void, Status>(status)))
+    });
+    api.map_or(0, |(manager, status)| unsafe { status(manager as *mut _) }.clamp(0, 4) as u8)
+}
+
+#[cfg(not(target_os = "android"))]
+fn ask_heat() -> u8 {
+    0
 }
 
 /// Held by the work that takes cores for minutes (listening for words): one at a time, each done in half the

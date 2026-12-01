@@ -320,6 +320,8 @@ struct Deck {
     needle: crate::fxstation::vinylmotion::NeedleShaper,
     /// How much of the output is the needle's, 0 to 1: it fades in and out so touching a record never clicks.
     needle_mix: f32,
+    /// Stopped, and all its filters have rung out: its strip gives silence without being run.
+    quiet: bool,
     /// Where the play position would be now had nothing jumped, while the
     /// deck plays; a jump from it fades over, see [`Declick`].
     expected_pos: Option<f64>,
@@ -1833,6 +1835,7 @@ impl Engine {
             scrub_tone: [0.0; 2],
             needle: Default::default(),
             needle_mix: 0.0,
+            quiet: false,
             expected_pos: None,
             declick: None,
             stem_gains: [1.0; MAX_STEMS],
@@ -1850,7 +1853,7 @@ impl Engine {
         });
         let fx = EffectRack::new(registry, sample_rate);
         let (samplers, sampler_input) = Samplers::new(registry, sample_rate);
-        let kits: Arc<[crate::kits::Kit]> = crate::kits::build(sample_rate).into();
+        let kits = crate::kits::shared(sample_rate);
         let mut groove_hit_rx = Vec::with_capacity(NUM_DECKS);
         let grooves = (0..NUM_DECKS)
             .map(|d| {
@@ -3526,11 +3529,33 @@ impl Engine {
                 wave.idle();
             }
         }
+        // Decks with nothing to play and nothing left ringing are skipped frame by frame: most decks, most of the time.
+        let still: [bool; NUM_DECKS] = std::array::from_fn(|i| {
+            let (d, p) = (&self.decks[i], &plans[i]);
+            d.quiet
+                && !p.moving
+                && !p.stem_fx
+                && p.metronome.is_none()
+                && d.declick.is_none()
+                && d.needle_mix == 0.0
+                && live_on[i] == 0
+                && !mixer_on[i]
+                && !groove_on[i]
+                && !looper_on[i]
+        });
         for f in 0..frames {
             let r = (f + 1) as f32 / frames as f32;
             let lerp = |(a, b): (f32, f32)| a + (b - a) * r;
             for (i, d) in self.decks.iter_mut().enumerate() {
                 let p = &plans[i];
+                if still[i] {
+                    deck_buf[i][f] = [0.0; 2];
+                    click_buf[i][f] = 0.0;
+                    if tap == Some(DeckTap::Clean) {
+                        tap_buf[i][f] = [0.0; 2];
+                    }
+                    continue;
+                }
                 let mut s = [0.0f32; 2];
                 let mut send = [0.0f32; 2];
                 if p.moving && !ended[i] {
@@ -3687,6 +3712,10 @@ impl Engine {
                     click_buf[i][f] = c;
                 }
             }
+        }
+        for (i, d) in self.decks.iter_mut().enumerate() {
+            // Quiet once a buffer of a stopped deck came out (near) silent: what rang has died away.
+            d.quiet = !plans[i].moving && deck_buf[i][..frames].iter().all(|s| s[0].abs() < 1e-9 && s[1].abs() < 1e-9);
         }
         {
             // All decks at once, so their plugins work side by side.
