@@ -215,7 +215,7 @@ impl Ui {
                     made / calls / 1000.0,
                     busy / calls,
                     busy / since.as_secs_f64() / 1e4
-                )
+                ) + &self.state.audio_core().map(core_speed).unwrap_or_default()
             } else {
                 String::new()
             };
@@ -851,4 +851,21 @@ fn res_dir() -> &'static std::path::Path {
 
 pub fn read_dir_sample(name: &str) -> Option<Vec<u8>> {
     std::fs::read(res_dir().join("samples").join(name)).ok()
+}
+
+/// Which core the audio runs on and how fast, against the fastest core: Android may put it on a slow one.
+fn core_speed(core: usize) -> String {
+    let khz = |c: usize, f: &str| -> u64 {
+        std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/cpufreq/{f}"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let top = (0..16).map(|c| khz(c, "cpuinfo_max_freq")).max().unwrap_or(0);
+    format!(
+        "on core {core} at {} of its {} MHz (fastest core {} MHz); ",
+        khz(core, "scaling_cur_freq") / 1000,
+        khz(core, "cpuinfo_max_freq") / 1000,
+        top / 1000
+    )
 }

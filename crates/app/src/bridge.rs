@@ -129,6 +129,11 @@ impl Bridge {
     }
 
     /// Audio callbacks so far, the microseconds of sound they made and the microseconds they took.
+    /// The core the audio last ran on, from 0.
+    pub fn audio_core(&self) -> Option<usize> {
+        (self.get("[App]", "audio_core") as usize).checked_sub(1)
+    }
+
     pub fn audio_work(&self) -> [f64; 3] {
         ["audio_calls", "audio_made_us", "audio_busy_us"].map(|c| self.get("[App]", c))
     }

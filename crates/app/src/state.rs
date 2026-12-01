@@ -2366,6 +2366,10 @@ impl State {
         self.control.as_ref().map(Control::audio_health)
     }
 
+    pub fn audio_core(&self) -> Option<usize> {
+        self.control.as_ref().and_then(Control::audio_core)
+    }
+
     pub fn audio_work(&self) -> [f64; 3] {
         self.control.as_ref().map(Control::audio_work).unwrap_or_default()
     }

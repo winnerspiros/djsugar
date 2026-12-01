@@ -255,6 +255,8 @@ pub(crate) struct Health {
     calls: ControlHandle,
     made_us: ControlHandle,
     busy_us: ControlHandle,
+    /// The core the last callback ran on, one up; 0 where unknown.
+    core: ControlHandle,
     /// An output stream reported its device gone or its stream invalid.
     lost: AtomicBool,
     /// The system refused the audio thread real-time priority.
@@ -287,6 +289,7 @@ impl Health {
             calls: reg.indicator("[App]", "audio_calls", f64::MAX),
             made_us: reg.indicator("[App]", "audio_made_us", f64::MAX),
             busy_us: reg.indicator("[App]", "audio_busy_us", f64::MAX),
+            core: reg.indicator("[App]", "audio_core", f64::MAX),
             lost: AtomicBool::new(false),
             realtime_denied: AtomicBool::new(false),
         })
@@ -344,6 +347,9 @@ impl Meter {
         h.calls.set(h.calls.get() + 1.0);
         h.made_us.set(h.made_us.get() + (period * 1e6).round());
         h.busy_us.set(h.busy_us.get() + took.as_micros() as f64);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: sched_getcpu takes nothing and only reads the caller's core.
+        h.core.set(f64::from(unsafe { libc::sched_getcpu() } + 1));
         let late = self
             .last
             .is_some_and(|(at, before)| start.duration_since(at).as_secs_f64() > LATE_CALLBACK * before.max(period));
