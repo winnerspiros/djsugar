@@ -251,6 +251,10 @@ pub(crate) struct Health {
     slow: ControlHandle,
     late: ControlHandle,
     device: ControlHandle,
+    /// Callbacks, the audio they made and the time they took, in microseconds, since the outputs opened: for the log.
+    calls: ControlHandle,
+    made_us: ControlHandle,
+    busy_us: ControlHandle,
     /// An output stream reported its device gone or its stream invalid.
     lost: AtomicBool,
     /// The system refused the audio thread real-time priority.
@@ -280,6 +284,9 @@ impl Health {
             slow: reg.indicator("[App]", "audio_dropouts_slow", f64::MAX),
             late: reg.indicator("[App]", "audio_dropouts_late", f64::MAX),
             device: reg.indicator("[App]", "audio_dropouts_device", f64::MAX),
+            calls: reg.indicator("[App]", "audio_calls", f64::MAX),
+            made_us: reg.indicator("[App]", "audio_made_us", f64::MAX),
+            busy_us: reg.indicator("[App]", "audio_busy_us", f64::MAX),
             lost: AtomicBool::new(false),
             realtime_denied: AtomicBool::new(false),
         })
@@ -331,7 +338,12 @@ impl Meter {
     /// seconds of audio.
     fn measure(&mut self, start: Instant, period: f64) {
         let now = Instant::now();
-        let used = now.duration_since(start).as_secs_f64() / period;
+        let took = now.duration_since(start);
+        let used = took.as_secs_f64() / period;
+        let h = &self.health;
+        h.calls.set(h.calls.get() + 1.0);
+        h.made_us.set(h.made_us.get() + (period * 1e6).round());
+        h.busy_us.set(h.busy_us.get() + took.as_micros() as f64);
         let late = self
             .last
             .is_some_and(|(at, before)| start.duration_since(at).as_secs_f64() > LATE_CALLBACK * before.max(period));

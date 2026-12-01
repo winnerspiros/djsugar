@@ -46,6 +46,8 @@ pub struct Ui {
     full: Option<(u32, u32)>,
     /// Since when frames are counted for the log, and how many.
     frames: (std::time::Instant, u32),
+    /// The audio callbacks' count, sound made and time taken at the last log line.
+    audio_was: [f64; 3],
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -86,6 +88,7 @@ impl Ui {
             device: 1.0,
             full: None,
             frames: (std::time::Instant::now(), 0),
+            audio_was: [0.0; 3],
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
         }
@@ -188,9 +191,23 @@ impl Ui {
             let playing = self.state.telemetry.decks.iter().filter(|d| d.playing).count();
             let (dropouts, usage) = self.state.audio_health().unwrap_or_default();
             let [slow, late, device] = self.state.dropout_causes();
+            let work = self.state.audio_work();
+            let [calls, made, busy] = [0, 1, 2].map(|i| work[i] - self.audio_was[i]);
+            self.audio_was = work;
+            let callbacks = if calls > 0.0 {
+                format!(
+                    "{:.0} audio callbacks a second of {:.1} ms each, {:.0} us each, {:.1}% of a core; ",
+                    calls / since.as_secs_f64(),
+                    made / calls / 1000.0,
+                    busy / calls,
+                    busy / since.as_secs_f64() / 1e4
+                )
+            } else {
+                String::new()
+            };
             log::note(&format!(
                 "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
-                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {}",
+                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {callbacks}{}",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis(),

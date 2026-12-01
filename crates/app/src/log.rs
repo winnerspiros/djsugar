@@ -136,6 +136,11 @@ pub fn power() -> String {
                 *used.entry(name).or_default() += t.saturating_sub(*before.get(id).unwrap_or(&0));
             }
             let all: u64 = used.values().sum();
+            let born: Vec<&str> = now
+                .keys()
+                .filter(|id| !before.contains_key(*id))
+                .map(|id| id.split('#').next().unwrap_or(id))
+                .collect();
             let mut top: Vec<_> = used.into_iter().filter(|(_, t)| *t > 0).collect();
             top.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
             let pct = |t: u64| (t as f64 / secs).round();
@@ -143,6 +148,14 @@ pub fn power() -> String {
             let names: Vec<String> = top.iter().take(3).map(|(n, t)| format!("{n} {}%", pct(*t))).collect();
             if !names.is_empty() {
                 out += &format!(" ({})", names.join(", "));
+            }
+            // Threads come and go unseen between two looks; those still here say who starts them.
+            if !born.is_empty() {
+                let mut kinds: Vec<String> =
+                    born.iter().map(|n| n.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned()).collect();
+                kinds.sort();
+                kinds.dedup();
+                out += &format!(", {} new threads ({})", born.len(), kinds.join(", "));
             }
         }
         *last = Some((std::time::Instant::now(), now));
