@@ -260,10 +260,18 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
     listen(path, report, |ear, samples| {
         // The cheap tellings come first: each is a handful of short listens, where hearing the whole track is the
         // length of the track.
-        if right(ear, samples, &worded(lines))? {
+        let (fine, places) = measured(ear, samples, &worded(lines), false)?;
+        if fine {
             return Ok(Checked::Right);
         }
         told(Stage::Listening(20));
+        // Moved or stretched as a whole, as most are: the four places say by how much, in a few seconds.
+        if let Some((speed, offset)) = line_through(&places) {
+            let set = retimed(lines, speed, offset);
+            if right(ear, samples, &worded(&set))? {
+                return Ok(Checked::Mended(set));
+            }
+        }
         if let Some(moved) = moved {
             if right(ear, samples, &worded(moved))? {
                 return Ok(Checked::Mended(moved.to_vec()));
@@ -302,11 +310,20 @@ fn worded(lines: &[Line]) -> Vec<Line> {
 /// at none of them far off, as they are from where a video puts something into the song. Lyrics too short
 /// to tell are taken to be.
 fn right(ear: &Ear, samples: &[f32], worded: &[Line]) -> Result<bool, String> {
+    Ok(measured(ear, samples, worded, true)?.0)
+}
+
+/// As [`right`], with where each place's lines say they are sung and where they are heard (their medians):
+/// lyrics only moved or stretched as a whole are put right by these alone. With `early`, a place far off
+/// ends it there, as all that is wanted is whether they are right.
+fn measured(ear: &Ear, samples: &[f32], worded: &[Line], early: bool) -> Result<(bool, Vec<(f64, f64)>), String> {
     let sung: Vec<usize> = (0..worded.len()).filter(|&i| !worded[i].words.is_empty()).collect();
     if sung.len() < SAMPLE * 3 {
-        return Ok(true);
+        return Ok((true, Vec::new()));
     }
     let mut all = Vec::new();
+    let mut places = Vec::new();
+    let mut far = false;
     for part in [1, 3, 5, 7] {
         let from = (sung.len() * part / 8).min(sung.len() - SAMPLE);
         let known: Vec<(&str, f64)> = sung[from..from + SAMPLE]
@@ -314,19 +331,47 @@ fn right(ear: &Ear, samples: &[f32], worded: &[Line]) -> Result<bool, String> {
             .flat_map(|&i| worded[i].words.iter().map(|w| (w.text.as_str(), w.start)))
             .collect();
         let found = ear.place(samples, &known, &|_| true)?;
-        let (mut word, mut off) = (0, Vec::new());
+        let (mut word, mut off, mut said, mut heard) = (0, Vec::new(), Vec::new(), Vec::new());
         for &i in &sung[from..from + SAMPLE] {
             off.push((found[word] - known[word].1).abs());
+            said.push(known[word].1);
+            heard.push(found[word]);
             word += worded[i].words.len();
         }
-        off.sort_by(f64::total_cmp);
-        if off[SAMPLE / 2] > FAR {
-            return Ok(false);
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        places.push((median(&mut said), median(&mut heard)));
+        if median(&mut off) > FAR {
+            far = true;
+            if early {
+                return Ok((false, places));
+            }
         }
         all.extend(off);
     }
     all.sort_by(f64::total_cmp);
-    Ok(all[all.len() / 2] <= CLOSE)
+    Ok((!far && all[all.len() / 2] <= CLOSE, places))
+}
+
+/// The speed and offset that take where the places' lines say they are sung to where they are heard, when one
+/// line through all of them does (none of them off it by more than [`CLOSE`] twice over).
+fn line_through(places: &[(f64, f64)]) -> Option<(f64, f64)> {
+    if places.len() < 3 {
+        return None;
+    }
+    let n = places.len() as f64;
+    let (mx, my) = (places.iter().map(|p| p.0).sum::<f64>() / n, places.iter().map(|p| p.1).sum::<f64>() / n);
+    let sxx: f64 = places.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    let sxy: f64 = places.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    if sxx < 1.0 {
+        return None;
+    }
+    let speed = sxy / sxx;
+    let offset = my - speed * mx;
+    let fits = (0.9..1.1).contains(&speed) && places.iter().all(|p| (p.0 * speed + offset - p.1).abs() <= 2.0 * CLOSE);
+    fits.then_some((speed, offset))
 }
 
 /// Lines whose times are off, found again: the words are followed through the whole track from its start, as
@@ -663,6 +708,42 @@ mod tests {
     /// How far off the marks a run was: the mean and middle distance, the lean, and the share within some bounds.
     /// Run as [`lands_on_marked_words`]: each track's lines are given times that start late and fall further
     /// behind, as lyrics found online can be, and are to come back to where the words were marked.
+    #[test]
+    #[ignore = "the model files and marked tracks of one's own"]
+    fn times_the_check_stages() {
+        let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
+        let mut tracks: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).collect();
+        tracks.retain(|p| p.extension().is_some_and(|e| e == "mp3"));
+        tracks.sort();
+        for track in tracks.iter().take(4) {
+            let text = std::fs::read_to_string(track.with_extension("txt")).unwrap();
+            let marks = std::fs::read_to_string(track.with_extension("csv")).unwrap();
+            let marks: Vec<f64> = marks.lines().skip(1).filter_map(|l| l.split(',').next()?.parse().ok()).collect();
+            let (mut word, mut right) = (0, Vec::new());
+            for text in text.lines().filter(|l| !l.trim().is_empty()) {
+                right.push(Line { start: Some(marks[word]), ..line(text) });
+                word += words_of(text).len();
+            }
+            for (late, slow) in [(1.5, 1.0), (0.8, 1.01)] {
+                let given: Vec<Line> =
+                    right.iter().map(|l| Line { start: l.start.map(|s| s * slow + late), ..l.clone() }).collect();
+                let began = std::time::Instant::now();
+                let told: Report = std::sync::Arc::new(|_| ());
+                let checked = check_words(track, &given, None, told).unwrap();
+                let secs = began.elapsed().as_secs_f64();
+                let off = match &checked {
+                    Checked::Mended(lines) => {
+                        let off: Vec<f64> =
+                            lines.iter().zip(&right).map(|(a, b)| a.start.unwrap() - b.start.unwrap()).collect();
+                        report(&off, "")
+                    }
+                    _ => "not mended".into(),
+                };
+                eprintln!("{} late {late} x{slow}: {secs:.1} s, {off}", track.file_stem().unwrap().to_string_lossy());
+            }
+        }
+    }
+
     #[test]
     #[ignore = "the model files and marked tracks of one's own"]
     fn mends_lines_that_drift() {
