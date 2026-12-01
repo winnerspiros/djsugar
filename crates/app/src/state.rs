@@ -4546,8 +4546,8 @@ mod tests {
                 .collect();
         }
         let t = Arc::new(t);
-        for d in 0..2 {
-            s.decks[d].loaded = Some(Loaded {
+        for deck in &mut s.decks[..2] {
+            deck.loaded = Some(Loaded {
                 entry: crate::library::file(track.clone(), "Give Me the Same", "HILA", ""),
                 track: t.clone(),
                 overview: peaks(&t, OVERVIEW, 0),
