@@ -3,7 +3,7 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
 
@@ -98,6 +98,10 @@ fn note_unreached(url: &str) {
 
 /// The most one request asks for; streaming hosts cut longer replies short.
 pub const PIECE: u64 = 1 << 20;
+/// A server is judged on its speed once it has had this long, in ms.
+const SLOW_AFTER_MS: u64 = 3000;
+/// Under this, in bytes a second over all connections, the next server holding the file is tried.
+const SLOW_BELOW: u64 = 300_000;
 /// And the least worth a connection of its own.
 const SMALLEST: u64 = 1 << 18;
 
@@ -146,6 +150,26 @@ pub fn download_any(
     file.set_len(total).map_err(net)?;
     let done = AtomicU64::new(0);
     let next = AtomicU64::new(0);
+    // When the server in use last changed, in ms since `began`, and how much had come by then: its speed is its own.
+    let began = Instant::now();
+    let since = AtomicU64::new(0);
+    let done_since = AtomicU64::new(0);
+    // A server that holds the whole file under this after a few seconds is left for the next that has it.
+    let too_slow = |asked: usize| {
+        let ms = began.elapsed().as_millis() as u64;
+        let (from, had) = (since.load(Relaxed), done_since.load(Relaxed));
+        if asked + 1 >= urls.len() || ms < from + SLOW_AFTER_MS {
+            return false;
+        }
+        let rate = (done.load(Relaxed) - had) * 1000 / (ms - from);
+        if rate >= SLOW_BELOW || server.compare_exchange(asked, asked + 1, Relaxed, Relaxed).is_err() {
+            return false;
+        }
+        since.store(ms, Relaxed);
+        done_since.store(done.load(Relaxed), Relaxed);
+        crate::note(&format!("{} sends {} kB/s: asking the next server", host(urls[asked]), rate / 1000));
+        true
+    };
     // A host that holds each connection to a set speed is faster over more of them: a small file is cut
     // finer, to keep every thread busy.
     let piece = (total / workers.max(1)).clamp(SMALLEST, PIECE);
@@ -204,6 +228,10 @@ pub fn download_any(
                     *at += n as u64;
                     if !progress(done.fetch_add(n as u64, Relaxed) + n as u64, total) {
                         return Err(Error::Stopped);
+                    }
+                    // The rest of this piece is asked of the next server, once one is moved to.
+                    if too_slow(asked) || server.load(Relaxed) != asked {
+                        return Err(Error::Parse("moved to a faster server"));
                     }
                 }
                 Ok(())

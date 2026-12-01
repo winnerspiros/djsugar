@@ -314,16 +314,32 @@ fn taken<T>(rx: std::sync::mpsc::Receiver<T>, until: std::time::Instant) -> Opti
     rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok()
 }
 
+/// Services that timed out or could not be reached, and when: each round of asking would wait on them for nothing.
+static DOWN: std::sync::Mutex<Vec<(&'static str, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// How long a service that did not answer is left out.
+const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn down(who: &str) -> bool {
+    let mut down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    down.retain(|(_, at)| at.elapsed() < DOWN_FOR);
+    down.iter().any(|(w, _)| *w == who)
+}
+
 /// Asks each of `from` for lyrics by each of `names`, all at once: the answers, with which name and who.
 fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64) -> Vec<(usize, &'static str, String)> {
     let mut jobs: Vec<Job<(usize, &'static str, String)>> = Vec::new();
     for (n, (a, t)) in names.iter().enumerate() {
-        for &(who, find) in from {
+        for &(who, find) in from.iter().filter(|(who, _)| !down(who)) {
             let (a, t) = (a.clone(), t.clone());
             jobs.push(Box::new(move || match find(&a, &t, length) {
                 Ok(got) => Some((n, who, got?)),
                 Err(e) => {
                     crate::log::note(&format!("lyrics {who} \"{a}\" \"{t}\": {e}"));
+                    if matches!(e, sugar_net::Error::Unreachable) || e.to_string().contains("timeout") {
+                        DOWN.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((who, std::time::Instant::now()));
+                    }
                     None
                 }
             }));
