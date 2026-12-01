@@ -1,6 +1,7 @@
-//! Times each word of a track's lyrics by listening to it: Whisper hears the words with their times, and the lyrics the DJ has
-//! are lined up with what it heard. Words heard well take its times; those between are spread over the gap by their length. A
-//! track with no lyrics is written down instead. The model (OpenAI Whisper base, MIT) is downloaded when first needed.
+//! Times each word of a track's lyrics by listening to it: Whisper follows the words through the track half a minute at a
+//! time ([`time_words`]), and holds lyrics that came with times against where they are sung ([`check_words`]), setting
+//! them again when off and putting them aside when they are another song's. The model (OpenAI Whisper base, MIT) is
+//! downloaded when first needed.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -8,27 +9,15 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use crate::lyrics::{Line, Word};
 use crate::whisper::Ear;
 
-/// The model: what hears the sound, what writes the words, and the words it knows. Whisper base from
-/// `onnx-community/whisper-base_timestamped`, its weights packed by [`crate::packed`]: 78 MB together.
+/// The model: what hears the sound, what follows the words in it, and the words it knows. Whisper base from
+/// `onnx-community/whisper-base_timestamped` (its decoder that reads the tokens whole: the one that keeps what it read
+/// runs everything, the scores for every word too, where only where it listened is wanted), its weights packed by
+/// [`crate::packed`]: 78 MB together.
 pub const MODELS: [(&str, &str); 3] = [
     ("whisper-base-encoder.onnx", "32485cd13b70b0d2e0f77a6f8829f473ffa532a9d82dd77bda069731b8c27c41"),
-    ("whisper-base-decoder.onnx", "48570f25bb75414a3ec14c709fcd66ef2cfb963c97b3da0ad10b04f8da3e9c69"),
+    ("whisper-base-decoder-plain.onnx", "56c12ab7c2b7e4143a519680248db709f33386e7169d1ff0572041a84eba3060"),
     ("whisper-base-tokens.json", "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
 ];
-
-/// The share of the lyrics' words Whisper must have heard for the times
-/// to be trusted.
-const ENOUGH: f64 = 0.3;
-
-/// A word Whisper heard, with when.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Heard {
-    pub start: f64,
-    pub end: f64,
-    pub text: String,
-    /// Whether Whisper began a line with it.
-    pub opens: bool,
-}
 
 /// What [`time_words`] is doing, for the DJ to see.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,11 +163,6 @@ const CLOSE: f64 = 0.2;
 const FAR: f64 = 1.0;
 /// How many lines are listened for at each of the places lyrics are checked at.
 const SAMPLE: usize = 5;
-/// How far a line may land from where the lines around it did, in seconds, and still count as found; and the
-/// share of lines that must be, for what was heard to be the words that are written.
-const AGREES: f64 = 0.7;
-const FOUND: f64 = 0.75;
-
 /// What holding timed lyrics against a track found.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Checked {
@@ -302,15 +286,8 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
                 return Ok(Checked::Mended(set.clone()));
             }
         }
-        let hear = || {
-            ear.hear(samples, &|p| {
-                told(Stage::Listening(30 + p / 2));
-                going()
-            })
-        };
-        match mend(ear, samples, lines, hear, &|p| told(Stage::Listening(p)))? {
+        match mend(ear, samples, lines, &|p| told(Stage::Listening(p)))? {
             Some(lines) => Ok(Checked::Mended(lines)),
-            // Only lined up with where somebody sings: that says nothing of whether these are the words sung.
             None => Ok(Checked::Wrong),
         }
     })
@@ -342,7 +319,7 @@ fn right(ear: &Ear, samples: &[f32], worded: &[Line]) -> Result<bool, String> {
             .iter()
             .flat_map(|&i| worded[i].words.iter().map(|w| (w.text.as_str(), w.start)))
             .collect();
-        let found = ear.place(samples, &known, false, &|_| true)?;
+        let found = ear.place(samples, &known, &|_| true)?;
         let (mut word, mut off) = (0, Vec::new());
         for &i in &sung[from..from + SAMPLE] {
             off.push((found[word] - known[word].1).abs());
@@ -358,109 +335,35 @@ fn right(ear: &Ear, samples: &[f32], worded: &[Line]) -> Result<bool, String> {
     Ok(all[all.len() / 2] <= CLOSE)
 }
 
-fn mend(
-    ear: &Ear,
-    samples: &[f32],
-    lines: &[Line],
-    hear: impl FnOnce() -> Result<Vec<Heard>, String>,
-    told: &dyn Fn(i32),
-) -> Result<Option<Vec<Line>>, String> {
-    let mut worded = worded(lines);
-    let sung: Vec<usize> = (0..worded.len()).filter(|&i| !worded[i].words.is_empty()).collect();
-    // Off: the words are found by what is sung, wherever in the track that is, and whatever else is in it.
-    let plain: Vec<Line> = lines.iter().map(|l| Line { text: l.text.clone(), ..Line::default() }).collect();
-    if let Ok(mut timed) = align(&plain, &hear()?) {
-        place(ear, samples, &mut timed, false, &|p| told(70 + p * 3 / 10))?;
-        // The whole track heard tells better than four places did: lines that came as near as this are kept.
-        let off: Vec<f64> = sung.iter().filter_map(|&i| Some((timed[i].start? - lines[i].start?).abs())).collect();
-        let mut all = off.clone();
-        all.sort_by(f64::total_cmp);
-        let far = off.windows(SAMPLE).any(|run| {
-            let mut run = run.to_vec();
-            run.sort_by(f64::total_cmp);
-            run[SAMPLE / 2] > FAR
-        });
-        let near = !all.is_empty() && all[all.len() / 2] <= CLOSE && !far;
-        return Ok((!near).then_some(timed));
+/// Lines whose times are off, found again: the words are followed through the whole track from its start, as
+/// lyrics with no times are, then held against what is sung there. None when they are not what is sung.
+fn mend(ear: &Ear, samples: &[f32], lines: &[Line], told: &dyn Fn(i32)) -> Result<Option<Vec<Line>>, String> {
+    let written = spoken(lines);
+    let words: Vec<&str> = written.iter().map(|w| w.1.as_str()).collect();
+    if words.is_empty() {
+        return Ok(None);
     }
-    // Too few were made out for that: they are followed from where they were said to be.
-    place(ear, samples, &mut worded, true, &|p| told(70 + p * 3 / 10))?;
-    let found = agree(lines, &mut worded, &sung);
-    Ok((found as f64 >= sung.len() as f64 * FOUND).then_some(worded))
-}
-
-/// Moves each line of `worded` that landed far from where those around it did, going by where `lines` had
-/// them, as they moved instead: it wasn't found. How many of the `sung` lines were.
-fn agree(lines: &[Line], worded: &mut [Line], sung: &[usize]) -> usize {
-    // Only lines with a time on both sides say anything about how far they moved.
-    let sung: Vec<(usize, f64)> = sung.iter().filter_map(|&i| Some((i, worded[i].start? - lines[i].start?))).collect();
-    let moved: Vec<f64> = sung.iter().map(|s| s.1).collect();
-    let mut found = 0;
-    for (n, &(i, _)) in sung.iter().enumerate() {
-        let mut around = moved[n.saturating_sub(3)..(n + 4).min(moved.len())].to_vec();
-        around.sort_by(f64::total_cmp);
-        let back = around[around.len() / 2] - moved[n];
-        if back.abs() <= AGREES {
-            found += 1;
-            continue;
-        }
-        let line = &mut worded[i];
-        line.start = line.start.map(|s| s + back);
-        line.end = line.end.map(|e| e + back);
-        line.words.iter_mut().for_each(|w| w.start += back);
-    }
-    let mut last = 0.0f64;
-    for word in worded.iter_mut().flat_map(|l| l.words.iter_mut()) {
-        last = word.start.max(last);
-        word.start = last;
-    }
-    for line in worded.iter_mut().filter(|l| !l.words.is_empty()) {
-        line.start = Some(line.words[0].start);
-    }
-    settle(worded);
-    found
-}
-
-/// Listens again for the words of `timed`, now that about when each is sung is known, and sets each where the
-/// model is found listening for it.
-fn place(ear: &Ear, samples: &[f32], timed: &mut [Line], follow: bool, told: &dyn Fn(i32)) -> Result<(), String> {
-    let known: Vec<(&str, f64)> =
-        timed.iter().flat_map(|l| l.words.iter().map(|w| (w.text.as_str(), w.start))).collect();
-    let placed = ear.place(samples, &known, follow, &|p| {
-        told(p);
+    let times = ear.follow(samples, &words, 0.0, &|so_far| {
+        told(30 + (so_far.len() * 60 / words.len()) as i32);
         going()
     })?;
-    let mut placed = placed.into_iter();
-    let mut last = 0.0f64;
-    for line in timed.iter_mut().filter(|l| !l.words.is_empty()) {
-        for (word, found) in line.words.iter_mut().zip(&mut placed) {
-            last = found.max(last);
-            word.start = last;
-        }
-        line.start = line.words.first().map(|w| w.start);
-        line.end = line.end.map(|e| e.max(last));
-    }
-    settle(timed);
-    Ok(())
+    // A dozen words at five places along the track, where they were followed to.
+    let sample: Vec<(&str, f64)> = (1..=5)
+        .flat_map(|part| {
+            let from = words.len() * part / 7;
+            (from..(from + FIT_WORDS).min(words.len())).map(|k| (words[k], times[k]))
+        })
+        .collect();
+    let fit = ear.fit(samples, &sample)?;
+    told(100);
+    crate::note(&format!("lyrics check: the words fit what is sung by {fit:.2} (another song's below {WRONG_FIT})"));
+    Ok((fit >= WRONG_FIT).then(|| gathered(lay(lines, &written, partial(&times, words.len())))))
 }
 
-/// Keeps the lines whose words weren't made out between their neighbours, which have just moved.
-fn settle(timed: &mut [Line]) {
-    let mut next = f64::INFINITY;
-    for line in timed.iter_mut().rev() {
-        if line.words.is_empty() {
-            line.start = line.start.map(|s| s.min(next));
-        }
-        next = line.start.unwrap_or(next);
-    }
-    let mut last = 0.0f64;
-    for line in timed.iter_mut() {
-        if line.words.is_empty() {
-            line.start = line.start.map(|s| s.max(last));
-        }
-        last = line.start.unwrap_or(last);
-    }
-}
+/// How many words are held against what is sung at each place, and the fit below which they are another song's:
+/// measured, a song's own words fit by -1.5 to -3, another song's by -5 to -9.
+const FIT_WORDS: usize = 12;
+const WRONG_FIT: f32 = -4.5;
 
 /// Every written word of `lines`: its line, its text with the space after, and its plain form.
 fn written(lines: &[Line]) -> Vec<(usize, String, String)> {
@@ -476,18 +379,6 @@ fn written(lines: &[Line]) -> Vec<(usize, String, String)> {
         }
     }
     written
-}
-
-/// The words Whisper hears in the track at `path`.
-pub fn hear(path: &Path, report: Report) -> Result<Vec<Heard>, String> {
-    let told = report.clone();
-    listen(path, report, |ear, samples| {
-        ear.alone();
-        ear.hear(samples, &|p| {
-            told(Stage::Listening(p));
-            going()
-        })
-    })
 }
 
 /// Has the model on hand, downloading it if it isn't yet.
@@ -507,14 +398,28 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
     for (name, _) in MODELS {
         files.push(crate::separation::model_or_fetch(name, &MODELS)?);
     }
-    let samples = vocals(path)?;
     let _heavy = crate::background::heavy();
     report(Stage::Listening(0));
     if crate::background::is_low() {
         crate::background::lower_rten_priority();
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let ear = Ear::open(&files[0], &files[1], &files[2])?;
+        // The track is read while the model opens: each waits on its own for the disk and the memory.
+        let clock = std::time::Instant::now();
+        let (ear, samples) = std::thread::scope(|s| {
+            let low = crate::background::is_low();
+            let reading = s.spawn(move || {
+                if low {
+                    crate::background::lower_priority();
+                }
+                vocals(path)
+            });
+            let ear = Ear::open(&files[0], &files[1], &files[2]);
+            let samples = reading.join().unwrap_or_else(|_| Err("reading the track crashed".into()));
+            (ear, samples)
+        });
+        let (ear, samples) = (ear?, samples?);
+        crate::note(&format!("whisper: track read and model opened in {} ms", clock.elapsed().as_millis()));
         // Kept levels cost nothing; none are found here, which takes as long as listening to a stretch.
         if let Some(levels) = crate::vocals::cached(path) {
             ear.voiced(levels, crate::vocals::RATE);
@@ -540,80 +445,6 @@ fn plain(word: &str) -> String {
     word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// How well two plain words match: 2 the same, 1 close (a letter or two
-/// off, as Whisper hears "gonna" for "going"), else none.
-fn likeness(a: &str, b: &str) -> i32 {
-    if a == b {
-        return 2;
-    }
-    let (n, m) = (a.chars().count(), b.chars().count());
-    if n < 3 || m < 3 {
-        return -1;
-    }
-    let distance = edit_distance(a, b);
-    if distance * 3 <= n.max(m) {
-        1
-    } else {
-        -1
-    }
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let next = (diagonal + usize::from(ca != *cb)).min(row[j] + 1).min(row[j + 1] + 1);
-            diagonal = row[j + 1];
-            row[j + 1] = next;
-        }
-    }
-    row[b.len()]
-}
-
-/// Which heard word each written word matches, if any: the best global
-/// alignment of the two (Needleman-Wunsch), where a skipped word on
-/// either side costs 1.
-fn matches(written: &[String], heard: &[String]) -> Vec<Option<usize>> {
-    let (n, m) = (written.len(), heard.len());
-    let width = m + 1;
-    let mut score = vec![0i32; (n + 1) * width];
-    for i in 0..=n {
-        score[i * width] = -(i as i32);
-    }
-    for (j, s) in score.iter_mut().enumerate().take(width) {
-        *s = -(j as i32);
-    }
-    for i in 1..=n {
-        for j in 1..=m {
-            let pair = score[(i - 1) * width + j - 1] + likeness(&written[i - 1], &heard[j - 1]);
-            let skip = (score[(i - 1) * width + j]).max(score[i * width + j - 1]) - 1;
-            score[i * width + j] = pair.max(skip);
-        }
-    }
-    let mut out = vec![None; n];
-    let (mut i, mut j) = (n, m);
-    while i > 0 && j > 0 {
-        let here = score[i * width + j];
-        let like = likeness(&written[i - 1], &heard[j - 1]);
-        if like > 0 && here == score[(i - 1) * width + j - 1] + like {
-            out[i - 1] = Some(j - 1);
-            i -= 1;
-            j -= 1;
-        } else if here == score[(i - 1) * width + j] - 1 {
-            i -= 1;
-        } else if here == score[i * width + j - 1] - 1 {
-            j -= 1;
-        } else {
-            i -= 1;
-            j -= 1;
-        }
-    }
-    out
-}
-
 /// The words of a line as written, each with the spaces after it, so
 /// joined they make the line again.
 fn words_of(text: &str) -> Vec<String> {
@@ -633,22 +464,6 @@ fn words_of(text: &str) -> Vec<String> {
         out.push(word);
     }
     out
-}
-
-/// Lines `lines` up with the words Whisper heard and gives each sung line
-/// its words' times. Errors when too few of the words were heard to trust.
-pub fn align(lines: &[Line], heard: &[Heard]) -> Result<Vec<Line>, String> {
-    let written = spoken(lines);
-    let heard_plain: Vec<String> = heard.iter().map(|h| plain(&h.text)).collect();
-    let keys: Vec<String> = written.iter().map(|w| w.2.clone()).collect();
-    let found = matches(&keys, &heard_plain);
-    let counted = keys.iter().filter(|k| !k.is_empty()).count();
-    let hit = found.iter().filter(|f| f.is_some()).count();
-    if counted == 0 || (hit as f64) < counted as f64 * ENOUGH {
-        return Err("Whisper couldn't make out enough of the words".into());
-    }
-    let times = found.iter().map(|f| f.map(|j| (heard[j].start, heard[j].end.max(heard[j].start)))).collect();
-    Ok(lay(lines, &written, times))
 }
 
 /// [`written`], without the space after each line's last word.
@@ -725,59 +540,6 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
     out
 }
 
-/// A pause this long starts a new line.
-const LINE_GAP: f64 = 0.8;
-/// A pause this long leaves a break between verses.
-const VERSE_GAP: f64 = 5.0;
-/// A line this long breaks at its next word.
-const LINE_CHARS: usize = 64;
-
-/// Groups heard words into lines: at a pause, after a sentence ends, or
-/// when a line runs long; a long pause leaves an empty line between verses.
-pub fn lines_from(heard: &[Heard]) -> Vec<Line> {
-    let mut lines: Vec<Line> = Vec::new();
-    let mut words: Vec<Word> = Vec::new();
-    let mut chars = 0;
-    let mut end = 0.0;
-    let close = |lines: &mut Vec<Line>, words: &mut Vec<Word>, end: f64| {
-        if words.is_empty() {
-            return;
-        }
-        let text: String = words.iter().map(|w| w.text.as_str()).collect();
-        lines.push(Line {
-            start: Some(words[0].start),
-            text: text.trim().to_owned(),
-            words: std::mem::take(words),
-            end: Some(end),
-        });
-    };
-    for h in heard {
-        let text = h.text.trim();
-        if plain(text).is_empty() {
-            continue;
-        }
-        if !words.is_empty() {
-            let gap = h.start - end;
-            let sentence = words.last().is_some_and(|w| w.text.trim_end().ends_with(['.', '?', '!']));
-            if gap >= LINE_GAP || sentence || h.opens || chars >= LINE_CHARS {
-                close(&mut lines, &mut words, end);
-                chars = 0;
-                if gap >= VERSE_GAP {
-                    lines.push(Line { start: Some(end), ..Line::default() });
-                }
-            }
-        }
-        if let Some(last) = words.last_mut() {
-            last.text.push(' ');
-        }
-        words.push(Word { start: h.start.max(end), text: text.to_owned() });
-        chars += text.chars().count() + 1;
-        end = h.end.max(h.start).max(end);
-    }
-    close(&mut lines, &mut words, end);
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,73 +573,6 @@ mod tests {
 
     fn line(text: &str) -> Line {
         Line { text: text.into(), ..Line::default() }
-    }
-
-    fn heard(words: &[(&str, f64)]) -> Vec<Heard> {
-        words.iter().map(|(w, t)| Heard { start: *t, end: t + 0.4, text: (*w).into(), opens: false }).collect()
-    }
-
-    /// What was heard in `track`, kept beside it from one run to the next unless `DJSUGAR_REHEAR` is set.
-    fn kept(track: &Path) -> Vec<Heard> {
-        let file = track.with_extension("heard");
-        let before = std::fs::read_to_string(&file).ok().filter(|_| std::env::var_os("DJSUGAR_REHEAR").is_none());
-        if let Some(text) = before {
-            return text
-                .lines()
-                .filter_map(|l| {
-                    let mut p = l.splitn(4, '\t');
-                    let (start, end, opens) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()? == "1");
-                    Some(Heard { start, end, opens, text: p.next()?.to_owned() })
-                })
-                .collect();
-        }
-        let heard = hear(track, std::sync::Arc::new(|_| ())).unwrap();
-        let text: String =
-            heard.iter().map(|h| format!("{}\t{}\t{}\t{}\n", h.start, h.end, u8::from(h.opens), h.text)).collect();
-        std::fs::write(file, text).unwrap();
-        heard
-    }
-
-    /// Run with `DJSUGAR_MARKED` naming a folder of tracks, each beside its lyrics (`.txt`) and a `.csv` whose first
-    /// column is the second every word of them starts at, under a heading.
-    #[test]
-    #[ignore = "the model files and marked tracks of one's own"]
-    fn lands_on_marked_words() {
-        let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
-        let mut tracks: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).collect();
-        tracks.retain(|p| p.extension().is_some_and(|e| e == "mp3"));
-        tracks.sort();
-        let mut all: Vec<f64> = Vec::new();
-        for track in tracks {
-            let text = std::fs::read_to_string(track.with_extension("txt")).unwrap();
-            let lines: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(line).collect();
-            let marks = std::fs::read_to_string(track.with_extension("csv")).unwrap();
-            let marks: Vec<f64> = marks.lines().skip(1).filter_map(|l| l.split(',').next()?.parse().ok()).collect();
-            let name = track.file_stem().unwrap().to_str().unwrap().to_owned();
-            let mut timed = match align(&lines, &kept(&track)) {
-                Ok(timed) => timed,
-                Err(why) => {
-                    println!("{name:32.32} {why}");
-                    continue;
-                }
-            };
-            let starts =
-                |timed: &[Line]| timed.iter().flat_map(|l| l.words.iter().map(|w| w.start)).collect::<Vec<_>>();
-            let rough = starts(&timed);
-            assert_eq!(rough.len(), marks.len(), "{}", track.display());
-            listen(&track, std::sync::Arc::new(|_| ()), |ear, samples| place(ear, samples, &mut timed, false, &|_| ()))
-                .unwrap();
-            let ours = starts(&timed);
-            let off: Vec<f64> = ours.iter().zip(&marks).map(|(a, b)| a - b).collect();
-            println!("{}", report(&off, &name));
-            if let Some(out) = std::env::var_os("DJSUGAR_OFF") {
-                let rows: String =
-                    (0..marks.len()).map(|i| format!("{:.2}\t{:.2}\t{:.2}\n", marks[i], rough[i], ours[i])).collect();
-                std::fs::write(Path::new(&out).join(track.with_extension("off").file_name().unwrap()), rows).unwrap();
-            }
-            all.extend(off);
-        }
-        println!("{}", report(&all, "all"));
     }
 
     /// Run as [`lands_on_marked_words`]: the words given with no times at all, followed through each track by
@@ -925,6 +620,48 @@ mod tests {
         println!("{}", report(&all, "all"));
     }
 
+    /// Run as [`lands_on_marked_words`]: how well each track's own words fit it, at their marked times, against
+    /// the next track's words laid over the same times.
+    #[test]
+    #[ignore = "the model files and marked tracks of one's own"]
+    fn tells_a_songs_words_from_anothers() {
+        let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
+        let mut tracks: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).collect();
+        tracks.retain(|p| p.extension().is_some_and(|e| e == "mp3"));
+        tracks.sort();
+        let words = |p: &Path| -> Vec<String> {
+            let text = std::fs::read_to_string(p.with_extension("txt")).unwrap();
+            text.lines().flat_map(words_of).collect()
+        };
+        for (i, track) in tracks.iter().enumerate() {
+            let marks = std::fs::read_to_string(track.with_extension("csv")).unwrap();
+            let marks: Vec<f64> = marks.lines().skip(1).filter_map(|l| l.split(',').next()?.parse().ok()).collect();
+            let own = words(track);
+            let other = words(&tracks[(i + 1) % tracks.len()]);
+            let name = track.file_stem().unwrap().to_str().unwrap().to_owned();
+            // A sample as the check takes: five stretches of a dozen words along the track.
+            let sample = |w: &[String]| -> Vec<(String, f64)> {
+                (1..=5)
+                    .flat_map(|part| {
+                        let from = marks.len() * part / 7;
+                        (from..from + 12).filter_map(|k| Some((w.get(k)?.clone(), *marks.get(k)?)))
+                    })
+                    .collect()
+            };
+            let (own, other) = (sample(&own), sample(&other));
+            let began = std::time::Instant::now();
+            listen(track, std::sync::Arc::new(|_| ()), |ear, samples| {
+                let own: Vec<(&str, f64)> = own.iter().map(|(w, t)| (w.as_str(), *t)).collect();
+                let other: Vec<(&str, f64)> = other.iter().map(|(w, t)| (w.as_str(), *t)).collect();
+                let a = ear.fit(samples, &own)?;
+                let b = ear.fit(samples, &other)?;
+                println!("{name:32.32} own {a:6.2}  another's {b:6.2}  in {:.1} s", began.elapsed().as_secs_f64());
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     /// How far off the marks a run was: the mean and middle distance, the lean, and the share within some bounds.
     /// Run as [`lands_on_marked_words`]: each track's lines are given times that start late and fall further
     /// behind, as lyrics found online can be, and are to come back to where the words were marked.
@@ -963,10 +700,9 @@ mod tests {
                         Line { start: l.start.map(|s| s * slow + late + cut), ..l.clone() }
                     })
                     .collect();
-                let mended = listen(&track, std::sync::Arc::new(|_| ()), |ear, samples| {
-                    mend(ear, samples, &given, || Ok(kept(&track)), &|_| ())
-                })
-                .unwrap();
+                let mended =
+                    listen(&track, std::sync::Arc::new(|_| ()), |ear, samples| mend(ear, samples, &given, &|_| ()))
+                        .unwrap();
                 let lines = mended.as_deref().unwrap_or(&given);
                 let off: Vec<f64> =
                     lines.iter().zip(&right).map(|(a, b)| a.start.unwrap() - b.start.unwrap()).collect();
@@ -998,133 +734,36 @@ mod tests {
     }
 
     #[test]
-    fn lines_not_made_out_stay_between_their_neighbours() {
-        let at = |start: f64, words: &[f64]| Line {
-            start: Some(start),
-            words: words.iter().map(|&start| Word { start, text: "a".into() }).collect(),
-            ..line("a")
-        };
-        let mut timed = [at(25.2, &[25.2]), at(34.0, &[]), at(33.8, &[33.8]), at(30.0, &[]), at(40.4, &[40.4])];
-        settle(&mut timed);
-        let starts: Vec<f64> = timed.iter().filter_map(|l| l.start).collect();
-        assert_eq!(starts, [25.2, 33.8, 33.8, 33.8, 40.4]);
-    }
-
-    #[test]
-    fn plain_words_ignore_case_and_marks() {
-        assert_eq!(plain("Don't,"), "dont");
-        assert_eq!(plain("(Hold"), "hold");
-        assert_eq!(likeness("hold", "hold"), 2);
-        assert_eq!(likeness("lovin", "loving"), 1);
-        assert_eq!(likeness("the", "a"), -1);
-    }
-
-    #[test]
     fn splits_a_line_into_words_with_their_spaces() {
         assert_eq!(words_of("Hold the  line"), vec!["Hold ", "the  ", "line"]);
         assert_eq!(words_of(""), Vec::<String>::new());
     }
 
     #[test]
-    fn times_the_words_whisper_heard() {
-        let lines = vec![line("Hold the line"), line(""), line("Love isn't always on time")];
-        let heard = heard(&[
-            ("Hold", 10.0),
-            ("the", 10.5),
-            ("line", 11.0),
-            ("love", 14.0),
-            ("isn't", 14.5),
-            ("always", 15.0),
-            ("on", 15.6),
-            ("time", 16.0),
-        ]);
-        let out = align(&lines, &heard).unwrap();
-        assert_eq!(out[0].start, Some(10.0));
-        assert_eq!(out[0].words[2].start, 11.0);
-        assert_eq!(out[0].end, Some(11.4));
-        assert_eq!(out[0].text, "Hold the line");
-        // The break starts when the line before ends.
-        assert_eq!(out[1].start, Some(11.4));
-        assert!(out[1].words.is_empty());
-        assert_eq!(out[2].words.len(), 5);
-        assert_eq!(out[2].words[4].start, 16.0);
-        let joined: String = out[2].words.iter().map(|w| w.text.as_str()).collect();
-        assert_eq!(joined, "Love isn't always on time");
-    }
-
-    #[test]
-    fn spreads_words_whisper_missed_between_those_it_heard() {
-        let lines = vec![line("Hold the line, love isn't always on time")];
-        // Whisper missed "love isn't always".
-        let heard = heard(&[("hold", 10.0), ("the", 10.5), ("line", 11.0), ("on", 14.0), ("time", 14.5)]);
-        let out = align(&lines, &heard).unwrap();
-        let starts: Vec<f64> = out[0].words.iter().map(|w| w.start).collect();
-        assert_eq!(starts[2], 11.0);
-        assert_eq!(starts[6], 14.0);
-        // "love" starts when "line" ends; the three missed words fill the gap in order.
-        assert!((starts[3] - 11.4).abs() < 1e-9);
-        assert!(starts[3] < starts[4] && starts[4] < starts[5] && starts[5] < 14.0);
-    }
-
-    #[test]
-    fn skips_words_whisper_heard_that_are_not_in_the_lyrics() {
+    fn lays_followed_words_that_read_back_word_timed() {
         let lines = vec![line("Hold the line")];
-        let heard = heard(&[("yeah", 9.0), ("hold", 10.0), ("uh", 10.2), ("the", 10.5), ("line", 11.0)]);
-        let out = align(&lines, &heard).unwrap();
-        let starts: Vec<f64> = out[0].words.iter().map(|w| w.start).collect();
-        assert_eq!(starts, vec![10.0, 10.5, 11.0]);
-    }
-
-    #[test]
-    fn refuses_when_it_heard_too_little() {
-        let lines = vec![line("Hold the line, love isn't always on time")];
-        let heard = heard(&[("something", 3.0), ("else", 4.0)]);
-        assert!(align(&lines, &heard).is_err());
-    }
-
-    #[test]
-    fn groups_heard_words_into_lines() {
-        let heard = heard(&[
-            ("Hold", 10.0),
-            ("the", 10.5),
-            ("line.", 11.0),
-            ("Love", 11.6),
-            ("isn't", 12.0),
-            ("always", 12.5),
-            ("on", 13.0),
-            ("time", 13.5),
-            // A pause between verses.
-            ("Oh", 25.0),
-            ("-", 25.2),
-            ("no", 25.5),
-        ]);
-        let lines = lines_from(&heard);
-        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(texts, vec!["Hold the line.", "Love isn't always on time", "", "Oh no"]);
-        assert_eq!(lines[1].start, Some(11.6));
-        assert_eq!(lines[1].end, Some(13.9));
-        assert_eq!(lines[2].start, Some(13.9));
-        assert_eq!(lines[3].words[1].start, 25.5);
-        let back = crate::lyrics::parse(&crate::lyrics::to_lrc(&lines)).unwrap();
-        assert_eq!(back[1].words.len(), 5);
-        assert_eq!(back[1].text, "Love isn't always on time");
-    }
-
-    #[test]
-    fn breaks_a_long_line() {
-        let words: Vec<(&str, f64)> = (0..20).map(|i| ("singing", 1.0 + i as f64 * 0.5)).collect();
-        let lines = lines_from(&heard(&words));
-        assert!(lines.len() > 1);
-        assert!(lines.iter().all(|l| l.text.len() <= LINE_CHARS + 8));
-    }
-
-    #[test]
-    fn writes_lyrics_that_read_back_word_timed() {
-        let lines = vec![line("Hold the line")];
-        let out = align(&lines, &heard(&[("hold", 1.0), ("the", 1.5), ("line", 2.0)])).unwrap();
+        let out = lay(&lines, &spoken(&lines), partial(&[1.0, 1.5, 2.0], 3));
         let back = crate::lyrics::parse(&crate::lyrics::to_lrc(&out)).unwrap();
         assert_eq!(back[0].words.len(), 3);
         assert_eq!(back[0].words[1].start, 1.5);
-        assert_eq!(back[0].end, Some(2.4));
+        assert_eq!(back[0].end, Some(2.0 + WORD_LONGEST));
+    }
+
+    #[test]
+    fn words_not_yet_followed_come_after_those_that_were() {
+        let lines = vec![line("Hold the line"), line("and wait")];
+        let out = lay(&lines, &spoken(&lines), partial(&[1.0, 1.5], 5));
+        let starts: Vec<f64> = out.iter().flat_map(|l| l.words.iter().map(|w| w.start)).collect();
+        assert_eq!(starts.len(), 5);
+        assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
+        assert!(starts[2] >= 1.5);
+    }
+
+    #[test]
+    fn a_word_placed_far_ahead_of_its_line_is_brought_up_to_it() {
+        let lines = vec![line("Hold the line")];
+        let out = gathered(lay(&lines, &spoken(&lines), partial(&[0.0, 20.0, 20.4], 3)));
+        assert!(out[0].words[0].start > 19.0 && out[0].words[0].start < 20.0, "{:?}", out[0].words);
+        assert_eq!(out[0].start, Some(out[0].words[0].start));
     }
 }
