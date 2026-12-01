@@ -33,11 +33,13 @@ impl Part {
                 .error_on_failure();
             let mut b = Session::builder(env).map_err(|e| e.to_string())?;
             if keep {
-                b = b
-                    .with_config_entry("ep.context_enable", "1")
-                    .and_then(|b| b.with_config_entry("ep.context_embed_mode", "1"))
-                    .and_then(|b| b.with_config_entry("ep.context_file_path", kept.to_string_lossy()))
-                    .map_err(|e| e.to_string())?;
+                for (key, value) in [
+                    ("ep.context_enable", "1".into()),
+                    ("ep.context_embed_mode", "1".into()),
+                    ("ep.context_file_path", kept.to_string_lossy()),
+                ] {
+                    b = b.with_config_entry(key, value).map_err(|e| e.to_string())?;
+                }
             }
             b.with_execution_providers([qnn])
                 .map_err(|e| e.to_string())?

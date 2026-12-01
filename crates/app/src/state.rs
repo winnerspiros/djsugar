@@ -568,6 +568,8 @@ fn art(path: &std::path::Path) -> Option<Art> {
 pub struct DeckUi {
     pub loaded: Option<Loaded>,
     pub loading: bool,
+    /// Counts the loads asked of this deck: a track that comes after a newer one was asked for is dropped.
+    pub load_number: u64,
     pub rate: f32,
     pub volume: f32,
     pub knobs: [f32; 4],
@@ -789,7 +791,8 @@ fn words(
 }
 
 enum Job {
-    Deck(usize),
+    /// A deck's track, with the deck's load number when it was asked for.
+    Deck(usize, u64),
     Sample(usize, bool),
     Scan(Vec<Entry>),
     Meta(u32, u32, library::Meta),
@@ -1342,7 +1345,8 @@ impl State {
         self.holds();
         while let Ok((job, loaded)) = self.jobs.1.try_recv() {
             match (job, loaded) {
-                (Job::Deck(d), Some(l)) => {
+                (Job::Deck(d, n), _) if n != self.decks[d].load_number => {}
+                (Job::Deck(d, _), Some(l)) => {
                     if let Some(path) = self.on_disk(&l.entry.source)
                         && let Some(c) = &mut self.control
                     {
@@ -1365,7 +1369,7 @@ impl State {
                         self.send(Command::Play(d, true));
                     }
                 }
-                (Job::Deck(d), None) => {
+                (Job::Deck(d, _), None) => {
                     self.decks[d].loading = false;
                     self.play_on_load = None;
                 }
@@ -1877,7 +1881,7 @@ impl State {
     fn load(&mut self, job: Job, index: usize) {
         let Some(entry) = self.entries.get(index).cloned() else { return };
         let (tx, read) = (self.jobs.0.clone(), self.read);
-        let detail = matches!(job, Job::Deck(_));
+        let detail = matches!(job, Job::Deck(..));
         let online = self.settings.on(crate::settings::Opt::LyricsOnline);
         let ear = self.settings.on(crate::settings::Opt::LyricsByEar);
         std::thread::spawn(move || {
@@ -1912,10 +1916,9 @@ impl State {
                         let found = crate::lyrics::find(p, &entry.artist, &entry.title, secs, false);
                         let lacks = (online || ear)
                             && (found.lines.iter().all(|l| l.start.is_none()) || ear && crate::lyrics::unchecked(p));
-                        if let Job::Deck(d) = job
+                        if let Job::Deck(d, _) = job
                             && (lacks || crate::skips::unasked(p))
                         {
-                            crate::lyrics::want(d, p);
                             let (tx, p, e, kept) = (tx.clone(), p.clone(), entry.clone(), found.lines.clone());
                             std::thread::spawn(move || {
                                 // First, as what is marked in a video says where its lyrics are late.
@@ -2786,7 +2789,12 @@ impl State {
         }
         self.status = None;
         self.decks[deck].loading = true;
-        self.load(Job::Deck(deck), index);
+        self.decks[deck].load_number += 1;
+        // Marked here, in the order asked, so a load that ends late can't take the deck's turn from a newer one.
+        if let Source::File(p) = &self.entries[index].source {
+            crate::lyrics::want(deck, p);
+        }
+        self.load(Job::Deck(deck, self.decks[deck].load_number), index);
     }
 
     /// What a finger held still, or a right click, opens.
