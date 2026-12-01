@@ -439,7 +439,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         own.and_then(|own| taken(own, std::time::Instant::now() + WAIT)).flatten().filter(|t| fits("YouTube", t))
     {
         crate::log::note(&format!("lyrics from the video's own captions in {} ms", began.elapsed().as_millis()));
-        found.text = Some(text);
+        found.text = Some(format!("{CAPTIONS}\n{CHECKED}\n{text}"));
         return found;
     }
     let first = names.first().cloned();
@@ -525,6 +525,9 @@ pub fn known(artist: &str, title: &str, song: Option<(String, String)>) -> (Stri
     if bare(title).contains(" - ") { own } else { song.unwrap_or(own) }
 }
 
+/// Marks a kept `.lrc` whose video was asked for its own captions: they are in it, or the video has none.
+const CAPTIONS: &str = "[re:DJ Sugar asked the video]";
+
 /// Lyrics for a file: its `.lrc` beside it, else what is found online, saved beside it for next time. Words kept
 /// without times are asked for again, in case somebody has timed them since.
 pub fn find(path: &std::path::Path, artist: &str, title: &str, seconds: f64, online: bool) -> Lyrics {
@@ -544,6 +547,23 @@ pub fn find_named(
     // Words this app wrote down by ear give way to a person's, once those are found with times.
     let ours = kept.as_deref().is_some_and(lrc::is_auto);
     if !online || (timed(&kept) && !ours) {
+        // Kept from a site, which may spell the song wrong: the video's own captions, written by a person, take
+        // over once found. Asked once a video: the mark says it was.
+        if let (true, Some(v), Some(text)) = (online, video(path), &kept)
+            && !text.lines().take(20).any(|l| l.trim() == CAPTIONS)
+        {
+            let own = youtube().captions(v).ok().flatten().filter(|t| spoken(title, t));
+            crate::log::note(&format!(
+                "lyrics: the video's own captions {}",
+                if own.is_some() { "replace those kept" } else { "aren't there" }
+            ));
+            let text = match own {
+                Some(own) => format!("{CAPTIONS}\n{CHECKED}\n{own}"),
+                None => format!("{CAPTIONS}\n{text}"),
+            };
+            let _ = std::fs::write(&lrc, &text);
+            return (Lyrics::parse(&text), None);
+        }
         return (kept.map(|t| Lyrics::parse(&t)).unwrap_or_default(), None);
     }
     let refused = std::fs::read_to_string(path.with_extension(REFUSED)).ok();
