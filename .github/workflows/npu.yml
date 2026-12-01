@@ -1,5 +1,5 @@
 name: NPU
-# The aligner and SCNet compiled for Snapdragon NPUs and checked on real phones, on Qualcomm AI Hub: by hand, or
+# The aligner compiled for Snapdragon NPUs and checked on real phones, on Qualcomm AI Hub: by hand, or
 # when a script changes (only the changed model is built again).
 on:
   push:
@@ -8,7 +8,7 @@ on:
     inputs:
       models:
         description: Scripts to run, quoted
-        default: "npu_hub.py scnet_hub.py"
+        default: "npu_hub.py"
       device:
         description: AI Hub devices, quoted; empty for one phone per Snapdragon generation
         default: ""
@@ -36,7 +36,7 @@ jobs:
           models="${{ inputs.models }}"
           if [ -z "$models" ]; then
             changed=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null || echo all)
-            for m in npu_hub.py scnet_hub.py; do
+            for m in npu_hub.py; do
               echo "$changed" | grep -qE "$m|npu_hub_common|all" && models="$models $m"
             done
           fi

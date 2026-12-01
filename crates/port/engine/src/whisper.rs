@@ -47,6 +47,15 @@ const DOUBTED: f32 = -0.7;
 /// words are taken, seconds.
 const LEAD: f64 = 1.0;
 const TAKEN: f64 = 26.0;
+/// Following words with no times: the last seconds of a window, whose words are looked for again in the next, and
+/// how long before the last word kept the next window opens.
+const FOLLOW_KEEP: f64 = 4.0;
+const FOLLOW_LEAD: f64 = 0.5;
+/// This many words found within this many seconds are piled where the model gave up on them, not sung there; and
+/// how far on the window is moved when its first words are piled.
+const PILE: usize = 4;
+const PILE_SPAN: f64 = 0.2;
+const PILE_STEP: f64 = 5.0;
 /// How many windows the encoder has been through are kept, for words looked for in the same place again.
 const KEPT: usize = 8;
 /// Following words whose times slip: how far apart the middle half of a window's words may land from where they
@@ -743,16 +752,7 @@ impl Ear {
                 break;
             }
             let sound = self.sound(samples, seek)?;
-            let spoken = match self.language.get() {
-                Some(spoken) => spoken,
-                None => {
-                    let (mut scores, _) = writer.feed(&[t.start], &sound, &mut Vec::new())?;
-                    chances(&mut scores);
-                    let spoken = t.languages.clone().max_by(|a, b| scores[*a].total_cmp(&scores[*b]));
-                    self.language.set(spoken);
-                    spoken.unwrap_or(t.languages.start)
-                }
-            };
+            let spoken = self.spoken(&sound)?;
             // The tokens of each word taken, and the token each word opens with.
             let mut ids = vec![t.start, spoken as i32, t.write, t.untimed];
             let lead = ids.len();
@@ -785,6 +785,121 @@ impl Ear {
             }
         }
         progress(100);
+        Ok(out)
+    }
+
+    /// The language sung in the window `sound`, found once and kept.
+    fn spoken(&self, sound: &Value) -> Result<usize, String> {
+        if let Some(spoken) = self.language.get() {
+            return Ok(spoken);
+        }
+        let t = &self.t;
+        let (mut scores, _) = self.writer.feed(&[t.start], sound, &mut Vec::new())?;
+        chances(&mut scores);
+        let spoken = t.languages.clone().max_by(|a, b| scores[*a].total_cmp(&scores[*b]));
+        self.language.set(spoken);
+        Ok(spoken.unwrap_or(t.languages.start))
+    }
+
+    /// The second each of `words` starts at in `samples`, with no times to go by: the words are followed through
+    /// the track in order, one window at a time from `from` seconds. Each window is given the words from the last
+    /// one placed on, as many as it holds; the model, made to write just those, says where each is, and those
+    /// placed before the window's last few seconds are kept (the rest, crowded there, are looked for again in the
+    /// next window, which opens at the last kept). One encoder pass and one decoder pass a window: a song is
+    /// done in about as many windows as it has half-minutes. `progress` hears the words placed so far after each
+    /// window, and stops the following by answering false.
+    pub fn follow(
+        &self,
+        samples: &[f32],
+        words: &[&str],
+        from: f64,
+        progress: &dyn Fn(&[f64]) -> bool,
+    ) -> Result<Vec<f64>, String> {
+        let (t, writer) = (&self.t, &self.writer);
+        let mut out: Vec<f64> = Vec::with_capacity(words.len());
+        let mut opens = from.max(0.0);
+        while out.len() < words.len() {
+            if !progress(&out) {
+                return Err("stopped".into());
+            }
+            let mut seek = (opens * RATE as f64) as usize;
+            // Nobody sings in a whole window: on to where somebody does.
+            while self.mute(seek) && seek + WINDOW < samples.len() {
+                seek += WINDOW - (FOLLOW_KEEP * RATE as f64) as usize;
+            }
+            let real = &samples[seek.min(samples.len())..samples.len().min(seek + WINDOW)];
+            let at_start = seek as f64 / RATE as f64;
+            if real.len() < RATE / 2 {
+                let last = out.last().copied().unwrap_or(at_start);
+                out.resize(words.len(), last);
+                break;
+            }
+            let sound = self.sound(samples, seek)?;
+            let spoken = self.spoken(&sound)?;
+            // The last word kept opens the window again: it holds the start of the window to where it is sung.
+            let anchor = usize::from(!out.is_empty());
+            let next = out.len();
+            let mut ids = vec![t.start, spoken as i32, t.write, t.untimed];
+            let lead = ids.len();
+            let mut first_of = Vec::new();
+            for word in &words[next - anchor..] {
+                let spelled = t.spell(word);
+                if !first_of.is_empty() && ids.len() + spelled.len() > LONGEST {
+                    break;
+                }
+                first_of.push(ids.len() - lead);
+                ids.extend(spelled);
+            }
+            let tokens = ids.len() - lead + 1;
+            let (_, looked) = writer.read(&ids, &sound, &mut Vec::new(), tokens)?;
+            let frames = real.len().div_ceil(HOP * 2).clamp(1, HEARD);
+            let cost = costs(&looked, frames);
+            let at = path(&cost, tokens, frames);
+            let last_window = seek + WINDOW >= samples.len();
+            let all_given = next + first_of.len() - anchor == words.len();
+            // Words placed this near the window's end may be those that did not fit, crowded there.
+            let limit = if last_window && all_given { f64::INFINITY } else { frames as f64 * STEP - FOLLOW_KEEP };
+            let floor = out.last().copied().unwrap_or(0.0);
+            let found: Vec<f64> = first_of
+                .iter()
+                .enumerate()
+                .skip(anchor)
+                .map(|(w, token)| {
+                    let until = first_of.get(w + 1).map_or(frames, |n| at[*n].max(at[*token] + 1)).min(frames);
+                    let row = &cost[token * frames..][at[*token]..until.max(at[*token] + 1).min(frames)];
+                    let peak = row.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |m| m.0) + at[*token];
+                    peak as f64 * STEP
+                })
+                .collect();
+            // Words the window does not hold are piled where the model gave up on them, several on one spot that
+            // nobody could sing them in: those from the first pile on are looked for again further on.
+            let piled = found.windows(PILE).position(|w| w[PILE - 1] - w[0] < PILE_SPAN).unwrap_or(found.len());
+            let mut kept = 0;
+            for &found in &found[..piled] {
+                if found >= limit {
+                    break;
+                }
+                out.push((at_start + found - LAG).max(floor));
+                kept += 1;
+            }
+            if kept == 0 && piled < found.len() && !last_window {
+                // Piled at once: the singing has a break here, gone past a step at a time.
+                opens = at_start + PILE_STEP;
+                continue;
+            }
+            if last_window && kept == 0 {
+                // The track ends here: what is left is placed where it was, crowded or not.
+                let last = out.last().copied().unwrap_or(at_start);
+                out.resize(words.len(), last);
+                break;
+            }
+            opens = match out.last() {
+                Some(&last) if kept > 0 => (last - FOLLOW_LEAD).max(at_start + STEP),
+                // No new word in this window: nobody sings in most of it.
+                _ => at_start + frames as f64 * STEP - FOLLOW_KEEP,
+            };
+        }
+        progress(&out);
         Ok(out)
     }
 }

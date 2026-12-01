@@ -58,6 +58,81 @@ pub struct Meta {
     pub secs: f32,
 }
 
+/// What the library measured of each file, kept between runs (`library-meta.txt` in the cache), so a launch does
+/// not decode and measure every track again: one line per file, `bytes mtime bpm key secs path`.
+pub mod meta_cache {
+    use super::Meta;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    type Stamp = (u64, u64);
+    static KEPT: std::sync::Mutex<Option<HashMap<PathBuf, (Stamp, Meta)>>> = std::sync::Mutex::new(None);
+
+    fn file() -> Option<PathBuf> {
+        djsugar_engine::cache::cache_dir().map(|d| d.join("library-meta.txt"))
+    }
+
+    fn stamp(path: &Path) -> Option<Stamp> {
+        let m = std::fs::metadata(path).ok()?;
+        let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Some((m.len(), t))
+    }
+
+    fn with<T>(f: impl FnOnce(&mut HashMap<PathBuf, (Stamp, Meta)>) -> T) -> T {
+        let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(kept.get_or_insert_with(|| file().map(|f| read(&f)).unwrap_or_default()))
+    }
+
+    fn read(f: &Path) -> HashMap<PathBuf, (Stamp, Meta)> {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| {
+                let mut p = l.splitn(6, ' ');
+                let len = p.next()?.parse().ok()?;
+                let time = p.next()?.parse().ok()?;
+                let bpm = p.next()?.parse().ok()?;
+                let key = match p.next()?.parse::<i16>().ok()? {
+                    k @ 0..24 => Some(sugar_analysis::Key { tonic: (k / 2) as u8, minor: k % 2 == 1 }),
+                    _ => None,
+                };
+                let secs = p.next()?.parse().ok()?;
+                Some((PathBuf::from(p.next()?), ((len, time), Meta { bpm, key, secs })))
+            })
+            .collect()
+    }
+
+    /// The measurements of `path` as it is now, if they were kept.
+    pub fn get(path: &Path) -> Option<Meta> {
+        let now = stamp(path)?;
+        with(|m| m.get(path).filter(|(s, _)| *s == now).map(|(_, meta)| *meta))
+    }
+
+    /// Keeps the measurements of `path` (written out by [`save`]).
+    pub fn put(path: &Path, meta: Meta) {
+        if let Some(s) = stamp(path) {
+            with(|m| m.insert(path.to_owned(), (s, meta)));
+        }
+    }
+
+    /// Writes what is kept, for the next run; files no longer found are left out.
+    pub fn save() {
+        let Some(f) = file() else { return };
+        let text = with(|m| {
+            m.retain(|p, _| p.exists());
+            let mut out = String::new();
+            for (p, ((len, time), meta)) in m.iter() {
+                let key = meta.key.map_or(-1, |k| i16::from(k.tonic) * 2 + i16::from(k.minor));
+                out += &format!("{len} {time} {} {key} {} {}\n", meta.bpm, meta.secs, p.display());
+            }
+            out
+        });
+        let part = f.with_extension("part");
+        if std::fs::write(&part, text).is_ok() {
+            let _ = std::fs::rename(part, f);
+        }
+    }
+}
+
 impl Meta {
     pub fn of(t: &sugar_engine::Track) -> Self {
         Self {

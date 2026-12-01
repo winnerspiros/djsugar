@@ -53,7 +53,7 @@ impl std::fmt::Debug for Aligner {
 }
 
 impl Aligner {
-    /// Load as [`crate::Recognizer::load`] does.
+    /// Load from a file [`crate::pack`] wrote, on `threads`.
     pub fn load(path: &Path, threads: usize) -> Result<Self, String> {
         let pool = crate::pool(threads, "align")?;
         let kernel = Kernel::default();

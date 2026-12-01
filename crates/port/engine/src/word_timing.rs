@@ -31,12 +31,14 @@ pub struct Heard {
 }
 
 /// What [`time_words`] is doing, for the DJ to see.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
     /// Downloading the model, the first time.
     Downloading,
     /// Listening, 0 to 100 percent.
     Listening(i32),
+    /// The lines timed so far, the rest as they were: shown while the rest are listened for.
+    Timed(Vec<Line>),
 }
 
 /// Set to call off the listening under way.
@@ -55,28 +57,81 @@ fn going() -> bool {
 pub type Report = std::sync::Arc<dyn Fn(Stage) + Send + Sync>;
 
 /// Times each word of `lines` by listening to the track at `path` (its vocal stem when it has one, else the
-/// mix): placed by Qwen3-ForcedAligner where it can be used ([`crate::aligner`]), else heard by Whisper and
-/// lined up. Lines keep their text; each sung line gets its words' times.
+/// mix): placed by Qwen3-ForcedAligner on the phone's NPU where it has one ([`crate::aligner::on_npu`]), else
+/// followed through the track by Whisper ([`Ear::follow`]), half a minute at a time, the lines timed so far
+/// shown after each ([`Stage::Timed`]). Lines keep their text; each sung line gets its words' times.
 pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Line>, String> {
-    match by_aligner(path, lines, &report) {
-        Ok(Some(timed)) => return Ok(timed),
-        Ok(None) => {}
-        Err(e) => crate::note(&format!("word times: the aligner failed ({e}); listening with Whisper")),
+    if crate::aligner::on_npu() {
+        match by_aligner(path, lines, &report) {
+            Ok(Some(timed)) => return Ok(timed),
+            Ok(None) => {}
+            Err(e) => crate::note(&format!("word times: the aligner failed ({e}); following with Whisper")),
+        }
+        if !going() {
+            return Err("stopped".into());
+        }
     }
-    if !going() {
-        return Err("stopped".into());
+    let written = spoken(lines);
+    let words: Vec<&str> = written.iter().map(|w| w.1.as_str()).collect();
+    if words.is_empty() {
+        return Err("no words to time".into());
     }
     let told = report.clone();
     listen(path, report, |ear, samples| {
-        let heard = ear.hear(samples, &|p| {
-            told(Stage::Listening(p * 2 / 3));
+        let began = std::time::Instant::now();
+        let shown = std::cell::Cell::new(0usize);
+        let times = ear.follow(samples, &words, 0.0, &|so_far| {
+            told(Stage::Listening((so_far.len() * 100 / words.len()) as i32));
+            if so_far.len() > shown.get() {
+                shown.set(so_far.len());
+                if shown.get() < words.len() {
+                    told(Stage::Timed(lay(lines, &written, partial(so_far, words.len()))));
+                }
+            }
             going()
         })?;
-        let mut timed = align(lines, &heard)?;
-        place(ear, samples, &mut timed, false, &|p| told(Stage::Listening(66 + p / 3)))?;
-        Ok(timed)
+        crate::note(&format!(
+            "whisper: {} words followed through {} s of track in {} ms",
+            words.len(),
+            samples.len() / crate::whisper::RATE,
+            began.elapsed().as_millis()
+        ));
+        Ok(gathered(lay(lines, &written, partial(&times, words.len()))))
     })
 }
+
+/// Each word's (start, end) from the starts found for the first of `all` words: a word ends where the next starts,
+/// at most [`WORD_LONGEST`] on; words not yet reached have none, and are spread after the last found.
+fn partial(starts: &[f64], all: usize) -> Vec<Option<(f64, f64)>> {
+    (0..all)
+        .map(|i| {
+            let start = *starts.get(i)?;
+            let end = starts.get(i + 1).map_or(start + WORD_LONGEST, |&n| n.min(start + WORD_LONGEST));
+            Some((start, end.max(start)))
+        })
+        .collect()
+}
+
+/// `lines` with each word found far before the next of its line brought up to it: a line is sung in one go, and a
+/// word on its own well ahead of the rest is one the model placed in the quiet before it.
+fn gathered(mut lines: Vec<Line>) -> Vec<Line> {
+    for line in &mut lines {
+        for i in (0..line.words.len().saturating_sub(1)).rev() {
+            let next = line.words[i + 1].start;
+            if next - line.words[i].start > APART {
+                line.words[i].start = (next - WORD_LONGEST / 3.0).max(0.0);
+            }
+        }
+        line.start = line.words.first().map(|w| w.start).or(line.start);
+    }
+    lines
+}
+
+/// Two words of one line further apart than this, seconds, are not sung as one line.
+const APART: f64 = 3.0;
+
+/// The longest a sung word is taken to last, seconds: past it, the next word is after a pause.
+const WORD_LONGEST: f64 = 1.5;
 
 /// `lines` timed by the forced aligner; None where it can't be used.
 fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec<Line>>, String> {
@@ -435,15 +490,12 @@ pub fn hear(path: &Path, report: Report) -> Result<Vec<Heard>, String> {
     })
 }
 
-/// Has the model, fetched if it must be, do `work` on the sound of the track at `path`.
 /// Has the model on hand, downloading it if it isn't yet.
 pub fn fetch() -> Result<(), String> {
     MODELS.iter().try_for_each(|(name, _)| crate::separation::model_or_fetch(name, &MODELS).map(drop))?;
     crate::aligner::MODELS
         .iter()
-        .try_for_each(|(n, _)| crate::separation::model_or_fetch(n, &crate::aligner::MODELS).map(drop))?;
-    let plan = djsugar_asr::Plan::for_device(&djsugar_asr::device::Device::probe());
-    crate::separation::model_or_fetch(crate::aligner::recognizer(&plan), &crate::aligner::RECOGNIZERS).map(drop)
+        .try_for_each(|(n, _)| crate::separation::model_or_fetch(n, &crate::aligner::MODELS).map(drop))
 }
 
 fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Result<T, String>) -> Result<T, String> {
@@ -673,49 +725,6 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
     out
 }
 
-/// Writes down the words sung in the track at `path`, timed by word: by Qwen3-ASR and the aligner where they
-/// can be used ([`crate::aligner::write_down`]), else as Whisper hears them.
-pub fn transcribe(path: &Path, report: Report) -> Result<Vec<Line>, String> {
-    let heard = match by_recognizer(path, &report) {
-        Ok(Some(heard)) => heard,
-        Ok(None) => hear(path, report)?,
-        Err(e) => {
-            crate::note(&format!("lyrics: the recognizer failed ({e}); listening with Whisper"));
-            hear(path, report)?
-        }
-    };
-    let lines = lines_from(&heard);
-    if lines.is_empty() {
-        return Err("no singing was heard".into());
-    }
-    // A few lines are no song: the words of one that could not be made out come in scraps.
-    if lines.iter().filter(|l| !l.text.is_empty()).count() < 6 {
-        return Err("the words could not be made out".into());
-    }
-    Ok(lines)
-}
-
-/// The words sung in the track at `path`, written down by Qwen3-ASR and placed by the aligner; None where
-/// they can't be.
-fn by_recognizer(path: &Path, report: &Report) -> Result<Option<Vec<Heard>>, String> {
-    STOP.store(false, Relaxed);
-    let plan = djsugar_asr::Plan::for_device(&djsugar_asr::device::Device::probe());
-    let wanted = [crate::aligner::MODELS[0].0, crate::aligner::recognizer(&plan)];
-    if wanted.iter().any(|name| crate::separation::model(name).is_none()) {
-        report(Stage::Downloading);
-        let began = std::time::Instant::now();
-        crate::separation::model_or_fetch(wanted[1], &crate::aligner::RECOGNIZERS)?;
-        crate::separation::model_or_fetch(wanted[0], &crate::aligner::MODELS)?;
-        crate::note(&format!("recognizer: models downloaded in {} s", began.elapsed().as_secs()));
-    }
-    let samples = vocals(path)?;
-    report(Stage::Listening(0));
-    let levels = crate::vocals::cached(path);
-    crate::aligner::write_down(&samples, levels.as_deref(), crate::vocals::RATE, &going, &|p| {
-        report(Stage::Listening(p))
-    })
-}
-
 /// A pause this long starts a new line.
 const LINE_GAP: f64 = 0.8;
 /// A pause this long leaves a break between verses.
@@ -866,6 +875,51 @@ mod tests {
                     (0..marks.len()).map(|i| format!("{:.2}\t{:.2}\t{:.2}\n", marks[i], rough[i], ours[i])).collect();
                 std::fs::write(Path::new(&out).join(track.with_extension("off").file_name().unwrap()), rows).unwrap();
             }
+            all.extend(off);
+        }
+        println!("{}", report(&all, "all"));
+    }
+
+    /// Run as [`lands_on_marked_words`]: the words given with no times at all, followed through each track by
+    /// Whisper as the app does without an NPU; prints how far off the marks and how long each track took.
+    #[test]
+    #[ignore = "the model files and marked tracks of one's own"]
+    fn follows_marked_words() {
+        let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
+        let mut tracks: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).collect();
+        tracks.retain(|p| p.extension().is_some_and(|e| e == "mp3"));
+        tracks.sort();
+        let mut all: Vec<f64> = Vec::new();
+        for track in tracks {
+            let text = std::fs::read_to_string(track.with_extension("txt")).unwrap();
+            let lines: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(line).collect();
+            let marks = std::fs::read_to_string(track.with_extension("csv")).unwrap();
+            let marks: Vec<f64> = marks.lines().skip(1).filter_map(|l| l.split(',').next()?.parse().ok()).collect();
+            let name = track.file_stem().unwrap().to_str().unwrap().to_owned();
+            let began = std::time::Instant::now();
+            let first = std::cell::Cell::new(None);
+            let timed = listen(&track, std::sync::Arc::new(|_| ()), |ear, samples| {
+                let written = spoken(&lines);
+                let words: Vec<&str> = written.iter().map(|w| w.1.as_str()).collect();
+                let times = ear.follow(samples, &words, 0.0, &|so_far| {
+                    if !so_far.is_empty() && first.get().is_none() {
+                        first.set(Some(began.elapsed()));
+                    }
+                    true
+                })?;
+                Ok(gathered(lay(&lines, &written, partial(&times, words.len()))))
+            })
+            .unwrap();
+            let took = began.elapsed();
+            let ours: Vec<f64> = timed.iter().flat_map(|l| l.words.iter().map(|w| w.start)).collect();
+            assert_eq!(ours.len(), marks.len(), "{}", track.display());
+            let off: Vec<f64> = ours.iter().zip(&marks).map(|(a, b)| a - b).collect();
+            if let Some(out) = std::env::var_os("DJSUGAR_OFF") {
+                let rows: String = (0..marks.len()).map(|i| format!("{:.2}\t{:.2}\n", marks[i], ours[i])).collect();
+                std::fs::write(Path::new(&out).join(track.with_extension("off").file_name().unwrap()), rows).unwrap();
+            }
+            let first = first.get().unwrap_or(took);
+            println!("{}  first {:.1} s, all {:.1} s", report(&off, &name), first.as_secs_f64(), took.as_secs_f64());
             all.extend(off);
         }
         println!("{}", report(&all, "all"));

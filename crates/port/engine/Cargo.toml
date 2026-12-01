@@ -36,7 +36,7 @@ beat-this = { version = "1.1", default-features = false }
 # Runs Whisper for the lyrics' word times, and lends Beat This! its thread pool.
 rten = { version = "0.24", default-features = false }
 rayon = "1"
-# Qwen3-ASR and Qwen3-ForcedAligner for the lyrics and their word times, ahead of Whisper.
+# Qwen3-ForcedAligner for the lyrics' word times, ahead of Whisper.
 djsugar-asr = { path = "../../asr" }
 # The Groove Box's Analog and Synthetic kits: Mutable Instruments Plaits'
 # drum models (MIT). Not on crates.io, so pinned to a commit.

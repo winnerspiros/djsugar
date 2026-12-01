@@ -1,4 +1,4 @@
-//! Models on a Snapdragon NPU (the aligner here, SCNet through [`Part`]). The aligner: its encoder and its text model compiled for the phone's Hexagon generation,
+//! Models on a Snapdragon NPU. The aligner: its encoder and its text model compiled for the phone's Hexagon generation,
 //! run by ONNX Runtime's QNN provider. Fixed shapes, as the NPU needs: a piece of up to [`FRAMES`] mel frames,
 //! up to [`TOKENS`] embeddings; padding is masked (encoder) or after every real row (causal text model).
 

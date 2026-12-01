@@ -771,8 +771,12 @@ fn words(
     // Listening gives way to the sound and the screen.
     djsugar_engine::background::lower_priority();
     let (line, file) = (tx.clone(), path.clone());
-    let said: crate::lyrics::Said = std::sync::Arc::new(move |now| {
-        let _ = line.send((Job::Hearing(Some((file.clone(), now))), None));
+    let said: crate::lyrics::Said = std::sync::Arc::new(move |news| {
+        let _ = line.send(match news {
+            crate::lyrics::News::Now(now) => (Job::Hearing(Some((file.clone(), now))), None),
+            // Timed as far as listened: shown now, the rest follows.
+            crate::lyrics::News::Timed(so_far) => (Job::Lyrics(d, file.clone(), so_far), None),
+        });
     });
     let again = || match online {
         true => crate::lyrics::find_named(path, &entry.artist, &entry.title, secs, true).0,
@@ -1201,7 +1205,6 @@ impl State {
         s.send_phones();
         s.send(Command::VinylStop(s.settings.on(crate::settings::Opt::VinylStop)));
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
-        djsugar_engine::separation::set_high_in_background(s.settings.on(crate::settings::Opt::CleanStems));
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
     }
@@ -2043,18 +2046,45 @@ impl State {
             .map(|(i, e)| (i as u32, e.clone()))
             .collect();
         std::thread::spawn(move || {
+            // Measuring every track gives way to the decks, the screen and the phone.
+            djsugar_engine::background::lower_priority();
+            let mut measured = 0usize;
             for (i, entry) in entries {
                 if live.load(Relaxed) != generation {
-                    return;
+                    break;
                 }
-                let bytes = match &entry.source {
-                    Source::Sample(name) => read(name),
-                    Source::File(path) => std::fs::read(path).ok(),
+                let kept = match &entry.source {
+                    Source::File(path) => library::meta_cache::get(path),
+                    Source::Sample(_) => None,
                 };
-                let Some(t) = bytes.and_then(|b| sugar_decode::bytes(b, entry.extension()).ok()) else { continue };
-                if tx.send((Job::Meta(generation, i, library::Meta::of(&t)), None)).is_err() {
-                    return;
+                let meta = match kept {
+                    Some(m) => m,
+                    None => {
+                        let bytes = match &entry.source {
+                            Source::Sample(name) => read(name),
+                            Source::File(path) => std::fs::read(path).ok(),
+                        };
+                        let Some(t) = bytes.and_then(|b| sugar_decode::bytes(b, entry.extension()).ok()) else {
+                            continue;
+                        };
+                        let m = library::Meta::of(&t);
+                        if let Source::File(path) = &entry.source {
+                            library::meta_cache::put(path, m);
+                            measured += 1;
+                            // Kept now and then, so a long first pass cut short is not all lost.
+                            if measured.is_multiple_of(25) {
+                                library::meta_cache::save();
+                            }
+                        }
+                        m
+                    }
+                };
+                if tx.send((Job::Meta(generation, i, meta), None)).is_err() {
+                    break;
                 }
+            }
+            if measured > 0 {
+                library::meta_cache::save();
             }
         });
     }
@@ -2066,12 +2096,18 @@ impl State {
         let (generation, tx, read) = (self.analysis.load(Relaxed), self.jobs.0.clone(), self.read);
         self.status = Some(format!("Analyzing \"{}\"", entry.title));
         std::thread::spawn(move || {
+            djsugar_engine::background::lower_priority();
             let bytes = match &entry.source {
                 Source::Sample(name) => read(name),
                 Source::File(path) => std::fs::read(path).ok(),
             };
             if let Some(t) = bytes.and_then(|b| sugar_decode::bytes(b, entry.extension()).ok()) {
-                let _ = tx.send((Job::Meta(generation, i, library::Meta::of(&t)), None));
+                let meta = library::Meta::of(&t);
+                if let Source::File(path) = &entry.source {
+                    library::meta_cache::put(path, meta);
+                    library::meta_cache::save();
+                }
+                let _ = tx.send((Job::Meta(generation, i, meta), None));
             }
         });
     }
@@ -2967,7 +3003,6 @@ impl State {
             Opt::CueMix | Opt::SplitCue | Opt::Ducking | Opt::DuckDepth => self.send_phones(),
             Opt::VinylStop => self.send(Command::VinylStop(v != 0)),
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
-            Opt::CleanStems => djsugar_engine::separation::set_high_in_background(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {

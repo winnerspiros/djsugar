@@ -1,4 +1,4 @@
-//! Scores Spleeter or SCNet (a model file named scnet*) on tracks with known stems: `stems_score MODEL DIR [SECONDS]`, where each folder in DIR holds
+//! Scores Spleeter on tracks with known stems: `stems_score MODEL DIR`, where each folder in DIR holds
 //! `0.f32` (the mix) and `1.f32` to `4.f32` (drums, bass, other, vocals), stereo 44.1 kHz f32 interleaved.
 //! Prints each stem's mean SDR in dB and the time taken.
 use djsugar_separation::spleeter;
@@ -21,29 +21,17 @@ fn sdr(truth: &[f32], guess: &[f32]) -> f64 {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let bytes = djsugar_engine::packed::read(a[1].as_ref()).expect("model");
-    let scnet = a[1].contains("scnet");
-    let (spl, sc) = if scnet {
-        (None, Some(djsugar_separation::scnet::Net::load(&bytes).expect("net")))
-    } else {
-        (Some(spleeter::cpu::Net::load(&bytes).expect("net")), None)
-    };
-    let segment: f32 = a.get(3).map_or(11.0, |s| s.parse().expect("seconds"));
-    // Spleeter's order is vocals, drums, bass, other; SCNet's drums, bass, other, vocals; the folders' the latter.
-    let file = if scnet { [1, 2, 3, 4] } else { [4, 1, 2, 3] };
-    let names = if scnet { ["drums", "bass", "other", "vocals"] } else { ["vocals", "drums", "bass", "other"] };
+    let net = spleeter::cpu::Net::load(&bytes).expect("net");
+    // Spleeter's order is vocals, drums, bass, other; the folders' drums, bass, other, vocals.
+    let file = [4, 1, 2, 3];
+    let names = ["vocals", "drums", "bass", "other"];
     let mut dirs: Vec<_> = std::fs::read_dir(&a[2]).expect("dir").flatten().map(|e| e.path()).collect();
     dirs.sort();
     let mut sum = [0.0f64; 4];
     let t = std::time::Instant::now();
     for d in &dirs {
         let mix = read(&d.join("0.f32"));
-        let stems = match (&spl, &sc) {
-            (Some(net), _) => spleeter::separate(net, [&mix[0], &mix[1]], 0, |_, _| {}),
-            (_, Some(net)) => Vec::from(
-                djsugar_separation::scnet::separate(net, [&mix[0], &mix[1]], segment, |_, _| true).expect("whole"),
-            ),
-            _ => unreachable!(),
-        };
+        let stems = spleeter::separate(&net, [&mix[0], &mix[1]], 0, |_, _| {});
         for (s, f) in file.iter().enumerate() {
             let truth = read(&d.join(format!("{f}.f32")));
             sum[s] += (sdr(&truth[0], &stems[s][0]) + sdr(&truth[1], &stems[s][1])) / 2.0;

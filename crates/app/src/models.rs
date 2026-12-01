@@ -6,6 +6,7 @@ const URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/ste
 /// Has the models the settings call for on hand before a track needs them, quietly.
 pub fn ready(stems: bool, lyrics: bool) {
     std::thread::spawn(move || {
+        forget_retired();
         let got = [stems.then(djsugar_engine::separation::fetch), lyrics.then(djsugar_engine::word_timing::fetch)];
         for (what, got) in ["stems", "lyrics"].into_iter().zip(got) {
             match got {
@@ -17,12 +18,25 @@ pub fn ready(stems: bool, lyrics: bool) {
     });
 }
 
+/// Removes models the app no longer runs (SCNet, the Qwen3-ASR recognizers): gigabytes otherwise left behind.
+fn forget_retired() {
+    let Some(dir) = djsugar_engine::separation::models_dir() else { return };
+    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    for e in read.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("scnet") || name.starts_with("qwen3-asr") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// The model being downloaded, what it is for, and its bytes so far of all: shown as a bar while it comes.
 static GETTING: std::sync::Mutex<Option<(&'static str, u64, u64)>> = std::sync::Mutex::new(None);
 
 /// What a model is for, in words.
 fn purpose(name: &str) -> &'static str {
-    if name.starts_with("spleeter") || name.starts_with("scnet") { "the stems model" } else { "a lyrics model" }
+    if name.starts_with("spleeter") { "the stems model" } else { "a lyrics model" }
 }
 
 /// The download under way, if any: what for, bytes so far and in all (0 while unknown).
@@ -63,6 +77,11 @@ pub fn npu() {
                 .map_err(|e| e.to_string())?;
             for line in std::fs::read_to_string(&list).map_err(|e| e.to_string())?.lines() {
                 let [name, size, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
+                // Parts of models the app no longer runs stay listed in the release; they are not fetched.
+                if name.starts_with("scnet") {
+                    let _ = std::fs::remove_file(dir.join(name));
+                    continue;
+                }
                 let to = dir.join(name);
                 if std::fs::metadata(&to).is_ok_and(|m| m.len().to_string() == size) {
                     continue;

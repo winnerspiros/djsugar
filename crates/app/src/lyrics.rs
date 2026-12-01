@@ -468,7 +468,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         // The likelier name first; then words a person timed one by one over lines; then those more agree with.
         let rank = |g: &&(usize, &str, String)| (std::cmp::Reverse(g.0), worded(&Some(g.2.clone())), agreed(&g.2));
         // Found by a title alone, or by a loose service, with nobody agreeing: as likely another song's ("2100"
-        // brought Spanish words). Not shown; words written by ear do better than another song's. Itself agrees once.
+        // brought Spanish words). Not shown; no lyrics do better than another song's. Itself agrees once.
         let doubted = |g: &(usize, &str, String)| {
             (round[g.0].0.is_empty() || LOOSE.contains(&g.1)) && sure.is_none() && agreed(&g.2) < 2
         };
@@ -605,14 +605,23 @@ pub fn spread(lines: &mut [Line], levels: &[u8], rate: f64) -> bool {
 }
 
 /// Where listening to a track says how far along it is.
-pub type Said = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+pub type Said = std::sync::Arc<dyn Fn(News) + Send + Sync>;
+
+/// What listening to a file has to tell as it goes.
+pub enum News {
+    /// How far it has come, in words.
+    Now(String),
+    /// The lyrics timed so far, shown while the rest are listened for.
+    Timed(Lyrics),
+}
 
 fn report(said: Said) -> djsugar_engine::word_timing::Report {
     use djsugar_engine::word_timing::Stage;
     std::sync::Arc::new(move |stage| {
         said(match stage {
-            Stage::Downloading => "Getting ready to listen".to_owned(),
-            Stage::Listening(part) => format!("Listening {part}%"),
+            Stage::Downloading => News::Now("Getting ready to listen".to_owned()),
+            Stage::Listening(part) => News::Now(format!("Listening {part}%")),
+            Stage::Timed(lines) => News::Timed(Lyrics { lines }),
         });
     })
 }
@@ -641,7 +650,8 @@ pub fn want(deck: usize, path: &std::path::Path) {
 }
 
 /// Gives a file's lyrics what they lack by listening to it, one track at a time: times for words that have none,
-/// or the words themselves. None when the track has left its deck meanwhile, or nothing sung was made out.
+/// or times set right. None when the track has left its deck meanwhile, has no lyrics to time, or nothing sung was
+/// made out. Words are never written down by ear: that took a second, larger model and minutes of every core.
 pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn() -> Lyrics) -> Option<Lyrics> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -649,7 +659,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
         return None;
     }
     let heard = if lyrics.lines.is_empty() {
-        write(path, said).map(Some)
+        Ok(None)
     } else if lyrics.untimed() {
         time(path, lyrics, said).map(Some)
     } else if unchecked(path) {
@@ -657,12 +667,9 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
             Some(lines) => Ok(lines),
             // Not what is sung: looked for again without them, another site may have the song's own words.
             None => match again() {
-                found if found.lines.is_empty() => write(path, said).map(Some),
+                found if found.lines.is_empty() => Ok(None),
                 found if found.untimed() => time(path, found, said).map(Some),
-                found => check(path, &found, said.clone()).and_then(|c| match c {
-                    Some(lines) => Ok(lines),
-                    None => write(path, said).map(Some),
-                }),
+                found => check(path, &found, said.clone()).map(Option::flatten),
             },
         })
     } else {
@@ -704,7 +711,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
     let kept = std::fs::read_to_string(&lrc).unwrap_or_default();
     let what = match &checked {
         Checked::Mended(_) => "the times were off and are set by ear",
-        Checked::Wrong => "they are not what is sung, and are put aside for words written by ear",
+        Checked::Wrong => "they are not what is sung, and are put aside",
         Checked::Right => "the times are left as they came",
     };
     crate::log::note(&format!("lyrics checked in {:.0} s: {what}", began.elapsed().as_secs_f64()));
@@ -738,20 +745,11 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
         }
     }
     let words: String = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
-    let by = if djsugar_engine::aligner::covers(&words) { "Qwen3-ForcedAligner" } else { "Whisper" };
+    let npu = djsugar_engine::aligner::on_npu() && djsugar_engine::aligner::covers(&words);
+    let by = if npu { "Qwen3-ForcedAligner on the NPU" } else { "Whisper" };
     crate::log::note(&format!("lyrics timed by {by} in {:.0} s", began.elapsed().as_secs_f64()));
     let _ = std::fs::write(path.with_extension("lrc"), format!("{CHECKED}\n{}", lrc::to_lrc(&lyrics.lines)));
     Ok(lyrics)
-}
-
-/// Writes down the words sung in a file that has no lyrics, timed by word, and keeps them beside it as an `.lrc`
-/// marked as written by ear.
-pub fn write(path: &std::path::Path, said: Said) -> Result<Lyrics, String> {
-    let began = std::time::Instant::now();
-    let lines = djsugar_engine::word_timing::transcribe(path, report(said))?;
-    crate::log::note(&format!("{} lines written by ear in {:.0} s", lines.len(), began.elapsed().as_secs_f64()));
-    let _ = std::fs::write(path.with_extension("lrc"), format!("{}\n{}", lrc::AUTO, lrc::to_lrc(&lines)));
-    Ok(Lyrics { lines })
 }
 
 #[cfg(test)]
@@ -763,7 +761,7 @@ mod tests {
         let path = std::path::Path::new("/nowhere/called-off.m4a");
         want(0, path);
         call_off(path);
-        let said: Said = std::sync::Arc::new(|now| panic!("listened: {now}"));
+        let said: Said = std::sync::Arc::new(|_| panic!("listened"));
         assert!(by_ear(path, Lyrics { lines: Vec::new() }, said, Lyrics::default).is_none());
     }
 
@@ -775,23 +773,20 @@ mod tests {
         crate::models::install();
         let l = find(&path, "", "", 0.0, false);
         assert!(l.untimed());
-        let l = time(&path, l, std::sync::Arc::new(|now| println!("{now}"))).unwrap();
+        let l = time(
+            &path,
+            l,
+            std::sync::Arc::new(|news| {
+                if let News::Now(now) = news {
+                    println!("{now}")
+                }
+            }),
+        )
+        .unwrap();
         let at: Vec<f64> = l.lines.iter().map(|l| l.start.unwrap()).collect();
         assert!(at.is_sorted() && at[0] < at[at.len() - 1], "{at:?}");
         println!("{}", lrc::to_lrc(&l.lines));
     }
-
-    /// Run with `DJSUGAR_TRACK` naming a sung track.
-    #[test]
-    #[ignore = "network, a model download and a track of one's own"]
-    fn writes_a_real_track_down() {
-        let Some(path) = std::env::var_os("DJSUGAR_TRACK").map(std::path::PathBuf::from) else { return };
-        crate::models::install();
-        let l = write(&path, std::sync::Arc::new(|_| ())).unwrap();
-        println!("{}", lrc::to_lrc(&l.lines));
-        assert!(l.lines.len() > 4 && !l.untimed());
-    }
-
     #[test]
     fn video_names_become_song_names() {
         let greek = names("Katerina Lioliou", "Κατερίνα Λιόλιου - Λογαριασμός - Official Music Video");

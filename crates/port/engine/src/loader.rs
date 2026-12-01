@@ -403,18 +403,10 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
     Some(t)
 }
 
-/// Separates `audio` into stems with Spleeter in the background (see [`separation::separate_fast`]), then with
-/// SCNet into the cache ([`separation::separate_high`]), one track at a time, stopping if the deck loads another.
-fn separate_on_load(
-    shared: &Arc<Shared>,
-    deck: usize,
-    generation: u64,
-    audio: Arc<Audio>,
-    from: usize,
-    path: Option<std::path::PathBuf>,
-) {
+/// Separates `audio` into stems with Spleeter in the background (see [`separation::separate_fast`]), one track at a
+/// time, stopping if the deck loads another.
+fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: Arc<Audio>, from: usize) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    static CLEANER: Mutex<()> = Mutex::new(());
     let shared = shared.clone();
     let spawned = std::thread::Builder::new().name(format!("stems-deck-{}", deck + 1)).spawn(move || {
         // Separating gives way to the sound and the screen; the threads it starts take the same priority.
@@ -426,15 +418,6 @@ fn separate_on_load(
         }
         if let Err(e) = separation::separate_fast(&audio, from, latest) {
             crate::note(&format!("no stems on load: {e}"));
-        }
-        drop(_turn);
-        // The cleaner stems wait their turn apart, so they never hold up another deck's quick ones.
-        let Some(path) = path.filter(|_| separation::high_in_background()) else { return };
-        let _turn = CLEANER.lock().unwrap_or_else(|e| e.into_inner());
-        if latest() {
-            if let Err(e) = separation::separate_high(&path, &audio, latest) {
-                crate::note(&format!("no clean stems: {e}"));
-            }
         }
     });
     if let Err(e) = spawned {
@@ -603,7 +586,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         // A file without stems is separated now, from the cue point.
         if separation::on_load() && path.is_some_and(|p| stems::find(p).is_none()) {
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
-            separate_on_load(shared, deck, generation, audio.clone(), from, path.map(std::path::Path::to_path_buf));
+            separate_on_load(shared, deck, generation, audio.clone(), from);
         }
         if let Some(a) = analyser.as_mut() {
             // The last, partial chunk only appears once decoding is done.

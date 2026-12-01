@@ -23,10 +23,11 @@ def libs(url):
 
 dirs = sorted(glob.glob("dist/npu-v*"))
 if not dirs:
-    raise SystemExit("nothing compiled")
+    print("nothing compiled")
+    raise SystemExit(0)
 runtime = libs(ORT) | libs(QNN)
 subprocess.run("gh release view npu >/dev/null 2>&1 || gh release create npu --prerelease --title 'NPU models' "
-               "--notes 'The aligner and SCNet for Snapdragon NPUs, by Hexagon generation'", shell=True, check=True)
+               "--notes 'The aligner for Snapdragon NPUs, by Hexagon generation'", shell=True, check=True)
 for d in dirs:
     hexagon = d.split("-")[-1]
     gen = hexagon.upper()
@@ -40,7 +41,8 @@ for d in dirs:
     # Parts built by an earlier run (another script) stay listed: their files are still in the release.
     listed = subprocess.run(f"gh release download npu -p npu-{hexagon}.txt -O -", shell=True, capture_output=True,
                             text=True).stdout
-    lines = [line for line in listed.splitlines() if line.split(" ")[0] not in names]
+    lines = [line for line in listed.splitlines()
+             if line.split(" ")[0] not in names and not line.startswith("scnet")]
     for n in names:
         data = open(os.path.join(d, n), "rb").read()
         lines.append(f"{n} {len(data)} {hashlib.sha256(data).hexdigest()}")

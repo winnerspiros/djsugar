@@ -2,7 +2,6 @@
 //! two of loading a track and for where a track is sung.
 
 pub mod resample;
-pub mod scnet;
 pub mod spleeter;
 pub mod stft;
 

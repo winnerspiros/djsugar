@@ -469,18 +469,6 @@ fn open_sink(path: &Path, s: &RecordSettings, rate: f64) -> io::Result<Box<dyn S
     })
 }
 
-/// Writes a stereo 16-bit FLAC file of `l` and `r`.
-pub(crate) fn write_flac(path: &Path, rate: u32, l: &[f32], r: &[f32]) -> io::Result<()> {
-    let mut sink = Box::new(FlacSink::create(path, rate, 16)?);
-    let mut buf = Vec::with_capacity(2 * FLAC_BLOCK);
-    for (a, b) in l.chunks(FLAC_BLOCK).zip(r.chunks(FLAC_BLOCK)) {
-        buf.clear();
-        buf.extend(a.iter().zip(b).flat_map(|(x, y)| [*x, *y]));
-        sink.write(&buf)?;
-    }
-    sink.finish()
-}
-
 fn to_int(s: f32, bits: u16) -> i32 {
     let full = ((1i32 << (bits - 1)) - 1) as f32;
     (s.clamp(-1.0, 1.0) * full).round() as i32

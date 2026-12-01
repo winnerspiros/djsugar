@@ -1,11 +1,11 @@
 //! Stem separation inside DJ Sugar (`crates/separation`), without Python: Spleeter whenever a track loads, so its
-//! stems are there within a second or two from where the DJ will play; then SCNet in the background, much cleaner,
-//! kept in the cache and taking over once done. Models download to [`models_dir`] when first needed ([`set_fetch`]).
+//! stems are there within a second or two from where the DJ will play. Stems already in the cache (separated
+//! earlier) take over once decoded. The model downloads to [`models_dir`] when first needed ([`set_fetch`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use djsugar_separation::{scnet, spleeter};
+use djsugar_separation::spleeter;
 
 use crate::dsp::Lr4;
 use crate::stems::{
@@ -18,14 +18,7 @@ pub const SPLEETER: &str = "spleeter-4stems.safetensors";
 
 /// Each model file and its SHA-256, as the `stem-models` release of DJ Sugar
 /// has them (`.github/workflows/stem-models.yml`).
-pub const MODELS: [(&str, &str); 2] = [
-    (SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5"),
-    (SCNET, "5312c3be6fb32144d6ff4df9f44c7ec86c31f6a51449953c402874c330adfaaf"),
-];
-/// SCNet's weights (Tong et al. 2024, MIT), from the authors' checkpoint.
-pub const SCNET: &str = "scnet-4stems.safetensors";
-/// Seconds SCNet separates at a time: what it was trained on.
-const SCNET_SEGMENT: f32 = 11.0;
+pub const MODELS: [(&str, &str); 1] = [(SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5")];
 
 /// Downloads a model file: `(name, sha256, to)`. The app sets it, so the
 /// engine itself never goes online.
@@ -83,17 +76,6 @@ pub fn model(name: &str) -> Option<PathBuf> {
 /// Stems on load); on unless the app turns it off.
 static ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Whether SCNet makes cleaner stems after Spleeter's (Settings › Analysis); on unless the app turns it off.
-static HIGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-pub fn set_high_in_background(on: bool) {
-    HIGH.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn high_in_background() -> bool {
-    HIGH.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// The most bytes of high-quality stems kept in the cache; 0 keeps all.
 static CACHE_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(DEFAULT_CACHE_LIMIT);
 
@@ -147,134 +129,11 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
     let path = model_or_fetch(SPLEETER, &MODELS)?;
     let bytes = crate::packed::read(&path)?;
     let n = Arc::new(spleeter::cpu::Net::load(&bytes)?);
-    // All the cores but two, at low priority: the decks' audio and the screen keep theirs, the rest separates.
+    // Half the cores, at low priority: the decks' audio, the screen and the rest of the phone keep theirs.
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    spleeter::cpu::set_threads(cores.saturating_sub(2).max(1));
+    spleeter::cpu::set_threads((cores / 2).max(1));
     *net = Some(n.clone());
     Ok(n)
-}
-
-/// SCNet, loaded once.
-fn scnet_net() -> Result<Arc<scnet::Net>, String> {
-    static NET: Mutex<Option<Arc<scnet::Net>>> = Mutex::new(None);
-    let mut net = NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(n) = net.as_ref() {
-        return Ok(n.clone());
-    }
-    let bytes = crate::packed::read(&model_or_fetch(SCNET, &MODELS)?)?;
-    // Its threads give way to the sound and the screen, as the one that asks does.
-    scnet::on_thread_start(|_| crate::background::lower_priority());
-    let n = Arc::new(scnet::Net::load(&bytes)?);
-    *net = Some(n.clone());
-    Ok(n)
-}
-
-/// Separates the track at `path` with SCNet into the stems cache, then gives the loaded `audio` those stems in
-/// place of Spleeter's. Does nothing if the cache has them already; stops when `keep_going` turns false.
-pub fn separate_high(path: &Path, audio: &Audio, keep_going: impl Fn() -> bool) -> Result<(), String> {
-    use crate::stems::StemSource;
-    if crate::stems::find(path).is_some() || audio.is_empty() {
-        return Ok(());
-    }
-    let dir = crate::cache::stems_dir(path).ok_or("no cache folder")?;
-    let _heavy = crate::background::heavy();
-    if !keep_going() || crate::stems::find(path).is_some() {
-        return Ok(());
-    }
-    let net = scnet_net()?;
-    let began = std::time::Instant::now();
-    let (rate, model_rate) = (audio.sample_rate, djsugar_separation::SAMPLE_RATE);
-    let resample = |x: &[f32], from, to| djsugar_separation::resample(x, from, to);
-    let [mut l, mut r] = channels(audio);
-    if rate != model_rate {
-        (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
-    }
-    let secs = l.len() as f64 / f64::from(model_rate);
-    crate::note(&format!("scnet: separating {secs:.0} s of track (loaded in {} ms)", began.elapsed().as_millis()));
-    let told = std::sync::atomic::AtomicUsize::new(0);
-    let going = |done: usize, all: usize| {
-        // A note each quarter, so a slow phone shows in the log.
-        let quarter = done * 4 / all.max(1);
-        if quarter > told.swap(quarter, std::sync::atomic::Ordering::Relaxed) && quarter < 4 {
-            crate::note(&format!("scnet: {}% in {:.0} s", quarter * 25, began.elapsed().as_secs_f64()));
-        }
-        keep_going()
-    };
-    // The stems play as each stretch is done, taking over from Spleeter's there; at another rate (YouTube's 48 kHz)
-    // brought to the track's on the way, linearly, until the whole is done and properly resampled in the cache.
-    let live = audio.stems().is_some().then(|| {
-        let mut info = default_info();
-        split_drums(&mut info);
-        Arc::new(Stems::separated(info, rate, audio.len(), Quality::High))
-    });
-    let given = live.as_ref().is_some_and(|u| audio.stems().is_some_and(|s| s.set_upgrade(u.clone())));
-    let mut low = Lr4::lowpass(rate as f64, KICK_SPLIT_HZ);
-    let mut pending: Vec<StemFrame> = Vec::with_capacity(CHUNK);
-    let mut chunk = 0;
-    let step = f64::from(model_rate) / f64::from(rate);
-    let (mut prev, mut seen, mut made) = ([[0.0f32; 2]; 4], 0usize, 0usize);
-    let done = |_: usize, parts: [[&[f32]; 2]; 4]| {
-        let Some(up) = live.as_ref().filter(|_| given) else { return };
-        for i in 0..parts[0][0].len() {
-            let cur: [[f32; 2]; 4] = std::array::from_fn(|s| [parts[s][0][i], parts[s][1][i]]);
-            if seen == 0 {
-                prev = cur;
-            }
-            // Every frame at the track's rate that falls between the last model frame and this one.
-            while made < audio.len() && made as f64 * step <= seen as f64 {
-                let f = (made as f64 * step - (seen as f64 - 1.0)).clamp(0.0, 1.0) as f32;
-                let at = |s: usize| std::array::from_fn::<f32, 2, _>(|c| prev[s][c] + (cur[s][c] - prev[s][c]) * f);
-                let (k, h) = split(&mut low, at(0));
-                pending.push([k.map(to_i16), at(1).map(to_i16), at(2).map(to_i16), at(3).map(to_i16), h.map(to_i16)]);
-                made += 1;
-                if pending.len() == CHUNK {
-                    up.fill(chunk, std::mem::replace(&mut pending, Vec::with_capacity(CHUNK)).into_boxed_slice());
-                    chunk += 1;
-                }
-            }
-            prev = cur;
-            seen += 1;
-        }
-    };
-    let Some(stems) = scnet::separate_with(&net, [&l, &r], SCNET_SEGMENT, going, done) else {
-        crate::note(&format!(
-            "scnet: stopped after {:.0} s, the deck took another track",
-            began.elapsed().as_secs_f64()
-        ));
-        return Ok(());
-    };
-    drop((l, r));
-    if let Some(up) = live.filter(|_| given) {
-        up.fill(chunk, pending.into_boxed_slice());
-        up.finish();
-    }
-    // Written aside and moved in whole, so a half-written separation is never taken for one.
-    let part = dir.with_extension("part");
-    let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
-    for (name, [sl, sr]) in scnet::STEMS.iter().zip(stems) {
-        let (sl, sr) = if rate == model_rate {
-            (sl, sr)
-        } else {
-            let fit = |x: &[f32]| -> Result<Vec<f32>, String> {
-                let mut y = resample(x, model_rate, rate)?;
-                y.resize(audio.len(), 0.0);
-                Ok(y)
-            };
-            (fit(&sl)?, fit(&sr)?)
-        };
-        crate::recorder::write_flac(&part.join(format!("{name}.flac")), rate, &sl, &sr).map_err(|e| e.to_string())?;
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&part, &dir).map_err(|e| e.to_string())?;
-    crate::note(&format!("scnet: {secs:.0} s of track separated in {:.0} s", began.elapsed().as_secs_f64()));
-    let Some(source @ StemSource::Files(_)) = crate::stems::find(path) else {
-        return Err("the separated stems went missing".into());
-    };
-    if given {
-        return Ok(());
-    }
-    crate::loader::load_stems(audio, &source, keep_going)
 }
 
 /// The track's channels, whole.
@@ -448,37 +307,4 @@ mod tests {
             assert_eq!(name, want);
         }
     }
-}
-
-/// SCNet's network on the NPU, with what is in `dir`, from its next piece: each piece it takes, else the CPU.
-/// Opened when first asked, so the memory is only taken once stems are made.
-#[cfg(target_os = "android")]
-pub(crate) fn scnet_on_npu(dir: &Path) {
-    let dir = dir.to_owned();
-    let part: OnceLock<Option<djsugar_asr::npu::Part>> = OnceLock::new();
-    let said = std::sync::atomic::AtomicBool::new(false);
-    scnet::run_elsewhere(Box::new(move |spec, frames| {
-        // Built for a whole piece ([`SCNET_SEGMENT`] s: 476 frames); a track's short last piece stays here.
-        if frames != 476 {
-            return None;
-        }
-        let part = part.get_or_init(|| {
-            djsugar_asr::npu::Part::open(&dir, "scnet.onnx")
-                .map_err(|e| crate::note(&format!("scnet: the NPU would not take it: {e}")))
-                .ok()
-        });
-        let got = part.as_ref()?.run(&[(&[1, spec.len() / frames / 4, frames, 4], spec)]);
-        match got {
-            Ok(out) => {
-                if !said.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    crate::note("scnet: separating on the NPU");
-                }
-                Some(out)
-            }
-            Err(e) => {
-                crate::note(&format!("scnet: a piece went back to the CPU: {e}"));
-                None
-            }
-        }
-    }));
 }

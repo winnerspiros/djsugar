@@ -1,6 +1,6 @@
 [package]
 name = "djsugar-asr"
-description = "Hears sung words: Qwen3-ASR and Qwen3-ForcedAligner on int8 CPU kernels"
+description = "Places sung words: Qwen3-ForcedAligner on int8 CPU kernels or the NPU"
 version.workspace = true
 edition = "2024"
 license.workspace = true
