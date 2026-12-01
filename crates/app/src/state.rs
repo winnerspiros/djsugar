@@ -482,6 +482,18 @@ struct Jog {
     speed: f64,
 }
 
+/// A deck's decoded track, as the listening for its words takes it.
+struct Heard(Arc<Track>);
+
+impl djsugar_engine::word_timing::Decoded for Heard {
+    fn frames(&self) -> &[[f32; 2]] {
+        &self.0.frames
+    }
+    fn rate(&self) -> u32 {
+        self.0.rate
+    }
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub entry: Entry,
@@ -1948,7 +1960,13 @@ impl State {
                 };
                 let phrases =
                     grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
-                Loaded { entry, track: Arc::new(t), overview, detail, grid, key, lyrics, art, skips, phrases }
+                let track = Arc::new(t);
+                if let Source::File(p) = &entry.source
+                    && !detail.is_empty()
+                {
+                    djsugar_engine::word_timing::give(p, Arc::new(Heard(track.clone())));
+                }
+                Loaded { entry, track, overview, detail, grid, key, lyrics, art, skips, phrases }
             });
             let _ = tx.send((job, loaded));
         });
