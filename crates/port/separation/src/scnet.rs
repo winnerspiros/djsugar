@@ -54,6 +54,17 @@ fn pool() -> &'static rayon::ThreadPool {
 static START: OnceLock<fn(usize)> = OnceLock::new();
 
 /// Runs `f` as each of SCNet's threads starts, e.g. to lower its priority. Only before the first separation.
+/// The network between the transforms run elsewhere (an NPU): the normalised spectrogram `[bins][frames][4]` to
+/// `[bins][frames][16]`, or None, and it runs here, for a piece it doesn't take.
+pub type Elsewhere = dyn Fn(&[f32], usize) -> Option<Vec<f32>> + Send + Sync;
+
+static ELSEWHERE: std::sync::OnceLock<Box<Elsewhere>> = std::sync::OnceLock::new();
+
+/// Runs the network with `run` from now on, wherever it takes the piece.
+pub fn run_elsewhere(run: Box<Elsewhere>) {
+    let _ = ELSEWHERE.set(run);
+}
+
 pub fn on_thread_start(f: fn(usize)) {
     let _ = START.set(f);
 }
@@ -702,20 +713,25 @@ impl Net {
         let (mean, scale) = (mean as f32, 1.0 / (1e-5 + std as f32));
         x.d.iter_mut().for_each(|v| *v = (*v - mean) * scale);
 
-        let mut skips = Vec::new();
-        for d in &self.down {
-            let rows = x.f;
-            let (out, skip, lens) = d.run(&x);
-            skips.push((skip, lens, rows));
-            x = out;
-        }
-        for (i, p) in self.paths.iter().enumerate() {
-            p.run(&mut x);
-            x = if i % 2 == 0 { along_time(&x, &mut planner) } else { back_in_time(&x, &mut planner) };
-        }
-        for u in &self.up {
-            let (skip, lens, rows) = skips.pop().expect("one skip a level");
-            x = u.run(x, &skip, lens, rows);
+        let out = STEMS.len() * DIMS[0];
+        if let Some(d) = ELSEWHERE.get().and_then(|run| run(&x.d, frames)).filter(|d| d.len() == BINS * frames * out) {
+            x = X { f: BINS, t: frames, c: out, d };
+        } else {
+            let mut skips = Vec::new();
+            for d in &self.down {
+                let rows = x.f;
+                let (out, skip, lens) = d.run(&x);
+                skips.push((skip, lens, rows));
+                x = out;
+            }
+            for (i, p) in self.paths.iter().enumerate() {
+                p.run(&mut x);
+                x = if i % 2 == 0 { along_time(&x, &mut planner) } else { back_in_time(&x, &mut planner) };
+            }
+            for u in &self.up {
+                let (skip, lens, rows) = skips.pop().expect("one skip a level");
+                x = u.run(x, &skip, lens, rows);
+            }
         }
 
         let ifft = planner.plan_fft_inverse(NFFT);

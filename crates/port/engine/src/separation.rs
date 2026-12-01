@@ -449,3 +449,36 @@ mod tests {
         }
     }
 }
+
+/// SCNet's network on the NPU, with what is in `dir`, from its next piece: each piece it takes, else the CPU.
+/// Opened when first asked, so the memory is only taken once stems are made.
+#[cfg(target_os = "android")]
+pub(crate) fn scnet_on_npu(dir: &Path) {
+    let dir = dir.to_owned();
+    let part: OnceLock<Option<djsugar_asr::npu::Part>> = OnceLock::new();
+    let said = std::sync::atomic::AtomicBool::new(false);
+    scnet::run_elsewhere(Box::new(move |spec, frames| {
+        // Built for a whole piece ([`SCNET_SEGMENT`] s: 476 frames); a track's short last piece stays here.
+        if frames != 476 {
+            return None;
+        }
+        let part = part.get_or_init(|| {
+            djsugar_asr::npu::Part::open(&dir, "scnet.onnx")
+                .map_err(|e| crate::note(&format!("scnet: the NPU would not take it: {e}")))
+                .ok()
+        });
+        let got = part.as_ref()?.run(&[(&[1, spec.len() / frames / 4, frames, 4], spec)]);
+        match got {
+            Ok(out) => {
+                if !said.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::note("scnet: separating on the NPU");
+                }
+                Some(out)
+            }
+            Err(e) => {
+                crate::note(&format!("scnet: a piece went back to the CPU: {e}"));
+                None
+            }
+        }
+    }));
+}

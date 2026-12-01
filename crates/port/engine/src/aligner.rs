@@ -209,6 +209,10 @@ static NPU: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 pub fn set_npu(dir: std::path::PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    #[cfg(target_os = "android")]
+    if dir.join("scnet.onnx").exists() {
+        crate::separation::scnet_on_npu(&dir);
+    }
     let _ = NPU.set(dir);
 }
 
@@ -401,7 +405,7 @@ pub fn write_down(
     {
         djsugar_asr::on_thread_start(crate::background::lower_priority);
         let began = std::time::Instant::now();
-        let ear = std::panic::catch_unwind(|| Recognizer::load(&recognizer, plan.threads))
+        let ear = std::panic::catch_unwind(|| Recognizer::load(&recognizer, threads()))
             .map_err(|_| "the recognizer crashed")??;
         crate::note(&format!(
             "recognizer: {ear:?} loaded in {} ms, {} pieces",

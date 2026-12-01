@@ -650,6 +650,8 @@ impl YouTube {
                             return Ok(to);
                         }
                         Err(Error::Stopped) => return Err(Error::Stopped),
+                        // Its other formats sit on the same server: the next client is asked instead.
+                        Err(Error::Unreachable) => return Err(Error::Unreachable),
                         Err(e) => last = e,
                     }
                     continue;

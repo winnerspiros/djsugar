@@ -16,7 +16,14 @@ fn get(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let mut resp = req.config().timeout_global(Some(ANSWER)).build().call().map_err(net)?;
+    // A server that takes seconds to connect to is down from here: not waited on for the whole answer.
+    let timed = req.config().timeout_connect(Some(Duration::from_secs(3))).timeout_global(Some(ANSWER)).build();
+    let mut resp = timed.call().map_err(|e| match e {
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) | ureq::Error::HostNotFound => {
+            Error::Unreachable
+        }
+        e => net(e),
+    })?;
     let status = resp.status().as_u16();
     if status >= 400 {
         return Err(Error::Status(status));

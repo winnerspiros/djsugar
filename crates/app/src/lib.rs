@@ -70,7 +70,7 @@ impl Ui {
         log::set(state.settings.on(settings::Opt::Log));
         models::ready(state.settings.on(settings::Opt::Stems), state.settings.on(settings::Opt::LyricsByEar));
         #[cfg(target_os = "android")]
-        if state.settings.on(settings::Opt::LyricsByEar) {
+        if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
             models::npu();
         }
         state.scan();
