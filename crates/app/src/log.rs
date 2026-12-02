@@ -15,11 +15,13 @@ const LONGEST: u64 = 2 << 20;
 /// The most of the log's end that is handed to another app.
 const SENT: usize = 96 << 10;
 
-/// Where the log is kept. On a phone that is the app's own folder on shared storage, `Android/data/app.djsugar/files`,
-/// which a file manager or a computer can open.
 /// The log file's name.
 const NAME: &str = "djsugar.log";
+/// Lines noted before the settings are read, kept to start the log with: the audio output opens before then.
+static EARLY: Mutex<Option<Vec<String>>> = Mutex::new(Some(Vec::new()));
 
+/// Where the log is kept. On a phone that is the app's own folder on shared storage, `Android/data/app.djsugar/files`,
+/// which a file manager or a computer can open.
 pub fn path() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "android")]
     if let Some(dir) = crate::android::app().and_then(|a| a.external_data_path()) {
@@ -37,7 +39,10 @@ pub fn set(on: bool) {
     let mut file = FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *file = None;
     ON.store(false, Ordering::Relaxed);
-    let Some(path) = path().filter(|_| on) else { return };
+    let Some(path) = path().filter(|_| on) else {
+        EARLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        return;
+    };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -54,6 +59,10 @@ pub fn set(on: bool) {
             note(&format!("drawn by {drawn}"));
         }
     }
+    let early = EARLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    for line in early.into_iter().flatten() {
+        note(&line);
+    }
 }
 
 static DRAWN: Mutex<String> = Mutex::new(String::new());
@@ -68,6 +77,10 @@ pub fn drawn_by(about: &str) {
 /// Adds a line, when the log is on.
 pub fn note(text: &str) {
     if !on() {
+        let mut early = EARLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(lines) = early.as_mut().filter(|l| l.len() < 64) {
+            lines.push(text.to_string());
+        }
         return;
     }
     #[cfg(target_os = "android")]

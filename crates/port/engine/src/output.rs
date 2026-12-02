@@ -363,9 +363,15 @@ impl Meter {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: sched_getcpu takes nothing and only reads the caller's core.
         h.core.set(f64::from(unsafe { libc::sched_getcpu() } + 1));
-        let late = self
-            .last
-            .is_some_and(|(at, before)| start.duration_since(at).as_secs_f64() > LATE_CALLBACK * before.max(period));
+        // The phone's own path calls back in bursts, its larger buffer covering the gaps: a gap there is no near miss.
+        #[cfg(target_os = "android")]
+        let bursts = PHONE_EFFECTS.load(Ordering::Relaxed);
+        #[cfg(not(target_os = "android"))]
+        let bursts = false;
+        let late = !bursts
+            && self.last.is_some_and(|(at, before)| {
+                start.duration_since(at).as_secs_f64() > LATE_CALLBACK * before.max(period)
+            });
         self.last = Some((start, period));
         self.elapsed += period;
         if self.elapsed < HEALTH_WARMUP {
@@ -917,6 +923,10 @@ impl Outputs {
         // both): open them again too, or nothing comes in until the input
         // is picked again.
         self.configure_inputs(&setup);
+        if self.health.lost.load(Ordering::Acquire) {
+            // Still refused; tried again in a while.
+            return None;
+        }
         Some(if std::mem::take(&mut self.lost_reported) {
             format!("{label} is back.")
         } else {
@@ -965,6 +975,12 @@ impl Outputs {
             crate::note(&format!("audio output unavailable ({e}); running without sound"));
             self.streams.clear();
             self.timer = Some(self.start_timer());
+            // A phone can refuse the output for a moment, as while another app lets go of it: keep trying.
+            if !no_audio() {
+                self.health.lost.store(true, Ordering::Release);
+                self.lost_reported = true;
+                self.retry_at = Some(Instant::now() + RETRY);
+            }
             self.main_status = if no_audio() { "No audio output".into() } else { e };
             for s in &mut self.route_status {
                 if s.is_empty() || !s.contains("unavailable") {
@@ -1748,7 +1764,9 @@ mod hint {
     unsafe impl Send for Hint {}
 
     pub(super) fn told(hint: &mut Hint, period: f64, took: Duration) {
-        let period_ns = (period * 1e9) as i64;
+        // Asked to finish in a third of the period, the system raises the clock before a busy callback, preempted
+        // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
+        let period_ns = (period * 1e9 / 3.0) as i64;
         if let Hint::Unasked = hint {
             *hint = open(period_ns);
         }

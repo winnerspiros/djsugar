@@ -99,11 +99,11 @@ pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 pub const OPTIONS: [Spec; 42] = [
     Spec {
         opt: Opt::RateRange,
-        key: "rate_range",
+        key: "tempo_range",
         title: "Tempo fader range",
         detail: "How far the tempo fader changes the speed, either way.",
         kind: Kind::Menu(&RATE_NAMES),
-        default: 2,
+        default: 4,
     },
     Spec {
         opt: Opt::TempoUp,

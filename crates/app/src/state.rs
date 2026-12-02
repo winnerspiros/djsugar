@@ -132,6 +132,8 @@ pub enum Target {
     PrefPad(u8, u8),
     /// The dot beside a deck's tempo fader: glides the tempo back to the track's own.
     RateHome(usize),
+    /// Plays the sound picked for the pad, to hear it.
+    PickerPreview,
     /// One of the sample picker's tabs.
     PickerTab(u8),
     /// A deck's effect slot, picked from the settings.
@@ -3122,6 +3124,11 @@ impl State {
         }
     }
 
+    /// Says that a change takes effect once the app starts again, as the audio output only opens at the start.
+    fn restart_note(&mut self) {
+        self.toast = Some(("Restart DJ Sugar for this to take effect".into(), std::time::Instant::now()));
+    }
+
     fn prefs_scroll_by(&mut self, dy: f32) {
         self.prefs_scroll = (self.prefs_scroll + dy).clamp(0.0, self.prefs_max);
     }
@@ -3131,6 +3138,7 @@ impl State {
         use crate::settings::Opt;
         self.settings.set(o, v);
         match o {
+            Opt::SampleRate | Opt::Buffer | Opt::LowLatency => self.restart_note(),
             Opt::RateRange => {
                 for d in 0..self.decks.len() {
                     let r = f64::from(self.decks[d].rate) * self.settings.rate_range();
@@ -3259,7 +3267,7 @@ impl State {
             self.pads[d % 2][p] = i;
             crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
         }
-        self.sample(i);
+        self.ready_sample(i);
     }
 
     /// Asks the system for a sound file to cut a pad's sound from.
@@ -3361,6 +3369,13 @@ impl State {
         match self.samples.get(i).cloned().flatten() {
             Some(_) => self.play_sample(i),
             None => self.load(Job::Sample(i, true), i),
+        }
+    }
+
+    /// Readies a sound to play from its pad without playing it, as a pick in the picker does.
+    fn ready_sample(&mut self, i: usize) {
+        if i < SAMPLES.len() && self.samples.get(i).is_some_and(Option::is_none) {
+            self.load(Job::Sample(i, false), i);
         }
     }
 
@@ -3929,6 +3944,11 @@ impl State {
                     self.glide[d] = Some((self.decks[d].rate, std::time::Instant::now()));
                 }
             }
+            Target::PickerPreview => {
+                if let Some((d, p)) = self.picker {
+                    self.sample(self.pads[d % 2][p]);
+                }
+            }
             Target::PickerTab(t) => {
                 self.picker_tab = usize::from(t);
                 self.picker_scroll = 0.0;
@@ -3944,8 +3964,11 @@ impl State {
             }
             Target::Output(i) => {
                 let name = self.outputs.as_ref().and_then(|o| o.get(usize::from(i).checked_sub(1)?).cloned());
+                let before = crate::settings::output_device();
                 crate::settings::set_output_device(name.as_deref().unwrap_or_default());
-                self.status = Some("Output device set for the next start".into());
+                if before != name.unwrap_or_default() {
+                    self.restart_note();
+                }
             }
             Target::Rescan => {
                 self.app_menu = false;
@@ -4447,7 +4470,7 @@ impl State {
                         shown.get(row * g.cols + col).filter(|_| d.last.0 >= r.x && y >= r.y && col < g.cols)
                     {
                         self.pads[deck % 2][pad] = i;
-                        self.sample(i);
+                        self.ready_sample(i);
                         crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
                     }
                 }

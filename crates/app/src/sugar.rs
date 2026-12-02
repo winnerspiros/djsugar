@@ -2542,10 +2542,6 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     let foot = Rect::new(r.x + 8.0, r.y + r.h - 34.0, r.w - 16.0, 26.0);
     let list = Rect::new(r.x + 8.0, r.y + 38.0, r.w - 16.0, r.h - 80.0);
-    if s.cut.is_some() {
-        cut(p, s, list, foot, DECK[d]);
-        return;
-    }
     let taking = s.take.as_ref().map(|t| t.seconds());
     let label = taking.map_or_else(|| "RECORD".to_string(), |t| format!("STOP {}:{:02}", t as u32 / 60, t as u32 % 60));
     button(p, s, Rect::new(foot.x, foot.y, 104.0, foot.h), &label, taking.is_some(), DECK[1], Target::SoundRec);
@@ -2553,8 +2549,11 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         let label = if s.choosing { "OPENING" } else { "IMPORT" };
         button(p, s, Rect::new(foot.x + 112.0, foot.y, 88.0, foot.h), label, s.choosing, DECK[d], Target::SoundImport);
     }
+    if taking.is_none() {
+        button(p, s, Rect::new(foot.x + 208.0, foot.y, 88.0, foot.h), "PREVIEW", false, DECK[d], Target::PickerPreview);
+    }
     if s.picked_sound().is_some() && taking.is_none() {
-        button(p, s, Rect::new(foot.x + 208.0, foot.y, 72.0, foot.h), "TRIM", false, DECK[d], Target::CutOpen);
+        button(p, s, Rect::new(foot.x + 304.0, foot.y, 72.0, foot.h), "TRIM", false, DECK[d], Target::CutOpen);
     }
     let tabs = Rect::new(list.x, list.y, list.w, 30.0);
     let mut tx = tabs.x;
@@ -2629,36 +2628,48 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         let ty = list.y + (list.h - th) * (s.picker_scroll / (total - list.h)).min(1.0);
         p.rect(r.x + r.w - 6.0, ty, 3.0, th, 1.5, fade(GREY, 0x80));
     }
+    if s.cut.is_some() {
+        cut(p, s, w, h, DECK[d]);
+    }
 }
 
 /// The sound being cut, in the picker: its outline with the chosen part lit, and what to do with the part.
-fn cut(p: &mut Painter, s: &mut State, area: Rect, foot: Rect, colour: u32) {
+fn cut(p: &mut Painter, s: &mut State, w: f32, h: f32, colour: u32) {
     let Some(c) = &s.cut else { return };
     let (from, to, len) = (c.from, c.to, c.seconds());
-    let says = format!("{}   {:.2} s to {:.2} s of {:.2} s", c.name, from * len, to * len, len);
-    p.text_in(area.x + 4.0, area.y + 14.0, area.w - 8.0, SMALL, &says);
-    let wave = Rect::new(area.x, area.y + 24.0, area.w, (area.h - 28.0).min(260.0));
-    p.rect(wave.x, wave.y, wave.w, wave.h, 0.0, theme::WELL);
-    let bars = (wave.w / 2.0) as usize;
+    let (name, outline) = (c.name.clone(), c.outline.clone());
+    p.layer();
+    p.rect(0.0, 0.0, w, h, 0.0, fade(rgb(0x000000), 0x90));
+    let screen = Rect::new(0.0, 0.0, w, h);
+    hit(s, screen, Target::Picker);
+    // A small card in the middle: the sound as a strip of bars, the part kept framed over it.
+    let cw = (w - 40.0).min(560.0);
+    let card = Rect::new((w - cw) * 0.5, (h - 230.0).max(0.0) * 0.5, cw, 230.0);
+    p.outlined(card.x, card.y, card.w, card.h, 16.0, theme::RAISED, 1.0, theme::BORDER);
+    hit(s, card, Target::Picker);
+    p.text_in(card.x + 18.0, card.y + 28.0, card.w - 36.0, TAB, &name);
+    let mmss = |t: f32| format!("{}:{:04.1}", t as u32 / 60, t % 60.0);
+    let kept = format!("{}  –  {}   ·   {:.1} s", mmss(from * len), mmss(to * len), (to - from) * len);
+    p.text(card.x + 18.0, card.y + 48.0, Style { colour: GREY, ..SMALL }, &kept);
+    let wave = Rect::new(card.x + 18.0, card.y + 66.0, card.w - 36.0, 84.0);
+    let bars = (wave.w / 5.0) as usize;
     for i in 0..bars {
-        let at = i as f32 / bars as f32;
-        let v = c.outline.get((at * c.outline.len() as f32) as usize).copied().unwrap_or(0.0);
-        let bh = (v * (wave.h - 12.0)).max(1.0);
+        let at = (i as f32 + 0.5) / bars as f32;
+        let v = outline.get((at * outline.len() as f32) as usize).copied().unwrap_or(0.0);
+        let bh = (v * (wave.h - 16.0)).max(3.0);
         let lit = at >= from && at < to;
-        p.rect(wave.x + i as f32 * 2.0, wave.y + (wave.h - bh) * 0.5, 1.0, bh, 0.0, if lit { colour } else { GREY });
+        let x = wave.x + i as f32 * 5.0;
+        p.rect(x, wave.y + (wave.h - bh) * 0.5, 3.0, bh, 1.5, if lit { TEXT } else { fade(GREY, 0x70) });
     }
     let (x0, x1) = (wave.x + from * wave.w, wave.x + to * wave.w);
-    p.rect(x0, wave.y, x1 - x0, wave.h, 0.0, fade(colour, 0x20));
-    for x in [x0, x1 - 2.0] {
-        p.rect(x, wave.y, 2.0, wave.h, 0.0, ACCENT);
-        p.rect(x - 6.0, wave.y + wave.h * 0.5 - 22.0, 14.0, 44.0, 4.0, ACCENT);
-    }
+    p.outlined(x0, wave.y, (x1 - x0).max(6.0), wave.h, 10.0, fade(colour, 0x28), 3.0, colour);
     hit(s, wave, Target::Cut);
-    // Right under the outline, where the hand already is, on a screen taller than the outline.
-    let foot = Rect::new(foot.x, foot.y.min(wave.y + wave.h + 10.0), foot.w, foot.h);
-    button(p, s, Rect::new(foot.x, foot.y, 72.0, foot.h), "PLAY", false, colour, Target::CutPlay);
-    button(p, s, Rect::new(foot.x + 80.0, foot.y, 72.0, foot.h), "SAVE", true, colour, Target::CutSave);
-    button(p, s, Rect::new(foot.x + 160.0, foot.y, 72.0, foot.h), "CANCEL", false, colour, Target::CutClose);
+    let row = card.y + card.h - 50.0;
+    let bw = (card.w - 36.0 - 16.0) / 3.0;
+    let at = |k: f32| Rect::new(card.x + 18.0 + k * (bw + 8.0), row, bw, 34.0);
+    button(p, s, at(0.0), "PLAY", false, colour, Target::CutPlay);
+    button(p, s, at(1.0), "CANCEL", false, colour, Target::CutClose);
+    button(p, s, at(2.0), "SAVE", true, colour, Target::CutSave);
 }
 
 pub const HUB_ROW: f32 = 44.0;
