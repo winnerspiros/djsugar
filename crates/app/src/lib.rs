@@ -54,6 +54,9 @@ pub struct Ui {
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
+    /// Tells the scheduler each frame's work and when it is due, so the clock is not let sink below what the frames
+    /// need: left to judge the UI thread light, the phone ran it at its slowest speed and frames came late.
+    hint: djsugar_engine::hint::Hint,
 }
 
 /// The mini player's window, in points.
@@ -95,6 +98,7 @@ impl Ui {
             frame_work: Default::default(),
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
+            hint: djsugar_engine::hint::Hint::default(),
         }
     }
 
@@ -147,6 +151,8 @@ impl Ui {
         renderer.render(&mut self.painter, 0);
         self.frame_work.0 += painted - began;
         self.frame_work.1 += painted.elapsed();
+        // A third of the time to the next frame, as asked of the audio: the clock rises before a busy frame is late.
+        self.hint.told(self.frame_gap() / 3, began.elapsed());
     }
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {

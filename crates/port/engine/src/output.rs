@@ -328,8 +328,7 @@ struct Meter {
     elapsed: f64,
     last: Option<(Instant, f64)>,
     worst: f64,
-    #[cfg(target_os = "android")]
-    hint: hint::Hint,
+    hint: crate::hint::Hint,
     window: f64,
     overload_left: f64,
 }
@@ -343,8 +342,7 @@ impl Meter {
             worst: 0.0,
             window: HEALTH_WINDOW,
             overload_left: 0.0,
-            #[cfg(target_os = "android")]
-            hint: hint::Hint::default(),
+            hint: crate::hint::Hint::default(),
         }
     }
 
@@ -358,8 +356,9 @@ impl Meter {
         h.calls.set(h.calls.get() + 1.0);
         h.made_us.set(h.made_us.get() + (period * 1e6).round());
         h.busy_us.set(h.busy_us.get() + took.as_micros() as f64);
-        #[cfg(target_os = "android")]
-        hint::told(&mut self.hint, period, took);
+        // Asked to finish in a third of the period, the system raises the clock before a busy callback, preempted
+        // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
+        self.hint.told(Duration::from_secs_f64(period / 3.0), took);
         #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: sched_getcpu takes nothing and only reads the caller's core.
         h.core.set(f64::from(unsafe { libc::sched_getcpu() } + 1));
@@ -1732,89 +1731,6 @@ mod tests {
         assert!(health.lost.load(Ordering::Acquire));
         health.stream_error(&ErrorKind::RealtimeDenied.into());
         assert!(health.realtime_denied.load(Ordering::Relaxed));
-    }
-}
-
-/// Android's performance hints (13 and later): the audio thread says how long each callback may take and how long
-/// it took, and the scheduler picks its core and speed to make it, rather than judging it light by its sleeps.
-#[cfg(target_os = "android")]
-mod hint {
-    use std::ffi::c_void;
-    use std::time::Duration;
-
-    type Manager = unsafe extern "C" fn() -> *mut c_void;
-    type Create = unsafe extern "C" fn(*mut c_void, *const i32, usize, i64) -> *mut c_void;
-    type Target = unsafe extern "C" fn(*mut c_void, i64) -> i32;
-    type Report = unsafe extern "C" fn(*mut c_void, i64) -> i32;
-
-    #[derive(Default)]
-    pub(super) enum Hint {
-        #[default]
-        Unasked,
-        None,
-        Session {
-            session: *mut c_void,
-            target: Target,
-            report: Report,
-            period: i64,
-        },
-    }
-
-    // SAFETY: the session lives in the one callback that made it, moved there with the meter before first use.
-    unsafe impl Send for Hint {}
-
-    pub(super) fn told(hint: &mut Hint, period: f64, took: Duration) {
-        // Asked to finish in a third of the period, the system raises the clock before a busy callback, preempted
-        // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
-        let period_ns = (period * 1e9 / 3.0) as i64;
-        if let Hint::Unasked = hint {
-            *hint = open(period_ns);
-        }
-        if let Hint::Session { session, target, report, period } = hint {
-            // SAFETY: the session and functions came from libandroid for this thread, and are used on it alone.
-            unsafe {
-                if *period != period_ns {
-                    target(*session, period_ns);
-                    *period = period_ns;
-                }
-                report(*session, took.as_nanos() as i64);
-            }
-        }
-    }
-
-    fn open(period: i64) -> Hint {
-        // SAFETY: libandroid is always present; each symbol is checked before it is called with its NDK signature.
-        unsafe {
-            let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
-            if lib.is_null() {
-                return Hint::None;
-            }
-            let [manager, create, target, report] = [
-                c"APerformanceHint_getManager",
-                c"APerformanceHint_createSession",
-                c"APerformanceHint_updateTargetWorkDuration",
-                c"APerformanceHint_reportActualWorkDuration",
-            ]
-            .map(|name| libc::dlsym(lib, name.as_ptr()));
-            if [manager, create, target, report].iter().any(|f| f.is_null()) {
-                return Hint::None;
-            }
-            let manager = std::mem::transmute::<*mut c_void, Manager>(manager)();
-            if manager.is_null() {
-                return Hint::None;
-            }
-            let tid = libc::gettid();
-            let session = std::mem::transmute::<*mut c_void, Create>(create)(manager, &tid, 1, period);
-            if session.is_null() {
-                return Hint::None;
-            }
-            Hint::Session {
-                session,
-                target: std::mem::transmute::<*mut c_void, Target>(target),
-                report: std::mem::transmute::<*mut c_void, Report>(report),
-                period,
-            }
-        }
     }
 }
 

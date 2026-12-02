@@ -27,6 +27,7 @@ pub mod groove_dice;
 pub mod groove_fills;
 pub mod groove_pads;
 pub mod growing;
+pub mod hint;
 pub mod import;
 pub mod inputs;
 pub mod round_trip;
