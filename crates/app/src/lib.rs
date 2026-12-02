@@ -59,6 +59,9 @@ pub struct Ui {
     hint: djsugar_engine::hint::Hint,
 }
 
+/// The time a frame is asked to be laid out and handed to the GPU in, told to the scheduler.
+const FRAME_TARGET: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// The mini player's window, in points.
 const MINI: (f32, f32) = (400.0, 150.0);
 
@@ -151,8 +154,9 @@ impl Ui {
         renderer.render(&mut self.painter, 0);
         self.frame_work.0 += painted - began;
         self.frame_work.1 += painted.elapsed();
-        // A third of the time to the next frame, as asked of the audio: the clock rises before a busy frame is late.
-        self.hint.told(self.frame_gap() / 3, began.elapsed());
+        // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
+        // phone let the clock sink to its slowest while a deck played, and each frame took three times as long.
+        self.hint.told(FRAME_TARGET.min(self.frame_gap() / 3), began.elapsed());
     }
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {
