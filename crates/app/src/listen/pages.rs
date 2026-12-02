@@ -3,17 +3,18 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
+use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf, TUBE};
 use super::glass::{self, BLACK, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{BOUNCE, SNAP, key};
-use super::{INK, K_CARD, K_PRESS, K_TILE, SCROLL_HOME, backdrop, cover, press, round, touch};
-use crate::state::{LISTEN_LIBRARY, Shelf, State, Target};
+use super::{INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_SEARCH, backdrop, cover, press, round, touch};
+use crate::state::{LISTEN_SEARCH, State, Target};
 use crate::sugar::{fade, hit};
 
 /// The name of the list hearts go to.
 pub const LIKED: &str = "Liked";
 
 /// A pill with a mark and a word, filled white when bold; `n` tells its spring from the others'. Returns its width.
-fn pill(
+pub(super) fn pill(
     p: &mut Painter,
     s: &mut State,
     (x, y): (f32, f32),
@@ -21,17 +22,17 @@ fn pill(
     n: u32,
     t: Target,
 ) -> f32 {
-    let st = Style::new(13.0, Weight::Bold, if bold { INK } else { TEXT });
-    let w = p.text_width(st, label) + 46.0;
-    let r = glass::scaled(Rect::new(x, y, w, 36.0), press(s, key(K_PRESS, n), t));
+    let st = Style::new(14.5, Weight::Bold, if bold { INK } else { TEXT });
+    let w = p.text_width(st, label) + 52.0;
+    let r = glass::scaled(Rect::new(x, y, w, 42.0), press(s, key(K_PRESS, n), t));
     if bold {
         p.rect(r.x, r.y, r.w, r.h, r.h * 0.5, WHITE);
     } else {
         glass::film(p, r, r.h * 0.5, 0x1e, 1.0);
     }
-    mark(p, m, (r.x + 19.0, r.y + r.h * 0.5), 6.5, st.colour);
-    p.text(r.x + 33.0, r.y + r.h * 0.5 + 4.5, st, label);
-    touch(s, Rect::new(x, y, w, 36.0), t);
+    mark(p, m, (r.x + 21.0, r.y + r.h * 0.5), 7.5, st.colour);
+    p.text(r.x + 37.0, r.y + r.h * 0.5 + 5.0, st, label);
+    touch(s, Rect::new(x, y, w, 42.0), t);
     w
 }
 
@@ -61,7 +62,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
     let top = r.y - s.listen.scroll[SCROLL_HOME].at + rise;
     let mut y = top + 16.0;
-    p.text(x, y + 30.0, Style::new(30.0, Weight::Bold, TEXT), "Listen");
+    p.text(x, y + 34.0, Style::new(34.0, Weight::Bold, TEXT), "Listen");
     let songs = match s.shown.len() {
         1 => "1 song".to_string(),
         n => format!("{n} songs"),
@@ -71,24 +72,24 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         1 => " \u{b7} 1 list".to_string(),
         n => format!(" \u{b7} {n} lists"),
     };
-    p.text(x, y + 52.0, Style::new(13.0, Weight::Regular, SOFT), &format!("{songs}{lists}"));
-    let find = (x + w - 21.0, y + 26.0);
-    round(p, s, find, 21.0, 0x20, key(K_PRESS, 40), Target::ListenTab(LISTEN_LIBRARY));
-    mark(p, Mark::Search, find, 8.0, TEXT);
-    y += 72.0;
+    p.text(x, y + 58.0, Style::new(14.5, Weight::Regular, SOFT), &format!("{songs}{lists}"));
+    let find = (x + w - 24.0, y + 30.0);
+    round(p, s, find, 24.0, 0x20, key(K_PRESS, 40), Target::ListenTab(LISTEN_SEARCH));
+    mark(p, Mark::Search, find, 9.5, TEXT);
+    y += 80.0;
     let mut cx = x;
     cx += pill(p, s, (cx, y), (Mark::Play, "Play all", true), 41, Target::ListenAll) + 8.0;
     cx += pill(p, s, (cx, y), (Mark::Shuffle, "Shuffle", false), 42, Target::ListenShuffleAll) + 8.0;
     if let Some(n) = s.playlists.iter().position(|l| l.0 == LIKED)
         && cx + 110.0 < x + w
     {
-        pill(p, s, (cx, y), (Mark::HeartFull, LIKED, false), 43, Target::Shelf(Shelf::Playlist(n)));
+        pill(p, s, (cx, y), (Mark::HeartFull, LIKED, false), 43, Target::Shelf(crate::state::Shelf::Playlist(n)));
     }
-    y += 58.0;
+    y += 66.0;
     // The dial: the songs last played, then the library's own, three rows of them.
-    let head = Style::new(18.0, Weight::Bold, TEXT);
-    let gap = 10.0;
-    let cols = (((w + gap) / (132.0 + gap)).floor() as usize).clamp(3, 7);
+    let head = Style::new(21.0, Weight::Bold, TEXT);
+    let gap = 12.0;
+    let cols = (((w + gap) / (168.0 + gap)).floor() as usize).clamp(2, 6);
     let mut dial: Vec<u32> = Vec::with_capacity(cols * 3);
     for &i in s.history.iter().chain(&s.shown) {
         if dial.len() == cols * 3 {
@@ -101,58 +102,40 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let side = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     let mut names = Vec::with_capacity(dial.len());
     if !dial.is_empty() {
-        p.text(x, y + 16.0, head, if s.history.is_empty() { "Start here" } else { "Jump back in" });
-        y += 30.0;
+        p.text(x, y + 18.0, head, if s.history.is_empty() { "Start here" } else { "Jump back in" });
+        y += 34.0;
         for (n, &i) in dial.iter().enumerate() {
-            let t = Target::ListenSong(i);
+            let t = Target::ListenPick(i);
             let cell =
                 Rect::new(x + (n % cols) as f32 * (side + gap), y + (n / cols) as f32 * (side + gap), side, side);
             let size =
                 s.listen.springs.from(key(K_TILE, n as u32), 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
             let tile = glass::scaled(cell, size);
-            cover(p, s, i, tile, 14.0);
+            cover(p, s, i, tile, 18.0);
             names.push((tile, i));
             if cell.y + cell.h * 0.5 < r.y + r.h - foot {
                 touch(s, cell, t);
             }
         }
-        y += dial.len().div_ceil(cols) as f32 * (side + gap) + 18.0;
+        y += dial.len().div_ceil(cols) as f32 * (side + gap) + 22.0;
     }
-    let most = artists(s);
-    if !most.is_empty() {
-        p.text(x, y + 16.0, head, "Artists");
-        y += 30.0;
-        let across = if w > 620.0 { 4 } else { 2 };
-        let cw = (w - gap * (across as f32 - 1.0)) / across as f32;
-        for (n, &(i, count)) in most.iter().enumerate() {
-            let Some(e) = s.entries.get(i as usize) else { continue };
-            let name = e.artist.to_string();
-            let t = Target::ListenArtist(i);
-            let cell =
-                Rect::new(x + (n % across) as f32 * (cw + gap), y + (n / across) as f32 * (68.0 + gap), cw, 68.0);
-            let size =
-                s.listen.springs.from(key(K_CARD, n as u32), 1.0, if s.pressed(t) { 0.95 } else { 1.0 }, SNAP, 0.001);
-            let card = glass::scaled(cell, size);
-            let c = glass::named(&name);
-            p.gradient(
-                card.x,
-                card.y,
-                card.w,
-                card.h,
-                14.0,
-                mix(c, NIGHT, 0.3),
-                mix(c, NIGHT, 0.72),
-                1.0,
-                fade(WHITE, 0x1c),
-            );
-            p.text_in(card.x + 14.0, card.y + 29.0, card.w - 28.0, Style::new(15.0, Weight::Bold, TEXT), &name);
-            let songs = if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
-            p.text(card.x + 14.0, card.y + 49.0, Style::new(11.5, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
-            if cell.y + cell.h * 0.5 < r.y + r.h - foot {
-                touch(s, cell, t);
-            }
+    // What is not the library's: those followed, then what the world is playing.
+    s.listen.online.chart();
+    let shelf = Shelf { of: FOLLOWED, most: 16, seen: (r.y, r.y + r.h), low: r.y + r.h - foot };
+    for (of, name, songs) in
+        [(FOLLOWED, "Following", false), (CHART, "Trending now", true), (CHART, "Popular artists", false)]
+    {
+        let shelf = Shelf { of, most: if songs { 12 } else { shelf.most }, ..shelf };
+        let any = if songs { !s.listen.online.songs(of).is_empty() } else { !s.listen.online.artists(of).is_empty() };
+        if any {
+            y = browse::head(p, x, y, name);
+            let at = Rect::new(x, y, w, 0.0);
+            y = if songs { browse::tiles(p, s, at, shelf) } else { browse::avatars(p, s, at, shelf) } + 10.0;
         }
-        y += most.len().div_ceil(across) as f32 * (68.0 + gap);
+    }
+    if !artists(s).is_empty() {
+        p.text(x, y + 18.0, head, "In your library");
+        y = artist_cards(p, s, Rect::new(x, y + 34.0, w, r.y + r.h - foot), 0);
     }
     // Each tile's name on a shade over its cover's foot, drawn once the covers are down.
     p.layer();
@@ -163,25 +146,260 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             tile.y + tile.h * 0.45,
             tile.w,
             tile.h * 0.55,
-            14.0,
+            18.0,
             fade(BLACK, 0),
             fade(BLACK, 0xc8),
             0.0,
             0,
         );
-        p.text_in(tile.x + 9.0, tile.y + tile.h - 11.0, tile.w - 18.0, Style::new(12.5, Weight::Bold, TEXT), &e.title);
+        p.text_in(tile.x + 12.0, tile.y + tile.h - 13.0, tile.w - 24.0, Style::new(14.5, Weight::Bold, TEXT), &e.title);
     }
     s.listen.scroll[SCROLL_HOME].max = (y - top + foot + 12.0 - r.h).max(0.0);
+}
+
+/// The artists with the most songs as cards from `r`'s top, none touched below its foot; `from` tells their
+/// springs from another page's. Returns where they end.
+fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
+    const CARD: f32 = 78.0;
+    let gap = 12.0;
+    let most = artists(s);
+    let across = if r.w > 620.0 { 4 } else { 2 };
+    let cw = (r.w - gap * (across as f32 - 1.0)) / across as f32;
+    for (n, &(i, count)) in most.iter().enumerate() {
+        let Some(e) = s.entries.get(i as usize) else { continue };
+        let name = e.artist.to_string();
+        let t = Target::ListenArtist(i);
+        let cell =
+            Rect::new(r.x + (n % across) as f32 * (cw + gap), r.y + (n / across) as f32 * (CARD + gap), cw, CARD);
+        let size = s.listen.springs.from(
+            key(K_CARD, from + n as u32),
+            1.0,
+            if s.pressed(t) { 0.95 } else { 1.0 },
+            SNAP,
+            0.001,
+        );
+        let card = glass::scaled(cell, size);
+        let c = glass::named(&name);
+        p.gradient(
+            card.x,
+            card.y,
+            card.w,
+            card.h,
+            18.0,
+            mix(c, NIGHT, 0.3),
+            mix(c, NIGHT, 0.72),
+            1.0,
+            fade(WHITE, 0x1c),
+        );
+        p.text_in(card.x + 16.0, card.y + 34.0, card.w - 32.0, Style::new(16.5, Weight::Bold, TEXT), &name);
+        let songs = if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
+        p.text(card.x + 16.0, card.y + 56.0, Style::new(13.0, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
+        if cell.y + cell.h * 0.5 < r.h {
+            touch(s, cell, t);
+        }
+    }
+    r.y + most.len().div_ceil(across) as f32 * (CARD + gap)
+}
+
+/// The library's songs the words find, the best first: those whose name starts with them, then those with them
+/// in the name, then those by an artist they are in. Found again only when the words or the library change.
+fn local(s: &mut State) -> Vec<u32> {
+    let words = s.listen.words.trim().to_lowercase();
+    if s.listen.local.0 != words || s.listen.local.1 != s.entries.len() {
+        let mut found: Vec<(u8, u32)> = Vec::new();
+        if !words.is_empty() {
+            for (i, e) in s.entries.iter().enumerate().skip(crate::state::SAMPLES.len()) {
+                let title = e.title.to_lowercase();
+                let rank = if title.starts_with(&words) {
+                    0
+                } else if title.contains(&words) {
+                    1
+                } else if e.artist.to_lowercase().contains(&words) {
+                    2
+                } else {
+                    continue;
+                };
+                found.push((rank, i as u32));
+            }
+        }
+        found.sort();
+        s.listen.local = (words, s.entries.len(), found.into_iter().map(|f| f.1).collect());
+    }
+    s.listen.local.2.clone()
+}
+
+/// A song as a row of the search: what stands for its cover is drawn by the caller in the square returned.
+pub(super) fn row(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    (title, by, end): (&str, &str, &str),
+    k: u64,
+    t: Target,
+) -> Rect {
+    let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.96 } else { 1.0 }, SNAP, 0.001);
+    let r = glass::scaled(r, size);
+    if s.pressed(t) {
+        glass::film(p, r, 16.0, 0x18, 1.0);
+    }
+    let c = Rect::new(r.x + 8.0, r.y + 7.0, r.h - 14.0, r.h - 14.0);
+    let x = c.x + c.w + 14.0;
+    let ew = if end.is_empty() { 0.0 } else { p.text_width(Style::new(13.0, Weight::Regular, SOFT), end) + 14.0 };
+    let w = r.x + r.w - x - 12.0 - ew;
+    p.text_in(x, r.y + r.h * 0.5 - 3.0, w, Style::new(16.0, Weight::Semibold, TEXT), title);
+    p.text_in(x, r.y + r.h * 0.5 + 17.0, w, Style::new(13.5, Weight::Regular, SOFT), by);
+    if !end.is_empty() {
+        p.text(r.x + r.w - ew - 2.0, r.y + r.h * 0.5 + 5.0, Style::new(13.0, Weight::Regular, SOFT), end);
+    }
+    c
+}
+
+/// Search: one field for everything. With no words, the songs last played and the artists; with words, the
+/// library's songs they find, its artists, and the songs found online, each played by a tap.
+pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
+    const ROW: f32 = 68.0;
+    const HEAD: f32 = 132.0;
+    s.listen.areas[SCROLL_SEARCH] = r;
+    touch(s, r, Target::ListenScroll(SCROLL_SEARCH as u8));
+    let pad = (r.w * 0.045).clamp(16.0, 28.0);
+    let (x, w) = (r.x + pad, r.w - pad * 2.0);
+    let low = r.y + r.h - foot;
+    let top = r.y + HEAD - s.listen.scroll[SCROLL_SEARCH].at;
+    let mut y = top;
+    let head = Style::new(21.0, Weight::Bold, TEXT);
+    let seen = |y: f32| y + ROW > r.y + HEAD - 20.0 && y < r.y + r.h;
+    let reach = |y: f32| y + ROW * 0.5 > r.y + HEAD && y + ROW * 0.5 < low;
+    let songs = local(s);
+    let typed = !s.listen.words.trim().is_empty();
+    let mine: Vec<u32> = if typed {
+        songs.iter().copied().take(6).collect()
+    } else {
+        let mut last: Vec<u32> = Vec::new();
+        for &i in s.history.iter().filter(|&&i| (i as usize) < s.entries.len()) {
+            if last.len() < 6 && !last.contains(&i) {
+                last.push(i);
+            }
+        }
+        last
+    };
+    if !mine.is_empty() {
+        p.text(x, y + 18.0, head, if typed { "In your library" } else { "Played lately" });
+        y += 32.0;
+        for (n, &i) in mine.iter().enumerate() {
+            let line = Rect::new(x - 8.0, y, w + 16.0, ROW);
+            if seen(y)
+                && let Some(e) = s.entries.get(i as usize)
+            {
+                let (title, by) =
+                    (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
+                let t = Target::ListenPick(i);
+                let c = row(p, s, line, (&title, &by, ""), key(K_ROW, 500 + n as u32), t);
+                cover(p, s, i, c, 11.0);
+                if reach(y) {
+                    touch(s, line, t);
+                }
+            }
+            y += ROW;
+        }
+        y += 18.0;
+    }
+    if !typed {
+        if !artists(s).is_empty() {
+            p.text(x, y + 18.0, head, "Artists");
+            y = artist_cards(p, s, Rect::new(x, y + 34.0, w, low), 100);
+        }
+    } else {
+        // The artists of the songs found, each once, to see all of theirs.
+        let mut by: Vec<u32> = Vec::new();
+        for &i in &songs {
+            let artist = &s.entries[i as usize].artist;
+            if by.len() < 4 && !artist.is_empty() && !by.iter().any(|&b| s.entries[b as usize].artist == *artist) {
+                by.push(i);
+            }
+        }
+        if !by.is_empty() {
+            let mut cx = x;
+            for (n, &i) in by.iter().enumerate() {
+                let name = s.entries[i as usize].artist.to_string();
+                let t = Target::ListenArtist(i);
+                let st = Style::new(14.0, Weight::Bold, TEXT);
+                let cw = (p.text_width(st, &name) + 34.0).min(w);
+                if cx + cw > x + w {
+                    break;
+                }
+                let chip = glass::scaled(Rect::new(cx, y, cw, 38.0), press(s, key(K_PRESS, 60 + n as u32), t));
+                glass::film(p, chip, 19.0, 0x1e, 1.0);
+                p.text_in(chip.x + 15.0, chip.y + 24.0, chip.w - 30.0, st, &name);
+                if reach(y - 15.0) {
+                    touch(s, Rect::new(cx, y, cw, 38.0), t);
+                }
+                cx += cw + 8.0;
+            }
+            y += 38.0 + 22.0;
+        }
+        let words = s.listen.words.trim().to_owned();
+        let shelf = Shelf { of: FOUND, most: 6, seen: (r.y + HEAD - 20.0, r.y + r.h), low };
+        if !s.listen.online.found_all(&words) {
+            let dots = ".".repeat(1 + (s.listen.springs.clock * 3.0) as usize % 3);
+            p.text(x, y + 22.0, Style::new(14.5, Weight::Regular, SOFT), &format!("Looking{dots}"));
+            y += 40.0;
+        } else {
+            if !s.listen.online.found.2.is_empty() {
+                y = browse::head(p, x, y, "Artists");
+                y = browse::avatars(p, s, Rect::new(x, y, w, 0.0), shelf) + 8.0;
+            }
+            if !s.listen.online.found.1.is_empty() {
+                y = browse::head(p, x, y, "Songs");
+                y = browse::rows(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 25, ..shelf }, pal.lit) + 18.0;
+            }
+        }
+        if s.hub.found_for == words && !s.hub.found.is_empty() {
+            y = browse::head(p, x, y, "On YouTube");
+            y = browse::rows(p, s, Rect::new(x, y, w, 0.0), Shelf { of: TUBE, most: 24, ..shelf }, pal.lit);
+        }
+    }
+    s.listen.scroll[SCROLL_SEARCH].max = (y - top + HEAD + foot + 12.0 - r.h).max(0.0);
+    // The head over the rows that go under it: the page's name and the field.
+    p.layer();
+    backdrop(p, r, Rect::new(r.x, r.y, r.w, HEAD - 14.0), pal);
+    let edge = super::page_colour(r, r.y + HEAD - 14.0, pal);
+    p.gradient(r.x, r.y + HEAD - 14.0, r.w, 14.0, 0.0, edge, fade(edge, 0), 0.0, 0);
+    p.text(x, r.y + 50.0, Style::new(34.0, Weight::Bold, TEXT), "Search");
+    let field = Rect::new(x, r.y + 66.0, w, 48.0);
+    let on = s.listen.typing;
+    glass::film(p, field, 24.0, if on { 0x30 } else { 0x1e }, 1.0);
+    mark(p, Mark::Search, (field.x + 24.0, field.y + 24.0), 8.0, if on { TEXT } else { SOFT });
+    let st = Style::new(16.0, Weight::Regular, TEXT);
+    let room = field.w - 44.0 - 46.0;
+    if s.listen.words.is_empty() {
+        p.text(field.x + 44.0, field.y + 30.0, Style { colour: SOFT, ..st }, "Songs, artists, anything");
+    } else {
+        // The end of what is typed stays in sight.
+        let chars: Vec<char> = s.listen.words.chars().collect();
+        let mut from = 0;
+        while from < chars.len() && p.text_width(st, &chars[from..].iter().collect::<String>()) > room {
+            from += 1;
+        }
+        let tail: String = chars[from..].iter().collect();
+        let end = field.x + 44.0 + p.text(field.x + 44.0, field.y + 30.0, st, &tail);
+        if on {
+            p.rect(end + 2.0, field.y + 14.0, 2.0, 20.0, 1.0, pal.lit);
+        }
+        let wipe = (field.x + field.w - 24.0, field.y + 24.0);
+        round(p, s, wipe, 15.0, 0x1c, key(K_PRESS, 59), Target::ListenWipe);
+        mark(p, Mark::Close, wipe, 5.0, TEXT);
+    }
+    touch(s, Rect::new(field.x, field.y, field.w - 46.0, field.h), Target::ListenField);
 }
 
 /// The library: its name and the search over a list of songs, each with its cover, the one playing lit. A tap
 /// plays a song; held, its menu opens, as in the DJ's library.
 pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
-    const ROW: f32 = 60.0;
+    const ROW: f32 = 68.0;
     /// The strip the rows start under, as the DJ's library has its column heads: how many songs, and playing them.
     const STRIP: f32 = 30.0;
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
-    let search = Rect::new(r.x + pad, r.y + 56.0, r.w - pad * 2.0, 38.0);
+    let search = Rect::new(r.x + pad, r.y + 64.0, r.w - pad * 2.0, 42.0);
     let list = Rect::new(r.x, search.y + search.h + 8.0, r.w, r.y + r.h - foot - search.y - search.h - 8.0);
     s.row_h = ROW;
     s.library = list;
@@ -201,14 +419,14 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         if lit {
             glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
         }
-        cover(p, s, i, Rect::new(r.x + pad, y + 8.0, ROW - 16.0, ROW - 16.0), 9.0);
+        cover(p, s, i, Rect::new(r.x + pad, y + 8.0, ROW - 16.0, ROW - 16.0), 11.0);
         let Some(e) = s.entries.get(i as usize) else { continue };
         let x = r.x + pad + ROW - 4.0;
         let w = r.x + r.w - x - pad - if lit { 30.0 } else { 0.0 };
         let ink = if lit { mix(pal.lit, WHITE, 0.3) } else { TEXT };
-        p.text_in(x, y + 26.0, w, Style::new(14.5, Weight::Semibold, ink), &e.title);
+        p.text_in(x, y + 30.0, w, Style::new(16.0, Weight::Semibold, ink), &e.title);
         let by = if e.artist.is_empty() { &e.folder } else { &e.artist };
-        p.text_in(x, y + 44.0, w, Style::new(12.0, Weight::Regular, SOFT), by);
+        p.text_in(x, y + 50.0, w, Style::new(13.5, Weight::Regular, SOFT), by);
         if lit {
             glass::bars(p, (r.x + r.w - pad - 12.0, y + ROW * 0.5), clock, on, pal.lit);
         }
@@ -227,7 +445,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         0.0,
         0,
     );
-    p.text(r.x + pad, r.y + 38.0, Style::new(26.0, Weight::Bold, TEXT), "Library");
+    p.text(r.x + pad, r.y + 46.0, Style::new(34.0, Weight::Bold, TEXT), "Library");
     crate::sugar::search_box(p, s, search);
     let count = match s.shown.len() {
         1 => "1 song".to_string(),

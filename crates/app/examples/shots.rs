@@ -623,9 +623,37 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     if sheet && !ui.tap("ListenClose") {
         faults.push(format!("{name}: the song playing cannot be sent back down"));
     }
+    // What plays next lies over the way down, so that may take a second tap.
+    for _ in 0..3 {
+        settle(ui, r);
+        if !ui.tap("ListenClose") {
+            break;
+        }
+    }
     ui.tap("ListenToggle");
+    // The search: bare, then with a word the library has songs for.
+    ui.tap("ListenTab(2)");
+    settle(ui, r);
+    if ui.tap("ListenField") {
+        settle(ui, r);
+        save(r, &out.join(format!("{name}-lib-search.png")));
+        ui.text("tone");
+        settle(ui, r);
+        save(r, &out.join(format!("{name}-lib-found.png")));
+        ui.tap("ListenWipe");
+    } else {
+        faults.push(format!("{name}: the player has no search"));
+    }
     ui.tap("ListenTab(0)");
     settle(ui, r);
+    save(r, &out.join(format!("{name}-lib-home.png")));
+    // An artist from the chart, when the catalogue could be reached.
+    if ui.tap("ListenWho(0, 0)") {
+        settle(ui, r);
+        save(r, &out.join(format!("{name}-lib-artist.png")));
+        ui.tap("ListenBack");
+        settle(ui, r);
+    }
 }
 
 /// Holds a library track for its menu and opens the playlist submenu.

@@ -1,0 +1,225 @@
+//! Glass that shows what lies behind it. A frame with panes is drawn into a picture of its own; where panes come,
+//! that picture is blurred by halving it four times and doubling it back twice, and the panes bend and tint the
+//! result. The finished picture is then copied to the screen.
+
+use crate::Pane;
+
+/// How often the scene is halved: a blur about thirty pixels wide.
+const HALVES: usize = 4;
+/// Which of the halved pictures the panes look through, after the smaller ones were doubled back into it.
+const SEEN: usize = 1;
+
+const PANE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Float32x4, 5 => Float32x4
+];
+
+/// A picture to draw into and to look at.
+#[derive(Debug)]
+struct Sheet {
+    view: wgpu::TextureView,
+    seen: wgpu::BindGroup,
+}
+
+/// The scene and its halved copies, for one size of window.
+#[derive(Debug)]
+struct Behind {
+    size: (u32, u32),
+    scene: Sheet,
+    halved: Vec<Sheet>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Glass {
+    format: wgpu::TextureFormat,
+    looked: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    copy: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    up: wgpu::RenderPipeline,
+    panes: wgpu::RenderPipeline,
+    instances: wgpu::Buffer,
+    behind: Option<Behind>,
+}
+
+impl Glass {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, shapes: &wgpu::BindGroupLayout) -> Self {
+        let looked = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let blur = device.create_shader_module(wgpu::include_wgsl!("blur.wgsl"));
+        let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&looked)],
+            immediate_size: 0,
+        });
+        let over = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(shapes), Some(&looked)],
+            immediate_size: 0,
+        });
+        let make = |layout: &wgpu::PipelineLayout,
+                    shader: &wgpu::ShaderModule,
+                    fragment: &str,
+                    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                    blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pane = device.create_shader_module(wgpu::include_wgsl!("glass.wgsl"));
+        let per_pane = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Pane>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &PANE_ATTRIBUTES,
+        })];
+        Self {
+            format,
+            copy: make(&whole, &blur, "copy", &[], None),
+            down: make(&whole, &blur, "down", &[], None),
+            up: make(&whole, &blur, "up", &[], None),
+            panes: make(&over, &pane, "fs", &per_pane, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
+            instances: crate::render::instance_buffer(device, 16 * size_of::<Pane>()),
+            looked,
+            sampler,
+            behind: None,
+        }
+    }
+
+    fn sheet(&self, device: &wgpu::Device, width: u32, height: u32) -> Sheet {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let seen = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.looked,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        Sheet { view, seen }
+    }
+
+    /// Makes ready for a frame with panes: the pictures at the window's size, the panes sent to the GPU. Returns
+    /// the picture the frame is to be drawn into.
+    pub(crate) fn begin(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: (u32, u32),
+        panes: &[Pane],
+    ) -> wgpu::TextureView {
+        if self.behind.as_ref().is_none_or(|b| b.size != size) {
+            let scene = self.sheet(device, size.0, size.1);
+            let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
+            self.behind = Some(Behind { size, scene, halved });
+        }
+        crate::render::upload(device, queue, &mut self.instances, bytemuck::cast_slice(panes));
+        self.behind.as_ref().map(|b| b.scene.view.clone()).expect("made above")
+    }
+
+    /// Lets go of the pictures, when a frame has no pane.
+    pub(crate) fn rest(&mut self) {
+        self.behind = None;
+    }
+
+    fn fill(encoder: &mut wgpu::CommandEncoder, to: &wgpu::TextureView, with: &wgpu::RenderPipeline, of: &Sheet) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: to,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(with);
+        pass.set_bind_group(0, &of.seen, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Blurs the scene as drawn so far, between two passes over it.
+    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(b) = &self.behind else { return };
+        let mut from = &b.scene;
+        for to in &b.halved {
+            Self::fill(encoder, &to.view, &self.down, from);
+            from = to;
+        }
+        for n in (SEEN..HALVES - 1).rev() {
+            Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1]);
+        }
+    }
+
+    /// Draws `panes` of those sent, in a pass over the scene.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, panes: std::ops::Range<u32>) {
+        let Some(b) = &self.behind else { return };
+        pass.set_pipeline(&self.panes);
+        pass.set_bind_group(1, &b.halved[SEEN].seen, &[]);
+        pass.set_vertex_buffer(0, self.instances.slice(..));
+        pass.draw(0..4, panes);
+    }
+
+    /// Copies the finished scene to the screen.
+    pub(crate) fn show(&self, encoder: &mut wgpu::CommandEncoder, screen: &wgpu::TextureView) {
+        if let Some(b) = &self.behind {
+            Self::fill(encoder, screen, &self.copy, &b.scene);
+        }
+    }
+}

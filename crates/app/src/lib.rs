@@ -26,6 +26,7 @@ mod automix;
 mod sugar;
 mod sugardeck;
 mod theme;
+mod tilt;
 mod tour;
 
 use sugar_ui::{Fonts, Painter};

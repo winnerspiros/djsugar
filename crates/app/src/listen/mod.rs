@@ -2,9 +2,12 @@
 //! the library, songs found online and the lists lie under a bar of glass; the song playing is a strip above it
 //! that opens into a page coloured by its cover. On its side, the song playing stays on the left.
 
+mod browse;
 mod glass;
+mod liquid;
 mod motion;
 mod now;
+mod online;
 mod pages;
 
 use std::collections::HashMap;
@@ -17,18 +20,19 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
 use crate::library::{Entry, Source};
-use crate::state::{Art, LISTEN_HOME, LISTEN_LIBRARY, LISTEN_LISTS, LISTEN_ONLINE, State, Target, View};
+use crate::state::{Art, LISTEN_HOME, LISTEN_LIBRARY, LISTEN_LISTS, LISTEN_SEARCH, State, Target, View};
 use crate::sugar::fade;
+pub use browse::TUBE;
 use glass::{Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
 use motion::{BOUNCE, GLIDE, SNAP, Scroll, Springs, key};
 pub use pages::LIKED;
 
 /// The glass bar of pages at the foot.
-const NAV: f32 = 58.0;
+const NAV: f32 = 66.0;
 /// The strip of the song playing, above it.
-const MINI: f32 = 60.0;
+const MINI: f32 = 68.0;
 /// The room between the bars, and under the lower one.
-const GAP: f32 = 8.0;
+const GAP: f32 = 10.0;
 /// A marks' ink on a light button.
 const INK: u32 = sugar_ui::rgb(0x111114);
 
@@ -52,18 +56,22 @@ const K_ART: u32 = 9;
 const K_HEART: u32 = 10;
 const K_PALETTE: u32 = 11;
 const K_ROW: u32 = 12;
+const K_FOUND: u32 = 13;
+const K_WHO: u32 = 14;
 
-/// The lists that move under a finger: the home page, and what plays next.
+/// The lists that move under a finger: the home page, what plays next, and what the search found.
 pub const SCROLL_HOME: usize = 0;
 pub const SCROLL_QUEUE: usize = 1;
+pub const SCROLL_SEARCH: usize = 2;
+pub const SCROLL_ARTIST: usize = 3;
 
 /// What the player keeps between frames.
 #[derive(Debug)]
 pub struct Player {
     springs: Springs,
-    pub scroll: [Scroll; 2],
+    pub scroll: [Scroll; 4],
     /// Where each of those lists was last drawn, for the wheel.
-    pub areas: [Rect; 2],
+    pub areas: [Rect; 4],
     /// The song playing has its page open over the rest.
     pub open: bool,
     /// What plays next is open.
@@ -81,14 +89,28 @@ pub struct Player {
     /// The artists with the most songs, each by one of its songs and their number, for the library as counted.
     artists: (usize, Vec<(u32, u32)>),
     bounds: Rect,
+    /// The bubbles adrift behind the pages.
+    pub liquid: liquid::Liquid,
+    /// What is shown from outside the library.
+    pub online: online::Online,
+    /// What is typed goes to the search; its words, when they last changed, and the library's songs they find.
+    pub typing: bool,
+    pub words: String,
+    typed: Option<Instant>,
+    local: (String, usize, Vec<u32>),
+    /// The song playing was picked by itself, so songs like it follow; the song they were last asked for, and
+    /// the names of those heard this way.
+    pub radio: bool,
+    pub radio_for: Option<String>,
+    pub heard: Vec<String>,
 }
 
 impl Default for Player {
     fn default() -> Self {
         Self {
             springs: Springs::default(),
-            scroll: [Scroll::default(); 2],
-            areas: [Rect::default(); 2],
+            scroll: [Scroll::default(); 4],
+            areas: [Rect::default(); 4],
             open: false,
             queue: false,
             pull: 0.0,
@@ -99,6 +121,15 @@ impl Default for Player {
             covers: Covers::default(),
             artists: (usize::MAX, Vec::new()),
             bounds: Rect::default(),
+            liquid: liquid::Liquid::default(),
+            online: online::Online::default(),
+            typing: false,
+            words: String::new(),
+            typed: None,
+            local: (String::new(), usize::MAX, Vec::new()),
+            radio: false,
+            radio_for: None,
+            heard: Vec::new(),
         }
     }
 }
@@ -106,7 +137,28 @@ impl Default for Player {
 impl Player {
     /// Whether something of the player's is still on its way, or a cover is being fetched.
     pub fn moving(&self) -> bool {
-        self.springs.moving() || self.scroll.iter().any(Scroll::moving) || self.covers.waiting > 0
+        self.springs.moving()
+            || self.scroll.iter().any(Scroll::moving)
+            || self.covers.waiting > 0
+            || self.liquid.moving()
+            || self.online.waiting()
+            || self.typed.is_some()
+    }
+
+    /// Changes the words searched for, the list they find back at its top.
+    pub fn type_words(&mut self, change: impl FnOnce(&mut String)) {
+        change(&mut self.words);
+        self.typed = Some(Instant::now());
+        self.scroll[SCROLL_SEARCH] = Scroll::default();
+    }
+
+    /// Whether the words have been left alone long enough to ask online for them; true once for each change.
+    pub fn words_rest(&mut self) -> bool {
+        let rested = self.typed.is_some_and(|t| t.elapsed().as_millis() > 450);
+        if rested {
+            self.typed = None;
+        }
+        rested && self.words.trim().chars().count() >= 2
     }
 
     /// The fingers are off: lists keep their speed, and the open page falls shut if pulled far enough.
@@ -202,6 +254,9 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let live = s.listen_live();
     let pal = palette(s, live);
+    s.listen.liquid.lean = crate::tilt::lean(shown(s));
+    let lively = live.is_some_and(|d| s.telemetry.decks[d].playing);
+    s.listen.liquid.step(dt, r, lively);
     if r.w > r.h * 1.05 {
         // On its side: the song playing on the left, the pages on the right.
         let left = (r.w * 0.42).clamp(300.0, r.h * 1.1).min(r.w - 280.0).max(r.w * 0.38);
@@ -272,36 +327,49 @@ fn backdrop(p: &mut Painter, full: Rect, part: Rect, pal: Palette) {
 /// The pages behind the bar at the foot, the song playing in a strip above it when `strip`.
 fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, strip: bool) {
     backdrop(p, r, r, pal);
+    // Light behind the page for the bubbles to bend.
+    for (x, y, size, colour) in [(0.82, 0.2, 0.5, fade(pal.glow, 0x58)), (0.1, 0.62, 0.42, fade(pal.lit, 0x34))] {
+        let d = r.w.min(r.h) * size;
+        p.glow(r.x + r.w * x - d * 0.5, r.y + r.h * y - d * 0.5, d, d, d * 0.5, d * 0.45, colour);
+    }
+    for (b, with) in s.listen.liquid.drawn() {
+        if b.at.0 + b.r > r.x && b.at.0 - b.r < r.x + r.w {
+            glass::bubble(p, b.at, b.r, pal.lit, with.map(|o| o.map(|o| (o.at, o.r))));
+        }
+    }
     let foot = NAV + GAP * 2.0 + if strip { MINI + GAP } else { 0.0 };
     let tab = match s.listen_tab {
-        t @ (LISTEN_LIBRARY | LISTEN_ONLINE | LISTEN_LISTS) => t,
+        t @ (LISTEN_LIBRARY | LISTEN_SEARCH | LISTEN_LISTS) => t,
         _ => LISTEN_HOME,
     };
     // A page arrives from a little below where it rests.
     let rise = (1.0 - s.listen.springs.from(key(K_PAGE, u32::from(tab)), 0.0, 1.0, GLIDE, 0.001)) * 18.0;
+    s.listen.online.poll();
     match tab {
+        _ if s.listen.online.page.is_some() => browse::artist(p, s, r, foot, pal),
         LISTEN_LIBRARY => pages::library(p, s, r, foot, pal),
         LISTEN_HOME => pages::home(p, s, r, foot, rise),
+        LISTEN_SEARCH => pages::search(p, s, r, foot, pal),
         _ => {
-            let head = 54.0;
-            let title = if tab == LISTEN_ONLINE { "Online" } else { "Lists" };
-            p.text(r.x + 18.0, r.y + 36.0 + rise, Style::new(26.0, Weight::Bold, TEXT), title);
-            let body = Rect::new(r.x, r.y + head, r.w, r.h - head - foot);
-            if tab == LISTEN_ONLINE {
-                crate::sugar::hub(p, s, body);
-            } else {
-                crate::sugar::sidebar(p, s, body, false);
-            }
+            let head = 62.0;
+            p.text(r.x + 20.0, r.y + 42.0 + rise, Style::new(30.0, Weight::Bold, TEXT), "Lists");
+            crate::sugar::sidebar(p, s, Rect::new(r.x, r.y + head, r.w, r.h - head - foot), false);
         }
     }
     p.layer();
     // The page sinks into the dark behind the bars.
     p.gradient(r.x, r.y + r.h - foot - 26.0, r.w, foot + 26.0, 0.0, fade(NIGHT, 0), fade(NIGHT, 0xf4), 0.0, 0);
-    let width = (r.w - 24.0).min(460.0);
+    let width = (r.w - 24.0).min(500.0);
     let x = r.x + (r.w - width) * 0.5;
     let nav = Rect::new(x, r.y + r.h - GAP - NAV, width, NAV);
+    let over = Rect::new(x, nav.y - GAP - MINI, width, MINI);
+    // Both panes before what lies on them, so they share one look at the page behind.
     if strip {
-        mini(p, s, Rect::new(x, nav.y - GAP - MINI, width, MINI), live, pal);
+        glass::pane(p, over, 22.0, pal.glow, 1.0);
+    }
+    glass::pane(p, nav, nav.h * 0.5, pal.deep, 1.0);
+    if strip {
+        mini(p, s, over, live, pal);
     }
     bar(p, s, nav, tab, pal);
 }
@@ -311,10 +379,9 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     const PAGES: [(&str, Mark, u8); 4] = [
         ("Home", Mark::Home, LISTEN_HOME),
         ("Library", Mark::Library, LISTEN_LIBRARY),
-        ("Online", Mark::Wave, LISTEN_ONLINE),
+        ("Search", Mark::Search, LISTEN_SEARCH),
         ("Lists", Mark::Queue, LISTEN_LISTS),
     ];
-    glass::pane(p, r, r.h * 0.5, pal.deep, 1.0);
     let w = (r.w - 12.0) / PAGES.len() as f32;
     let at = PAGES.iter().position(|pg| pg.2 == tab).unwrap_or(0);
     let x = s.listen.springs.px(key(K_NAV, 0), r.x + 6.0 + at as f32 * w, BOUNCE);
@@ -337,9 +404,9 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
         let on = t == tab;
         let k = press(s, key(K_PRESS, 100 + n as u32), Target::ListenTab(t));
         let ink = if on { mix(pal.lit, WHITE, 0.5) } else { SOFT };
-        mark(p, m, (b.x + b.w * 0.5, b.y + 21.0), 9.0 * k, ink);
-        let st = Style::new(10.5, if on { Weight::Bold } else { Weight::Semibold }, ink);
-        crate::theme::centred(p, Rect::new(b.x, b.y + 34.0, b.w, 16.0), st, label);
+        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k, ink);
+        let st = Style::new(11.5, if on { Weight::Bold } else { Weight::Semibold }, ink);
+        crate::theme::centred(p, Rect::new(b.x, b.y + 39.0, b.w, 17.0), st, label);
         touch(s, b, Target::ListenTab(t));
     }
 }
@@ -348,7 +415,6 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
 fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette) {
     let k = press(s, key(K_PRESS, 1), Target::ListenOpen);
     let r = glass::scaled(r, 0.97 + 0.03 * k);
-    glass::pane(p, r, 18.0, pal.glow, 1.0);
     touch(s, r, Target::ListenOpen);
     let c = Rect::new(r.x + 8.0, r.y + 8.0, r.h - 16.0, r.h - 16.0);
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
@@ -361,25 +427,25 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         None => ("Nothing playing".into(), "Pick a song to start".into(), 0.0),
     };
     match loaded.and_then(|(_, l)| l.art.as_ref()) {
-        Some(a) => a.draw(p, c, 10.0),
-        None => blank(p, c, 10.0, &title),
+        Some(a) => a.draw(p, c, 12.0),
+        None => blank(p, c, 12.0, &title),
     }
-    let tx = c.x + c.w + 12.0;
-    let tw = r.x + r.w - tx - 100.0;
-    p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(14.0, Weight::Bold, TEXT), &title);
-    p.text_in(tx, r.y + r.h * 0.5 + 14.0, tw, Style::new(12.0, Weight::Regular, SOFT), &artist);
+    let tx = c.x + c.w + 13.0;
+    let tw = r.x + r.w - tx - 112.0;
+    p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(15.5, Weight::Bold, TEXT), &title);
+    p.text_in(tx, r.y + r.h * 0.5 + 16.0, tw, Style::new(13.0, Weight::Regular, SOFT), &artist);
     // How far the song is, along the strip's foot.
     let line = Rect::new(r.x + 18.0, r.y + r.h - 3.5, r.w - 36.0, 2.0);
     p.rect(line.x, line.y, line.w, line.h, 1.0, fade(WHITE, 0x22));
     p.rect(line.x, line.y, line.w * gone, line.h, 1.0, pal.lit);
     let cy = r.y + r.h * 0.5 - 1.0;
     let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
-    let play = (r.x + r.w - 74.0, cy);
-    round(p, s, play, 20.0, 0x24, key(K_PRESS, 2), Target::ListenToggle);
-    mark(p, if on { Mark::Pause } else { Mark::Play }, (play.0 + if on { 0.0 } else { 1.0 }, cy), 8.0, TEXT);
-    let next = (r.x + r.w - 30.0, cy);
-    round(p, s, next, 20.0, 0, key(K_PRESS, 3), Target::ListenNext);
-    mark(p, Mark::Next, next, 8.0, TEXT);
+    let play = (r.x + r.w - 84.0, cy);
+    round(p, s, play, 23.0, 0x24, key(K_PRESS, 2), Target::ListenToggle);
+    mark(p, if on { Mark::Pause } else { Mark::Play }, (play.0 + if on { 0.0 } else { 1.0 }, cy), 9.5, TEXT);
+    let next = (r.x + r.w - 34.0, cy);
+    round(p, s, next, 23.0, 0, key(K_PRESS, 3), Target::ListenNext);
+    mark(p, Mark::Next, next, 9.5, TEXT);
 }
 
 /// A place to touch, unless it is off the player: a page on its way in is not yet under a finger.

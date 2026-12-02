@@ -1,0 +1,335 @@
+//! Bubbles of glass adrift behind the player's pages. They wander while music plays, run into one when they meet,
+//! give way to a finger, are cut in two by one that goes through them fast, and lean the way the phone is held.
+
+use sugar_layout::Rect;
+
+/// The most bubbles there are, and how many drift in by themselves.
+const MOST: usize = 12;
+const KEPT: usize = 6;
+/// The smallest a bubble is cut to, and the largest two grow to as one.
+const SMALL: f32 = 13.0;
+const LARGE: f32 = 58.0;
+/// How fast a finger has to go through a bubble to cut it, in points a second.
+const CUT: f32 = 620.0;
+/// How long the bubbles go on by themselves after the last thing that stirred them.
+const AWAKE: f32 = 5.0;
+/// From how far off two bubbles run into one shape, as a part of their sizes together.
+pub const JOIN: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bubble {
+    pub at: (f32, f32),
+    vel: (f32, f32),
+    pub r: f32,
+    /// The size it is growing to, and where it is in its own slow wander.
+    full: f32,
+    turn: f32,
+}
+
+/// A finger down: which, where, how fast it goes, and when it was last seen.
+type Finger = (u64, (f32, f32), (f32, f32), std::time::Duration);
+
+#[derive(Debug, Default)]
+pub struct Liquid {
+    pub bubbles: Vec<Bubble>,
+    /// The fingers down: which, where, and how fast each goes.
+    fingers: Vec<Finger>,
+    /// Which way is down for the phone, a full pull being 1.
+    pub lean: (f32, f32),
+    /// The way it has been held lately: only a turn away from that stirs the bubbles.
+    rest: (f32, f32),
+    /// The lean the bubbles last answered to, and whether the first of them have drifted in.
+    leant: (f32, f32),
+    begun: bool,
+    dice: u32,
+    /// Seconds left before the bubbles come to rest.
+    awake: f32,
+    began: Option<std::time::Instant>,
+}
+
+impl Liquid {
+    fn throw(&mut self) -> f32 {
+        // Xorshift: any order of bubbles will do, as long as it is not the same each time.
+        let mut x = if self.dice == 0 { 0x9e37_79b9 } else { self.dice };
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.dice = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    fn now(&mut self) -> std::time::Duration {
+        self.began.get_or_insert_with(std::time::Instant::now).elapsed()
+    }
+
+    /// A finger comes down or moves, at a place on the page.
+    pub fn finger(&mut self, id: u64, at: (f32, f32)) {
+        let now = self.now();
+        self.awake = AWAKE;
+        match self.fingers.iter_mut().find(|f| f.0 == id) {
+            Some(f) => {
+                let dt = (now - f.3).as_secs_f32().clamp(0.002, 0.1);
+                let fresh = ((at.0 - f.1.0) / dt, (at.1 - f.1.1) / dt);
+                f.2 = ((f.2.0 + fresh.0) * 0.5, (f.2.1 + fresh.1) * 0.5);
+                f.1 = at;
+                f.3 = now;
+            }
+            None => self.fingers.push((id, at, (0.0, 0.0), now)),
+        }
+    }
+
+    pub fn lift(&mut self, id: u64) {
+        self.fingers.retain(|f| f.0 != id);
+    }
+
+    /// A new bubble where the page was tapped; the oldest goes when there are too many.
+    pub fn blow(&mut self, at: (f32, f32)) {
+        if self.bubbles.len() >= MOST {
+            self.bubbles.remove(0);
+        }
+        let full = 18.0 + self.throw() * 16.0;
+        let turn = self.throw() * 6.3;
+        self.bubbles.push(Bubble { at, vel: (0.0, -30.0), r: 2.0, full, turn });
+        self.awake = AWAKE;
+    }
+
+    pub fn moving(&self) -> bool {
+        self.awake > 0.0 || !self.fingers.is_empty()
+    }
+
+    /// A frame of going on, within `b`. While `lively`, the bubbles wander by themselves.
+    pub fn step(&mut self, dt: f32, b: Rect, lively: bool) {
+        if b.w < 40.0 || b.h < 40.0 {
+            return;
+        }
+        while !self.begun && self.bubbles.len() < KEPT {
+            let at = (b.x + self.throw() * b.w, b.y + (0.25 + self.throw() * 0.6) * b.h);
+            self.blow(at);
+            // The first ones are there from the start.
+            if let Some(last) = self.bubbles.last_mut() {
+                last.r = last.full;
+                last.vel = (0.0, 0.0);
+            }
+        }
+        self.begun = true;
+        // Held still the phone stirs nothing; turned, it does.
+        if (self.lean.0 - self.leant.0).hypot(self.lean.1 - self.leant.1) > 0.06 {
+            self.leant = self.lean;
+            self.awake = AWAKE;
+        }
+        if !lively && !self.moving() {
+            return;
+        }
+        self.awake = (self.awake - dt).max(0.0);
+        let dt = dt.min(0.05);
+        let now = self.now();
+        // A finger that has stopped is no longer going anywhere.
+        for f in &mut self.fingers {
+            if (now - f.3).as_millis() > 80 {
+                f.2 = (0.0, 0.0);
+            }
+        }
+        let ease = 1.0 - (-dt / 2.5).exp();
+        self.rest =
+            (self.rest.0 + (self.lean.0 - self.rest.0) * ease, self.rest.1 + (self.lean.1 - self.rest.1) * ease);
+        let turn = (self.lean.0 - self.rest.0, self.lean.1 - self.rest.1);
+        let mut cut = None;
+        for (n, bub) in self.bubbles.iter_mut().enumerate() {
+            bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
+            bub.turn += dt * (0.25 + 4.0 / bub.full);
+            let mut pull = (-turn.0 * 520.0, -turn.1 * 520.0);
+            if lively {
+                pull.0 += bub.turn.cos() * 9.0;
+                pull.1 += (bub.turn * 0.7).sin() * 9.0 - 3.0;
+            }
+            for f in &self.fingers {
+                let (dx, dy) = (bub.at.0 - f.1.0, bub.at.1 - f.1.1);
+                let far = dx.hypot(dy).max(0.5);
+                let speed = f.2.0.hypot(f.2.1);
+                if far < bub.r * 0.75 && speed > CUT && bub.full >= SMALL * 1.5 {
+                    cut = Some((n, f.2));
+                } else if far < bub.r + 44.0 {
+                    let near = 1.0 - far / (bub.r + 44.0);
+                    pull.0 += dx / far * near * 900.0 + f.2.0 * near * 2.2;
+                    pull.1 += dy / far * near * 900.0 + f.2.1 * near * 2.2;
+                }
+            }
+            bub.vel.0 = (bub.vel.0 + pull.0 * dt) * (-dt * 1.5).exp();
+            bub.vel.1 = (bub.vel.1 + pull.1 * dt) * (-dt * 1.5).exp();
+            bub.at.0 += bub.vel.0 * dt;
+            bub.at.1 += bub.vel.1 * dt;
+            // The page's edges give a little and send it back.
+            for (at, vel, low, high) in
+                [(&mut bub.at.0, &mut bub.vel.0, b.x, b.x + b.w), (&mut bub.at.1, &mut bub.vel.1, b.y, b.y + b.h)]
+            {
+                let (low, high) = (low + bub.r * 0.6, high - bub.r * 0.6);
+                if *at < low {
+                    *vel += (low - *at) * 40.0 * dt;
+                    *vel = vel.max(-60.0);
+                } else if *at > high {
+                    *vel -= (*at - high) * 40.0 * dt;
+                    *vel = vel.min(60.0);
+                }
+            }
+        }
+        if let Some((n, way)) = cut {
+            self.cut(n, way);
+        }
+        self.meet(dt);
+    }
+
+    /// Cuts bubble `n` in two across the `way` a finger went through it: the same glass, in two halves that part.
+    fn cut(&mut self, n: usize, way: (f32, f32)) {
+        let speed = way.0.hypot(way.1).max(1.0);
+        let across = (-way.1 / speed, way.0 / speed);
+        let whole = self.bubbles[n];
+        let half = (whole.full * std::f32::consts::FRAC_1_SQRT_2).max(SMALL);
+        let turn = self.throw() * 6.3;
+        for (side, turn) in [(1.0, whole.turn), (-1.0, turn)] {
+            let piece = Bubble {
+                at: (whole.at.0 + across.0 * half * 0.7 * side, whole.at.1 + across.1 * half * 0.7 * side),
+                vel: (across.0 * 150.0 * side + way.0 * 0.08, across.1 * 150.0 * side + way.1 * 0.08),
+                r: half,
+                full: half,
+                turn,
+            };
+            if side > 0.0 {
+                self.bubbles[n] = piece;
+            } else if self.bubbles.len() < MOST {
+                self.bubbles.push(piece);
+            } else {
+                self.bubbles[n].full = whole.full;
+            }
+        }
+    }
+
+    /// Bubbles that touch draw each other in; two that have sunk well into each other become one.
+    fn meet(&mut self, dt: f32) {
+        let mut one = None;
+        for a in 0..self.bubbles.len() {
+            for b in a + 1..self.bubbles.len() {
+                let (p, q) = (self.bubbles[a], self.bubbles[b]);
+                let (dx, dy) = (q.at.0 - p.at.0, q.at.1 - p.at.1);
+                let far = dx.hypot(dy).max(0.5);
+                let reach = p.r + q.r;
+                let parting = (q.vel.0 - p.vel.0) * dx + (q.vel.1 - p.vel.1) * dy > 90.0 * far;
+                if far < reach * 0.62 && !parting && p.full.hypot(q.full) <= LARGE {
+                    one = Some((a, b));
+                } else if far < reach * 1.25 && !parting {
+                    let draw = (1.0 - far / (reach * 1.25)) * 160.0 * dt / far;
+                    self.bubbles[a].vel.0 += dx * draw;
+                    self.bubbles[a].vel.1 += dy * draw;
+                    self.bubbles[b].vel.0 -= dx * draw;
+                    self.bubbles[b].vel.1 -= dy * draw;
+                }
+            }
+        }
+        if let Some((a, b)) = one {
+            let q = self.bubbles.remove(b);
+            let p = &mut self.bubbles[a];
+            let (wp, wq) = (p.full * p.full, q.full * q.full);
+            let all = wp + wq;
+            p.at = ((p.at.0 * wp + q.at.0 * wq) / all, (p.at.1 * wp + q.at.1 * wq) / all);
+            p.vel = ((p.vel.0 * wp + q.vel.0 * wq) / all, (p.vel.1 * wp + q.vel.1 * wq) / all);
+            p.full = all.sqrt().min(LARGE);
+        }
+    }
+
+    /// The bubbles as they are drawn: each with up to two near enough to run into it, which are then not drawn
+    /// again by themselves.
+    pub fn drawn(&self) -> Vec<(Bubble, [Option<Bubble>; 2])> {
+        let mut taken = vec![false; self.bubbles.len()];
+        let mut out = Vec::with_capacity(self.bubbles.len());
+        for (n, me) in self.bubbles.iter().enumerate() {
+            if std::mem::replace(&mut taken[n], true) {
+                continue;
+            }
+            let mut with = [None; 2];
+            for (m, o) in self.bubbles.iter().enumerate() {
+                let gap = (o.at.0 - me.at.0).hypot(o.at.1 - me.at.1) - o.r - me.r;
+                if !taken[m]
+                    && gap < (me.r + o.r) * JOIN
+                    && let Some(free) = with.iter_mut().find(|w| w.is_none())
+                {
+                    *free = Some(*o);
+                    taken[m] = true;
+                }
+            }
+            out.push((*me, with));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pool() -> (Liquid, Rect) {
+        let mut l = Liquid::default();
+        let b = Rect::new(0.0, 0.0, 400.0, 800.0);
+        l.step(0.016, b, true);
+        (l, b)
+    }
+
+    #[test]
+    fn bubbles_drift_in_and_stay_on_the_page() {
+        let (mut l, b) = pool();
+        assert_eq!(l.bubbles.len(), KEPT);
+        let height = |l: &Liquid| l.bubbles.iter().map(|b| b.at.1 * b.full * b.full).sum::<f32>();
+        let before = height(&l);
+        l.lean = (0.0, 1.0);
+        for _ in 0..30 {
+            l.step(0.016, b, false);
+        }
+        assert!(height(&l) < before, "stood upright, the bubbles rise");
+        for _ in 0..3000 {
+            l.step(0.016, b, true);
+        }
+        assert!(!l.bubbles.is_empty());
+        for bub in &l.bubbles {
+            assert!(bub.at.0 > -bub.r && bub.at.0 < b.w + bub.r && bub.at.1 > -bub.r && bub.at.1 < b.h + bub.r);
+        }
+    }
+
+    #[test]
+    fn a_fast_finger_cuts_a_bubble_and_the_glass_is_kept() {
+        let (mut l, _) = pool();
+        l.bubbles.truncate(1);
+        l.bubbles[0].at = (200.0, 400.0);
+        l.bubbles[0].full = 40.0;
+        l.bubbles[0].r = 40.0;
+        l.cut(0, (900.0, 0.0));
+        assert_eq!(l.bubbles.len(), 2);
+        let glass: f32 = l.bubbles.iter().map(|b| b.full * b.full).sum();
+        assert!((glass - 1600.0).abs() < 1.0);
+        assert!(l.bubbles[0].at.1 != l.bubbles[1].at.1, "the halves part across the cut");
+    }
+
+    #[test]
+    fn two_that_sink_into_each_other_become_one() {
+        let (mut l, _) = pool();
+        l.bubbles.truncate(2);
+        for (n, x) in [(0, 200.0), (1, 210.0)] {
+            l.bubbles[n].at = (x, 400.0);
+            l.bubbles[n].vel = (0.0, 0.0);
+            l.bubbles[n].full = 20.0;
+            l.bubbles[n].r = 20.0;
+        }
+        l.meet(0.016);
+        assert_eq!(l.bubbles.len(), 1);
+        assert!((l.bubbles[0].full - 800f32.sqrt()).abs() < 0.01);
+    }
+
+    #[test]
+    fn left_alone_they_come_to_rest() {
+        let (mut l, b) = pool();
+        l.finger(1, (10.0, 10.0));
+        l.lift(1);
+        assert!(l.moving());
+        for _ in 0..400 {
+            l.step(0.016, b, false);
+        }
+        assert!(!l.moving());
+    }
+}

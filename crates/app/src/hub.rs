@@ -26,6 +26,8 @@ const FETCHERS: usize = 4;
 const RECENT: usize = 8;
 /// The most tracks suggested for one.
 const SUGGESTED: usize = 50;
+/// The most songs the player's search shows from online.
+const FOUND: usize = 24;
 /// Where suggestions come from, whichever service is shown: the one that keeps a radio for every song.
 const SUGGESTER: Service = Service::YouTube;
 
@@ -314,6 +316,9 @@ pub enum Reply {
     Failed(Option<String>, String),
     /// What the service has that goes with the track asked about, named by its key.
     Suggested(String, Service, Vec<Hit>),
+    /// What the player's search found for the words asked, and one of those songs' pictures.
+    Found(String, Vec<Hit>),
+    Pictured(String, String, Option<Art>),
 }
 
 #[derive(Debug)]
@@ -329,8 +334,14 @@ pub struct Hub {
     /// What the service suggests for the track of the Related tab, the track it was asked for, and whether the
     /// answer is still awaited.
     pub suggested: Vec<Hit>,
-    suggested_for: (String, Service),
+    pub suggested_for: (String, Service),
     pub suggesting: bool,
+    /// What the player's own search found, the words it was for, the songs' pictures by ID, and whether an
+    /// answer is still awaited.
+    pub found: Vec<Hit>,
+    pub found_for: String,
+    pub found_art: std::collections::HashMap<String, Art>,
+    pub finding: bool,
     pub fetching: Vec<(String, usize, f32)>,
     /// What calls each download off, by its id.
     stops: Vec<(String, Arc<std::sync::atomic::AtomicBool>)>,
@@ -413,6 +424,10 @@ impl Hub {
             fetching: Vec::new(),
             suggested: Vec::new(),
             suggested_for: (String::new(), Service::YouTube),
+            found: Vec::new(),
+            found_for: String::new(),
+            found_art: std::collections::HashMap::new(),
+            finding: false,
             suggesting: false,
             stops: Vec::new(),
             names: Vec::new(),
@@ -468,7 +483,7 @@ impl Hub {
 
     /// Whether an answer is waited for, so the screen keeps looking for it.
     pub fn busy(&self) -> bool {
-        self.searching || self.suggesting || !self.fetching.is_empty()
+        self.searching || self.suggesting || self.finding || !self.fetching.is_empty()
     }
 
     /// Calls off the nth download under way; its line goes at once, whatever the network is doing.
@@ -818,6 +833,47 @@ impl Hub {
         });
     }
 
+    /// Asks for songs by `words` for the player's search, wherever suggestions come from. One ask at a time: what
+    /// was typed meanwhile is asked for once this answers.
+    pub fn find(&mut self, words: &str) {
+        let words = words.trim();
+        if self.finding || words.is_empty() || self.found_for == words {
+            return;
+        }
+        self.finding = true;
+        self.found_for = words.to_owned();
+        let (c, tx, q) = (self.clients.clone(), self.tx.clone(), words.to_owned());
+        std::thread::spawn(move || {
+            let found = c.search(SUGGESTER, &q, None, false);
+            if let Err(e) = &found {
+                crate::log::note(&format!("the player's search: {e}"));
+            }
+            let mut hits = found.map(|p| p.hits).unwrap_or_default();
+            hits.retain(|h| h.seconds < 1200);
+            hits.truncate(FOUND);
+            let pictures: Vec<(String, String)> =
+                hits.iter().filter(|h| !h.art.is_empty()).map(|h| (h.id.clone(), h.art.clone())).collect();
+            let _ = tx.send(Reply::Found(q.clone(), hits));
+            for (id, url) in pictures {
+                let art = sugar_net::http::picture(&url)
+                    .ok()
+                    .and_then(|bytes| djsugar_engine::cover::decode(&bytes, 4 * THUMB as u32))
+                    .and_then(|c| Art::square(&url, &c, THUMB));
+                if art.is_some() && tx.send(Reply::Pictured(q.clone(), id, art)).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send(Reply::Pictured(q, String::new(), None));
+        });
+    }
+
+    /// Gets a suggested song for `deck` and tells its name.
+    pub fn fetch_related(&mut self, n: usize, deck: usize) -> Option<String> {
+        let h = self.suggested.get(n).cloned()?;
+        self.fetch_hit(&h, self.suggested_for.1, deck);
+        Some(h.title)
+    }
+
     pub fn fetch_suggested(&mut self, n: usize, deck: usize) {
         if let Some(h) = self.suggested.get(n).cloned() {
             self.fetch_hit(&h, self.suggested_for.1, deck);
@@ -830,7 +886,7 @@ impl Hub {
         }
     }
 
-    fn fetch_hit(&mut self, h: &Hit, sv: Service, deck: usize) {
+    pub fn fetch_hit(&mut self, h: &Hit, sv: Service, deck: usize) {
         if self.fetching.iter().any(|(id, ..)| *id == h.id) {
             return;
         }
@@ -1022,6 +1078,20 @@ impl Hub {
                         self.suggested = hits;
                     }
                 }
+                Reply::Found(words, hits) => {
+                    // Still awaited while the pictures come: the thread sends an empty picture last.
+                    if self.found_for == words {
+                        self.found = hits;
+                        self.found_art.clear();
+                    }
+                }
+                Reply::Pictured(words, id, art) => match art {
+                    Some(art) if self.found_for == words => {
+                        self.found_art.insert(id, art);
+                    }
+                    Some(_) => {}
+                    None => self.finding = false,
+                },
                 Reply::Thumb(id, art, round) => {
                     if round == self.round.load(std::sync::atomic::Ordering::Acquire) {
                         self.thumbs.insert(id, art);

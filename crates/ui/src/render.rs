@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::glass::Glass;
 use crate::pictures::{CELL, SIDE};
 use crate::text::ATLAS;
 use crate::{Glyph, Painter, Pic, Quad};
@@ -55,6 +56,7 @@ pub struct Renderer<'w> {
     pics: wgpu::Buffer,
     atlas: wgpu::Texture,
     pictures: wgpu::Texture,
+    glass: Glass,
     fresh: bool,
     /// The graphics card and the way it is driven, for a log.
     pub about: String,
@@ -229,6 +231,7 @@ impl<'w> Renderer<'w> {
         );
         let pic_pipeline =
             make(&device.create_shader_module(wgpu::include_wgsl!("pic.wgsl")), size_of::<Pic>(), &PIC_ATTRIBUTES);
+        let glass = Glass::new(&device, format, &layout);
         let pics = instance_buffer(&device, 64 * size_of::<Pic>());
         let instances = instance_buffer(&device, 256 * size_of::<Quad>());
         let glyphs = instance_buffer(&device, 1024 * size_of::<Glyph>());
@@ -246,6 +249,7 @@ impl<'w> Renderer<'w> {
             pics,
             atlas,
             pictures,
+            glass,
             fresh: true,
             about: format!(
                 "{:?} on {} ({} {}), {:?}",
@@ -383,24 +387,24 @@ impl<'w> Renderer<'w> {
         let glyph_bytes = upload(&self.device, &self.queue, &mut self.glyphs, bytemuck::cast_slice(glyphs));
         let pic_bytes = upload(&self.device, &self.queue, &mut self.pics, bytemuck::cast_slice(painter.pics()));
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0));
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        // With panes of glass the frame goes to a picture they can look at, and from there to the screen.
+        let scene = if painter.panes().is_empty() {
+            self.glass.rest();
+            None
+        } else {
+            Some(self.glass.begin(&self.device, &self.queue, self.size(), painter.panes()))
+        };
+        let onto = scene.as_ref().unwrap_or(view);
+        let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }));
         pass.set_bind_group(0, &self.bind_group, &[]);
-        for [q, p, g] in painter.spans() {
+        for (n, [q, p, g]) in painter.spans().enumerate() {
+            if let Some(panes) = painter.sheet(n) {
+                drop(pass);
+                self.glass.blur(encoder);
+                pass = open(encoder, onto, wgpu::LoadOp::Load);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                self.glass.draw(&mut pass, panes);
+            }
             if !q.is_empty() {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
@@ -417,7 +421,32 @@ impl<'w> Renderer<'w> {
                 pass.draw(0..4, g);
             }
         }
+        drop(pass);
+        if scene.is_some() {
+            self.glass.show(encoder, view);
+        }
     }
+}
+
+/// A pass that draws onto `view`, over what is there or over a colour.
+fn open<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 fn adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, RendererError> {
@@ -456,7 +485,7 @@ fn offscreen_target<'w>(device: &wgpu::Device, width: u32, height: u32) -> Targe
     Target::Offscreen { texture, view, readback, width, height }
 }
 
-fn upload(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &mut wgpu::Buffer, data: &[u8]) -> u64 {
+pub(crate) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &mut wgpu::Buffer, data: &[u8]) -> u64 {
     let len = data.len() as u64;
     if len > buffer.size() {
         *buffer = instance_buffer(device, data.len().next_power_of_two());
@@ -467,7 +496,7 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &mut wgpu::Buffer,
     len
 }
 
-fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
+pub(crate) fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: bytes as u64,

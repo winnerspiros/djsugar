@@ -308,8 +308,21 @@ pub fn save_art(url: &str, track: &std::path::Path) -> Result<()> {
     std::fs::write(&to, picture(url)?).map_err(net)
 }
 
-/// The picture at `url`, as the file it is.
+/// The address of the same picture as WebP, a third smaller, where the host is known to keep one.
+fn lighter(url: &str) -> Option<String> {
+    if url.contains("dzcdn.net/images/") {
+        return url.strip_suffix(".jpg").map(|u| format!("{u}.webp"));
+    }
+    let rest = url.strip_prefix("https://i.ytimg.com/vi/")?;
+    Some(format!("https://i.ytimg.com/vi_webp/{}.webp", rest.strip_suffix(".jpg")?))
+}
+
+/// The picture at `url`, as the file it is: the smaller WebP where there is one, else the file named.
 pub fn picture(url: &str) -> Result<Vec<u8>> {
+    lighter(url).and_then(|l| file(&l).ok()).map_or_else(|| file(url), Ok)
+}
+
+fn file(url: &str) -> Result<Vec<u8>> {
     let mut resp = agent()
         .get(url)
         .config()
@@ -326,6 +339,19 @@ pub fn picture(url: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_for_webp_where_it_is_kept() {
+        assert_eq!(
+            lighter("https://i.ytimg.com/vi/abc/mqdefault.jpg").as_deref(),
+            Some("https://i.ytimg.com/vi_webp/abc/mqdefault.webp")
+        );
+        assert_eq!(
+            lighter("https://cdn-images.dzcdn.net/images/cover/f/500x500-000000-80-0-0.jpg").as_deref(),
+            Some("https://cdn-images.dzcdn.net/images/cover/f/500x500-000000-80-0-0.webp")
+        );
+        assert_eq!(lighter("https://x.example/cover.jpg"), None);
+    }
     use std::io::{BufRead, BufReader};
 
     /// Serves `data` by range, but never more than `cut` bytes per reply.

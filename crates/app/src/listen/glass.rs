@@ -120,22 +120,15 @@ pub fn named(name: &str) -> u32 {
 /// A pane of glass: its shadow on what lies under it, a body the colour of `tint` that lets a little through,
 /// lighter toward the top, and a rim that catches the light. `k` is how much of it is there.
 pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
-    let body = mix(tint, rgb(0x16161c), 0.72);
-    p.glow(r.x + 2.0, r.y + 8.0, r.w - 4.0, r.h, radius, 22.0, dim(fade(BLACK, 0x78), k));
-    p.gradient(
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        radius,
-        dim(fade(mix(body, WHITE, 0.16), 0xd2), k),
-        dim(fade(mix(body, BLACK, 0.25), 0xe6), k),
-        1.0,
-        dim(fade(WHITE, 0x34), k),
-    );
-    // The rim's light, strongest along the top edge.
-    let inset = radius.min(r.h * 0.5).max(6.0);
-    p.gradient(r.x + inset, r.y + 1.0, r.w - inset * 2.0, 1.0, 0.5, dim(fade(WHITE, 0x66), k), 0, 0.0, 0);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.6), 0x8c), fade(BLACK, 0x66), k);
+}
+
+/// A bubble of clear glass, and those that have run into it.
+pub fn bubble(p: &mut Painter, (x, y): (f32, f32), r: f32, tint: u32, with: [Option<((f32, f32), f32)>; 2]) {
+    p.bead(x, y, r, fade(tint, 0x12), fade(BLACK, 0x30));
+    for ((ox, oy), or) in with.into_iter().flatten() {
+        p.drop(ox, oy, or, (r + or) * super::liquid::JOIN);
+    }
 }
 
 /// A thinner pane with nothing under it to shade: a chip, a button, a row lit up.
@@ -188,6 +181,7 @@ pub enum Mark {
     HeartFull,
     Queue,
     Down,
+    Back,
     Home,
     Search,
     Library,
@@ -264,6 +258,10 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Down => {
             p.line(at(-0.7, -0.3), at(0.0, 0.4), w, c);
             p.line(at(0.7, -0.3), at(0.0, 0.4), w, c);
+        }
+        Mark::Back => {
+            p.line(at(0.3, -0.7), at(-0.4, 0.0), w, c);
+            p.line(at(0.3, 0.7), at(-0.4, 0.0), w, c);
         }
         Mark::Home => {
             p.line(at(-0.95, -0.05), at(0.0, -0.9), w, c);

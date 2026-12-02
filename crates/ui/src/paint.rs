@@ -60,9 +60,28 @@ pub struct Pic {
     pub tint: u32,
 }
 
+/// A pane of glass over what was drawn before it: where, its corner radius, how much of it is there, how far
+/// its rim bends what shows through and how wide that rim is; the colour it takes, and its shadow's strength.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Pane {
+    pub rect: [f32; 4],
+    pub radius: f32,
+    pub there: f32,
+    pub bend: f32,
+    pub curve: f32,
+    pub tint: u32,
+    pub shade: u32,
+    /// Two drops that run into the pane: where, how large, and from how far off they join it.
+    pub drops: [[f32; 4]; 2],
+}
+
 #[derive(Debug)]
 pub struct Painter {
     quads: Vec<Quad>,
+    panes: Vec<Pane>,
+    /// The panes that come between two layers: after which layer, and which panes.
+    sheets: Vec<(usize, std::ops::Range<u32>)>,
     glyphs: Vec<Glyph>,
     pics: Vec<Pic>,
     layers: Vec<(u32, u32, u32)>,
@@ -75,6 +94,8 @@ impl Painter {
     pub fn new(fonts: Fonts) -> Self {
         Self {
             quads: Vec::new(),
+            panes: Vec::new(),
+            sheets: Vec::new(),
             glyphs: Vec::new(),
             pics: Vec::new(),
             layers: Vec::new(),
@@ -86,6 +107,8 @@ impl Painter {
 
     pub fn begin(&mut self, scale: f32) {
         self.quads.clear();
+        self.panes.clear();
+        self.sheets.clear();
         self.glyphs.clear();
         self.pics.clear();
         self.layers.clear();
@@ -124,6 +147,60 @@ impl Painter {
         let ends = self.layers.iter().copied().chain([self.counts()]);
         let starts = [(0, 0, 0)].into_iter().chain(self.layers.iter().copied());
         starts.zip(ends).map(|(a, b)| [a.0..b.0, a.1..b.1, a.2..b.2])
+    }
+
+    /// A pane of glass over everything drawn so far; what is drawn next lies on it. Panes asked for one after
+    /// another share one look at what is behind them. `tint`'s alpha is how much of its own colour the glass has.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32, shade: u32, there: f32) {
+        let s = self.scale;
+        let n = self.panes.len() as u32;
+        let bare = self.layers.last() == Some(&self.counts());
+        let layers = self.layers.len();
+        match self.sheets.last_mut() {
+            Some((layer, panes)) if bare && *layer == layers => panes.end = n + 1,
+            _ => {
+                self.layer();
+                self.sheets.push((self.layers.len(), n..n + 1));
+            }
+        }
+        let curve = (radius.min(w.min(h) * 0.5) * 0.7).clamp(4.0, 20.0) * s;
+        self.panes.push(Pane {
+            rect: [x * s, y * s, w * s, h * s],
+            radius: radius * s,
+            there: there.clamp(0.0, 1.0),
+            bend: curve * 1.6,
+            curve,
+            tint,
+            shade,
+            drops: [[0.0; 4]; 2],
+        });
+    }
+
+    /// A bead of glass, round all over, that bends everything behind it as a lens does.
+    pub fn bead(&mut self, x: f32, y: f32, radius: f32, tint: u32, shade: u32) {
+        self.glass(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, tint, shade, 1.0);
+        if let Some(p) = self.panes.last_mut() {
+            (p.curve, p.bend) = (p.radius, p.radius * 0.8);
+        }
+    }
+
+    /// A drop of the same glass that runs into the pane last asked for once within `join` of it. A pane takes
+    /// two; more are left out.
+    pub fn drop(&mut self, x: f32, y: f32, radius: f32, join: f32) {
+        let s = self.scale;
+        if let Some(free) = self.panes.last_mut().and_then(|p| p.drops.iter_mut().find(|d| d[2] <= 0.0)) {
+            *free = [x * s, y * s, radius * s, join * s];
+        }
+    }
+
+    pub fn panes(&self) -> &[Pane] {
+        &self.panes
+    }
+
+    /// The panes to draw before the span that follows `layers` layers.
+    pub(crate) fn sheet(&self, layers: usize) -> Option<std::ops::Range<u32>> {
+        self.sheets.iter().find(|s| s.0 == layers).map(|s| s.1.clone())
     }
 
     pub fn pics(&self) -> &[Pic] {
@@ -255,6 +332,26 @@ mod tests {
     #[test]
     fn quad_is_48_bytes() {
         assert_eq!(size_of::<Quad>(), 48);
+    }
+
+    #[test]
+    fn panes_one_after_another_share_a_sheet() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.begin(1.0);
+        p.rect(0.0, 0.0, 9.0, 9.0, 0.0, 0);
+        p.glass(0.0, 0.0, 4.0, 4.0, 1.0, 0, 0, 1.0);
+        p.glass(4.0, 0.0, 4.0, 4.0, 1.0, 0, 0, 1.0);
+        p.rect(0.0, 0.0, 1.0, 1.0, 0.0, 0);
+        p.glass(0.0, 4.0, 4.0, 4.0, 1.0, 0, 0, 1.0);
+        assert_eq!(size_of::<Pane>(), 72);
+        p.drop(1.0, 1.0, 2.0, 3.0);
+        p.drop(1.0, 1.0, 2.0, 3.0);
+        p.drop(9.0, 9.0, 2.0, 3.0);
+        assert_eq!(p.panes()[2].drops[1], [1.0, 1.0, 2.0, 3.0]);
+        assert_eq!(p.sheet(0), None);
+        assert_eq!(p.sheet(1), Some(0..2));
+        assert_eq!(p.sheet(2), Some(2..3));
+        assert_eq!(p.spans().count(), 3);
     }
 
     #[test]

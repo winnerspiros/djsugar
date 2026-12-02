@@ -302,6 +302,17 @@ pub enum Target {
     ListenSong(u32),
     /// The artist of a song of the library, to show that artist's songs.
     ListenArtist(u32),
+    /// A song of the library picked by itself: played now, songs like it after.
+    ListenPick(u32),
+    /// A song that is not the library's, by its shelf and place there, to get and play; an artist likewise, to
+    /// open their page. Then that page's way back, and its following.
+    ListenOnline(u8, u16),
+    ListenWho(u8, u16),
+    ListenBack,
+    ListenFollow,
+    /// The player's search: where its words are typed, and what clears them.
+    ListenField,
+    ListenWipe,
     /// One of the player's lists that move under a finger.
     ListenScroll(u8),
 }
@@ -1474,6 +1485,10 @@ impl State {
             || !self.drags.is_empty()
             || self.settling()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
+        // The player's springs and flung lists want every frame the screen has.
+        if self.view == View::Lib && (self.listen.moving() || !self.drags.is_empty()) {
+            return std::time::Duration::from_millis(4);
+        }
         std::time::Duration::from_millis(if moving { 15 } else { 100 })
     }
 
@@ -1718,6 +1733,10 @@ impl State {
                 && let Some(i) = self.listen_index(1 - deck.min(1))
             {
                 return Some(i as usize);
+            }
+            // A song picked by itself is followed by songs like it, which come when they are found.
+            if self.view == View::Lib && self.listen.radio {
+                return None;
             }
             let i = self.listen_at(a.next)?;
             a.next += 1;
@@ -2536,7 +2555,16 @@ impl State {
     }
 
     pub fn typing(&self) -> bool {
-        self.naming.is_some() || self.search_focus || self.browser.is_some() || self.hub_typing()
+        self.naming.is_some()
+            || self.search_focus
+            || self.browser.is_some()
+            || self.hub_typing()
+            || self.listen_typing()
+    }
+
+    /// Whether what is typed goes to the player's search.
+    fn listen_typing(&self) -> bool {
+        self.view == View::Lib && self.listen.typing && self.listen_tab == LISTEN_SEARCH
     }
 
     fn hub_typing(&self) -> bool {
@@ -2574,6 +2602,10 @@ impl State {
         }
         if self.hub_typing() {
             self.hub.query.push_str(text);
+            return;
+        }
+        if self.listen_typing() {
+            self.listen.type_words(|w| w.extend(text.chars().filter(|c| !c.is_control())));
             return;
         }
         let mut q = std::mem::take(&mut self.query);
@@ -2663,10 +2695,10 @@ impl State {
         self.submenu = None;
         // With nothing else open, Back closes what plays next, then the page of the song playing.
         if !open && self.view == View::Lib {
-            if std::mem::take(&mut self.listen.queue) {
+            if std::mem::take(&mut self.listen.queue) || std::mem::take(&mut self.listen.open) {
                 return true;
             }
-            return std::mem::take(&mut self.listen.open);
+            return self.listen.online.page.take().is_some();
         }
         open
     }
@@ -2757,6 +2789,20 @@ impl State {
                 Key::Enter => {
                     self.hub.focus = false;
                     self.hub.search();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.listen_typing() {
+            match key {
+                Key::Backspace => self.listen.type_words(|w| {
+                    w.pop();
+                }),
+                Key::Escape => self.listen.typing = false,
+                Key::Enter => {
+                    self.listen.typing = false;
+                    self.listen_find();
                 }
                 _ => {}
             }
@@ -3673,7 +3719,13 @@ impl State {
         }
         self.search_focus = matches!(target, Some(Target::SearchFocus | Target::SearchClear));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
-        self.keys_asked |= self.search_focus || self.hub.focus || target == Some(Target::NameField);
+        self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe))
+            || target == Some(Target::ListenTab(LISTEN_SEARCH)) && self.listen_tab == LISTEN_SEARCH;
+        self.keys_asked |=
+            self.search_focus || self.hub.focus || self.listen.typing || target == Some(Target::NameField);
+        if self.view == View::Lib {
+            self.listen.liquid.finger(id, (x, y));
+        }
         if let Some(t) = target {
             let again = self.last_press.is_some_and(|(last, at)| last == t && at.elapsed() < DOUBLE_TAP);
             self.last_press = (!again).then(|| (t, std::time::Instant::now()));
@@ -3881,7 +3933,13 @@ impl State {
                 }
             }
             Target::MixSkip => self.mix_skip(),
-            Target::ListenTab(n) => self.listen_tab = n,
+            Target::ListenTab(n) => {
+                self.listen_tab = n;
+                self.listen.online.page = None;
+            }
+            Target::ListenBack => self.listen.online.page = None,
+            Target::ListenFollow => self.listen.online.follow(),
+            Target::ListenWipe => self.listen.type_words(String::clear),
             Target::ListenPrev => self.listen_prev(),
             Target::ListenToggle => self.listen_toggle(),
             Target::ListenNext => self.listen_next(),
@@ -4513,6 +4571,9 @@ impl State {
         let delta = (x - d.last.0, y - d.last.1);
         d.last = (x, y);
         d.moved |= (x - d.start.0).hypot(y - d.start.1) > TAP;
+        if self.view == View::Lib {
+            self.listen.liquid.finger(id, (x, y));
+        }
         if let Some(c) = &mut self.carry
             && c.1 == id
         {
@@ -4532,6 +4593,7 @@ impl State {
     fn release(&mut self, id: u64, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
+        self.listen.liquid.lift(id);
         if let Some((what, by, _)) = self.carry
             && by == id
         {
@@ -4570,6 +4632,19 @@ impl State {
         }
         match d.target {
             Some(Target::ListenSong(i)) if !d.moved => self.listen_play(i as usize),
+            Some(Target::ListenPick(i)) if !d.moved => {
+                self.listen_play(i as usize);
+                self.listen.radio = true;
+            }
+            Some(Target::ListenOnline(shelf, n)) if !d.moved => self.listen_online(shelf, usize::from(n)),
+            Some(Target::ListenWho(shelf, n)) if !d.moved => {
+                if let Some(who) = self.listen.online.artists(shelf).get(usize::from(n)).cloned() {
+                    self.listen.online.open(who);
+                    self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+                }
+            }
+            // A tap on the bare page leaves a bubble there.
+            Some(Target::ListenScroll(_)) if !d.moved => self.listen.liquid.blow(d.start),
             Some(Target::ListenArtist(i)) if !d.moved => {
                 if let Some(e) = self.entries.get(i as usize) {
                     let artist = e.artist.to_string();
@@ -4813,9 +4888,16 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
-            Target::ListenScroll(n) => self.listen.scroll[usize::from(n) % 2].drag(delta.1),
-            Target::ListenSong(_) | Target::ListenArtist(_) => {
-                self.listen.scroll[usize::from(self.listen.queue)].drag(delta.1);
+            Target::ListenScroll(n) => {
+                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_ARTIST)].drag(delta.1);
+            }
+            Target::ListenSong(_)
+            | Target::ListenArtist(_)
+            | Target::ListenPick(_)
+            | Target::ListenOnline(..)
+            | Target::ListenWho(..) => {
+                let n = self.listen_list();
+                self.listen.scroll[n].drag(delta.1);
             }
             Target::Library if self.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
@@ -4905,7 +4987,7 @@ const QUICK_FADE: f64 = 1.5;
 /// Listen's pages.
 pub const LISTEN_HOME: u8 = 0;
 pub const LISTEN_LIBRARY: u8 = 1;
-pub const LISTEN_ONLINE: u8 = 2;
+pub const LISTEN_SEARCH: u8 = 2;
 pub const LISTEN_LISTS: u8 = 3;
 
 impl Auto {
@@ -4964,6 +5046,7 @@ impl State {
             return;
         }
         self.listen_settle();
+        self.listen.radio = false;
         let d = self.listen_deck();
         self.mix_held[d] = None;
         // Played from the list on screen, the songs after it there come next.
@@ -4982,6 +5065,59 @@ impl State {
         }
         self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
         self.load_deck(d, index);
+    }
+
+    /// Gets the `n`th song the player's search found online and plays it once it is here, songs like it after.
+    fn listen_online(&mut self, shelf: u8, n: usize) {
+        let (hit, from) = match shelf {
+            crate::listen::TUBE => (self.hub.found.get(n), crate::hub::Service::YouTube),
+            _ => (self.listen.online.songs(shelf).get(n), crate::hub::Service::Deezer),
+        };
+        let Some(hit) = hit.cloned() else { return };
+        self.listen_settle();
+        let d = self.listen_deck();
+        self.mix_held[d] = None;
+        self.hub.fetch_hit(&hit, from, d);
+        self.listen.radio = true;
+        self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+        self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
+    }
+
+    /// Songs like the one playing, for when it was picked by itself: asked about once it has played a while, and
+    /// the first not heard lately put on the other deck for Automix to go on to.
+    fn listen_radio(&mut self) {
+        if !self.listen.radio || self.view != View::Lib || self.listen.repeat == crate::listen::REPEAT_ONE {
+            return;
+        }
+        let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let key = entry_key(&l.entry);
+        if self.listen.radio_for.as_deref() == Some(key.as_str())
+            || self.decks[d].seconds(self.telemetry.decks[d].position) < 8.0
+            || self.auto.is_some_and(|a| a.fade.is_some())
+            || self.decks[1 - d].loading
+            || self.listen_start.is_some()
+        {
+            return;
+        }
+        let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
+        self.hub.suggest(&artist, &title);
+        if self.hub.suggesting || self.hub.suggested_for.0 != format!("{artist}\n{title}") {
+            return;
+        }
+        let heard = |t: &str| self.listen.heard.iter().any(|h| h.eq_ignore_ascii_case(t));
+        let pick = self.hub.suggested.iter().position(|h| !heard(&h.title) && !h.title.eq_ignore_ascii_case(&title));
+        self.listen.radio_for = Some(key);
+        self.listen.heard.push(title);
+        if self.listen.heard.len() > 60 {
+            self.listen.heard.remove(0);
+        }
+        if let Some(n) = pick
+            && let Some(next) = self.hub.fetch_related(n, 1 - d)
+        {
+            crate::log::note(&format!("the player goes on to \"{next}\""));
+            self.listen.heard.push(next);
+        }
     }
 
     /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.
@@ -5014,6 +5150,10 @@ impl State {
                 self.listen_start = None;
                 self.listen_begin(d);
             }
+        }
+        self.listen_radio();
+        if self.listen.words_rest() && self.view == View::Lib && self.listen_tab == LISTEN_SEARCH {
+            self.listen_find();
         }
         if self.listen.sleep.is_some_and(|(at, _)| at <= std::time::Instant::now()) {
             self.listen.sleep = None;
@@ -5158,7 +5298,7 @@ impl State {
                 };
                 next.extend(self.entries.iter().position(named).map(|i| i as u32));
             }
-        } else if self.listen.repeat != crate::listen::REPEAT_ONE {
+        } else if self.listen.repeat != crate::listen::REPEAT_ONE && !self.listen.radio {
             let more = limit.min(self.shown.len().saturating_sub(1));
             next.extend((0..more).map_while(|n| self.listen_at(a.next + n)).map(|i| i as u32));
         }
@@ -5215,10 +5355,26 @@ impl State {
         self.toast = Some((said, now));
     }
 
+    /// Asks everywhere for the words in the player's search.
+    fn listen_find(&mut self) {
+        self.listen.online.find(&self.listen.words);
+        self.hub.find(&self.listen.words);
+    }
+
+    /// Which of the player's lists is the one in sight.
+    fn listen_list(&self) -> usize {
+        match (self.listen.queue, self.listen.online.page.is_some(), self.listen_tab) {
+            (true, ..) => crate::listen::SCROLL_QUEUE,
+            (_, true, _) => crate::listen::SCROLL_ARTIST,
+            (.., LISTEN_SEARCH) => crate::listen::SCROLL_SEARCH,
+            _ => crate::listen::SCROLL_HOME,
+        }
+    }
+
     /// A turn of the wheel over one of the player's own lists; false when it was over neither.
     fn listen_wheel(&mut self, x: f32, y: f32, by: f32) -> bool {
-        let n = usize::from(self.listen.queue);
-        let over = self.listen.areas[n].hit(x, y) && (n == 1 || self.listen_tab == LISTEN_HOME);
+        let n = self.listen_list();
+        let over = self.listen.areas[n].hit(x, y) && (n != 0 || self.listen_tab == LISTEN_HOME);
         if over {
             self.listen.scroll[n].nudge(by);
         }

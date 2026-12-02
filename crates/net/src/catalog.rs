@@ -54,6 +54,53 @@ pub fn search(which: Which, query: &str, more: Option<&str>) -> Result<Page> {
     Ok(Page { hits, more: (got >= PAGE).then(|| (from + got).to_string()) })
 }
 
+/// Somebody who makes music, as Deezer knows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Artist {
+    pub id: String,
+    pub name: String,
+    pub art: String,
+    /// How many follow them there; nothing when a list does not say.
+    pub fans: u32,
+}
+
+fn artist(a: &Value) -> Option<Artist> {
+    Some(Artist {
+        id: a["id"].as_u64()?.to_string(),
+        name: a["name"].as_str()?.to_owned(),
+        art: a["picture_big"].as_str().unwrap_or_default().to_owned(),
+        fans: a["nb_fan"].as_u64().unwrap_or(0) as u32,
+    })
+}
+
+fn listed<T>(v: &Value, one: fn(&Value) -> Option<T>) -> Vec<T> {
+    v["data"].as_array().map(|all| all.iter().filter_map(one).collect()).unwrap_or_default()
+}
+
+/// What is played most right now: the songs, and those who are.
+pub fn chart() -> Result<(Vec<Hit>, Vec<Artist>)> {
+    let v = get("https://api.deezer.com/chart/0?limit=24")?;
+    Ok((listed(&v["tracks"], deezer), listed(&v["artists"], artist)))
+}
+
+/// The artists `query` names, the likeliest first.
+pub fn artists(query: &str) -> Result<Vec<Artist>> {
+    Ok(listed(&get(&format!("https://api.deezer.com/search/artist?q={}&limit=8", encode(query)))?, artist))
+}
+
+/// An artist by their number: themselves, their songs most played, and the artists their listeners also hear.
+pub fn artist_page(id: &str) -> Result<(Artist, Vec<Hit>, Vec<Artist>)> {
+    let who = artist(&get(&format!("https://api.deezer.com/artist/{id}"))?).ok_or(Error::Parse("no artist"))?;
+    let mut top = listed(&get(&format!("https://api.deezer.com/artist/{id}/top?limit=20"))?, deezer);
+    // Some have no chart of their own, audiobooks among them: then whatever is filed under their name.
+    if top.is_empty() {
+        top = search(Which::Deezer, &format!("artist:\"{}\"", who.name), None)?.hits;
+        top.truncate(20);
+    }
+    let near = listed(&get(&format!("https://api.deezer.com/artist/{id}/related?limit=12"))?, artist);
+    Ok((who, top, near))
+}
+
 fn deezer(t: &Value) -> Option<Hit> {
     Some(Hit {
         id: t["id"].as_u64()?.to_string(),
