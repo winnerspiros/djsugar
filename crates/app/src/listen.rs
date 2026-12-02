@@ -33,7 +33,6 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let tint = tint(s, live);
     // The cover's colour fills the top and sinks into the dark, as light through tinted glass.
     p.gradient(r.x, r.y, r.w, r.h, 0.0, shade(tint, 0.55), theme::BACKDROP, 0.0, 0);
-    p.glow(r.x + r.w * 0.15, r.y - r.h * 0.1, r.w * 0.7, r.h * 0.45, r.w.min(r.h) * 0.3, 90.0, fade(tint, 0x40));
     if r.w > r.h * 1.05 {
         // On its side: the song playing on the left, a page of the rest on the right.
         let left = (r.w * 0.42).clamp(300.0, r.h * 1.1).min(r.w - 280.0).max(r.w * 0.38);
@@ -298,15 +297,16 @@ fn round(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), rad: f32, fill: u
     hit(s, Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0), t);
 }
 
-/// A triangle pointing right (or left) with its middle at `(cx, cy)`, `h` from its middle to its tip, in slices.
+/// A triangle pointing right (or left) with its middle at `(cx, cy)`, `h` from its middle to its tip: lines fanned
+/// from the tip to its back edge, which overlap without seams.
 fn triangle(p: &mut Painter, (cx, cy): (f32, f32), h: f32, right: bool, colour: u32) {
     let w = h * 1.6;
-    let x0 = cx - w * 0.5;
-    let n = w.ceil() as usize;
-    for k in 0..n {
-        let t = k as f32 / n as f32;
-        let half = h * if right { 1.0 - t } else { t };
-        p.rect(x0 + k as f32, cy - half, 1.2, half * 2.0, 0.0, colour);
+    let dir = if right { 1.0 } else { -1.0 };
+    let (back, tip) = (cx - dir * w * 0.5, cx + dir * w * 0.5);
+    let n = (h * 4.0).ceil() as usize;
+    for k in 0..=n {
+        let y = cy - h + 2.0 * h * k as f32 / n as f32;
+        p.line((tip - dir * 0.75, cy), (back + dir * 0.75, y), 1.5, colour);
     }
 }
 

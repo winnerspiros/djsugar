@@ -219,6 +219,9 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let wide = w >= 1100.0;
     let bar = if wide {
         TOP_BAR
+    } else if s.view == View::Lib {
+        // The player keeps the modes alone above it; its own pages search and play.
+        TOOLBAR
     } else if w < 720.0 || (tall && w < 1100.0) {
         TOOLBAR * 3.0
     } else {
@@ -890,6 +893,9 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
     }
     x += tw * views.len() as f32 + 8.0;
     s.search_in_bar = false;
+    if s.view == View::Lib {
+        return;
+    }
     let r = if two {
         x = r.x + 6.0;
         p.rect(r.x, r.y + TOOLBAR - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);

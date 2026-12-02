@@ -558,7 +558,6 @@ pub fn page(
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),
             Row::Opt(Opt::Stems),
-            Row::Opt(Opt::ListenMix),
             Row::Heading("LAYOUT"),
             Row::Opt(Opt::FourDecks),
             Row::Heading("TEMPO AND KEY ON LOAD"),
@@ -573,6 +572,8 @@ pub fn page(
             Row::Opt(Opt::ResetTempo),
             Row::Opt(Opt::ResetEq),
             Row::Opt(Opt::ResetGain),
+            Row::Heading("LISTEN"),
+            Row::Opt(Opt::ListenMix),
         ],
         2 => vec![
             Row::Heading("CROSSFADER"),

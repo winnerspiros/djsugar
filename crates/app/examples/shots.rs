@@ -144,7 +144,9 @@ fn main() {
             ui.render(&mut r);
             ui.render(&mut r);
             let shown = ui.targets();
-            for want in TOOLBAR.iter().filter(|t| !wide || !t.starts_with("Browse")) {
+            // The player keeps only the modes above it (its own search is on its library page).
+            let player = view == "LIB" && !wide;
+            for want in TOOLBAR.iter().filter(|t| !player && (!wide || !t.starts_with("Browse"))) {
                 if !shown.iter().any(|(t, _)| t == want) {
                     faults.push(format!("{name} {view}: toolbar lost {want}"));
                 }
@@ -588,7 +590,10 @@ fn typing(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: &mu
 
 /// Holds a library track for its menu and opens the playlist submenu.
 fn menu(ui: &mut Ui, r: &mut Renderer<'_>, (name, scale): (&str, f32), faults: &mut Vec<String>) {
-    ui.tap("View(Lib)");
+    // Prepare holds the DJ's library; Listen is the player.
+    if !ui.tap("View(Ctl)") {
+        ui.key(Key::Char('6'), Mods { ctrl: true, alt: true, shift: false });
+    }
     // The typed shot left a search; clear it so every track shows.
     ui.key(Key::Escape, Mods::default());
     ui.key(Key::Escape, Mods::default());
@@ -659,8 +664,8 @@ fn four(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut 
             }
             return;
         }
-        // Once among the tracks, once on the decks.
-        for (view, side, fore) in [("", 1, [0, 3]), ("View(Dj)", 0, [2, 3])] {
+        // The deck behind each side brought forward, one side then the other.
+        for (view, side, fore) in [("View(Dj)", 1, [0, 3]), ("View(Dj)", 0, [2, 3])] {
             ui.tap(view);
             ui.render(r);
             if !ui.tap(&format!("Layer({side})")) {
