@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 /// How many columns a sound's outline has.
 pub const POINTS: usize = 600;
+/// How much of an imported sound is picked at first, in seconds.
+pub const FIRST: f32 = 10.0;
 /// The shortest part that can be cut out, in seconds.
 const SHORTEST: f32 = 0.05;
 /// The fade at each end of a cut, in seconds, so a cut in the middle of a sound never clicks.
@@ -110,6 +112,13 @@ impl Cut {
         self.from = v.clamp(0.0, self.to - self.least()).max(0.0);
     }
 
+    /// Slides the chosen part by `by`, a share of the length, keeping its length and within the sound.
+    pub fn shift(&mut self, by: f32) {
+        let by = by.clamp(-self.from, 1.0 - self.to);
+        self.from += by;
+        self.to += by;
+    }
+
     pub fn set_to(&mut self, v: f32) {
         self.to = v.clamp(self.from + self.least(), 1.0).min(1.0);
     }
@@ -134,6 +143,19 @@ impl Cut {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_part_slides_whole_within_the_sound() {
+        let mut cut = Cut::new("x".into(), 48_000, vec![[0.1; 2]; 48_000]);
+        cut.set_from(0.2);
+        cut.set_to(0.5);
+        cut.shift(0.3);
+        assert!((cut.from - 0.5).abs() < 1e-6 && (cut.to - 0.8).abs() < 1e-6);
+        cut.shift(0.9);
+        assert!((cut.from - 0.7).abs() < 1e-6 && (cut.to - 1.0).abs() < 1e-6);
+        cut.shift(-2.0);
+        assert!(cut.from.abs() < 1e-6 && (cut.to - 0.3).abs() < 1e-6);
+    }
+
     use super::*;
 
     #[test]

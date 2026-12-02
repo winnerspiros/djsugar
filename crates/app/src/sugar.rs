@@ -2526,10 +2526,10 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let r = Rect::new(20.0, 20.0, w - 40.0, h - 40.0);
     theme::card(p, r, DECK[d]);
     hit(s, r, Target::Picker);
-    let bank = NAMES[s.bank[d % 2] % 4];
-    let head = format!("DECK {} SAMPLE PAD {bank}{}", NAMES[d], pad + 1);
+    let bank = NAMES[pad / 8 % 4];
+    let head = format!("DECK {} SAMPLE PAD {bank}{}", NAMES[d], pad % 8 + 1);
     p.text(r.x + 12.0, r.y + 22.0, TAB, &head);
-    let current = s.pads[d % 2][s.bank[d % 2] * 8 + pad];
+    let current = s.pads[d % 2][pad];
     let name = crate::state::sample_name(s, current);
     let cs = Style { colour: DECK[d], ..TAB };
     p.text(r.x + 24.0 + p.text_width(TAB, &head), r.y + 22.0, cs, &name);
@@ -2549,51 +2549,85 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let taking = s.take.as_ref().map(|t| t.seconds());
     let label = taking.map_or_else(|| "RECORD".to_string(), |t| format!("STOP {}:{:02}", t as u32 / 60, t as u32 % 60));
     button(p, s, Rect::new(foot.x, foot.y, 104.0, foot.h), &label, taking.is_some(), DECK[1], Target::SoundRec);
-    if s.picked_sound().is_some() && taking.is_none() {
-        button(p, s, Rect::new(foot.x + 112.0, foot.y, 72.0, foot.h), "TRIM", false, DECK[d], Target::CutOpen);
+    if taking.is_none() {
+        let label = if s.choosing { "OPENING" } else { "IMPORT" };
+        button(p, s, Rect::new(foot.x + 112.0, foot.y, 88.0, foot.h), label, s.choosing, DECK[d], Target::SoundImport);
     }
-    let cols = ((list.w / 150.0) as usize).max(2);
-    let cell = (list.w / cols as f32, 30.0);
+    if s.picked_sound().is_some() && taking.is_none() {
+        button(p, s, Rect::new(foot.x + 208.0, foot.y, 72.0, foot.h), "TRIM", false, DECK[d], Target::CutOpen);
+    }
+    let tabs = Rect::new(list.x, list.y, list.w, 30.0);
+    let mut tx = tabs.x;
+    for (k, kind) in crate::state::SOUND_KINDS.iter().enumerate() {
+        let t = Target::PickerTab(k as u8);
+        let on = k == s.picker_tab;
+        let tw = p.text_width(SMALL, kind) + 24.0;
+        let b = Rect::new(tx, tabs.y, tw, tabs.h - 4.0);
+        let fill = if on {
+            fade(DECK[d], 0x40)
+        } else if s.pressed(t) {
+            theme::PRESSED
+        } else {
+            theme::CONTROL
+        };
+        p.outlined(b.x, b.y, b.w, b.h, b.h * 0.5, fill, 1.0, if on { DECK[d] } else { theme::BORDER });
+        p.text(b.x + 12.0, b.y + b.h * 0.5 + 4.0, Style { colour: if on { TEXT } else { GREY }, ..SMALL }, kind);
+        hit(s, b, t);
+        tx += tw + 6.0;
+    }
+    let list = Rect::new(list.x, list.y + 38.0, list.w, list.h - 38.0);
+    let shown = s.picker_list();
+    let cols = ((list.w / 170.0) as usize).max(2);
+    let cell = (list.w / cols as f32, 42.0);
     s.picker_grid = crate::state::Picker { cols, cell };
     hit(s, list, Target::Picker);
+    if shown.is_empty() {
+        let hint = "No sounds of your own yet: record one, or import a file";
+        p.text(list.x + 8.0, list.y + 28.0, Style { colour: GREY, ..SMALL }, hint);
+    }
     let first = (s.picker_scroll / cell.1) as usize * cols;
     let rows = (list.h / cell.1) as usize + 2;
     let built = crate::state::SAMPLES.len();
-    for i in first..(first + rows * cols).min(built + s.sounds.len()) {
-        let (c, row) = (i % cols, i / cols);
+    for (at, &i) in shown.iter().enumerate().skip(first).take(rows * cols) {
+        let (c, row) = (at % cols, at / cols);
         let b = Rect::new(
             list.x + c as f32 * cell.0,
             list.y + row as f32 * cell.1 - s.picker_scroll,
-            cell.0 - 4.0,
-            cell.1 - 4.0,
+            cell.0 - 6.0,
+            cell.1 - 6.0,
         );
         if b.y < list.y - 1.0 || b.y + b.h > list.y + list.h + 1.0 {
             continue;
         }
         let on = i == current;
-        p.gradient(
+        p.outlined(
             b.x,
             b.y,
             b.w,
             b.h,
-            6.0,
-            if on { fade(DECK[d], 0x50) } else { theme::RAISED },
-            if on { fade(DECK[d], 0x28) } else { theme::CONTROL },
+            8.0,
+            if on { fade(DECK[d], 0x48) } else { theme::RAISED },
             1.0,
-            if on { DECK[d] } else { theme::BORDER },
+            if on { DECK[d] } else { fade(theme::BORDER, 0x80) },
         );
-        // The user's own sounds wear a stripe.
-        if i >= built {
-            p.rect(b.x + 3.0, b.y + 5.0, 2.0, b.h - 10.0, 1.0, ACCENT);
-        }
+        // A dot in the colour of what kind of sound it is; the user's own wear the accent.
+        let kind = crate::state::sound_kind(&crate::state::sample_name(s, i), i >= built);
+        let dot = if i >= built { ACCENT } else { fade(DECK[kind % 2], 0x90) };
+        p.rect(b.x + 10.0, b.y + b.h * 0.5 - 3.0, 6.0, 6.0, 3.0, dot);
         let label = crate::state::sample_name(s, i);
         p.text_in(
-            b.x + 8.0,
+            b.x + 24.0,
             b.y + b.h * 0.5 + 4.0,
-            b.w - 12.0,
+            b.w - 30.0,
             Style { colour: if on { TEXT } else { GREY }, ..SMALL },
             &label,
         );
+    }
+    let total = shown.len().div_ceil(cols) as f32 * cell.1;
+    if total > list.h {
+        let th = (list.h * list.h / total).max(24.0);
+        let ty = list.y + (list.h - th) * (s.picker_scroll / (total - list.h)).min(1.0);
+        p.rect(r.x + r.w - 6.0, ty, 3.0, th, 1.5, fade(GREY, 0x80));
     }
 }
 

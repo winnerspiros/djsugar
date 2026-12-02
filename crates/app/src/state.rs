@@ -126,6 +126,12 @@ pub enum Target {
     PrefPick(crate::settings::Opt, u8),
     /// An output device picked: 0 the system's default, else the nth listed, from 1.
     Output(u8),
+    /// A deck's pad, counted across the banks, picked from the settings.
+    PrefPad(u8, u8),
+    /// One of the sample picker's tabs.
+    PickerTab(u8),
+    /// A deck's effect slot, picked from the settings.
+    PrefFx(u8, u8),
     Rescan,
     /// Calls off the nth download.
     HubStop(u8),
@@ -141,6 +147,8 @@ pub enum Target {
     SoundRec,
     /// Opens the picked pad's own sound for cutting.
     CutOpen,
+    /// Asks the system for a sound file to cut a pad's sound from.
+    SoundImport,
     /// The outline of the sound being cut: a drag moves the nearer end.
     Cut,
     CutPlay,
@@ -436,6 +444,50 @@ pub fn sample_name(s: &State, i: usize) -> String {
 }
 
 pub const BANKS: usize = 4;
+
+/// The sample picker's tabs; the first shows every sound.
+pub const SOUND_KINDS: [&str; 7] = ["All", "Drums", "Hits & FX", "Horns", "Weapons", "Voices", "Yours"];
+
+/// Which of [`SOUND_KINDS`] the sound named `name` is under, by its name; `own` for the user's own sounds.
+pub fn sound_kind(name: &str, own: bool) -> usize {
+    const KINDS: [(usize, &[&str]); 4] = [
+        (4, &["gun", "pistol", "rifle", "shotgun", "ak47", "9mm", "uzi", "explosion", "bomb", "cannon", "kill"]),
+        (
+            1,
+            &[
+                "kick", "snare", "clap", "hat", "rim", "tom", "crash", "808", "cymbal", "drum", "beat", "shaker",
+                "snap", "bongo", "ride", "perc",
+            ],
+        ),
+        (3, &["horn", "siren", "trumpet", "fanfare", "whistle", "alarm", "rewind"]),
+        (
+            5,
+            &[
+                "voice",
+                "yeah",
+                "oh-",
+                "wow",
+                "laugh",
+                "scream",
+                "hello",
+                "uah",
+                "everybody",
+                "oof",
+                "crowd",
+                "applause",
+                "welcome",
+                "yell",
+                "sneeze",
+                "chicken",
+            ],
+        ),
+    ];
+    if own {
+        return 6;
+    }
+    let name = name.to_ascii_lowercase();
+    KINDS.iter().find(|(_, words)| words.iter().any(|w| name.contains(w))).map_or(2, |&(k, _)| k)
+}
 
 pub fn pad_name(s: &State, d: usize, i: usize) -> String {
     sample_name(s, s.pads[d % 2][s.bank[d % 2] * 8 + i])
@@ -825,6 +877,8 @@ enum Job {
     Skips(usize, std::sync::Arc<std::path::Path>),
     /// How far listening to a file for its words has come; None once it has ended.
     Hearing(Option<(std::sync::Arc<std::path::Path>, String)>),
+    /// A sound file chosen to import, None when the chooser was closed.
+    Chosen(Result<Option<std::path::PathBuf>, String>),
 }
 
 struct Drag {
@@ -851,14 +905,18 @@ pub struct State {
     /// The user's own sounds, which the pads count on from where the built-in samples end.
     pub sounds: Vec<(String, std::path::PathBuf)>,
     pub bank: [usize; 2],
-    /// Sample picker open for (deck, pad), its scroll and grid geometry.
+    /// Sample picker open for (deck, slot), the slot counted across the banks; its scroll and grid geometry.
     pub picker: Option<(usize, usize)>,
     pub picker_scroll: f32,
+    /// The sample picker's tab, one of [`SOUND_KINDS`].
+    pub picker_tab: usize,
     /// The take running from the microphone.
     pub take: Option<djsugar_engine::capture::Capture>,
     /// The sound open for cutting, and how many times its part has been played.
     pub cut: Option<crate::sounds::Cut>,
     cut_plays: usize,
+    /// The system's file chooser is open for a sound to import.
+    pub choosing: bool,
     pub picker_grid: Picker,
     pub entries: Vec<Entry>,
     pub shown: Vec<u32>,
@@ -1005,6 +1063,8 @@ pub struct State {
     pub prefs_scroll: f32,
     /// The output devices to pick from, listed once the settings show them.
     pub outputs: Option<Vec<String>>,
+    /// The settings page to show again once what it opened, a sample picker or an effect menu, closes.
+    back_to_prefs: Option<usize>,
     pub prefs_max: f32,
     /// Ctrl+Q asked the app to close.
     pub quit: bool,
@@ -1106,9 +1166,11 @@ impl State {
             bank: [0; 2],
             picker: None,
             take: None,
+            choosing: false,
             cut: None,
             cut_plays: 0,
             picker_scroll: 0.0,
+            picker_tab: 0,
             picker_grid: Picker::default(),
             entries: library::samples().into_iter().chain(streamed(&crate::store::load_streamed())).collect(),
             shown: Vec::new(),
@@ -1207,6 +1269,7 @@ impl State {
             app_menu: false,
             prefs_scroll: 0.0,
             outputs: None,
+            back_to_prefs: None,
             prefs_max: 0.0,
             quit: false,
             quit_ask: false,
@@ -1337,6 +1400,9 @@ impl State {
         if self.picker.is_none() && self.cut.is_some() {
             self.cut_close();
         }
+        if self.picker.is_none() && self.fx_menu.is_none() && self.fx_edit.is_none() && self.prefs.is_none() {
+            self.prefs = self.back_to_prefs.take();
+        }
         let now = [self.status.clone().unwrap_or_default(), self.hub.status.clone()];
         for (msg, last) in now.into_iter().zip(&mut self.last_msgs) {
             if msg != *last {
@@ -1407,6 +1473,7 @@ impl State {
                 (Job::Sample(..), None) => {}
                 (Job::Failed(why), _) => self.status = Some(why),
                 (Job::Hearing(now), _) => self.hearing = now,
+                (Job::Chosen(chosen), _) => self.imported(chosen),
                 (Job::Skips(d, path), _) => {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
@@ -2915,10 +2982,7 @@ impl State {
             && let Some(Target::Pad(d, p)) = g.target
             && self.decks[d].mode == Mode::Samples
         {
-            self.picker = Some((d, p));
-            self.find_sounds();
-            let at = self.pads[d % 2][self.bank[d % 2] * 8 + p];
-            self.picker_scroll = (at / self.picker_grid.cols.max(1)) as f32 * self.picker_grid.cell.1;
+            self.open_picker(d, self.bank[d % 2] * 8 + p);
         }
     }
 
@@ -3100,10 +3164,27 @@ impl State {
         self.sounds = found;
     }
 
+    /// Opens the sample picker on a deck's pad `slot`, counted across the banks, scrolled to its sound.
+    pub fn open_picker(&mut self, d: usize, slot: usize) {
+        self.picker = Some((d, slot));
+        self.find_sounds();
+        self.picker_tab = 0;
+        let at = self.pads[d % 2][slot];
+        self.picker_scroll = (at / self.picker_grid.cols.max(1)) as f32 * self.picker_grid.cell.1;
+    }
+
+    /// The sounds the picker's tab shows, as their places among all sounds.
+    pub fn picker_list(&self) -> Vec<usize> {
+        let built = SAMPLES.len();
+        (0..built + self.sounds.len())
+            .filter(|&i| self.picker_tab == 0 || sound_kind(&sample_name(self, i), i >= built) == self.picker_tab)
+            .collect()
+    }
+
     /// The sound on the pad being picked, when it is one of the user's own.
     pub fn picked_sound(&self) -> Option<&(String, std::path::PathBuf)> {
         let (d, p) = self.picker?;
-        self.pads[d % 2][self.bank[d % 2] * 8 + p].checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get(n))
+        self.pads[d % 2][p].checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get(n))
     }
 
     /// Starts a take from the microphone, or ends the one running and keeps it as a sound of the user's own.
@@ -3142,10 +3223,53 @@ impl State {
         self.find_sounds();
         let Some(i) = self.sounds.iter().position(|s| s.1 == path).map(|n| SAMPLES.len() + n) else { return };
         if let Some((d, p)) = self.picker {
-            self.pads[d % 2][self.bank[d % 2] * 8 + p] = i;
+            self.pads[d % 2][p] = i;
             crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
         }
         self.sample(i);
+    }
+
+    /// Asks the system for a sound file to cut a pad's sound from.
+    fn import(&mut self) {
+        let Some(dir) = Self::import_dir() else { return };
+        if self.choosing {
+            return;
+        }
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let _ = tx.send((Job::Chosen(crate::choose::sound(&dir)), None));
+        });
+    }
+
+    /// Where a phone puts a chosen file to read it; it goes once read.
+    fn import_dir() -> Option<std::path::PathBuf> {
+        crate::store::dir().map(|d| d.join("import"))
+    }
+
+    /// Opens a chosen file for cutting, its first ten seconds picked.
+    fn imported(&mut self, chosen: Result<Option<std::path::PathBuf>, String>) {
+        self.choosing = false;
+        let path = match chosen {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(why) => {
+                self.status = Some(why);
+                return;
+            }
+        };
+        let opened = crate::sounds::Cut::open(&path);
+        if Self::import_dir().is_some_and(|d| path.starts_with(d)) {
+            let _ = std::fs::remove_file(&path);
+        }
+        match opened {
+            Ok(mut cut) if self.picker.is_some() => {
+                cut.set_to(crate::sounds::FIRST / cut.seconds());
+                self.cut = Some(cut);
+            }
+            Ok(_) => {}
+            Err(why) => self.status = Some(format!("Could not open that sound: {why}")),
+        }
     }
 
     fn cut_open(&mut self) {
@@ -3543,6 +3667,7 @@ impl State {
             Target::PickerClose => self.picker = None,
             Target::SoundRec => self.sound_rec(),
             Target::CutOpen => self.cut_open(),
+            Target::SoundImport => self.import(),
             Target::CutPlay => self.cut_play(),
             Target::CutSave => self.cut_save(),
             Target::CutClose => self.cut_close(),
@@ -3764,6 +3889,19 @@ impl State {
                 }
                 self.xy_let_go();
                 self.station.xy = (0.5, 0.5);
+            }
+            Target::PickerTab(t) => {
+                self.picker_tab = usize::from(t);
+                self.picker_scroll = 0.0;
+            }
+            Target::PrefPad(d, slot) => {
+                self.back_to_prefs = self.prefs.take();
+                self.open_picker(usize::from(d), usize::from(slot));
+            }
+            Target::PrefFx(d, slot) => {
+                self.back_to_prefs = self.prefs.take();
+                self.menu_at = (x, y);
+                self.fx_menu = Some((usize::from(d), usize::from(slot)));
             }
             Target::Output(i) => {
                 let name = self.outputs.as_ref().and_then(|o| o.get(usize::from(i).checked_sub(1)?).cloned());
@@ -4265,9 +4403,11 @@ impl State {
                 if let (Some((deck, pad)), Some(r)) = (self.picker, list) {
                     let col = ((d.last.0 - r.x) / g.cell.0) as usize;
                     let row = ((y - r.y + self.picker_scroll) / g.cell.1) as usize;
-                    let i = row * g.cols + col;
-                    if d.last.0 >= r.x && y >= r.y && col < g.cols && i < SAMPLES.len() + self.sounds.len() {
-                        self.pads[deck % 2][self.bank[deck % 2] * 8 + pad] = i;
+                    let shown = self.picker_list();
+                    if let Some(&i) =
+                        shown.get(row * g.cols + col).filter(|_| d.last.0 >= r.x && y >= r.y && col < g.cols)
+                    {
+                        self.pads[deck % 2][pad] = i;
                         self.sample(i);
                         crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
                     }
@@ -4418,8 +4558,16 @@ impl State {
             Target::FxParam(k) => self.fx_param(k, ((x - r.x) / r.w).clamp(0.0, 1.0)),
             Target::Cut => {
                 let v = ((x - r.x) / r.w).clamp(0.0, 1.0);
+                // Inside the part, clear of its ends' handles, the whole part slides.
+                let grip = 24.0 / r.w.max(1.0);
                 if let Some(c) = &mut self.cut {
-                    if (v - c.from).abs() <= (v - c.to).abs() { c.set_from(v) } else { c.set_to(v) }
+                    if v > c.from + grip && v < c.to - grip {
+                        c.shift(delta.0 / r.w.max(1.0));
+                    } else if (v - c.from).abs() <= (v - c.to).abs() {
+                        c.set_from(v)
+                    } else {
+                        c.set_to(v)
+                    }
                 }
             }
             Target::FxMix(d) => {
@@ -4473,7 +4621,7 @@ impl State {
             Target::Lyrics => self.lyrics_pull -= delta.1,
             Target::Picker => {
                 let g = self.picker_grid;
-                let rows = (SAMPLES.len() + self.sounds.len()).div_ceil(g.cols.max(1)) as f32;
+                let rows = self.picker_list().len().div_ceil(g.cols.max(1)) as f32;
                 // The list is the last of the picker's areas; the first is the card around it.
                 let list = self.hits.iter().rev().find(|h| h.target == t).map_or(r.h, |h| h.rect.h);
                 let max = (rows * g.cell.1 - list).max(0.0);

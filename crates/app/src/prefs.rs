@@ -89,7 +89,7 @@ pub fn app_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             Line::item(if cfg!(target_os = "android") { "Send the Log" } else { "Show the Log" }, Target::Open(4)),
             Line::item("Show the App's Files", Target::Open(2)),
             Line::Rule,
-            Line::item("About DJ Sugar", Target::Prefs(8)),
+            Line::item("About DJ Sugar", Target::Prefs(9)),
         ],
     };
     theme::submenu(p, s, r, top, screen, &sub);
@@ -186,7 +186,8 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 fn row_h(row: &Row) -> f32 {
     match row {
         Row::Heading(_) => 34.0,
-        Row::Info(..) | Row::Device(..) | Row::Bind(..) | Row::Output(..) => 44.0,
+        Row::Info(..) | Row::Device(..) | Row::Bind(..) | Row::Output(..) | Row::Fx(..) => 44.0,
+        Row::Pads(..) => 58.0,
         Row::Rescan | Row::Unbind | Row::Opt(_) => 52.0,
     }
 }
@@ -211,6 +212,15 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row) -> f32 {
         }
         Row::Device(label, value) => info(p, r, title, small, label, value),
         Row::Info(label, value) => info(p, r, title, small, label, value),
+        Row::Pads(d, bank) => pads_row(p, s, r, small, usize::from(*d), usize::from(*bank)),
+        Row::Fx(d, slot) => {
+            let (d, slot) = (usize::from(*d), usize::from(*slot));
+            let kind = s.fx[d].0[slot].0;
+            let name = djsugar_engine::effect_name(f64::from(kind));
+            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::PrefFx(d as u8, slot as u8));
+            let label = ["Effect 1", "Effect 2", "Effect 3"][slot];
+            info(p, r, title, small, label, if name.is_empty() { "Empty" } else { name })
+        }
         Row::Output(i, name, chosen) => {
             hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::Output(*i));
             info(p, r, title, small, name, if *chosen { "In use from next start" } else { "" })
@@ -325,4 +335,25 @@ fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         .map(|(i, n)| Line::item(*n, Target::PrefPick(o, i as u8)).mark(Mark::Check(i == now)))
         .collect();
     theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
+}
+
+/// A bank of eight pads in a row, each with its sound's name; a tap picks the pad's sound.
+fn pads_row(p: &mut Painter, s: &mut State, r: Rect, small: Style, d: usize, bank: usize) -> f32 {
+    let h = 58.0;
+    let label = Style::new(12.0, Weight::Semibold, theme::DIM);
+    p.text(r.x, r.y + 33.0, label, ["A", "B", "C", "D"][bank % 4]);
+    let (x0, gap) = (r.x + 22.0, 6.0);
+    let cw = ((r.w - 22.0 - 7.0 * gap) / 8.0).max(10.0);
+    for i in 0..8 {
+        let slot = bank * 8 + i;
+        let b = Rect::new(x0 + i as f32 * (cw + gap), r.y + 8.0, cw, h - 16.0);
+        let t = Target::PrefPad(d as u8, slot as u8);
+        let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
+        p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+        let name = crate::state::sample_name(s, s.pads[d % 2][slot]);
+        p.text(b.x + 6.0, b.y + 14.0, Style::new(10.0, Weight::Semibold, theme::DIM), &(i + 1).to_string());
+        p.text_in(b.x + 6.0, b.y + b.h - 8.0, b.w - 10.0, small, if name.is_empty() { "-" } else { &name });
+        hit(s, b, t);
+    }
+    h
 }

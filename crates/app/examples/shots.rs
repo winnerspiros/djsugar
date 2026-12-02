@@ -333,6 +333,13 @@ fn main() {
                     ui.wheel(100.0, 100.0, -1e5);
                     ui.render(&mut r);
                     save(&r, &out.join(format!("{name}-picker.png")));
+                    if ui.tap("PickerTab(1)") {
+                        ui.render(&mut r);
+                        save(&r, &out.join(format!("{name}-picker-drums.png")));
+                        ui.tap("PickerTab(0)");
+                    } else {
+                        faults.push(format!("{name}: the sample list has no tabs"));
+                    }
                     // With no microphone a take says so and nothing is left running.
                     if !ui.tap("SoundRec") {
                         faults.push(format!("{name}: the sample list has no record button"));
@@ -675,7 +682,7 @@ fn four(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut 
 fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     ui.key(Key::Escape, Mods::default());
     ui.render(r);
-    let steps: [(&str, &str); 11] = [
+    let steps: [(&str, &str); 12] = [
         ("AppMenu", ""),
         ("Submenu(1)", "appmenu"),
         ("Prefs(0)", "settings-audio"),
@@ -687,6 +694,7 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
         ("Bind('d')", "settings-keys"),
         ("Bind('d')", ""),
         ("Prefs(4)", "settings-controllers"),
+        ("Prefs(8)", "settings-pads"),
     ];
     for (tap, shot) in steps {
         if !ui.tap(tap) {

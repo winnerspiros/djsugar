@@ -448,6 +448,10 @@ pub enum Row {
     Info(&'static str, String),
     /// An output device to pick: its number (0 the system's default), name, and whether it is the one picked.
     Output(u8, String, bool),
+    /// A deck's bank of eight sample pads.
+    Pads(u8, u8),
+    /// One of a deck's effect slots.
+    Fx(u8, u8),
     /// A controller and what it runs.
     Device(String, String),
     Rescan,
@@ -457,8 +461,35 @@ pub enum Row {
     Unbind,
 }
 
-pub const PAGES: [&str; 9] =
-    ["Audio", "Decks", "Mixer", "Keyboard", "Controllers", "Collection", "Analysis", "Appearance", "About"];
+pub const PAGES: [&str; 10] = [
+    "Audio",
+    "Decks",
+    "Mixer",
+    "Keyboard",
+    "Controllers",
+    "Collection",
+    "Analysis",
+    "Appearance",
+    "Pads & FX",
+    "About",
+];
+
+/// Where "Pads & FX" is in [`PAGES`].
+pub const PADS: usize = 8;
+
+/// The "Pads & FX" page: each deck's sample banks and effect slots, picked as on the deck.
+fn pads() -> Vec<Row> {
+    let mut rows = Vec::new();
+    for d in 0..2 {
+        rows.push(Row::Heading(["DECK A SAMPLES", "DECK B SAMPLES"][d as usize]));
+        rows.extend((0..crate::state::BANKS as u8).map(|b| Row::Pads(d, b)));
+    }
+    for d in 0..2 {
+        rows.push(Row::Heading(["DECK A EFFECTS", "DECK B EFFECTS"][d as usize]));
+        rows.extend((0..3).map(|slot| Row::Fx(d, slot)));
+    }
+    rows
+}
 
 /// The collection's health as rows: what was counted, and for each fault what it means.
 pub fn health(h: crate::library::Health) -> Vec<Row> {
@@ -493,6 +524,8 @@ pub fn page(
 ) -> Vec<Row> {
     let n = match n {
         4 => return controllers(desk.0, desk.1),
+        PADS => return pads(),
+        n if n > PADS => n - 2,
         n if n > 4 => n - 1,
         n => n,
     };
