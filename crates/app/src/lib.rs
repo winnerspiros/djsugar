@@ -780,7 +780,7 @@ pub(crate) mod android {
     }
 
     /// Lets the phone turn the app upright (`free`), as the player allows, or holds it on its side as the decks
-    /// need. Android's own codes: 10 any way the sensor says, 6 either way on its side.
+    /// need. Android's own codes: 13 any way the phone's rotation setting allows (its lock kept), 6 either way on its side.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
     pub(crate) fn orient(app: &AndroidApp, free: bool) {
         use jni::objects::{JObject, JValue};
@@ -792,7 +792,7 @@ pub(crate) mod android {
                 &activity,
                 jni_str!("setRequestedOrientation"),
                 jni_sig!("(I)V"),
-                &[JValue::Int(if free { 10 } else { 6 })],
+                &[JValue::Int(if free { 13 } else { 6 })],
             );
             if out.is_err() {
                 env.exception_clear();
