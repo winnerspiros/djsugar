@@ -17,12 +17,15 @@ const SENT: usize = 96 << 10;
 
 /// Where the log is kept. On a phone that is the app's own folder on shared storage, `Android/data/app.djsugar/files`,
 /// which a file manager or a computer can open.
+/// The log file's name.
+const NAME: &str = "djsugar.log";
+
 pub fn path() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "android")]
     if let Some(dir) = crate::android::app().and_then(|a| a.external_data_path()) {
-        return Some(dir.join("log.txt"));
+        return Some(dir.join(NAME));
     }
-    crate::store::dir().map(|d| d.join("log.txt"))
+    crate::store::dir().map(|d| d.join(NAME))
 }
 
 pub fn on() -> bool {

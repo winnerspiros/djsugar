@@ -26,7 +26,7 @@ pub enum Opt {
     BpmRange,
     SampleRate,
     Buffer,
-    PhoneEffects,
+    LowLatency,
     FourDecks,
     Log,
     TempoMatch,
@@ -266,13 +266,13 @@ pub const OPTIONS: [Spec; 42] = [
         default: 0,
     },
     Spec {
-        opt: Opt::PhoneEffects,
-        key: "phone_effects",
-        title: "Phone sound effects",
-        detail: "Android: plays through the phone's own path, so its Dolby and equaliser apply, at a little more \
-                 delay. Off answers faster. Takes effect the next time DJ Sugar starts.",
+        opt: Opt::LowLatency,
+        key: "low_latency",
+        title: "Low latency",
+        detail: "Android: answers fastest, past the phone's sound effects. Off plays through the phone's own path, \
+                 its Dolby and equaliser on, a little later. Takes effect the next time DJ Sugar starts.",
         kind: Kind::Switch,
-        default: 0,
+        default: 1,
     },
     Spec {
         opt: Opt::FourDecks,
@@ -285,8 +285,8 @@ pub const OPTIONS: [Spec; 42] = [
     Spec {
         opt: Opt::Log,
         key: "log",
-        title: "Keep a log",
-        detail: "Writes what the app does and what the services answer to log.txt in the app's folder, on a phone Android/data/app.djsugar/files, and to the system's log.",
+        title: "Enable logs",
+        detail: "Writes what the app does and what the services answer to djsugar.log in the app's folder, on a phone Android/data/app.djsugar/files, and to the system's log.",
         kind: Kind::Switch,
         default: 0,
     },
@@ -446,6 +446,8 @@ pub enum Row {
     Opt(Opt),
     /// A label and a value, shown, not set.
     Info(&'static str, String),
+    /// An output device to pick: its number (0 the system's default), name, and whether it is the one picked.
+    Output(u8, String, bool),
     /// A controller and what it runs.
     Device(String, String),
     Rescan,
@@ -501,7 +503,7 @@ pub fn page(
             Row::Info("Running at", if rate > 0 { format!("{rate} Hz") } else { "No sound".into() }),
             Row::Opt(Opt::SampleRate),
             Row::Opt(Opt::Buffer),
-            Row::Opt(Opt::PhoneEffects),
+            Row::Opt(Opt::LowLatency),
         ],
         1 => vec![
             Row::Heading("TEMPO"),
@@ -825,6 +827,18 @@ impl Settings {
             3 => format!("{}{m}", FLATS[usize::from(k.tonic) % 12]),
             _ => k.camelot(),
         }
+    }
+}
+
+/// The output device picked in the settings, by name; empty for the system's default.
+pub fn output_device() -> String {
+    crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("output_device")).ok()).unwrap_or_default()
+}
+
+/// Keeps `name` as the output device for the next start; empty for the system's default.
+pub fn set_output_device(name: &str) {
+    if let Some(d) = crate::store::dir() {
+        let _ = std::fs::write(d.join("output_device"), name);
     }
 }
 

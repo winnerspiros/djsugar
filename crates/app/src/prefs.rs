@@ -147,6 +147,16 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if settings::PAGES.get(page) == Some(&"Collection") {
         rows.extend(settings::health(s.health));
     }
+    if page == 0 {
+        let names =
+            s.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
+        let chosen = settings::output_device();
+        rows.push(Row::Heading("OUTPUT DEVICE"));
+        rows.push(Row::Output(0, "System default".into(), chosen.is_empty()));
+        for (i, n) in names.iter().enumerate().take(usize::from(u8::MAX)) {
+            rows.push(Row::Output(i as u8 + 1, n.clone(), *n == chosen));
+        }
+    }
     let top = body.y + 50.0;
     let bottom = body.y + body.h;
     let total: f32 = rows.iter().map(row_h).sum();
@@ -176,7 +186,7 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 fn row_h(row: &Row) -> f32 {
     match row {
         Row::Heading(_) => 34.0,
-        Row::Info(..) | Row::Device(..) | Row::Bind(..) => 44.0,
+        Row::Info(..) | Row::Device(..) | Row::Bind(..) | Row::Output(..) => 44.0,
         Row::Rescan | Row::Unbind | Row::Opt(_) => 52.0,
     }
 }
@@ -201,6 +211,10 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row) -> f32 {
         }
         Row::Device(label, value) => info(p, r, title, small, label, value),
         Row::Info(label, value) => info(p, r, title, small, label, value),
+        Row::Output(i, name, chosen) => {
+            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::Output(*i));
+            info(p, r, title, small, name, if *chosen { "In use from next start" } else { "" })
+        }
 
         Row::Bind(shipped, what) => {
             let waiting = s.binding == Some(*shipped);

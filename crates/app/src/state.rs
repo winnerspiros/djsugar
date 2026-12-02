@@ -124,6 +124,8 @@ pub enum Target {
     Pref(crate::settings::Opt),
     /// A choice picked for a setting.
     PrefPick(crate::settings::Opt, u8),
+    /// An output device picked: 0 the system's default, else the nth listed, from 1.
+    Output(u8),
     Rescan,
     /// Calls off the nth download.
     HubStop(u8),
@@ -1001,6 +1003,8 @@ pub struct State {
     pub app_menu: bool,
     /// How far the settings page is scrolled, and how far it can go.
     pub prefs_scroll: f32,
+    /// The output devices to pick from, listed once the settings show them.
+    pub outputs: Option<Vec<String>>,
     pub prefs_max: f32,
     /// Ctrl+Q asked the app to close.
     pub quit: bool,
@@ -1202,6 +1206,7 @@ impl State {
             pref_menu: None,
             app_menu: false,
             prefs_scroll: 0.0,
+            outputs: None,
             prefs_max: 0.0,
             quit: false,
             quit_ask: false,
@@ -3759,6 +3764,11 @@ impl State {
                 }
                 self.xy_let_go();
                 self.station.xy = (0.5, 0.5);
+            }
+            Target::Output(i) => {
+                let name = self.outputs.as_ref().and_then(|o| o.get(usize::from(i).checked_sub(1)?).cloned());
+                crate::settings::set_output_device(name.as_deref().unwrap_or_default());
+                self.status = Some("Output device set for the next start".into());
             }
             Target::Rescan => {
                 self.app_menu = false;

@@ -88,12 +88,13 @@ impl Bridge {
         let s = crate::settings::Settings::load();
         let pick = |o, v: &[Option<u32>]| v[usize::from(s.get(o)).min(v.len() - 1)];
         use crate::settings::{BUFFERS, Opt, RATES};
-        let setup = AudioSetup {
+        let mut setup = AudioSetup {
             sample_rate: pick(Opt::SampleRate, &RATES),
             buffer_frames: pick(Opt::Buffer, &BUFFERS),
             ..AudioSetup::default()
         };
-        djsugar_engine::set_phone_effects(s.on(Opt::PhoneEffects));
+        setup.routes[0].device = crate::settings::output_device();
+        djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
