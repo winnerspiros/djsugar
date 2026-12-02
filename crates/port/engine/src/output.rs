@@ -359,9 +359,7 @@ impl Meter {
         // Asked to finish in a third of the period, the system raises the clock before a busy callback, preempted
         // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
         self.hint.told(Duration::from_secs_f64(period / 3.0), took);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        // SAFETY: sched_getcpu takes nothing and only reads the caller's core.
-        h.core.set(f64::from(unsafe { libc::sched_getcpu() } + 1));
+        h.core.set(core());
         // The phone's own path calls back in bursts, its larger buffer covering the gaps: a gap there is no near miss.
         #[cfg(target_os = "android")]
         let bursts = PHONE_EFFECTS.load(Ordering::Relaxed);
@@ -401,6 +399,15 @@ impl Meter {
             self.window = HEALTH_WINDOW;
         }
     }
+}
+
+/// The core the calling thread runs on, one up; 0 where the system doesn't say.
+fn core() -> f64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: sched_getcpu takes nothing and only reads the caller's core.
+    return f64::from(unsafe { libc::sched_getcpu() } + 1);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    0.0
 }
 
 /// An output device and how many channels it can play.
@@ -1391,7 +1398,7 @@ pub(crate) enum Playing {
 /// low-latency one that passes them by. Read as the outputs open.
 static PHONE_EFFECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether Android's outputs open on the phone's own path (see [`PHONE_EFFECTS`]); elsewhere it does nothing.
+/// Whether Android's outputs open on the phone's own path, its sound effects on; elsewhere it does nothing.
 pub fn set_phone_effects(on: bool) {
     PHONE_EFFECTS.store(on, Ordering::Relaxed);
 }
