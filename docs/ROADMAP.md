@@ -210,7 +210,7 @@ Next, in order:
 - [ ] Sample editor: trim, fade, gain, loop points
 - [ ] FX Station: scenes, isolate, X-Pad, release; XY touch pad overlay
 - [ ] Synced lyrics: embedded tags (SYLT, LYRICS), online sources, karaoke view, word timing
-- [ ] Listen mode: a calm player view for listening, no DJ controls
+- [x] Listen mode: a calm player view for listening, no DJ controls
 - [ ] Streaming: YouTube (own extractor, SponsorBlock), SoundCloud, Spotify, Audius,
       Subsonic, Jellyfin, Plex; streaming hub, smart URL box, next track prefetched
 - [ ] Smart Auto DJ: energy, key and phrase scoring, phrase-aligned transitions, transition

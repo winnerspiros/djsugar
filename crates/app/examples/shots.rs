@@ -161,6 +161,9 @@ fn main() {
                 }
             }
             save(&r, &out.join(format!("{name}-{}.png", view.to_lowercase())));
+            if view == "LIB" {
+                listening(&mut ui, &mut r, &out, name, &mut faults);
+            }
             // The pad aimed at a deck, where it has the room to offer that; then back at the master.
             if view == "FX" && ui.tap("XyAim") {
                 ui.render(&mut r);
@@ -586,6 +589,43 @@ fn typing(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: &mu
     if ui.query() != "daft punk" {
         faults.push(format!("{name}: typed \"{}\", wanted \"daft punk\"", ui.query()));
     }
+}
+
+/// The player's other faces: its library page, the song playing as a page of its own, and what plays next.
+fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    let settle = |ui: &mut Ui, r: &mut Renderer<'_>| {
+        for _ in 0..24 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            ui.render(r);
+        }
+    };
+    if !ui.tap("ListenTab(1)") {
+        faults.push(format!("{name}: the player has no library page"));
+        return;
+    }
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-lib-songs.png")));
+    if !ui.tap("ListenAll") {
+        faults.push(format!("{name}: the player's library has nothing to play"));
+    }
+    settle(ui, r);
+    // Upright the song playing is a strip that opens; on its side it is there already.
+    let sheet = ui.tap("ListenOpen");
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-lib-now.png")));
+    if ui.tap("ListenQueue") {
+        settle(ui, r);
+        save(r, &out.join(format!("{name}-lib-next.png")));
+        ui.tap("ListenQueue");
+    } else {
+        faults.push(format!("{name}: the song playing does not show what plays next"));
+    }
+    if sheet && !ui.tap("ListenClose") {
+        faults.push(format!("{name}: the song playing cannot be sent back down"));
+    }
+    ui.tap("ListenToggle");
+    ui.tap("ListenTab(0)");
+    settle(ui, r);
 }
 
 /// Holds a library track for its menu and opens the playlist submenu.

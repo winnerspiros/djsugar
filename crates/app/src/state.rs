@@ -283,6 +283,27 @@ pub enum Target {
     ListenAll,
     /// The song playing shows its words over its cover, or its cover.
     ListenWords,
+    /// Opens the page of the song playing, and sends it back down.
+    ListenOpen,
+    ListenClose,
+    /// That page itself: pulled down far enough, it closes.
+    ListenSheet,
+    /// Opens or closes what plays next.
+    ListenQueue,
+    /// Songs in a shuffled order or the list's own; whether they come round again; a heart for the song playing;
+    /// the timer that stops the music.
+    ListenShuffle,
+    ListenRepeat,
+    ListenLike,
+    ListenSleep,
+    /// Plays the songs shown, shuffled.
+    ListenShuffleAll,
+    /// A song of the library, to play now.
+    ListenSong(u32),
+    /// The artist of a song of the library, to show that artist's songs.
+    ListenArtist(u32),
+    /// One of the player's lists that move under a finger.
+    ListenScroll(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -994,8 +1015,8 @@ pub struct State {
     listen_played: Vec<String>,
     /// The song playing shows its words in place of its cover.
     pub listen_words: bool,
-    /// The colour taken from the playing song's cover, by the cover's key.
-    pub listen_tint: (u64, u32),
+    /// What the player's pages keep between frames.
+    pub listen: crate::listen::Player,
     pub view: View,
     /// When the view last changed, for its fade in.
     pub view_at: Option<std::time::Instant>,
@@ -1247,7 +1268,7 @@ impl State {
             listen_start: None,
             listen_played: Vec::new(),
             listen_words: false,
-            listen_tint: (0, 0),
+            listen: crate::listen::Player::default(),
             view: View::Dj,
             view_at: None,
             show_fx: false,
@@ -1405,6 +1426,7 @@ impl State {
             || self.hearing.is_some()
             || crate::models::getting().is_some()
             || self.settling()
+            || (self.view == View::Lib && self.listen.moving())
     }
 
     /// Whether something let go of is still on its way back: a pulled list, lyrics moved by hand.
@@ -1691,9 +1713,15 @@ impl State {
     /// when it was started with nothing on its own.
     fn auto_next(&mut self, a: &mut Auto, deck: usize) -> Option<usize> {
         if !a.listed {
-            let i = *self.shown.get(a.next % self.shown.len().max(1))?;
+            if self.view == View::Lib
+                && self.listen.repeat == crate::listen::REPEAT_ONE
+                && let Some(i) = self.listen_index(1 - deck.min(1))
+            {
+                return Some(i as usize);
+            }
+            let i = self.listen_at(a.next)?;
             a.next += 1;
-            return Some(i as usize);
+            return Some(i);
         }
         self.mix_held[deck] = None;
         // The other deck's track is still on the list, so it is passed over once.
@@ -2633,6 +2661,13 @@ impl State {
         self.grid_menu = None;
         self.picker = None;
         self.submenu = None;
+        // With nothing else open, Back closes what plays next, then the page of the song playing.
+        if !open && self.view == View::Lib {
+            if std::mem::take(&mut self.listen.queue) {
+                return true;
+            }
+            return std::mem::take(&mut self.listen.open);
+        }
         open
     }
 
@@ -3851,11 +3886,35 @@ impl State {
             Target::ListenToggle => self.listen_toggle(),
             Target::ListenNext => self.listen_next(),
             Target::ListenAll => {
+                self.listen.shuffle = None;
                 if let Some(&i) = self.shown.first() {
                     self.listen_play(i as usize);
                 }
             }
+            Target::ListenShuffleAll => {
+                let len = self.shown.len();
+                let stride = crate::listen::Player::stride(len);
+                // The stride is as good as a throw of dice for where to start.
+                self.listen.shuffle = Some((stride * 7 % len.max(1), stride));
+                if let Some(&i) = self.shown.get(stride * 7 % len.max(1)) {
+                    self.listen_play(i as usize);
+                }
+            }
             Target::ListenWords => self.listen_words = !self.listen_words,
+            Target::ListenOpen => self.listen.open = true,
+            Target::ListenClose => {
+                self.listen.open = false;
+                self.listen.queue = false;
+            }
+            Target::ListenQueue => self.listen.queue = !self.listen.queue,
+            Target::ListenShuffle => self.listen_shuffle(),
+            Target::ListenRepeat => {
+                self.listen.repeat = (self.listen.repeat + 1) % 3;
+                let how = ["Songs come round again", "This song comes round again", "Stops after the last song"];
+                self.toast = Some((how[usize::from(self.listen.repeat)].into(), std::time::Instant::now()));
+            }
+            Target::ListenLike => self.listen_like(),
+            Target::ListenSleep => self.listen_sleep(),
             Target::OrderMenu => {
                 self.order_menu = true;
                 // The menu hangs under its button, clear of the row it belongs to.
@@ -4506,7 +4565,18 @@ impl State {
         {
             self.pref_tap(t);
         }
+        if self.drags.is_empty() {
+            self.listen.release();
+        }
         match d.target {
+            Some(Target::ListenSong(i)) if !d.moved => self.listen_play(i as usize),
+            Some(Target::ListenArtist(i)) if !d.moved => {
+                if let Some(e) = self.entries.get(i as usize) {
+                    let artist = e.artist.to_string();
+                    self.search(artist);
+                    self.listen_tab = LISTEN_LIBRARY;
+                }
+            }
             Some(Target::Library) if !d.moved => {
                 let row = ((y - self.library.y - 30.0 + self.scroll) / self.row_h).floor();
                 if let Some(&index) = self.shown.get(row.max(0.0) as usize)
@@ -4569,6 +4639,7 @@ impl State {
             self.prefs_scroll_by(-dy);
         } else if self.view == View::Stream || (self.streaming() && self.hub_area.hit(x, y)) {
             self.hub_scroll(-dy);
+        } else if self.view == View::Lib && self.listen_wheel(x, y, -dy) {
         } else if self.library.hit(x, y) {
             self.scroll_by(-dy);
         } else if self.related_area.hit(x, y) {
@@ -4741,6 +4812,11 @@ impl State {
                 self.decks[d].gain = v;
                 self.send_gain(d);
             }
+            Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
+            Target::ListenScroll(n) => self.listen.scroll[usize::from(n) % 2].drag(delta.1),
+            Target::ListenSong(_) | Target::ListenArtist(_) => {
+                self.listen.scroll[usize::from(self.listen.queue)].drag(delta.1);
+            }
             Target::Library if self.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
             }
@@ -4827,11 +4903,10 @@ const PLAYER_FADE: f64 = 6.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
 const QUICK_FADE: f64 = 1.5;
 /// Listen's pages.
-pub const LISTEN_NOW: u8 = 0;
-pub const LISTEN_QUEUE: u8 = 1;
-pub const LISTEN_LIBRARY: u8 = 2;
-pub const LISTEN_ONLINE: u8 = 3;
-pub const LISTEN_LISTS: u8 = 4;
+pub const LISTEN_HOME: u8 = 0;
+pub const LISTEN_LIBRARY: u8 = 1;
+pub const LISTEN_ONLINE: u8 = 2;
+pub const LISTEN_LISTS: u8 = 3;
 
 impl Auto {
     fn new(listed: bool) -> Self {
@@ -4892,7 +4967,7 @@ impl State {
         let d = self.listen_deck();
         self.mix_held[d] = None;
         // Played from the list on screen, the songs after it there come next.
-        let after = self.shown.iter().position(|&i| i as usize == index).map_or(0, |n| n + 1);
+        let after = self.listen_from(index);
         if let Some(a) = &mut self.auto
             && !a.listed
         {
@@ -4912,11 +4987,10 @@ impl State {
     /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.
     fn listen_begin(&mut self, d: usize) {
         let quick = self.player_mix();
-        let next =
-            self.loaded_key(d).and_then(|k| self.shown.iter().position(|&i| entry_key(&self.entries[i as usize]) == k));
+        let next = self.listen_index(d).map_or(0, |i| self.listen_from(i as usize));
         let a = self.auto.get_or_insert_with(|| {
             let mut a = Auto::new(false);
-            a.next = next.map_or(0, |n| n + 1);
+            a.next = next;
             a
         });
         a.held = false;
@@ -4939,6 +5013,12 @@ impl State {
             } else if !self.decks[d].loading && self.decks[d].loaded.is_some() && self.loaded_key(d) != *was {
                 self.listen_start = None;
                 self.listen_begin(d);
+            }
+        }
+        if self.listen.sleep.is_some_and(|(at, _)| at <= std::time::Instant::now()) {
+            self.listen.sleep = None;
+            if self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing) {
+                self.listen_toggle();
             }
         }
         if let Some(k) =
@@ -4977,6 +5057,13 @@ impl State {
     /// The next song: mixed into now, briefly; Automix loads the one after.
     fn listen_next(&mut self) {
         self.listen_settle();
+        // A song that comes round again still gives way when asked to.
+        if self.listen.repeat == crate::listen::REPEAT_ONE
+            && let Some(a) = self.auto.filter(|a| !a.listed)
+            && let Some(i) = self.listen_at(a.next)
+        {
+            return self.listen_play(i);
+        }
         let quick = self.player_mix();
         let Some(live) = self.listen_live() else { return self.listen_toggle() };
         let other = 1 - live;
@@ -5005,6 +5092,137 @@ impl State {
         } else {
             self.listen_begin(other);
         }
+    }
+
+    /// Where the song on deck `d` is in the library.
+    pub fn listen_index(&self, d: usize) -> Option<u32> {
+        let of = &self.decks[d].loaded.as_ref()?.entry.source;
+        let same = |e: &Entry| match (&e.source, of) {
+            (Source::File(a), Source::File(b)) => a.as_os_str() == b.as_os_str(),
+            (Source::Sample(a), Source::Sample(b)) => a == b,
+            _ => false,
+        };
+        self.entries.iter().position(same).map(|i| i as u32)
+    }
+
+    /// The `n`th song of the list on screen as Listen plays it: in the list's order or its shuffled one, round
+    /// again past the end unless songs are not to come round.
+    fn listen_at(&self, n: usize) -> Option<usize> {
+        let len = self.shown.len();
+        let player = self.view == View::Lib;
+        if len == 0 || (player && self.listen.repeat == crate::listen::REPEAT_OFF && n >= len) {
+            return None;
+        }
+        let at = match self.listen.shuffle.filter(|_| player) {
+            Some((base, stride)) => (base + n * stride) % len,
+            None => n % len,
+        };
+        Some(self.shown[at] as usize)
+    }
+
+    /// Which song of the list comes after the library's song `index`, as [`Auto::next`] counts; shuffled, the
+    /// order starts over from that song.
+    fn listen_from(&mut self, index: usize) -> usize {
+        let pos = self.shown.iter().position(|&i| i as usize == index);
+        match (&mut self.listen.shuffle, pos) {
+            (Some(order), Some(pos)) => {
+                order.0 = pos;
+                1
+            }
+            (Some(_), None) => 0,
+            (None, pos) => pos.map_or(0, |n| n + 1),
+        }
+    }
+
+    /// The songs lined up after the one playing, at most `limit` of them: the one waiting on the other deck, then
+    /// Automix's list, or the list on screen from where Listen is in it.
+    pub fn listen_upcoming(&self, limit: usize) -> Vec<u32> {
+        let mut next = Vec::new();
+        let Some(a) = self.auto else {
+            return (0..limit.min(self.shown.len())).map_while(|n| self.listen_at(n)).map(|i| i as u32).collect();
+        };
+        if let Some(live) = self.listen_live()
+            && self.telemetry.decks[live].playing
+            && !self.telemetry.decks[1 - live].playing
+            && !self.decks[1 - live].loading
+            && let Some(i) = self.listen_index(1 - live)
+        {
+            next.push(i);
+        }
+        if a.listed {
+            let held = |key: &str| self.mix_held.iter().flatten().any(|k| k == key);
+            for (key, _) in self.queue.iter().filter(|t| !held(&t.0)).take(limit) {
+                let named = |e: &Entry| match &e.source {
+                    Source::File(f) => f.as_os_str() == key.as_str(),
+                    Source::Sample(n) => key.strip_prefix("sample:") == Some(n),
+                };
+                next.extend(self.entries.iter().position(named).map(|i| i as u32));
+            }
+        } else if self.listen.repeat != crate::listen::REPEAT_ONE {
+            let more = limit.min(self.shown.len().saturating_sub(1));
+            next.extend((0..more).map_while(|n| self.listen_at(a.next + n)).map(|i| i as u32));
+        }
+        next
+    }
+
+    /// Songs in a shuffled order from the one playing, or back in the list's own.
+    fn listen_shuffle(&mut self) {
+        let pos =
+            self.listen_live().and_then(|d| self.listen_index(d)).and_then(|i| self.shown.iter().position(|&s| s == i));
+        let next = if self.listen.shuffle.take().is_none() {
+            self.listen.shuffle = Some((pos.unwrap_or(0), crate::listen::Player::stride(self.shown.len())));
+            1
+        } else {
+            pos.map_or(0, |n| n + 1)
+        };
+        if let Some(a) = &mut self.auto
+            && !a.listed
+        {
+            a.next = next;
+        }
+    }
+
+    /// Whether the song playing has its heart: it is on the list of liked songs.
+    pub fn listen_liked(&self) -> bool {
+        let Some(key) = self.listen_live().and_then(|d| self.loaded_key(d)) else { return false };
+        self.playlists.iter().any(|l| l.0 == crate::listen::LIKED && l.1.contains(&key))
+    }
+
+    /// Gives the song playing its heart, or takes it back.
+    fn listen_like(&mut self) {
+        let Some(key) = self.listen_live().and_then(|d| self.loaded_key(d)) else { return };
+        let at = self.playlists.iter().position(|l| l.0 == crate::listen::LIKED).unwrap_or_else(|| {
+            self.playlists.push((crate::listen::LIKED.into(), Vec::new()));
+            self.playlists.len() - 1
+        });
+        let liked = &mut self.playlists[at].1;
+        match liked.iter().position(|k| *k == key) {
+            Some(n) => drop(liked.remove(n)),
+            None => liked.push(key),
+        }
+        crate::store::save_playlists(&self.playlists);
+    }
+
+    /// The timer that stops the music: each press a longer one, then none.
+    fn listen_sleep(&mut self) {
+        let n = self.listen.sleep.map_or(0, |(_, n)| n + 1);
+        let now = std::time::Instant::now();
+        self.listen.sleep = crate::listen::SLEEP.get(n).map(|&m| (now + std::time::Duration::from_secs(m * 60), n));
+        let said = match self.listen.sleep {
+            Some((_, n)) => format!("The music stops in {} minutes", crate::listen::SLEEP[n]),
+            None => "The music plays on".into(),
+        };
+        self.toast = Some((said, now));
+    }
+
+    /// A turn of the wheel over one of the player's own lists; false when it was over neither.
+    fn listen_wheel(&mut self, x: f32, y: f32, by: f32) -> bool {
+        let n = usize::from(self.listen.queue);
+        let over = self.listen.areas[n].hit(x, y) && (n == 1 || self.listen_tab == LISTEN_HOME);
+        if over {
+            self.listen.scroll[n].nudge(by);
+        }
+        over
     }
 
     /// The song before, or this one from its start once a few seconds of it have played.
