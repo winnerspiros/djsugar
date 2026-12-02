@@ -125,6 +125,12 @@ impl Bridge {
         self.engine.status()
     }
 
+    /// The engine's messages since the last call. Asking also reopens an audio output that was refused or went
+    /// away, once it can be had: unasked, a phone that refused the output at start stayed silent.
+    pub fn alerts(&self) -> Vec<String> {
+        self.engine.take_alerts()
+    }
+
     /// Dropouts since the start and the slowest callback lately, in percent of its buffer's time.
     pub fn audio_health(&self) -> (u32, u32) {
         (self.get("[App]", "audio_latency_overload_count") as u32, self.get("[App]", "audio_latency_usage") as u32)

@@ -1438,6 +1438,10 @@ impl State {
         if self.picker.is_none() && self.fx_menu.is_none() && self.fx_edit.is_none() && self.prefs.is_none() {
             self.prefs = self.back_to_prefs.take();
         }
+        for msg in self.control.as_ref().map(Control::alerts).unwrap_or_default() {
+            crate::log::note(&msg);
+            self.toast = Some((msg, std::time::Instant::now()));
+        }
         let now = [self.status.clone().unwrap_or_default(), self.hub.status.clone()];
         for (msg, last) in now.into_iter().zip(&mut self.last_msgs) {
             if msg != *last {
