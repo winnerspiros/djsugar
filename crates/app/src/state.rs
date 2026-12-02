@@ -4822,97 +4822,6 @@ fn quit_asks(phone: bool, playing: bool) -> bool {
     phone || playing
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tempo_glides_home_and_stays() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.decks[0].rate = 0.5;
-        s.press(Target::RateHome(0), 0.0, 0.0);
-        std::thread::sleep(GLIDE / 2);
-        s.glide_rates();
-        let half = s.decks[0].rate;
-        assert!(half > 0.0 && half < 0.5, "{half}");
-        std::thread::sleep(GLIDE / 2 + std::time::Duration::from_millis(50));
-        s.glide_rates();
-        assert!(s.at_home(0) && !s.animating());
-    }
-
-    use super::quit_asks;
-
-    /// Paints a deck playing a marked track with its lyrics showing, as a phone's screen, and says what a frame
-    /// takes. `DJSUGAR_MARKED` names the folder of tracks.
-    #[test]
-    #[ignore = "a marked track of one's own"]
-    fn times_a_frame() {
-        use super::*;
-        let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
-        let track = std::path::Path::new(&folder).join("HILA_-_Give_Me_the_Same.mp3");
-        let t = sugar_decode::bytes(std::fs::read(&track).unwrap(), "mp3").unwrap();
-        let text = std::fs::read_to_string(track.with_extension("txt")).unwrap();
-        let marks = std::fs::read_to_string(track.with_extension("csv")).unwrap();
-        let marks: Vec<f64> = marks.lines().skip(1).filter_map(|l| l.split(',').next()?.parse().ok()).collect();
-        let (mut word, mut lrc) = (0, String::new());
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let at = marks[word];
-            lrc += &format!("[{:02}:{:05.2}]{line}\n", (at / 60.0) as u32, at % 60.0);
-            word += line.split_whitespace().count();
-        }
-        let mut s = State::new(None, |_| None, None, 48_000);
-        let rate = t.rate;
-        let mut lyrics = crate::lyrics::Lyrics::parse(&lrc);
-        // Set by ear: every word with its time.
-        let mut k = 0;
-        for line in &mut lyrics.lines {
-            line.words = line
-                .text
-                .split_whitespace()
-                .map(|w| {
-                    k += 1;
-                    djsugar_engine::lyrics::Word { start: marks[k - 1], text: format!("{w} ") }
-                })
-                .collect();
-        }
-        let t = Arc::new(t);
-        for deck in &mut s.decks[..2] {
-            deck.loaded = Some(Loaded {
-                entry: crate::library::file(track.clone(), "Give Me the Same", "HILA", ""),
-                track: t.clone(),
-                overview: peaks(&t, OVERVIEW, 0),
-                detail: bands(&t, DETAIL_FRAMES),
-                grid: sugar_analysis::grid(t.rate, &t.frames),
-                key: None,
-                lyrics: crate::lyrics::Lyrics { lines: lyrics.lines.clone() },
-                art: None,
-                skips: Vec::new(),
-                phrases: Vec::new(),
-            });
-        }
-        s.telemetry.decks[0].playing = true;
-        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-        let (w, h) = (2340.0 / 2.6, 1080.0 / 2.6);
-        let frames = 600;
-        let began = std::time::Instant::now();
-        for f in 0..frames {
-            s.telemetry.decks[0].position = f64::from(rate) * (40.0 + f64::from(f) / 50.0);
-            s.tick();
-            p.begin(2.6);
-            crate::sugar::paint(&mut p, &mut s, w, h);
-        }
-        eprintln!("a frame laid out in {:.3} ms", began.elapsed().as_secs_f64() * 1e3 / f64::from(frames));
-    }
-
-    #[test]
-    fn quitting_asks_on_a_phone_and_while_a_deck_plays() {
-        assert!(quit_asks(true, false), "a phone with silent decks");
-        assert!(quit_asks(true, true));
-        assert!(quit_asks(false, true), "a desk with a deck playing");
-        assert!(!quit_asks(false, false), "a silent desk quits at once");
-    }
-}
-
 /// How long Listen crossfades from one song into the next, in seconds, when it doesn't mix as Automix does.
 const PLAYER_FADE: f64 = 6.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
@@ -5113,5 +5022,96 @@ impl State {
         }
         self.send(Command::Seek(d, 0.0));
         self.telemetry.decks[d].position = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tempo_glides_home_and_stays() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.decks[0].rate = 0.5;
+        s.press(Target::RateHome(0), 0.0, 0.0);
+        std::thread::sleep(GLIDE / 2);
+        s.glide_rates();
+        let half = s.decks[0].rate;
+        assert!(half > 0.0 && half < 0.5, "{half}");
+        std::thread::sleep(GLIDE / 2 + std::time::Duration::from_millis(50));
+        s.glide_rates();
+        assert!(s.at_home(0) && !s.animating());
+    }
+
+    use super::quit_asks;
+
+    /// Paints a deck playing a marked track with its lyrics showing, as a phone's screen, and says what a frame
+    /// takes. `DJSUGAR_MARKED` names the folder of tracks.
+    #[test]
+    #[ignore = "a marked track of one's own"]
+    fn times_a_frame() {
+        use super::*;
+        let Some(folder) = std::env::var_os("DJSUGAR_MARKED") else { return };
+        let track = std::path::Path::new(&folder).join("HILA_-_Give_Me_the_Same.mp3");
+        let t = sugar_decode::bytes(std::fs::read(&track).unwrap(), "mp3").unwrap();
+        let text = std::fs::read_to_string(track.with_extension("txt")).unwrap();
+        let marks = std::fs::read_to_string(track.with_extension("csv")).unwrap();
+        let marks: Vec<f64> = marks.lines().skip(1).filter_map(|l| l.split(',').next()?.parse().ok()).collect();
+        let (mut word, mut lrc) = (0, String::new());
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let at = marks[word];
+            lrc += &format!("[{:02}:{:05.2}]{line}\n", (at / 60.0) as u32, at % 60.0);
+            word += line.split_whitespace().count();
+        }
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let rate = t.rate;
+        let mut lyrics = crate::lyrics::Lyrics::parse(&lrc);
+        // Set by ear: every word with its time.
+        let mut k = 0;
+        for line in &mut lyrics.lines {
+            line.words = line
+                .text
+                .split_whitespace()
+                .map(|w| {
+                    k += 1;
+                    djsugar_engine::lyrics::Word { start: marks[k - 1], text: format!("{w} ") }
+                })
+                .collect();
+        }
+        let t = Arc::new(t);
+        for deck in &mut s.decks[..2] {
+            deck.loaded = Some(Loaded {
+                entry: crate::library::file(track.clone(), "Give Me the Same", "HILA", ""),
+                track: t.clone(),
+                overview: peaks(&t, OVERVIEW, 0),
+                detail: bands(&t, DETAIL_FRAMES),
+                grid: sugar_analysis::grid(t.rate, &t.frames),
+                key: None,
+                lyrics: crate::lyrics::Lyrics { lines: lyrics.lines.clone() },
+                art: None,
+                skips: Vec::new(),
+                phrases: Vec::new(),
+            });
+        }
+        s.telemetry.decks[0].playing = true;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let (w, h) = (2340.0 / 2.6, 1080.0 / 2.6);
+        let frames = 600;
+        let began = std::time::Instant::now();
+        for f in 0..frames {
+            s.telemetry.decks[0].position = f64::from(rate) * (40.0 + f64::from(f) / 50.0);
+            s.tick();
+            p.begin(2.6);
+            crate::sugar::paint(&mut p, &mut s, w, h);
+        }
+        eprintln!("a frame laid out in {:.3} ms", began.elapsed().as_secs_f64() * 1e3 / f64::from(frames));
+    }
+
+    #[test]
+    fn quitting_asks_on_a_phone_and_while_a_deck_plays() {
+        assert!(quit_asks(true, false), "a phone with silent decks");
+        assert!(quit_asks(true, true));
+        assert!(quit_asks(false, true), "a desk with a deck playing");
+        assert!(!quit_asks(false, false), "a silent desk quits at once");
     }
 }
