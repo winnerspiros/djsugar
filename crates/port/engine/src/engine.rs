@@ -3210,11 +3210,10 @@ impl Engine {
                 d.velocity
             };
             d.was_playing = playing;
-            // Key lock and key shifts go through the time-stretcher while
-            // playing forwards, nudges and pitch bends included; scratching,
-            // searching and reverse play as a record does.
-            let keylock = d.c.keylock.get_bool();
+            // Key lock and key shifts go through the time-stretcher playing forwards; scratching, searching
+            // and reverse play as a record does. At normal speed in its own key the track plays unstretched.
             let semitones = d.c.pitch.get();
+            let keylock = d.c.keylock.get_bool() && ((from - 1.0).abs() > 1e-4 || (target - 1.0).abs() > 1e-4);
             let shifting = from > 0.0
                 && target > 0.0
                 && from.max(target) <= MAX_RATE
