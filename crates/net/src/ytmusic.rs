@@ -341,13 +341,21 @@ fn playing(next: &Value) -> (Song, Option<String>) {
     walk(next, &mut |m| {
         if let Some(v) = m.get("playlistPanelVideoRenderer").filter(|_| song.title.is_empty()) {
             song.title = text(&v["title"]);
-            song.artist = v["longBylineText"]["runs"][0]["text"].as_str().unwrap_or_default().to_owned();
+            song.artist = byline(&v["longBylineText"]);
         }
         let page = m.get("browseEndpoint").and_then(|b| b["browseId"].as_str()).filter(|id| id.starts_with("MPLY"));
         lyrics = page.map(str::to_owned).or(lyrics.take());
         false
     });
     (song, lyrics)
+}
+
+/// Everyone a byline credits, as it writes them ("Beyond, Sin Laurent & LILA"): the runs before its first dot, after
+/// which come views and likes. The first alone may be a producer rather than the singer.
+fn byline(v: &Value) -> String {
+    let runs = v["runs"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let names = runs.iter().filter_map(|r| r["text"].as_str()).take_while(|t| t.trim() != "\u{2022}");
+    names.collect::<String>().trim().to_owned()
 }
 
 /// The words on a lyrics page.
@@ -375,7 +383,7 @@ pub fn radio(video: &str) -> Result<Vec<Hit>> {
                 out.push(Hit {
                     id: id.to_owned(),
                     title: text(&v["title"]),
-                    artist: v["longBylineText"]["runs"][0]["text"].as_str().unwrap_or_default().to_owned(),
+                    artist: byline(&v["longBylineText"]),
                     seconds: clock(&text(&v["lengthText"])),
                     art: picture(&v["thumbnail"]),
                 });
@@ -625,6 +633,9 @@ mod tests {
         let page = json!({ "x": { "musicDescriptionShelfRenderer": { "description": { "runs": [{ "text": "One\r\nTwo" }] } } } });
         assert_eq!(words(&page).as_deref(), Some("One\nTwo"));
         assert_eq!(words(&json!({})), None);
+        let credits = json!({ "runs": [{ "text": "Beyond" }, { "text": ", " }, { "text": "Sin Laurent" },
+            { "text": " & " }, { "text": "LILA" }, { "text": " \u{2022} " }, { "text": "1M views" }] });
+        assert_eq!(byline(&credits), "Beyond, Sin Laurent & LILA", "every credited artist, not the first alone");
     }
 
     #[test]
