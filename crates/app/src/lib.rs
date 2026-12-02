@@ -5,6 +5,7 @@ mod controllers;
 mod count;
 mod hub;
 mod library;
+mod listen;
 mod log;
 mod lyrics;
 mod models;
@@ -120,6 +121,11 @@ impl Ui {
     /// Only the mini player is shown.
     pub fn mini(&self) -> bool {
         self.state.mini
+    }
+
+    /// The player is shown, so the window may be turned upright.
+    pub fn upright_allowed(&self) -> bool {
+        listen::shown(&self.state)
     }
 
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
@@ -770,6 +776,28 @@ pub(crate) mod android {
                 env.exception_clear();
             }
             out
+        });
+    }
+
+    /// Lets the phone turn the app upright (`free`), as the player allows, or holds it on its side as the decks
+    /// need. Android's own codes: 10 any way the sensor says, 6 either way on its side.
+    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+    pub(crate) fn orient(app: &AndroidApp, free: bool) {
+        use jni::objects::{JObject, JValue};
+        use jni::{jni_sig, jni_str};
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            let out = env.call_method(
+                &activity,
+                jni_str!("setRequestedOrientation"),
+                jni_sig!("(I)V"),
+                &[JValue::Int(if free { 10 } else { 6 })],
+            );
+            if out.is_err() {
+                env.exception_clear();
+            }
+            Ok(())
         });
     }
 

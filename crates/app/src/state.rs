@@ -273,6 +273,16 @@ pub enum Target {
     ResetColumns,
     /// A hot cue row in the side panel: jumps there, or sets it at the play position when empty.
     SideCue(usize, usize),
+    /// Listen's pages: the song playing, what plays next, the library, online, the lists.
+    ListenTab(u8),
+    /// Listen's transport: the song before (or this one from its start), play or pause, the next song.
+    ListenPrev,
+    ListenToggle,
+    ListenNext,
+    /// Plays the songs shown, from the first.
+    ListenAll,
+    /// The song playing shows its words over its cover, or its cover.
+    ListenWords,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -976,6 +986,16 @@ pub struct State {
     last_msgs: [String; 2],
     pub out_rate: u32,
     pub auto: Option<Auto>,
+    /// Listen's page, by [`Target::ListenTab`]'s numbering.
+    pub listen_tab: u8,
+    /// A deck Listen loads to play: it starts, or is mixed into, once the track there is no longer the one named.
+    pub listen_start: Option<(usize, Option<String>, std::time::Instant)>,
+    /// The songs Listen has played, oldest first, for going back.
+    listen_played: Vec<String>,
+    /// The song playing shows its words in place of its cover.
+    pub listen_words: bool,
+    /// The colour taken from the playing song's cover, by the cover's key.
+    pub listen_tint: (u64, u32),
     pub view: View,
     /// When the view last changed, for its fade in.
     pub view_at: Option<std::time::Instant>,
@@ -1111,6 +1131,10 @@ pub struct Auto {
     pub now: bool,
     /// Which deck the bass is cut on through this mix: neither yet, the incoming, the outgoing.
     bass: u8,
+    /// Paused by the listener: nothing is started until play is pressed.
+    held: bool,
+    /// The next mix is a short one, as a song picked or skipped by hand.
+    quick: bool,
 }
 
 impl std::fmt::Debug for State {
@@ -1219,6 +1243,11 @@ impl State {
             last_msgs: Default::default(),
             out_rate,
             auto: None,
+            listen_tab: 0,
+            listen_start: None,
+            listen_played: Vec::new(),
+            listen_words: false,
+            listen_tint: (0, 0),
             view: View::Dj,
             view_at: None,
             show_fx: false,
@@ -1602,6 +1631,7 @@ impl State {
         }
         self.jog_step();
         self.skip_step();
+        self.listen_step();
         self.auto_step();
     }
 
@@ -1645,7 +1675,7 @@ impl State {
             self.mix_held = [None, None];
             return;
         }
-        let mut a = Auto { next: 0, fade: None, listed: !self.queue.is_empty(), now: false, bass: 0 };
+        let mut a = Auto::new(!self.queue.is_empty());
         for d in 0..2 {
             if self.decks[d].loaded.is_none()
                 && !self.decks[d].loading
@@ -1740,6 +1770,10 @@ impl State {
         let l = self.decks[d].loaded.as_ref()?;
         let (len, rate) = (l.track.frames.len() as f64, f64::from(l.track.rate));
         let beat = l.grid.map_or(0.5 * rate, |g| g.beat_frames(l.track.rate));
+        if self.player_mix() {
+            let mix = (PLAYER_FADE * rate).min(len * 0.4);
+            return Some((len - mix, mix));
+        }
         let (length, style) = (self.settings.get(Opt::MixLength), self.settings.get(Opt::MixStyle));
         if length == crate::automix::PHRASES && style != crate::automix::CUT && l.grid.is_some() {
             let bar = beat * 4.0 / rate;
@@ -1931,6 +1965,10 @@ impl State {
         let live = (0..2).find(|&d| self.telemetry.decks[d].playing);
         let Some(live) = live else {
             a.fade = None;
+            if a.held {
+                self.auto = Some(a);
+                return;
+            }
             let fresh = |d: usize| {
                 self.decks[d]
                     .loaded
@@ -1955,7 +1993,8 @@ impl State {
             let t = if len > 0.0 { ((pos - start) / len).clamp(0.0, 1.0) as f32 } else { 1.0 };
             let dir = if from == 0 { 1.0 } else { -1.0 };
             self.crossfade(-dir + 2.0 * dir * t);
-            let moves = crate::automix::moves(self.settings.get(crate::settings::Opt::MixStyle), t);
+            let style = if self.player_mix() { 0 } else { self.settings.get(crate::settings::Opt::MixStyle) };
+            let moves = crate::automix::moves(style, t);
             let bass = moves.bass.iter().position(|&cut| cut).map_or(0, |n| 2 - n as u8);
             if bass != a.bass {
                 a.bass = bass;
@@ -1993,10 +2032,16 @@ impl State {
         if !a.now && wait {
             return;
         }
-        let mix = mix.min(left);
+        let mut mix = mix.min(left);
+        if std::mem::take(&mut a.quick) {
+            mix = mix.min(QUICK_FADE * rate);
+        }
         a.now = false;
         let other_mix = (mix * f64::from(o.track.rate) / rate).min(o.track.frames.len() as f64 * 0.5);
-        self.sync(other);
+        // A player lets each song keep its own tempo.
+        if !self.player_mix() {
+            self.sync(other);
+        }
         self.send(Command::Play(other, true));
         self.telemetry.decks[other].playing = true;
         let start = self.telemetry.decks[other].position;
@@ -3035,7 +3080,8 @@ impl State {
         let q = s.on(Opt::Quantize);
         self.decks[d].quantize = q;
         self.send(Command::Quantize(d, q));
-        if s.on(Opt::ResetTempo) {
+        let player = self.player_mix();
+        if s.on(Opt::ResetTempo) || player {
             self.decks[d].rate = 0.0;
             self.send(Command::Rate(d, 0.0));
         }
@@ -3046,13 +3092,13 @@ impl State {
         if s.on(Opt::ResetGain) {
             self.decks[d].gain = 0.5;
         }
-        self.decks[d].auto_gain = if s.on(Opt::AutoGain) {
+        self.decks[d].auto_gain = if s.on(Opt::AutoGain) || player {
             self.decks[d].loaded.as_ref().map_or(1.0, |l| auto_gain(&l.track.frames, s.gain_target()))
         } else {
             1.0
         };
         self.send_gain(d);
-        if s.on(Opt::TempoMatch) && self.telemetry.decks[d.min(DECKS - 1) ^ 1].playing {
+        if s.on(Opt::TempoMatch) && !player && self.telemetry.decks[d.min(DECKS - 1) ^ 1].playing {
             self.match_tempo(d);
         }
         if s.on(Opt::KeyMatch) {
@@ -3800,6 +3846,16 @@ impl State {
                 }
             }
             Target::MixSkip => self.mix_skip(),
+            Target::ListenTab(n) => self.listen_tab = n,
+            Target::ListenPrev => self.listen_prev(),
+            Target::ListenToggle => self.listen_toggle(),
+            Target::ListenNext => self.listen_next(),
+            Target::ListenAll => {
+                if let Some(&i) = self.shown.first() {
+                    self.listen_play(i as usize);
+                }
+            }
+            Target::ListenWords => self.listen_words = !self.listen_words,
             Target::OrderMenu => {
                 self.order_menu = true;
                 // The menu hangs under its button, clear of the row it belongs to.
@@ -4022,6 +4078,12 @@ impl State {
                     crate::lyrics::call_off(file);
                 }
             }
+            Target::HubLoad(hit, _) if self.view == View::Lib => {
+                let d = self.listen_deck();
+                self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+                self.mix_held[d] = None;
+                self.hub.fetch(hit, d);
+            }
             Target::HubLoad(hit, deck) => self.hub.fetch(hit, deck),
             Target::HubSignIn => self.hub.sign_in(),
             Target::HubSignOut => self.hub.sign_out(),
@@ -4038,6 +4100,9 @@ impl State {
             Target::Shelf(sh) => {
                 if self.view == View::Stream {
                     self.view = View::Lib;
+                }
+                if self.view == View::Lib {
+                    self.listen_tab = LISTEN_LIBRARY;
                 }
                 self.lib_hub = false;
                 self.shelf = sh;
@@ -4449,6 +4514,7 @@ impl State {
                     && y > self.library.y + 30.0
                 {
                     match self.browser.take() {
+                        _ if self.view == View::Lib => self.listen_play(index as usize),
                         Some(d) => self.load_deck(d, index as usize),
                         None if self.selected == Some(index) => {
                             let d = if self.telemetry.decks[self.focus].playing {
@@ -4844,5 +4910,208 @@ mod tests {
         assert!(quit_asks(true, true));
         assert!(quit_asks(false, true), "a desk with a deck playing");
         assert!(!quit_asks(false, false), "a silent desk quits at once");
+    }
+}
+
+/// How long Listen crossfades from one song into the next, in seconds, when it doesn't mix as Automix does.
+const PLAYER_FADE: f64 = 6.0;
+/// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
+const QUICK_FADE: f64 = 1.5;
+/// Listen's pages.
+pub const LISTEN_NOW: u8 = 0;
+pub const LISTEN_QUEUE: u8 = 1;
+pub const LISTEN_LIBRARY: u8 = 2;
+pub const LISTEN_ONLINE: u8 = 3;
+pub const LISTEN_LISTS: u8 = 4;
+
+impl Auto {
+    fn new(listed: bool) -> Self {
+        Self { next: 0, fade: None, listed, now: false, bass: 0, held: false, quick: false }
+    }
+}
+
+/// Listen, the player: the decks and Automix underneath, a song at a time on top.
+impl State {
+    /// Listen crossfades as a player does: a few seconds, each song at its own tempo and brought to one loudness.
+    pub fn player_mix(&self) -> bool {
+        self.view == View::Lib && !self.settings.on(crate::settings::Opt::ListenMix)
+    }
+
+    fn loaded_key(&self, d: usize) -> Option<String> {
+        self.decks[d].loaded.as_ref().map(|l| entry_key(&l.entry))
+    }
+
+    /// The deck whose song Listen shows: the one playing (coming in, through a mix), else the one the crossfader
+    /// is over.
+    pub fn listen_live(&self) -> Option<usize> {
+        let playing = |d: usize| self.telemetry.decks[d].playing;
+        if let Some((from, ..)) = self.auto.and_then(|a| a.fade) {
+            return Some(1 - from);
+        }
+        let loaded = |d: usize| self.decks[d].loaded.is_some();
+        (0..2).find(|&d| playing(d)).or_else(|| {
+            [usize::from(self.crossfader > 0.0), usize::from(self.crossfader <= 0.0)].into_iter().find(|&d| loaded(d))
+        })
+    }
+
+    /// The deck Listen loads its next song on: the one not playing.
+    fn listen_deck(&self) -> usize {
+        match (0..2).find(|&d| self.telemetry.decks[d].playing) {
+            Some(d) => 1 - d,
+            None => self.listen_live().unwrap_or(0),
+        }
+    }
+
+    /// Ends a mix under way at once, the song coming in left playing alone.
+    fn listen_settle(&mut self) {
+        let Some(mut a) = self.auto else { return };
+        let Some((from, ..)) = a.fade.take() else { return };
+        self.send(Command::Play(from, false));
+        self.telemetry.decks[from].playing = false;
+        a.bass = 0;
+        self.auto = Some(a);
+        self.mix_done(from);
+        self.crossfade(if from == 0 { 1.0 } else { -1.0 });
+    }
+
+    /// Plays the library's song `index`: loaded on the free deck, then crossfaded into.
+    pub fn listen_play(&mut self, index: usize) {
+        if index >= self.entries.len() {
+            return;
+        }
+        self.listen_settle();
+        let d = self.listen_deck();
+        self.mix_held[d] = None;
+        // Played from the list on screen, the songs after it there come next.
+        let after = self.shown.iter().position(|&i| i as usize == index).map_or(0, |n| n + 1);
+        if let Some(a) = &mut self.auto
+            && !a.listed
+        {
+            a.next = after;
+        }
+        let key = entry_key(&self.entries[index]);
+        if self.loaded_key(d).as_deref() == Some(key.as_str()) && !self.decks[d].loading {
+            self.send(Command::Seek(d, 0.0));
+            self.telemetry.decks[d].position = 0.0;
+            self.listen_begin(d);
+            return;
+        }
+        self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+        self.load_deck(d, index);
+    }
+
+    /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.
+    fn listen_begin(&mut self, d: usize) {
+        let quick = self.player_mix();
+        let next =
+            self.loaded_key(d).and_then(|k| self.shown.iter().position(|&i| entry_key(&self.entries[i as usize]) == k));
+        let a = self.auto.get_or_insert_with(|| {
+            let mut a = Auto::new(false);
+            a.next = next.map_or(0, |n| n + 1);
+            a
+        });
+        a.held = false;
+        if self.telemetry.decks[1 - d].playing {
+            a.now = true;
+            a.quick = quick;
+        } else {
+            self.send(Command::Play(d, true));
+            self.telemetry.decks[d].playing = true;
+            self.crossfade(if d == 0 { -1.0 } else { 1.0 });
+        }
+    }
+
+    /// Starts what Listen asked for once it has loaded, and notes each song as it comes on.
+    fn listen_step(&mut self) {
+        if let Some((d, was, at)) = &self.listen_start {
+            let d = *d;
+            if at.elapsed() > std::time::Duration::from_secs(90) {
+                self.listen_start = None;
+            } else if !self.decks[d].loading && self.decks[d].loaded.is_some() && self.loaded_key(d) != *was {
+                self.listen_start = None;
+                self.listen_begin(d);
+            }
+        }
+        if let Some(k) =
+            self.listen_live().filter(|&d| self.telemetry.decks[d].playing).and_then(|d| self.loaded_key(d))
+            && self.listen_played.last() != Some(&k)
+        {
+            self.listen_played.push(k);
+            if self.listen_played.len() > 500 {
+                self.listen_played.remove(0);
+            }
+        }
+    }
+
+    /// Play or pause the song Listen shows; with none loaded, the songs shown are played.
+    fn listen_toggle(&mut self) {
+        let Some(d) = self.listen_live() else {
+            if let Some(&i) = self.shown.first() {
+                self.listen_play(i as usize);
+            }
+            return;
+        };
+        let play = !self.telemetry.decks[d].playing;
+        if !play {
+            self.listen_settle();
+        }
+        if let Some(a) = &mut self.auto {
+            a.held = !play;
+        }
+        self.send(Command::Play(d, play));
+        self.telemetry.decks[d].playing = play;
+        if play {
+            self.crossfade(if d == 0 { -1.0 } else { 1.0 });
+        }
+    }
+
+    /// The next song: mixed into now, briefly; Automix loads the one after.
+    fn listen_next(&mut self) {
+        self.listen_settle();
+        let quick = self.player_mix();
+        let Some(live) = self.listen_live() else { return self.listen_toggle() };
+        let other = 1 - live;
+        let a = self.auto.get_or_insert_with(|| Auto::new(false));
+        a.held = false;
+        let fresh = self.decks[other]
+            .loaded
+            .as_ref()
+            .is_some_and(|l| self.telemetry.decks[other].position + 1.0 < l.track.frames.len() as f64);
+        if !fresh || self.decks[other].loading {
+            let mut a = self.auto.take().unwrap_or_else(|| Auto::new(false));
+            if !self.decks[other].loading
+                && let Some(i) = self.auto_next(&mut a, other)
+            {
+                self.listen_start = Some((other, self.loaded_key(other), std::time::Instant::now()));
+                self.load_deck(other, i);
+            }
+            self.auto = Some(a);
+            return;
+        }
+        if self.telemetry.decks[live].playing {
+            if let Some(a) = &mut self.auto {
+                a.now = true;
+                a.quick = quick;
+            }
+        } else {
+            self.listen_begin(other);
+        }
+    }
+
+    /// The song before, or this one from its start once a few seconds of it have played.
+    fn listen_prev(&mut self) {
+        let Some(d) = self.listen_live() else { return };
+        let here = self.decks[d].seconds(self.telemetry.decks[d].position);
+        let now = self.loaded_key(d);
+        if self.listen_played.last() == now.as_ref() && here < 3.0 {
+            self.listen_played.pop();
+            while let Some(k) = self.listen_played.pop() {
+                if let Some(i) = self.entries.iter().position(|e| entry_key(e) == k) {
+                    return self.listen_play(i);
+                }
+            }
+        }
+        self.send(Command::Seek(d, 0.0));
+        self.telemetry.decks[d].position = 0.0;
     }
 }

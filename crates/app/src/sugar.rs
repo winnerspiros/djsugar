@@ -161,7 +161,7 @@ fn recent(p: &mut Painter, s: &mut State, r: Rect) {
     }
 }
 
-fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, target: Target) {
+pub(crate) fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, target: Target) {
     let down = s.pressed(target);
     theme::labelled(p, r, label, if r.h < 26.0 { 9.0 } else { 10.5 }, on, down, colour);
     hit(s, r, target);
@@ -268,6 +268,10 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 
 /// The views as the narrow toolbar picks them, in the area under the top bar.
 fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
+    // The player is its own: no effects or samplers bars over it.
+    if s.view == View::Lib {
+        return crate::listen::listen(p, s, area);
+    }
     let (w, h) = (area.w, area.y + area.h);
     let mut y = area.y;
     if s.show_fx {
@@ -307,10 +311,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
-        View::Lib => {
-            let m = minis(p, s, Rect::new(0.0, y, w, 96.0));
-            library(p, s, Rect::new(0.0, y + m + 2.0, w, rest - m - 2.0));
-        }
+        View::Lib => {}
         View::Fx => {
             let wh = (rest * 0.2).round().clamp(48.0, 90.0);
             waveforms(p, s, Rect::new(0.0, y, w, wh));
@@ -668,7 +669,7 @@ fn side_related(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// Automix: its switch, how it mixes, and the tracks it has waiting.
-fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
+pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     use crate::settings::Opt;
     let (x, w) = (r.x + 8.0, r.w - 16.0);
     let on = s.auto.is_some();
@@ -823,7 +824,7 @@ fn side_cues(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// The brand mark: a glazed donut with sprinkles, then DJ in grey and SUGAR in pink.
 /// Returns the right edge.
-fn logo(p: &mut Painter, x: f32, cy: f32) -> f32 {
+pub(crate) fn logo(p: &mut Painter, x: f32, cy: f32) -> f32 {
     let rad = 11.0;
     let cx = x + rad;
     p.disc(cx, cy, rad, rgb(0xd5944a), rgb(0xb3722d));
@@ -938,7 +939,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// The search field, with its magnifier, the query and its count of matches.
-fn search_box(p: &mut Painter, s: &mut State, r: Rect) {
+pub(crate) fn search_box(p: &mut Painter, s: &mut State, r: Rect) {
     let focus = s.search_focus || !s.query.is_empty();
     let edge = if focus { ACCENT } else { theme::BORDER };
     p.outlined(r.x, r.y, r.w, r.h, 6.0, theme::WELL, 1.0, edge);
@@ -961,7 +962,7 @@ fn search_box(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// A rounded top bar button, outlined in its colour while on.
-fn pill(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, target: Target) {
+pub(crate) fn pill(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, target: Target) {
     let fill = if s.pressed(target) {
         theme::PRESSED
     } else if on {
@@ -1458,7 +1459,7 @@ fn mini_deck(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     }
 }
 
-fn mmss(secs: f32) -> String {
+pub(crate) fn mmss(secs: f32) -> String {
     let t = secs.max(0.0) as u32;
     format!("{}:{:02}", t / 60, t % 60)
 }
@@ -1533,7 +1534,7 @@ fn rail(p: &mut Painter, s: &mut State, r: Rect) {
 /// The lists beside the table: the collection, preparation stages, playlists, tags and
 /// folders, each a section that folds away under its heading. Beside the rail it leaves
 /// the history and the streaming services to it.
-fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
+pub(crate) fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
     use crate::state::Shelf;
     p.rect(r.x, r.y, r.w, r.h, 0.0, BROWSER);
     p.rect(r.x + r.w - 1.0, r.y, 1.0, r.h, 0.0, EDGE);
@@ -2346,7 +2347,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// The library's header in the DJ view: source tabs, then the search line.
-fn library_head(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
+pub(crate) fn library_head(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
     let tab = Style::new(11.0, Weight::Bold, ACCENT);
     let mut x = r.x + 12.0;
     for (label, on, t) in [
@@ -2681,7 +2682,7 @@ fn under_decks(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// Streaming hub: service tabs, search, results with a load button per deck.
-fn hub(p: &mut Painter, s: &mut State, r: Rect) {
+pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     use crate::hub::Service;
     // The browser's rail stays put, so the collection is one tap away.
     let rw = rail_width(r.w);
@@ -2922,7 +2923,7 @@ fn hear_stop(p: &mut Painter, s: &mut State, x: Rect) {
 }
 
 /// Synced lyrics of the playing deck, the current line in the deck colour.
-fn lyrics(p: &mut Painter, s: &mut State, r: Rect) {
+pub(crate) fn lyrics(p: &mut Painter, s: &mut State, r: Rect) {
     section(p, r, INK);
     p.text(r.x + 12.0, r.y + 20.0, SMALL, "LYRICS");
     let has = |d: usize| s.decks[d].loaded.as_ref().is_some_and(|l| !l.lyrics.lines.is_empty());

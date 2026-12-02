@@ -43,6 +43,7 @@ pub enum Opt {
     MixLength,
     MixStyle,
     MixRepeat,
+    ListenMix,
     SkipNonMusic,
     VinylStop,
     Stems,
@@ -96,7 +97,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 42] = [
+pub const OPTIONS: [Spec; 43] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -403,6 +404,14 @@ pub const OPTIONS: [Spec; 42] = [
         default: 0,
     },
     Spec {
+        opt: Opt::ListenMix,
+        key: "listen_automix",
+        title: "Listen mixes as Automix",
+        detail: "In Listen, songs pass into each other with Automix's length and style, their tempos matched. Off, they crossfade over a few seconds, each at its own tempo and brought to one loudness.",
+        kind: Kind::Switch,
+        default: 0,
+    },
+    Spec {
         opt: Opt::SkipNonMusic,
         key: "skip_non_music",
         title: "SponsorBlock",
@@ -549,6 +558,7 @@ pub fn page(
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),
             Row::Opt(Opt::Stems),
+            Row::Opt(Opt::ListenMix),
             Row::Heading("LAYOUT"),
             Row::Opt(Opt::FourDecks),
             Row::Heading("TEMPO AND KEY ON LOAD"),

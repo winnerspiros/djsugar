@@ -55,6 +55,8 @@ struct Shell {
     started: bool,
     drawn: bool,
     dirty: bool,
+    /// The phone may turn the app upright: the player is shown.
+    free: bool,
     /// When the last frame was drawn.
     last: std::time::Instant,
 }
@@ -276,6 +278,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         started: false,
         drawn: false,
         dirty: true,
+        free: false,
         last: std::time::Instant::now(),
     };
     crate::stage("waiting for window");
@@ -321,6 +324,11 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
+        let free = shell.ui.upright_allowed();
+        if free != shell.free {
+            shell.free = free;
+            crate::android::orient(&app, free);
+        }
         if quit {
             if crate::android::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
                 // Nothing keeps playing after Quit: the audio and the download threads end with the process.
