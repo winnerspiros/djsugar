@@ -336,7 +336,8 @@ fn main() {
                     if ui.tap("PickerTab(1)") {
                         ui.render(&mut r);
                         save(&r, &out.join(format!("{name}-picker-drums.png")));
-                        ui.tap("PickerTab(0)");
+                        // The DJ's own sounds, on their own tab, for the trim below.
+                        ui.tap("PickerTab(6)");
                     } else {
                         faults.push(format!("{name}: the sample list has no tabs"));
                     }

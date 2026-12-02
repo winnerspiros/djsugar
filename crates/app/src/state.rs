@@ -32,6 +32,8 @@ const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
 const JOG_STILL: f64 = 0.04;
+/// How long the tempo takes to glide back to the track's own.
+const GLIDE: std::time::Duration = std::time::Duration::from_millis(1200);
 /// Two presses of a knob or fader within this are a double tap.
 const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
 
@@ -128,6 +130,8 @@ pub enum Target {
     Output(u8),
     /// A deck's pad, counted across the banks, picked from the settings.
     PrefPad(u8, u8),
+    /// The dot beside a deck's tempo fader: glides the tempo back to the track's own.
+    RateHome(usize),
     /// One of the sample picker's tabs.
     PickerTab(u8),
     /// A deck's effect slot, picked from the settings.
@@ -910,6 +914,8 @@ pub struct State {
     pub picker_scroll: f32,
     /// The sample picker's tab, one of [`SOUND_KINDS`].
     pub picker_tab: usize,
+    /// A deck's tempo gliding back to the track's own: where it set off from, and when.
+    glide: [Option<(f32, std::time::Instant)>; DECKS],
     /// The take running from the microphone.
     pub take: Option<djsugar_engine::capture::Capture>,
     /// The sound open for cutting, and how many times its part has been played.
@@ -1171,6 +1177,7 @@ impl State {
             cut_plays: 0,
             picker_scroll: 0.0,
             picker_tab: 0,
+            glide: [None; DECKS],
             picker_grid: Picker::default(),
             entries: library::samples().into_iter().chain(streamed(&crate::store::load_streamed())).collect(),
             shown: Vec::new(),
@@ -1330,8 +1337,33 @@ impl State {
         }
     }
 
+    /// Moves each gliding deck's tempo on towards the track's own, easing in over [`GLIDE`].
+    fn glide_rates(&mut self) {
+        for d in 0..DECKS {
+            let Some((from, at)) = self.glide[d] else { continue };
+            if self.drags.iter().any(|g| g.target == Some(Target::Rate(d))) {
+                self.glide[d] = None;
+                continue;
+            }
+            let t = (at.elapsed().as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
+            let v = from * (1.0 - t * t * (3.0 - 2.0 * t));
+            let v = if t >= 1.0 { 0.0 } else { v };
+            self.decks[d].rate = v;
+            self.send(Command::Rate(d, f64::from(v) * self.settings.rate_range()));
+            if t >= 1.0 {
+                self.glide[d] = None;
+            }
+        }
+    }
+
+    /// Whether a deck's tempo sits at the track's own, as the fader shows by lighting its middle.
+    pub fn at_home(&self, d: usize) -> bool {
+        self.decks[d].rate == 0.0
+    }
+
     pub fn animating(&self) -> bool {
-        self.recorder.is_some()
+        self.glide.iter().any(Option::is_some)
+            || self.recorder.is_some()
             || self.telemetry.decks.iter().any(|d| d.playing)
             || !self.drags.is_empty()
             || self.decks.iter().any(|d| d.loading)
@@ -1400,6 +1432,7 @@ impl State {
         if self.picker.is_none() && self.cut.is_some() {
             self.cut_close();
         }
+        self.glide_rates();
         if self.picker.is_none() && self.fx_menu.is_none() && self.fx_edit.is_none() && self.prefs.is_none() {
             self.prefs = self.back_to_prefs.take();
         }
@@ -3568,6 +3601,7 @@ impl State {
                 self.send_gain(d);
             }
             Target::Rate(d) => {
+                self.glide[d] = None;
                 self.decks[d].rate = 0.0;
                 self.send(Command::Rate(d, 0.0));
             }
@@ -3889,6 +3923,11 @@ impl State {
                 }
                 self.xy_let_go();
                 self.station.xy = (0.5, 0.5);
+            }
+            Target::RateHome(d) => {
+                if self.decks[d].rate != 0.0 {
+                    self.glide[d] = Some((self.decks[d].rate, std::time::Instant::now()));
+                }
             }
             Target::PickerTab(t) => {
                 self.picker_tab = usize::from(t);
@@ -4538,8 +4577,10 @@ impl State {
             }
             Target::Rate(d) => {
                 let v = vertical(r) * 2.0 - 1.0;
-                let v = if v.abs() < 0.04 { 0.0 } else { v };
+                // The middle holds the fader a little, so the track's own tempo is easy to find and keep.
+                let v = if v.abs() < 0.06 { 0.0 } else { v };
                 let v = self.rate_from(v);
+                self.glide[d] = None;
                 self.decks[d].rate = v;
                 self.send(Command::Rate(d, f64::from(v) * self.settings.rate_range()));
             }
@@ -4690,6 +4731,22 @@ fn quit_asks(phone: bool, playing: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tempo_glides_home_and_stays() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.decks[0].rate = 0.5;
+        s.press(Target::RateHome(0), 0.0, 0.0);
+        std::thread::sleep(GLIDE / 2);
+        s.glide_rates();
+        let half = s.decks[0].rate;
+        assert!(half > 0.0 && half < 0.5, "{half}");
+        std::thread::sleep(GLIDE / 2 + std::time::Duration::from_millis(50));
+        s.glide_rates();
+        assert!(s.at_home(0) && !s.animating());
+    }
+
     use super::quit_asks;
 
     /// Paints a deck playing a marked track with its lyrics showing, as a phone's screen, and says what a frame

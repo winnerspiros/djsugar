@@ -386,12 +386,45 @@ fn tempo(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     for i in 0..=8 {
         let y = f.y + 7.0 + (f.h - 14.0) * i as f32 / 8.0;
         let w = if i == 4 { r.w } else { r.w * 0.6 };
-        p.rect(r.x + (r.w - w) * 0.5, y, w, 1.0, 0.0, if i == 4 { rgb(0x55555a) } else { rgb(0x3e3e42) });
+        // At the track's own tempo the middle lights up.
+        let ink = if i != 4 {
+            rgb(0x3e3e42)
+        } else if s.at_home(d) {
+            DECK[d]
+        } else {
+            rgb(0x55555a)
+        };
+        p.rect(r.x + (r.w - w) * 0.5, y, w, if i == 4 && s.at_home(d) { 2.0 } else { 1.0 }, 0.0, ink);
     }
+    // The dot at the middle's side glides the tempo back to the track's own.
+    let mid = f.y + f.h * 0.5;
+    let dot = Rect::new(r.x - 8.0, mid - 16.0, 32.0, 32.0);
+    let home = s.at_home(d);
+    let ink = if home {
+        DECK[d]
+    } else if s.pressed(Target::RateHome(d)) {
+        TEXT
+    } else {
+        rgb(0x8a8a90)
+    };
+    p.rect(dot.x + 12.0, dot.y + 12.0, 8.0, 8.0, 4.0, ink);
+    hit(s, dot, Target::RateHome(d));
     let up = s.rate_from(rate);
     fader(p, s, f, ((up + 1.0) * 0.5, false, false), DECK[d], Target::Rate(d));
     let lock = Rect::new(r.x, r.y + r.h - foot, r.w, foot);
-    chip(p, s, lock, "KEY", (u * 0.85).clamp(8.0, 10.0), (s.decks[d].key_lock, DECK[d]), Some(Target::KeyLock(d)));
+    chip(p, s, lock, "", (u * 0.85).clamp(8.0, 10.0), (s.decks[d].key_lock, DECK[d]), Some(Target::KeyLock(d)));
+    padlock(p, lock, s.decks[d].key_lock, if s.decks[d].key_lock { DECK[d] } else { DIM });
+}
+
+/// A padlock drawn in the middle of `b`, its shackle shut when `shut`: the key lock.
+fn padlock(p: &mut Painter, b: Rect, shut: bool, ink: u32) {
+    let s = (b.h * 0.5).clamp(8.0, 16.0);
+    let (x, y) = (b.x + (b.w - s) * 0.5, b.y + b.h * 0.5 - s * 0.2);
+    p.rect(x, y, s, s * 0.7, 2.0, ink);
+    let (sw, sh) = (s * 0.6, s * 0.55);
+    let sx = if shut { x + (s - sw) * 0.5 } else { x + (s - sw) * 0.5 + sw * 0.55 };
+    let line = (s * 0.14).max(1.5);
+    p.outlined(sx, y - sh, sw, sh + sw * 0.5, sw * 0.5, 0, line, ink);
 }
 
 /// The platter: grooves, the played part as a ring round the rim, a turning marker, and
