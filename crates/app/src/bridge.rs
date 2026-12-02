@@ -93,6 +93,7 @@ impl Bridge {
             buffer_frames: pick(Opt::Buffer, &BUFFERS),
             ..AudioSetup::default()
         };
+        djsugar_engine::set_phone_effects(s.on(Opt::PhoneEffects));
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();

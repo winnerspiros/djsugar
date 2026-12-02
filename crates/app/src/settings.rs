@@ -26,6 +26,7 @@ pub enum Opt {
     BpmRange,
     SampleRate,
     Buffer,
+    PhoneEffects,
     FourDecks,
     Log,
     TempoMatch,
@@ -95,7 +96,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 41] = [
+pub const OPTIONS: [Spec; 42] = [
     Spec {
         opt: Opt::RateRange,
         key: "rate_range",
@@ -262,6 +263,15 @@ pub const OPTIONS: [Spec; 41] = [
         title: "Buffer size",
         detail: "Smaller answers faster; larger is safer from dropouts.",
         kind: Kind::Menu(&["Device default", "64", "128", "256", "512", "1024", "2048"]),
+        default: 0,
+    },
+    Spec {
+        opt: Opt::PhoneEffects,
+        key: "phone_effects",
+        title: "Phone sound effects",
+        detail: "Android: plays through the phone's own path, so its Dolby and equaliser apply, at a little more \
+                 delay. Off answers faster. Takes effect the next time DJ Sugar starts.",
+        kind: Kind::Switch,
         default: 0,
     },
     Spec {
@@ -491,6 +501,7 @@ pub fn page(
             Row::Info("Running at", if rate > 0 { format!("{rate} Hz") } else { "No sound".into() }),
             Row::Opt(Opt::SampleRate),
             Row::Opt(Opt::Buffer),
+            Row::Opt(Opt::PhoneEffects),
         ],
         1 => vec![
             Row::Heading("TEMPO"),

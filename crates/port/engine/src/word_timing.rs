@@ -269,7 +269,7 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
             places.iter().map(|(said, heard)| format!("{:+.2} at {said:.0} s", heard - said)).collect();
         crate::note(&format!("lyrics check: off by {}", off.join(", ")));
         // Moved or stretched as a whole, as most are: the four places say by how much, in a few seconds.
-        if let Some((speed, offset)) = line_through(&places) {
+        if let Some((speed, offset)) = fitted(&places) {
             let set = retimed(lines, speed, offset);
             if right(ear, samples, &worded(&set))? {
                 return Ok(Checked::Mended(set));
@@ -356,6 +356,16 @@ fn measured(ear: &Ear, samples: &[f32], worded: &[Line], early: bool) -> Result<
     }
     all.sort_by(f64::total_cmp);
     Ok((!far && all[all.len() / 2] <= CLOSE, places))
+}
+
+/// [`line_through`] all the places, else through all but one: a listen can land on a chorus sung again elsewhere.
+fn fitted(places: &[(f64, f64)]) -> Option<(f64, f64)> {
+    line_through(places).or_else(|| {
+        (0..places.len()).find_map(|k| {
+            let rest: Vec<(f64, f64)> = places.iter().enumerate().filter(|&(i, _)| i != k).map(|(_, &p)| p).collect();
+            line_through(&rest)
+        })
+    })
 }
 
 /// The speed and offset that take where the places' lines say they are sung to where they are heard, when one
@@ -610,6 +620,15 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fits_past_one_place_heard_at_a_chorus_elsewhere() {
+        let places = [(30.0, 29.82), (59.0, 82.6), (91.0, 90.77), (131.0, 130.61)];
+        let (speed, offset) = fitted(&places).unwrap();
+        assert!((speed - 1.0).abs() < 0.01 && (-0.5..0.0).contains(&offset), "{speed} {offset}");
+        let scattered = [(34.0, 35.0), (79.0, 80.53), (117.0, 132.29), (174.0, 170.91)];
+        assert_eq!(fitted(&scattered), None);
+    }
+
     use super::*;
 
     #[test]

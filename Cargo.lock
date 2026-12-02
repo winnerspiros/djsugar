@@ -1270,6 +1270,7 @@ dependencies = [
  "matrixmultiply",
  "mi-plaits-dsp",
  "midir",
+ "ndk",
  "rayon",
  "rten",
  "rtrb",

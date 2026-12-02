@@ -604,7 +604,7 @@ impl Drop for Timer {
 pub(crate) struct Outputs {
     engine: Arc<Mutex<Engine>>,
     rate: f64,
-    streams: Vec<cpal::Stream>,
+    streams: Vec<Playing>,
     timer: Option<Timer>,
     /// The clock device and rate, or why there is no sound.
     pub(crate) main_status: String,
@@ -1365,6 +1365,22 @@ where
         .map_err(|e| e.to_string())
 }
 
+/// An output stream playing; dropping it stops it.
+pub(crate) enum Playing {
+    Cpal(#[allow(dead_code)] cpal::Stream),
+    #[cfg(target_os = "android")]
+    Shared(#[allow(dead_code)] shared::Stream),
+}
+
+/// Android plays through the phone's own path, its sound effects and equaliser applied, rather than the
+/// low-latency one that passes them by. Read as the outputs open.
+static PHONE_EFFECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether Android's outputs open on the phone's own path (see [`PHONE_EFFECTS`]); elsewhere it does nothing.
+pub fn set_phone_effects(on: bool) {
+    PHONE_EFFECTS.store(on, Ordering::Relaxed);
+}
+
 /// Opens and starts an output stream that `fill` renders in f32, with
 /// buffers of `frames` if the device takes them, else its default.
 fn stream(
@@ -1373,7 +1389,11 @@ fn stream(
     frames: Option<u32>,
     health: &Arc<Health>,
     fill: impl FnMut(&mut [f32]) + Send + 'static,
-) -> Result<cpal::Stream, String> {
+) -> Result<Playing, String> {
+    #[cfg(target_os = "android")]
+    if PHONE_EFFECTS.load(Ordering::Relaxed) {
+        return shared::open(config, health.clone(), fill).map(Playing::Shared);
+    }
     let fill = Arc::new(Mutex::new(fill));
     let open = |size: BufferSize| {
         let fill = fill.clone();
@@ -1402,7 +1422,7 @@ fn stream(
         other => other,
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
+    Ok(Playing::Cpal(stream))
 }
 
 fn build<T>(
@@ -1777,5 +1797,64 @@ mod hint {
                 period,
             }
         }
+    }
+}
+
+/// Android's shared output path, through the phone's sound effects; the low-latency path (cpal's) passes them by.
+#[cfg(target_os = "android")]
+mod shared {
+    use std::sync::Arc;
+
+    use ndk::audio::{
+        AudioCallbackResult, AudioDirection, AudioError, AudioFormat, AudioPerformanceMode, AudioSharingMode,
+        AudioStream, AudioStreamBuilder,
+    };
+
+    use super::Health;
+
+    pub(crate) struct Stream(#[allow(dead_code)] AudioStream);
+
+    // SAFETY: AAudio streams may be closed from any thread; this one is only kept and dropped.
+    unsafe impl Send for Stream {}
+
+    pub(super) fn open(
+        config: &cpal::SupportedStreamConfig,
+        health: Arc<Health>,
+        mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    ) -> Result<Stream, String> {
+        let channels = config.channels() as usize;
+        let mut xruns = 0;
+        let told = health.clone();
+        let stream = AudioStreamBuilder::new()
+            .map_err(|e| e.to_string())?
+            .direction(AudioDirection::Output)
+            .format(AudioFormat::PCM_Float)
+            .channel_count(channels as i32)
+            .sample_rate(config.sample_rate() as i32)
+            .sharing_mode(AudioSharingMode::Shared)
+            .performance_mode(AudioPerformanceMode::None)
+            .data_callback(Box::new(move |stream, data, frames| {
+                // SAFETY: AAudio hands `frames` frames of f32 of the stream's channel count to fill.
+                let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * channels) };
+                fill(out);
+                let now = stream.x_run_count();
+                if now > xruns {
+                    xruns = now;
+                    health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun));
+                }
+                AudioCallbackResult::Continue
+            }))
+            .error_callback(Box::new(move |_, e| {
+                let kind = match e {
+                    AudioError::Disconnected => cpal::ErrorKind::DeviceNotAvailable,
+                    _ => cpal::ErrorKind::Other,
+                };
+                told.stream_error(&cpal::Error::new(kind));
+            }))
+            .open_stream()
+            .map_err(|e| e.to_string())?;
+        stream.request_start().map_err(|e| e.to_string())?;
+        crate::note("audio output: the phone's own path, its sound effects on");
+        Ok(Stream(stream))
     }
 }
