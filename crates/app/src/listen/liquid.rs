@@ -1,11 +1,12 @@
-//! Bubbles of glass adrift behind the player's pages. They wander while music plays, run into one when they meet,
-//! give way to a finger, are cut in two by one that goes through them fast, and lean the way the phone is held.
+//! Bubbles of glass adrift behind the player's pages, near and far. With music they rise as real ones do, big ones
+//! faster, each rocking at its own pace, and burst at the top to be blown again below. They wobble when knocked,
+//! join at the same depth, give way to a finger, split under a fast one, and answer to the phone's lean and shakes.
 
 use sugar_layout::Rect;
 
 /// The most bubbles there are, and how many drift in by themselves.
-const MOST: usize = 12;
-const KEPT: usize = 6;
+const MOST: usize = 14;
+const KEPT: usize = 9;
 /// The smallest a bubble is cut to, and the largest two grow to as one.
 const SMALL: f32 = 13.0;
 const LARGE: f32 = 58.0;
@@ -21,9 +22,16 @@ pub struct Bubble {
     pub at: (f32, f32),
     vel: (f32, f32),
     pub r: f32,
-    /// The size it is growing to, and where it is in its own slow wander.
+    /// The size it is growing to, and where it is in its own rocking.
     full: f32,
     turn: f32,
+    /// How near: 1 at the glass, 0 far behind it. Far ones are smaller, slower and fainter.
+    pub z: f32,
+    /// How fast and how far it rocks as it rises.
+    rock: (f32, f32),
+    /// Its wobble: where in the swing, and how much it is out of round. A knock sets it going; it rings down.
+    pub wob: f32,
+    pub squash: f32,
 }
 
 /// A finger down: which, where, how fast it goes, and when it was last seen.
@@ -36,6 +44,8 @@ pub struct Liquid {
     fingers: Vec<Finger>,
     /// Which way is down for the phone, a full pull being 1.
     pub lean: (f32, f32),
+    /// How hard the phone was just jerked, across and along, in pulls of gravity; taken up by the next step.
+    pub shake: (f32, f32),
     /// The way it has been held lately: only a turn away from that stirs the bubbles.
     rest: (f32, f32),
     /// The lean the bubbles last answered to, and whether the first of them have drifted in.
@@ -82,15 +92,31 @@ impl Liquid {
         self.fingers.retain(|f| f.0 != id);
     }
 
-    /// A new bubble where the page was tapped; the oldest goes when there are too many.
+    /// A new bubble where the page was tapped, near the glass; the oldest goes when there are too many.
     pub fn blow(&mut self, at: (f32, f32)) {
         if self.bubbles.len() >= MOST {
             self.bubbles.remove(0);
         }
-        let full = 18.0 + self.throw() * 16.0;
-        let turn = self.throw() * 6.3;
-        self.bubbles.push(Bubble { at, vel: (0.0, -30.0), r: 2.0, full, turn });
+        let b = self.made(at, 1.0);
+        self.bubbles.push(b);
         self.awake = AWAKE;
+    }
+
+    /// A bubble just blown at `at`, `z` deep: its size, and how it rocks, left to the dice.
+    fn made(&mut self, at: (f32, f32), z: f32) -> Bubble {
+        let full = (12.0 + self.throw().powi(2) * 26.0) * (0.55 + 0.45 * z);
+        let (turn, pace, reach) = (self.throw() * 6.3, 0.6 + self.throw() * 1.2, 6.0 + self.throw() * 16.0);
+        Bubble {
+            at,
+            vel: (0.0, -30.0),
+            r: 2.0,
+            full,
+            turn,
+            z,
+            rock: (pace * 18.0 / full.sqrt(), reach),
+            wob: turn,
+            squash: 0.12,
+        }
     }
 
     pub fn moving(&self) -> bool {
@@ -104,14 +130,26 @@ impl Liquid {
         }
         while !self.begun && self.bubbles.len() < KEPT {
             let at = (b.x + self.throw() * b.w, b.y + (0.25 + self.throw() * 0.6) * b.h);
-            self.blow(at);
+            let z = self.throw();
             // The first ones are there from the start.
-            if let Some(last) = self.bubbles.last_mut() {
-                last.r = last.full;
-                last.vel = (0.0, 0.0);
-            }
+            let mut first = self.made(at, z);
+            (first.r, first.vel) = (first.full, (0.0, 0.0));
+            self.bubbles.push(first);
         }
         self.begun = true;
+        // Jerked, the phone moves and the bubbles, left behind in the water, go the other way and shiver; how far
+        // and how hard by how hard it was, the near ones most. A jerk too small to feel stirs nothing.
+        let shake = std::mem::take(&mut self.shake);
+        let hard = shake.0.hypot(shake.1);
+        if hard > 0.12 {
+            self.awake = AWAKE;
+            for bub in &mut self.bubbles {
+                let k = (0.4 + 0.6 * bub.z) * (40.0 / bub.full).sqrt();
+                bub.vel.0 -= shake.0 * 900.0 * k;
+                bub.vel.1 -= shake.1 * 900.0 * k;
+                bub.squash = (bub.squash + hard * 0.08 * k).min(0.22);
+            }
+        }
         // Held still the phone stirs nothing; turned, it does.
         if (self.lean.0 - self.leant.0).hypot(self.lean.1 - self.leant.1) > 0.06 {
             self.leant = self.lean;
@@ -134,13 +172,29 @@ impl Liquid {
             (self.rest.0 + (self.lean.0 - self.rest.0) * ease, self.rest.1 + (self.lean.1 - self.rest.1) * ease);
         let turn = (self.lean.0 - self.rest.0, self.lean.1 - self.rest.1);
         let mut cut = None;
+        // Up is away from the way the phone is held down, upright when it lies flat.
+        let up = match self.lean.0.hypot(self.lean.1) {
+            l if l > 0.2 => (-self.lean.0 / l, -self.lean.1 / l),
+            _ => (0.0, -1.0),
+        };
+        let mut burst = Vec::new();
         for (n, bub) in self.bubbles.iter_mut().enumerate() {
             bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
-            bub.turn += dt * (0.25 + 4.0 / bub.full);
-            let mut pull = (-turn.0 * 520.0, -turn.1 * 520.0);
+            bub.turn += dt * bub.rock.0;
+            let depth = 0.35 + 0.65 * bub.z;
+            let mut pull = (-turn.0 * 520.0 * depth, -turn.1 * 520.0 * depth);
             if lively {
-                pull.0 += bub.turn.cos() * 9.0;
-                pull.1 += (bub.turn * 0.7).sin() * 9.0 - 3.0;
+                // Rising, the drag holding it to a speed that grows with its size, and rocking across the way up.
+                let rise = (10.0 + bub.full * 1.1) * depth;
+                let side = bub.turn.sin() * bub.rock.1 * bub.rock.0;
+                let want = (up.0 * rise - up.1 * side, up.1 * rise + up.0 * side);
+                pull.0 += (want.0 - bub.vel.0) * 1.5;
+                pull.1 += (want.1 - bub.vel.1) * 1.5;
+                let ahead = (bub.at.0 - b.x - b.w * 0.5) * up.0 + (bub.at.1 - b.y - b.h * 0.5) * up.1;
+                let half = (b.w * up.0).abs().max((b.h * up.1).abs()) * 0.5;
+                if ahead > half - bub.r * 0.5 {
+                    burst.push(n);
+                }
             }
             for f in &self.fingers {
                 let (dx, dy) = (bub.at.0 - f.1.0, bub.at.1 - f.1.1);
@@ -154,8 +208,14 @@ impl Liquid {
                     pull.1 += dy / far * near * 900.0 + f.2.1 * near * 2.2;
                 }
             }
+            let was = bub.vel;
             bub.vel.0 = (bub.vel.0 + pull.0 * dt) * (-dt * 1.5).exp();
             bub.vel.1 = (bub.vel.1 + pull.1 * dt) * (-dt * 1.5).exp();
+            // A knock sets it wobbling, small ones quicker; a rising one keeps a little sway of its own.
+            let knock = (bub.vel.0 - was.0).hypot(bub.vel.1 - was.1) / dt.max(1e-3);
+            let rest = if lively { 0.025 } else { 0.0 };
+            bub.squash = (bub.squash + knock * 4e-5).min(0.22).max(rest) * (-dt * 2.2).exp();
+            bub.wob += dt * 95.0 / bub.full.sqrt();
             bub.at.0 += bub.vel.0 * dt;
             bub.at.1 += bub.vel.1 * dt;
             // The page's edges give a little and send it back.
@@ -172,6 +232,15 @@ impl Liquid {
                 }
             }
         }
+        // Burst at the top, each is blown again at the foot somewhere along it, at another depth.
+        for n in burst {
+            let along = self.throw() - 0.5;
+            let foot = (b.x + b.w * 0.5 - up.0 * b.w * 0.45, b.y + b.h * 0.5 - up.1 * b.h * 0.45);
+            let at = (foot.0 - up.1 * along * b.w * 0.9, foot.1 + up.0 * along * b.h * 0.9);
+            let z = self.throw();
+            self.bubbles[n] = self.made(at, z);
+            self.bubbles[n].vel = (0.0, 0.0);
+        }
         if let Some((n, way)) = cut {
             self.cut(n, way);
         }
@@ -186,12 +255,15 @@ impl Liquid {
         let half = (whole.full * std::f32::consts::FRAC_1_SQRT_2).max(SMALL);
         let turn = self.throw() * 6.3;
         for (side, turn) in [(1.0, whole.turn), (-1.0, turn)] {
+            // Cut, each half rings hard.
+            let whole = Bubble { squash: 0.22, ..whole };
             let piece = Bubble {
                 at: (whole.at.0 + across.0 * half * 0.7 * side, whole.at.1 + across.1 * half * 0.7 * side),
                 vel: (across.0 * 150.0 * side + way.0 * 0.08, across.1 * 150.0 * side + way.1 * 0.08),
                 r: half,
                 full: half,
                 turn,
+                ..whole
             };
             if side > 0.0 {
                 self.bubbles[n] = piece;
@@ -212,7 +284,8 @@ impl Liquid {
                 let (dx, dy) = (q.at.0 - p.at.0, q.at.1 - p.at.1);
                 let far = dx.hypot(dy).max(0.5);
                 let reach = p.r + q.r;
-                let parting = (q.vel.0 - p.vel.0) * dx + (q.vel.1 - p.vel.1) * dy > 90.0 * far;
+                let parting =
+                    (q.vel.0 - p.vel.0) * dx + (q.vel.1 - p.vel.1) * dy > 90.0 * far || (p.z - q.z).abs() > 0.25;
                 if far < reach * 0.62 && !parting && p.full.hypot(q.full) <= LARGE {
                     one = Some((a, b));
                 } else if far < reach * 1.25 && !parting {
@@ -238,9 +311,14 @@ impl Liquid {
     /// The bubbles as they are drawn: each with up to two near enough to run into it, which are then not drawn
     /// again by themselves.
     pub fn drawn(&self) -> Vec<(Bubble, [Option<Bubble>; 2])> {
-        let mut taken = vec![false; self.bubbles.len()];
+        // Fixed room on the stack: there are never more than MOST, and this runs every frame.
+        let mut taken = [false; MOST];
         let mut out = Vec::with_capacity(self.bubbles.len());
-        for (n, me) in self.bubbles.iter().enumerate() {
+        let mut order: Vec<usize> = (0..self.bubbles.len().min(MOST)).collect();
+        // Far ones first, for the near ones to pass in front.
+        order.sort_by(|&a, &b| self.bubbles[a].z.total_cmp(&self.bubbles[b].z));
+        for n in order {
+            let me = &self.bubbles[n];
             if std::mem::replace(&mut taken[n], true) {
                 continue;
             }
@@ -248,6 +326,7 @@ impl Liquid {
             for (m, o) in self.bubbles.iter().enumerate() {
                 let gap = (o.at.0 - me.at.0).hypot(o.at.1 - me.at.1) - o.r - me.r;
                 if !taken[m]
+                    && (o.z - me.z).abs() <= 0.25
                     && gap < (me.r + o.r) * JOIN
                     && let Some(free) = with.iter_mut().find(|w| w.is_none())
                 {

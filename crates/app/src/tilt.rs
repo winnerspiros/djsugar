@@ -8,8 +8,15 @@ pub fn lean(_wanted: bool) -> (f32, f32) {
     (0.0, 0.0)
 }
 
+/// How hard the phone has been jerked since last asked, across and along the screen, in pulls of gravity: what
+/// leaning alone does not explain. Nothing anywhere but on a phone.
+#[cfg(not(target_os = "android"))]
+pub fn jolt() -> (f32, f32) {
+    (0.0, 0.0)
+}
+
 #[cfg(target_os = "android")]
-pub use phone::lean;
+pub use phone::{jolt, lean, stirred};
 
 #[cfg(target_os = "android")]
 mod phone {
@@ -20,13 +27,14 @@ mod phone {
 
     static ACROSS: AtomicU32 = AtomicU32::new(0);
     static ALONG: AtomicU32 = AtomicU32::new(0);
+    static JOLT: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
     static WANTED: AtomicBool = AtomicBool::new(false);
     static READER: OnceLock<Option<Thread>> = OnceLock::new();
 
     /// What one reading weighs against those before it.
     const FRESH: f32 = 0.25;
-    /// Thirty readings a second, in microseconds each.
-    const EVERY: i32 = 33_000;
+    /// Sixty readings a second, in microseconds each: a shake is over in a few.
+    const EVERY: i32 = 16_000;
     const GRAVITY: f32 = 9.806_65;
 
     pub fn lean(wanted: bool) -> (f32, f32) {
@@ -42,6 +50,16 @@ mod phone {
             return (0.0, 0.0);
         }
         (f32::from_bits(ACROSS.load(Ordering::Relaxed)), f32::from_bits(ALONG.load(Ordering::Relaxed)))
+    }
+
+    /// Whether a jolt hard enough to stir the bubbles waits, for a still screen to wake to.
+    pub fn stirred() -> bool {
+        JOLT.iter().any(|j| f32::from_bits(j.load(Ordering::Relaxed)).abs() > 0.12)
+    }
+
+    pub fn jolt() -> (f32, f32) {
+        let take = |j: &AtomicU32| f32::from_bits(j.swap(0, Ordering::Relaxed));
+        (take(&JOLT[0]), take(&JOLT[1]))
     }
 
     fn read() {
@@ -101,8 +119,15 @@ mod phone {
                     event.__bindgen_anon_1.__bindgen_anon_1.acceleration.__bindgen_anon_1.v
                 };
                 // Lying flat it reads nothing across or along; stood up, a full pull along the screen.
-                for (kept, now) in [(&ACROSS, -v[0] / GRAVITY), (&ALONG, v[1] / GRAVITY)] {
+                // What the slow lean does not hold is the hand moving it: kept as a jolt, the strongest way it went.
+                for ((kept, jolt), now) in
+                    [&ACROSS, &ALONG].into_iter().zip(&JOLT).zip([-v[0] / GRAVITY, v[1] / GRAVITY])
+                {
                     let was = f32::from_bits(kept.load(Ordering::Relaxed));
+                    let quick = now.clamp(-4.0, 4.0) - was;
+                    if quick.abs() > f32::from_bits(jolt.load(Ordering::Relaxed)).abs() {
+                        jolt.store(quick.to_bits(), Ordering::Relaxed);
+                    }
                     kept.store((was + (now.clamp(-1.5, 1.5) - was) * FRESH).to_bits(), Ordering::Relaxed);
                 }
             }

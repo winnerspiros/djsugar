@@ -447,10 +447,13 @@ impl YouTube {
     /// Searches music videos; `more` continues a previous page.
     pub fn search(&self, query: &str, more: Option<&str>) -> Result<Page> {
         let mut last = Error::Refused("YouTube search failed".into());
-        for c in &SEARCH_CLIENTS {
+        // Music videos first; when none, anything by those words (a song only up as a lyric video or a short).
+        let tries = SEARCH_CLIENTS.iter().map(|c| (c, true)).chain(SEARCH_CLIENTS.iter().map(|c| (c, false)));
+        for (c, videos) in tries.take(if more.is_some() { SEARCH_CLIENTS.len() } else { usize::MAX }) {
             let body = match more {
                 Some(token) => json!({ "continuation": token }),
-                None => json!({ "query": query, "params": "EgIQAQ==", "videoCategoryId": 10 }),
+                None if videos => json!({ "query": query, "params": "EgIQAQ==", "videoCategoryId": 10 }),
+                None => json!({ "query": query }),
             };
             match self.post("search", c, body, SEARCH_TIMEOUT) {
                 Ok((200, v, _)) => {

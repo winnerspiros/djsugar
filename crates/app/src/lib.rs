@@ -3,6 +3,7 @@ mod choose;
 mod classic;
 mod controllers;
 mod count;
+mod edit;
 mod hub;
 mod library;
 mod listen;
@@ -308,6 +309,18 @@ impl Ui {
 
     pub fn typing(&self) -> bool {
         self.state.typing()
+    }
+
+    /// The words of the field typed into, where its chosen stretch starts and its caret is, and a count that
+    /// moves with each change made here.
+    pub fn typed(&self) -> (String, usize, usize, u32) {
+        let (t, a, b) = self.state.typed();
+        (t, a, b, self.state.typed_rev)
+    }
+
+    /// The words and caret as the phone's keyboard left them.
+    pub fn set_typed(&mut self, text: &str, anchor: usize, at: usize) {
+        self.state.set_typed(text, anchor, at);
     }
 
     /// Whether a text field was touched since this was last asked.
@@ -824,30 +837,82 @@ pub(crate) mod android {
         });
     }
 
-    /// Lets the phone turn the app upright (`free`), as the player allows, or holds it on its side as the decks
-    /// need; `locked`, the player stays as it is held. Android's codes: 13 as the phone's rotation setting
-    /// allows, 14 held as it is, 6 either way on its side.
+    /// Calls one of the screen's own methods (`Stage.java`), its failure let go.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
-    pub(crate) fn orient(app: &AndroidApp, free: bool, locked: bool) {
-        use jni::objects::{JObject, JValue};
-        use jni::{jni_sig, jni_str};
+    fn stage<T: Default>(
+        app: &AndroidApp,
+        call: impl FnOnce(&mut jni::Env, &jni::objects::JObject) -> jni::errors::Result<T>,
+    ) -> T {
+        use jni::objects::JObject;
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        vm.attach_current_thread(|env| -> jni::errors::Result<T> {
             let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-            let out = env.call_method(
-                &activity,
-                jni_str!("setRequestedOrientation"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(match (free, locked) {
-                    (false, _) => 6,
-                    (true, true) => 14,
-                    (true, false) => 13,
-                })],
-            );
+            let out = call(env, &activity);
             if out.is_err() {
                 env.exception_clear();
             }
+            Ok(out.unwrap_or_default())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Opens the phone's keyboard on `text`, its chosen stretch from `anchor` to `at` (in characters); `open`
+    /// false only tells it the words and caret changed.
+    pub(crate) fn keyboard_on(app: &AndroidApp, text: &str, anchor: usize, at: usize, open: bool) {
+        use jni::objects::JValue;
+        use jni::{jni_sig, jni_str};
+        stage(app, |env, activity| {
+            let words = env.new_string(text)?;
+            let to = |n: usize| JValue::Int(i32::try_from(n).unwrap_or(i32::MAX));
+            env.call_method(
+                activity,
+                jni_str!("typeInto"),
+                jni_sig!("(Ljava/lang/String;IIZ)V"),
+                &[JValue::Object(&words), to(anchor), to(at), JValue::Bool(open)],
+            )?;
             Ok(())
+        });
+    }
+
+    pub(crate) fn keyboard_off(app: &AndroidApp) {
+        use jni::{jni_sig, jni_str};
+        stage(app, |env, activity| {
+            env.call_method(activity, jni_str!("typeEnd"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+
+    /// What the phone's keyboard did since last asked: the words, the chosen stretch's start and the caret (in
+    /// characters), and whether its search key was pressed.
+    pub(crate) fn keyboard_typed(app: &AndroidApp) -> Option<(String, usize, usize, bool)> {
+        use jni::objects::JString;
+        use jni::{jni_sig, jni_str};
+        let said = stage(app, |env, activity| {
+            let t = env.call_method(activity, jni_str!("typed"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            if t.is_null() {
+                return Ok(String::new());
+            }
+            env.cast_local::<JString>(t)?.try_to_string(env)
+        });
+        let mut parts = said.splitn(4, '\u{1}');
+        let (a, b, enter, text) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        Some((text.to_owned(), a.parse().ok()?, b.parse().ok()?, enter == "1"))
+    }
+
+    /// Lets the phone turn the app upright (`free`), as the player allows, or holds it on its side as the decks
+    /// need; `locked`, the player stays as it is held. Android's codes: 13 as the phone's rotation setting
+    /// allows, 14 held as it is, 6 either way on its side.
+    pub(crate) fn orient(app: &AndroidApp, free: bool, locked: bool) {
+        use jni::objects::JValue;
+        use jni::{jni_sig, jni_str};
+        let code = match (free, locked) {
+            (false, _) => 6,
+            (true, true) => 14,
+            (true, false) => 13,
+        };
+        stage(app, |env, activity| {
+            env.call_method(activity, jni_str!("setRequestedOrientation"), jni_sig!("(I)V"), &[JValue::Int(code)])
+                .map(drop)
         });
     }
 

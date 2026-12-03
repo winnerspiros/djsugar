@@ -43,7 +43,7 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="app.djsugar.Stage"
             android:exported="true"
             android:resizeableActivity="true"
             android:screenOrientation="sensorLandscape"

@@ -10,7 +10,7 @@ BADGE=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2" dump 
 RPKG=$(echo "$BADGE" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 RACT=$RPKG/$(echo "$BADGE" | sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p")
 echo "reference: $RACT"
-OPKG=app.djsugar OACT=app.djsugar/android.app.NativeActivity
+OPKG=app.djsugar OACT=app.djsugar/.Stage
 # System pop-ups (full screen tip, a busy launcher) must not cover the shots.
 quiet() { adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1; }
 shot() { sleep "${2:-3}"; quiet; sleep 1; adb exec-out screencap -p > "$OUT/$1"; }

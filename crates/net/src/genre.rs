@@ -69,7 +69,8 @@ pub fn find(artist: &str, title: &str) -> Option<Genre> {
         let q = format!("https://musicbrainz.org/ws/2/artist?query=artist:%22{}%22&fmt=json&limit=1", encode(artist));
         if let Ok(v) = musicbrainz(&q)
             && let Some(a) = v["artists"].get(0)
-            && a["score"].as_u64().unwrap_or(0) >= 90
+            && a["score"].as_u64().unwrap_or(0) >= 95
+            && same(a["name"].as_str(), artist)
         {
             said.country = a["country"].as_str().unwrap_or_default().to_owned();
             if let Some(area) = a["area"]["name"].as_str()
@@ -84,26 +85,41 @@ pub fn find(artist: &str, title: &str) -> Option<Genre> {
             }
         }
     }
+    // Only answers about this artist count: a search gives near names when it has nothing better.
     let q = encode(&format!("{artist} {title}"));
-    if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=3")) {
-        for r in v["results"].as_array().into_iter().flatten() {
-            said.add(r["primaryGenreName"].as_str().unwrap_or_default(), 1.5);
-        }
+    if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=5"))
+        && let Some(r) = v["results"].as_array().into_iter().flatten().find(|r| same(r["artistName"].as_str(), artist))
+    {
+        said.add(r["primaryGenreName"].as_str().unwrap_or_default(), 2.5);
     }
-    if let Ok(v) = get(&format!("https://api.deezer.com/search?q={q}&limit=1"))
-        && let Some(album) = v["data"][0]["album"]["id"].as_u64()
+    if let Ok(v) = get(&format!("https://api.deezer.com/search?q={q}&limit=5"))
+        && let Some(hit) =
+            v["data"].as_array().into_iter().flatten().find(|h| same(h["artist"]["name"].as_str(), artist))
+        && let Some(album) = hit["album"]["id"].as_u64()
         && let Ok(a) = get(&format!("https://api.deezer.com/album/{album}"))
     {
         for g in a["genres"]["data"].as_array().into_iter().flatten() {
             said.add(g["name"].as_str().unwrap_or_default(), 1.2);
         }
     }
-    // The name itself: a remix says house, a Greek script says Greece.
-    said.add(title, 0.6);
+    // A remix names its style in brackets: "(Tech House Remix)"; the rest of a title says nothing of genre.
+    for part in title.split(['(', '[']).skip(1) {
+        let part = part.split([')', ']']).next().unwrap_or_default().to_lowercase();
+        if part.contains("mix") || part.contains("edit") {
+            said.add(&part, 1.0);
+        }
+    }
     if greek(artist) || greek(title) {
         said.add("greek", 2.0);
     }
     judge(&said)
+}
+
+/// Whether a source's artist is the one asked about, its name read without case or accents.
+fn same(found: Option<&str>, artist: &str) -> bool {
+    let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (found, artist) = (plain(found.unwrap_or_default()), plain(artist));
+    !artist.is_empty() && (found.contains(&artist) || (found.len() >= 3 && artist.contains(&found)))
 }
 
 /// Whether `s` is written mostly in the Greek alphabet.
@@ -285,6 +301,13 @@ mod tests {
         assert!(!has("trapeze artist", "rap"));
         let g = judge(&said("US", &[("tech house", 1.2), ("dance", 1.5)])).unwrap();
         assert_eq!((g.main.as_str(), g.style.as_str()), ("Electronic", "Tech House"));
+    }
+
+    #[test]
+    fn only_the_artist_asked_about_counts() {
+        assert!(same(Some("SNIK"), "Snik"));
+        assert!(same(Some("Trannos & Light"), "Trannos"));
+        assert!(!same(Some("Snoop Dogg"), "Snik"));
     }
 
     #[test]

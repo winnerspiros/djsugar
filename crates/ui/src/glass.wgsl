@@ -133,11 +133,23 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));
     c = mix(c, i.tint.rgb, i.tint.a);
     c = c * 0.92 + 0.012;
-    // The light: full along the rim that faces it, half where it leaves the glass on the far side.
+    // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
+    let spill = exp(-depth * 3.0) * 0.35;
+    let out_there = seen(here + n * curve * 0.9, i.view);
+    let og = dot(out_there, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(c, max(mix(vec3(og), out_there, 1.5), vec3(0.0)), spill);
+    // The light: full along the rim that faces it, half where it leaves the glass on the far side. The rim is a
+    // fine bright line just inside the outline with a softer falloff behind it, over a faint dark band that takes
+    // the colour of what is behind the body, so the edge reads as glass turning, not a drawn line.
     let light = normalize(vec2(-0.55, -0.83));
     let facing = dot(n, light);
-    let rim = exp(-(-d) * (-d) / 2.2);
+    let sd = -d;
+    let band = exp(-max(sd - 0.4, 0.0) * max(sd - 0.4, 0.0) / 0.5);
+    c = mix(c, seen(here - n * curve, i.view) * 0.55, band * 0.22 * (0.5 + 0.5 * facing));
+    let rim = 0.6 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.4 * exp(-sd / 3.5);
     let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.85 + pow(max(-facing, 0.0), 2.5) * 0.4 + 0.1);
+    // Light focused through the body gathers inside the far edge.
+    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.12);
     // A sheen across the curve, and the body a little darker where it turns away.
     let sheen = bevel * (0.5 + 0.5 * facing) * 0.16;
     c = c * (1.0 - bevel * 0.18 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);

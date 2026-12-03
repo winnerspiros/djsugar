@@ -1,0 +1,231 @@
+package app.djsugar;
+
+import android.app.NativeActivity;
+import android.content.Context;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.Selection;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+
+/**
+ * The app's screen: NativeActivity with an unseen field for the phone's keyboard to type into, so what it does
+ * (whole words, accents, Greek, swiping, its own held delete, moving the caret) arrives as it meant it. The app
+ * reads the words and caret with {@link #typed} and tells changes of its own with {@link #typeInto}. Places
+ * crossing to the app are counted in characters (code points), as Rust counts them.
+ */
+public class Stage extends NativeActivity {
+    private Field field;
+    private final Object lock = new Object();
+    private String text = "";
+    private int anchor, at;
+    private boolean changed, entered;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        fastest();
+        field = new Field(this);
+        addContentView(field, new ViewGroup.LayoutParams(1, 1));
+    }
+
+    /** Asks for the screen's quickest refresh at its own size; frames are drawn only while something moves. */
+    private void fastest() {
+        android.view.Display d = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode now = d.getMode(), best = now;
+        for (android.view.Display.Mode m : d.getSupportedModes()) {
+            boolean same = m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight();
+            if (same && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        }
+        android.view.WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(p);
+    }
+
+    private InputMethodManager keyboard() {
+        return (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+    }
+
+    private static int units(CharSequence s, int chars) {
+        int n = Math.max(0, Math.min(chars, Character.codePointCount(s, 0, s.length())));
+        return Character.offsetByCodePoints(s, 0, n);
+    }
+
+    private static int chars(CharSequence s, int units) {
+        return Character.codePointCount(s, 0, Math.max(0, Math.min(units, s.length())));
+    }
+
+    /** Puts the app's words and caret in the field; with {@code open}, focuses it and shows the keyboard. */
+    public void typeInto(final String words, final int from, final int to, final boolean open) {
+        runOnUiThread(() -> {
+            Editable e = field.edit;
+            boolean same = e.toString().equals(words);
+            if (!same) {
+                e.replace(0, e.length(), words);
+                BaseInputConnection.removeComposingSpans(e);
+            }
+            int a = units(e, from), b = units(e, to);
+            Selection.setSelection(e, a, b);
+            InputMethodManager k = keyboard();
+            if (open) {
+                field.requestFocus();
+                k.restartInput(field);
+                k.showSoftInput(field, 0);
+            } else if (!same) {
+                k.restartInput(field);
+            } else {
+                k.updateSelection(field, Math.min(a, b), Math.max(a, b), -1, -1);
+            }
+        });
+    }
+
+    public void typeEnd() {
+        runOnUiThread(() -> {
+            keyboard().hideSoftInputFromWindow(field.getWindowToken(), 0);
+            field.clearFocus();
+        });
+    }
+
+    /** What the keyboard did since last asked: anchor, caret, search pressed (1 or 0) and the words, joined by U+0001; null when nothing. */
+    public String typed() {
+        synchronized (lock) {
+            if (!changed) return null;
+            changed = false;
+            String out = anchor + "\u0001" + at + "\u0001" + (entered ? 1 : 0) + "\u0001" + text;
+            entered = false;
+            return out;
+        }
+    }
+
+    private void told() {
+        Editable e = field.edit;
+        synchronized (lock) {
+            text = e.toString();
+            anchor = chars(e, Selection.getSelectionStart(e));
+            at = chars(e, Selection.getSelectionEnd(e));
+            changed = true;
+        }
+    }
+
+    private final class Field extends View {
+        final Editable edit = Editable.Factory.getInstance().newEditable("");
+
+        Field(Context c) {
+            super(c);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo out) {
+            out.inputType = InputType.TYPE_CLASS_TEXT;
+            out.imeOptions = EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            out.initialSelStart = Selection.getSelectionStart(edit);
+            out.initialSelEnd = Selection.getSelectionEnd(edit);
+            return new Link(this);
+        }
+    }
+
+    private final class Link extends BaseInputConnection {
+        Link(View v) {
+            super(v, true);
+        }
+
+        @Override
+        public Editable getEditable() {
+            return field.edit;
+        }
+
+        private boolean then(boolean done) {
+            told();
+            return done;
+        }
+
+        @Override
+        public boolean commitText(CharSequence t, int to) {
+            return then(super.commitText(t, to));
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence t, int to) {
+            return then(super.setComposingText(t, to));
+        }
+
+        @Override
+        public boolean setComposingRegion(int a, int b) {
+            return then(super.setComposingRegion(a, b));
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            return then(super.finishComposingText());
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int before, int after) {
+            return then(super.deleteSurroundingText(before, after));
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+            return then(super.deleteSurroundingTextInCodePoints(before, after));
+        }
+
+        @Override
+        public boolean setSelection(int a, int b) {
+            return then(super.setSelection(a, b));
+        }
+
+        @Override
+        public boolean performEditorAction(int action) {
+            synchronized (lock) {
+                entered = true;
+                changed = true;
+            }
+            return true;
+        }
+
+        /** Keys a keyboard sends rather than text: deleting, the arrows, enter, and the odd character. */
+        @Override
+        public boolean sendKeyEvent(KeyEvent k) {
+            if (k.getAction() != KeyEvent.ACTION_DOWN) return true;
+            Editable e = field.edit;
+            int a = Selection.getSelectionStart(e), b = Selection.getSelectionEnd(e);
+            int lo = Math.max(0, Math.min(a, b)), hi = Math.max(a, b);
+            switch (k.getKeyCode()) {
+                case KeyEvent.KEYCODE_DEL:
+                    if (lo == hi && lo > 0) lo = Character.offsetByCodePoints(e, lo, -1);
+                    e.delete(lo, hi);
+                    break;
+                case KeyEvent.KEYCODE_FORWARD_DEL:
+                    if (lo == hi && hi < e.length()) hi = Character.offsetByCodePoints(e, hi, 1);
+                    e.delete(lo, hi);
+                    break;
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    Selection.setSelection(e, lo == hi && lo > 0 ? Character.offsetByCodePoints(e, lo, -1) : lo);
+                    break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    Selection.setSelection(e, lo == hi && hi < e.length() ? Character.offsetByCodePoints(e, hi, 1) : hi);
+                    break;
+                case KeyEvent.KEYCODE_ENTER:
+                    return performEditorAction(EditorInfo.IME_ACTION_SEARCH);
+                default:
+                    int c = k.getUnicodeChar();
+                    if (c == 0) return true;
+                    e.replace(lo, hi, new String(Character.toChars(c)));
+            }
+            return then(true);
+        }
+    }
+}

@@ -190,6 +190,11 @@ impl Painter {
     /// A bead of glass, round all over, that bends everything behind it as a lens does.
     pub fn bead(&mut self, x: f32, y: f32, radius: f32, tint: u32, shade: u32) {
         self.glass(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, tint, shade, 1.0);
+        self.lens();
+    }
+
+    /// Makes the glass last asked for bend what is behind it as a lens does, round all over.
+    pub fn lens(&mut self) {
         if let Some(p) = self.panes.last_mut() {
             (p.curve, p.bend) = (p.radius, p.radius * 0.8);
         }

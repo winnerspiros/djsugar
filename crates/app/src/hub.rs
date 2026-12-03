@@ -507,6 +507,18 @@ impl Hub {
         self.keep_recent();
     }
 
+    /// The services signed in to.
+    pub fn signed_in(&self) -> Vec<Service> {
+        Service::ALL.into_iter().filter(|&sv| self.accounts[sv as usize].is_some()).collect()
+    }
+
+    /// Asks for one of an account's lists (its liked songs, its playlists, or a playlist), away from the DJ's
+    /// own view of the service.
+    pub fn list_asker(&self, sv: Service, list: &str) -> impl FnOnce() -> Option<Vec<Hit>> + Send + 'static {
+        let (c, list) = (self.clients.clone(), list.to_owned());
+        move || c.search(sv, &list, None, true).ok().map(|p| p.hits)
+    }
+
     /// The shown service's account: its name, empty until the service has told it.
     pub fn account(&self) -> Option<&str> {
         self.accounts[self.service as usize].as_deref()

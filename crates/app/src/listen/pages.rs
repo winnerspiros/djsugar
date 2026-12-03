@@ -6,7 +6,9 @@ use sugar_ui::{Painter, Style, Weight};
 use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
 use super::glass::{self, BLACK, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{BOUNCE, SNAP, key};
-use super::{INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_SEARCH, backdrop, cover, press, round, touch};
+use super::{
+    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LISTS, SCROLL_SEARCH, backdrop, cover, press, round, touch,
+};
 use crate::state::{LISTEN_SEARCH, State, Target};
 use crate::sugar::{fade, hit};
 
@@ -415,19 +417,43 @@ fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: boo
     let st = Style::new(16.0, Weight::Regular, TEXT);
     let (tx, base) = (field.x + r + 20.0, field.y + r + 6.0);
     let room = field.w - (tx - field.x) - 46.0;
+    if on {
+        s.field_xs.clear();
+    }
     if words.is_empty() {
         p.text_in(tx, base, room, Style { colour: SOFT, ..st }, f.hint);
+        if on {
+            p.rect(tx, field.y + r - 10.0, 2.0, 20.0, 1.0, pal.lit);
+            s.field_xs.push(tx);
+            s.field_from = 0;
+        }
     } else {
-        // The end of what is typed stays in sight.
         let chars: Vec<char> = words.chars().collect();
+        let width = |p: &Painter, a: usize, b: usize| p.text_width(st, &chars[a..b].iter().collect::<String>());
+        // As much as fits, from far enough along that the caret is in sight.
+        let at = if on { s.caret.at.min(chars.len()) } else { chars.len() };
         let mut from = 0;
-        while from < chars.len() && p.text_width(st, &chars[from..].iter().collect::<String>()) > room {
+        while from < at && width(p, from, at) > room {
             from += 1;
         }
-        let tail: String = chars[from..].iter().collect();
-        let end = tx + p.text(tx, base, st, &tail);
+        let mut to = chars.len();
+        while to > at && width(p, from, to) > room {
+            to -= 1;
+        }
+        let xs: Vec<f32> = (from..=to).map(|i| tx + width(p, from, i)).collect();
         if on {
-            p.rect(end + 2.0, field.y + r - 10.0, 2.0, 20.0, 1.0, pal.lit);
+            let (a, b) = s.caret.range();
+            let (a, b) = (a.clamp(from, to) - from, b.clamp(from, to) - from);
+            if a < b {
+                p.rect(xs[a] - 1.0, field.y + r - 12.0, xs[b] - xs[a] + 2.0, 24.0, 4.0, fade(pal.lit, 0x60));
+            } else {
+                p.rect(xs[at - from] - 1.0, field.y + r - 10.0, 2.0, 20.0, 1.0, pal.lit);
+            }
+        }
+        p.text(tx, base, st, &chars[from..to].iter().collect::<String>());
+        if on {
+            s.field_xs = xs;
+            s.field_from = from;
         }
         let wipe = (field.x + field.w - r, field.y + r);
         round(p, s, wipe, 15.0, 0x1c, key(K_PRESS, f.wipe_key), f.wipe);
@@ -570,6 +596,24 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     if !tags.is_empty() {
         groups.push(("Tags", tags));
     }
+    for sv in s.hub.signed_in() {
+        let n = crate::hub::Service::ALL.iter().position(|&x| x == sv).unwrap_or(0) as u8;
+        let rows = vec![
+            (
+                "Liked".to_owned(),
+                format!("Songs you liked on {}", sv.title()),
+                Mark::Heart,
+                Target::ListenAccount(n, false),
+            ),
+            (
+                "Playlists".to_owned(),
+                format!("Your playlists on {}", sv.title()),
+                Mark::Queue,
+                Target::ListenAccount(n, true),
+            ),
+        ];
+        groups.push((sv.title(), rows));
+    }
     let genres: Vec<_> = s
         .genres
         .iter()
@@ -590,17 +634,23 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         groups.push(("Folders", folders));
     }
     let bottom = r.y + r.h - foot;
-    let mut y = r.y + 70.0 + rise;
+    let area = Rect::new(r.x, r.y + 60.0, r.w, bottom - r.y - 60.0);
+    s.listen.areas[SCROLL_LISTS] = area;
+    hit(s, area, Target::ListenScroll(SCROLL_LISTS as u8));
+    let start = r.y + 70.0 + rise;
+    let mut y = start - s.listen.scroll[SCROLL_LISTS].at;
     let mut n = 0u32;
     for (head, rows) in groups {
-        if y + 30.0 > bottom {
-            break;
+        if y >= area.y && y + 30.0 <= bottom {
+            p.text(r.x + pad, y + 20.0, Style::new(13.0, Weight::Semibold, SOFT), &head.to_uppercase());
         }
-        p.text(r.x + pad, y + 20.0, Style::new(13.0, Weight::Semibold, SOFT), &head.to_uppercase());
         y += 30.0;
         for (title, by, m, t) in rows {
-            if y + ROW > bottom {
-                break;
+            // Only the rows wholly in sight are drawn and touched.
+            if y < area.y || y + ROW > bottom {
+                y += ROW;
+                n += 1;
+                continue;
             }
             let b = Rect::new(r.x + pad - 8.0, y, r.w - pad * 2.0 + 16.0, ROW - 4.0);
             let c = row(p, s, b, (&title, &by, ""), key(K_ROW, 900 + n), t);
@@ -612,6 +662,8 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         }
         y += 8.0;
     }
+    s.listen.scroll[SCROLL_LISTS].max =
+        (y + s.listen.scroll[SCROLL_LISTS].at - start + 12.0 - (bottom - start)).max(0.0);
 }
 
 /// A row of Lists: its name, what it holds, its mark, and what touching it does.

@@ -318,6 +318,8 @@ pub enum Target {
     ListenFollow,
     /// One of the records on the artist's page shown, to open its own.
     ListenAlbum(u16),
+    /// A signed-in service's liked songs, or its playlists (`true`), by its place in `Service::ALL`.
+    ListenAccount(u8, bool),
     /// The bar at the side of one of the player's lists, dragged to go straight to a place in it.
     ListenBar(u8),
     /// The player's search: where its words are typed, and what clears them.
@@ -642,8 +644,9 @@ pub struct Loaded {
     pub grid: Option<sugar_analysis::Grid>,
     pub key: Option<sugar_analysis::Key>,
     pub lyrics: crate::lyrics::Lyrics,
-    /// The album art, if the file or its folder has any.
+    /// The album art, if the file or its folder has any, and as large as it comes for the player's page.
     pub art: Option<Art>,
+    pub big: Option<Art>,
     /// The parts that are not music, in seconds.
     pub skips: Vec<(f64, f64)>,
     /// Its phrases, for Automix's Phrases length; empty when none were found.
@@ -674,7 +677,7 @@ impl Art {
         if from == 0 || c.rgba.len() < w * h * 4 {
             return None;
         }
-        let side = side.min(from).min(sugar_ui::CELL);
+        let side = side.min(from).min(sugar_ui::BIG);
         let (ox, oy) = ((w - from) / 2, (h - from) / 2);
         let mut rgba = vec![255u8; side * side * 4];
         for (i, cell) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -709,10 +712,12 @@ impl Art {
     }
 }
 
-/// The album art of the file at `path`.
-fn art(path: &std::path::Path) -> Option<Art> {
-    let c = djsugar_engine::cover::find_sized(path, "", 2 * sugar_ui::CELL as u32)?;
-    Art::square(&path.to_string_lossy(), &c, sugar_ui::CELL)
+/// The album art of the file at `path`: for lists, and as large as it comes up to the player's full size.
+fn art(path: &std::path::Path) -> (Option<Art>, Option<Art>) {
+    let Some(c) = djsugar_engine::cover::find_sized(path, "", sugar_ui::BIG as u32) else { return (None, None) };
+    let name = path.to_string_lossy();
+    let big = Art::square(&format!("{name}#big"), &c, sugar_ui::BIG).filter(|a| a.side > sugar_ui::CELL);
+    (Art::square(&name, &c, sugar_ui::CELL), big)
 }
 
 #[derive(Debug, Default)]
@@ -1134,6 +1139,14 @@ pub struct State {
     /// The library's genres and styles, each with its tracks' keys, found online; the tracks no source knew
     /// are under the empty name, so they are not asked about again.
     pub genres: Vec<(String, Vec<String>)>,
+    /// Where the caret is in the field typed into, and the stretch chosen.
+    pub caret: crate::edit::Caret,
+    /// Counts the changes made here to the field's words or caret, for the phone's keyboard to follow.
+    pub typed_rev: u32,
+    /// Where each character's edge is across the field shown, from its `field_from`th character.
+    pub field_xs: Vec<f32>,
+    pub field_from: usize,
+    field_tap: Option<std::time::Instant>,
     genres_asking: bool,
     genres_found: u32,
     pub history: Vec<u32>,
@@ -1358,6 +1371,11 @@ impl State {
             playlists: crate::store::load_playlists(),
             tags: crate::store::load_tags(),
             genres: crate::store::load_genres(),
+            caret: crate::edit::Caret::default(),
+            typed_rev: 0,
+            field_xs: Vec::new(),
+            field_from: 0,
+            field_tap: None,
             genres_asking: false,
             genres_found: 0,
             history: Vec::new(),
@@ -1543,14 +1561,11 @@ impl State {
             || !self.drags.is_empty()
             || self.settling()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
-        // The player's springs and flung lists want every frame the screen has; its bubbles only drift.
-        if self.view == View::Lib && (self.listen.quick() || !self.drags.is_empty()) {
-            return std::time::Duration::from_millis(4);
+        // What moves, the bubbles too, gets every frame the screen has, paced by its refresh.
+        if moving || (self.view == View::Lib && (self.listen.quick() || self.listen.moving())) {
+            return std::time::Duration::ZERO;
         }
-        if self.view == View::Lib && self.listen.moving() {
-            return std::time::Duration::from_millis(33);
-        }
-        std::time::Duration::from_millis(if moving { 15 } else { 100 })
+        std::time::Duration::from_millis(100)
     }
 
     pub fn tick(&mut self) {
@@ -2217,9 +2232,9 @@ impl State {
                     sugar_analysis::grid(t.rate, &t.frames).map(crate::settings::fold)
                 };
                 let key = if detail.is_empty() { None } else { sugar_analysis::key(t.rate, &t.frames) };
-                let art = match &entry.source {
+                let (art, big) = match &entry.source {
                     Source::File(p) if !detail.is_empty() => art(p),
-                    _ => None,
+                    _ => (None, None),
                 };
                 let secs = t.frames.len() as f64 / f64::from(t.rate.max(1));
                 let lyrics = match &entry.source {
@@ -2257,7 +2272,7 @@ impl State {
                 {
                     djsugar_engine::word_timing::give(p, Arc::new(Heard(track.clone())));
                 }
-                Loaded { entry, track, overview, detail, grid, key, lyrics, art, skips, phrases }
+                Loaded { entry, track, overview, detail, grid, key, lyrics, art, big, skips, phrases }
             });
             let _ = tx.send((job, loaded));
         });
@@ -2713,25 +2728,110 @@ impl State {
     }
 
     pub fn type_text(&mut self, text: &str) {
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        let field = self.field();
+        if field == Field::Query && !self.search_focus {
+            // Typed with no field touched, a DJ's keys search the library from its end.
+            self.caret = crate::edit::Caret::end(&self.query);
+        }
+        let mut c = self.caret;
+        crate::edit::insert(self.field_text(field), &mut c, &text);
+        self.caret = c;
+        self.field_changed(field);
+    }
+
+    /// The text field typed into now; the library's search when none is.
+    fn field(&self) -> Field {
         if self.naming.is_some() {
-            let room = NAME_MAX.saturating_sub(self.name_buf.chars().count());
-            self.name_buf.extend(text.chars().filter(|c| !c.is_control()).take(room));
-            return;
+            Field::Name
+        } else if self.hub_typing() {
+            Field::Hub
+        } else if self.listen_typing() {
+            Field::Listen
+        } else {
+            Field::Query
         }
-        if self.hub_typing() {
-            self.hub.query.push_str(text);
-            return;
+    }
+
+    fn field_text(&mut self, f: Field) -> &mut String {
+        match f {
+            Field::Name => &mut self.name_buf,
+            Field::Hub => &mut self.hub.query,
+            Field::Listen => &mut self.listen.words,
+            Field::Query => &mut self.query,
         }
-        if self.listen_typing() {
-            self.listen.type_words(|w| w.extend(text.chars().filter(|c| !c.is_control())));
-            return;
+    }
+
+    /// What follows a change to a field's words: a search again, a name kept short.
+    fn field_changed(&mut self, f: Field) {
+        match f {
+            Field::Name => {
+                if let Some((cut, _)) = self.name_buf.char_indices().nth(NAME_MAX) {
+                    self.name_buf.truncate(cut);
+                }
+            }
+            Field::Hub => {}
+            Field::Listen => self.listen.type_words(|_| {}),
+            Field::Query => {
+                let q = std::mem::take(&mut self.query);
+                self.search(q);
+            }
         }
-        let mut q = std::mem::take(&mut self.query);
-        q.push_str(text);
-        self.search(q);
+        let text = self.field_text(f).clone();
+        self.caret.clamp(&text);
+        self.typed_rev += 1;
+    }
+
+    /// The words of the field typed into, and where its chosen stretch starts and its caret is, in characters.
+    pub fn typed(&self) -> (String, usize, usize) {
+        let text = match self.field() {
+            Field::Name => &self.name_buf,
+            Field::Hub => &self.hub.query,
+            Field::Listen => &self.listen.words,
+            Field::Query => &self.query,
+        };
+        (text.clone(), self.caret.anchor, self.caret.at)
+    }
+
+    /// The words and caret as the phone's keyboard left them.
+    pub fn set_typed(&mut self, text: &str, anchor: usize, at: usize) {
+        let f = self.field();
+        if *self.field_text(f) != text {
+            text.clone_into(self.field_text(f));
+            self.field_changed(f);
+        }
+        self.caret = crate::edit::Caret { at, anchor };
+        self.caret.clamp(text);
+    }
+
+    /// Moves the caret to the character edge nearest `x` in the field shown; `extend` keeps where the stretch
+    /// chosen began.
+    fn caret_to(&mut self, x: f32, extend: bool) {
+        let Some((i, _)) = self.field_xs.iter().enumerate().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+        else {
+            return;
+        };
+        self.caret.at = self.field_from + i;
+        if !extend {
+            self.caret.anchor = self.caret.at;
+        }
+        self.typed_rev += 1;
     }
 
     pub fn key(&mut self, key: Key, mods: Mods) {
+        if self.typing() && self.binding.is_none() {
+            let f = self.field();
+            let mut c = self.caret;
+            if let Some(changed) = crate::edit::key(self.field_text(f), &mut c, key, mods) {
+                self.caret = c;
+                if changed {
+                    self.field_changed(f);
+                } else {
+                    self.typed_rev += 1;
+                }
+                return;
+            }
+        }
         self.key_press(key, mods);
         self.remember();
     }
@@ -3188,6 +3288,16 @@ impl State {
 
     /// What a finger held still, or a right click, opens.
     fn holds(&mut self) {
+        // Held on a field, the word under the finger is chosen.
+        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && matches!(g.target, Some(Target::ListenField | Target::SearchFocus))
+        {
+            g.moved = true;
+            let x = g.start.0;
+            self.caret_to(x, false);
+            let (text, ..) = self.typed();
+            self.caret = crate::edit::word_around(&text, self.caret.at);
+        }
         if self.cue_menu.is_none()
             && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Pad(d, p)) = g.target
@@ -3827,6 +3937,11 @@ impl State {
         self.drags.iter().any(|d| d.target == Some(t))
     }
 
+    /// Where a finger that came down on the bar of pages is now, along it, once it has moved.
+    pub fn tab_held(&self) -> Option<f32> {
+        self.drags.iter().find(|d| matches!(d.target, Some(Target::ListenTab(_))) && d.moved).map(|d| d.last.0)
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<Target> {
         self.hits.iter().rev().find(|h| h.rect.hit(x, y)).map(|h| h.target)
     }
@@ -3841,12 +3956,30 @@ impl State {
         if self.naming.is_some() && !matches!(target, Some(Target::NameField)) {
             self.end_naming(true);
         }
+        let was = (self.typing(), self.field());
         self.search_focus = matches!(target, Some(Target::SearchFocus | Target::SearchClear));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
         self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe))
             || target == Some(Target::ListenTab(LISTEN_SEARCH)) && self.listen_tab == LISTEN_SEARCH;
         self.keys_asked |=
             self.search_focus || self.hub.focus || self.listen.typing || target == Some(Target::NameField);
+        // A field touched again puts its caret under the finger, twice quickly chooses all; newly touched, its
+        // caret goes to the end.
+        if self.typing() {
+            if was == (true, self.field()) && matches!(target, Some(Target::ListenField | Target::SearchFocus)) {
+                let twice = self.field_tap.is_some_and(|t| t.elapsed() < DOUBLE_TAP);
+                self.caret_to(x, false);
+                if twice {
+                    let (text, ..) = self.typed();
+                    self.caret = crate::edit::Caret { at: text.chars().count(), anchor: 0 };
+                }
+                self.field_tap = (!twice).then(std::time::Instant::now);
+            } else if was != (true, self.field()) {
+                let (text, ..) = self.typed();
+                self.caret = crate::edit::Caret::end(&text);
+                self.typed_rev += 1;
+            }
+        }
         if self.view == View::Lib {
             self.listen.liquid.finger(id, (x, y));
         }
@@ -4338,6 +4471,14 @@ impl State {
                 self.channel_menu = false;
                 self.hub.choose(usize::from(n));
             }
+            Target::ListenAccount(sv, playlists) => {
+                let Some(&sv) = crate::hub::Service::ALL.get(usize::from(sv)) else { return };
+                let list = if playlists { crate::spotify::LISTS } else { crate::spotify::LIKED };
+                let title = if playlists { "Playlists" } else { "Liked" };
+                let ask = self.hub.list_asker(sv, list);
+                self.listen.online.open_list(&format!("{} {title}", sv.title()), sv, playlists, ask, 0.0);
+                self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+            }
             Target::Shelf(sh) => {
                 if self.view == View::Stream {
                     self.view = View::Lib;
@@ -4759,6 +4900,13 @@ impl State {
         {
             self.pref_tap(t);
         }
+        // The drop of the bar of pages, slid along and let go, opens the page it is over.
+        if let Some(Target::ListenTab(_)) = d.target
+            && d.moved
+            && let Some(Target::ListenTab(n)) = self.hit(d.last.0, d.start.1)
+        {
+            self.press(Target::ListenTab(n), 0.0, 0.0);
+        }
         if self.drags.is_empty() {
             match self.listen.release() {
                 -1 => self.listen_next(),
@@ -5041,8 +5189,9 @@ impl State {
                 let start = self.drags.iter().find(|d| d.target == Some(t)).map_or((x, y), |d| d.start);
                 self.listen.slide(delta, (x - start.0, y - start.1));
             }
+            Target::ListenField | Target::SearchFocus if self.typing() => self.caret_to(x, true),
             Target::ListenScroll(n) => {
-                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_ARTIST)].drag(delta.1);
+                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_LISTS)].drag(delta.1);
             }
             Target::ListenBar(n) => {
                 let n = usize::from(n).min(crate::listen::SCROLL_ARTIST);
@@ -5051,6 +5200,11 @@ impl State {
             }
             Target::ListenPick(_) | Target::ListenOnline(..) | Target::Library
                 if self.view == View::Lib && self.listen_row_swipe(t, (x, y)) => {}
+            Target::Shelf(_) | Target::ListenAccount(..)
+                if self.view == View::Lib && self.listen_tab == LISTEN_LISTS =>
+            {
+                self.listen.scroll[crate::listen::SCROLL_LISTS].drag(delta.1);
+            }
             Target::ListenSong(_)
             | Target::ListenArtist(_)
             | Target::ListenPick(_)
@@ -5146,6 +5300,15 @@ const PLAYER_FADE: f64 = 6.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
 const QUICK_FADE: f64 = 1.5;
 /// Listen's pages.
+/// The text fields that can be typed into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Name,
+    Hub,
+    Listen,
+    Query,
+}
+
 pub const LISTEN_HOME: u8 = 0;
 pub const LISTEN_LIBRARY: u8 = 1;
 pub const LISTEN_SEARCH: u8 = 2;
@@ -5268,6 +5431,13 @@ impl State {
     fn listen_online(&mut self, shelf: u8, n: usize) {
         let Some(hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
         let from = self.listen.online.from(shelf, n);
+        if shelf == crate::listen::browse::PAGE && self.listen.online.page().is_some_and(|p| p.playlists) {
+            let at = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
+            let ask = self.hub.list_asker(from, &hit.id);
+            self.listen.online.open_list(&hit.title, from, false, ask, at);
+            self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+            return;
+        }
         // A song picked by itself starts a station of its own.
         self.listen.station.clear();
         self.listen.station_from = None;
@@ -5293,6 +5463,7 @@ impl State {
             || self.decks[d].seconds(self.telemetry.decks[d].position) < 8.0
             || self.auto.is_some_and(|a| a.fade.is_some())
             || self.decks[1 - d].loading
+            || self.telemetry.decks[1 - d].playing
             || self.listen_start.is_some()
         {
             return;
@@ -5762,6 +5933,7 @@ impl State {
             (true, ..) => crate::listen::SCROLL_QUEUE,
             (_, true, _) => crate::listen::SCROLL_ARTIST,
             (.., LISTEN_SEARCH) => crate::listen::SCROLL_SEARCH,
+            (.., LISTEN_LISTS) => crate::listen::SCROLL_LISTS,
             _ => crate::listen::SCROLL_HOME,
         }
     }
@@ -5858,6 +6030,7 @@ mod tests {
                 key: None,
                 lyrics: crate::lyrics::Lyrics { lines: lyrics.lines.clone() },
                 art: None,
+                big: None,
                 skips: Vec::new(),
                 phrases: Vec::new(),
             });

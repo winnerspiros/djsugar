@@ -123,27 +123,85 @@ pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
     p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.6), 0x8c), fade(BLACK, 0x66), k);
 }
 
-/// A bubble of clear glass, and those that have run into it.
-pub fn bubble(p: &mut Painter, (x, y): (f32, f32), r: f32, tint: u32, with: [Option<((f32, f32), f32)>; 2]) {
-    p.bead(x, y, r, fade(tint, 0x12), fade(BLACK, 0x30));
+/// How a bubble `z` deep (1 at the glass) is drawn: whole, where its wobble has it out of round.
+#[derive(Clone, Copy, Debug)]
+pub struct Bead {
+    pub at: (f32, f32),
+    pub r: f32,
+    pub z: f32,
+    pub wob: f32,
+    pub squash: f32,
+}
+
+impl Bead {
+    /// Wide while short, tall while narrow, the glass it holds kept.
+    fn size(&self) -> (f32, f32) {
+        let s = self.wob.sin() * self.squash;
+        (self.r * (1.0 + s), self.r / (1.0 + s))
+    }
+
+    /// Near enough to be a lens bending what is behind it; farther ones are a film, next to free to draw.
+    pub fn near(&self) -> bool {
+        self.z >= 0.45
+    }
+}
+
+/// The glass of a near bubble and those run into it: asked for one after another, all of them share one look at
+/// what is behind, so draw no light between them.
+pub fn lens(p: &mut Painter, b: &Bead, tint: u32, with: [Option<((f32, f32), f32)>; 2]) {
+    let (rw, rh) = b.size();
+    let shade = fade(BLACK, (0x30 as f32 * (0.35 + 0.65 * b.z)) as u32);
+    p.glass(b.at.0 - rw, b.at.1 - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x12), shade, 1.0);
+    p.lens();
     for ((ox, oy), or) in with.into_iter().flatten() {
-        p.drop(ox, oy, or, (r + or) * super::liquid::JOIN);
+        p.drop(ox, oy, or, (b.r + or) * super::liquid::JOIN);
+    }
+}
+
+/// A bubble's light: for a far one its film too. A soft window of glare high on the side away from the lean, a hard
+/// glint in it, a faint one bounced off the far wall, and the film's colours swirling round the rim.
+pub fn light(p: &mut Painter, b: &Bead, lean: (f32, f32), tint: u32) {
+    let ((x, y), r, (rw, rh)) = (b.at, b.r, b.size());
+    let k = 0.35 + 0.65 * b.z;
+    if !b.near() {
+        p.rect(x - rw, y - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x06));
+        p.disc(x, y, r, fade(tint, 0x04), fade(WHITE, (0x26 as f32 * k) as u32));
+    }
+    let shine = (0x70 as f32 * k) as u32;
+    let (gx, gy) = (-0.36 - lean.0 * 0.18, -0.4 - lean.1 * 0.18);
+    p.glow(x + gx * rw - r * 0.3, y + gy * rh - r * 0.2, r * 0.6, r * 0.4, r * 0.2, r * 0.18, fade(WHITE, shine / 2));
+    p.disc(x + gx * rw * 0.9, y + gy * rh * 0.9, (r * 0.09).max(1.2), fade(WHITE, shine * 2), fade(WHITE, 0));
+    p.disc(x - gx * rw * 0.7, y - gy * rh * 0.7, r * 0.14, fade(WHITE, shine / 4), fade(WHITE, 0));
+    // Small and far, the film's colours are too fine to see.
+    if r * k > 9.0 {
+        let swirl = b.wob * 0.02;
+        p.arc(x, y, r * 0.92, (r * 0.06).max(1.0), 0.3 + swirl, 0.2, fade(tint, shine / 2));
+        p.arc(x, y, r * 0.92, (r * 0.05).max(1.0), 0.55 + swirl, 0.12, fade(rgb(0xff7ad9), shine / 3));
+        p.arc(x, y, r * 0.92, (r * 0.05).max(1.0), 0.7 + swirl, 0.1, fade(rgb(0x7affd4), shine / 4));
     }
 }
 
 /// A thinner pane with nothing under it to shade: a chip, a button, a row lit up.
+/// Drawn as liquid glass is lit, with no look behind it: a body clearer toward its foot, a sheen across its top
+/// half, a rim brightest along the top, and the light that crossed it gathered on its lower edge.
 pub fn film(p: &mut Painter, r: Rect, radius: f32, strength: u32, k: f32) {
+    let rim = dim(fade(WHITE, (strength * 2).min(0x70)), k);
     p.gradient(
         r.x,
         r.y,
         r.w,
         r.h,
         radius,
-        dim(fade(WHITE, strength + strength / 2), k),
-        dim(fade(WHITE, strength), k),
+        dim(fade(WHITE, strength + strength / 3), k),
+        dim(fade(WHITE, strength / 2), k),
         1.0,
-        dim(fade(WHITE, (strength * 2).min(0x70)), k),
+        rim,
     );
+    let inset = (r.h * 0.08).clamp(1.0, 3.0);
+    let top = Rect::new(r.x + inset, r.y + inset, r.w - inset * 2.0, r.h * 0.48);
+    p.gradient(top.x, top.y, top.w, top.h, (radius - inset).max(0.0), dim(fade(WHITE, strength), k), 0, 0.0, 0);
+    let foot = Rect::new(r.x + r.w * 0.2, r.y + r.h - inset * 1.4, r.w * 0.6, inset);
+    p.glow(foot.x, foot.y, foot.w, foot.h, foot.h * 0.5, inset * 2.0, dim(fade(WHITE, strength), k));
 }
 
 /// `r` scaled about its middle.
@@ -193,40 +251,64 @@ pub enum Mark {
     Plus,
 }
 
+/// A stroke with round ends, as a modern line icon draws.
+fn stroke(p: &mut Painter, a: (f32, f32), b: (f32, f32), w: f32, c: u32) {
+    p.line(a, b, w, c);
+    for (x, y) in [a, b] {
+        p.rect(x - w * 0.5, y - w * 0.5, w, w, w * 0.5, c);
+    }
+}
+
+/// A filled triangle with its corners rounded by `round`.
+fn soft_tri(p: &mut Painter, c: [(f32, f32); 3], round: f32, colour: u32) {
+    let mid = ((c[0].0 + c[1].0 + c[2].0) / 3.0, (c[0].1 + c[1].1 + c[2].1) / 3.0);
+    // Pulled in toward the middle by the rounding, then grown back out by a round stroke along each side.
+    let inset = c.map(|(x, y)| {
+        let (dx, dy) = (mid.0 - x, mid.1 - y);
+        let l = dx.hypot(dy).max(1e-3);
+        (x + dx / l * round * 1.6, y + dy / l * round * 1.6)
+    });
+    tri(p, inset, colour);
+    for n in 0..3 {
+        stroke(p, inset[n], inset[(n + 1) % 3], round * 2.0, colour);
+    }
+}
+
 /// A button's mark, `u` from its middle to its edge.
 pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
-    let w = (u * 0.19).max(1.5);
+    let w = (u * 0.17).max(1.5);
     let at = |x: f32, y: f32| (cx + x * u, cy + y * u);
+    let r = (u * 0.12).max(0.8);
     match m {
-        Mark::Play => tri(p, [at(-0.62, -0.9), at(-0.62, 0.9), at(0.92, 0.0)], c),
+        Mark::Play => soft_tri(p, [at(-0.6, -0.92), at(-0.6, 0.92), at(0.95, 0.0)], r, c),
         Mark::Pause => {
             for x in [-0.62, 0.2] {
-                p.rect(cx + x * u, cy - u * 0.85, u * 0.42, u * 1.7, u * 0.14, c);
+                p.rect(cx + x * u, cy - u * 0.85, u * 0.42, u * 1.7, u * 0.21, c);
             }
         }
         Mark::Next | Mark::Prev => {
             let d = if m == Mark::Next { 1.0 } else { -1.0 };
-            tri(p, [at(-0.95 * d, -0.75), at(-0.95 * d, 0.75), at(0.05 * d, 0.0)], c);
-            tri(p, [at(-0.1 * d, -0.75), at(-0.1 * d, 0.75), at(0.8 * d, 0.0)], c);
-            p.rect(cx + (if d > 0.0 { 0.72 } else { -0.94 }) * u, cy - u * 0.75, u * 0.22, u * 1.5, u * 0.08, c);
+            soft_tri(p, [at(-0.95 * d, -0.75), at(-0.95 * d, 0.75), at(0.05 * d, 0.0)], r * 0.8, c);
+            soft_tri(p, [at(-0.1 * d, -0.75), at(-0.1 * d, 0.75), at(0.8 * d, 0.0)], r * 0.8, c);
+            p.rect(cx + (if d > 0.0 { 0.72 } else { -0.94 }) * u, cy - u * 0.75, u * 0.22, u * 1.5, u * 0.11, c);
         }
         Mark::Shuffle => {
             for d in [1.0, -1.0] {
-                p.line(at(-0.9, -0.55 * d), at(-0.45, -0.55 * d), w, c);
-                p.line(at(-0.45, -0.55 * d), at(0.35, 0.55 * d), w, c);
-                p.line(at(0.35, 0.55 * d), at(0.7, 0.55 * d), w, c);
+                stroke(p, at(-0.9, -0.55 * d), at(-0.45, -0.55 * d), w, c);
+                stroke(p, at(-0.45, -0.55 * d), at(0.35, 0.55 * d), w, c);
+                stroke(p, at(0.35, 0.55 * d), at(0.7, 0.55 * d), w, c);
                 tri(p, [at(0.55, 0.55 * d - 0.36), at(0.55, 0.55 * d + 0.36), at(1.0, 0.55 * d)], c);
             }
         }
         Mark::Repeat | Mark::RepeatOne => {
             for d in [1.0, -1.0] {
-                p.line(at(-0.55 * d, -0.6 * d), at(0.5 * d, -0.6 * d), w, c);
+                stroke(p, at(-0.55 * d, -0.6 * d), at(0.5 * d, -0.6 * d), w, c);
                 p.arc(cx - 0.55 * d * u, cy, u * 0.6 + w * 0.5, w, if d > 0.0 { 0.5 } else { 0.0 }, 0.5, c);
                 tri(p, [at(0.4 * d, -0.6 * d - 0.36), at(0.4 * d, -0.6 * d + 0.36), at(0.85 * d, -0.6 * d)], c);
             }
             if m == Mark::RepeatOne {
-                p.line(at(0.0, -0.3), at(0.0, 0.32), w, c);
-                p.line(at(-0.2, -0.12), at(0.0, -0.3), w, c);
+                stroke(p, at(0.0, -0.3), at(0.0, 0.32), w, c);
+                stroke(p, at(-0.2, -0.12), at(0.0, -0.3), w, c);
             }
         }
         Mark::Heart | Mark::HeartFull => {
@@ -246,19 +328,19 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
                 p.arc(cx + off, ly, r, t, 0.875, 0.5, c);
                 let reach = off + (r - t * 0.5) * 0.707;
                 let y = ly + (r - t * 0.5) * 0.707;
-                p.line((cx - reach, y), (tip.0, tip.1 - t * 0.6), t, c);
-                p.line((cx + reach, y), (tip.0, tip.1 - t * 0.6), t, c);
+                stroke(p, (cx - reach, y), (tip.0, tip.1 - t * 0.6), t, c);
+                stroke(p, (cx + reach, y), (tip.0, tip.1 - t * 0.6), t, c);
             }
         }
         Mark::Queue => {
             for (n, y) in [-0.6, 0.0, 0.6].into_iter().enumerate() {
-                p.line(at(-0.85, y), at(if n == 2 { 0.1 } else { 0.85 }, y), w, c);
+                stroke(p, at(-0.85, y), at(if n == 2 { 0.1 } else { 0.85 }, y), w, c);
             }
             tri(p, [at(0.4, 0.3), at(0.4, 0.95), at(0.95, 0.62)], c);
         }
         Mark::Down => {
-            p.line(at(-0.7, -0.3), at(0.0, 0.4), w, c);
-            p.line(at(0.7, -0.3), at(0.0, 0.4), w, c);
+            stroke(p, at(-0.7, -0.3), at(0.0, 0.4), w, c);
+            stroke(p, at(0.7, -0.3), at(0.0, 0.4), w, c);
         }
         Mark::More => {
             for n in [-0.7, 0.0, 0.7] {
@@ -266,38 +348,45 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
             }
         }
         Mark::Back => {
-            p.line(at(0.3, -0.7), at(-0.4, 0.0), w, c);
-            p.line(at(0.3, 0.7), at(-0.4, 0.0), w, c);
+            stroke(p, at(0.3, -0.7), at(-0.4, 0.0), w, c);
+            stroke(p, at(0.3, 0.7), at(-0.4, 0.0), w, c);
         }
         Mark::Home => {
-            p.line(at(-0.95, -0.05), at(0.0, -0.9), w, c);
-            p.line(at(0.95, -0.05), at(0.0, -0.9), w, c);
-            p.outlined(cx - u * 0.66, cy - u * 0.2, u * 1.32, u * 1.1, u * 0.16, 0, w, c);
-            p.rect(cx - u * 0.17, cy + u * 0.3, u * 0.34, u * 0.6, u * 0.1, c);
+            soft_tri(p, [at(-0.98, -0.02), at(0.98, -0.02), at(0.0, -0.95)], r, c);
+            p.rect(cx - u * 0.68, cy - u * 0.2, u * 1.36, u * 1.08, u * 0.2, c);
+            p.rect(cx - u * 0.16, cy + u * 0.36, u * 0.32, u * 0.52, u * 0.12, fade(BLACK, 0x90));
         }
         Mark::Search => {
             p.arc(cx - u * 0.15, cy - u * 0.15, u * 0.68, w, 0.0, 1.0, c);
-            p.line(at(0.36, 0.36), at(0.9, 0.9), w * 1.15, c);
+            stroke(p, at(0.36, 0.36), at(0.9, 0.9), w * 1.15, c);
         }
         Mark::Library => {
-            for x in [-0.8, -0.3] {
-                p.line(at(x, -0.8), at(x, 0.8), w, c);
+            // Covers stacked: two behind, fainter, and the front one whole.
+            for (n, k) in [(2.0, 0x50), (1.0, 0x90)] {
+                p.rect(
+                    cx - u * (0.62 - n * 0.12),
+                    cy - u * (0.5 + n * 0.22),
+                    u * (1.24 - n * 0.24),
+                    u * 0.3,
+                    u * 0.12,
+                    fade(c, k),
+                );
             }
-            p.line(at(0.2, -0.75), at(0.8, 0.8), w, c);
+            p.rect(cx - u * 0.8, cy - u * 0.32, u * 1.6, u * 1.2, u * 0.26, c);
         }
         Mark::Clock => {
             p.arc(cx, cy, u * 0.9, w, 0.0, 1.0, c);
-            p.line(at(0.0, -0.5), at(0.0, 0.0), w, c);
-            p.line(at(0.0, 0.0), at(0.38, 0.22), w, c);
+            stroke(p, at(0.0, -0.5), at(0.0, 0.0), w, c);
+            stroke(p, at(0.0, 0.0), at(0.38, 0.22), w, c);
         }
         Mark::Close => {
-            p.line(at(-0.6, -0.6), at(0.6, 0.6), w, c);
-            p.line(at(0.6, -0.6), at(-0.6, 0.6), w, c);
+            stroke(p, at(-0.6, -0.6), at(0.6, 0.6), w, c);
+            stroke(p, at(0.6, -0.6), at(-0.6, 0.6), w, c);
         }
         Mark::Wave => {
             for (n, h) in [0.35, 0.8, 0.5, 0.95, 0.4].into_iter().enumerate() {
                 let x = (n as f32 - 2.0) * 0.42;
-                p.line(at(x, -h), at(x, h), w * 0.9, c);
+                stroke(p, at(x, -h), at(x, h), w * 0.9, c);
             }
         }
         Mark::Plus => {
@@ -305,17 +394,16 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
             p.rect(cx - w * 0.5, cy - u * 0.8, w, u * 1.6, w * 0.5, c);
         }
         Mark::Note => {
-            // Two notes beamed.
-            let stem = (w * 0.9).max(1.0);
-            let head = (u * 0.42, u * 0.32);
-            for x in [-0.55f32, 0.55] {
-                let (hx, hy) = (cx + u * x, cy + u * 0.68);
-                p.rect(hx - head.0, hy - head.1, head.0 * 2.0, head.1 * 2.0, head.1, c);
-                let sx = hx + head.0 - stem;
-                p.rect(sx, cy - u * 0.55, stem, hy - head.1 * 0.6 - (cy - u * 0.55), 0.0, c);
+            // Two notes beamed, as printed: heads leaning, thin stems, the beam rising to the right.
+            let stem = (u * 0.13).max(1.2);
+            let notes = [(cx - u * 0.52, cy + u * 0.64, cy - u * 0.56), (cx + u * 0.6, cy + u * 0.44, cy - u * 0.8)];
+            for (hx, hy, top) in notes {
+                stroke(p, (hx - u * 0.16, hy + u * 0.07), (hx + u * 0.16, hy - u * 0.07), u * 0.5, c);
+                let sx = hx + u * 0.38 - stem;
+                p.rect(sx, top, stem, hy - top, stem * 0.5, c);
             }
-            let (left, right) = (cx - u * 0.55 + head.0 - stem, cx + u * 0.55 + head.0);
-            p.rect(left, cy - u * 0.95, right - left, u * 0.38, u * 0.06, c);
+            let (l, r) = (notes[0].0 + u * 0.38 - stem * 0.5, notes[1].0 + u * 0.38 - stem * 0.5);
+            stroke(p, (l, notes[0].2 + u * 0.1), (r, notes[1].2 + u * 0.1), u * 0.24, c);
         }
     }
 }

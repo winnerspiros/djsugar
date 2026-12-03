@@ -46,6 +46,10 @@ pub struct Page {
     pub loading: bool,
     /// How far down it was scrolled when another was opened over it.
     pub at: f32,
+    /// The account a page of one of its lists is of: its songs come from that service.
+    pub service: Option<Service>,
+    /// Its rows are the account's playlists, each opening its own page.
+    pub playlists: bool,
 }
 
 impl Page {
@@ -317,6 +321,23 @@ impl Online {
         });
     }
 
+    /// Opens a page of an account's list: `title` over what `ask` brings.
+    pub fn open_list(
+        &mut self,
+        title: &str,
+        sv: Service,
+        playlists: bool,
+        ask: impl FnOnce() -> Option<Vec<Hit>> + Send + 'static,
+        from: f32,
+    ) {
+        let album = Album { id: format!("{}:{title}", sv.name()), title: title.to_owned(), ..Album::default() };
+        let who = Artist { name: sv.title().to_owned(), ..Artist::default() };
+        let page = Page { who, album: Some(album), loading: true, service: Some(sv), playlists, ..Page::default() };
+        let key = page.key();
+        self.over(page, from);
+        self.ask(move || Got::Page(key, ask().map(|top| ArtistPage { top, ..ArtistPage::default() })));
+    }
+
     fn over(&mut self, page: Page, from: f32) {
         if let Some(shown) = self.pages.last_mut() {
             shown.at = from;
@@ -347,6 +368,7 @@ impl Online {
         match shelf {
             super::browse::FOUND => self.found.from.get(n).copied().unwrap_or(Service::Deezer),
             super::browse::LOCAL | super::browse::NEW => Service::AppleMusic,
+            super::browse::PAGE => self.page().and_then(|p| p.service).unwrap_or(Service::Deezer),
             _ => Service::Deezer,
         }
     }

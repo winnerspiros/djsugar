@@ -2,7 +2,7 @@
 # Drives the APK on an emulator like a user and collects what is needed to debug it:
 # screenshots, logcat, frame stats and memory. Fails on a crash or a dead process.
 set -uo pipefail
-APK=$1 OUT=$2 PKG=app.djsugar ACT=app.djsugar/android.app.NativeActivity
+APK=$1 OUT=$2 PKG=app.djsugar ACT=app.djsugar/.Stage
 mkdir -p "$OUT"
 SUM=${GITHUB_STEP_SUMMARY:-/dev/null}
 collect() {

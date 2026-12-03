@@ -58,6 +58,8 @@ struct Shell {
     /// The phone may turn the app upright: the player is shown.
     free: bool,
     locked: bool,
+    /// The count of changes to the field made here that the phone's keyboard was last told of.
+    typed_rev: u32,
     /// When the last frame was drawn.
     last: std::time::Instant,
 }
@@ -107,13 +109,19 @@ impl Shell {
     fn draw(&mut self) {
         // Asked for again at each touch of a field: the keyboard may have been put away with the field still on.
         let (typing, asked) = (self.ui.typing(), self.ui.keys_asked());
+        let (text, anchor, at, rev) = self.ui.typed();
         if typing != self.keyboard || (typing && asked) {
             self.keyboard = typing;
             if typing {
-                self.app.show_soft_input(true);
+                crate::android::keyboard_on(&self.app, &text, anchor, at, true);
             } else {
-                self.app.hide_soft_input(false);
+                crate::android::keyboard_off(&self.app);
             }
+            self.typed_rev = rev;
+        } else if typing && rev != self.typed_rev {
+            // Changed here (a key of a keyboard plugged in, a touch on the field): the phone's keyboard follows.
+            self.typed_rev = rev;
+            crate::android::keyboard_on(&self.app, &text, anchor, at, false);
         }
         let Some((_, renderer)) = &mut self.gpu else { return };
         self.ui.render(renderer);
@@ -257,7 +265,7 @@ impl Shell {
             KeyAction::Up => self.ui.key_up(key),
             KeyAction::Down => match key {
                 Key::Char(c) if self.ui.typing() && !mods.ctrl => self.ui.text(c.encode_utf8(&mut [0; 4])),
-                Key::F(_) | Key::Char(_) if e.repeat_count() > 0 => {}
+                Key::F(_) | Key::Char(_) if e.repeat_count() > 0 && !self.ui.typing() => {}
                 key => self.ui.key(key, mods),
             },
             other => crate::log::note(&format!("keyboard: {other:?} of {code:?} not taken")),
@@ -286,6 +294,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         dirty: true,
         free: false,
         locked: false,
+        typed_rev: 0,
         last: std::time::Instant::now(),
     };
     crate::stage("waiting for window");
@@ -300,6 +309,8 @@ pub fn run(app: AndroidApp, read: Reader) {
             _ => Some(UNDRAWN),
         };
         let mut quit = false;
+        // A still screen wakes to a shake for the bubbles; within an undrawn wait at most.
+        shell.dirty |= crate::tilt::stirred();
         app.poll_events(wait, |event| {
             let PollEvent::Main(event) = event else { return };
             match event {
@@ -334,6 +345,17 @@ pub fn run(app: AndroidApp, read: Reader) {
             }
         });
         // The decks always lie on their side; the lock only holds the player where it is.
+        // What the phone's keyboard typed, a word or a swipe or a deletion, comes whole.
+        if shell.keyboard
+            && let Some((text, anchor, at, enter)) = crate::android::keyboard_typed(&app)
+        {
+            shell.ui.set_typed(&text, anchor, at);
+            shell.typed_rev = shell.ui.typed().3;
+            if enter {
+                shell.ui.key(Key::Enter, Mods::default());
+            }
+            shell.dirty = true;
+        }
         let way = (shell.ui.upright_allowed(), shell.ui.rotation_locked());
         if way != (shell.free, shell.locked) {
             (shell.free, shell.locked) = way;

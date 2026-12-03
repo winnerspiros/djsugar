@@ -2,7 +2,7 @@
 //! the library, songs found online and the lists lie under a bar of glass; the song playing is a strip above it
 //! that opens into a page coloured by its cover. On its side, the song playing stays on the left.
 
-mod browse;
+pub(crate) mod browse;
 mod glass;
 mod liquid;
 mod motion;
@@ -64,14 +64,15 @@ pub const SCROLL_HOME: usize = 0;
 pub const SCROLL_QUEUE: usize = 1;
 pub const SCROLL_SEARCH: usize = 2;
 pub const SCROLL_ARTIST: usize = 3;
+pub const SCROLL_LISTS: usize = 4;
 
 /// What the player keeps between frames.
 #[derive(Debug)]
 pub struct Player {
     springs: Springs,
-    pub scroll: [Scroll; 4],
+    pub scroll: [Scroll; 5],
     /// Where each of those lists was last drawn, for the wheel.
-    pub areas: [Rect; 4],
+    pub areas: [Rect; 5],
     /// The song playing has its page open over the rest.
     pub open: bool,
     /// What plays next is open.
@@ -95,6 +96,8 @@ pub struct Player {
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
+    /// Where the drop of the bar of pages was last frame, for how fast it goes.
+    nav_was: f32,
     /// What is shown from outside the library.
     pub online: online::Online,
     /// What is typed goes to the search; its words, when they last changed, and the library's songs they find.
@@ -124,8 +127,8 @@ impl Default for Player {
     fn default() -> Self {
         Self {
             springs: Springs::default(),
-            scroll: [Scroll::default(); 4],
-            areas: [Rect::default(); 4],
+            scroll: [Scroll::default(); 5],
+            areas: [Rect::default(); 5],
             open: false,
             queue: false,
             pull: 0.0,
@@ -139,6 +142,7 @@ impl Default for Player {
             artists: (usize::MAX, Vec::new()),
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
+            nav_was: 0.0,
             online: online::Online::default(),
             typing: false,
             words: String::new(),
@@ -396,6 +400,7 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let live = s.listen_live();
     let pal = palette(s, live);
     s.listen.liquid.lean = crate::tilt::lean(shown(s));
+    s.listen.liquid.shake = crate::tilt::jolt();
     let lively = live.is_some_and(|d| s.telemetry.decks[d].playing);
     s.listen.liquid.step(dt, r, lively);
     if r.w > r.h * 1.05 {
@@ -473,10 +478,32 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         let d = r.w.min(r.h) * size;
         p.glow(r.x + r.w * x - d * 0.5, r.y + r.h * y - d * 0.5, d, d, d * 0.5, d * 0.45, colour);
     }
-    for (b, with) in s.listen.liquid.drawn() {
-        if b.at.0 + b.r > r.x && b.at.0 - b.r < r.x + r.w {
-            glass::bubble(p, b.at, b.r, pal.lit, with.map(|o| o.map(|o| (o.at, o.r))));
-        }
+    // The far ones shift less as the phone leans, which reads as depth. Far films first, for the near lenses to
+    // bend; then every lens in a row, sharing one look behind; then their light.
+    let lean = s.listen.liquid.lean;
+    let seen = |b: &liquid::Bubble| (b.at.0 + lean.0 * (b.z - 0.5) * 14.0, b.at.1 + lean.1 * (b.z - 0.5) * 14.0);
+    let on = |b: &glass::Bead| b.at.0 + b.r > r.x && b.at.0 - b.r < r.x + r.w;
+    let beads: Vec<_> = s
+        .listen
+        .liquid
+        .drawn()
+        .into_iter()
+        .map(|(b, with)| {
+            (
+                glass::Bead { at: seen(&b), r: b.r, z: b.z, wob: b.wob, squash: b.squash },
+                with.map(|o| o.map(|o| (seen(&o), o.r))),
+            )
+        })
+        .filter(|(b, _)| on(b))
+        .collect();
+    for (b, _) in beads.iter().filter(|(b, _)| !b.near()) {
+        glass::light(p, b, lean, pal.lit);
+    }
+    for (b, with) in beads.iter().filter(|(b, _)| b.near()) {
+        glass::lens(p, b, pal.lit, *with);
+    }
+    for (b, _) in beads.iter().filter(|(b, _)| b.near()) {
+        glass::light(p, b, lean, pal.lit);
     }
     let foot = NAV + GAP * 2.0 + if strip { MINI + GAP } else { 0.0 };
     let tab = match s.listen_tab {
@@ -550,20 +577,43 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     ];
     let w = (r.w - 12.0) / PAGES.len() as f32;
     let at = PAGES.iter().position(|pg| pg.2 == tab).unwrap_or(0);
-    let x = s.listen.springs.px(key(K_NAV, 0), r.x + 6.0 + at as f32 * w, BOUNCE);
-    // The drop stretches while it travels and settles round.
-    let stretch = ((x - (r.x + 6.0 + at as f32 * w)).abs() / w).min(1.0) * 10.0;
-    let drop = Rect::new(x - stretch * 0.5, r.y + 6.0 + stretch * 0.3, w + stretch, r.h - 12.0 - stretch * 0.6);
+    // Held, the drop follows the finger and lifts off the bar into a clear lens, larger than the bar is high; let
+    // go, it sinks back into a tinted knob over its page.
+    let held = s.tab_held();
+    let home = held.map_or(r.x + 6.0 + at as f32 * w, |f| (f - w * 0.5).clamp(r.x + 6.0, r.x + r.w - 6.0 - w));
+    let x = s.listen.springs.px(key(K_NAV, 0), home, BOUNCE);
+    let was = std::mem::replace(&mut s.listen.nav_was, x);
+    let lift = s.listen.springs.unit(key(K_NAV, 1), if held.is_some() { 1.0 } else { 0.0 }, BOUNCE).clamp(0.0, 1.2);
+    // Moving, it stretches along the way it goes and thins, its glass kept; the faster, the more.
+    let speed = ((x - was) / (w * 0.25)).abs().min(1.0);
+    let (sw, sh) = (1.0 + speed * 0.22 + lift * 0.18, 1.0 / (1.0 + speed * 0.22) + lift * 0.28);
+    let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 4.0);
+    let (dw, dh) = (w * sw, (r.h - 12.0) * sh);
+    let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+    if lift > 0.05 {
+        p.glass(
+            drop.x,
+            drop.y,
+            drop.w,
+            drop.h,
+            drop.h * 0.5,
+            fade(WHITE, 0x08),
+            fade(glass::BLACK, (lift.min(1.0) * 60.0) as u32),
+            lift.min(1.0),
+        );
+        p.lens();
+    }
+    let solid = (1.0 - lift).clamp(0.0, 1.0);
     p.gradient(
         drop.x,
         drop.y,
         drop.w,
         drop.h,
         drop.h * 0.5,
-        fade(pal.lit, 0x46),
-        fade(pal.glow, 0x26),
+        fade(pal.lit, (0x46 as f32 * solid) as u32),
+        fade(pal.glow, (0x26 as f32 * solid) as u32),
         1.0,
-        fade(WHITE, 0x30),
+        fade(WHITE, 0x30 + (lift.min(1.0) * 40.0) as u32),
     );
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);

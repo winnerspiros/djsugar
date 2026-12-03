@@ -89,7 +89,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             p.glow(art.x + 6.0, art.y + 16.0, art.w - 12.0, art.h, radius, 34.0, fade(BLACK, 0xa8));
             p.glow(art.x, art.y, art.w, art.h, radius, 46.0, fade(pal.glow, 0x30));
         }
-        match loaded.and_then(|(_, l)| l.art.as_ref()) {
+        match loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())) {
             Some(a) => a.draw(p, art, radius),
             None => blank(p, art, radius, &title),
         }
