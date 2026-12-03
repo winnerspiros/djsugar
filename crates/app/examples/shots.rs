@@ -22,6 +22,15 @@ const TOOLBAR: [&str; 7] = ["Browse(0)", "Browse(1)", "ToggleFx", "ToggleSampler
 const FRAMES: u32 = 30;
 const VIEWS: [&str; 6] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL"];
 
+/// Upright the player has no bar of modes: its home's way to the decks leads back to one, and so to `tab`.
+fn via_decks(ui: &mut Ui, r: &mut Renderer<'_>, tab: &str) -> bool {
+    ui.tap("ListenTab(0)");
+    ui.render(r);
+    ui.tap("View(Dj)");
+    ui.render(r);
+    ui.tap(tab)
+}
+
 fn save(r: &Renderer<'_>, path: &Path) {
     r.read(|p| {
         let mut rgba = Vec::with_capacity((p.width * p.height * 4) as usize);
@@ -140,7 +149,7 @@ fn main() {
                 let n = VIEWS.iter().position(|v| *v == view).unwrap_or(0);
                 let digit = char::from(b'1' + n as u8);
                 ui.key(Key::Char(digit), Mods { ctrl: true, alt: true, shift: false });
-            } else if !ui.tap(&tab) {
+            } else if !ui.tap(&tab) && !via_decks(&mut ui, &mut r, &tab) {
                 faults.push(format!("{name}: no {view} tab"));
                 continue;
             }
