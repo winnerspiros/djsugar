@@ -3736,8 +3736,11 @@ impl State {
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {
         let target = self.hit(x, y);
+        // Touching a list that is gliding stops it; it is not a tap on the song that slid under the finger, so
+        // the touch counts as moved and lifting it plays nothing.
+        let caught = self.view == View::Lib && self.listen.catch();
         self.drags.retain(|d| d.id != id);
-        self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: false, at: std::time::Instant::now() });
+        self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: std::time::Instant::now() });
         if self.naming.is_some() && !matches!(target, Some(Target::NameField)) {
             self.end_naming(true);
         }
@@ -3750,7 +3753,7 @@ impl State {
         if self.view == View::Lib {
             self.listen.liquid.finger(id, (x, y));
         }
-        if let Some(t) = target {
+        if let Some(t) = target.filter(|_| !caught) {
             let again = self.last_press.is_some_and(|(last, at)| last == t && at.elapsed() < DOUBLE_TAP);
             self.last_press = (!again).then(|| (t, std::time::Instant::now()));
             if again {

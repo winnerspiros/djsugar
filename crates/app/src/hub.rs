@@ -852,6 +852,10 @@ impl Hub {
         if h.id.starts_with(crate::spotify::LIST) {
             return;
         }
+        // The newest pick for a deck wins: a slower earlier one must not land on top of it.
+        while let Some(n) = self.fetching.iter().position(|x| x.1 == deck) {
+            self.stop(n);
+        }
         let (id, art, wanted) = (h.id.clone(), h.art.clone(), h.clone());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.push((id.clone(), stop.clone()));
@@ -1024,6 +1028,10 @@ impl Hub {
                     }
                 }
                 Reply::Ready(id, path, deck, sv) => {
+                    // Called off after it was sent.
+                    if !self.fetching.iter().any(|x| x.0 == id) {
+                        continue;
+                    }
                     self.stops.retain(|s| s.0 != id);
                     self.fetching.retain(|x| x.0 != id);
                     let (title, artist) = self.named(&id);

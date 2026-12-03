@@ -44,7 +44,7 @@ jobs:
       - run: grep RESULT npu.txt >> "$GITHUB_STEP_SUMMARY" || true
       # Each generation's parts with the runtime that runs them, and a list (name, size, hash) the app reads.
       - name: Publish
-        if: github.ref == 'refs/heads/rust' || github.ref == 'refs/heads/npu-build'
+        if: github.ref == 'refs/heads/rust'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/npu/publish.py

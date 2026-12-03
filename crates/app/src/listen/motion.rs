@@ -133,8 +133,13 @@ pub struct Scroll {
 
 /// The fastest a list glides, in points a second.
 const FASTEST: f32 = 16_000.0;
-/// How quickly a glide slows: a fling of a page a tenth of a second goes on about a second.
-const FRICTION: f32 = 1.6;
+/// How quickly a glide slows, a share of its speed lost each second: near the phone's own lists, so a fling
+/// lands where the eye expects instead of sliding on.
+const FRICTION: f32 = 2.6;
+/// Below this a glide is over, in points a second; slower than this the eye sees only a creep.
+const STOPS_AT: f32 = 40.0;
+/// A list gliding faster than this when touched is only stopped by the touch, not tapped through.
+const CAUGHT: f32 = 150.0;
 /// How long a list's bar stays after it stops.
 const BAR_STAYS: f32 = 0.9;
 
@@ -156,6 +161,21 @@ impl Scroll {
         self.moved = Some(now);
         self.stirred = Some(now);
         self.held = true;
+    }
+
+    /// A finger comes down on the list: a glide stops under it at once, as on the phone's own lists. Its speed
+    /// is kept for a fling after it to build on. Says whether it was gliding fast enough that the touch was to
+    /// stop it, not to tap what is under it.
+    pub fn catch(&mut self) -> bool {
+        let at = self.at.clamp(0.0, self.max.max(0.0));
+        if self.held || self.vel == 0.0 || at != self.at {
+            return false;
+        }
+        let fast = self.vel.abs() > CAUGHT;
+        self.gliding = self.vel;
+        self.vel = 0.0;
+        self.held = true;
+        fast
     }
 
     /// The finger lifts: the list keeps the speed it had, and what it was gliding at before if the same way,
@@ -209,7 +229,7 @@ impl Scroll {
         } else if self.vel != 0.0 {
             self.at += self.vel * dt;
             self.vel *= (-dt * FRICTION).exp();
-            if self.vel.abs() < 12.0 {
+            if self.vel.abs() < STOPS_AT {
                 self.vel = 0.0;
             }
         }
@@ -235,6 +255,18 @@ impl Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_touch_stops_a_glide_and_a_slow_one_is_tapped_through() {
+        let mut l = Scroll { max: 10_000.0, vel: 2000.0, ..Scroll::default() };
+        assert!(l.catch());
+        l.step(0.1);
+        assert_eq!(l.at, 0.0);
+        l.release();
+        assert!(!l.moving());
+        let mut l = Scroll { max: 10_000.0, vel: 100.0, ..Scroll::default() };
+        assert!(!l.catch());
+    }
 
     #[test]
     fn a_spring_arrives_and_stays() {

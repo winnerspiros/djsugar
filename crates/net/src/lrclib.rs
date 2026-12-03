@@ -93,6 +93,12 @@ fn ask(url: &str) -> Result<Value> {
         while *n >= AT_ONCE {
             n = freed.wait(n).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        // A rest may have begun while this ask waited its turn.
+        if resting(&RESTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+            drop(n);
+            freed.notify_one();
+            return Err(Error::Status(429));
+        }
         *n += 1;
     }
     let got = read(agent().get(url).header("User-Agent", AGENT).config().timeout_global(Some(TIMEOUT)).build().call());
@@ -101,8 +107,11 @@ fn ask(url: &str) -> Result<Value> {
     match got? {
         (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
         (429, _) => {
-            crate::note("lrclib: too many asks; resting a minute");
-            *RESTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+            let mut at = RESTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !resting(&at) {
+                crate::note("lrclib: too many asks; resting a minute");
+            }
+            *at = Some(std::time::Instant::now());
             Err(Error::Status(429))
         }
         (s, _) => Err(Error::Status(s)),

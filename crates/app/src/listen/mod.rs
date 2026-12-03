@@ -151,6 +151,21 @@ impl Player {
             || self.typed.is_some()
     }
 
+    /// What keeps the player drawing every frame, for the log: the first of its reasons.
+    pub fn kept_by(&self) -> Option<&'static str> {
+        [
+            (self.springs.moving(), "springs"),
+            (self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0), "a list"),
+            (self.covers.waiting > 0, "covers"),
+            (self.liquid.moving(), "bubbles"),
+            (self.online.waiting(), "the catalogue"),
+            (self.swipe != 0.0, "the cover slide"),
+            (self.typed.is_some(), "typing"),
+        ]
+        .into_iter()
+        .find_map(|(on, why)| on.then_some(why))
+    }
+
     /// Changes the words searched for, the list they find back at its top.
     pub fn type_words(&mut self, change: impl FnOnce(&mut String)) {
         change(&mut self.words);
@@ -165,6 +180,12 @@ impl Player {
             self.typed = None;
         }
         rested && self.words.trim().chars().count() >= 2
+    }
+
+    /// A finger comes down: gliding lists stop under it. Says whether one was gliding fast, so the touch only
+    /// stopped it.
+    pub fn catch(&mut self) -> bool {
+        self.scroll.iter_mut().fold(false, |fast, l| l.catch() | fast)
     }
 
     /// The fingers are off: lists keep their speed, and the open page falls shut if pulled far enough. Returns

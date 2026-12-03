@@ -142,7 +142,9 @@ impl Ui {
     /// The scale drawn at: the device's times the DJ's interface scale. The player is drawn as a phone's own apps
     /// are, at the density the system asks for, so long as its short side keeps room for a page.
     fn fit(&mut self) {
-        let device = if listen::shown(&self.state) {
+        // Only a phone's player is drawn larger; a tablet or desktop window keeps the room for its bar.
+        let wide = self.pixels.0 as f32 / self.device >= 1100.0;
+        let device = if listen::shown(&self.state) && !wide {
             let short = self.pixels.0.min(self.pixels.1) as f32;
             (self.device * self.listen_boost).min(short / 380.0).max(self.device)
         } else {
@@ -237,6 +239,11 @@ impl Ui {
                 self.frame_work.1.as_secs_f64() * 1e3 / f64::from(frames)
             );
             self.frame_work = Default::default();
+            // What kept the player at every frame the screen has, as it stood at the note.
+            let kept = match self.state.listen.kept_by() {
+                Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),
+                _ => String::new(),
+            };
             let callbacks = if calls > 0.0 {
                 format!(
                     "{:.0} audio callbacks a second of {:.1} ms each, {:.0} us each, {:.1}% of a core; ",
@@ -250,7 +257,7 @@ impl Ui {
             };
             log::note(&format!(
                 "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
-                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{callbacks}{}",
+                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{kept}{callbacks}{}",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis(),

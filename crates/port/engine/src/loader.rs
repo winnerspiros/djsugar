@@ -457,6 +457,10 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
         let spawned = std::thread::Builder::new().name(format!("load-deck-{}", req.deck + 1)).spawn(move || {
             if let Err(e) = load(&shared, req.deck, generation, &req.track) {
                 crate::note(&format!("could not load track: {e}"));
+                // Another track was put on the deck meanwhile; nothing went wrong.
+                if !shared.is_latest(req.deck, generation) {
+                    return;
+                }
                 let name = if req.track.title.is_empty() {
                     "The track".to_string()
                 } else {

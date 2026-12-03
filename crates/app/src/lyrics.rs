@@ -334,7 +334,11 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
             jobs.push(Box::new(move || match find(&a, &t, length) {
                 Ok(got) => Some((n, who, got?)),
                 Err(e) => {
-                    crate::log::note(&format!("lyrics {who} \"{a}\" \"{t}\": {e}"));
+                    // Too many asks: the service said so once already, and is left alone for a while.
+                    let busy = matches!(e, sugar_net::Error::Status(429));
+                    if !busy {
+                        crate::log::note(&format!("lyrics {who} \"{a}\" \"{t}\": {e}"));
+                    }
                     if matches!(e, sugar_net::Error::Unreachable) || e.to_string().contains("timeout") {
                         DOWN.lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
