@@ -126,7 +126,7 @@ pub fn local_chart() -> Result<(String, Vec<Hit>, Vec<Hit>)> {
         }
         top.push(hit);
     }
-    new.sort_by(|a, b| b.0.cmp(&a.0));
+    new.sort_by_key(|n| std::cmp::Reverse(n.0));
     top.truncate(30);
     Ok((name, top, new.into_iter().map(|(_, h)| h).take(30).collect()))
 }

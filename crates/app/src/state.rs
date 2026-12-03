@@ -5333,7 +5333,7 @@ impl State {
         }
         let heard = |h: &sugar_net::Hit| {
             let n = crate::listen::plain_title(&h.title);
-            self.listen.heard.iter().any(|x| *x == n)
+            self.listen.heard.contains(&n)
         };
         let fresh: Vec<_> = std::mem::take(&mut self.listen.station).into_iter().filter(|h| !heard(h)).collect();
         self.listen.station = fresh;
@@ -5464,7 +5464,7 @@ impl State {
     fn genre_found(&mut self, key: String, g: Option<sugar_net::genre::Genre>) {
         if key.is_empty() {
             self.genres_asking = false;
-            self.genres.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+            self.genres.sort_by_key(|g| std::cmp::Reverse(g.1.len()));
             return crate::store::save_genres(&self.genres);
         }
         let names = match g {
@@ -5479,8 +5479,8 @@ impl State {
             }
         }
         self.genres_found += 1;
-        if self.genres_found % 20 == 0 {
-            self.genres.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        if self.genres_found.is_multiple_of(20) {
+            self.genres.sort_by_key(|g| std::cmp::Reverse(g.1.len()));
             crate::store::save_genres(&self.genres);
         }
     }

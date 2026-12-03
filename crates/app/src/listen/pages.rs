@@ -537,7 +537,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
     p.text(r.x + pad, r.y + 42.0 + rise, Style::new(30.0, Weight::Bold, TEXT), "Lists");
     let all = s.entries.len().saturating_sub(crate::state::SAMPLES.len());
-    let mut groups: Vec<(&str, Vec<(String, String, Mark, Target)>)> = Vec::new();
+    let mut groups: Vec<(&str, Vec<ListRow>)> = Vec::new();
     let mut mine = vec![
         ("All songs".to_string(), format!("{all} songs"), Mark::Queue, Target::Shelf(Shelf::Tracks)),
         ("History".to_string(), format!("{} played", s.history.len()), Mark::Clock, Target::Shelf(Shelf::History)),
@@ -613,3 +613,6 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         y += 8.0;
     }
 }
+
+/// A row of Lists: its name, what it holds, its mark, and what touching it does.
+type ListRow = (String, String, Mark, Target);
