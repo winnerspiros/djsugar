@@ -57,6 +57,7 @@ struct Shell {
     dirty: bool,
     /// The phone may turn the app upright: the player is shown.
     free: bool,
+    locked: bool,
     /// When the last frame was drawn.
     last: std::time::Instant,
 }
@@ -284,6 +285,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         drawn: false,
         dirty: true,
         free: false,
+        locked: false,
         last: std::time::Instant::now(),
     };
     crate::stage("waiting for window");
@@ -304,7 +306,6 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::InitWindow { .. } => {
                     crate::stage("resumed");
                     crate::android::immersive(&app);
-                    crate::android::lock_rotation(shell.ui.rotation_locked());
                     shell.open();
                 }
                 MainEvent::TerminateWindow { .. } => {
@@ -332,10 +333,11 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
-        let free = shell.ui.upright_allowed();
-        if free != shell.free {
-            shell.free = free;
-            crate::android::orient(&app, free);
+        // The decks always lie on their side; the lock only holds the player where it is.
+        let way = (shell.ui.upright_allowed(), shell.ui.rotation_locked());
+        if way != (shell.free, shell.locked) {
+            (shell.free, shell.locked) = way;
+            crate::android::orient(&app, way.0, way.1);
         }
         if quit {
             if crate::android::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {

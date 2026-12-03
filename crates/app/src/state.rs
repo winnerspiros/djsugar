@@ -3417,8 +3417,6 @@ impl State {
             Opt::CueMix | Opt::SplitCue | Opt::Ducking | Opt::DuckDepth => self.send_phones(),
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
-            #[cfg(target_os = "android")]
-            Opt::LockRotation => crate::android::lock_rotation(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {
                     let target = self.settings.gain_target();

@@ -458,7 +458,7 @@ pub const OPTIONS: [Spec; 46] = [
         opt: Opt::LockRotation,
         key: "lock_rotation",
         title: "Lock rotation",
-        detail: "The screen stays the way it is held when this is turned on, upright or on its side, however the phone turns after.",
+        detail: "The player stays the way it is held when this is turned on, upright or on its side, however the phone turns after. The decks always lie on their side.",
         kind: Kind::Switch,
         default: 0,
     },

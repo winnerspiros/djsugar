@@ -767,21 +767,6 @@ pub(crate) mod android {
         app.set_window_flags(add, remove);
     }
 
-    /// Holds the screen the way it is now (`SCREEN_ORIENTATION_LOCKED`), or lets it turn with the phone again.
-    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
-    pub(crate) fn lock_rotation(on: bool) {
-        use jni::objects::{JObject, JValue};
-        use jni::{jni_sig, jni_str};
-        let Some(app) = APP.get() else { return };
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-            let how = if on { 14 } else { -1 };
-            env.call_method(&activity, jni_str!("setRequestedOrientation"), jni_sig!("(I)V"), &[JValue::Int(how)])?;
-            Ok(())
-        });
-    }
-
     /// Hides the status and navigation bars; a swipe from the edge shows them for a moment.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
     pub(crate) fn immersive(app: &AndroidApp) {
@@ -840,9 +825,10 @@ pub(crate) mod android {
     }
 
     /// Lets the phone turn the app upright (`free`), as the player allows, or holds it on its side as the decks
-    /// need. Android's own codes: 13 any way the phone's rotation setting allows (its lock kept), 6 either way on its side.
+    /// need; `locked`, the player stays as it is held. Android's codes: 13 as the phone's rotation setting
+    /// allows, 14 held as it is, 6 either way on its side.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
-    pub(crate) fn orient(app: &AndroidApp, free: bool) {
+    pub(crate) fn orient(app: &AndroidApp, free: bool, locked: bool) {
         use jni::objects::{JObject, JValue};
         use jni::{jni_sig, jni_str};
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
@@ -852,7 +838,11 @@ pub(crate) mod android {
                 &activity,
                 jni_str!("setRequestedOrientation"),
                 jni_sig!("(I)V"),
-                &[JValue::Int(if free { 13 } else { 6 })],
+                &[JValue::Int(match (free, locked) {
+                    (false, _) => 6,
+                    (true, true) => 14,
+                    (true, false) => 13,
+                })],
             );
             if out.is_err() {
                 env.exception_clear();
