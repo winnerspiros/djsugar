@@ -20,3 +20,5 @@ continous = "continous"
 
 [files]
 extend-exclude = ["res/samples", "res/controllers", "docs/controller-status.txt", "*.lock"]
+# The MPRIS signal name.
+Seeked = "Seeked"
