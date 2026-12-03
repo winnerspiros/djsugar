@@ -258,8 +258,6 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     }
 }
 
-/// What plays next, as a sheet drawn up over `r`, `k` of the way there: the song playing, then the songs lined
-/// up after it; touched, a song plays now.
 /// The words of the song over its cover: the line being sung large and lit, held a little above the middle and
 /// carried on as the song goes; those sung and to come smaller and dimmer the farther they are. Long lines wrap.
 /// Words with no times are shown from the top, all alike.
@@ -329,6 +327,8 @@ fn sung(
     }
 }
 
+/// What plays next, as a sheet drawn up over `r`, `k` of the way there: the song playing, then the songs lined
+/// up after it; touched, a song plays now.
 pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, k: f32) {
     const ROW: f32 = 58.0;
     const HEAD: f32 = 96.0;
