@@ -238,6 +238,9 @@ pub enum Mark {
     Heart,
     HeartFull,
     Queue,
+    Visual,
+    Expand,
+    Shrink,
     Down,
     Back,
     More,
@@ -330,6 +333,23 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
                 let y = ly + (r - t * 0.5) * 0.707;
                 stroke(p, (cx - reach, y), (tip.0, tip.1 - t * 0.6), t, c);
                 stroke(p, (cx + reach, y), (tip.0, tip.1 - t * 0.6), t, c);
+            }
+        }
+        Mark::Expand | Mark::Shrink => {
+            // Four corners pointing out to the screen's, or in from them.
+            let out = matches!(m, Mark::Expand);
+            for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let (tip, arm) = if out { (u * 0.85, -u * 0.5) } else { (u * 0.3, u * 0.5) };
+                let corner = (cx + sx * tip, cy + sy * tip);
+                stroke(p, corner, (corner.0 + sx * arm, corner.1), u * 0.16, c);
+                stroke(p, corner, (corner.0, corner.1 + sy * arm), u * 0.16, c);
+            }
+        }
+        Mark::Visual => {
+            // Bars of a level meter, as the music lifts them.
+            for (n, h) in [0.5f32, 0.95, 0.7, 1.0, 0.55].into_iter().enumerate() {
+                let x = cx + (n as f32 - 2.0) * u * 0.42 - u * 0.11;
+                p.rect(x, cy - u * h * 0.85, u * 0.22, u * h * 1.7, u * 0.11, c);
             }
         }
         Mark::Queue => {

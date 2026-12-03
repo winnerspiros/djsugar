@@ -405,9 +405,14 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     s.listen.liquid.step(dt, r, lively);
     if r.w > r.h * 1.05 {
         // On its side: the song playing on the left, the pages on the right.
-        let left = (r.w * 0.42).clamp(300.0, r.h * 1.1).min(r.w - 280.0).max(r.w * 0.38);
-        let right = Rect::new(r.x + left, r.y, r.w - left, r.h);
-        pages(p, s, right, live, pal, false);
+        let half = (r.w * 0.42).clamp(300.0, r.h * 1.1).min(r.w - 280.0).max(r.w * 0.38);
+        // Full screen, the player widens over the pages, which slide away to the right.
+        let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
+        let left = half + (r.w - half) * full;
+        let right = Rect::new(r.x + left, r.y, r.w - half, r.h);
+        if full < 0.999 {
+            pages(p, s, right, live, pal, false);
+        }
         let k = s.listen.springs.unit(key(K_QUEUE, 0), if s.listen.queue { 1.0 } else { 0.0 }, GLIDE);
         if k > 0.001 {
             p.layer();

@@ -71,6 +71,12 @@ pub fn beside(path: &Path, album: &str) -> Option<std::path::PathBuf> {
     wanted.iter().filter(|w| !w.is_empty()).find_map(|w| images.iter().find(|i| stem(i) == *w)).cloned()
 }
 
+/// The shorter side in pixels of the image in `data`, read from its header alone.
+pub fn side(data: &[u8]) -> Option<u32> {
+    let r = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    r.into_dimensions().ok().map(|(w, h)| w.min(h))
+}
+
 /// Decodes an image file's bytes into a cover of at most `size` pixels on
 /// its longest side.
 pub fn decode(data: &[u8], size: u32) -> Option<Cover> {

@@ -283,6 +283,8 @@ pub enum Target {
     ListenAll,
     /// The song playing shows its words over its cover, or its cover.
     ListenWords,
+    ListenVis,
+    ListenFull,
     /// Opens the page of the song playing, and sends it back down.
     ListenOpen,
     ListenClose,
@@ -1078,6 +1080,10 @@ pub struct State {
     listen_played: Vec<String>,
     /// The song playing shows its words in place of its cover.
     pub listen_words: bool,
+    /// The cover given over to pictures the music draws.
+    pub listen_vis: bool,
+    /// On its side, the player given the whole screen.
+    pub listen_full: bool,
     /// What the player's pages keep between frames.
     pub listen: crate::listen::Player,
     pub view: View,
@@ -1347,6 +1353,8 @@ impl State {
             listen_start: None,
             listen_played: Vec::new(),
             listen_words: false,
+            listen_vis: false,
+            listen_full: false,
             listen: crate::listen::Player::default(),
             view: View::last(),
             view_kept: View::last(),
@@ -1564,6 +1572,10 @@ impl State {
         // What moves, the bubbles too, gets every frame the screen has, paced by its refresh.
         if moving || (self.view == View::Lib && (self.listen.quick() || self.listen.moving())) {
             return std::time::Duration::ZERO;
+        }
+        // The music's pictures alone are smooth at sixty a second, and leave the GPU half its time at 120 Hz.
+        if self.view == View::Lib && self.listen_vis && self.telemetry.decks.iter().any(|d| d.playing) {
+            return std::time::Duration::from_millis(16);
         }
         std::time::Duration::from_millis(100)
     }
@@ -3989,7 +4001,10 @@ impl State {
             if again {
                 self.reset(t);
             }
-            self.press(t, x, y);
+            // The player's lists scroll under a finger: what it lands on opens only when it lifts without moving.
+            if !(self.view == View::Lib && matches!(t, Target::Shelf(_) | Target::ListenAccount(..))) {
+                self.press(t, x, y);
+            }
         }
     }
 
@@ -4222,6 +4237,8 @@ impl State {
                 self.listen.queue = false;
             }
             Target::ListenQueue => self.listen.queue = !self.listen.queue,
+            Target::ListenVis => self.listen_vis = !self.listen_vis,
+            Target::ListenFull => self.listen_full = !self.listen_full,
             Target::ListenShuffle => self.listen_shuffle(),
             Target::ListenRepeat => {
                 self.listen.repeat = (self.listen.repeat + 1) % 3;
@@ -4939,6 +4956,9 @@ impl State {
                 let from = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
                 self.listen.online.open_album(usize::from(n), from);
                 self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+            }
+            Some(t @ (Target::Shelf(_) | Target::ListenAccount(..))) if !d.moved && self.view == View::Lib => {
+                self.press(t, d.start.0, d.start.1);
             }
             // A tap on the bare page leaves a bubble there.
             Some(Target::ListenScroll(_)) if !d.moved => self.listen.liquid.blow(d.start),
@@ -5703,7 +5723,9 @@ impl State {
     fn listen_step(&mut self) {
         if let Some((d, was, at)) = &self.listen_start {
             let d = *d;
-            if at.elapsed() > std::time::Duration::from_secs(90) {
+            // A song still coming down keeps its place however long that takes; given up only once nothing comes.
+            let coming = self.hub.fetching.iter().any(|f| f.1 == d) || self.decks[d].loading;
+            if !coming && at.elapsed() > std::time::Duration::from_secs(90) {
                 self.listen_start = None;
             } else if !self.decks[d].loading && self.decks[d].loaded.is_some() && self.loaded_key(d) != *was {
                 self.listen_start = None;

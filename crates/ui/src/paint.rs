@@ -47,7 +47,12 @@ pub struct Glyph {
     pub pos: [f32; 2],
     pub uv: [u16; 4],
     pub colour: u32,
+    /// The glyph's turn about its corner, as cosine and sine in signed sixteenths of one.
+    pub turn: [i16; 2],
 }
+
+/// Upright.
+const UPRIGHT: [i16; 2] = [i16::MAX, 0];
 
 /// A picture from the picture texture: where on screen, where in the texture, corner radius, and a tint whose
 /// alpha fades it.
@@ -130,12 +135,31 @@ impl Painter {
         self.text_in(x, baseline, f32::INFINITY, style, text)
     }
 
+    /// `text` set along a path: `along` takes how far along the text a glyph sits and gives the point on the path
+    /// there and the path's angle in radians; each glyph stands on the path, turned with it. Its width comes back.
+    pub fn text_along(&mut self, style: Style, text: &str, along: impl Fn(f32) -> ((f32, f32), f32)) -> f32 {
+        let s = self.scale;
+        let mut laid = Vec::new();
+        let w = self.fonts.layout(text, 0.0, 0.0, style.px * s, style.weight, f32::INFINITY, |r| laid.push(r));
+        for r in laid {
+            let half = f32::from(r.uv[2]) * 0.5;
+            let ((px, py), a) = along((r.x + half) / s);
+            let (c, si) = (a.cos(), a.sin());
+            // From the glyph's middle on the baseline back to its corner, turned.
+            let (lx, ly) = (-half, r.y);
+            let pos = [px * s + lx * c - ly * si, py * s + lx * si + ly * c];
+            let turn = [(c * 32767.0) as i16, (si * 32767.0) as i16];
+            self.glyphs.push(Glyph { pos, uv: r.uv, colour: style.colour, turn });
+        }
+        w / s
+    }
+
     pub fn text_in(&mut self, x: f32, baseline: f32, max: f32, style: Style, text: &str) -> f32 {
         let s = self.scale;
         let glyphs = &mut self.glyphs;
         let colour = style.colour;
         let w = self.fonts.layout(text, x * s, baseline * s, style.px * s, style.weight, max * s, |r| {
-            glyphs.push(Glyph { pos: [r.x, r.y], uv: r.uv, colour });
+            glyphs.push(Glyph { pos: [r.x, r.y], uv: r.uv, colour, turn: UPRIGHT });
         });
         w / s
     }
@@ -298,6 +322,29 @@ impl Painter {
         self.last().soft = blur * self.scale;
     }
 
+    /// Music drawn by the GPU over a rounded box: `look` picks the picture and `post` how it is finished, `seed`
+    /// in 0..1 varies both, `time` runs it, `levels` are bass, middle, top and the beat's flash in 0..1, and
+    /// `colours` tint it. One quad, so its cost is that of filling the box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scene(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
+        (look, post): (u32, u32),
+        seed: f32,
+        time: f32,
+        levels: [f32; 4],
+        colours: [u32; 3],
+    ) {
+        self.rect(x, y, w, h, radius, colours[0]);
+        let q = self.last();
+        q.stroke = colours[1];
+        q.fill2 = colours[2] | 1;
+        q.border = time;
+        q.radial = 2.0 + (look % 6 * 10 + post % 10) as f32 + seed.clamp(0.0, 0.999);
+        q.arc = u32::from_le_bytes(levels.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+    }
+
     /// Ring segment of width `thick`, starting at `start` turns clockwise from 12 o'clock for `sweep` turns.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&mut self, cx: f32, cy: f32, r: f32, thick: f32, start: f32, sweep: f32, colour: u32) {
@@ -372,8 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn glyph_is_20_bytes() {
-        assert_eq!(size_of::<Glyph>(), 20);
+    fn glyph_is_24_bytes() {
+        assert_eq!(size_of::<Glyph>(), 24);
     }
 
     #[test]

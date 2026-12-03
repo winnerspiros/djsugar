@@ -890,11 +890,31 @@ impl Hub {
             let youtube = sv == Service::YouTube;
             let picture = {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
-                let art = art.clone();
+                let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
                 std::thread::spawn(move || {
-                    // The largest picture there is; YouTube has not got the large ones for every video.
-                    let wanted = if youtube { &large[..] } else { &[] };
-                    wanted.iter().chain([&art]).filter(|u| !u.is_empty()).find_map(|u| sugar_net::http::picture(u).ok())
+                    // The largest picture there is: YouTube's large ones, then the song's own asked for large, then
+                    // as it was. Small or none, Deezer and Apple are asked for the record's cover.
+                    let mut tried = if youtube { large.to_vec() } else { Vec::new() };
+                    tried.extend([sugar_net::catalog::larger(&art), art]);
+                    let side = |b: &[u8]| image_side(b);
+                    let mut best: Option<Vec<u8>> = None;
+                    let take = |urls: &[String], best: &mut Option<Vec<u8>>| {
+                        for u in urls.iter().filter(|u| !u.is_empty()) {
+                            if best.as_deref().is_some_and(|b| side(b) >= GOOD) {
+                                return;
+                            }
+                            if let Ok(b) = sugar_net::http::picture(u)
+                                && side(&b) > best.as_deref().map_or(0, side)
+                            {
+                                *best = Some(b);
+                            }
+                        }
+                    };
+                    take(&tried, &mut best);
+                    if best.as_deref().is_none_or(|b| side(b) < GOOD) {
+                        take(&sugar_net::catalog::covers(&artist, &title), &mut best);
+                    }
+                    best
                 })
             };
             let marked = (youtube && crate::skips::enabled()).then(|| {
@@ -1069,6 +1089,14 @@ impl Hub {
         }
         ready
     }
+}
+
+/// A cover this many pixels on a side is sharp across a phone; smaller, others are looked for.
+const GOOD: u32 = 600;
+
+/// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
+fn image_side(bytes: &[u8]) -> u32 {
+    djsugar_engine::cover::side(bytes).unwrap_or(0)
 }
 
 #[cfg(test)]

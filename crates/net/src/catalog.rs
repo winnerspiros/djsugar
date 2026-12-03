@@ -54,6 +54,57 @@ pub fn search(which: Which, query: &str, more: Option<&str>) -> Result<Page> {
     Ok(Page { hits, more: (got >= PAGE).then(|| (from + got).to_string()) })
 }
 
+/// The same picture as large as its host will make it: Apple and Deezer scale theirs on asking, Google's by size.
+pub fn larger(url: &str) -> String {
+    if url.contains("mzstatic.com") {
+        return url.replace("600x600", "1200x1200").replace("250x250", "1200x1200").replace("100x100", "1200x1200");
+    }
+    if url.contains("dzcdn.net") {
+        return url.replace("/500x500-", "/1000x1000-").replace("/250x250-", "/1000x1000-");
+    }
+    if (url.contains("googleusercontent.com") || url.contains("ggpht.com"))
+        && let Some(at) = url.rfind('=')
+    {
+        return format!("{}=w1200-h1200-l90-rj", &url[..at]);
+    }
+    url.to_owned()
+}
+
+/// Large covers of `title` by `artist` from Deezer and Apple, for a song whose own picture is small or missing:
+/// only those whose song and artist both match, so a stranger's record is not shown.
+pub fn covers(artist: &str, title: &str) -> Vec<String> {
+    let q = format!("{artist} {title}");
+    let (a, t) = (artist.to_lowercase(), title.to_lowercase());
+    let core = t.split(['(', '[', '-']).next().unwrap_or(&t).trim().to_owned();
+    let fits = |ta: &str, tt: &str| {
+        let (ta, tt) = (ta.to_lowercase(), tt.to_lowercase());
+        !core.is_empty() && tt.contains(&core) && (a.contains(&ta) || ta.contains(&a) || a.is_empty())
+    };
+    let mut out = Vec::new();
+    if let Ok(v) = get(&format!("https://api.deezer.com/search?q={}&limit=5", encode(&q))) {
+        for s in v["data"].as_array().into_iter().flatten() {
+            if fits(s["artist"]["name"].as_str().unwrap_or_default(), s["title"].as_str().unwrap_or_default())
+                && let Some(u) = s["album"]["cover_xl"].as_str()
+            {
+                out.push(u.to_owned());
+                break;
+            }
+        }
+    }
+    if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={}&media=music&entity=song&limit=5", encode(&q)))
+    {
+        for s in v["results"].as_array().into_iter().flatten() {
+            if fits(s["artistName"].as_str().unwrap_or_default(), s["trackName"].as_str().unwrap_or_default())
+                && let Some(u) = s["artworkUrl100"].as_str()
+            {
+                out.push(u.replace("100x100", "1200x1200"));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Somebody who makes music, as Deezer knows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Artist {
@@ -226,6 +277,20 @@ fn apple(t: &Value) -> Option<Hit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pictures_are_asked_for_large() {
+        assert_eq!(larger("https://is1.mzstatic.com/a/600x600bb.jpg"), "https://is1.mzstatic.com/a/1200x1200bb.jpg");
+        assert_eq!(
+            larger("https://e-cdns-images.dzcdn.net/i/c/500x500-0.jpg"),
+            "https://e-cdns-images.dzcdn.net/i/c/1000x1000-0.jpg"
+        );
+        assert_eq!(
+            larger("https://lh3.googleusercontent.com/x=w120-h120-l90-rj"),
+            "https://lh3.googleusercontent.com/x=w1200-h1200-l90-rj"
+        );
+        assert_eq!(larger("https://i.ytimg.com/vi/a/mqdefault.jpg"), "https://i.ytimg.com/vi/a/mqdefault.jpg");
+    }
 
     #[test]
     fn dates_count_days_from_1970() {

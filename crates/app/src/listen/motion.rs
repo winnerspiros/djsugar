@@ -32,7 +32,7 @@ impl Spring {
             self.vel += (feel.0 * (to - self.at) - drag * self.vel) * h;
             self.at += self.vel * h;
         }
-        let there = (self.at - to).abs() < near && self.vel.abs() < near * 20.0;
+        let there = !self.at.is_finite() || ((self.at - to).abs() < near && self.vel.abs() < near * 20.0);
         if there {
             *self = Self { at: to, vel: 0.0 };
         }
@@ -217,7 +217,11 @@ impl Scroll {
         if self.held {
             return;
         }
-        let max = self.max.max(0.0);
+        // A place lost to a bad sum would keep the screen drawing for ever; it starts over at the top.
+        if !self.at.is_finite() || !self.vel.is_finite() {
+            (self.at, self.vel) = (0.0, 0.0);
+        }
+        let max = if self.max.is_finite() { self.max.max(0.0) } else { 0.0 };
         let home = self.at.clamp(0.0, max);
         if home != self.at {
             // A spring back to the end, damped so as not to swing out again.

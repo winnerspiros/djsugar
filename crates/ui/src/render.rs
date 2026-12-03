@@ -26,8 +26,8 @@ impl fmt::Display for RendererError {
 
 impl std::error::Error for RendererError {}
 
-const GLYPH_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Uint16x4, 2 => Uint32];
+const GLYPH_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Uint16x4, 2 => Uint32, 3 => Snorm16x2];
 const PIC_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint16x4, 2 => Float32, 3 => Uint32];
 const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 6] =

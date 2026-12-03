@@ -216,11 +216,14 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     p.rect(0.0, 0.0, w, h, 0.0, rgb(0x1e1e20));
     let tall = h > w * 1.1;
-    let wide = w >= 1100.0;
+    let wide = w >= 1100.0 && !(s.view == View::Lib && s.listen_full);
     let bar = if wide {
         TOP_BAR
     } else if s.view == View::Lib && tall {
         // Upright the player has the whole screen: its home has the way back to the decks.
+        0.0
+    } else if s.view == View::Lib && s.listen_full {
+        // Given the whole screen on its side, the player keeps nothing above it.
         0.0
     } else if s.view == View::Lib {
         // The player keeps the modes alone above it; its own pages search and play.
@@ -232,8 +235,12 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     };
     if wide {
         top_bar(p, s, Rect::new(0.0, 0.0, w, bar));
-        footer(p, s, Rect::new(0.0, h - FOOTER, w, FOOTER));
-        let r = Rect::new(0.0, bar, w, h - bar - FOOTER);
+        // The decks' footer is theirs: the player runs to the foot of the screen.
+        let foot = if s.view == View::Lib { 0.0 } else { FOOTER };
+        if foot > 0.0 {
+            footer(p, s, Rect::new(0.0, h - foot, w, foot));
+        }
+        let r = Rect::new(0.0, bar, w, h - bar - foot);
         if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r, tall) }
     } else {
         if bar > 0.0 {

@@ -113,7 +113,7 @@ impl Liquid {
             full,
             turn,
             z,
-            rock: (pace * 18.0 / full.sqrt(), reach),
+            rock: (pace * 11.0 / full.sqrt(), reach),
             wob: turn,
             squash: 0.12,
         }
@@ -145,8 +145,8 @@ impl Liquid {
             self.awake = AWAKE;
             for bub in &mut self.bubbles {
                 let k = (0.4 + 0.6 * bub.z) * (40.0 / bub.full).sqrt();
-                bub.vel.0 -= shake.0 * 900.0 * k;
-                bub.vel.1 -= shake.1 * 900.0 * k;
+                bub.vel.0 -= shake.0 * 420.0 * k;
+                bub.vel.1 -= shake.1 * 420.0 * k;
                 bub.squash = (bub.squash + hard * 0.08 * k).min(0.22);
             }
         }
@@ -182,17 +182,17 @@ impl Liquid {
             bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
             bub.turn += dt * bub.rock.0;
             let depth = 0.35 + 0.65 * bub.z;
-            let mut pull = (-turn.0 * 520.0 * depth, -turn.1 * 520.0 * depth);
+            let mut pull = (-turn.0 * 360.0 * depth, -turn.1 * 360.0 * depth);
             if lively {
                 // Rising, the drag holding it to a speed that grows with its size, and rocking across the way up.
-                let rise = (10.0 + bub.full * 1.1) * depth;
+                let rise = (6.0 + bub.full * 0.6) * depth;
                 let side = bub.turn.sin() * bub.rock.1 * bub.rock.0;
                 let want = (up.0 * rise - up.1 * side, up.1 * rise + up.0 * side);
                 pull.0 += (want.0 - bub.vel.0) * 1.5;
                 pull.1 += (want.1 - bub.vel.1) * 1.5;
                 let ahead = (bub.at.0 - b.x - b.w * 0.5) * up.0 + (bub.at.1 - b.y - b.h * 0.5) * up.1;
                 let half = (b.w * up.0).abs().max((b.h * up.1).abs()) * 0.5;
-                if ahead > half - bub.r * 0.5 {
+                if ahead > half - bub.r * 0.95 {
                     burst.push(n);
                 }
             }
@@ -204,8 +204,8 @@ impl Liquid {
                     cut = Some((n, f.2));
                 } else if far < bub.r + 44.0 {
                     let near = 1.0 - far / (bub.r + 44.0);
-                    pull.0 += dx / far * near * 900.0 + f.2.0 * near * 2.2;
-                    pull.1 += dy / far * near * 900.0 + f.2.1 * near * 2.2;
+                    pull.0 += dx / far * near * 500.0 + f.2.0 * near * 1.1;
+                    pull.1 += dy / far * near * 500.0 + f.2.1 * near * 1.1;
                 }
             }
             let was = bub.vel;
@@ -213,22 +213,28 @@ impl Liquid {
             bub.vel.1 = (bub.vel.1 + pull.1 * dt) * (-dt * 1.5).exp();
             // A knock sets it wobbling, small ones quicker; a rising one keeps a little sway of its own.
             let knock = (bub.vel.0 - was.0).hypot(bub.vel.1 - was.1) / dt.max(1e-3);
-            let rest = if lively { 0.025 } else { 0.0 };
-            bub.squash = (bub.squash + knock * 4e-5).min(0.22).max(rest) * (-dt * 2.2).exp();
+            let rest = if lively { 0.018 } else { 0.0 };
+            bub.squash = (bub.squash + knock * 2.5e-5).min(0.16).max(rest) * (-dt * 2.2).exp();
             bub.wob += dt * 95.0 / bub.full.sqrt();
             bub.at.0 += bub.vel.0 * dt;
             bub.at.1 += bub.vel.1 * dt;
-            // The page's edges give a little and send it back.
+            // The page's edges are walls: one hit fast bounces off, losing some speed, and flattens against it.
             for (at, vel, low, high) in
                 [(&mut bub.at.0, &mut bub.vel.0, b.x, b.x + b.w), (&mut bub.at.1, &mut bub.vel.1, b.y, b.y + b.h)]
             {
-                let (low, high) = (low + bub.r * 0.6, high - bub.r * 0.6);
-                if *at < low {
-                    *vel += (low - *at) * 40.0 * dt;
-                    *vel = vel.max(-60.0);
-                } else if *at > high {
-                    *vel -= (*at - high) * 40.0 * dt;
-                    *vel = vel.min(60.0);
+                let (low, high) = (low + bub.r * 0.85, high - bub.r * 0.85);
+                let into = if *at < low && *vel < 0.0 {
+                    *at = low;
+                    -*vel
+                } else if *at > high && *vel > 0.0 {
+                    *at = high;
+                    *vel
+                } else {
+                    0.0
+                };
+                if into > 0.0 {
+                    *vel = -*vel * 0.62;
+                    bub.squash = (bub.squash + into * 8e-4).min(0.24);
                 }
             }
         }
@@ -286,6 +292,28 @@ impl Liquid {
                 let reach = p.r + q.r;
                 let parting =
                     (q.vel.0 - p.vel.0) * dx + (q.vel.1 - p.vel.1) * dy > 90.0 * far || (p.z - q.z).abs() > 0.25;
+                // Same depth, overlapping and closing fast, or too big together to join: they bounce apart, each
+                // sent back as much as the other outweighs it, and both flatten where they hit.
+                let closing = -((q.vel.0 - p.vel.0) * dx + (q.vel.1 - p.vel.1) * dy) / far;
+                let same = (p.z - q.z).abs() <= 0.25;
+                if same && far < reach * 0.9 && closing > 0.0 && (closing > 140.0 || p.full.hypot(q.full) > LARGE) {
+                    let (n0, n1) = (dx / far, dy / far);
+                    let (mp, mq) = (p.r * p.r, q.r * q.r);
+                    let give = closing * 1.7 / (mp + mq);
+                    self.bubbles[a].vel.0 -= n0 * give * mq;
+                    self.bubbles[a].vel.1 -= n1 * give * mq;
+                    self.bubbles[b].vel.0 += n0 * give * mp;
+                    self.bubbles[b].vel.1 += n1 * give * mp;
+                    let push = (reach * 0.9 - far) * 0.5;
+                    self.bubbles[a].at.0 -= n0 * push;
+                    self.bubbles[a].at.1 -= n1 * push;
+                    self.bubbles[b].at.0 += n0 * push;
+                    self.bubbles[b].at.1 += n1 * push;
+                    for n in [a, b] {
+                        self.bubbles[n].squash = (self.bubbles[n].squash + closing * 6e-4).min(0.24);
+                    }
+                    continue;
+                }
                 if far < reach * 0.62 && !parting && p.full.hypot(q.full) <= LARGE {
                     one = Some((a, b));
                 } else if far < reach * 1.25 && !parting {

@@ -35,15 +35,18 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     p.gradient(r.x, r.y, r.w, r.h, 0.0, pal.deep, foot, 0.0, 0);
     // Behind it all the cover itself, blown up past the page and seen through deep frosted glass, so the page
     // takes on its colours and shapes. One look behind a frame, and only while the page is open.
-    if sheet
+    if (sheet || s.listen_full)
         && let Some(a) = live.and_then(|d| s.decks[d].loaded.as_ref()).and_then(|l| l.big.as_ref().or(l.art.as_ref()))
     {
         let side = r.w.max(r.h) * 1.15;
         a.draw(p, Rect::new(r.x + (r.w - side) * 0.5, r.y + (r.h - side) * 0.5, side, side), 0.0);
         p.layer();
-        p.glass(r.x, r.y, r.w, r.h, 0.0, fade(mix(pal.deep, NIGHT, 0.6), 0xb8), fade(BLACK, 0), 1.0);
+        p.glass(r.x, r.y, r.w, r.h, 0.0, fade(mix(pal.deep, NIGHT, 0.5), 0x90), fade(BLACK, 0), 1.0);
         p.layer();
-        p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, 0), fade(foot, 0xd0), 0.0, 0);
+        // Melted into the page's own colours at top and foot, so no edge of the picture shows.
+        let band = r.h * 0.3;
+        p.gradient(r.x, r.y, r.w, band, 0.0, fade(pal.deep, 0xe0), fade(pal.deep, 0), 0.0, 0);
+        p.gradient(r.x, r.y + r.h - band * 1.4, r.w, band * 1.4, 0.0, fade(foot, 0), fade(foot, 0xf0), 0.0, 0);
     }
     if sheet {
         touch(
@@ -101,9 +104,16 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             p.glow(art.x + 6.0, art.y + 16.0, art.w - 12.0, art.h, radius, 34.0, fade(BLACK, 0xa8));
             p.glow(art.x, art.y, art.w, art.h, radius, 46.0, fade(pal.glow, 0x30));
         }
-        match loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())) {
-            Some(a) => a.draw(p, art, radius),
-            None => blank(p, art, radius, &title),
+        // With the words open the cover shrinks away into the page, leaving them on its blurred colours alone.
+        let open = s.listen.springs.from(key(K_WORDS, 0), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
+        let shown = glass::scaled(art, 1.0 - open * 0.9);
+        if open < 0.98 && s.listen_vis && live.is_some() {
+            visual(p, s, shown, live.unwrap_or(0), pal, (&line, 1.0 - open));
+        } else if open < 0.98 {
+            match loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())) {
+                Some(a) => a.draw(p, shown, radius * (1.0 - open)),
+                None => blank(p, shown, radius, &title),
+            }
         }
         p.layer();
         if bleed {
@@ -113,34 +123,34 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let to = colour_at(art.y + side);
             p.gradient(art.x, art.y + side - melt, art.w, melt + 1.0, 0.0, fade(to, 0), to, 0.0, 0);
         }
-        // The words open over the cover as frosted glass in its own colour, and fade back to it when closed.
-        let open = s.listen.springs.from(key(K_WORDS, 0), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
+        // The words fill the page's width over the cover's place, no box round them: the page's own frost is
+        // their ground.
         if open > 0.01 {
             let inset = if bleed { 58.0 } else { 0.0 };
-            let pane = Rect::new(art.x, art.y + inset, art.w, art.h - inset);
-            p.glass(
-                pane.x,
-                pane.y,
-                pane.w,
-                pane.h,
-                radius,
-                fade(mix(pal.deep, NIGHT, 0.55), 0xb0),
-                fade(BLACK, 0x50),
-                open,
-            );
+            let pane = Rect::new(r.x, art.y + inset, r.w, art.h - inset);
             // Copied while shown: drawing them moves the player's springs, which the deck's song can't be lent across.
             if let Some(d) = live
                 && let Some(lines) = s.decks[d].loaded.as_ref().map(|l| l.lyrics.lines.clone())
             {
                 let gone = s.decks[d].seconds(s.telemetry.decks[d].position);
-                sung(p, s, pane, &lines, gone, pal, open);
+                let bpm = s.decks[d].loaded.as_ref().and_then(|l| l.grid.map(|g| g.bpm as f32)).unwrap_or(110.0);
+                // Shown together, the pictures fill the words' ground, dimmed for reading, and flare as each word
+                // is sung.
+                if s.listen_vis {
+                    visual(p, s, pane, d, pal, ("", 0.0));
+                    p.rect(pane.x, pane.y, pane.w, pane.h, 0.0, fade(BLACK, (0x70 as f32 * open) as u32));
+                }
+                sung(p, s, pane, &lines, gone, pal, (open, bpm));
             }
         }
     }
+    // Open, a touch anywhere on the words folds them away; shut, the cover is touched.
     if sheet && live.is_some() {
-        // Open, the cover is the words: a tap folds them away again.
-        let t = if s.listen_words { Target::ListenWords } else { Target::ListenCover };
-        touch(s, Rect { x: art.x - slid, ..art }, t);
+        if s.listen_words {
+            touch(s, Rect::new(r.x, art.y, r.w, art.h), Target::ListenWords);
+        } else {
+            touch(s, Rect { x: art.x - slid, ..art }, Target::ListenCover);
+        }
     }
     if sheet {
         let y = r.y + 30.0;
@@ -256,6 +266,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         ),
         (if liked { Mark::HeartFull } else { Mark::Heart }, liked, HEART, Target::ListenLike),
         (Mark::Clock, s.listen.sleep.is_some(), pal.lit, Target::ListenSleep),
+        (Mark::Visual, s.listen_vis, pal.lit, Target::ListenVis),
     ];
     if !sheet {
         seg.push((Mark::Queue, s.listen.queue, pal.lit, Target::ListenQueue));
@@ -289,6 +300,14 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         };
         centred(p, Rect::new(x, pill.y + pill.h + 8.0, w, 18.0), Style::new(10.5, Weight::Semibold, FAINT), &note);
     }
+    // On its side, a corner button gives the player the whole screen, and takes it back.
+    if !sheet {
+        let c = (r.x + r.w - 30.0, r.y + 30.0);
+        let b = Rect::new(c.0 - 22.0, c.1 - 22.0, 44.0, 44.0);
+        p.disc(c.0, c.1, 19.0, fade(WHITE, 0x14), fade(WHITE, 0x08));
+        mark(p, if s.listen_full { Mark::Shrink } else { Mark::Expand }, c, 8.0, TEXT);
+        touch(s, b, Target::ListenFull);
+    }
 }
 
 /// The words of the song over its cover: the line being sung large and lit, held a little above the middle and
@@ -301,9 +320,9 @@ fn sung(
     lines: &[djsugar_engine::lyrics::Line],
     gone: f64,
     pal: Palette,
-    open: f32,
+    (open, bpm): (f32, f32),
 ) {
-    let pad = 22.0;
+    let pad = 28.0;
     let w = r.w - pad * 2.0;
     if lines.is_empty() || w < 80.0 {
         centred(p, r, Style::new(15.0, Weight::Semibold, dim(SOFT, open)), "No words for this song");
@@ -339,14 +358,90 @@ fn sung(
     let at = s.listen.springs.px(key(K_WORDS, 2), aim, SNAP);
     let fade_in = 36.0;
     for (i, wrapped) in rows.iter().enumerate() {
-        let size = if Some(i) == now { big } else { small };
+        // The line sung swells in and the one before eases back, each in its own time.
+        let grow =
+            s.listen.springs.unit(key(K_WORDS, 10 + (i % 4000) as u32), if Some(i) == now { 1.0 } else { 0.0 }, SNAP);
+        let size = small + (big - small) * grow.clamp(0.0, 1.0);
         let far = now.map_or(0.0, |n| (i as f32 - n as f32).abs());
         let colour = match now {
             Some(n) if n == i => WHITE,
             Some(n) if i < n => dim(TEXT, 0.4),
             _ => mix(TEXT, pal.lit, 0.25),
         };
-        let mut row_y = r.y + tops[i] - at;
+        // Always a little afloat, as if the words rode the music.
+        let mut row_y = r.y + tops[i] - at + (gone as f32 * 1.3 + i as f32 * 0.7).sin() * 1.5;
+        // The line sung goes word by word: each rises into place and lights as it comes, by the lyrics' own word
+        // times, or spread across the line when they have none.
+        if Some(i) == now {
+            let l = &lines[i];
+            let how = Kinetic::pick(lines, i, bpm);
+            let from = l.start.unwrap_or(0.0);
+            let until = l.end.or_else(|| lines.get(i + 1).and_then(|n| n.start)).unwrap_or(from + 4.0).max(from + 0.5);
+            let count = wrapped.iter().map(|r| r.split_whitespace().count()).sum::<usize>().max(1);
+            let time = |n: usize| l.words.get(n).map_or(from + (until - from) * n as f64 / count as f64, |w| w.start);
+            let mut n = 0;
+            for row in wrapped {
+                row_y += size * 1.25;
+                if row_y < r.y + size || row_y > r.y + r.h - 6.0 {
+                    n += row.split_whitespace().count();
+                    continue;
+                }
+                let edge = ((row_y - r.y - size) / fade_in).min((r.y + r.h - 6.0 - row_y) / fade_in).clamp(0.0, 1.0);
+                let style = Style::new(size, Weight::Bold, WHITE);
+                let tw = p.text_width(style, row).min(w);
+                p.glow(
+                    r.x + pad,
+                    row_y - size,
+                    tw,
+                    size * 1.1,
+                    size * 0.5,
+                    size * 1.4,
+                    fade(pal.lit, (0x30 as f32 * open * edge) as u32),
+                );
+                let mut x = r.x + pad;
+                for word in row.split_whitespace() {
+                    let k = (((gone - time(n)) / 0.22) as f32).clamp(0.0, 1.0);
+                    let ease = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k);
+                    let colour = dim(mix(dim(TEXT, 0.5), WHITE, ease), open * edge);
+                    let ww = p.text_width(style, word);
+                    let (dx, dy, grow) = kinetic(how, ease, n, size);
+                    let big = Style::new(size * grow, Weight::Bold, colour);
+                    let at = (x + ww * 0.5 * (1.0 - grow) + dx, row_y + dy);
+                    if how == Kinetic::Flow {
+                        // Along a wave that rolls with the song, each word growing out of the last.
+                        let (amp, f, ph) = (size * 0.45, 0.018, gone as f32 * 1.6);
+                        let y0 = at.1;
+                        let x0 = at.0;
+                        let wave = move |gx: f32| {
+                            let xx = x0 + gx;
+                            let th = xx * f + ph;
+                            ((xx, y0 + amp * th.sin()), (amp * f * th.cos()).atan())
+                        };
+                        p.text_along(big, word, wave);
+                    } else if how == Kinetic::Letters {
+                        // Letter by letter across the word's own time.
+                        let mut lx = at.0;
+                        let all = word.chars().count().max(1) as f32;
+                        for (c, ch) in word.chars().enumerate() {
+                            let lk = (k * all * 1.6 - c as f32 * 0.6).clamp(0.0, 1.0);
+                            let s = ch.to_string();
+                            p.text(
+                                lx,
+                                at.1 + (1.0 - lk) * size * 0.4,
+                                Style::new(size, Weight::Bold, dim(colour, lk.max(0.15))),
+                                &s,
+                            );
+                            lx += p.text_width(style, &s);
+                        }
+                    } else {
+                        p.text(at.0, at.1, big, word);
+                    }
+                    x += p.text_width(style, &format!("{word} "));
+                    n += 1;
+                }
+            }
+            continue;
+        }
         for row in wrapped {
             row_y += size * 1.25;
             if row_y < r.y + size || row_y > r.y + r.h - 6.0 {
@@ -354,7 +449,7 @@ fn sung(
             }
             // Rows fade out toward the pane's top and foot, and the farther from the line sung, the fainter.
             let edge = ((row_y - r.y - size) / fade_in).min((r.y + r.h - 6.0 - row_y) / fade_in).clamp(0.0, 1.0);
-            let a = open * edge * (1.0 - far * 0.12).max(0.45);
+            let a = open * edge * (1.0 - far * 0.18).max(0.3);
             p.text_in(r.x + pad, row_y, w, Style::new(size, Weight::Bold, dim(colour, a)), row);
         }
     }
@@ -504,4 +599,189 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let c = (close.x + ch * 0.5, close.y + ch * 0.5);
     let size = round(p, s, c, 22.0, 0, key(K_PRESS, 34), Target::ListenQueue);
     mark(p, Mark::Close, c, 8.5 * size, TEXT);
+}
+
+/// How the words of the line sung come in, chosen line by line from the song's pace and whether the line comes back,
+/// as a chorus does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kinetic {
+    /// Rising softly into place.
+    Stack,
+    /// In from the right along the line.
+    Slide,
+    /// Swelling from large down to size.
+    Zoom,
+    /// Letter by letter.
+    Letters,
+    /// Gathered from scattered places.
+    Scatter,
+    /// Riding a rolling wave, the words bent along it.
+    Flow,
+}
+
+impl Kinetic {
+    fn pick(lines: &[djsugar_engine::lyrics::Line], i: usize, bpm: f32) -> Self {
+        let text = lines[i].text.trim().to_lowercase();
+        let again = lines.iter().filter(|l| l.text.trim().to_lowercase() == text).count() > 1;
+        // Lines that come back hit hardest; otherwise the pace picks a family and the line's place varies it.
+        let seed = text.bytes().fold(i as u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+        let fast = bpm >= 118.0;
+        match (again, fast, seed % 3) {
+            (true, true, _) => Self::Zoom,
+            (true, false, _) => Self::Slide,
+            (false, true, 0) if seed % 2 == 0 => Self::Flow,
+            (false, true, 0) => Self::Scatter,
+            (false, true, 1) => Self::Zoom,
+            (false, true, _) => Self::Stack,
+            (false, false, 0) => Self::Letters,
+            (false, false, 1) if seed % 2 == 0 => Self::Flow,
+            (false, false, 1) => Self::Slide,
+            (false, false, _) => Self::Stack,
+        }
+    }
+}
+
+/// Where word `n` of the line sung is drawn from its place, and how large, `ease` of the way in.
+fn kinetic(how: Kinetic, ease: f32, n: usize, size: f32) -> (f32, f32, f32) {
+    let rest = 1.0 - ease;
+    match how {
+        Kinetic::Stack | Kinetic::Letters | Kinetic::Flow => (0.0, rest * size * 0.3, 1.0),
+        Kinetic::Slide => (rest * size * 1.6, 0.0, 1.0),
+        Kinetic::Zoom => (0.0, 0.0, 1.0 + rest * 0.6),
+        Kinetic::Scatter => {
+            let a = n as f32 * 2.399;
+            (a.cos() * rest * size * 2.0, a.sin() * rest * size * 1.4, 1.0)
+        }
+    }
+}
+
+/// A number fixed for this run of the app, so each run draws the same song afresh.
+fn run_seed() -> u32 {
+    static SEED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SEED.get_or_init(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos() | 1)
+    })
+}
+
+/// Xorshift step to a fraction of one.
+fn roll(x: &mut u32) -> f32 {
+    *x ^= *x << 13;
+    *x ^= *x >> 17;
+    *x ^= *x << 5;
+    (*x >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// The pictures the GPU can draw: a tunnel, smoke, a kaleidoscope, curtains of light, rays, and a field of cells.
+const TUNNEL: u32 = 0;
+const SMOKE: u32 = 1;
+const KALEIDO: u32 = 2;
+const CURTAINS: u32 = 3;
+const RAYS: u32 = 4;
+const CELLS: u32 = 5;
+
+/// How a song is drawn this run: the genre, pace and loudness pick pictures that suit, the run and the song pick
+/// among them, and the same dice give the finish, the variation, the speed and the colours' order.
+fn look_for(s: &State, l: &crate::state::Loaded) -> ((u32, u32), f32, f32, [u8; 3]) {
+    let artist = l.entry.artist.to_lowercase();
+    let genre = s
+        .genres
+        .iter()
+        .find(|(_, who)| who.iter().any(|w| artist.contains(&w.to_lowercase())))
+        .map(|(g, _)| g.to_lowercase())
+        .unwrap_or_default();
+    let bpm = l.grid.map_or(110.0, |g| g.bpm as f32);
+    let loud = l.detail.iter().step_by(16).map(|b| u32::from(b[1])).sum::<u32>() as f32
+        / (l.detail.len() / 16).max(1) as f32
+        / 255.0;
+    let has = |gs: &[&str]| gs.iter().any(|g| genre.contains(g));
+    let hard = has(&["trap", "drill", "rap", "hip", "techno", "house", "edm", "dance", "dnb", "bass", "rock", "metal"]);
+    let soft = has(&[
+        "ballad",
+        "laiko",
+        "acoustic",
+        "chill",
+        "lofi",
+        "jazz",
+        "rnb",
+        "soul",
+        "classical",
+        "entechno",
+        "ambient",
+    ]);
+    let mut x =
+        l.entry.title.bytes().chain(l.entry.artist.bytes()).fold(run_seed(), |h, b| h.wrapping_mul(31) ^ u32::from(b))
+            | 1;
+    for _ in 0..3 {
+        roll(&mut x);
+    }
+    let family: &[u32] = if hard || (!soft && bpm >= 124.0 && loud > 0.45) {
+        &[TUNNEL, RAYS, CELLS, KALEIDO]
+    } else if soft || bpm < 96.0 {
+        &[SMOKE, CURTAINS, KALEIDO]
+    } else {
+        &[SMOKE, KALEIDO, RAYS, CURTAINS, CELLS, TUNNEL]
+    };
+    let look = family[(roll(&mut x) * family.len() as f32) as usize % family.len()];
+    // Calm songs are finished plainly or with a slow swirl; hard ones may ripple, scan or grain.
+    let posts: &[u32] = if soft { &[0, 0, 3, 1] } else { &[0, 1, 2, 3, 4, 5] };
+    let post = posts[(roll(&mut x) * posts.len() as f32) as usize % posts.len()];
+    let seed = roll(&mut x);
+    let speed = (0.6 + roll(&mut x) * 0.8) * (bpm / 120.0).clamp(0.6, 1.6) * if soft { 0.6 } else { 1.0 };
+    let order = match (roll(&mut x) * 3.0) as u8 {
+        0 => [0, 1, 2],
+        1 => [1, 2, 0],
+        _ => [2, 0, 1],
+    };
+    ((look, post), seed, speed, order)
+}
+
+/// The music drawn in place of the cover by the GPU, in this run's look for the song, tinted from its cover, the
+/// line sung across it. Its levels are the bands found when the song was loaded, eased over a few moments, so
+/// nothing is listened to while it draws, and the whole picture is one shape.
+fn visual(p: &mut Painter, s: &State, r: Rect, d: usize, pal: Palette, (line, cover): (&str, f32)) {
+    let Some(l) = s.decks[d].loaded.as_ref() else { return };
+    let (look, seed, speed, order) = look_for(s, l);
+    let pos = s.telemetry.decks[d].position.max(0.0);
+    let secs = (pos / f64::from(l.track.rate.max(1))) as f32;
+    let at = (pos as usize) / crate::state::DETAIL_FRAMES;
+    let mut lv = [0.0f32; 3];
+    for k in 0..4 {
+        if let Some(b) = l.detail.get(at.saturating_sub(k)) {
+            for (v, x) in lv.iter_mut().zip([b[1], b[2], b[3]]) {
+                *v += f32::from(x) / 255.0 * [0.4, 0.3, 0.2, 0.1][k];
+            }
+        }
+    }
+    let beat = l.grid.map_or(lv[0], |g| {
+        let len = g.beat_frames(l.track.rate);
+        (1.0 - ((pos - g.first_beat) / len).rem_euclid(1.0) as f32).powi(4)
+    });
+    // Each word sung flares the picture as a beat does.
+    let gone = s.decks[d].seconds(pos);
+    let word = l
+        .lyrics
+        .lines
+        .iter()
+        .flat_map(|ln| ln.words.iter().map(|w| w.start).chain(ln.start))
+        .filter(|&t| t <= gone)
+        .fold(f64::MIN, f64::max);
+    let beat = beat.max(((-(gone - word) * 6.0).exp() as f32) * 0.8);
+    let hues = [pal.lit, pal.glow, mix(pal.glow, WHITE, 0.45)];
+    let colours = order.map(|i| hues[usize::from(i)]);
+    p.scene((r.x, r.y, r.w, r.h), 22.0, look, seed, secs * speed, [lv[0], lv[1], lv[2], beat], colours);
+    // The cover floats in the middle of the pictures that have one.
+    if cover > 0.5 && matches!(look.0, TUNNEL | RAYS) && seed > 0.35 {
+        let side = r.w.min(r.h) * (0.16 + lv[0] * 0.03 + beat * 0.015);
+        let core = Rect::new(r.x + r.w * 0.5 - side, r.y + r.h * 0.5 - side, side * 2.0, side * 2.0);
+        if let Some(art) = l.big.as_ref().or(l.art.as_ref()) {
+            p.glow(core.x, core.y, core.w, core.h, side, side * 0.5, fade(BLACK, 0x90));
+            art.draw(p, core, side);
+        }
+    }
+    if !line.is_empty() {
+        let st = Style::new((r.w.min(r.h) * 0.06).clamp(14.0, 26.0), Weight::Bold, fade(WHITE, 0xf0));
+        let w = p.text_width(st, line).min(r.w - 24.0);
+        p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, r.y + r.h - 48.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
+        p.text_in(r.x + r.w * 0.5 - w * 0.5, r.y + r.h - 22.0, r.w - 24.0, st, line);
+    }
 }

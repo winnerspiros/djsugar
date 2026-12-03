@@ -202,6 +202,8 @@ public class Stage extends NativeActivity {
             if (k.getAction() != KeyEvent.ACTION_DOWN) return true;
             Editable e = field.edit;
             int a = Selection.getSelectionStart(e), b = Selection.getSelectionEnd(e);
+            // No caret placed yet: keys go at the end of what is there.
+            if (a < 0 || b < 0) a = b = e.length();
             int lo = Math.max(0, Math.min(a, b)), hi = Math.max(a, b);
             switch (k.getKeyCode()) {
                 case KeyEvent.KEYCODE_DEL:
