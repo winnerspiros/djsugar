@@ -52,7 +52,7 @@ mod phone {
             if manager.is_null() {
                 return;
             }
-            let sensor = ndk_sys::ASensorManager_getDefaultSensor(manager, ndk_sys::ASENSOR_TYPE_ACCELEROMETER as i32);
+            let sensor = ndk_sys::ASensorManager_getDefaultSensor(manager, ndk_sys::ASENSOR_TYPE_ACCELEROMETER);
             let queue = ndk_sys::ASensorManager_createEventQueue(
                 manager,
                 looper.as_foreign().ptr().as_ptr(),
