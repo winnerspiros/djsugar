@@ -8,6 +8,7 @@ mod library;
 mod listen;
 mod log;
 mod lyrics;
+mod media;
 mod models;
 mod open;
 mod prefs;
@@ -718,6 +719,14 @@ pub(crate) mod android {
             }
         }
         let _ = std::fs::write(marked, mark);
+    }
+
+    /// Asks, where the phone wants it asked, that what plays may be shown among its notifications.
+    pub(crate) fn notices() {
+        if let Some(app) = APP.get() {
+            let _ =
+                permit(app, |sdk| if sdk >= 33 { vec!["android.permission.POST_NOTIFICATIONS"] } else { Vec::new() });
+        }
     }
 
     /// Whether the microphone may be used; when not, the user is asked.

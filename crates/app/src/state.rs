@@ -1024,6 +1024,8 @@ pub struct State {
     last_msgs: [String; 2],
     /// How the decks were last told to stop when paused: Listen's way there, the DJ's elsewhere.
     pausing: Option<sugar_engine::Stop>,
+    /// What plays, as the system's media controls show it.
+    media: crate::media::Media,
     pub out_rate: u32,
     pub auto: Option<Auto>,
     /// Listen's page, by [`Target::ListenTab`]'s numbering.
@@ -1282,6 +1284,7 @@ impl State {
             mini: false,
             last_msgs: Default::default(),
             pausing: None,
+            media: Default::default(),
             out_rate,
             auto: None,
             listen_tab: 0,
@@ -1508,6 +1511,7 @@ impl State {
             self.pausing = Some(how);
             self.send(Command::Pausing(how));
         }
+        self.media_tick();
         if self.take.as_ref().is_some_and(|t| self.picker.is_none() || t.seconds() >= djsugar_engine::capture::LONGEST)
         {
             self.sound_rec();
@@ -5069,6 +5073,42 @@ impl State {
     }
 
     /// Ends a mix under way at once, the song coming in left playing alone.
+    /// Carries out what the system's media buttons asked for, and tells it what plays when that changes.
+    fn media_tick(&mut self) {
+        use crate::media::Press;
+        for p in self.media.pressed() {
+            let playing = self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing);
+            match p {
+                Press::Toggle => self.listen_toggle(),
+                Press::Play if !playing => self.listen_toggle(),
+                Press::Pause if playing => self.listen_toggle(),
+                Press::Next => self.listen_next(),
+                Press::Prev => self.listen_prev(false),
+                Press::Seek(to) => {
+                    if let Some(d) = self.listen_live() {
+                        let rate = self.decks[d].loaded.as_ref().map_or(0.0, |l| f64::from(l.track.rate));
+                        self.send(Command::Seek(d, (to.max(0.0) * rate).min(self.decks[d].length())));
+                    }
+                }
+                Press::Play | Press::Pause => {}
+            }
+        }
+        if !self.media.due() {
+            return;
+        }
+        let live = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref().map(|l| (d, l)));
+        let now = live.map(|(d, l)| crate::media::Now {
+            title: l.entry.title.to_string(),
+            artist: l.entry.artist.to_string(),
+            length: l.track.frames.len() as f64 / f64::from(l.track.rate.max(1)),
+            at: self.decks[d].seconds(self.telemetry.decks[d].position).max(0.0),
+            playing: self.telemetry.decks[d].playing,
+            art: None,
+        });
+        let art = live.and_then(|(_, l)| l.art.clone());
+        self.media.tell(now, art.as_ref());
+    }
+
     fn listen_settle(&mut self) {
         let Some(mut a) = self.auto else { return };
         let Some((from, ..)) = a.fade.take() else { return };
