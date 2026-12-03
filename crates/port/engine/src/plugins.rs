@@ -1463,7 +1463,12 @@ mod tests {
         assert_eq!(rig.host.instrument_parameters(), ["Volume"]);
         assert_eq!(volume.get(), 1.0, "the knob starts at the plugin's value");
         assert!(rig.notes.send([0x90, 127, 100]));
-        assert!((rig.instrument_buffer() - 1.0).abs() < 1e-3);
+        // The note reaches the plugin on its own thread; a slow runner can play a buffer before it lands.
+        let end = Instant::now() + Duration::from_secs(5);
+        while (rig.instrument_buffer() - 1.0).abs() >= 1e-3 {
+            assert!(Instant::now() < end, "the note sounds");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         volume.set(0.5);
         assert!((rig.instrument_buffer() - 0.5).abs() < 1e-3);
         // A sound that sets the volume (the test synth takes 4 bytes as
