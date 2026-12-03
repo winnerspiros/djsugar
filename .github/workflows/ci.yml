@@ -105,7 +105,7 @@ jobs:
         include:
           - os: windows-latest
             bin: target/release/djsugar.exe
-          - os: macos-latest
+          - os: macos-15-intel
             bin: target/release/djsugar
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -128,7 +128,7 @@ jobs:
 
   ios:
     needs: check
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
