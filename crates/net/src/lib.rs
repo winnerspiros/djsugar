@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod cipher;
 pub mod deezer;
 pub mod genius;
+pub mod genre;
 pub mod hearthis;
 pub mod hls;
 pub mod http;

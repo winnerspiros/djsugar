@@ -49,6 +49,8 @@ pub enum Opt {
     Stems,
     LyricsByEar,
     ListenPause,
+    LockRotation,
+    Oled,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -98,7 +100,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 44] = [
+pub const OPTIONS: [Spec; 46] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -452,6 +454,22 @@ pub const OPTIONS: [Spec; 44] = [
         kind: Kind::Segmented(&PAUSES),
         default: 2,
     },
+    Spec {
+        opt: Opt::LockRotation,
+        key: "lock_rotation",
+        title: "Lock rotation",
+        detail: "The screen stays the way it is held when this is turned on, upright or on its side, however the phone turns after.",
+        kind: Kind::Switch,
+        default: 0,
+    },
+    Spec {
+        opt: Opt::Oled,
+        key: "oled",
+        title: "OLED black",
+        detail: "The DJ screens' backgrounds and panels go pure black, which an OLED screen shows by turning its pixels off: deeper, and lighter on the battery.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The ways a track can stop when paused, as [`sugar_engine::Stop`] numbers them.
@@ -621,6 +639,8 @@ pub fn page(
         6 => vec![
             Row::Heading("SIZE"),
             Row::Opt(Opt::UiScale),
+            Row::Opt(Opt::LockRotation),
+            Row::Opt(Opt::Oled),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
             Row::Heading("LYRICS"),

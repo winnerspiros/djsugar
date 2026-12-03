@@ -134,13 +134,20 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     // What is not the library's: those followed, then what the world is playing.
     s.listen.online.chart();
     let shelf = Shelf { of: FOLLOWED, most: 16, seen: (r.y, r.y + r.h), low: r.y + r.h - foot };
-    for (of, name, songs) in
-        [(FOLLOWED, "Following", false), (CHART, "Trending now", true), (CHART, "Popular artists", false)]
-    {
+    let country = &s.listen.online.local.0;
+    let local = if country.is_empty() { "Trending near you".to_string() } else { format!("Trending in {country}") };
+    let shelves = [
+        (FOLLOWED, "Following".to_string(), false),
+        (browse::LOCAL, local, true),
+        (browse::NEW, "New releases".to_string(), true),
+        (CHART, "Trending worldwide".to_string(), true),
+        (CHART, "Popular artists".to_string(), false),
+    ];
+    for (of, name, songs) in shelves {
         let shelf = Shelf { of, most: if songs { 12 } else { shelf.most }, ..shelf };
         let any = if songs { !s.listen.online.songs(of).is_empty() } else { !s.listen.online.artists(of).is_empty() };
         if any {
-            y = browse::head(p, x, y, name);
+            y = browse::head(p, x, y, &name);
             let at = Rect::new(x, y, w, 0.0);
             y = if songs { browse::tiles(p, s, at, shelf) } else { browse::avatars(p, s, at, shelf) } + 10.0;
         }
@@ -250,7 +257,9 @@ pub(super) fn row(
     t: Target,
 ) -> Rect {
     let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.96 } else { 1.0 }, SNAP, 0.001);
-    let r = glass::scaled(r, size);
+    let dx = s.listen.row_swipe.filter(|w| w.what == t && w.across == Some(true)).map_or(0.0, |w| w.dx);
+    super::swiped_under(p, r, dx, WHITE);
+    let r = glass::scaled(Rect { x: r.x + dx, ..r }, size);
     if s.pressed(t) {
         glass::film(p, r, 16.0, 0x18, 1.0);
     }
@@ -383,30 +392,48 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     p.gradient(r.x, r.y + HEAD - 14.0, r.w, 14.0, 0.0, edge, fade(edge, 0), 0.0, 0);
     p.text(x, r.y + 50.0, Style::new(34.0, Weight::Bold, TEXT), "Search");
     let field = Rect::new(x, r.y + 66.0, w, 48.0);
-    let on = s.listen.typing;
-    glass::film(p, field, 24.0, if on { 0x30 } else { 0x1e }, 1.0);
-    mark(p, Mark::Search, (field.x + 24.0, field.y + 24.0), 8.0, if on { TEXT } else { SOFT });
+    let (words, on) = (s.listen.words.clone(), s.listen.typing);
+    let ask =
+        Field { hint: "Songs, artists, anything", focus: Target::ListenField, wipe: Target::ListenWipe, wipe_key: 59 };
+    glass_field(p, s, field, &words, on, &ask, pal);
+}
+
+/// What a glass search field says with nothing typed, and what its touches do.
+struct Field {
+    hint: &'static str,
+    focus: Target,
+    wipe: Target,
+    wipe_key: u32,
+}
+
+/// A search field of the player's glass: a lens, the words typed with their end in sight and a caret while
+/// typing, and a round button that wipes them.
+fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: bool, f: &Field, pal: Palette) {
+    let r = field.h * 0.5;
+    glass::film(p, field, r, if on { 0x30 } else { 0x1e }, 1.0);
+    mark(p, Mark::Search, (field.x + r, field.y + r), 8.0, if on { TEXT } else { SOFT });
     let st = Style::new(16.0, Weight::Regular, TEXT);
-    let room = field.w - 44.0 - 46.0;
-    if s.listen.words.is_empty() {
-        p.text(field.x + 44.0, field.y + 30.0, Style { colour: SOFT, ..st }, "Songs, artists, anything");
+    let (tx, base) = (field.x + r + 20.0, field.y + r + 6.0);
+    let room = field.w - (tx - field.x) - 46.0;
+    if words.is_empty() {
+        p.text_in(tx, base, room, Style { colour: SOFT, ..st }, f.hint);
     } else {
         // The end of what is typed stays in sight.
-        let chars: Vec<char> = s.listen.words.chars().collect();
+        let chars: Vec<char> = words.chars().collect();
         let mut from = 0;
         while from < chars.len() && p.text_width(st, &chars[from..].iter().collect::<String>()) > room {
             from += 1;
         }
         let tail: String = chars[from..].iter().collect();
-        let end = field.x + 44.0 + p.text(field.x + 44.0, field.y + 30.0, st, &tail);
+        let end = tx + p.text(tx, base, st, &tail);
         if on {
-            p.rect(end + 2.0, field.y + 14.0, 2.0, 20.0, 1.0, pal.lit);
+            p.rect(end + 2.0, field.y + r - 10.0, 2.0, 20.0, 1.0, pal.lit);
         }
-        let wipe = (field.x + field.w - 24.0, field.y + 24.0);
-        round(p, s, wipe, 15.0, 0x1c, key(K_PRESS, 59), Target::ListenWipe);
+        let wipe = (field.x + field.w - r, field.y + r);
+        round(p, s, wipe, 15.0, 0x1c, key(K_PRESS, f.wipe_key), f.wipe);
         mark(p, Mark::Close, wipe, 5.0, TEXT);
     }
-    touch(s, Rect::new(field.x, field.y, field.w - 46.0, field.h), Target::ListenField);
+    touch(s, Rect::new(field.x, field.y, field.w - 46.0, field.h), f.focus);
 }
 
 /// The library: its name and the search over a list of songs, each with its cover, the one playing lit. A tap
@@ -416,7 +443,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     /// The strip the rows start under, as the DJ's library has its column heads: how many songs, and playing them.
     const STRIP: f32 = 30.0;
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
-    let search = Rect::new(r.x + pad, r.y + 64.0, r.w - pad * 2.0, 42.0);
+    let search = Rect::new(r.x + pad, r.y + 66.0, r.w - pad * 2.0, 48.0);
     let list = Rect::new(r.x, search.y + search.h + 8.0, r.w, r.y + r.h - foot - search.y - search.h - 8.0);
     s.row_h = ROW;
     s.library = list;
@@ -432,6 +459,10 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
             break;
         }
         let i = s.shown[n];
+        let swipe = s.listen.row_swipe.filter(|w| w.what == Target::ListenSong(i) && w.across == Some(true));
+        let dx = swipe.map_or(0.0, |w| w.dx);
+        super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
+        let r = Rect { x: r.x + dx, ..r };
         let lit = playing == Some(i);
         if lit {
             glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
@@ -443,7 +474,11 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         let ink = if lit { mix(pal.lit, WHITE, 0.3) } else { TEXT };
         p.text_in(x, y + 30.0, w, Style::new(16.0, Weight::Semibold, ink), &e.title);
         let by = if e.artist.is_empty() { &e.folder } else { &e.artist };
-        p.text_in(x, y + 50.0, w, Style::new(13.5, Weight::Regular, SOFT), by);
+        let by = match s.genre_of(&crate::state::entry_key(e)) {
+            Some(g) => format!("{by} \u{b7} {g}"),
+            None => by.to_string(),
+        };
+        p.text_in(x, y + 50.0, w, Style::new(13.5, Weight::Regular, SOFT), &by);
         if lit {
             glass::bars(p, (r.x + r.w - pad - 12.0, y + ROW * 0.5), clock, on, pal.lit);
         }
@@ -463,7 +498,10 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         0,
     );
     p.text(r.x + pad, r.y + 46.0, Style::new(34.0, Weight::Bold, TEXT), "Library");
-    crate::sugar::search_box(p, s, search);
+    let (words, on) = (s.query.clone(), s.search_focus);
+    let ask =
+        Field { hint: "Find in your library", focus: Target::SearchFocus, wipe: Target::SearchClear, wipe_key: 58 };
+    glass_field(p, s, search, &words, on, &ask, pal);
     let count = match s.shown.len() {
         1 => "1 song".to_string(),
         n => format!("{n} songs"),
@@ -488,5 +526,90 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
             hit(s, b, t);
             x -= 8.0;
         }
+    }
+}
+
+/// Lists: the library's shelves as the player's own rows (everything, what was played, the playlists, tags
+/// and folders), each opening in Library.
+pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
+    use crate::state::Shelf;
+    const ROW: f32 = 64.0;
+    let pad = (r.w * 0.045).clamp(16.0, 28.0);
+    p.text(r.x + pad, r.y + 42.0 + rise, Style::new(30.0, Weight::Bold, TEXT), "Lists");
+    let all = s.entries.len().saturating_sub(crate::state::SAMPLES.len());
+    let mut groups: Vec<(&str, Vec<(String, String, Mark, Target)>)> = Vec::new();
+    let mut mine = vec![
+        ("All songs".to_string(), format!("{all} songs"), Mark::Queue, Target::Shelf(Shelf::Tracks)),
+        ("History".to_string(), format!("{} played", s.history.len()), Mark::Clock, Target::Shelf(Shelf::History)),
+    ];
+    if s.mixes > 0 {
+        mine.push((
+            "Recordings".to_string(),
+            format!("{} mixes", s.mixes),
+            Mark::Wave,
+            Target::Shelf(Shelf::Recordings),
+        ));
+    }
+    groups.push(("Your music", mine));
+    let mut lists: Vec<_> = s
+        .playlists
+        .iter()
+        .enumerate()
+        .map(|(n, (name, k))| {
+            (name.clone(), format!("{} songs", k.len()), Mark::Queue, Target::Shelf(Shelf::Playlist(n)))
+        })
+        .collect();
+    lists.push(("New playlist".to_string(), String::new(), Mark::Plus, Target::NewPlaylist));
+    groups.push(("Playlists", lists));
+    let tags: Vec<_> = s
+        .tags
+        .iter()
+        .enumerate()
+        .map(|(n, (name, k))| (name.clone(), format!("{} songs", k.len()), Mark::Heart, Target::Shelf(Shelf::Tag(n))))
+        .collect();
+    if !tags.is_empty() {
+        groups.push(("Tags", tags));
+    }
+    let genres: Vec<_> = s
+        .genres
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| !name.is_empty())
+        .map(|(n, (name, k))| (name.clone(), format!("{} songs", k.len()), Mark::Wave, Target::Shelf(Shelf::Genre(n))))
+        .collect();
+    if !genres.is_empty() {
+        groups.push(("Genres", genres));
+    }
+    let folders: Vec<_> = s
+        .folders()
+        .into_iter()
+        .enumerate()
+        .map(|(n, f)| (f.to_string(), String::new(), Mark::Library, Target::Shelf(Shelf::Folder(n))))
+        .collect();
+    if !folders.is_empty() {
+        groups.push(("Folders", folders));
+    }
+    let bottom = r.y + r.h - foot;
+    let mut y = r.y + 70.0 + rise;
+    let mut n = 0u32;
+    for (head, rows) in groups {
+        if y + 30.0 > bottom {
+            break;
+        }
+        p.text(r.x + pad, y + 20.0, Style::new(13.0, Weight::Semibold, SOFT), &head.to_uppercase());
+        y += 30.0;
+        for (title, by, m, t) in rows {
+            if y + ROW > bottom {
+                break;
+            }
+            let b = Rect::new(r.x + pad - 8.0, y, r.w - pad * 2.0 + 16.0, ROW - 4.0);
+            let c = row(p, s, b, (&title, &by, ""), key(K_ROW, 900 + n), t);
+            glass::film(p, c, 12.0, 0x22, 1.0);
+            mark(p, m, (c.x + c.w * 0.5, c.y + c.h * 0.5), c.w * 0.2, TEXT);
+            touch(s, b, t);
+            y += ROW;
+            n += 1;
+        }
+        y += 8.0;
     }
 }

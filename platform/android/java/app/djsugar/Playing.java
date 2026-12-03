@@ -120,7 +120,7 @@ public class Playing extends Service {
             new PlaybackState.Builder().setActions(can).setState(state, in.getLongExtra("at", 0), on ? 1f : 0f).build());
         Intent app = getPackageManager().getLaunchIntentForPackage(getPackageName());
         Notification.Builder n = new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(getApplicationInfo().icon)
+            .setSmallIcon(mark())
             .setContentTitle(title)
             .setContentText(artist)
             .setLargeIcon(art)
@@ -137,6 +137,13 @@ public class Playing extends Service {
             n.setContentIntent(PendingIntent.getActivity(this, 0, app, PendingIntent.FLAG_IMMUTABLE));
         }
         startForeground(1, n.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+    }
+
+    /// The logo's donut drawn in one colour for the status bar; the app's icon if the build left it out. Looked
+    /// up by name, as the build makes no R class.
+    private int mark() {
+        int id = getResources().getIdentifier("ic_note", "drawable", getPackageName());
+        return id != 0 ? id : getApplicationInfo().icon;
     }
 
     private Notification.Action button(int icon, String name, String word) {

@@ -234,6 +234,14 @@ pub fn load_tags() -> Vec<(String, Vec<String>)> {
     load_lists("tags.tsv")
 }
 
+pub fn save_genres(genres: &[(String, Vec<String>)]) {
+    save_lists("genres.tsv", genres);
+}
+
+pub fn load_genres() -> Vec<(String, Vec<String>)> {
+    load_lists("genres.tsv")
+}
+
 /// The keys moved from where they shipped: each the shipped key and the key its action is on now.
 pub fn save_keys(binds: &[(char, char)]) {
     let lists: Vec<_> = binds.iter().map(|b| (b.0.to_string(), vec![b.1.to_string()])).collect();

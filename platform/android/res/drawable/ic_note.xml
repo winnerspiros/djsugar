@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The logo's donut alone, in one colour as the status bar wants: its bitten outer ring and the groove inside. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M19.99,9.09 A8.5,8.5 0 1 1 14.91,4.01" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6"
+        android:pathData="M12,7 A5,5 0 1 1 12,17 A5,5 0 1 1 12,7 Z" />
+</vector>

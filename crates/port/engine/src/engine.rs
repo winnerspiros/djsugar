@@ -115,7 +115,7 @@ const NEEDLE_FADE: f64 = 0.02;
 const WIND_SECONDS: f64 = 0.25;
 /// How long a deck paused with fade stop on takes to fall silent, playing on at its speed meanwhile; and how long
 /// it takes to come back in when played again.
-const FADE_OUT_SECONDS: f64 = 0.6;
+const FADE_OUT_SECONDS: f64 = 0.25;
 const FADE_IN_SECONDS: f64 = 0.25;
 /// Track seconds one rim tick moves a paused deck by.
 const BEND_PAUSED_SECONDS: f64 = 0.008;
@@ -5297,12 +5297,12 @@ mod tests {
         run(&mut engine, 1.0);
         let paused = engine.decks[0].seconds();
         c("play").set_bool(false);
-        run(&mut engine, 0.3);
+        run(&mut engine, 0.12);
         // Still going at full speed, only quieter.
         let coast = engine.decks[0].seconds() - paused;
-        assert!((0.25..0.35).contains(&coast), "coasted {coast}");
+        assert!((0.1..0.15).contains(&coast), "coasted {coast}");
         assert!(engine.decks[0].swell < 0.9 && engine.decks[0].swell > 0.05, "{}", engine.decks[0].swell);
-        run(&mut engine, 0.5);
+        run(&mut engine, 0.3);
         let stopped = engine.decks[0].seconds();
         run(&mut engine, 0.2);
         assert_eq!(engine.decks[0].seconds(), stopped);

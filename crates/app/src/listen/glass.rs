@@ -190,6 +190,7 @@ pub enum Mark {
     Close,
     Wave,
     Note,
+    Plus,
 }
 
 /// A button's mark, `u` from its middle to its edge.
@@ -299,10 +300,22 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
                 p.line(at(x, -h), at(x, h), w * 0.9, c);
             }
         }
+        Mark::Plus => {
+            p.rect(cx - u * 0.8, cy - w * 0.5, u * 1.6, w, w * 0.5, c);
+            p.rect(cx - w * 0.5, cy - u * 0.8, w, u * 1.6, w * 0.5, c);
+        }
         Mark::Note => {
-            p.rect(cx - u * 0.75, cy + u * 0.3, u * 0.8, u * 0.6, u * 0.3, c);
-            p.rect(cx - u * 0.1, cy - u * 0.9, w, u * 1.5, 0.0, c);
-            p.rect(cx - u * 0.1, cy - u * 0.9, u * 0.75, u * 0.36, u * 0.12, c);
+            // Two notes beamed.
+            let stem = (w * 0.9).max(1.0);
+            let head = (u * 0.42, u * 0.32);
+            for x in [-0.55f32, 0.55] {
+                let (hx, hy) = (cx + u * x, cy + u * 0.68);
+                p.rect(hx - head.0, hy - head.1, head.0 * 2.0, head.1 * 2.0, head.1, c);
+                let sx = hx + head.0 - stem;
+                p.rect(sx, cy - u * 0.55, stem, hy - head.1 * 0.6 - (cy - u * 0.55), 0.0, c);
+            }
+            let (left, right) = (cx - u * 0.55 + head.0 - stem, cx + u * 0.55 + head.0);
+            p.rect(left, cy - u * 0.95, right - left, u * 0.38, u * 0.06, c);
         }
     }
 }

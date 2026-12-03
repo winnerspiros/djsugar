@@ -18,6 +18,14 @@ use crate::theme::centred;
 
 /// A liked song's heart.
 const HEART: u32 = rgb(0xff5a7a);
+/// A row of the queue: a song of the library, or one found online with what touching it does.
+enum Line {
+    Song(u32),
+    Other(String, String, Target),
+}
+
+/// How many of the station's songs the queue shows.
+const STATION_SHOWN: usize = 30;
 
 /// The song on `live` over `r`. As a `sheet` it is a page pulled up over the rest, to be sent back down; else it
 /// is a pane that stays.
@@ -353,54 +361,93 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let now = live.and_then(|d| s.listen_index(d));
     let next = s.listen_upcoming(40);
     let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
-    let rows: Vec<u32> = now.into_iter().chain(next.iter().copied()).collect();
+    // What plays now, the song lined up on the other deck, the songs asked for next in the order asked, then
+    // the list's own and the station's.
+    let station: Vec<(String, String)> = if s.listen.radio {
+        s.listen.station.iter().take(STATION_SHOWN).map(|h| (h.title.clone(), h.artist.clone())).collect()
+    } else {
+        Vec::new()
+    };
+    let mut lines: Vec<Line> = now.map(Line::Song).into_iter().collect();
+    lines.extend(next.first().map(|&i| Line::Song(i)));
+    for (m, u) in s.listen.up_next.iter().enumerate() {
+        let (title, by) = match u {
+            crate::listen::Up::Track(i) => s.entries.get(*i as usize).map_or_else(Default::default, |e| {
+                (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
+            }),
+            crate::listen::Up::Hit(h, _) => (h.title.clone(), h.artist.clone()),
+        };
+        lines.push(Line::Other(title, by, Target::ListenQueued(m as u16)));
+    }
+    lines.extend(next.iter().skip(1).map(|&i| Line::Song(i)));
+    for (m, (title, by)) in station.iter().enumerate() {
+        lines.push(Line::Other(title.clone(), by.clone(), Target::ListenStation(m as u16)));
+    }
     let at = s.listen.scroll[SCROLL_QUEUE].at;
     let clock = s.listen.springs.clock;
-    for (n, &i) in rows.iter().enumerate() {
+    for (n, line) in lines.iter().enumerate() {
         let y = list.y + 4.0 + n as f32 * ROW - at;
         if y + ROW < list.y || y > r.y + r.h {
             continue;
         }
-        let row = Rect::new(sheet.x + 10.0, y, sheet.w - 20.0, ROW - 4.0);
-        let t = Target::ListenSong(i);
         let first = n == 0 && now.is_some();
+        let t = match line {
+            Line::Song(i) => Target::ListenSong(*i),
+            Line::Other(_, _, t) => *t,
+        };
         let size = if first {
             1.0
         } else {
             s.listen.springs.from(key(K_ROW, n as u32), 1.0, if s.pressed(t) { 0.97 } else { 1.0 }, SNAP, 0.001)
         };
-        let row = glass::scaled(row, size);
+        let row = glass::scaled(Rect::new(sheet.x + 10.0, y, sheet.w - 20.0, ROW - 4.0), size);
         if first {
             glass::film(p, row, 14.0, 0x1c, 1.0);
         }
-        cover(p, s, i, Rect::new(row.x + 8.0, row.y + 6.0, row.h - 12.0, row.h - 12.0), 9.0);
-        let Some(e) = s.entries.get(i as usize) else { continue };
+        let art = Rect::new(row.x + 8.0, row.y + 6.0, row.h - 12.0, row.h - 12.0);
+        let (title, by) = match line {
+            Line::Song(i) => {
+                cover(p, s, *i, art, 9.0);
+                let Some(e) = s.entries.get(*i as usize) else { continue };
+                (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
+            }
+            Line::Other(title, by, _) => {
+                blank(p, art, 9.0, title);
+                (title.clone(), by.clone())
+            }
+        };
         let tx = row.x + row.h + 6.0;
         let tw = row.x + row.w - tx - if first { 44.0 } else { 12.0 };
         let weight = if first { Weight::Bold } else { Weight::Semibold };
-        p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, weight, TEXT), &e.title);
-        let by = if e.artist.is_empty() { &e.folder } else { &e.artist };
-        p.text_in(tx, row.y + 41.0, tw, Style::new(12.0, Weight::Regular, SOFT), by);
+        p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, weight, TEXT), &title);
+        p.text_in(tx, row.y + 41.0, tw, Style::new(12.0, Weight::Regular, SOFT), &by);
         if first {
             glass::bars(p, (row.x + row.w - 24.0, row.y + row.h * 0.5), clock, on, pal.lit);
         } else if y + ROW * 0.5 > list.y && y + ROW < r.y + r.h - 84.0 {
             touch(s, row, t);
         }
     }
-    s.listen.scroll[SCROLL_QUEUE].max = (rows.len() as f32 * ROW + 96.0 - list.h).max(0.0);
+    let total = lines.len();
+    s.listen.scroll[SCROLL_QUEUE].max = (total as f32 * ROW + 96.0 - list.h).max(0.0);
     // The head over the rows that go under it.
     p.layer();
     head(p);
     p.rect(sheet.x + (sheet.w - 38.0) * 0.5, sheet.y + 9.0, 38.0, 4.0, 2.0, fade(WHITE, 0x40));
     p.text(sheet.x + 20.0, sheet.y + 54.0, Style::new(25.0, Weight::Bold, TEXT), "Next up");
-    let lined = match next.len() {
+    let lined = match lines.len().saturating_sub(usize::from(now.is_some())) {
         0 => "Nothing lined up.".to_string(),
         1 => "1 track lined up.".to_string(),
         n if n >= 40 => "Plenty lined up.".to_string(),
         n => format!("{n} tracks lined up."),
     };
     p.text(sheet.x + 20.0, sheet.y + 76.0, Style::new(12.5, Weight::Regular, SOFT), &lined);
-    let from = if s.auto.is_some_and(|a| a.listed) { "Automix" } else { "Library" };
+    let from = if s.auto.is_some_and(|a| a.listed) {
+        "Automix"
+    } else if !station.is_empty() {
+        "Radio"
+    } else {
+        "Library"
+    };
     let st = Style::new(12.0, Weight::Semibold, TEXT);
     let cw = p.text_width(st, from) + 44.0;
     let chip = Rect::new(sheet.x + sheet.w - cw - 18.0, sheet.y + 36.0, cw, 30.0);

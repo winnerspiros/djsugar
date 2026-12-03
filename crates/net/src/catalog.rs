@@ -105,6 +105,58 @@ pub fn chart() -> Result<(Vec<Hit>, Vec<Artist>)> {
     Ok((listed(&v["tracks"], deezer), listed(&v["artists"], artist)))
 }
 
+/// What is played most where the phone is, by Apple Music's count there: the country's name, its songs most
+/// played, and those of them out lately (the last [`NEW_DAYS`] days), the newest first.
+pub fn local_chart() -> Result<(String, Vec<Hit>, Vec<Hit>)> {
+    // Deezer says where a request comes from.
+    let here = get("https://api.deezer.com/infos")?;
+    let code = here["country_iso"].as_str().unwrap_or("US").to_lowercase();
+    let name = here["country"].as_str().unwrap_or_default().to_owned();
+    let v = get(&format!("https://rss.marketingtools.apple.com/api/v2/{code}/music/most-played/100/songs.json"))?;
+    let all = v["feed"]["results"].as_array().cloned().unwrap_or_default();
+    let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+    let mut top = Vec::new();
+    let mut new: Vec<(u64, Hit)> = Vec::new();
+    for t in &all {
+        let Some(hit) = feed_song(t) else { continue };
+        if let Some(day) = t["releaseDate"].as_str().and_then(day_of)
+            && today.saturating_sub(day) <= NEW_DAYS
+        {
+            new.push((day, hit.clone()));
+        }
+        top.push(hit);
+    }
+    new.sort_by(|a, b| b.0.cmp(&a.0));
+    top.truncate(30);
+    Ok((name, top, new.into_iter().map(|(_, h)| h).take(30).collect()))
+}
+
+/// How recent a song is to count as new.
+const NEW_DAYS: u64 = 60;
+
+fn feed_song(t: &Value) -> Option<Hit> {
+    Some(Hit {
+        id: t["id"].as_str()?.to_owned(),
+        title: t["name"].as_str()?.to_owned(),
+        artist: t["artistName"].as_str().unwrap_or_default().to_owned(),
+        seconds: 0,
+        art: t["artworkUrl100"].as_str().unwrap_or_default().replace("100x100", "600x600"),
+    })
+}
+
+/// The days since 1970 of a `yyyy-mm-dd` date.
+fn day_of(date: &str) -> Option<u64> {
+    let mut it = date.get(..10)?.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
+    // Days from civil, counting years from March so the leap day falls last.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    u64::try_from(era * 146_097 + doe - 719_468).ok()
+}
+
 /// The artists `query` names, the likeliest first.
 pub fn artists(query: &str) -> Result<Vec<Artist>> {
     Ok(listed(&get(&format!("https://api.deezer.com/search/artist?q={}&limit=8", encode(query)))?, artist))
@@ -174,6 +226,14 @@ fn apple(t: &Value) -> Option<Hit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dates_count_days_from_1970() {
+        assert_eq!(day_of("1970-01-01"), Some(0));
+        assert_eq!(day_of("2000-03-01"), Some(11_017));
+        assert_eq!(day_of("2026-11-13"), Some(20_770));
+        assert_eq!(day_of("soon"), None);
+    }
 
     #[test]
     fn reads_tracks() {

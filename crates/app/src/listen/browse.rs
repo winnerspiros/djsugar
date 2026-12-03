@@ -18,6 +18,9 @@ pub const CHART: u8 = 0;
 pub const FOUND: u8 = 1;
 pub const PAGE: u8 = 2;
 pub const FOLLOWED: u8 = 3;
+/// What is played most in the phone's country, and what of it is new.
+pub const LOCAL: u8 = 4;
+pub const NEW: u8 = 5;
 
 /// A shelf to draw: which, how many of it at most, and between which heights it is seen and touched.
 #[derive(Clone, Copy)]

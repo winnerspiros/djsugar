@@ -61,6 +61,9 @@ struct Shell {
     last: std::time::Instant,
 }
 
+/// How often the app looks after its music when no frame is drawn.
+const UNDRAWN: std::time::Duration = std::time::Duration::from_millis(200);
+
 impl Shell {
     fn open(&mut self) {
         let Some(native) = self.app.native_window() else { return };
@@ -239,7 +242,9 @@ impl Shell {
             }
         };
         self.dirty = true;
-        if e.action() == KeyAction::Down && e.repeat_count() == 0 {
+        // On-screen keyboards make their keys with no times (0 and 0), so two of their presses look alike: only
+        // a key with its own times is known to be one press handed over twice.
+        if e.action() == KeyAction::Down && e.repeat_count() == 0 && e.down_time() != 0 {
             let press = (code, e.down_time(), e.event_time());
             if press == self.pressed {
                 crate::log::note(&format!("keyboard: {code:?} handed over twice, taken once"));
@@ -287,8 +292,10 @@ pub fn run(app: AndroidApp, read: Reader) {
         let due = shell.ui.frame_gap().saturating_sub(shell.last.elapsed());
         let wait = match (shell.gpu.is_some(), shell.dirty, shell.ui.animating()) {
             (true, true, _) => Some(std::time::Duration::ZERO),
-            (true, false, true) => Some(due),
-            _ => None,
+            (true, false, true) => Some(due.min(UNDRAWN)),
+            // Undrawn (hidden, or nothing moving) the app still wakes to play on: the next song in Listen, and
+            // what the notification's buttons ask.
+            _ => Some(UNDRAWN),
         };
         let mut quit = false;
         app.poll_events(wait, |event| {
@@ -297,6 +304,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::InitWindow { .. } => {
                     crate::stage("resumed");
                     crate::android::immersive(&app);
+                    crate::android::lock_rotation(shell.ui.rotation_locked());
                     shell.open();
                 }
                 MainEvent::TerminateWindow { .. } => {
@@ -348,6 +356,9 @@ pub fn run(app: AndroidApp, read: Reader) {
             && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= shell.ui.frame_gap()))
         {
             shell.draw();
+            shell.last = std::time::Instant::now();
+        } else if shell.last.elapsed() >= UNDRAWN {
+            shell.ui.tick();
             shell.last = std::time::Instant::now();
         }
     }

@@ -27,7 +27,7 @@ const RECENT: usize = 8;
 /// The most tracks suggested for one.
 const SUGGESTED: usize = 50;
 /// Where suggestions come from, whichever service is shown: the one that keeps a radio for every song.
-const SUGGESTER: Service = Service::YouTube;
+pub const SUGGESTER: Service = Service::YouTube;
 
 /// `recent` with `query` moved to its front, the oldest dropped past [`RECENT`].
 fn remembered(recent: &[String], query: &str) -> Vec<String> {
@@ -824,13 +824,6 @@ impl Hub {
     pub fn searcher(&self) -> Search {
         let c = self.clients.clone();
         Arc::new(move |sv, q, more| c.search(sv, q, more, false))
-    }
-
-    /// Gets a suggested song for `deck` and tells its name.
-    pub fn fetch_related(&mut self, n: usize, deck: usize) -> Option<String> {
-        let h = self.suggested.get(n).cloned()?;
-        self.fetch_hit(&h, self.suggested_for.1, deck);
-        Some(h.title)
     }
 
     pub fn fetch_suggested(&mut self, n: usize, deck: usize) {

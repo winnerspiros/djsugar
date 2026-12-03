@@ -107,6 +107,17 @@ pub struct Player {
     pub radio: bool,
     pub radio_for: Option<String>,
     pub heard: Vec<String>,
+    /// The songs lined up to follow, in the order the radio of the first song gave them: kept to rather than
+    /// asked again for each song, so a mix stays on one sound instead of wandering; topped up from the song
+    /// playing as it runs low.
+    pub station: Vec<sugar_net::Hit>,
+    /// The songs the station was last topped up from.
+    pub station_from: Option<String>,
+    /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
+    /// own and the station's.
+    pub up_next: Vec<Up>,
+    /// A row being swiped along to put its song on [`Self::up_next`].
+    pub row_swipe: Option<RowSwipe>,
 }
 
 impl Default for Player {
@@ -136,8 +147,72 @@ impl Default for Player {
             radio: false,
             radio_for: None,
             heard: Vec::new(),
+            station: Vec::new(),
+            station_from: None,
+            up_next: Vec::new(),
+            row_swipe: None,
         }
     }
+}
+
+/// A song asked for next: one of the library's, or one found online with the service it came from.
+#[derive(Clone, Debug)]
+pub enum Up {
+    Track(u32),
+    Hit(sugar_net::Hit, crate::hub::Service),
+}
+
+/// A row swiped along: whose it is ([`Target::ListenSong`] for the library's, else the row's own), how far to
+/// the right it is drawn, and whether the finger went along it (`Some(true)`) or down the list.
+#[derive(Clone, Copy, Debug)]
+pub struct RowSwipe {
+    pub what: Target,
+    pub dx: f32,
+    pub across: Option<bool>,
+}
+
+/// How far a row is swiped for its song to go on the queue.
+pub const QUEUE_SWIPE: f32 = 88.0;
+
+/// What a swiped row shows behind it, `dx` drawn aside in `r`: a lit strip with a plus, brighter once let go
+/// would queue the song.
+pub fn swiped_under(p: &mut Painter, r: Rect, dx: f32, lit: u32) {
+    if dx <= 0.5 {
+        return;
+    }
+    let armed = dx >= QUEUE_SWIPE;
+    let strip = Rect::new(r.x + 4.0, r.y + 3.0, dx.min(r.w - 8.0), r.h - 6.0);
+    glass::film(p, strip, 14.0, if armed { 0x3a } else { 0x1c }, 1.0);
+    let c = if armed { glass::mix(lit, glass::WHITE, 0.35) } else { glass::SOFT };
+    let size = (dx / QUEUE_SWIPE).min(1.0);
+    glass::mark(p, glass::Mark::Plus, (strip.x + 26.0, r.y + r.h * 0.5), 7.0 * size, c);
+}
+
+/// A song's name as said, for telling one upload of it from another: lower case, without what is in brackets
+/// (Official Video, prod. by, a year) or after a dash or bar the uploader added.
+pub fn plain_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut depth = 0u32;
+    for c in title.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => break,
+            _ if depth == 0 => out.extend(c.to_lowercase()),
+            _ => {}
+        }
+    }
+    // "Artist - Song": the song.
+    let out = out.rsplit_once(" - ").map_or(out.as_str(), |(_, song)| song);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Uploads a radio offers that are not one song to mix: hours of a mix, a whole album, a live set.
+pub fn not_a_song(title: &str) -> bool {
+    let t = title.to_lowercase();
+    ["full album", "nonstop", "non stop", "1 hour", "megamix", "live set", "playlist", "compilation"]
+        .iter()
+        .any(|w| t.contains(w))
 }
 
 impl Player {
@@ -150,6 +225,16 @@ impl Player {
             || self.online.waiting()
             || self.swipe != 0.0
             || self.typed.is_some()
+    }
+
+    /// Whether what moves follows a finger or a fling, which wants every frame the screen has; the bubbles'
+    /// drift and a wait on the network do with far fewer.
+    pub fn quick(&self) -> bool {
+        self.springs.moving()
+            || self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0)
+            || self.swipe != 0.0
+            || self.typed.is_some()
+            || self.row_swipe.is_some()
     }
 
     /// What keeps the player drawing every frame, for the log: the first of its reasons.
@@ -412,11 +497,7 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         LISTEN_LIBRARY => pages::library(p, s, r, foot, pal),
         LISTEN_HOME => pages::home(p, s, r, foot, rise),
         LISTEN_SEARCH => pages::search(p, s, r, foot, pal),
-        _ => {
-            let head = 62.0;
-            p.text(r.x + 20.0, r.y + 42.0 + rise, Style::new(30.0, Weight::Bold, TEXT), "Lists");
-            crate::sugar::sidebar(p, s, Rect::new(r.x, r.y + head, r.w, r.h - head - foot), false);
-        }
+        _ => pages::lists(p, s, r, foot, rise),
     }
     if let Some(n) = list {
         bar_of(p, s, n, foot);
@@ -563,7 +644,8 @@ fn round(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), rad: f32, strengt
 fn blank(p: &mut Painter, r: Rect, radius: f32, name: &str) {
     let c = glass::named(name);
     p.gradient(r.x, r.y, r.w, r.h, radius, mix(c, WHITE, 0.15), mix(c, NIGHT, 0.6), 1.0, fade(WHITE, 0x1c));
-    mark(p, Mark::Note, (r.x + r.w * 0.5, r.y + r.h * 0.5), r.w.min(r.h) * 0.2, fade(WHITE, 0xa0));
+    // Solid: a see-through mark shows its parts where they meet.
+    mark(p, Mark::Note, (r.x + r.w * 0.5, r.y + r.h * 0.5), r.w.min(r.h) * 0.2, mix(c, WHITE, 0.72));
 }
 
 /// The cover of the library's song `i`, or its stand-in until there is one.
@@ -583,6 +665,15 @@ pub fn shown(s: &State) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_song_uploaded_twice_is_told_apart_from_another() {
+        assert_eq!(plain_title("ZiZZi - ADYNAMIA (Official Music Video) (prod. by BeTaf Beats)"), "adynamia");
+        assert_eq!(plain_title("ADYNAMIA"), "adynamia");
+        assert_eq!(plain_title("Pio Psila | Official Audio"), "pio psila");
+        assert!(not_a_song("Greek Hits 2024 Nonstop Mix"));
+        assert!(!not_a_song("GEN Z"));
+    }
 
     #[test]
     fn a_stride_reaches_every_song() {

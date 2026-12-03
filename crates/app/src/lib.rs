@@ -163,12 +163,25 @@ impl Ui {
         self.state.frame_gap()
     }
 
+    /// Whether the screen is held the way it is, whichever way the phone turns.
+    pub fn rotation_locked(&self) -> bool {
+        self.state.settings.on(crate::settings::Opt::LockRotation)
+    }
+
+    /// What a frame does besides drawing: run while none is drawn, so the music goes on in the background.
+    pub fn tick(&mut self) {
+        self.state.tick();
+    }
+
     pub fn render(&mut self, renderer: &mut sugar_ui::Renderer<'_>) {
         self.count_frame();
         let began = std::time::Instant::now();
         self.state.tick();
         self.fit();
         self.painter.begin(self.scale);
+        // The player keeps its own colours; the DJ's screens go black behind their panels.
+        self.painter.oled =
+            self.state.settings.on(crate::settings::Opt::Oled) && self.state.view != crate::state::View::Lib;
         sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
         let painted = std::time::Instant::now();
         renderer.render(&mut self.painter, 0);
@@ -752,6 +765,21 @@ pub(crate) mod android {
         let Some(app) = APP.get() else { return };
         let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
         app.set_window_flags(add, remove);
+    }
+
+    /// Holds the screen the way it is now (`SCREEN_ORIENTATION_LOCKED`), or lets it turn with the phone again.
+    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+    pub(crate) fn lock_rotation(on: bool) {
+        use jni::objects::{JObject, JValue};
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return };
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            let how = if on { 14 } else { -1 };
+            env.call_method(&activity, jni_str!("setRequestedOrientation"), jni_sig!("(I)V"), &[JValue::Int(how)])?;
+            Ok(())
+        });
     }
 
     /// Hides the status and navigation bars; a swipe from the edge shows them for a moment.

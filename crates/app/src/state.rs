@@ -302,6 +302,10 @@ pub enum Target {
     ListenShuffleAll,
     /// A song of the library, to play now.
     ListenSong(u32),
+    /// A song lined up on the player's station, by place.
+    ListenStation(u16),
+    /// A song asked for next by a swipe, by place in the queue.
+    ListenQueued(u16),
     /// The artist of a song of the library, to show that artist's songs.
     ListenArtist(u32),
     /// A song of the library picked by itself: played now, songs like it after.
@@ -404,6 +408,8 @@ pub enum Shelf {
     Stage(u8),
     /// The tracks wearing one tag.
     Tag(usize),
+    /// The tracks of one genre or style, by its place in `State::genres`.
+    Genre(usize),
 }
 
 /// The preparation stages, in order, with their colours.
@@ -503,6 +509,8 @@ pub enum Carried {
     Suggested(usize),
 }
 /// How long a message stays on screen.
+/// Fewer songs than this lined up on the player's station, and it is topped up from the song playing.
+const STATION_LOW: usize = 8;
 /// How long after a look through the music folders coming back to the app does not look again.
 const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 pub const TOAST: std::time::Duration = std::time::Duration::from_secs(6);
@@ -943,6 +951,8 @@ enum Job {
     Deck(usize, u64),
     Sample(usize, bool),
     Scan(Vec<Entry>),
+    /// A track's genre, found online or not, by its key.
+    Genre(String, Option<sugar_net::genre::Genre>),
     Meta(u32, u32, library::Meta),
     /// A track that would not load, and why.
     Failed(String),
@@ -1121,6 +1131,11 @@ pub struct State {
     pub playlists: Vec<(String, Vec<String>)>,
     /// Tags: each a name and the tracks wearing it.
     pub tags: Vec<(String, Vec<String>)>,
+    /// The library's genres and styles, each with its tracks' keys, found online; the tracks no source knew
+    /// are under the empty name, so they are not asked about again.
+    pub genres: Vec<(String, Vec<String>)>,
+    genres_asking: bool,
+    genres_found: u32,
     pub history: Vec<u32>,
     /// Tracks put aside for later: each its key, then its title and artist.
     pub sidelist: Vec<(String, Vec<String>)>,
@@ -1342,6 +1357,9 @@ impl State {
             shelf: Shelf::Tracks,
             playlists: crate::store::load_playlists(),
             tags: crate::store::load_tags(),
+            genres: crate::store::load_genres(),
+            genres_asking: false,
+            genres_found: 0,
             history: Vec::new(),
             sidelist: crate::store::load_sidelist(),
             links: crate::store::load_links(),
@@ -1525,9 +1543,12 @@ impl State {
             || !self.drags.is_empty()
             || self.settling()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
-        // The player's springs and flung lists want every frame the screen has.
-        if self.view == View::Lib && (self.listen.moving() || !self.drags.is_empty()) {
+        // The player's springs and flung lists want every frame the screen has; its bubbles only drift.
+        if self.view == View::Lib && (self.listen.quick() || !self.drags.is_empty()) {
             return std::time::Duration::from_millis(4);
+        }
+        if self.view == View::Lib && self.listen.moving() {
+            return std::time::Duration::from_millis(33);
         }
         std::time::Duration::from_millis(if moving { 15 } else { 100 })
     }
@@ -1648,6 +1669,7 @@ impl State {
                     }
                 }
                 (Job::Named(path, song), _) => self.name(&path, song),
+                (Job::Genre(key, g), _) => self.genre_found(key, g),
                 (Job::Scan(found), _) => {
                     self.scanned = Some(std::time::Instant::now());
                     self.scans = self.scans.saturating_sub(1);
@@ -1672,6 +1694,7 @@ impl State {
                         self.scan();
                     }
                     self.check_health();
+                    self.find_genres();
                     self.selected = None;
                     let q = std::mem::take(&mut self.query);
                     self.search(q);
@@ -1782,6 +1805,16 @@ impl State {
     /// The track Automix loads next: the head of its list, or the next of the list on screen
     /// when it was started with nothing on its own.
     fn auto_next(&mut self, a: &mut Auto, deck: usize) -> Option<usize> {
+        if !a.listed && self.view == View::Lib && !self.listen.up_next.is_empty() {
+            return match self.listen.up_next.remove(0) {
+                crate::listen::Up::Track(i) => Some(i as usize),
+                crate::listen::Up::Hit(h, sv) => {
+                    self.mix_held[deck] = None;
+                    self.hub.fetch_hit(&h, sv, deck);
+                    None
+                }
+            };
+        }
         if !a.listed {
             if self.view == View::Lib
                 && self.listen.repeat == crate::listen::REPEAT_ONE
@@ -2533,6 +2566,10 @@ impl State {
             Shelf::Tracks => (s..n).collect(),
             Shelf::History => self.history.clone(),
             Shelf::Recordings => self.recorded(),
+            Shelf::Genre(g) => {
+                let keys = self.genres.get(g).map(|(_, k)| k.as_slice()).unwrap_or_default();
+                (s..n).filter(|&i| keys.contains(&entry_key(&self.entries[i as usize]))).collect()
+            }
             Shelf::Tag(t) => {
                 let keys = self.tags.get(t).map(|(_, k)| k.as_slice()).unwrap_or_default();
                 (s..n).filter(|&i| keys.contains(&entry_key(&self.entries[i as usize]))).collect()
@@ -2565,7 +2602,25 @@ impl State {
                 && (f & 4 == 0 || saved().rating >= min_stars)
                 && (f & 8 == 0 || saved().colour > 0)
         };
-        self.shown = order.into_iter().filter(|&i| keep(i) && library::matches(&self.entries[i as usize], q)).collect();
+        // A genre's name finds its tracks too: "laiko", "drill".
+        let folded = library::fold(q);
+        let by_genre: std::collections::HashSet<&str> = if folded.trim().chars().count() >= 3 {
+            self.genres
+                .iter()
+                .filter(|(name, _)| !name.is_empty() && library::fold(name).contains(folded.trim()))
+                .flat_map(|(_, keys)| keys.iter().map(String::as_str))
+                .collect()
+        } else {
+            Default::default()
+        };
+        let entries = &self.entries;
+        self.shown = order
+            .into_iter()
+            .filter(|&i| {
+                let e = &entries[i as usize];
+                keep(i) && (library::matches(e, q) || by_genre.contains(entry_key(e).as_str()))
+            })
+            .collect();
         if !matches!(self.shelf, Shelf::History | Shelf::Playlist(_)) || self.sort.0 != library::Column::Index {
             self.resort();
         }
@@ -3362,6 +3417,8 @@ impl State {
             Opt::CueMix | Opt::SplitCue | Opt::Ducking | Opt::DuckDepth => self.send_phones(),
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
+            #[cfg(target_os = "android")]
+            Opt::LockRotation => crate::android::lock_rotation(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {
                     let target = self.settings.gain_target();
@@ -4663,6 +4720,14 @@ impl State {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
         self.listen.liquid.lift(id);
+        if let Some(w) = self.listen.row_swipe.take()
+            && w.across == Some(true)
+        {
+            if w.dx >= crate::listen::QUEUE_SWIPE {
+                self.listen_enqueue(w.what);
+            }
+            return;
+        }
         if let Some((what, by, _)) = self.carry
             && by == id
         {
@@ -4708,6 +4773,13 @@ impl State {
             Some(Target::ListenPick(i)) if !d.moved => {
                 self.listen_play(i as usize);
                 self.listen.radio = true;
+                self.listen.station.clear();
+                self.listen.station_from = None;
+            }
+            Some(Target::ListenStation(n)) if !d.moved => self.listen_station(usize::from(n)),
+            Some(Target::ListenQueued(n)) if !d.moved && usize::from(n) < self.listen.up_next.len() => {
+                let up = self.listen.up_next.remove(usize::from(n));
+                self.listen_up(up, None);
             }
             Some(Target::ListenOnline(shelf, n)) if !d.moved => self.listen_online(shelf, usize::from(n)),
             Some(Target::ListenWho(shelf, n)) if !d.moved => {
@@ -4979,6 +5051,8 @@ impl State {
                 let a = self.listen.areas[n];
                 self.listen.scroll[n].place((y - a.y - 70.0) / (a.h - 140.0).max(1.0));
             }
+            Target::ListenPick(_) | Target::ListenOnline(..) | Target::Library
+                if self.view == View::Lib && self.listen_row_swipe(t, (x, y)) => {}
             Target::ListenSong(_)
             | Target::ListenArtist(_)
             | Target::ListenPick(_)
@@ -5117,7 +5191,6 @@ impl State {
         }
     }
 
-    /// Ends a mix under way at once, the song coming in left playing alone.
     /// Carries out what the system's media buttons asked for, and tells it what plays when that changes.
     fn media_tick(&mut self) {
         use crate::media::Press;
@@ -5154,6 +5227,7 @@ impl State {
         self.media.tell(now, art.as_ref());
     }
 
+    /// Ends a mix under way at once, the song coming in left playing alone.
     fn listen_settle(&mut self) {
         let Some(mut a) = self.auto else { return };
         let Some((from, ..)) = a.fade.take() else { return };
@@ -5196,6 +5270,9 @@ impl State {
     fn listen_online(&mut self, shelf: u8, n: usize) {
         let Some(hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
         let from = self.listen.online.from(shelf, n);
+        // A song picked by itself starts a station of its own.
+        self.listen.station.clear();
+        self.listen.station_from = None;
         self.listen_settle();
         let d = self.listen_deck();
         self.mix_held[d] = None;
@@ -5222,24 +5299,215 @@ impl State {
         {
             return;
         }
-        let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
-        self.hub.suggest(&artist, &title);
-        if self.hub.suggesting || self.hub.suggested_for.0 != format!("{artist}\n{title}") {
-            return;
+        if !self.listen.up_next.is_empty() {
+            self.listen.radio_for = Some(key);
+            let up = self.listen.up_next.remove(0);
+            return self.listen_up(up, Some(1 - d));
         }
-        let heard = |t: &str| self.listen.heard.iter().any(|h| h.eq_ignore_ascii_case(t));
-        let pick = self.hub.suggested.iter().position(|h| !heard(&h.title) && !h.title.eq_ignore_ascii_case(&title));
+        let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
+        let asked = format!("{artist}\n{title}");
+        // The station runs low: topped up from the song playing, its songs after those already lined up.
+        if self.listen.station.len() < STATION_LOW && self.listen.station_from.as_deref() != Some(asked.as_str()) {
+            self.hub.suggest(&artist, &title);
+            if self.hub.suggesting || self.hub.suggested_for.0 != asked {
+                if self.listen.station.is_empty() {
+                    return;
+                }
+            } else {
+                self.listen.station_from = Some(asked);
+                let more = std::mem::take(&mut self.hub.suggested);
+                for h in more {
+                    let n = crate::listen::plain_title(&h.title);
+                    let fits = (90..=540).contains(&h.seconds) || h.seconds == 0;
+                    let known = self.listen.station.iter().any(|s| crate::listen::plain_title(&s.title) == n);
+                    if fits && !known && !n.is_empty() && !crate::listen::not_a_song(&h.title) {
+                        self.listen.station.push(h);
+                    }
+                }
+            }
+        }
         self.listen.radio_for = Some(key);
-        self.listen.heard.push(title);
-        if self.listen.heard.len() > 60 {
+        self.listen.heard.push(crate::listen::plain_title(&title));
+        if self.listen.heard.len() > 120 {
             self.listen.heard.remove(0);
         }
-        if let Some(n) = pick
-            && let Some(next) = self.hub.fetch_related(n, 1 - d)
-        {
-            crate::log::note(&format!("the player goes on to \"{next}\""));
-            self.listen.heard.push(next);
+        let heard = |h: &sugar_net::Hit| {
+            let n = crate::listen::plain_title(&h.title);
+            self.listen.heard.iter().any(|x| *x == n)
+        };
+        let fresh: Vec<_> = std::mem::take(&mut self.listen.station).into_iter().filter(|h| !heard(h)).collect();
+        self.listen.station = fresh;
+        if self.listen.station.is_empty() {
+            return;
         }
+        let next = self.listen.station.remove(0);
+        crate::log::note(&format!(
+            "the player goes on to \"{}\" ({} more lined up)",
+            next.title,
+            self.listen.station.len()
+        ));
+        self.listen.heard.push(crate::listen::plain_title(&next.title));
+        self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
+    }
+
+    /// A finger on a row of the player's library or search at `(x, y)`: along it to the right, the row follows
+    /// it to be queued, and the list does not scroll. Says whether the finger goes along.
+    fn listen_row_swipe(&mut self, t: Target, (x, y): (f32, f32)) -> bool {
+        let Some(start) = self.drags.iter().find(|d| d.target == Some(t)).map(|d| d.start) else { return false };
+        let what = match t {
+            Target::Library => {
+                let row = ((start.1 - self.library.y - 30.0 + self.scroll) / self.row_h).floor();
+                match self.shown.get(row.max(0.0) as usize) {
+                    Some(&i) if row >= 0.0 && start.1 > self.library.y + 30.0 => Target::ListenSong(i),
+                    _ => return false,
+                }
+            }
+            t => t,
+        };
+        let went = (x - start.0, y - start.1);
+        let w = match self.listen.row_swipe {
+            Some(w) if w.what == what => self.listen.row_swipe.insert(w),
+            _ => self.listen.row_swipe.insert(crate::listen::RowSwipe { what, dx: 0.0, across: None }),
+        };
+        if w.across.is_none() && went.0.hypot(went.1) > 12.0 {
+            w.across = Some(went.0 > went.1.abs() * 1.3);
+        }
+        if w.across == Some(true) {
+            w.dx = went.0.max(0.0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Puts the song of a swiped row on the queue, after those asked for before it; with nothing lined up on the
+    /// other deck, it goes there at once to come next.
+    fn listen_enqueue(&mut self, what: Target) {
+        use crate::listen::Up;
+        let up = match what {
+            Target::ListenSong(i) | Target::ListenPick(i) => Up::Track(i),
+            Target::ListenOnline(shelf, n) => {
+                let n = usize::from(n);
+                let Some(h) = self.listen.online.songs(shelf).get(n).cloned() else { return };
+                Up::Hit(h, self.listen.online.from(shelf, n))
+            }
+            _ => return,
+        };
+        let name = match &up {
+            Up::Track(i) => self.entries.get(*i as usize).map_or_else(String::new, |e| e.title.to_string()),
+            Up::Hit(h, _) => h.title.clone(),
+        };
+        self.toast = Some((format!("\"{name}\" added to the queue"), std::time::Instant::now()));
+        let Some(live) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else {
+            // Nothing plays: it plays now.
+            return self.listen_up(up, None);
+        };
+        self.listen.up_next.push(up);
+        let other = 1 - live;
+        if self.listen.up_next.len() == 1 && !self.telemetry.decks[other].playing && self.listen_start.is_none() {
+            let up = self.listen.up_next.remove(0);
+            // The radio leaves the song playing be: what follows it is chosen.
+            self.listen.radio_for = self.decks[live].loaded.as_ref().map(|l| entry_key(&l.entry));
+            self.listen_up(up, Some(other));
+        }
+    }
+
+    /// Plays a queued song on `deck`, lined up to come next, or now with no deck given.
+    fn listen_up(&mut self, up: crate::listen::Up, deck: Option<usize>) {
+        use crate::listen::Up;
+        let now = deck.is_none();
+        let d = deck.unwrap_or_else(|| self.listen_deck());
+        self.mix_held[d] = None;
+        match up {
+            Up::Track(i) if now => self.listen_play(i as usize),
+            Up::Track(i) => self.load_deck(d, i as usize),
+            Up::Hit(h, sv) => {
+                if now {
+                    self.listen_settle();
+                    self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+                }
+                self.hub.fetch_hit(&h, sv, d);
+            }
+        }
+    }
+
+    /// Asks online for the genre of each track not yet known, one after another on a thread of its own.
+    fn find_genres(&mut self) {
+        if std::mem::replace(&mut self.genres_asking, true) {
+            return;
+        }
+        let known: std::collections::HashSet<&str> =
+            self.genres.iter().flat_map(|(_, k)| k.iter().map(String::as_str)).collect();
+        let asks: Vec<(String, String, String)> = self.entries[SAMPLES.len()..]
+            .iter()
+            .map(|e| (entry_key(e), e.artist.to_string(), e.title.to_string()))
+            .filter(|(k, ..)| !known.contains(k.as_str()))
+            .collect();
+        if asks.is_empty() {
+            self.genres_asking = false;
+            return;
+        }
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("genres".into()).spawn(move || {
+            for (key, artist, title) in asks {
+                let g = sugar_net::genre::find(&artist, &title);
+                if tx.send((Job::Genre(key, g), None)).is_err() {
+                    return;
+                }
+            }
+            // An empty key says all were asked.
+            let _ = tx.send((Job::Genre(String::new(), None), None));
+        });
+    }
+
+    /// Files a track under its genre and style, kept on disk now and then as they come.
+    fn genre_found(&mut self, key: String, g: Option<sugar_net::genre::Genre>) {
+        if key.is_empty() {
+            self.genres_asking = false;
+            self.genres.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+            return crate::store::save_genres(&self.genres);
+        }
+        let names = match g {
+            Some(g) if g.main == g.style => vec![g.main],
+            Some(g) => vec![g.main, g.style],
+            None => vec![String::new()],
+        };
+        for name in names {
+            match self.genres.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, keys)) => keys.push(key.clone()),
+                None => self.genres.push((name, vec![key.clone()])),
+            }
+        }
+        self.genres_found += 1;
+        if self.genres_found % 20 == 0 {
+            self.genres.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+            crate::store::save_genres(&self.genres);
+        }
+    }
+
+    /// The genre a track was filed under, its style when it has one.
+    pub fn genre_of(&self, key: &str) -> Option<&str> {
+        self.genres
+            .iter()
+            .filter(|(n, k)| !n.is_empty() && k.iter().any(|x| x == key))
+            .map(|(n, _)| n.as_str())
+            .max_by_key(|n| n.len())
+    }
+
+    /// Plays the `n`th song lined up on the station now, the songs before it passed over.
+    fn listen_station(&mut self, n: usize) {
+        if n >= self.listen.station.len() {
+            return;
+        }
+        let hit = self.listen.station.remove(n);
+        self.listen_settle();
+        let d = self.listen_deck();
+        self.mix_held[d] = None;
+        self.listen.heard.push(crate::listen::plain_title(&hit.title));
+        self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
+        self.listen.radio = true;
+        self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+        self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
     }
 
     /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.

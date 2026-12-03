@@ -88,6 +88,15 @@ pub struct Painter {
     scale: f32,
     pub fonts: Fonts,
     pub pictures: crate::Pictures,
+    /// Dark greys are drawn black: on an OLED screen the pixels behind panels go off.
+    pub oled: bool,
+}
+
+/// `c` as black when it is an opaque grey dark enough to be a panel's or the backdrop's.
+fn blackened(c: u32) -> u32 {
+    let [r, g, b, a] = c.to_le_bytes();
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    if a == 0xff && hi <= 0x26 && hi - lo <= 8 { u32::from_le_bytes([0, 0, 0, a]) } else { c }
 }
 
 impl Painter {
@@ -102,6 +111,7 @@ impl Painter {
             scale: 1.0,
             fonts,
             pictures: crate::Pictures::default(),
+            oled: false,
         }
     }
 
@@ -238,6 +248,7 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn outlined(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: u32, border: f32, stroke: u32) {
         let s = self.scale;
+        let fill = if self.oled { blackened(fill) } else { fill };
         self.quads.push(Quad {
             rect: [x * s, y * s, w * s, h * s],
             radius: radius * s,
@@ -263,6 +274,7 @@ impl Painter {
         stroke: u32,
     ) {
         self.outlined(x, y, w, h, radius, top, border, stroke);
+        let bottom = if self.oled { blackened(bottom) } else { bottom };
         self.last().fill2 = bottom | u32::from(bottom == 0);
     }
 

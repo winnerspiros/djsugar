@@ -25,6 +25,7 @@ const LONGEST: u32 = 20 * 60;
 #[derive(Debug)]
 enum Got {
     Chart(Vec<Hit>, Vec<Artist>),
+    Local((String, Vec<Hit>, Vec<Hit>)),
     Artists(String, Vec<Artist>),
     /// For the words, a page from each source asked: which, and the page or nothing when it failed.
     Songs(String, Vec<(usize, Option<crate::hub::Page>)>),
@@ -84,6 +85,9 @@ pub struct Online {
     art: HashMap<String, Option<Art>>,
     pub chart: (Vec<Hit>, Vec<Artist>),
     charted: bool,
+    /// Where the phone is, what is played most there, and what of that came out lately.
+    pub local: (String, Vec<Hit>, Vec<Hit>),
+    local_asked: bool,
     pub found: Found,
     search: Option<Search>,
     /// The pages opened, the one shown last.
@@ -130,6 +134,8 @@ impl Default for Online {
             art: HashMap::new(),
             chart: Default::default(),
             charted: false,
+            local: Default::default(),
+            local_asked: false,
             found: Found::default(),
             search: None,
             pages: Vec::new(),
@@ -176,6 +182,10 @@ impl Online {
                     // Nothing came: asked again the next time the page is shown.
                     self.charted = !songs.is_empty() || !artists.is_empty();
                     self.chart = (songs, artists);
+                }
+                Got::Local(local) => {
+                    self.local_asked = !local.1.is_empty();
+                    self.local = local;
                 }
                 Got::Artists(words, artists) if words == self.found.words => self.found.artists = artists,
                 Got::Songs(words, pages) if words == self.found.words => self.dealt(pages),
@@ -233,6 +243,9 @@ impl Online {
                 let (songs, artists) = catalog::chart().unwrap_or_default();
                 Got::Chart(songs, artists)
             });
+        }
+        if !std::mem::replace(&mut self.local_asked, true) {
+            self.ask(|| Got::Local(catalog::local_chart().unwrap_or_default()));
         }
     }
 
@@ -321,6 +334,8 @@ impl Online {
     pub fn songs(&self, shelf: u8) -> &[Hit] {
         match shelf {
             super::browse::CHART => &self.chart.0,
+            super::browse::LOCAL => &self.local.1,
+            super::browse::NEW => &self.local.2,
             super::browse::FOUND => &self.found.songs,
             super::browse::PAGE => self.page().map_or(&[], |p| &p.top),
             _ => &[],
@@ -331,6 +346,7 @@ impl Online {
     pub fn from(&self, shelf: u8, n: usize) -> Service {
         match shelf {
             super::browse::FOUND => self.found.from.get(n).copied().unwrap_or(Service::Deezer),
+            super::browse::LOCAL | super::browse::NEW => Service::AppleMusic,
             _ => Service::Deezer,
         }
     }
