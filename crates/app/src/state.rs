@@ -1564,20 +1564,26 @@ impl State {
     /// The least time between two frames: short while something on screen moves, long while the screen only
     /// waits on a download or a search, so a waiting phone stays cool.
     pub fn frame_gap(&self) -> std::time::Duration {
-        let moving = self.recorder.is_some()
-            || self.telemetry.decks.iter().any(|d| d.playing)
+        use std::time::Duration;
+        let playing = self.telemetry.decks.iter().any(|d| d.playing);
+        let held = self.recorder.is_some()
             || !self.drags.is_empty()
             || self.settling()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
-        // What moves, the bubbles too, gets every frame the screen has, paced by its refresh.
-        if moving || (self.view == View::Lib && (self.listen.quick() || self.listen.moving())) {
-            return std::time::Duration::ZERO;
+        if self.view != View::Lib {
+            return if held || playing { Duration::ZERO } else { Duration::from_millis(100) };
         }
-        // The music's pictures alone are smooth at sixty a second, and leave the GPU half its time at 120 Hz.
-        if self.view == View::Lib && self.listen_vis && self.telemetry.decks.iter().any(|d| d.playing) {
-            return std::time::Duration::from_millis(16);
+        // What follows a finger gets every frame the screen has; bubbles, sung words and the music's pictures are
+        // smooth at sixty a second, at half the work; a bar that only creeps on with the song needs far fewer.
+        if held || self.listen.quick() {
+            Duration::ZERO
+        } else if self.listen.smooth {
+            Duration::from_millis(16)
+        } else if playing || self.listen.moving() {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(100)
         }
-        std::time::Duration::from_millis(100)
     }
 
     pub fn tick(&mut self) {

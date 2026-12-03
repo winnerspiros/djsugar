@@ -96,6 +96,12 @@ pub struct Player {
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
+    /// Something drawn last frame is smooth at sixty frames a second: bubbles adrift, words sung, the music's pictures.
+    pub smooth: bool,
+    /// The song's cover blurred to a haze for its page to lie on, and the cover it was made from.
+    haze: Option<(u64, crate::state::Art)>,
+    /// The words of the song as laid out, and what for.
+    words_laid: Option<now::Words>,
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
     nav_was: f32,
     /// What is shown from outside the library.
@@ -142,6 +148,9 @@ impl Default for Player {
             artists: (usize::MAX, Vec::new()),
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
+            smooth: false,
+            haze: None,
+            words_laid: None,
             nav_was: 0.0,
             online: online::Online::default(),
             typing: false,
@@ -225,14 +234,13 @@ impl Player {
         self.springs.moving()
             || self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0)
             || self.covers.waiting > 0
-            || self.liquid.moving()
+            || self.smooth
             || self.online.waiting()
             || self.swipe != 0.0
             || self.typed.is_some()
     }
 
-    /// Whether what moves follows a finger or a fling, which wants every frame the screen has; the bubbles'
-    /// drift and a wait on the network do with far fewer.
+    /// Whether what moves follows a finger or a fling, which wants every frame the screen has.
     pub fn quick(&self) -> bool {
         self.springs.moving()
             || self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0)
@@ -247,7 +255,7 @@ impl Player {
             (self.springs.moving(), "springs"),
             (self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0), "a list"),
             (self.covers.waiting > 0, "covers"),
-            (self.liquid.moving(), "bubbles"),
+            (self.smooth, "bubbles or words"),
             (self.online.waiting(), "the catalogue"),
             (self.swipe != 0.0, "the cover slide"),
             (self.typed.is_some(), "typing"),
@@ -402,15 +410,24 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     s.listen.liquid.lean = crate::tilt::lean(shown(s));
     s.listen.liquid.shake = crate::tilt::jolt();
     let lively = live.is_some_and(|d| s.telemetry.decks[d].playing);
-    s.listen.liquid.step(dt, r, lively);
-    if r.w > r.h * 1.05 {
-        // On its side: the song playing on the left, the pages on the right.
+    let side = r.w > r.h * 1.05;
+    let sheet = s.listen.springs.unit(key(K_SHEET, 0), if s.listen.open { 1.0 } else { 0.0 }, GLIDE);
+    let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
+    // The pages, and the bubbles behind them, are drawn only while some of them shows.
+    let under = if side { full < 0.999 } else { sheet < 0.999 };
+    if under {
+        s.listen.liquid.step(dt, r, lively);
+    }
+    let song = side || sheet > 0.001;
+    s.listen.smooth =
+        (under && (lively || s.listen.liquid.moving())) || (song && lively && (s.listen_words || s.listen_vis));
+    if side {
+        // On its side: the song playing on the left, the pages on the right; full screen, the player widens over
+        // the pages, which slide away to the right.
         let half = (r.w * 0.42).clamp(300.0, r.h * 1.1).min(r.w - 280.0).max(r.w * 0.38);
-        // Full screen, the player widens over the pages, which slide away to the right.
-        let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
         let left = half + (r.w - half) * full;
         let right = Rect::new(r.x + left, r.y, r.w - half, r.h);
-        if full < 0.999 {
+        if under {
             pages(p, s, right, live, pal, false);
         }
         let k = s.listen.springs.unit(key(K_QUEUE, 0), if s.listen.queue { 1.0 } else { 0.0 }, GLIDE);
@@ -422,13 +439,12 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         now::playing(p, s, Rect::new(r.x, r.y, left, r.h), live, pal, false);
         return;
     }
-    let k = s.listen.springs.unit(key(K_SHEET, 0), if s.listen.open { 1.0 } else { 0.0 }, GLIDE);
-    if k < 0.999 {
+    if under {
         pages(p, s, r, live, pal, true);
     }
-    if k > 0.001 {
+    if song {
         p.layer();
-        let down = (1.0 - k) * r.h + s.listen.pull.max(0.0);
+        let down = (1.0 - sheet) * r.h + s.listen.pull.max(0.0);
         now::playing(p, s, Rect::new(r.x, r.y + down, r.w, r.h), live, pal, true);
         let q = s.listen.springs.unit(key(K_QUEUE, 0), if s.listen.queue { 1.0 } else { 0.0 }, GLIDE);
         if q > 0.001 {
@@ -436,6 +452,58 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
             now::queue(p, s, r, live, pal, q);
         }
     }
+}
+
+/// `a` as a haze: a few dozen pixels a side, blurred until no shape of the cover is left, only where its colours
+/// lie. Drawn over a whole page it is as smooth as the screen, for the price of any small picture.
+fn hazed(a: &Art) -> Art {
+    const SIDE: usize = 48;
+    const REACH: usize = 5;
+    let from = a.side.max(1);
+    let mut px = vec![[0f32; 3]; SIDE * SIDE];
+    for (i, c) in px.iter_mut().enumerate() {
+        let (x0, y0) = (i % SIDE * from / SIDE, i / SIDE * from / SIDE);
+        let (x1, y1) = (((i % SIDE + 1) * from / SIDE).max(x0 + 1), ((i / SIDE + 1) * from / SIDE).max(y0 + 1));
+        let mut n = 0.0;
+        for y in y0..y1.min(from) {
+            for rgb in &a.rgba[y * from * 4..].as_chunks::<4>().0[x0..x1.min(from)] {
+                for k in 0..3 {
+                    c[k] += f32::from(rgb[k]);
+                }
+                n += 1.0;
+            }
+        }
+        *c = c.map(|v| v / f32::max(n, 1.0));
+    }
+    // A box run over it three times each way is as good as a bell.
+    let mut out = px.clone();
+    for pass in 0..6 {
+        let along = pass % 2 == 0;
+        for (i, o) in out.iter_mut().enumerate() {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let at = if along { x } else { y };
+            let (lo, hi) = (at.saturating_sub(REACH), (at + REACH).min(SIDE - 1));
+            let mut sum = [0f32; 3];
+            for j in lo..=hi {
+                let c = if along { px[y * SIDE + j] } else { px[j * SIDE + x] };
+                for k in 0..3 {
+                    sum[k] += c[k];
+                }
+            }
+            *o = sum.map(|v| v / (hi - lo + 1) as f32);
+        }
+        std::mem::swap(&mut px, &mut out);
+    }
+    // Held under half bright, bright covers too: words and buttons are read on it.
+    let rgba: Vec<u8> = px
+        .iter()
+        .flat_map(|c| {
+            let bright = (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11).max(1.0);
+            let k = (110.0 / bright).min(0.85);
+            [(c[0] * k) as u8, (c[1] * k) as u8, (c[2] * k) as u8, 255]
+        })
+        .collect();
+    Art { key: a.key.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15 | 1, side: SIDE, rgba: rgba.into() }
 }
 
 /// The colours of the song on `live`, each song's giving way to the next's.
@@ -483,32 +551,13 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         let d = r.w.min(r.h) * size;
         p.glow(r.x + r.w * x - d * 0.5, r.y + r.h * y - d * 0.5, d, d, d * 0.5, d * 0.45, colour);
     }
-    // The far ones shift less as the phone leans, which reads as depth. Far films first, for the near lenses to
-    // bend; then every lens in a row, sharing one look behind; then their light.
+    // The far ones shift less as the phone leans, which reads as depth.
     let lean = s.listen.liquid.lean;
-    let seen = |b: &liquid::Bubble| (b.at.0 + lean.0 * (b.z - 0.5) * 14.0, b.at.1 + lean.1 * (b.z - 0.5) * 14.0);
-    let on = |b: &glass::Bead| b.at.0 + b.r > r.x && b.at.0 - b.r < r.x + r.w;
-    let beads: Vec<_> = s
-        .listen
-        .liquid
-        .drawn()
-        .into_iter()
-        .map(|(b, with)| {
-            (
-                glass::Bead { at: seen(&b), r: b.r, z: b.z, wob: b.wob, squash: b.squash },
-                with.map(|o| o.map(|o| (seen(&o), o.r))),
-            )
-        })
-        .filter(|(b, _)| on(b))
-        .collect();
-    for (b, _) in beads.iter().filter(|(b, _)| !b.near()) {
-        glass::light(p, b, lean, pal.lit);
-    }
-    for (b, with) in beads.iter().filter(|(b, _)| b.near()) {
-        glass::lens(p, b, pal.lit, *with);
-    }
-    for (b, _) in beads.iter().filter(|(b, _)| b.near()) {
-        glass::light(p, b, lean, pal.lit);
+    for b in s.listen.liquid.drawn() {
+        let at = (b.at.0 + lean.0 * (b.z - 0.5) * 14.0, b.at.1 + lean.1 * (b.z - 0.5) * 14.0);
+        if at.0 + b.r > r.x && at.0 - b.r < r.x + r.w {
+            glass::bubble(p, &glass::Bead { at, r: b.r, z: b.z, wob: b.wob, squash: b.squash }, lean, pal.lit);
+        }
     }
     let foot = NAV + GAP * 2.0 + if strip { MINI + GAP } else { 0.0 };
     let tab = match s.listen_tab {

@@ -14,8 +14,6 @@ const LARGE: f32 = 58.0;
 const CUT: f32 = 620.0;
 /// How long the bubbles go on by themselves after the last thing that stirred them.
 const AWAKE: f32 = 5.0;
-/// From how far off two bubbles run into one shape, as a part of their sizes together.
-pub const JOIN: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bubble {
@@ -336,34 +334,10 @@ impl Liquid {
         }
     }
 
-    /// The bubbles as they are drawn: each with up to two near enough to run into it, which are then not drawn
-    /// again by themselves.
-    pub fn drawn(&self) -> Vec<(Bubble, [Option<Bubble>; 2])> {
-        // Fixed room on the stack: there are never more than MOST, and this runs every frame.
-        let mut taken = [false; MOST];
-        let mut out = Vec::with_capacity(self.bubbles.len());
-        let mut order: Vec<usize> = (0..self.bubbles.len().min(MOST)).collect();
-        // Far ones first, for the near ones to pass in front.
-        order.sort_by(|&a, &b| self.bubbles[a].z.total_cmp(&self.bubbles[b].z));
-        for n in order {
-            let me = &self.bubbles[n];
-            if std::mem::replace(&mut taken[n], true) {
-                continue;
-            }
-            let mut with = [None; 2];
-            for (m, o) in self.bubbles.iter().enumerate() {
-                let gap = (o.at.0 - me.at.0).hypot(o.at.1 - me.at.1) - o.r - me.r;
-                if !taken[m]
-                    && (o.z - me.z).abs() <= 0.25
-                    && gap < (me.r + o.r) * JOIN
-                    && let Some(free) = with.iter_mut().find(|w| w.is_none())
-                {
-                    *free = Some(*o);
-                    taken[m] = true;
-                }
-            }
-            out.push((*me, with));
-        }
+    /// The bubbles as they are drawn: the far ones first, for the near ones to pass in front.
+    pub fn drawn(&self) -> Vec<Bubble> {
+        let mut out = self.bubbles.clone();
+        out.sort_by(|a, b| a.z.total_cmp(&b.z));
         out
     }
 }

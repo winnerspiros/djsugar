@@ -233,16 +233,15 @@ struct Writer {
     looks: Vec<(usize, NodeId)>,
 }
 
-/// The threads the model runs on, its own: half the cores, four at most, and no more pressing than the thread
-/// that first listens.
+/// The threads the model runs on, its own and never more pressing than the sound or the screen: half the cores,
+/// four at most; a single one while a deck plays or the device runs hot, when the words can wait.
 fn threads() -> RunOptions {
-    static POOL: OnceLock<Arc<ThreadPool>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| {
+    static POOLS: [OnceLock<Arc<ThreadPool>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let gentle = crate::background::playing() || crate::background::heat() >= crate::background::HOT;
+    let pool = POOLS[usize::from(gentle)].get_or_init(|| {
         let most = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 4);
-        let pool = ThreadPool::with_num_threads(most);
-        if crate::background::is_low() {
-            pool.run(|| drop(rayon::broadcast(|_| crate::background::lower_priority())));
-        }
+        let pool = ThreadPool::with_num_threads(if gentle { 1 } else { most });
+        pool.run(|| drop(rayon::broadcast(|_| crate::background::lower_priority())));
         Arc::new(pool)
     });
     RunOptions::default().with_thread_pool(Some(pool.clone()))

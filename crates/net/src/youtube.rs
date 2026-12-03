@@ -544,7 +544,7 @@ impl YouTube {
             };
             // The second client is asked alongside the first: when the first fails or has an advert, its answer
             // is already here. Only the two, so the asks per song stay few.
-            let mut next = asked.first().map(&ask);
+            let mut next = asked.first().map(ask);
             for (i, &(c, signed)) in asked.iter().enumerate() {
                 if let Some((f, ..)) = &held
                     && f.first()
@@ -555,7 +555,7 @@ impl YouTube {
                 }
                 let now = next.take().unwrap_or_else(|| ask(&asked[i]));
                 if i == 0 {
-                    next = asked.get(1).map(&ask);
+                    next = asked.get(1).map(ask);
                 }
                 let formats = match now.join().unwrap_or(Err((Error::Parse("a client's ask crashed"), false))) {
                     Ok(f) => f,

@@ -287,7 +287,9 @@ impl<'w> Renderer<'w> {
         self.queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0]));
     }
 
-    pub fn render(&mut self, painter: &mut Painter, clear: u32) {
+    /// Draws what was painted, and says how long the screen kept it waiting for a picture to draw on.
+    pub fn render(&mut self, painter: &mut Painter, clear: u32) -> std::time::Duration {
+        let began = std::time::Instant::now();
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(f) => Some(f),
@@ -300,18 +302,19 @@ impl<'w> Renderer<'w> {
                     surface.configure(&self.device, config);
                     match surface.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
-                        _ => return,
+                        _ => return began.elapsed(),
                     }
                 }
-                _ => return,
+                _ => return began.elapsed(),
             },
             Target::Offscreen { .. } => None,
         };
         let view = match (&frame, &self.target) {
             (Some(f), _) => f.texture.create_view(&Default::default()),
             (None, Target::Offscreen { view, .. }) => view.clone(),
-            (None, Target::Surface { .. }) => return,
+            (None, Target::Surface { .. }) => return began.elapsed(),
         };
+        let waited = began.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw(&mut encoder, &view, painter, clear);
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
@@ -332,6 +335,7 @@ impl<'w> Renderer<'w> {
         if let Some(f) = frame {
             self.queue.present(f);
         }
+        waited
     }
 
     pub fn read(&self, sink: impl FnOnce(Pixels<'_>)) {

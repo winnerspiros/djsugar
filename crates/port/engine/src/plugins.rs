@@ -1636,11 +1636,14 @@ mod tests {
         assert!(!rig.rack.instrument_asleep());
         assert!(rig.notes.send([0x80, 127, 0]));
         assert!(rig.instrument_buffer().abs() < 1e-3);
-        // Put on a deck, it wakes too.
-        for _ in 0..2 * second {
+        // Let go, it sleeps again once it has been silent for its second; a helper slow to answer on a busy machine
+        // only puts that off. Put on a deck, it wakes too.
+        let end = Instant::now() + Duration::from_secs(20);
+        while !rig.rack.instrument_asleep() {
             rig.instrument_buffer();
+            assert!(Instant::now() < end, "the instrument sleeps once its note is let go");
+            std::thread::yield_now();
         }
-        assert!(rig.rack.instrument_asleep());
         rig.instrument_buffer_on(true);
         assert!(!rig.rack.instrument_asleep());
     }

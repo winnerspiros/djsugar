@@ -109,6 +109,10 @@ fn main() {
         let music = out.join("music");
         std::fs::create_dir_all(&music).expect("music dir");
         tone(&music.join("Shots - Tone.wav"));
+        let words = "[00:00.20]First the quiet comes\n[00:01.60]Then a line that comes around again\n[00:03.00]\
+                     Words light up as they are sung\n[00:04.40]Then a line that comes around again\n[00:05.80]\
+                     A long one that will have to wrap on to a second row of the page\n[00:07.40]And the last";
+        std::fs::write(music.join("Shots - Tone.lrc"), words).expect("words");
         cover(&music.join("cover.png"));
         // Run again with the folder in the library's roots.
         let me = std::env::current_exe().expect("own path");
@@ -626,6 +630,15 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     let sheet = ui.tap("ListenOpen");
     settle(ui, r);
     save(r, &out.join(format!("{name}-lib-now.png")));
+    // The words in place of the cover, then over the music's pictures, then the pictures alone.
+    for (tap, shot) in [("ListenWords", "words"), ("ListenVis", "words-vis"), ("ListenWords", "vis"), ("ListenVis", "")]
+    {
+        ui.tap(tap);
+        if !shot.is_empty() {
+            settle(ui, r);
+            save(r, &out.join(format!("{name}-lib-{shot}.png")));
+        }
+    }
     if ui.tap("ListenQueue") {
         settle(ui, r);
         save(r, &out.join(format!("{name}-lib-next.png")));

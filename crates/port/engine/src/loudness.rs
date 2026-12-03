@@ -134,7 +134,7 @@ fn integrated(blocks: &[f64]) -> Option<f64> {
     let mean_above = |gate: f64| {
         let (sum, n) =
             blocks.iter().filter(|&&p| p > 0.0 && lufs(p) > gate).fold((0.0, 0usize), |(s, n), &p| (s + p, n + 1));
-        (n > 0).then(|| sum / n as f64)
+        (n > 0).then_some(sum / n as f64)
     };
     let ungated = mean_above(-70.0)?;
     Some(lufs(mean_above(lufs(ungated) - 10.0)?))

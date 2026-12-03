@@ -10,7 +10,7 @@ license.workspace = true
 [dependencies]
 realfft = "3.5"
 matrixmultiply = { version = "0.3", features = ["std"] }
-safetensors = "0.7"
+safetensors = "0.8"
 half = "2"
 
 [lints]

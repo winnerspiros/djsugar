@@ -120,10 +120,10 @@ pub fn named(name: &str) -> u32 {
 /// A pane of glass: its shadow on what lies under it, a body the colour of `tint` that lets a little through,
 /// lighter toward the top, and a rim that catches the light. `k` is how much of it is there.
 pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
-    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.7), 0x48), fade(BLACK, 0x40), k);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.6), 0x26), fade(BLACK, 0x30), k);
 }
 
-/// How a bubble `z` deep (1 at the glass) is drawn: whole, where its wobble has it out of round.
+/// A bubble `z` deep (1 at the glass), out of round where its wobble has it.
 #[derive(Clone, Copy, Debug)]
 pub struct Bead {
     pub at: (f32, f32),
@@ -133,75 +133,46 @@ pub struct Bead {
     pub squash: f32,
 }
 
-impl Bead {
-    /// Wide while short, tall while narrow, the glass it holds kept.
-    fn size(&self) -> (f32, f32) {
-        let s = self.wob.sin() * self.squash;
-        (self.r * (1.0 + s), self.r / (1.0 + s))
+/// A soap bubble, sharp and clear: nothing in its middle, a film that thickens to a bright rim, the film's colours
+/// running round it, a window of glare high on the side away from the lean and a fainter one bounced off the far
+/// wall. The far ones are fainter.
+pub fn bubble(p: &mut Painter, b: &Bead, lean: (f32, f32), tint: u32) {
+    let ((x, y), r) = (b.at, b.r);
+    let s = b.wob.sin() * b.squash;
+    let (rw, rh) = (r * (1.0 + s), r / (1.0 + s));
+    let k = 0.4 + 0.6 * b.z;
+    let a = |v: f32| (v * k) as u32;
+    p.disc(x, y, rw.min(rh), fade(tint, a(4.0)), fade(mix(tint, WHITE, 0.7), a(46.0)));
+    p.outlined(x - rw, y - rh, rw * 2.0, rh * 2.0, rw.min(rh), 0, (r * 0.03).max(0.8), fade(WHITE, a(150.0)));
+    let swirl = b.wob * 0.02;
+    let thick = (r * 0.07).max(1.0);
+    for (at, sweep, colour, alpha) in [
+        (0.08, 0.2, tint, 120.0),
+        (0.3, 0.14, rgb(0xff7ad9), 90.0),
+        (0.58, 0.18, rgb(0x7affd4), 80.0),
+        (0.8, 0.12, rgb(0x8fb4ff), 80.0),
+    ] {
+        p.arc(x, y, rw.min(rh) - thick * 0.6, thick, at + swirl, sweep, fade(colour, a(alpha)));
     }
-
-    /// Near enough to be a lens bending what is behind it; farther ones are a film, next to free to draw.
-    pub fn near(&self) -> bool {
-        self.z >= 0.45
-    }
-}
-
-/// The glass of a near bubble and those run into it: asked for one after another, all of them share one look at
-/// what is behind, so draw no light between them.
-pub fn lens(p: &mut Painter, b: &Bead, tint: u32, with: [Option<((f32, f32), f32)>; 2]) {
-    let (rw, rh) = b.size();
-    let shade = fade(BLACK, (0x14 as f32 * (0.35 + 0.65 * b.z)) as u32);
-    p.glass(b.at.0 - rw, b.at.1 - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x05), shade, 1.0);
-    p.lens();
-    for ((ox, oy), or) in with.into_iter().flatten() {
-        p.drop(ox, oy, or, (b.r + or) * super::liquid::JOIN);
-    }
-}
-
-/// A bubble's light: for a far one its film too. A soft window of glare high on the side away from the lean, a hard
-/// glint in it, a faint one bounced off the far wall, and the film's colours swirling round the rim.
-pub fn light(p: &mut Painter, b: &Bead, lean: (f32, f32), tint: u32) {
-    let ((x, y), r, (rw, rh)) = (b.at, b.r, b.size());
-    let k = 0.35 + 0.65 * b.z;
-    if !b.near() {
-        p.rect(x - rw, y - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x02));
-        p.disc(x, y, r, fade(tint, 0x01), fade(WHITE, (0x1c as f32 * k) as u32));
-    }
-    let shine = (0x58 as f32 * k) as u32;
-    let (gx, gy) = (-0.36 - lean.0 * 0.18, -0.4 - lean.1 * 0.18);
-    p.glow(x + gx * rw - r * 0.3, y + gy * rh - r * 0.2, r * 0.6, r * 0.4, r * 0.2, r * 0.18, fade(WHITE, shine / 2));
-    p.disc(x + gx * rw * 0.9, y + gy * rh * 0.9, (r * 0.09).max(1.2), fade(WHITE, shine * 2), fade(WHITE, 0));
-    p.disc(x - gx * rw * 0.7, y - gy * rh * 0.7, r * 0.14, fade(WHITE, shine / 4), fade(WHITE, 0));
-    // Small and far, the film's colours are too fine to see.
-    if r * k > 9.0 {
-        let swirl = b.wob * 0.02;
-        p.arc(x, y, r * 0.92, (r * 0.06).max(1.0), 0.3 + swirl, 0.2, fade(tint, shine / 2));
-        p.arc(x, y, r * 0.92, (r * 0.05).max(1.0), 0.55 + swirl, 0.12, fade(rgb(0xff7ad9), shine / 3));
-        p.arc(x, y, r * 0.92, (r * 0.05).max(1.0), 0.7 + swirl, 0.1, fade(rgb(0x7affd4), shine / 4));
-    }
-}
-
-/// A thinner pane with nothing under it to shade: a chip, a button, a row lit up.
-/// Drawn as liquid glass is lit, with no look behind it: a body clearer toward its foot, a sheen across its top
-/// half, a rim brightest along the top, and the light that crossed it gathered on its lower edge.
-pub fn film(p: &mut Painter, r: Rect, radius: f32, strength: u32, k: f32) {
-    let rim = dim(fade(WHITE, (strength * 2).min(0x70)), k);
-    p.gradient(
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        radius,
-        dim(fade(WHITE, strength + strength / 3), k),
-        dim(fade(WHITE, strength / 2), k),
-        1.0,
-        rim,
+    let (gx, gy) = (-0.4 - lean.0 * 0.18, -0.44 - lean.1 * 0.18);
+    p.glow(
+        x + gx * rw - r * 0.26,
+        y + gy * rh - r * 0.14,
+        r * 0.52,
+        r * 0.28,
+        r * 0.14,
+        r * 0.1,
+        fade(WHITE, a(110.0)),
     );
-    let inset = (r.h * 0.08).clamp(1.0, 3.0);
-    let top = Rect::new(r.x + inset, r.y + inset, r.w - inset * 2.0, r.h * 0.48);
-    p.gradient(top.x, top.y, top.w, top.h, (radius - inset).max(0.0), dim(fade(WHITE, strength), k), 0, 0.0, 0);
-    let foot = Rect::new(r.x + r.w * 0.2, r.y + r.h - inset * 1.4, r.w * 0.6, inset);
-    p.glow(foot.x, foot.y, foot.w, foot.h, foot.h * 0.5, inset * 2.0, dim(fade(WHITE, strength), k));
+    p.disc(x + gx * rw * 1.15, y + gy * rh * 0.7, (r * 0.07).max(1.0), fade(WHITE, a(230.0)), fade(WHITE, 0));
+    p.glow(x - gx * rw - r * 0.16, y - gy * rh - r * 0.08, r * 0.32, r * 0.16, r * 0.08, r * 0.1, fade(WHITE, a(40.0)));
+}
+
+/// A thinner pane with nothing under it to shade: a chip, a button, a row lit up. Clear flat glass: a breath of
+/// white, a hair lighter at the top, inside a fine bright rim.
+pub fn film(p: &mut Painter, r: Rect, radius: f32, strength: u32, k: f32) {
+    let rim = dim(fade(WHITE, (strength * 2 + 0x18).min(0x78)), k);
+    p.gradient(r.x, r.y, r.w, r.h, radius, dim(fade(WHITE, strength), k), dim(fade(WHITE, strength / 2), k), 1.0, rim);
 }
 
 /// `r` scaled about its middle.

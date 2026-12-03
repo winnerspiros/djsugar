@@ -1796,7 +1796,7 @@ mod shared {
             .map_err(|e| e.to_string())?;
         // The shared path queues a deep buffer by default, so a pause is heard late; two bursts keep it close.
         let burst = stream.frames_per_burst();
-        let held = stream.set_buffer_size_in_frames(burst * 2).unwrap_or(-1);
+        let held = stream.set_buffer_size_in_frames(burst * 2).unwrap_or_else(|_| stream.buffer_size_in_frames());
         stream.request_start().map_err(|e| e.to_string())?;
         crate::note(&format!("audio output: the phone's own path, its sound effects on, {held} frames queued"));
         Ok(Stream(stream))

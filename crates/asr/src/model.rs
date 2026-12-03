@@ -720,8 +720,7 @@ impl Decoder {
                 attention(&q, ck, cv, c.heads, c.kv_heads, hd, &|r| past + r + 1, &mut att);
             }
             if cache.once {
-                *ck = Vec::new();
-                *cv = Vec::new();
+                drop((std::mem::take(ck), std::mem::take(cv)));
             }
             l.o.forward(k, &att, rows, &mut y, &mut s);
             add(&mut x, &y);

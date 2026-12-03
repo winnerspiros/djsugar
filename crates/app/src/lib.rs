@@ -56,7 +56,7 @@ pub struct Ui {
     /// The audio callbacks' count, sound made and time taken at the last log line.
     audio_was: [f64; 3],
     /// Time since the last log line spent laying out frames, then handing them to the GPU.
-    frame_work: (std::time::Duration, std::time::Duration),
+    frame_work: [std::time::Duration; 3],
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -185,9 +185,10 @@ impl Ui {
             self.state.settings.on(crate::settings::Opt::Oled) && self.state.view != crate::state::View::Lib;
         sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
         let painted = std::time::Instant::now();
-        renderer.render(&mut self.painter, 0);
-        self.frame_work.0 += painted - began;
-        self.frame_work.1 += painted.elapsed();
+        let waited = renderer.render(&mut self.painter, 0);
+        self.frame_work[0] += painted - began;
+        self.frame_work[1] += painted.elapsed().saturating_sub(waited);
+        self.frame_work[2] += waited;
         // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
         // phone let the clock sink to its slowest while a deck played, and each frame took three times as long.
         self.hint.told(FRAME_TARGET.min(self.frame_gap() / 3), began.elapsed());
@@ -248,12 +249,13 @@ impl Ui {
             self.audio_was = work;
             let frames = self.frames.1.max(1);
             let laid = format!(
-                "each frame {:.2} ms laid out, {:.2} ms handed to the GPU; ",
-                self.frame_work.0.as_secs_f64() * 1e3 / f64::from(frames),
-                self.frame_work.1.as_secs_f64() * 1e3 / f64::from(frames)
+                "each frame {:.2} ms laid out, {:.2} ms handed to the GPU after {:.2} ms waiting for the screen; ",
+                self.frame_work[0].as_secs_f64() * 1e3 / f64::from(frames),
+                self.frame_work[1].as_secs_f64() * 1e3 / f64::from(frames),
+                self.frame_work[2].as_secs_f64() * 1e3 / f64::from(frames)
             );
             self.frame_work = Default::default();
-            // What kept the player at every frame the screen has, as it stood at the note.
+            // What kept the player drawing, as it stood at the note.
             let kept = match self.state.listen.kept_by() {
                 Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),
                 _ => String::new(),
