@@ -120,7 +120,7 @@ pub fn named(name: &str) -> u32 {
 /// A pane of glass: its shadow on what lies under it, a body the colour of `tint` that lets a little through,
 /// lighter toward the top, and a rim that catches the light. `k` is how much of it is there.
 pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
-    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.6), 0x8c), fade(BLACK, 0x66), k);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.7), 0x48), fade(BLACK, 0x40), k);
 }
 
 /// How a bubble `z` deep (1 at the glass) is drawn: whole, where its wobble has it out of round.
@@ -150,8 +150,8 @@ impl Bead {
 /// what is behind, so draw no light between them.
 pub fn lens(p: &mut Painter, b: &Bead, tint: u32, with: [Option<((f32, f32), f32)>; 2]) {
     let (rw, rh) = b.size();
-    let shade = fade(BLACK, (0x30 as f32 * (0.35 + 0.65 * b.z)) as u32);
-    p.glass(b.at.0 - rw, b.at.1 - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x12), shade, 1.0);
+    let shade = fade(BLACK, (0x14 as f32 * (0.35 + 0.65 * b.z)) as u32);
+    p.glass(b.at.0 - rw, b.at.1 - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x05), shade, 1.0);
     p.lens();
     for ((ox, oy), or) in with.into_iter().flatten() {
         p.drop(ox, oy, or, (b.r + or) * super::liquid::JOIN);
@@ -164,10 +164,10 @@ pub fn light(p: &mut Painter, b: &Bead, lean: (f32, f32), tint: u32) {
     let ((x, y), r, (rw, rh)) = (b.at, b.r, b.size());
     let k = 0.35 + 0.65 * b.z;
     if !b.near() {
-        p.rect(x - rw, y - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x06));
-        p.disc(x, y, r, fade(tint, 0x04), fade(WHITE, (0x26 as f32 * k) as u32));
+        p.rect(x - rw, y - rh, rw * 2.0, rh * 2.0, rw.min(rh), fade(tint, 0x02));
+        p.disc(x, y, r, fade(tint, 0x01), fade(WHITE, (0x1c as f32 * k) as u32));
     }
-    let shine = (0x70 as f32 * k) as u32;
+    let shine = (0x58 as f32 * k) as u32;
     let (gx, gy) = (-0.36 - lean.0 * 0.18, -0.4 - lean.1 * 0.18);
     p.glow(x + gx * rw - r * 0.3, y + gy * rh - r * 0.2, r * 0.6, r * 0.4, r * 0.2, r * 0.18, fade(WHITE, shine / 2));
     p.disc(x + gx * rw * 0.9, y + gy * rh * 0.9, (r * 0.09).max(1.2), fade(WHITE, shine * 2), fade(WHITE, 0));
@@ -394,16 +394,21 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
             p.rect(cx - w * 0.5, cy - u * 0.8, w, u * 1.6, w * 0.5, c);
         }
         Mark::Note => {
-            // Two notes beamed, as printed: heads leaning, thin stems, the beam rising to the right.
-            let stem = (u * 0.13).max(1.2);
-            let notes = [(cx - u * 0.52, cy + u * 0.64, cy - u * 0.56), (cx + u * 0.6, cy + u * 0.44, cy - u * 0.8)];
-            for (hx, hy, top) in notes {
-                stroke(p, (hx - u * 0.16, hy + u * 0.07), (hx + u * 0.16, hy - u * 0.07), u * 0.5, c);
-                let sx = hx + u * 0.38 - stem;
-                p.rect(sx, top, stem, hy - top, stem * 0.5, c);
+            // Two notes beamed, clean as a modern glyph: round heads a little wider than tall, straight stems up
+            // from their right sides, and a solid beam with square ends rising to the right.
+            let (hw, hh) = (u * 0.66, u * 0.5);
+            let stem = (u * 0.15).max(1.4);
+            let beam = u * 0.3;
+            let heads = [(cx - u * 0.95, cy + u * 0.42), (cx + u * 0.25, cy + u * 0.22)];
+            let tops = [cy - u * 0.72, cy - u * 0.92];
+            for ((hx, hy), top) in heads.into_iter().zip(tops) {
+                p.rect(hx, hy, hw, hh, hh * 0.5, c);
+                p.rect(hx + hw - stem, top, stem, hy + hh * 0.5 - top, 0.0, c);
             }
-            let (l, r) = (notes[0].0 + u * 0.38 - stem * 0.5, notes[1].0 + u * 0.38 - stem * 0.5);
-            stroke(p, (l, notes[0].2 + u * 0.1), (r, notes[1].2 + u * 0.1), u * 0.24, c);
+            let (l, r) = (heads[0].0 + hw - stem, heads[1].0 + hw);
+            let q = [(l, tops[0]), (r, tops[1]), (r, tops[1] + beam), (l, tops[0] + beam)];
+            tri(p, [q[0], q[1], q[2]], c);
+            tri(p, [q[0], q[2], q[3]], c);
         }
     }
 }

@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::glass::{self, BLACK, FAINT, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mark, mix};
-use super::motion::{BOUNCE, SNAP, key};
+use super::motion::{BOUNCE, SETTLE, SNAP, key};
 use super::{
     INK, K_ART, K_BAR, K_HEART, K_PRESS, K_ROW, K_WORDS, REPEAT_OFF, REPEAT_ONE, SCROLL_QUEUE, blank, cover, press,
     round, touch,
@@ -33,6 +33,18 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let foot = mix(pal.foot, NIGHT, 0.5);
     let colour_at = |y: f32| mix(pal.deep, foot, ((y - r.y) / r.h.max(1.0)).clamp(0.0, 1.0));
     p.gradient(r.x, r.y, r.w, r.h, 0.0, pal.deep, foot, 0.0, 0);
+    // Behind it all the cover itself, blown up past the page and seen through deep frosted glass, so the page
+    // takes on its colours and shapes. One look behind a frame, and only while the page is open.
+    if sheet
+        && let Some(a) = live.and_then(|d| s.decks[d].loaded.as_ref()).and_then(|l| l.big.as_ref().or(l.art.as_ref()))
+    {
+        let side = r.w.max(r.h) * 1.15;
+        a.draw(p, Rect::new(r.x + (r.w - side) * 0.5, r.y + (r.h - side) * 0.5, side, side), 0.0);
+        p.layer();
+        p.glass(r.x, r.y, r.w, r.h, 0.0, fade(mix(pal.deep, NIGHT, 0.6), 0xb8), fade(BLACK, 0), 1.0);
+        p.layer();
+        p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, 0), fade(foot, 0xd0), 0.0, 0);
+    }
     if sheet {
         touch(
             s,
@@ -76,7 +88,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         Rect::new(r.x, r.y, side, side)
     } else {
         // The card draws back a little while the song is paused.
-        let k = s.listen.springs.from(key(K_ART, 0), 1.0, if on || live.is_none() { 1.0 } else { 0.88 }, BOUNCE, 0.001);
+        let k = s.listen.springs.from(key(K_ART, 0), 1.0, if on || live.is_none() { 1.0 } else { 0.94 }, SETTLE, 0.001);
         let y = r.y + top + ((r.h - below - top - side) * 0.4).max(0.0);
         glass::scaled(Rect::new(r.x + (r.w - side) * 0.5, y, side, side), k)
     };
@@ -175,6 +187,19 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if total > 0.0 {
         let k = (gone / total) as f32;
         p.rect(bar.x, by, (bar.w * k).max(thick), thick, thick * 0.5, WHITE);
+        // A knob of light at the head, swelling and glowing under the finger.
+        let (kx, ky) = (bar.x + bar.w * k, bar.y + 12.0);
+        let knob = thick * 0.9 + 2.0;
+        p.glow(
+            kx - knob,
+            ky - knob,
+            knob * 2.0,
+            knob * 2.0,
+            knob,
+            knob * 1.6,
+            fade(pal.lit, if held { 0x90 } else { 0x40 }),
+        );
+        p.disc(kx, ky, knob, WHITE, WHITE);
         if let Some(d) = live {
             touch(s, bar, Target::Overview(d));
         }
@@ -212,7 +237,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let reach = (w * 0.3).min(118.0);
     for (dir, m, t, n) in [(-1.0, Mark::Prev, Target::ListenPrev, 14), (1.0, Mark::Next, Target::ListenNext, 15)] {
         let c = (cx + dir * reach, cy);
-        let size = round(p, s, c, 26.0, 0, key(K_PRESS, n), t);
+        let size = round(p, s, c, 26.0, 0x16, key(K_PRESS, n), t);
         mark(p, m, c, 13.0 * size, TEXT);
     }
     // Under it, a pill of glass: the order songs come in, whether they come round again, a heart, and sleep.

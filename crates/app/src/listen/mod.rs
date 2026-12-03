@@ -23,7 +23,7 @@ use crate::library::{Entry, Source};
 use crate::state::{Art, LISTEN_HOME, LISTEN_LIBRARY, LISTEN_LISTS, LISTEN_SEARCH, State, Target, View};
 use crate::sugar::fade;
 use glass::{Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
-use motion::{BOUNCE, GLIDE, SNAP, Scroll, Springs, key};
+use motion::{GLIDE, SETTLE, SNAP, Scroll, Springs, key};
 pub use pages::LIKED;
 
 /// The glass bar of pages at the foot.
@@ -581,13 +581,13 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     // go, it sinks back into a tinted knob over its page.
     let held = s.tab_held();
     let home = held.map_or(r.x + 6.0 + at as f32 * w, |f| (f - w * 0.5).clamp(r.x + 6.0, r.x + r.w - 6.0 - w));
-    let x = s.listen.springs.px(key(K_NAV, 0), home, BOUNCE);
+    let x = s.listen.springs.px(key(K_NAV, 0), home, SETTLE);
     let was = std::mem::replace(&mut s.listen.nav_was, x);
-    let lift = s.listen.springs.unit(key(K_NAV, 1), if held.is_some() { 1.0 } else { 0.0 }, BOUNCE).clamp(0.0, 1.2);
-    // Moving, it stretches along the way it goes and thins, its glass kept; the faster, the more.
+    let lift = s.listen.springs.unit(key(K_NAV, 1), if held.is_some() { 1.0 } else { 0.0 }, SETTLE).clamp(0.0, 1.2);
+    // Moving, it stretches a touch along the way it goes, its glass kept; held, it grows into the lens.
     let speed = ((x - was) / (w * 0.25)).abs().min(1.0);
-    let (sw, sh) = (1.0 + speed * 0.22 + lift * 0.18, 1.0 / (1.0 + speed * 0.22) + lift * 0.28);
-    let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 4.0);
+    let (sw, sh) = (1.0 + speed * 0.08 + lift * 0.1, 1.0 / (1.0 + speed * 0.08) + lift * 0.22);
+    let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 3.0);
     let (dw, dh) = (w * sw, (r.h - 12.0) * sh);
     let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
     if lift > 0.05 {
@@ -597,24 +597,16 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
             drop.w,
             drop.h,
             drop.h * 0.5,
-            fade(WHITE, 0x08),
-            fade(glass::BLACK, (lift.min(1.0) * 60.0) as u32),
+            fade(WHITE, 0x04),
+            fade(glass::BLACK, (lift.min(1.0) * 40.0) as u32),
             lift.min(1.0),
         );
         p.lens();
     }
+    // At rest a platter of clear glass over its page, its colour barely there.
     let solid = (1.0 - lift).clamp(0.0, 1.0);
-    p.gradient(
-        drop.x,
-        drop.y,
-        drop.w,
-        drop.h,
-        drop.h * 0.5,
-        fade(pal.lit, (0x46 as f32 * solid) as u32),
-        fade(pal.glow, (0x26 as f32 * solid) as u32),
-        1.0,
-        fade(WHITE, 0x30 + (lift.min(1.0) * 40.0) as u32),
-    );
+    p.rect(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, (0x16 as f32 * solid) as u32));
+    glass::film(p, drop, drop.h * 0.5, (0x16 as f32 * solid) as u32 + 0x06, 1.0);
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);
         let on = t == tab;
@@ -674,7 +666,7 @@ fn touch(s: &mut State, r: Rect, t: Target) {
 
 /// How much of its size a thing under a finger keeps: it gives when pressed and springs back.
 fn press(s: &mut State, k: u64, t: Target) -> f32 {
-    let to = if s.pressed(t) { 0.9 } else { 1.0 };
+    let to = if s.pressed(t) { 0.96 } else { 1.0 };
     s.listen.springs.from(k, 1.0, to, SNAP, 0.001)
 }
 
@@ -692,10 +684,11 @@ fn round(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), rad: f32, strengt
 
 /// A song with no cover: a colour of its own, and a note.
 fn blank(p: &mut Painter, r: Rect, radius: f32, name: &str) {
+    // Clear glass with only a breath of its own colour, lit at its rim, and the note etched faintly in it.
     let c = glass::named(name);
-    p.gradient(r.x, r.y, r.w, r.h, radius, mix(c, WHITE, 0.15), mix(c, NIGHT, 0.6), 1.0, fade(WHITE, 0x1c));
-    // Solid: a see-through mark shows its parts where they meet.
-    mark(p, Mark::Note, (r.x + r.w * 0.5, r.y + r.h * 0.5), r.w.min(r.h) * 0.2, mix(c, WHITE, 0.72));
+    p.gradient(r.x, r.y, r.w, r.h, radius, fade(c, 0x22), fade(c, 0x08), 1.0, 0);
+    glass::film(p, r, radius, 0x14, 1.0);
+    mark(p, Mark::Note, (r.x + r.w * 0.5, r.y + r.h * 0.5), r.w.min(r.h) * 0.2, fade(WHITE, 0x8c));
 }
 
 /// The cover of the library's song `i`, or its stand-in until there is one.

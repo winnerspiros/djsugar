@@ -13,6 +13,8 @@ pub const SNAP: Feel = Feel(520.0, 0.9);
 pub const GLIDE: Feel = Feel(210.0, 1.0);
 /// Something that lands with a little bounce.
 pub const BOUNCE: Feel = Feel(330.0, 0.55);
+/// Glass sliding into place: quick, and still with barely a sway.
+pub const SETTLE: Feel = Feel(420.0, 0.86);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spring {
