@@ -106,7 +106,7 @@ pub fn chart() -> Result<(Vec<Hit>, Vec<Artist>)> {
 }
 
 /// What is played most where the phone is, by Apple Music's count there: the country's name, its songs most
-/// played, and those of them out lately (the last [`NEW_DAYS`] days), the newest first.
+/// played, and those of them out lately (the last 60 days), the newest first.
 pub fn local_chart() -> Result<(String, Vec<Hit>, Vec<Hit>)> {
     // Deezer says where a request comes from.
     let here = get("https://api.deezer.com/infos")?;
