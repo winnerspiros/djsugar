@@ -186,7 +186,6 @@ pub enum Mark {
     Home,
     Search,
     Library,
-    Words,
     Clock,
     Close,
     Wave,
@@ -284,12 +283,6 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
                 p.line(at(x, -0.8), at(x, 0.8), w, c);
             }
             p.line(at(0.2, -0.75), at(0.8, 0.8), w, c);
-        }
-        Mark::Words => {
-            p.outlined(cx - u * 0.95, cy - u * 0.85, u * 1.9, u * 1.45, u * 0.38, 0, w, c);
-            tri(p, [at(-0.45, 0.5), at(0.05, 0.5), at(-0.5, 1.0)], c);
-            p.line(at(-0.45, -0.32), at(0.45, -0.32), w * 0.85, c);
-            p.line(at(-0.45, 0.08), at(0.15, 0.08), w * 0.85, c);
         }
         Mark::Clock => {
             p.arc(cx, cy, u * 0.9, w, 0.0, 1.0, c);

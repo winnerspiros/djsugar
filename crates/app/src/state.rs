@@ -347,6 +347,27 @@ pub enum View {
     Stream,
 }
 
+impl View {
+    const ALL: [Self; 6] = [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ctl => "ctl",
+            Self::Dj => "dj",
+            Self::Lib => "lib",
+            Self::Wave => "wave",
+            Self::Fx => "fx",
+            Self::Stream => "stream",
+        }
+    }
+
+    /// The view the app was left on, or the decks the first time.
+    fn last() -> Self {
+        let name = crate::store::load_view().unwrap_or_default();
+        Self::ALL.into_iter().find(|v| v.name() == name).unwrap_or_default()
+    }
+}
+
 /// Layout of the sample picker grid: columns and cell size.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Picker {
@@ -482,6 +503,8 @@ pub enum Carried {
     Suggested(usize),
 }
 /// How long a message stays on screen.
+/// How long after a look through the music folders coming back to the app does not look again.
+const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 pub const TOAST: std::time::Duration = std::time::Duration::from_secs(6);
 
 pub const JUMP_BEATS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
@@ -1007,6 +1030,10 @@ pub struct State {
     pub refresh: Option<std::time::Instant>,
     gap_at: std::time::Instant,
     scans: u32,
+    /// The view last written down, to open on next time.
+    view_kept: View,
+    /// When the last look through the music folders ended.
+    scanned: Option<std::time::Instant>,
     /// Whether a scan was asked for while one was under way.
     scan_again: bool,
     /// The lyrics: how far the reader moved them off the line being sung, how far down they are shown, when
@@ -1263,6 +1290,7 @@ impl State {
             refresh: None,
             gap_at: std::time::Instant::now(),
             scans: 0,
+            scanned: None,
             scan_again: false,
             lyrics_pull: 0.0,
             lyrics_at: 0.0,
@@ -1292,7 +1320,8 @@ impl State {
             listen_played: Vec::new(),
             listen_words: false,
             listen: crate::listen::Player::default(),
-            view: View::Dj,
+            view: View::last(),
+            view_kept: View::last(),
             view_at: None,
             show_fx: false,
             show_samplers: false,
@@ -1504,6 +1533,10 @@ impl State {
     }
 
     pub fn tick(&mut self) {
+        if self.view != self.view_kept {
+            self.view_kept = self.view;
+            crate::store::save_view(self.view.name());
+        }
         let opt =
             if self.view == View::Lib { crate::settings::Opt::ListenPause } else { crate::settings::Opt::VinylStop };
         let how = sugar_engine::Stop::nth(self.settings.get(opt));
@@ -1616,6 +1649,7 @@ impl State {
                 }
                 (Job::Named(path, song), _) => self.name(&path, song),
                 (Job::Scan(found), _) => {
+                    self.scanned = Some(std::time::Instant::now());
                     self.scans = self.scans.saturating_sub(1);
                     self.entries.truncate(SAMPLES.len());
                     self.found = found.len();
@@ -2194,6 +2228,14 @@ impl State {
             });
             let _ = tx.send((job, loaded));
         });
+    }
+
+    /// Looks again on coming back to the app, unless a look ended a short while ago: switching away to answer a
+    /// message adds no music, and each look is seconds of a core.
+    pub fn scan_on_return(&mut self) {
+        if self.scanned.is_none_or(|t| t.elapsed() >= RESCAN_AFTER) {
+            self.scan();
+        }
     }
 
     /// Whether a look through the music folders is under way.

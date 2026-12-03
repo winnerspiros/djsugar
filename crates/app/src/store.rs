@@ -245,6 +245,18 @@ pub fn load_keys() -> Vec<(char, char)> {
     load_lists("keys.tsv").into_iter().filter_map(pair).collect()
 }
 
+/// The view the app was left on, for it to open on again; written as it changes, so a forced close keeps it.
+pub fn save_view(name: &str) {
+    if let Some(d) = dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("view.txt"), name);
+    }
+}
+
+pub fn load_view() -> Option<String> {
+    std::fs::read_to_string(dir()?.join("view.txt")).ok().map(|s| s.trim().to_owned())
+}
+
 /// Tracks got from the streaming services, each a file with its title, artist and service.
 pub fn save_streamed(tracks: &[(String, Vec<String>)]) {
     save_lists("streamed.tsv", tracks);

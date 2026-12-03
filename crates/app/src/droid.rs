@@ -65,7 +65,7 @@ impl Shell {
     fn open(&mut self) {
         let Some(native) = self.app.native_window() else { return };
         if self.started {
-            self.ui.rescan();
+            self.ui.rescan_on_return();
         }
         self.started = true;
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.

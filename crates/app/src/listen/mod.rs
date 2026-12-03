@@ -57,6 +57,7 @@ const K_PALETTE: u32 = 11;
 const K_ROW: u32 = 12;
 const K_FOUND: u32 = 13;
 const K_WHO: u32 = 14;
+const K_WORDS: u32 = 15;
 
 /// The lists that move under a finger: the home page, what plays next, and what the search found.
 pub const SCROLL_HOME: usize = 0;

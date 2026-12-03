@@ -7,7 +7,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::glass::{self, BLACK, FAINT, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mark, mix};
 use super::motion::{BOUNCE, SNAP, key};
 use super::{
-    INK, K_ART, K_BAR, K_HEART, K_PRESS, K_ROW, REPEAT_OFF, REPEAT_ONE, SCROLL_QUEUE, blank, cover, press, round, touch,
+    INK, K_ART, K_BAR, K_HEART, K_PRESS, K_ROW, K_WORDS, REPEAT_OFF, REPEAT_ONE, SCROLL_QUEUE, blank, cover, press,
+    round, touch,
 };
 use crate::library::Source;
 use crate::settings::Opt;
@@ -62,6 +63,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             String::new(),
         ),
     };
+    let has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
     let art = if bleed {
         Rect::new(r.x, r.y, side, side)
     } else {
@@ -91,14 +93,34 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let to = colour_at(art.y + side);
             p.gradient(art.x, art.y + side - melt, art.w, melt + 1.0, 0.0, fade(to, 0), to, 0.0, 0);
         }
-        if s.listen_words {
-            p.rect(art.x, art.y, art.w, art.h, radius, fade(BLACK, 0xb4));
-            let inset = if bleed { 54.0 } else { 6.0 };
-            crate::sugar::lyrics(p, s, Rect::new(art.x + 6.0, art.y + inset, art.w - 12.0, art.h - inset - 6.0));
+        // The words open over the cover as frosted glass in its own colour, and fade back to it when closed.
+        let open = s.listen.springs.from(key(K_WORDS, 0), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
+        if open > 0.01 {
+            let inset = if bleed { 58.0 } else { 0.0 };
+            let pane = Rect::new(art.x, art.y + inset, art.w, art.h - inset);
+            p.glass(
+                pane.x,
+                pane.y,
+                pane.w,
+                pane.h,
+                radius,
+                fade(mix(pal.deep, NIGHT, 0.55), 0xb0),
+                fade(BLACK, 0x50),
+                open,
+            );
+            // Copied while shown: drawing them moves the player's springs, which the deck's song can't be lent across.
+            if let Some(d) = live
+                && let Some(lines) = s.decks[d].loaded.as_ref().map(|l| l.lyrics.lines.clone())
+            {
+                let gone = s.decks[d].seconds(s.telemetry.decks[d].position);
+                sung(p, s, pane, &lines, gone, pal, open);
+            }
         }
     }
     if sheet && live.is_some() {
-        touch(s, Rect { x: art.x - slid, ..art }, Target::ListenCover);
+        // Open, the cover is the words: a tap folds them away again.
+        let t = if s.listen_words { Target::ListenWords } else { Target::ListenCover };
+        touch(s, Rect { x: art.x - slid, ..art }, t);
     }
     if sheet {
         let y = r.y + 30.0;
@@ -121,14 +143,18 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let big = if compact { 19.0 } else { 24.0 };
     p.text_in(x, y + big, w - 58.0, Style::new(big, Weight::Bold, TEXT), &title);
     p.text_in(x, y + big + 23.0, w - 58.0, Style::new(14.5, Weight::Regular, SOFT), &artist);
-    let words = (x + w - 22.0, y + big * 0.5 + 12.0);
-    round(p, s, words, 22.0, if s.listen_words { 0x58 } else { 0x22 }, key(K_PRESS, 12), Target::ListenWords);
-    mark(p, Mark::Words, words, 9.5, if s.listen_words { WHITE } else { SOFT });
     y += big + 34.0;
     if !compact {
-        // The line being sung, when the words are not open in full.
-        if !s.listen_words && !line.is_empty() {
-            p.text_in(x, y + 17.0, w, Style::new(14.0, Weight::Semibold, pal.lit), &line);
+        // The line being sung; a tap on it opens the words in full over the cover, and another folds them away.
+        if !line.is_empty() {
+            let k =
+                1.0 - s.listen.springs.from(key(K_WORDS, 1), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
+            if k > 0.01 {
+                p.text_in(x, y + 17.0, w, Style::new(14.0, Weight::Semibold, dim(pal.lit, k)), &line);
+            }
+        }
+        if has_words {
+            touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::ListenWords);
         }
         y += 30.0;
     }
@@ -234,6 +260,75 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
 
 /// What plays next, as a sheet drawn up over `r`, `k` of the way there: the song playing, then the songs lined
 /// up after it; touched, a song plays now.
+/// The words of the song over its cover: the line being sung large and lit, held a little above the middle and
+/// carried on as the song goes; those sung and to come smaller and dimmer the farther they are. Long lines wrap.
+/// Words with no times are shown from the top, all alike.
+fn sung(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    lines: &[djsugar_engine::lyrics::Line],
+    gone: f64,
+    pal: Palette,
+    open: f32,
+) {
+    let pad = 22.0;
+    let w = r.w - pad * 2.0;
+    if lines.is_empty() || w < 80.0 {
+        centred(p, r, Style::new(15.0, Weight::Semibold, dim(SOFT, open)), "No words for this song");
+        return;
+    }
+    let timed = lines.iter().any(|l| l.start.is_some());
+    let now = if timed { lines.iter().rposition(|l| l.start.is_some_and(|t| t <= gone)) } else { None };
+    let (big, small) = (21.0, 17.0);
+    // Each line's wrapped rows and its height, laid out from 0.
+    let mut tops = Vec::with_capacity(lines.len());
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(lines.len());
+    let mut y = 0.0;
+    for (i, l) in lines.iter().enumerate() {
+        let size = if Some(i) == now { big } else { small };
+        let style = Style::new(size, Weight::Bold, TEXT);
+        let mut wrapped: Vec<String> = Vec::new();
+        for word in l.text.split_whitespace() {
+            match wrapped.last_mut() {
+                Some(row) if p.text_width(style, &format!("{row} {word}")) <= w => {
+                    row.push(' ');
+                    row.push_str(word);
+                }
+                _ => wrapped.push(word.to_owned()),
+            }
+        }
+        tops.push(y);
+        // An empty line is a breath between verses.
+        y += if wrapped.is_empty() { small * 0.8 } else { wrapped.len() as f32 * size * 1.25 + 12.0 };
+        rows.push(wrapped);
+    }
+    // The line sung sits two fifths down; the list glides there as it moves on.
+    let aim = now.map_or(-24.0, |i| tops[i] - r.h * 0.4 + big);
+    let at = s.listen.springs.px(key(K_WORDS, 2), aim, SNAP);
+    let fade_in = 36.0;
+    for (i, wrapped) in rows.iter().enumerate() {
+        let size = if Some(i) == now { big } else { small };
+        let far = now.map_or(0.0, |n| (i as f32 - n as f32).abs());
+        let colour = match now {
+            Some(n) if n == i => WHITE,
+            Some(n) if i < n => dim(TEXT, 0.4),
+            _ => mix(TEXT, pal.lit, 0.25),
+        };
+        let mut row_y = r.y + tops[i] - at;
+        for row in wrapped {
+            row_y += size * 1.25;
+            if row_y < r.y + size || row_y > r.y + r.h - 6.0 {
+                continue;
+            }
+            // Rows fade out toward the pane's top and foot, and the farther from the line sung, the fainter.
+            let edge = ((row_y - r.y - size) / fade_in).min((r.y + r.h - 6.0 - row_y) / fade_in).clamp(0.0, 1.0);
+            let a = open * edge * (1.0 - far * 0.12).max(0.45);
+            p.text_in(r.x + pad, row_y, w, Style::new(size, Weight::Bold, dim(colour, a)), row);
+        }
+    }
+}
+
 pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, k: f32) {
     const ROW: f32 = 58.0;
     const HEAD: f32 = 96.0;

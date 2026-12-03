@@ -334,6 +334,11 @@ impl Ui {
         self.state.scan();
     }
 
+    /// Coming back to the app: looks again unless it looked a short while ago.
+    pub fn rescan_on_return(&mut self) {
+        self.state.scan_on_return();
+    }
+
     /// Looks again when the last look found nothing: the DJ may just have let the app read the music.
     pub fn rescan_if_empty(&mut self) {
         if self.state.found == 0 && !self.state.scanning() {
@@ -453,7 +458,7 @@ pub mod native {
                 return;
             }
             if self.started {
-                self.ui.rescan();
+                self.ui.rescan_on_return();
             }
             self.started = true;
             let attrs = Window::default_attributes()

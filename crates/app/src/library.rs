@@ -288,6 +288,18 @@ pub fn file(path: PathBuf, title: &str, artist: &str, folder: &str) -> Entry {
 const NOT_MUSIC: [&str; 9] =
     ["Android", "Ringtones", "Notifications", "Alarms", "Recordings", "Podcasts", "DCIM", "Pictures", "Screenshots"];
 
+/// Whether a folder is another app's or a program's own files, never music: named as an Android app is
+/// (com.maker.game), a copied Windows install, or marked by the phone's own sign that its media is not to be listed.
+fn not_music(dir: &Path, name: &str) -> bool {
+    let package = name.split('.').count() >= 3
+        && name.split('.').all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        && name.starts_with(|c: char| c.is_ascii_lowercase());
+    package
+        || name.starts_with("Program Files")
+        || name.eq_ignore_ascii_case("Windows")
+        || dir.join(".nomedia").exists()
+}
+
 /// Folders deep with no audio in them or above them that are still looked in: music sits a few folders down
 /// (artist, album, disc); deeper than that without a sound file is an app's or a game's data.
 const DRY: u8 = 5;
@@ -327,7 +339,7 @@ pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<E
             if kind.is_dir() {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
-                if !name.starts_with('.') && !NOT_MUSIC.contains(&&*name) {
+                if !name.starts_with('.') && !NOT_MUSIC.contains(&&*name) && !not_music(&p, &name) {
                     stack.push((p, dry + 1));
                 }
                 continue;
@@ -392,6 +404,17 @@ mod tests {
         assert!(matches(&t, "θέλω"));
         assert!(matches(&t, "telo"));
         assert!(matches(&t, "laika"));
+    }
+
+    #[test]
+    fn other_apps_files_are_not_music() {
+        let at = Path::new("/nowhere");
+        assert!(not_music(at, "com.maniscat2.sm64coopdx"));
+        assert!(not_music(at, "Program Files (x86)"));
+        assert!(!not_music(at, "Music"));
+        assert!(!not_music(at, "Mr. Kitty"));
+        assert!(!not_music(at, "2024.01.05"));
+        assert!(!not_music(at, "vol.1.flac rips"));
     }
 
     #[test]
