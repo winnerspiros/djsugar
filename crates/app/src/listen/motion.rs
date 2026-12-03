@@ -115,7 +115,8 @@ impl Springs {
     }
 }
 
-/// A list's place: dragged, flung, and sprung back from past its ends.
+/// A list's place: dragged, flung to glide on and slow to a stop, and sprung back from past its ends. Flung again
+/// while still gliding the same way, it goes on faster.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Scroll {
     pub at: f32,
@@ -124,12 +125,27 @@ pub struct Scroll {
     pub max: f32,
     held: bool,
     moved: Option<Instant>,
+    /// The speed it was gliding at when the finger came down, for a fling after it to build on.
+    gliding: f32,
+    /// When it last moved, for its bar to fade after.
+    stirred: Option<Instant>,
 }
+
+/// The fastest a list glides, in points a second.
+const FASTEST: f32 = 16_000.0;
+/// How quickly a glide slows: a fling of a page a tenth of a second goes on about a second.
+const FRICTION: f32 = 1.6;
+/// How long a list's bar stays after it stops.
+const BAR_STAYS: f32 = 0.9;
 
 impl Scroll {
     /// Moves with a finger that went `d` along the list. Past an end it follows at a third.
     pub fn drag(&mut self, d: f32) {
         let now = Instant::now();
+        if !self.held {
+            self.gliding = self.vel;
+            self.vel = 0.0;
+        }
         let past = self.at < 0.0 || self.at > self.max;
         let step = if past { d / 3.0 } else { d };
         self.at -= step;
@@ -138,10 +154,12 @@ impl Scroll {
             self.vel += (-step / dt - self.vel) * 0.5;
         }
         self.moved = Some(now);
+        self.stirred = Some(now);
         self.held = true;
     }
 
-    /// The finger lifts: the list keeps the speed it had, unless it had come to rest under the finger.
+    /// The finger lifts: the list keeps the speed it had, and what it was gliding at before if the same way,
+    /// unless it had come to rest under the finger.
     pub fn release(&mut self) {
         if !self.held {
             return;
@@ -149,8 +167,11 @@ impl Scroll {
         self.held = false;
         if self.moved.is_none_or(|t| t.elapsed().as_millis() > 90) {
             self.vel = 0.0;
+        } else if self.gliding * self.vel > 0.0 {
+            self.vel += self.gliding * 0.9;
         }
-        self.vel = self.vel.clamp(-6000.0, 6000.0);
+        self.gliding = 0.0;
+        self.vel = self.vel.clamp(-FASTEST, FASTEST);
         self.moved = None;
     }
 
@@ -158,9 +179,18 @@ impl Scroll {
     pub fn nudge(&mut self, d: f32) {
         self.at = (self.at + d).clamp(0.0, self.max.max(0.0));
         self.vel = 0.0;
+        self.stirred = Some(Instant::now());
     }
 
-    /// A frame of going on: slowing, and pulled back from past an end.
+    /// Straight to `k` of the way down, 0 to 1, as its bar is dragged.
+    pub fn place(&mut self, k: f32) {
+        self.at = k.clamp(0.0, 1.0) * self.max.max(0.0);
+        self.vel = 0.0;
+        self.stirred = Some(Instant::now());
+    }
+
+    /// A frame of going on: gliding and slowing, and pulled back from past an end, running a little way past it
+    /// first if it was gliding fast.
     pub fn step(&mut self, dt: f32) {
         if self.held {
             return;
@@ -168,22 +198,37 @@ impl Scroll {
         let max = self.max.max(0.0);
         let home = self.at.clamp(0.0, max);
         if home != self.at {
-            self.vel = 0.0;
-            self.at += (home - self.at) * (1.0 - (-dt * 14.0).exp());
-            if (self.at - home).abs() < 0.5 {
+            // A spring back to the end, damped so as not to swing out again.
+            self.vel += (home - self.at) * 180.0 * dt;
+            self.vel *= (-dt * 22.0).exp();
+            self.at += self.vel * dt;
+            if (self.at - home).abs() < 0.5 && self.vel.abs() < 30.0 {
                 self.at = home;
+                self.vel = 0.0;
             }
         } else if self.vel != 0.0 {
             self.at += self.vel * dt;
-            self.vel *= (-dt * 3.2).exp();
-            if self.vel.abs() < 8.0 {
+            self.vel *= (-dt * FRICTION).exp();
+            if self.vel.abs() < 12.0 {
                 self.vel = 0.0;
             }
+        }
+        if self.vel != 0.0 {
+            self.stirred = Some(Instant::now());
         }
     }
 
     pub fn moving(&self) -> bool {
         !self.held && (self.vel != 0.0 || self.at < 0.0 || self.at > self.max.max(0.0))
+    }
+
+    /// How much of its bar shows, 1 while it moves down to 0 a little after it stops.
+    pub fn bar(&self) -> f32 {
+        if self.held {
+            return 1.0;
+        }
+        self.stirred
+            .map_or(0.0, |t| (1.0 - (t.elapsed().as_secs_f32() - BAR_STAYS * 0.5) / (BAR_STAYS * 0.5)).clamp(0.0, 1.0))
     }
 }
 
@@ -213,6 +258,25 @@ mod tests {
             s.step(0.0, 0.016, GLIDE, 0.001);
         }
         assert_eq!(s.at, 0.0);
+    }
+
+    #[test]
+    fn a_second_fling_the_same_way_goes_faster() {
+        let fling = |l: &mut Scroll| {
+            l.moved = None;
+            for _ in 0..4 {
+                l.drag(-40.0);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            l.release();
+        };
+        let mut l = Scroll { max: 1e6, ..Scroll::default() };
+        fling(&mut l);
+        let once = l.vel;
+        assert!(once > 0.0);
+        l.step(0.016);
+        fling(&mut l);
+        assert!(l.vel > once * 1.4, "{} then {}", once, l.vel);
     }
 
     #[test]

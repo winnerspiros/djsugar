@@ -113,6 +113,10 @@ const BEND_SMOOTH: f64 = 0.15;
 const NEEDLE_FADE: f64 = 0.02;
 /// How long a deck paused with vinyl stop on takes to wind down.
 const WIND_SECONDS: f64 = 0.25;
+/// How long a deck paused with fade stop on takes to fall silent, playing on at its speed meanwhile; and how long
+/// it takes to come back in when played again.
+const FADE_OUT_SECONDS: f64 = 0.6;
+const FADE_IN_SECONDS: f64 = 0.25;
 /// Track seconds one rim tick moves a paused deck by.
 const BEND_PAUSED_SECONDS: f64 = 0.008;
 /// How long a clip lights a PeakIndicator, in seconds.
@@ -246,6 +250,8 @@ struct Deck {
     wind: f64,
     wind_speed: f64,
     wind_at: f64,
+    /// Fade stop: how loud the deck is heard for a pause or a start, 0 to 1.
+    swell: f64,
     cue_edge: Edge,
     cup_edge: Edge,
     zero_edge: Edge,
@@ -1107,7 +1113,12 @@ impl Deck {
             || self.c.rate_search.get() != 0.0;
         let jumped = (self.pos - self.wind_at).abs() > self.source_rate() * 0.25;
         self.wind_at = self.pos;
-        if self.c.play.get_bool() || hand || self.audio.is_none() || !self.c.vinyl_stop.get_bool() {
+        let fade = self.c.fade_stop.get_bool();
+        let playing = self.c.play.get_bool();
+        if playing || hand || self.audio.is_none() || !(fade || self.c.vinyl_stop.get_bool()) {
+            if playing && !self.was_playing && fade && self.wind == 0.0 {
+                self.swell = 0.0;
+            }
             self.wind = 0.0;
         } else if self.was_playing && self.velocity > 0.0 {
             self.wind = 1.0;
@@ -1115,6 +1126,13 @@ impl Deck {
         } else if jumped {
             self.wind = 0.0;
         }
+        if fade && self.wind > 0.0 {
+            self.wind = (self.wind - dt / FADE_OUT_SECONDS).max(0.0);
+            // Eased out, so the end is not heard as a step.
+            self.swell = self.wind * self.wind * (3.0 - 2.0 * self.wind);
+            return if self.wind > 0.0 { self.wind_speed } else { 0.0 };
+        }
+        self.swell = (self.swell + dt / FADE_IN_SECONDS).min(1.0);
         self.wind = (self.wind - dt / WIND_SECONDS).max(0.0);
         self.wind_speed * self.wind
     }
@@ -1797,6 +1815,7 @@ impl Engine {
             wind: 0.0,
             wind_speed: 0.0,
             wind_at: 0.0,
+            swell: 1.0,
             cue_edge: Edge::default(),
             cup_edge: Edge::default(),
             zero_edge: Edge::default(),
@@ -3385,7 +3404,7 @@ impl Engine {
                 eq_from: d.eq_gains,
                 eq_to,
                 // A fast jog search plays silently; the ramp avoids clicks.
-                pre: (d.pregain, if d.search_quiet > 0.0 { 0.0 } else { pregain * auto_gain }),
+                pre: (d.pregain, if d.search_quiet > 0.0 { 0.0 } else { pregain * auto_gain * d.swell as f32 }),
                 live_trim: (d.live_trim, 10f32.powf(d.c.live_trim.get() as f32 / 20.0)),
                 live_pan: (d.live_pan, d.c.live_pan.get() as f32),
                 quick: (d.quick, if d.c.quick_enabled.get_bool() && !external { 1.0 } else { 0.0 }),
@@ -5265,6 +5284,34 @@ mod tests {
         run(&mut engine, 0.05);
         assert!(phase_gap(&engine) < 0.01, "{}", phase_gap(&engine));
         assert!((c("[Channel2]", "bpm").get() - 124.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn fade_stop_plays_on_quietly_then_stops() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(124.0, 30.0));
+        run(&mut engine, 0.02);
+        let c = |k: &str| reg.get("[Channel1]", k).unwrap();
+        c("fade_stop").set_bool(true);
+        c("play").set_bool(true);
+        run(&mut engine, 1.0);
+        let paused = engine.decks[0].seconds();
+        c("play").set_bool(false);
+        run(&mut engine, 0.3);
+        // Still going at full speed, only quieter.
+        let coast = engine.decks[0].seconds() - paused;
+        assert!((0.25..0.35).contains(&coast), "coasted {coast}");
+        assert!(engine.decks[0].swell < 0.9 && engine.decks[0].swell > 0.05, "{}", engine.decks[0].swell);
+        run(&mut engine, 0.5);
+        let stopped = engine.decks[0].seconds();
+        run(&mut engine, 0.2);
+        assert_eq!(engine.decks[0].seconds(), stopped);
+        // Played again, it comes back in.
+        c("play").set_bool(true);
+        run(&mut engine, 0.05);
+        assert!(engine.decks[0].swell < 0.5);
+        run(&mut engine, 0.4);
+        assert_eq!(engine.decks[0].swell, 1.0);
     }
 
     #[test]

@@ -23,6 +23,21 @@ pub enum Curve {
     Cut(f32),
 }
 
+/// How a deck stops when paused: dead at once, slowing to a stop as a record does, or playing on as it fades out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Dead,
+    Vinyl,
+    Fade,
+}
+
+impl Stop {
+    /// The way numbered as the settings keep it, any other number being the last.
+    pub fn nth(n: u8) -> Self {
+        [Self::Dead, Self::Vinyl, Self::Fade][usize::from(n).min(2)]
+    }
+}
+
 #[derive(Debug)]
 pub enum Command {
     Load(usize, Arc<Track>),
@@ -46,8 +61,8 @@ pub enum Command {
     Slip(usize, bool),
     /// A hand on the platter turning the record at this many times normal speed; `None` lets go.
     Scratch(usize, Option<f64>),
-    /// Pausing slows the decks to a stop as a record does.
-    VinylStop(bool),
+    /// How the decks stop when paused.
+    Pausing(Stop),
     /// One of a deck's stems (drums, bass, the rest, vocals) heard or not.
     Stem(usize, usize, bool),
     Key(usize, f32),

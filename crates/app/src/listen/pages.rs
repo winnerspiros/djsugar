@@ -3,7 +3,7 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
-use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf, TUBE};
+use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
 use super::glass::{self, BLACK, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{BOUNCE, SNAP, key};
 use super::{INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_SEARCH, backdrop, cover, press, round, touch};
@@ -73,7 +73,19 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         n => format!(" \u{b7} {n} lists"),
     };
     p.text(x, y + 58.0, Style::new(14.5, Weight::Regular, SOFT), &format!("{songs}{lists}"));
-    let find = (x + w - 24.0, y + 30.0);
+    // The way to the decks and the app's menu, when no bar over the player has them.
+    let mut cx = x + w - 24.0;
+    if r.y < 1.0 {
+        let menu = (cx, y + 30.0);
+        round(p, s, menu, 24.0, 0x20, key(K_PRESS, 44), Target::AppMenu);
+        mark(p, Mark::More, menu, 9.5, TEXT);
+        cx -= 56.0;
+        let decks = (cx, y + 30.0);
+        round(p, s, decks, 24.0, 0x20, key(K_PRESS, 45), Target::View(crate::state::View::Dj));
+        mark(p, Mark::Wave, decks, 9.5, TEXT);
+        cx -= 56.0;
+    }
+    let find = (cx, y + 30.0);
     round(p, s, find, 24.0, 0x20, key(K_PRESS, 40), Target::ListenTab(LISTEN_SEARCH));
     mark(p, Mark::Search, find, 9.5, TEXT);
     y += 80.0;
@@ -339,23 +351,28 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         }
         let words = s.listen.words.trim().to_owned();
         let shelf = Shelf { of: FOUND, most: 6, seen: (r.y + HEAD - 20.0, r.y + r.h), low };
-        if !s.listen.online.found_all(&words) {
+        let f = &s.listen.online.found;
+        let (asked, artists, songs) = (f.words == words, !f.artists.is_empty(), !f.songs.is_empty());
+        let (getting, more, any) = (f.getting, f.more(), f.any);
+        if asked && artists {
+            y = browse::head(p, x, y, "Artists");
+            y = browse::avatars(p, s, Rect::new(x, y, w, 0.0), shelf) + 8.0;
+        }
+        if asked && songs {
+            y = browse::head(p, x, y, "Songs");
+            y = browse::rows(p, s, Rect::new(x, y, w, 0.0), Shelf { most: usize::MAX, ..shelf }, pal.lit) + 8.0;
+        }
+        // The list goes on as far as any service has more: the next pages are asked for as its end comes near.
+        if asked && more && y < r.y + r.h * 2.5 {
+            s.listen.online.more();
+        }
+        if !asked || getting {
             let dots = ".".repeat(1 + (s.listen.springs.clock * 3.0) as usize % 3);
             p.text(x, y + 22.0, Style::new(14.5, Weight::Regular, SOFT), &format!("Looking{dots}"));
             y += 40.0;
-        } else {
-            if !s.listen.online.found.2.is_empty() {
-                y = browse::head(p, x, y, "Artists");
-                y = browse::avatars(p, s, Rect::new(x, y, w, 0.0), shelf) + 8.0;
-            }
-            if !s.listen.online.found.1.is_empty() {
-                y = browse::head(p, x, y, "Songs");
-                y = browse::rows(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 25, ..shelf }, pal.lit) + 18.0;
-            }
-        }
-        if s.hub.found_for == words && !s.hub.found.is_empty() {
-            y = browse::head(p, x, y, "On YouTube");
-            y = browse::rows(p, s, Rect::new(x, y, w, 0.0), Shelf { of: TUBE, most: 24, ..shelf }, pal.lit);
+        } else if any && !songs && !artists {
+            p.text(x, y + 22.0, Style::new(14.5, Weight::Regular, SOFT), "Nothing found online for that.");
+            y += 40.0;
         }
     }
     s.listen.scroll[SCROLL_SEARCH].max = (y - top + HEAD + foot + 12.0 - r.h).max(0.0);

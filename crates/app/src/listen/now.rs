@@ -70,6 +70,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         let y = r.y + top + ((r.h - below - top - side) * 0.4).max(0.0);
         glass::scaled(Rect::new(r.x + (r.w - side) * 0.5, y, side, side), k)
     };
+    // Slid by a finger, the cover goes with it and fades toward the edge.
+    let slid = s.listen.swipe;
+    let art = Rect { x: art.x + slid, ..art };
     let radius = if bleed { 0.0 } else { 18.0 };
     if side >= 48.0 {
         if !bleed {
@@ -93,6 +96,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let inset = if bleed { 54.0 } else { 6.0 };
             crate::sugar::lyrics(p, s, Rect::new(art.x + 6.0, art.y + inset, art.w - 12.0, art.h - inset - 6.0));
         }
+    }
+    if sheet && live.is_some() {
+        touch(s, Rect { x: art.x - slid, ..art }, Target::ListenCover);
     }
     if sheet {
         let y = r.y + 30.0;

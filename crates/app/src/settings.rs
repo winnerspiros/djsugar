@@ -48,6 +48,7 @@ pub enum Opt {
     VinylStop,
     Stems,
     LyricsByEar,
+    ListenPause,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -97,7 +98,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 43] = [
+pub const OPTIONS: [Spec; 44] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -422,9 +423,9 @@ pub const OPTIONS: [Spec; 43] = [
     Spec {
         opt: Opt::VinylStop,
         key: "vinyl_stop",
-        title: "Vinyl stop",
-        detail: "Pausing slows the track to a stop as a record does, instead of stopping it dead.",
-        kind: Kind::Switch,
+        title: "Pause",
+        detail: "How a track stops when paused: dead at once, slowing to a stop as a record does, or playing on as it fades out (and fading back in when played).",
+        kind: Kind::Segmented(&PAUSES),
         default: 1,
     },
     Spec {
@@ -443,7 +444,18 @@ pub const OPTIONS: [Spec; 43] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::ListenPause,
+        key: "listen_pause",
+        title: "Pause in Listen",
+        detail: "How a song stops when paused in Listen: dead at once, slowing as a record does, or fading out.",
+        kind: Kind::Segmented(&PAUSES),
+        default: 2,
+    },
 ];
+
+/// The ways a track can stop when paused, as [`sugar_engine::Stop`] numbers them.
+const PAUSES: [&str; 3] = ["Instant", "Vinyl", "Fade"];
 
 pub fn spec(o: Opt) -> &'static Spec {
     &OPTIONS[OPTIONS.iter().position(|s| s.opt == o).unwrap_or(0)]
@@ -574,6 +586,7 @@ pub fn page(
             Row::Opt(Opt::ResetGain),
             Row::Heading("LISTEN"),
             Row::Opt(Opt::ListenMix),
+            Row::Opt(Opt::ListenPause),
         ],
         2 => vec![
             Row::Heading("CROSSFADER"),

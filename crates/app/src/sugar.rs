@@ -219,6 +219,9 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let wide = w >= 1100.0;
     let bar = if wide {
         TOP_BAR
+    } else if s.view == View::Lib && tall {
+        // Upright the player has the whole screen: its home has the way back to the decks.
+        0.0
     } else if s.view == View::Lib {
         // The player keeps the modes alone above it; its own pages search and play.
         TOOLBAR
@@ -233,7 +236,9 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         let r = Rect::new(0.0, bar, w, h - bar - FOOTER);
         if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r, tall) }
     } else {
-        toolbar(p, s, Rect::new(0.0, 0.0, w, bar));
+        if bar > 0.0 {
+            toolbar(p, s, Rect::new(0.0, 0.0, w, bar));
+        }
         views(p, s, Rect::new(0.0, bar, w, h - bar), tall);
     }
     if let Some(t) = s.view_at {

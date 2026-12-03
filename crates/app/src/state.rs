@@ -288,6 +288,8 @@ pub enum Target {
     ListenClose,
     /// That page itself: pulled down far enough, it closes.
     ListenSheet,
+    /// The cover on the open page: slid along for the next song or the one before, or pulled down to close.
+    ListenCover,
     /// Opens or closes what plays next.
     ListenQueue,
     /// Songs in a shuffled order or the list's own; whether they come round again; a heart for the song playing;
@@ -310,6 +312,10 @@ pub enum Target {
     ListenWho(u8, u16),
     ListenBack,
     ListenFollow,
+    /// One of the records on the artist's page shown, to open its own.
+    ListenAlbum(u16),
+    /// The bar at the side of one of the player's lists, dragged to go straight to a place in it.
+    ListenBar(u8),
     /// The player's search: where its words are typed, and what clears them.
     ListenField,
     ListenWipe,
@@ -1016,6 +1022,8 @@ pub struct State {
     keys_asked: bool,
     /// The app's and the streaming page's last messages, to show each new one once.
     last_msgs: [String; 2],
+    /// How the decks were last told to stop when paused: Listen's way there, the DJ's elsewhere.
+    pausing: Option<sugar_engine::Stop>,
     pub out_rate: u32,
     pub auto: Option<Auto>,
     /// Listen's page, by [`Target::ListenTab`]'s numbering.
@@ -1273,6 +1281,7 @@ impl State {
             awake: false,
             mini: false,
             last_msgs: Default::default(),
+            pausing: None,
             out_rate,
             auto: None,
             listen_tab: 0,
@@ -1364,7 +1373,6 @@ impl State {
         s.side_tab = panel.saturating_sub(1).min(crate::sugar::SIDE_TABS.len() as u8 - 1);
         s.send_curve();
         s.send_phones();
-        s.send(Command::VinylStop(s.settings.on(crate::settings::Opt::VinylStop)));
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
@@ -1493,6 +1501,13 @@ impl State {
     }
 
     pub fn tick(&mut self) {
+        let opt =
+            if self.view == View::Lib { crate::settings::Opt::ListenPause } else { crate::settings::Opt::VinylStop };
+        let how = sugar_engine::Stop::nth(self.settings.get(opt));
+        if self.pausing != Some(how) {
+            self.pausing = Some(how);
+            self.send(Command::Pausing(how));
+        }
         if self.take.as_ref().is_some_and(|t| self.picker.is_none() || t.seconds() >= djsugar_engine::capture::LONGEST)
         {
             self.sound_rec();
@@ -1509,9 +1524,11 @@ impl State {
             self.toast = Some((msg, std::time::Instant::now()));
         }
         let now = [self.status.clone().unwrap_or_default(), self.hub.status.clone()];
-        for (msg, last) in now.into_iter().zip(&mut self.last_msgs) {
+        for (n, (msg, last)) in now.into_iter().zip(&mut self.last_msgs).enumerate() {
             if msg != *last {
-                if !msg.is_empty() {
+                // The player tells of what it gets itself, and has no decks to name.
+                let quiet = n == 1 && self.view == View::Lib && msg.contains(" deck ");
+                if !msg.is_empty() && !quiet {
                     crate::diag(&msg);
                     self.toast = Some((msg.clone(), std::time::Instant::now()));
                 }
@@ -2698,7 +2715,11 @@ impl State {
             if std::mem::take(&mut self.listen.queue) || std::mem::take(&mut self.listen.open) {
                 return true;
             }
-            return self.listen.online.page.take().is_some();
+            if self.listen.online.page().is_none() {
+                return false;
+            }
+            self.listen_back();
+            return true;
         }
         open
     }
@@ -3293,7 +3314,6 @@ impl State {
             }
             Opt::FaderOn | Opt::FaderCurve | Opt::CutIn => self.send_curve(),
             Opt::CueMix | Opt::SplitCue | Opt::Ducking | Opt::DuckDepth => self.send_phones(),
-            Opt::VinylStop => self.send(Command::VinylStop(v != 0)),
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
@@ -3935,12 +3955,12 @@ impl State {
             Target::MixSkip => self.mix_skip(),
             Target::ListenTab(n) => {
                 self.listen_tab = n;
-                self.listen.online.page = None;
+                self.listen.online.pages.clear();
             }
-            Target::ListenBack => self.listen.online.page = None,
+            Target::ListenBack => self.listen_back(),
             Target::ListenFollow => self.listen.online.follow(),
             Target::ListenWipe => self.listen.type_words(String::clear),
-            Target::ListenPrev => self.listen_prev(),
+            Target::ListenPrev => self.listen_prev(false),
             Target::ListenToggle => self.listen_toggle(),
             Target::ListenNext => self.listen_next(),
             Target::ListenAll => {
@@ -4628,7 +4648,11 @@ impl State {
             self.pref_tap(t);
         }
         if self.drags.is_empty() {
-            self.listen.release();
+            match self.listen.release() {
+                -1 => self.listen_next(),
+                1 => self.listen_prev(true),
+                _ => {}
+            }
         }
         match d.target {
             Some(Target::ListenSong(i)) if !d.moved => self.listen_play(i as usize),
@@ -4639,9 +4663,15 @@ impl State {
             Some(Target::ListenOnline(shelf, n)) if !d.moved => self.listen_online(shelf, usize::from(n)),
             Some(Target::ListenWho(shelf, n)) if !d.moved => {
                 if let Some(who) = self.listen.online.artists(shelf).get(usize::from(n)).cloned() {
-                    self.listen.online.open(who);
+                    let from = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
+                    self.listen.online.open(who, from);
                     self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
                 }
+            }
+            Some(Target::ListenAlbum(n)) if !d.moved => {
+                let from = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
+                self.listen.online.open_album(usize::from(n), from);
+                self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             }
             // A tap on the bare page leaves a bubble there.
             Some(Target::ListenScroll(_)) if !d.moved => self.listen.liquid.blow(d.start),
@@ -4888,14 +4918,24 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
+            Target::ListenCover => {
+                let start = self.drags.iter().find(|d| d.target == Some(t)).map_or((x, y), |d| d.start);
+                self.listen.slide(delta, (x - start.0, y - start.1));
+            }
             Target::ListenScroll(n) => {
                 self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_ARTIST)].drag(delta.1);
+            }
+            Target::ListenBar(n) => {
+                let n = usize::from(n).min(crate::listen::SCROLL_ARTIST);
+                let a = self.listen.areas[n];
+                self.listen.scroll[n].place((y - a.y - 70.0) / (a.h - 140.0).max(1.0));
             }
             Target::ListenSong(_)
             | Target::ListenArtist(_)
             | Target::ListenPick(_)
             | Target::ListenOnline(..)
-            | Target::ListenWho(..) => {
+            | Target::ListenWho(..)
+            | Target::ListenAlbum(_) => {
                 let n = self.listen_list();
                 self.listen.scroll[n].drag(delta.1);
             }
@@ -5069,11 +5109,8 @@ impl State {
 
     /// Gets the `n`th song the player's search found online and plays it once it is here, songs like it after.
     fn listen_online(&mut self, shelf: u8, n: usize) {
-        let (hit, from) = match shelf {
-            crate::listen::TUBE => (self.hub.found.get(n), crate::hub::Service::YouTube),
-            _ => (self.listen.online.songs(shelf).get(n), crate::hub::Service::Deezer),
-        };
-        let Some(hit) = hit.cloned() else { return };
+        let Some(hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
+        let from = self.listen.online.from(shelf, n);
         self.listen_settle();
         let d = self.listen_deck();
         self.mix_held[d] = None;
@@ -5355,15 +5392,22 @@ impl State {
         self.toast = Some((said, now));
     }
 
+    /// Goes back from the artist's or album's page shown, to where the one under it was left.
+    fn listen_back(&mut self) {
+        let at = self.listen.online.back().unwrap_or_default();
+        self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+        self.listen.scroll[crate::listen::SCROLL_ARTIST].at = at;
+    }
+
     /// Asks everywhere for the words in the player's search.
     fn listen_find(&mut self) {
-        self.listen.online.find(&self.listen.words);
-        self.hub.find(&self.listen.words);
+        let search = self.hub.searcher();
+        self.listen.online.find(&self.listen.words, search);
     }
 
     /// Which of the player's lists is the one in sight.
     fn listen_list(&self) -> usize {
-        match (self.listen.queue, self.listen.online.page.is_some(), self.listen_tab) {
+        match (self.listen.queue, self.listen.online.page().is_some(), self.listen_tab) {
             (true, ..) => crate::listen::SCROLL_QUEUE,
             (_, true, _) => crate::listen::SCROLL_ARTIST,
             (.., LISTEN_SEARCH) => crate::listen::SCROLL_SEARCH,
@@ -5381,12 +5425,12 @@ impl State {
         over
     }
 
-    /// The song before, or this one from its start once a few seconds of it have played.
-    fn listen_prev(&mut self) {
+    /// The song before, or this one again from its start if it has played a while, unless `always`.
+    fn listen_prev(&mut self, always: bool) {
         let Some(d) = self.listen_live() else { return };
         let here = self.decks[d].seconds(self.telemetry.decks[d].position);
         let now = self.loaded_key(d);
-        if self.listen_played.last() == now.as_ref() && here < 3.0 {
+        if self.listen_played.last() == now.as_ref() && (here < 3.0 || always) {
             self.listen_played.pop();
             while let Some(k) = self.listen_played.pop() {
                 if let Some(i) = self.entries.iter().position(|e| entry_key(e) == k) {

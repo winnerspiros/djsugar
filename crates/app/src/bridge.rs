@@ -257,9 +257,10 @@ impl Bridge {
                 self.deck(d, "scratch2", speed.unwrap_or(0.0));
                 self.deck(d, "scratch2_enable", f64::from(u8::from(speed.is_some())));
             }
-            Command::VinylStop(on) => {
+            Command::Pausing(how) => {
                 for d in 0..DECKS {
-                    self.deck(d, "vinyl_stop", f64::from(u8::from(on)));
+                    self.deck(d, "vinyl_stop", f64::from(u8::from(how == sugar_engine::Stop::Vinyl)));
+                    self.deck(d, "fade_stop", f64::from(u8::from(how == sugar_engine::Stop::Fade)));
                 }
             }
             Command::Stem(d, stem, on) => {

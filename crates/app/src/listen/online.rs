@@ -1,5 +1,5 @@
 //! What the player shows from outside the library: the songs and artists played most right now, what a search
-//! finds, an artist's own page, and the artists followed. All of it is asked for on threads of its own and read
+//! finds in every service a page at a time, artists' and albums' own pages, and the artists followed. All of it is asked for on threads of its own and read
 //! here as it comes; the pictures come last, each once.
 
 use std::collections::HashMap;
@@ -8,33 +8,73 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use sugar_net::Hit;
-use sugar_net::catalog::{self, Artist, Which};
+use sugar_net::catalog::{self, Album, Artist, ArtistPage};
 
+use crate::hub::{Search, Service};
 use crate::state::Art;
 
 /// How many pictures are fetched at once.
 const HANDS: usize = 4;
 /// The side of the pictures asked for, in pixels: the catalogue names its sizes in the address.
 const SIDE: &str = "250x250";
+/// The services a search asks, a page of each at a time, in the order their songs are dealt out.
+const SOURCES: [Service; 4] = [Service::Deezer, Service::YouTube, Service::SoundCloud, Service::Audius];
+/// Longer than this is a mix or a talk, not a song.
+const LONGEST: u32 = 20 * 60;
 
 #[derive(Debug)]
 enum Got {
     Chart(Vec<Hit>, Vec<Artist>),
-    Found(String, Vec<Hit>, Vec<Artist>),
-    Page(String, Option<(Artist, Vec<Hit>, Vec<Artist>)>),
+    Artists(String, Vec<Artist>),
+    /// For the words, a page from each source asked: which, and the page or nothing when it failed.
+    Songs(String, Vec<(usize, Option<crate::hub::Page>)>),
+    /// A page's songs and the rest, by the page's key.
+    Page(String, Option<ArtistPage>),
     Picture(String, Option<Art>),
 }
 
-/// An artist's page: who, their songs most played, and the artists their listeners also hear.
+/// An artist's page, or an album's: who made it, the songs, what they put out, and those like them.
 #[derive(Debug, Default)]
 pub struct Page {
     pub who: Artist,
+    /// The album it is the page of; none on an artist's.
+    pub album: Option<Album>,
     pub top: Vec<Hit>,
+    pub albums: Vec<Album>,
     pub near: Vec<Artist>,
     pub loading: bool,
+    /// How far down it was scrolled when another was opened over it.
+    pub at: f32,
 }
 
-#[derive(Debug)]
+impl Page {
+    fn key(&self) -> String {
+        self.album.as_ref().map_or_else(|| format!("a{}", self.who.id), |a| format!("r{}", a.id))
+    }
+}
+
+/// What a search found: the songs from all sources dealt out in turn, which source each is from, the artists,
+/// and where each source's next page starts.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub words: String,
+    pub songs: Vec<Hit>,
+    pub from: Vec<Service>,
+    pub artists: Vec<Artist>,
+    /// Each source's next page: where it starts, or `None` once the source has no more.
+    next: Vec<Option<Option<String>>>,
+    seen: std::collections::HashSet<String>,
+    /// Whether a page is on its way, and whether any has come.
+    pub getting: bool,
+    pub any: bool,
+}
+
+impl Found {
+    pub fn more(&self) -> bool {
+        self.next.iter().any(Option::is_some)
+    }
+}
+
 pub struct Online {
     tx: Sender<Got>,
     rx: Receiver<Got>,
@@ -44,15 +84,20 @@ pub struct Online {
     art: HashMap<String, Option<Art>>,
     pub chart: (Vec<Hit>, Vec<Artist>),
     charted: bool,
-    /// The words last searched for, the songs and the artists they found.
-    pub found: (String, Vec<Hit>, Vec<Artist>),
-    /// The words being searched for now.
-    asked: String,
-    pub page: Option<Page>,
+    pub found: Found,
+    search: Option<Search>,
+    /// The pages opened, the one shown last.
+    pub pages: Vec<Page>,
     pub follows: Vec<Artist>,
     file: Option<PathBuf>,
     /// How many answers are still awaited.
     waiting: usize,
+}
+
+impl std::fmt::Debug for Online {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Online").field("found", &self.found).field("pages", &self.pages.len()).finish_non_exhaustive()
+    }
 }
 
 impl Default for Online {
@@ -85,9 +130,9 @@ impl Default for Online {
             art: HashMap::new(),
             chart: Default::default(),
             charted: false,
-            found: Default::default(),
-            asked: String::new(),
-            page: None,
+            found: Found::default(),
+            search: None,
+            pages: Vec::new(),
             follows,
             file,
             waiting: 0,
@@ -132,19 +177,51 @@ impl Online {
                     self.charted = !songs.is_empty() || !artists.is_empty();
                     self.chart = (songs, artists);
                 }
-                Got::Found(words, songs, artists) if words == self.asked => self.found = (words, songs, artists),
-                Got::Found(..) => {}
-                Got::Page(id, page) => {
-                    if let Some(open) = self.page.as_mut().filter(|p| p.who.id == id) {
+                Got::Artists(words, artists) if words == self.found.words => self.found.artists = artists,
+                Got::Songs(words, pages) if words == self.found.words => self.dealt(pages),
+                Got::Artists(..) | Got::Songs(..) => {}
+                Got::Page(key, got) => {
+                    if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
                         open.loading = false;
-                        if let Some((who, top, near)) = page {
-                            (open.who, open.top, open.near) = (who, top, near);
+                        if let Some(got) = got {
+                            if open.album.is_none() {
+                                open.who = got.who;
+                            }
+                            (open.top, open.albums, open.near) = (got.top, got.albums, got.near);
                         }
                     }
                 }
                 Got::Picture(url, art) => {
                     self.art.insert(url, art);
                 }
+            }
+        }
+    }
+
+    /// Deals out the songs of a page from each source in turn, leaving out those already there.
+    fn dealt(&mut self, pages: Vec<(usize, Option<crate::hub::Page>)>) {
+        let f = &mut self.found;
+        f.getting = false;
+        f.any = true;
+        let mut each: Vec<(usize, std::vec::IntoIter<Hit>)> = Vec::new();
+        for (n, page) in pages {
+            let page = page.unwrap_or_default();
+            f.next[n] = page.more.filter(|_| !page.hits.is_empty()).map(Some);
+            each.push((n, page.hits.into_iter()));
+        }
+        loop {
+            let mut dealt = false;
+            for (n, hits) in &mut each {
+                let Some(h) = hits.next() else { continue };
+                dealt = true;
+                let name = format!("{}\n{}", h.title.to_lowercase(), h.artist.to_lowercase());
+                if h.seconds <= LONGEST && f.seen.insert(name) {
+                    f.songs.push(h);
+                    f.from.push(SOURCES[*n]);
+                }
+            }
+            if !dealt {
+                break;
             }
         }
     }
@@ -159,50 +236,110 @@ impl Online {
         }
     }
 
-    /// Searches for `words`, unless they are what was last searched for.
-    pub fn find(&mut self, words: &str) {
+    /// Searches every service for `words`, unless they are what was last searched for.
+    pub fn find(&mut self, words: &str, search: Search) {
         let words = words.trim().to_owned();
-        if words.is_empty() || words == self.asked {
+        if words.is_empty() || words == self.found.words {
             return;
         }
-        self.asked.clone_from(&words);
+        self.found = Found { words: words.clone(), next: vec![Some(None); SOURCES.len()], ..Found::default() };
+        self.search = Some(search);
         self.ask(move || {
-            let songs = catalog::search(Which::Deezer, &words, None).map(|p| p.hits).unwrap_or_default();
             let artists = catalog::artists(&words).unwrap_or_default();
-            Got::Found(words, songs, artists)
+            Got::Artists(words, artists)
         });
+        self.more();
     }
 
-    /// Whether the search for `words` has its answer.
-    pub fn found_all(&self, words: &str) -> bool {
-        self.found.0 == words.trim()
-    }
-
-    /// Opens an artist's page, with what is known of them until the rest comes.
-    pub fn open(&mut self, who: Artist) {
-        let id = who.id.clone();
-        self.page = Some(Page { who, loading: true, ..Page::default() });
+    /// Asks each service that has more for its next page of what was searched for.
+    pub fn more(&mut self) {
+        let Some(search) = self.search.clone() else { return };
+        if self.found.getting || !self.found.more() {
+            return;
+        }
+        self.found.getting = true;
+        let words = self.found.words.clone();
+        let asks: Vec<(usize, Option<String>)> =
+            self.found.next.iter().enumerate().filter_map(|(n, at)| Some((n, at.clone()?))).collect();
         self.ask(move || {
-            let page = catalog::artist_page(&id).ok();
-            Got::Page(id, page)
+            let pages = std::thread::scope(|scope| {
+                let asking: Vec<_> = asks
+                    .iter()
+                    .map(|(n, at)| {
+                        let (search, words) = (&search, &words);
+                        (*n, scope.spawn(move || search(SOURCES[*n], words, at.as_deref())))
+                    })
+                    .collect();
+                asking.into_iter().map(|(n, a)| (n, a.join().ok().and_then(Result::ok))).collect()
+            });
+            Got::Songs(words, pages)
         });
     }
 
-    /// The songs of a shelf of [`super::browse`]'s numbering; YouTube's are the hub's to give.
+    /// The page shown, if one is open.
+    pub fn page(&self) -> Option<&Page> {
+        self.pages.last()
+    }
+
+    /// Opens an artist's page over what is shown, with what is known of them until the rest comes.
+    pub fn open(&mut self, who: Artist, from: f32) {
+        let page = Page { who, loading: true, ..Page::default() };
+        let (id, key) = (page.who.id.clone(), page.key());
+        self.over(page, from);
+        self.ask(move || Got::Page(key, catalog::artist_page(&id).ok()));
+    }
+
+    /// Opens the page of the album `n` of the page shown.
+    pub fn open_album(&mut self, n: usize, from: f32) {
+        let Some((who, album)) = self.page().and_then(|p| Some((p.who.clone(), p.albums.get(n)?.clone()))) else {
+            return;
+        };
+        let page = Page { who, album: Some(album), loading: true, ..Page::default() };
+        let key = page.key();
+        let (id, art) = page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())).unwrap_or_default();
+        self.over(page, from);
+        self.ask(move || {
+            let top = catalog::album_songs(&id, &art).ok();
+            Got::Page(key, top.map(|top| ArtistPage { top, ..ArtistPage::default() }))
+        });
+    }
+
+    fn over(&mut self, page: Page, from: f32) {
+        if let Some(shown) = self.pages.last_mut() {
+            shown.at = from;
+        }
+        self.pages.push(page);
+    }
+
+    /// Goes back from the page shown; returns how far down the one under it was, if there is one.
+    pub fn back(&mut self) -> Option<f32> {
+        self.pages.pop();
+        self.pages.last().map(|p| p.at)
+    }
+
+    /// The songs of a shelf of [`super::browse`]'s numbering.
     pub fn songs(&self, shelf: u8) -> &[Hit] {
         match shelf {
             super::browse::CHART => &self.chart.0,
-            super::browse::FOUND => &self.found.1,
-            super::browse::PAGE => self.page.as_ref().map_or(&[], |p| &p.top),
+            super::browse::FOUND => &self.found.songs,
+            super::browse::PAGE => self.page().map_or(&[], |p| &p.top),
             _ => &[],
+        }
+    }
+
+    /// Where a shelf's song `n` is to be got from.
+    pub fn from(&self, shelf: u8, n: usize) -> Service {
+        match shelf {
+            super::browse::FOUND => self.found.from.get(n).copied().unwrap_or(Service::Deezer),
+            _ => Service::Deezer,
         }
     }
 
     pub fn artists(&self, shelf: u8) -> &[Artist] {
         match shelf {
             super::browse::CHART => &self.chart.1,
-            super::browse::FOUND => &self.found.2,
-            super::browse::PAGE => self.page.as_ref().map_or(&[], |p| &p.near),
+            super::browse::FOUND => &self.found.artists,
+            super::browse::PAGE => self.page().map_or(&[], |p| &p.near),
             _ => &self.follows,
         }
     }
@@ -213,7 +350,7 @@ impl Online {
 
     /// Follows the artist whose page is open, or stops following them.
     pub fn follow(&mut self) {
-        let Some(who) = self.page.as_ref().map(|p| p.who.clone()) else { return };
+        let Some(who) = self.page().map(|p| p.who.clone()) else { return };
         match self.follows.iter().position(|a| a.id == who.id) {
             Some(n) => drop(self.follows.remove(n)),
             None => self.follows.insert(0, who),

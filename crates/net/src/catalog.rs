@@ -64,6 +64,28 @@ pub struct Artist {
     pub fans: u32,
 }
 
+/// A record an artist put out, as Deezer knows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Album {
+    pub id: String,
+    pub title: String,
+    pub art: String,
+    /// When it came out, as `yyyy-mm-dd`.
+    pub date: String,
+    /// Whether it is a single or an EP rather than an album.
+    pub single: bool,
+}
+
+fn album(a: &Value) -> Option<Album> {
+    Some(Album {
+        id: a["id"].as_u64()?.to_string(),
+        title: a["title"].as_str()?.to_owned(),
+        art: a["cover_big"].as_str().unwrap_or_default().to_owned(),
+        date: a["release_date"].as_str().unwrap_or_default().to_owned(),
+        single: matches!(a["record_type"].as_str(), Some("single" | "ep")),
+    })
+}
+
 fn artist(a: &Value) -> Option<Artist> {
     Some(Artist {
         id: a["id"].as_u64()?.to_string(),
@@ -88,8 +110,20 @@ pub fn artists(query: &str) -> Result<Vec<Artist>> {
     Ok(listed(&get(&format!("https://api.deezer.com/search/artist?q={}&limit=8", encode(query)))?, artist))
 }
 
-/// An artist by their number: themselves, their songs most played, and the artists their listeners also hear.
-pub fn artist_page(id: &str) -> Result<(Artist, Vec<Hit>, Vec<Artist>)> {
+/// An artist's own page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtistPage {
+    pub who: Artist,
+    /// Their songs most played.
+    pub top: Vec<Hit>,
+    /// What they put out, the newest first.
+    pub albums: Vec<Album>,
+    /// The artists their listeners also hear.
+    pub near: Vec<Artist>,
+}
+
+/// An artist by their number, and all on their page.
+pub fn artist_page(id: &str) -> Result<ArtistPage> {
     let who = artist(&get(&format!("https://api.deezer.com/artist/{id}"))?).ok_or(Error::Parse("no artist"))?;
     let mut top = listed(&get(&format!("https://api.deezer.com/artist/{id}/top?limit=20"))?, deezer);
     // Some have no chart of their own, audiobooks among them: then whatever is filed under their name.
@@ -97,8 +131,22 @@ pub fn artist_page(id: &str) -> Result<(Artist, Vec<Hit>, Vec<Artist>)> {
         top = search(Which::Deezer, &format!("artist:\"{}\"", who.name), None)?.hits;
         top.truncate(20);
     }
-    let near = listed(&get(&format!("https://api.deezer.com/artist/{id}/related?limit=12"))?, artist);
-    Ok((who, top, near))
+    let near = listed(&get(&format!("https://api.deezer.com/artist/{id}/related?limit=20"))?, artist);
+    let mut albums = listed(&get(&format!("https://api.deezer.com/artist/{id}/albums?limit=100"))?, album);
+    albums.sort_by(|a, b| b.date.cmp(&a.date));
+    albums.dedup_by(|a, b| a.title.eq_ignore_ascii_case(&b.title) && a.single == b.single);
+    Ok(ArtistPage { who, top, albums, near })
+}
+
+/// The songs on an album, in order, each with the album's cover `art`.
+pub fn album_songs(id: &str, art: &str) -> Result<Vec<Hit>> {
+    let mut songs = listed(&get(&format!("https://api.deezer.com/album/{id}/tracks?limit=200"))?, deezer);
+    for s in &mut songs {
+        if s.art.is_empty() {
+            s.art = art.to_owned();
+        }
+    }
+    Ok(songs)
 }
 
 fn deezer(t: &Value) -> Option<Hit> {

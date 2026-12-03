@@ -22,7 +22,6 @@ use sugar_ui::{Painter, Style, Weight};
 use crate::library::{Entry, Source};
 use crate::state::{Art, LISTEN_HOME, LISTEN_LIBRARY, LISTEN_LISTS, LISTEN_SEARCH, State, Target, View};
 use crate::sugar::fade;
-pub use browse::TUBE;
 use glass::{Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
 use motion::{BOUNCE, GLIDE, SNAP, Scroll, Springs, key};
 pub use pages::LIKED;
@@ -78,6 +77,10 @@ pub struct Player {
     pub queue: bool,
     /// How far a finger has pulled the open page down.
     pub pull: f32,
+    /// How far the cover has been slid sideways, by a finger or on its way back; and which way the finger on
+    /// it is going, once it is clear: along for another song, or down to close.
+    pub swipe: f32,
+    pub across: Option<bool>,
     /// Songs come in a shuffled order: where in the list shown it starts, and its stride through it.
     pub shuffle: Option<(usize, usize)>,
     pub repeat: u8,
@@ -114,6 +117,8 @@ impl Default for Player {
             open: false,
             queue: false,
             pull: 0.0,
+            swipe: 0.0,
+            across: None,
             shuffle: None,
             repeat: REPEAT_ALL,
             sleep: None,
@@ -138,10 +143,11 @@ impl Player {
     /// Whether something of the player's is still on its way, or a cover is being fetched.
     pub fn moving(&self) -> bool {
         self.springs.moving()
-            || self.scroll.iter().any(Scroll::moving)
+            || self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0)
             || self.covers.waiting > 0
             || self.liquid.moving()
             || self.online.waiting()
+            || self.swipe != 0.0
             || self.typed.is_some()
     }
 
@@ -161,14 +167,36 @@ impl Player {
         rested && self.words.trim().chars().count() >= 2
     }
 
-    /// The fingers are off: lists keep their speed, and the open page falls shut if pulled far enough.
-    pub fn release(&mut self) {
+    /// The fingers are off: lists keep their speed, and the open page falls shut if pulled far enough. Returns
+    /// which way the cover was slid far enough for another song: -1 for the next, 1 for the one before.
+    pub fn release(&mut self) -> i8 {
         for l in &mut self.scroll {
             l.release();
         }
+        let width = self.bounds.w.max(1.0);
+        let along = if self.across.take() == Some(true) && self.swipe.abs() > width * 0.22 {
+            // The song after comes in from the other side.
+            self.swipe = -self.swipe.signum() * width * 0.5;
+            if self.swipe > 0.0 { -1 } else { 1 }
+        } else {
+            0
+        };
         if std::mem::take(&mut self.pull) > 110.0 {
             self.open = false;
             self.queue = false;
+        }
+        along
+    }
+
+    /// A finger on the cover went `d`: along it slides the cover, down it pulls the page.
+    pub fn slide(&mut self, d: (f32, f32), went: (f32, f32)) {
+        if self.across.is_none() && went.0.hypot(went.1) > 12.0 {
+            self.across = Some(went.0.abs() > went.1.abs());
+        }
+        match self.across {
+            Some(true) => self.swipe += d.0,
+            Some(false) => self.pull = (self.pull + d.1).max(0.0),
+            None => {}
         }
     }
 
@@ -251,6 +279,12 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let dt = s.listen.springs.dt;
     for l in &mut s.listen.scroll {
         l.step(dt);
+    }
+    if s.listen.across.is_none() && s.listen.swipe != 0.0 {
+        s.listen.swipe *= (-dt * 12.0).exp();
+        if s.listen.swipe.abs() < 0.5 {
+            s.listen.swipe = 0.0;
+        }
     }
     let live = s.listen_live();
     let pal = palette(s, live);
@@ -345,8 +379,14 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     // A page arrives from a little below where it rests.
     let rise = (1.0 - s.listen.springs.from(key(K_PAGE, u32::from(tab)), 0.0, 1.0, GLIDE, 0.001)) * 18.0;
     s.listen.online.poll();
+    let list = match tab {
+        _ if s.listen.online.page().is_some() => Some(SCROLL_ARTIST),
+        LISTEN_HOME => Some(SCROLL_HOME),
+        LISTEN_SEARCH => Some(SCROLL_SEARCH),
+        _ => None,
+    };
     match tab {
-        _ if s.listen.online.page.is_some() => browse::artist(p, s, r, foot, pal),
+        _ if list == Some(SCROLL_ARTIST) => browse::artist(p, s, r, foot, pal),
         LISTEN_LIBRARY => pages::library(p, s, r, foot, pal),
         LISTEN_HOME => pages::home(p, s, r, foot, rise),
         LISTEN_SEARCH => pages::search(p, s, r, foot, pal),
@@ -355,6 +395,9 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
             p.text(r.x + 20.0, r.y + 42.0 + rise, Style::new(30.0, Weight::Bold, TEXT), "Lists");
             crate::sugar::sidebar(p, s, Rect::new(r.x, r.y + head, r.w, r.h - head - foot), false);
         }
+    }
+    if let Some(n) = list {
+        bar_of(p, s, n, foot);
     }
     p.layer();
     // The page sinks into the dark behind the bars.
@@ -372,6 +415,26 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         mini(p, s, over, live, pal);
     }
     bar(p, s, nav, tab, pal);
+}
+
+/// The bar at the side of list `n` that shows where in it the page is, while it moves and a little after; held,
+/// it takes the list straight to wherever it is drawn to.
+fn bar_of(p: &mut Painter, s: &mut State, n: usize, foot: f32) {
+    let l = s.listen.scroll[n];
+    let area = s.listen.areas[n];
+    let shown = l.bar();
+    if l.max <= area.h * 0.5 || shown <= 0.0 {
+        return;
+    }
+    let (top, h) = (area.y + 70.0, area.h - foot - 82.0);
+    let long = (h * area.h / (area.h + l.max)).max(44.0);
+    let k = (l.at / l.max).clamp(0.0, 1.0);
+    let y = top + (h - long) * k;
+    let t = Target::ListenBar(n as u8);
+    let wide = if s.pressed(t) { 7.0 } else { 4.5 };
+    p.layer();
+    p.rect(area.x + area.w - 5.0 - wide, y, wide, long, wide * 0.5, fade(WHITE, (shown * 150.0) as u32));
+    touch(s, Rect::new(area.x + area.w - 34.0, top, 34.0, h), t);
 }
 
 /// The bar of pages: glass, the open page under a drop of light that slides to wherever it is sent.

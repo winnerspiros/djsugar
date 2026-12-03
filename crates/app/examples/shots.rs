@@ -120,6 +120,10 @@ fn main() {
         }
         let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
         let mut ui = Ui::new(read_dir_sample);
+        // The sizes drawn as a phone's are drawn at its scale, the player as on one.
+        if scale < 1.0 || w < h {
+            ui.listen_boost = 2.0;
+        }
         ui.resize(w, h, scale);
         ui.render(&mut r);
         let t = std::time::Instant::now();
@@ -637,9 +641,26 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     if ui.tap("ListenField") {
         settle(ui, r);
         save(r, &out.join(format!("{name}-lib-search.png")));
-        ui.text("tone");
+        ui.text("daft punk");
         settle(ui, r);
         save(r, &out.join(format!("{name}-lib-found.png")));
+        // The artist the search found first, when the catalogue could be reached; then one of their records.
+        if ui.tap("ListenWho(1, 0)") {
+            settle(ui, r);
+            save(r, &out.join(format!("{name}-lib-artist.png")));
+            // Down to what they put out.
+            let (w, h) = SIZES.iter().find(|z| z.0 == name).map_or((1080, 2400), |z| (z.1, z.2));
+            ui.wheel(w as f32 * 0.5, h as f32 * 0.5, -(h as f32 * 0.3));
+            settle(ui, r);
+            save(r, &out.join(format!("{name}-lib-records.png")));
+            if ui.tap("ListenAlbum(0)") {
+                settle(ui, r);
+                save(r, &out.join(format!("{name}-lib-album.png")));
+                ui.tap("ListenBack");
+            }
+            ui.tap("ListenBack");
+            settle(ui, r);
+        }
         ui.tap("ListenWipe");
     } else {
         faults.push(format!("{name}: the player has no search"));
@@ -647,13 +668,6 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     ui.tap("ListenTab(0)");
     settle(ui, r);
     save(r, &out.join(format!("{name}-lib-home.png")));
-    // An artist from the chart, when the catalogue could be reached.
-    if ui.tap("ListenWho(0, 0)") {
-        settle(ui, r);
-        save(r, &out.join(format!("{name}-lib-artist.png")));
-        ui.tap("ListenBack");
-        settle(ui, r);
-    }
 }
 
 /// Holds a library track for its menu and opens the playlist submenu.

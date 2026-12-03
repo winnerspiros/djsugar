@@ -231,7 +231,7 @@ impl Mixer {
             Command::Station(s) => self.station.set(s),
             Command::Fx(..) => {}
             Command::Pfl(..)
-            | Command::VinylStop(_)
+            | Command::Pausing(_)
             | Command::Stem(..)
             | Command::Scratch(..)
             | Command::Phones(..)

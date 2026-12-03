@@ -8,15 +8,16 @@ use super::glass::{self, Mark, Palette, SOFT, TEXT, mark};
 use super::motion::{BOUNCE, key};
 use super::pages::{pill, row};
 use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, backdrop, blank, round, touch};
+use sugar_net::catalog::Album;
+
 use crate::state::{State, Target};
 
-/// The shelves a song or an artist tapped is one of: the chart, what the search found, the page open, the
-/// artists followed, and what the search found on YouTube.
+/// The shelves a song or an artist tapped is one of: the chart, what the search found, the page open, and the
+/// artists followed.
 pub const CHART: u8 = 0;
 pub const FOUND: u8 = 1;
 pub const PAGE: u8 = 2;
 pub const FOLLOWED: u8 = 3;
-pub const TUBE: u8 = 4;
 
 /// A shelf to draw: which, how many of it at most, and between which heights it is seen and touched.
 #[derive(Clone, Copy)]
@@ -117,12 +118,13 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
 /// Songs as rows from `r`'s top, each with how long it is, or how much of it has been got. Returns where they end.
 pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> f32 {
     const ROW: f32 = 68.0;
-    let all: Vec<_> = s.listen.online.songs(shelf.of).iter().take(shelf.most).cloned().collect();
-    for (n, h) in all.iter().enumerate() {
+    let count = s.listen.online.songs(shelf.of).len().min(shelf.most);
+    // Only the rows in sight are drawn: a search's list grows long.
+    let first = (((shelf.seen.0 - r.y) / ROW).floor().max(0.0) as usize).min(count);
+    let last = (((shelf.seen.1 - r.y) / ROW).ceil().max(0.0) as usize).min(count);
+    let all: Vec<_> = s.listen.online.songs(shelf.of)[first..last].to_vec();
+    for (n, h) in (first..).zip(&all) {
         let line = Rect::new(r.x - 8.0, r.y + n as f32 * ROW, r.w + 16.0, ROW);
-        if !shelf.shows(line) {
-            continue;
-        }
         let t = Target::ListenOnline(shelf.of, n as u16);
         let getting = s.hub.fetching.iter().find(|f| f.0 == h.id).map(|f| f.2);
         let end = match getting {
@@ -130,7 +132,12 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
             None if h.seconds > 0 => format!("{}:{:02}", h.seconds / 60, h.seconds % 60),
             None => String::new(),
         };
-        let c = row(p, s, line, (&h.title, &h.artist, &end), key(K_FOUND, u32::from(shelf.of) * 64 + n as u32), t);
+        let by = match shelf.of {
+            FOUND => format!("{} \u{b7} {}", h.artist, s.listen.online.from(FOUND, n).title()),
+            _ => h.artist.clone(),
+        };
+        let k = key(K_FOUND, u32::from(shelf.of) * 4096 + n as u32);
+        let c = row(p, s, line, (&h.title, &by, &end), k, t);
         picture(p, s, &h.art, c, 11.0, &h.title);
         if let Some(done) = getting {
             p.rect(line.x + 8.0, line.y + ROW - 4.0, (line.w - 16.0) * done, 2.5, 1.25, lit);
@@ -139,7 +146,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
             touch(s, line, t);
         }
     }
-    r.y + all.len() as f32 * ROW
+    r.y + count as f32 * ROW
 }
 
 /// How many follow an artist, shortly.
@@ -152,51 +159,110 @@ fn fans(n: u32) -> String {
     }
 }
 
-/// An artist's page: who they are, to follow or to play; their songs most played; theirs in the library; and
-/// the artists their listeners also hear.
+/// What an artist put out, as covers over their names and years in rows from `r`'s top: the albums, or the
+/// singles and EPs. Returns where they end.
+fn records(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, singles: bool) -> f32 {
+    let gap = 12.0;
+    let (across, side) = cells(r.w, 130.0, gap, 7);
+    let tall = side + 44.0;
+    let all: Vec<(usize, Album)> = s
+        .listen
+        .online
+        .page()
+        .map(|p| p.albums.iter().cloned().enumerate().filter(|(_, a)| a.single == singles).take(shelf.most).collect())
+        .unwrap_or_default();
+    for (k, (n, a)) in all.iter().enumerate() {
+        let cell =
+            Rect::new(r.x + (k % across) as f32 * (side + gap), r.y + (k / across) as f32 * (tall + gap), side, tall);
+        if !shelf.shows(cell) {
+            continue;
+        }
+        let t = Target::ListenAlbum(*n as u16);
+        let size = s.listen.springs.from(
+            key(K_WHO, 900 + *n as u32),
+            1.0,
+            if s.pressed(t) { 0.93 } else { 1.0 },
+            BOUNCE,
+            0.001,
+        );
+        picture(p, s, &a.art, glass::scaled(Rect::new(cell.x, cell.y, side, side), size), 14.0, &a.title);
+        p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &a.title);
+        let year = a.date.get(..4).unwrap_or_default();
+        p.text_in(cell.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), year);
+        if shelf.reaches(cell) {
+            touch(s, cell, t);
+        }
+    }
+    r.y + all.len().div_ceil(across) as f32 * (tall + gap)
+}
+
+/// An artist's page, or an album's: who made it, to follow or to play; the songs; what they put out, albums and
+/// singles each newest first; and the artists their listeners also hear.
 pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
     const TOP: f32 = 58.0;
-    const FACE: f32 = 116.0;
     s.listen.areas[SCROLL_ARTIST] = r;
     touch(s, r, Target::ListenScroll(SCROLL_ARTIST as u8));
-    let Some(page) = &s.listen.online.page else { return };
-    let (who, loading, songs, near) = (page.who.clone(), page.loading, page.top.len(), page.near.len());
+    let Some(page) = s.listen.online.page() else { return };
+    let (who, album, loading) = (page.who.clone(), page.album.clone(), page.loading);
+    let (songs, near) = (page.top.len(), page.near.len());
+    let (albums, singles) =
+        (page.albums.iter().filter(|a| !a.single).count(), page.albums.iter().filter(|a| a.single).count());
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
     let start = r.y + TOP - s.listen.scroll[SCROLL_ARTIST].at;
     let shelf = Shelf { of: PAGE, most: 10, seen: (r.y + TOP - 20.0, r.y + r.h), low: r.y + r.h - foot };
     let mut y = start + 8.0;
-    picture(p, s, &who.art, Rect::new(x, y, FACE, FACE), FACE * 0.5, &who.name);
-    p.text_in(x + FACE + 18.0, y + 56.0, w - FACE - 18.0, Style::new(28.0, Weight::Bold, TEXT), &who.name);
-    p.text(x + FACE + 18.0, y + 80.0, Style::new(14.0, Weight::Regular, SOFT), &fans(who.fans));
-    y += FACE + 20.0;
+    // A face as wide as the page allows, round for an artist, square for an album.
+    let face = (w * 0.62).min(320.0);
+    let (art, name, round_face) = match &album {
+        Some(a) => (a.art.clone(), a.title.clone(), false),
+        None => (who.art.clone(), who.name.clone(), true),
+    };
+    let fx = x + (w - face) * 0.5;
+    picture(p, s, &art, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+    y += face + 16.0;
+    let title = Style::new(30.0, Weight::Bold, TEXT);
+    middle(p, Rect::new(x, y, w, 30.0), title, &name);
+    y += 30.0;
+    let under = match &album {
+        Some(a) => format!("{} \u{b7} {}", who.name, a.date.get(..4).unwrap_or_default()),
+        None => fans(who.fans),
+    };
+    middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
+    y += 40.0;
+    // The buttons, side by side in the middle.
     let follows = s.listen.online.follows(&who.id);
-    let mut cx = x;
-    if songs > 0 {
-        cx += pill(p, s, (cx, y), (Mark::Play, "Play", true), 71, Target::ListenOnline(PAGE, 0)) + 8.0;
-    }
     let said = if follows { (Mark::HeartFull, "Following", false) } else { (Mark::Heart, "Follow", false) };
-    cx += pill(p, s, (cx, y), said, 70, Target::ListenFollow) + 8.0;
-    let name = who.name.to_lowercase();
-    let mine = s.entries.iter().skip(crate::state::SAMPLES.len()).position(|e| e.artist.to_lowercase() == name);
-    if let Some(i) = mine
-        && cx + 150.0 < x + w
-    {
-        let i = (i + crate::state::SAMPLES.len()) as u32;
-        pill(p, s, (cx, y), (Mark::Library, "In your library", false), 72, Target::ListenArtist(i));
+    let width = if songs > 0 { 260.0 } else { 130.0 };
+    let mut cx = x + (w - width) * 0.5;
+    if songs > 0 {
+        cx += pill(p, s, (cx, y), (Mark::Play, "Play", true), 71, Target::ListenOnline(PAGE, 0)) + 10.0;
     }
+    pill(p, s, (cx, y), said, 70, Target::ListenFollow);
     y += 42.0 + 26.0;
     if songs > 0 {
-        y = head(p, x, y, "Popular");
-        y = rows(p, s, Rect::new(x, y, w, 0.0), shelf, pal.lit) + 22.0;
+        y = head(p, x, y, if album.is_some() { "Songs" } else { "Popular" });
+        y = rows(
+            p,
+            s,
+            Rect::new(x, y, w, 0.0),
+            Shelf { most: if album.is_some() { 200 } else { 10 }, ..shelf },
+            pal.lit,
+        ) + 22.0;
     } else {
         let said = if loading { "Looking\u{2026}" } else { "Nothing of theirs could be found." };
         p.text(x, y + 20.0, Style::new(14.5, Weight::Regular, SOFT), said);
         y += 44.0;
     }
+    for (singles, count, name) in [(false, albums, "Albums"), (true, singles, "Singles and EPs")] {
+        if count > 0 {
+            y = head(p, x, y, name);
+            y = records(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 60, ..shelf }, singles) + 10.0;
+        }
+    }
     if near > 0 {
         y = head(p, x, y, "Fans also like");
-        y = avatars(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 12, ..shelf });
+        y = avatars(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 20, ..shelf });
     }
     s.listen.scroll[SCROLL_ARTIST].max = (y - start + TOP + foot + 12.0 - r.h).max(0.0);
     // The way back, over what goes under it.
@@ -207,4 +273,10 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let back = (x + 20.0, r.y + 26.0);
     round(p, s, back, 20.0, 0x26, key(K_PRESS, 73), Target::ListenBack);
     mark(p, Mark::Back, back, 8.0, TEXT);
+    // The page's name comes into the bar as its own goes under it.
+    let gone = ((r.y + TOP) - (start + face + 24.0)).clamp(0.0, 30.0) / 30.0;
+    if gone > 0.0 {
+        let st = Style::new(17.0, Weight::Bold, crate::sugar::fade(TEXT, (gone * 255.0) as u32));
+        middle(p, Rect::new(x + 50.0, r.y + 18.0, w - 100.0, 14.0), st, &name);
+    }
 }

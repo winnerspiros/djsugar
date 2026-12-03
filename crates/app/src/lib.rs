@@ -45,6 +45,8 @@ pub struct Ui {
     /// The window in pixels and the device's own scale, before the DJ's interface scale.
     pixels: (u32, u32),
     device: f32,
+    /// How much larger than the DJ's the player is drawn: on a phone, about as its own apps are.
+    pub listen_boost: f32,
     /// The window's size before the mini player shrank it.
     full: Option<(u32, u32)>,
     /// Since when frames are counted for the log, and how many.
@@ -97,6 +99,7 @@ impl Ui {
             scale: 1.0,
             pixels: (1, 1),
             device: 1.0,
+            listen_boost: LISTEN_SCALE / UI_SCALE,
             full: None,
             frames: (std::time::Instant::now(), 0),
             audio_was: [0.0; 3],
@@ -135,9 +138,16 @@ impl Ui {
         self.fit();
     }
 
-    /// The scale drawn at: the device's times the DJ's interface scale.
+    /// The scale drawn at: the device's times the DJ's interface scale. The player is drawn as a phone's own apps
+    /// are, at the density the system asks for, so long as its short side keeps room for a page.
     fn fit(&mut self) {
-        self.scale = (self.device * self.state.settings.ui_scale()).max(0.25);
+        let device = if listen::shown(&self.state) {
+            let short = self.pixels.0.min(self.pixels.1) as f32;
+            (self.device * self.listen_boost).min(short / 380.0).max(self.device)
+        } else {
+            self.device
+        };
+        self.scale = (device * self.state.settings.ui_scale()).max(0.25);
         self.size = (self.pixels.0 as f32 / self.scale, self.pixels.1 as f32 / self.scale);
     }
 
@@ -873,6 +883,8 @@ pub(crate) mod android {
 /// DJ Sugar draws its phone UI at 0.45 of Android's density; the same factor here
 /// gives the same density of controls. Desktops draw at the system scale.
 pub const UI_SCALE: f32 = if cfg!(target_os = "android") { 0.45 } else { 1.0 };
+/// The player's share of Android's density: near what the phone's own apps are drawn at.
+const LISTEN_SCALE: f32 = if cfg!(target_os = "android") { 0.9 } else { 1.0 };
 
 /// Where the app's own files are: where it is told, else beside the program, where a package puts them, or in the
 /// source tree it was built from.
