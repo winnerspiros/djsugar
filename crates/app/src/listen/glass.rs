@@ -278,8 +278,8 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         }
         Mark::Next | Mark::Prev => {
             let d = if m == Mark::Next { 1.0 } else { -1.0 };
-            soft_tri(p, [at(-1.0 * d, -0.62), at(-1.0 * d, 0.62), at(0.02 * d, 0.0)], r, c);
-            soft_tri(p, [at(-0.02 * d, -0.62), at(-0.02 * d, 0.62), at(1.0 * d, 0.0)], r, c);
+            soft_tri(p, [at(-d, -0.62), at(-d, 0.62), at(0.02 * d, 0.0)], r, c);
+            soft_tri(p, [at(-0.02 * d, -0.62), at(-0.02 * d, 0.62), at(d, 0.0)], r, c);
         }
         Mark::Shuffle => {
             for d in [1.0, -1.0] {
