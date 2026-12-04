@@ -177,8 +177,8 @@ fn scrape() -> Result<String> {
     Err(Error::Parse("no client ID in the player"))
 }
 
-/// The best open stream: a whole MP3, else an AAC playlist of the best
-/// quality, else an MP3 playlist. Returns its address, if it is a playlist,
+/// The best open stream: an AAC playlist of the best quality, which holds more of the song than the MP3s do,
+/// else a whole MP3, else an MP3 playlist. Returns its address, if it is a playlist,
 /// and the file's extension.
 fn pick(list: &[Value]) -> Option<(String, bool, &'static str)> {
     let open = |t: &&Value, proto: &str, mime: &str| {
@@ -187,12 +187,12 @@ fn pick(list: &[Value]) -> Option<(String, bool, &'static str)> {
             && t["snipped"] != true
     };
     let url = |t: &Value| t["url"].as_str().map(str::to_string);
-    if let Some(t) = list.iter().find(|t| open(t, "progressive", "audio/mpeg")) {
-        return Some((url(t)?, false, "mp3"));
-    }
     let aac = list.iter().filter(|t| open(t, "hls", "audio/mp4")).max_by_key(|t| t["quality"] == "hq");
     if let Some(t) = aac {
         return Some((url(t)?, true, "m4a"));
+    }
+    if let Some(t) = list.iter().find(|t| open(t, "progressive", "audio/mpeg")) {
+        return Some((url(t)?, false, "mp3"));
     }
     let t = list.iter().find(|t| open(t, "hls", "audio/mpeg"))?;
     Some((url(t)?, true, "mp3"))
@@ -294,7 +294,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn picks_a_plain_mp3_and_skips_locked_streams() {
+    fn picks_the_fullest_stream_and_skips_locked_ones() {
         let locked = json!([{"url": "a", "format": {"protocol": "ctr-encrypted-hls", "mime_type": "audio/mpegurl"}}]);
         assert_eq!(pick(locked.as_array().unwrap()), None);
         let open = json!([
@@ -303,10 +303,16 @@ mod tests {
         ]);
         assert_eq!(pick(open.as_array().unwrap()), Some(("aac".into(), true, "m4a")));
         let whole = json!([
-            {"url": "aac", "format": {"protocol": "hls", "mime_type": "audio/mp4"}},
+            {"url": "aac", "format": {"protocol": "hls", "mime_type": "audio/mp4"}, "quality": "sq"},
+            {"url": "best", "format": {"protocol": "hls", "mime_type": "audio/mp4"}, "quality": "hq"},
             {"url": "file", "format": {"protocol": "progressive", "mime_type": "audio/mpeg"}},
         ]);
-        assert_eq!(pick(whole.as_array().unwrap()), Some(("file".into(), false, "mp3")));
+        assert_eq!(pick(whole.as_array().unwrap()), Some(("best".into(), true, "m4a")));
+        let plain = json!([
+            {"url": "mp3", "format": {"protocol": "hls", "mime_type": "audio/mpeg"}},
+            {"url": "file", "format": {"protocol": "progressive", "mime_type": "audio/mpeg"}},
+        ]);
+        assert_eq!(pick(plain.as_array().unwrap()), Some(("file".into(), false, "mp3")));
     }
 
     #[test]

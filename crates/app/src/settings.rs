@@ -27,6 +27,7 @@ pub enum Opt {
     SampleRate,
     Buffer,
     LowLatency,
+    Air,
     FourDecks,
     Log,
     TempoMatch,
@@ -275,6 +276,14 @@ pub const OPTIONS: [Spec; 46] = [
         title: "Low latency",
         detail: "Android: answers fastest, past the phone's sound effects. Off plays through the phone's own path, \
                  its Dolby and equaliser on, a little later. Takes effect the next time DJ Sugar starts.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::Air,
+        key: "air",
+        title: "Restore highs",
+        detail: "Gives streamed songs back the top that streaming cuts off. Songs that have theirs are left as they are.",
         kind: Kind::Switch,
         default: 1,
     },
@@ -576,6 +585,7 @@ pub fn page(
             Row::Opt(Opt::SampleRate),
             Row::Opt(Opt::Buffer),
             Row::Opt(Opt::LowLatency),
+            Row::Opt(Opt::Air),
         ],
         1 => vec![
             Row::Heading("TEMPO"),

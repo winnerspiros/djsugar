@@ -16,6 +16,7 @@ mod controls;
 pub mod cover;
 pub mod decode;
 pub mod dsp;
+pub use dsp::set_air;
 mod effects;
 pub mod engine;
 // Per-channel and per-step DSP loops read clearest by index.

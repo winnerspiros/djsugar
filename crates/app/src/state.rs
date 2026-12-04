@@ -3541,6 +3541,7 @@ impl State {
         self.settings.set(o, v);
         match o {
             Opt::SampleRate | Opt::Buffer | Opt::LowLatency => self.restart_note(),
+            Opt::Air => djsugar_engine::set_air(v != 0),
             Opt::RateRange => {
                 for d in 0..self.decks.len() {
                     let r = f64::from(self.decks[d].rate) * self.settings.rate_range();

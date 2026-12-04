@@ -12,7 +12,7 @@ use crate::beats::GridEdit;
 use crate::controls::{
     create_global_controls, Action, DeckControls, Edge, MasterControls, HOTCUE_CUE, HOTCUE_LOOP, SCULPT_DEFAULTS,
 };
-use crate::dsp::{soft_clip, Isolator, Limiter, Sculpt};
+use crate::dsp::{soft_clip, Air, Isolator, Limiter, Sculpt};
 use crate::effects::{
     fade, fade_step, input_target, ColorFx, EffectRack, StemFx, BLOCK, COLOR_FX, MAIN, TAPS, TAP_GAP, TARGETS,
 };
@@ -285,6 +285,8 @@ struct Deck {
     /// The filter knob's Color FX.
     filter: ColorFx,
     sculpt: Sculpt,
+    /// A top for a song that came without one.
+    air: Air,
     /// Keeps a live input's true peaks under -1 dBTP, always on while the
     /// deck plays one: gear and plugins can come in hot.
     live_limiter: Limiter,
@@ -1486,6 +1488,73 @@ pub(crate) fn read<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
     y
 }
 
+/// Taps and phases of the reader for a track at another rate than the output's.
+const FINE_TAPS: usize = 16;
+const FINE_PHASES: usize = 256;
+
+/// The reader's table: for each phase between two frames (and the one past the last, the same as the first
+/// a frame on), a sinc under a Kaiser window, summing to one.
+fn fine_table() -> &'static [[f32; FINE_TAPS]] {
+    static TABLE: std::sync::OnceLock<Vec<[f32; FINE_TAPS]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        // The zeroth modified Bessel function, by its series.
+        let bessel = |x: f64| {
+            let (mut sum, mut term) = (1.0, 1.0);
+            for k in 1..32 {
+                term *= (x / (2.0 * k as f64)).powi(2);
+                sum += term;
+            }
+            sum
+        };
+        const BETA: f64 = 9.0;
+        let half = FINE_TAPS as f64 / 2.0;
+        (0..=FINE_PHASES)
+            .map(|n| {
+                let t = n as f64 / FINE_PHASES as f64;
+                let mut taps = [0f64; FINE_TAPS];
+                for (k, tap) in taps.iter_mut().enumerate() {
+                    let x = k as f64 - (half - 1.0) - t;
+                    let wave = if x.abs() < 1e-9 {
+                        1.0
+                    } else {
+                        (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+                    };
+                    let edge = (1.0 - (x / half).powi(2)).max(0.0).sqrt();
+                    *tap = wave * bessel(BETA * edge) / bessel(BETA);
+                }
+                let sum: f64 = taps.iter().sum();
+                taps.map(|v| (v / sum) as f32)
+            })
+            .collect()
+    })
+}
+
+/// Reads a stereo frame at a fractional position as [`read`] does, by sixteen frames about it instead of four:
+/// a track at another rate than the output's keeps its highs and gains no false ones. On a frame exactly, it
+/// is that frame.
+#[inline]
+pub(crate) fn read_fine<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
+    let i = pos.floor() as isize;
+    let t = pos - i as f64;
+    if t == 0.0 {
+        return audio.frame_at(i);
+    }
+    let table = fine_table();
+    let at = t * FINE_PHASES as f64;
+    let n = at as usize;
+    let w = (at - n as f64) as f32;
+    let (a, b) = (&table[n], &table[n + 1]);
+    let first = i - (FINE_TAPS as isize / 2 - 1);
+    let mut y = [0.0f32; 2];
+    for k in 0..FINE_TAPS {
+        let x = audio.frame_at(first + k as isize);
+        let h = a[k] + (b[k] - a[k]) * w;
+        y[0] += x[0] * h;
+        y[1] += x[1] * h;
+    }
+    y
+}
+
 /// The master limiter's ceiling: -0.5 dBFS, a little room for the peaks
 /// between samples that a DAC or an MP3 encoder can make.
 pub(crate) const LIMIT_CEILING: f32 = 0.944;
@@ -1782,6 +1851,8 @@ impl Engine {
     /// Creates all engine controls in `registry`.
     pub fn new(registry: &ControlRegistry, sample_rate: f64) -> (Self, EngineInput) {
         let master = create_global_controls(registry);
+        // Made here, not on the audio thread's first read.
+        fine_table();
         // The rate the engine runs at, as [App],samplerate.
         registry.indicator("[App]", "samplerate", 384_000.0).set(sample_rate);
         let decks = std::array::from_fn(|d| Deck {
@@ -1834,6 +1905,7 @@ impl Engine {
             eq: Isolator::new(sample_rate),
             filter: ColorFx::new(sample_rate),
             sculpt: Sculpt::new(sample_rate),
+            air: Air::new(sample_rate),
             live_limiter: Limiter::new(sample_rate, LIVE_CEILING),
             dry: DryChain::new(sample_rate),
             live_trim: 1.0,
@@ -3582,13 +3654,21 @@ impl Engine {
                     let (v0, v1) = p.velocity;
                     // Ramp the speed across the buffer so scratching does not zip.
                     let v = v0 + (v1 - v0) * r as f64;
+                    // Played forwards at about its own speed, it is read finely; scratched or sped, as a record.
+                    let fine = (0.5..=1.02).contains(&(v * p.ratio));
                     let source = |pos: f64| match (p.stems, audio.stems()) {
                         (Some((from, to)), Some(stems)) => {
                             let gains = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * r);
                             let (u0, u1) = p.stem_upgrade;
                             let w = u0 + (u1 - u0) * r;
-                            read(&StemMix::blending(stems, audio, gains, gains, (w, w), 1.0), pos)
+                            let mix = StemMix::blending(stems, audio, gains, gains, (w, w), 1.0);
+                            if fine {
+                                read_fine(&mix, pos)
+                            } else {
+                                read(&mix, pos)
+                            }
                         }
+                        _ if fine => read_fine(&joined(audio, &joins[i]), pos),
                         _ => read(&joined(audio, &joins[i]), pos),
                     };
                     s = if p.shifted { d.shifted[f] } else { source(d.pos) };
@@ -3599,7 +3679,12 @@ impl Engine {
                             let w = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * r);
                             let (u0, u1) = p.stem_upgrade;
                             let u = u0 + (u1 - u0) * r;
-                            read(&StemMix::solo(stems, audio, w, w, (u, u), 1.0), d.pos)
+                            let solo = StemMix::solo(stems, audio, w, w, (u, u), 1.0);
+                            if fine {
+                                read_fine(&solo, d.pos)
+                            } else {
+                                read(&solo, d.pos)
+                            }
                         };
                     }
                     match p.shift_fade {
@@ -3710,7 +3795,7 @@ impl Engine {
                 // Bypass fades at the effects' fixed rate, not over the
                 // buffer, so a short buffer doesn't click.
                 let q = fade(p.quick.0, p.quick.1, (f + 1) as f32 * quick_step);
-                s = d.eq.process(s, gains);
+                s = d.eq.process(d.air.process(s), gains);
                 let filtered = d.filter.process(s);
                 for c in 0..2 {
                     s[c] += (filtered[c] - s[c]) * q;
@@ -5936,6 +6021,34 @@ mod tests {
     fn rms_difference(a: &[f32], b: &[f32]) -> f32 {
         let e: f32 = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum();
         (e / a.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_track_at_another_rate_keeps_its_highs_read_finely() {
+        // A 16 kHz tone at 44.1 kHz, read as a 48 kHz output would.
+        struct Tone;
+        impl Frames for Tone {
+            fn frame(&self, i: usize) -> [f32; 2] {
+                self.frame_at(i as isize)
+            }
+            fn frame_at(&self, k: isize) -> [f32; 2] {
+                [(k as f64 * std::f64::consts::TAU * 16_000.0 / 44_100.0).sin() as f32; 2]
+            }
+        }
+        let off = |f: fn(&Tone, f64) -> [f32; 2]| {
+            let sum: f64 = (0..4800)
+                .map(|n| {
+                    let pos = 100.0 + n as f64 * 44_100.0 / 48_000.0;
+                    let want = (pos * std::f64::consts::TAU * 16_000.0 / 44_100.0).sin();
+                    (f64::from(f(&Tone, pos)[0]) - want).powi(2)
+                })
+                .sum();
+            (sum / 4800.0).sqrt()
+        };
+        let (fine, coarse) = (off(read_fine::<Tone>), off(read::<Tone>));
+        assert!(fine < 0.01, "the fine reader is off by {fine}");
+        assert!(coarse > fine * 10.0, "four frames are off by {coarse}, sixteen by {fine}");
+        assert_eq!(read_fine(&Tone, 7.0), Tone.frame_at(7));
     }
 
     #[test]

@@ -901,7 +901,8 @@ fn unlocked(f: Format) -> Result<Format> {
 }
 
 fn rank(mut f: Vec<Format>) -> Vec<Format> {
-    f.sort_by(|a, b| b.m4a.cmp(&a.m4a).then(b.bitrate.cmp(&a.bitrate)));
+    // The fullest first, whatever it is packed in; of two as full, the AAC.
+    f.sort_by(|a, b| b.bitrate.cmp(&a.bitrate).then(b.m4a.cmp(&a.m4a)));
     f
 }
 
@@ -1175,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn ranks_aac_first_then_bitrate_and_skips_ciphers() {
+    fn ranks_by_bitrate_then_aac_and_skips_ciphers() {
         let v = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
             {"mimeType": "video/mp4", "url": "v", "bitrate": 9_000_000},
             {"mimeType": "audio/webm; codecs=\"opus\"", "url": "o", "bitrate": 160_000},
@@ -1183,8 +1184,8 @@ mod tests {
             {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "hi", "bitrate": 128_000},
             {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "signatureCipher": "x", "bitrate": 256_000}]}});
         let f = player_formats(&v).unwrap();
-        assert_eq!(f.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["hi", "lo", "o"]);
-        assert_eq!(f[2].ext(), "webm");
+        assert_eq!(f.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["o", "hi", "lo"]);
+        assert_eq!(f[0].ext(), "webm");
     }
 
     #[test]
@@ -1204,7 +1205,7 @@ mod tests {
             {"url": "a", "mimeType": "audio/webm", "codec": "opus", "bitrate": 160_000},
             {"url": "b", "mimeType": "audio/mp4", "codec": "mp4a.40.2", "bitrate": 128_000},
             {"url": "", "mimeType": "audio/mp4", "bitrate": 999_999}]});
-        assert_eq!(piped_formats(&v).iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(piped_formats(&v).iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[test]

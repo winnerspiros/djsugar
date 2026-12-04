@@ -328,6 +328,90 @@ impl SweepFilter {
     }
 }
 
+/// Whether decks give back the top a lossy stream has lost (see [`Air`]).
+static AIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turns [`Air`] on or off on every deck, at once.
+pub fn set_air(on: bool) {
+    AIR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Gives a song cut off at about 16 kHz, as streams are, a top again: the band under the cut is squared into
+/// overtones and what lands above the cut is added. The song passes undelayed; one with its own top gains none.
+pub struct Air {
+    /// The band the overtones are made of, 7 to 11 kHz: its doubles stay under half of any output rate.
+    band: [Biquad; 2],
+    /// Keeps of the overtones only what is above the cut.
+    above: Lr4,
+    /// Narrow ears at 13 kHz, where every song has something, and at 18.5 kHz, where only a whole one has.
+    ears: [[Biquad; 2]; 2],
+    heard: [f32; 2],
+    level: f32,
+    /// How much is added, 0..1, moving slowly.
+    need: f32,
+    slow: f32,
+    quick: f32,
+    idle: bool,
+}
+
+impl Air {
+    /// What the made top is to the band it is made of, and how a top of the song's own compares to its 13 kHz
+    /// when it is whole and when it is cut.
+    const AMOUNT: f32 = 0.7;
+    const WHOLE: f32 = 0.25;
+    const CUT: f32 = 0.11;
+
+    pub fn new(sample_rate: f64) -> Self {
+        let narrow = |freq: f64| {
+            let mut f = Biquad::default();
+            let (cos, alpha) = Biquad::prewarp(sample_rate, freq, 8.0);
+            f.set(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+            [f; 2]
+        };
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        // An output too slow to carry a top is left alone.
+        let idle = sample_rate < 44_000.0;
+        let top = (sample_rate * 0.42).min(18_500.0);
+        Self {
+            band: [Biquad::highpass(sample_rate, 7_000.0, q), Biquad::lowpass(sample_rate, 11_000.0, q)],
+            above: Lr4::highpass(sample_rate, 16_000.0),
+            ears: [narrow(13_000.0), narrow(top)],
+            heard: [0.0; 2],
+            level: 0.0,
+            need: 0.0,
+            slow: (1.0 - (-1.0 / (0.25 * sample_rate)).exp()) as f32,
+            quick: (1.0 - (-1.0 / (0.004 * sample_rate)).exp()) as f32,
+            idle,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
+        if self.idle || !AIR.load(std::sync::atomic::Ordering::Relaxed) {
+            return x;
+        }
+        for (ear, heard) in self.ears.iter_mut().zip(&mut self.heard) {
+            let y = ear[1].process(ear[0].process(x));
+            *heard += (y[0].abs().max(y[1].abs()) - *heard) * self.slow;
+        }
+        // In a silence nothing is learnt.
+        if self.heard[0] > 1e-4 {
+            let own = self.heard[1] / self.heard[0];
+            let want = ((Self::WHOLE - own) / (Self::WHOLE - Self::CUT)).clamp(0.0, 1.0);
+            self.need += (want - self.need) * self.slow;
+        }
+        let b = self.band[1].process(self.band[0].process(x));
+        // Its level is taken at once when it rises and let fall slowly: squared and set against it, the band's
+        // overtones are as loud as it is, loud or soft, and never louder.
+        let now = b[0].abs().max(b[1].abs());
+        self.level = now.max(self.level - self.level * self.quick);
+        let by = 1.0 / (self.level + 1e-4);
+        let made = self.above.process([b[0] * b[0] * by, b[1] * b[1] * by]);
+        let g = Self::AMOUNT * self.need;
+        [x[0] + made[0] * g, x[1] + made[1] * g]
+    }
+}
+
 /// The channel of PlayDifferently's Model 1 mixer, in place of a three-band EQ (see notes/model1-sculpt.md in the project
 /// files): "contour" high- and low-pass filters that only cut, with no resonance, and a wide swept bell between them. The
 /// filters are 4th-order Linkwitz-Riley, steep enough that both fully closed leave almost nothing, as on the Model 1.
@@ -701,5 +785,58 @@ mod denormal_tests {
         let tiny = std::hint::black_box(f32::MIN_POSITIVE);
         let half = std::hint::black_box(0.5f32);
         assert_eq!(tiny * half, 0.0);
+    }
+
+    /// How loud `freq` is in `x`.
+    fn tone_in(x: &[f32], freq: f64, rate: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, v) in x.iter().enumerate() {
+            let a = std::f64::consts::TAU * freq * n as f64 / rate;
+            re += f64::from(*v) * a.cos();
+            im += f64::from(*v) * a.sin();
+        }
+        2.0 * re.hypot(im) / x.len() as f64
+    }
+
+    /// A second of `tones` through [`Air`], and what came out less what went in, both without the first half.
+    fn aired(tones: &[(f64, f64)]) -> (Vec<f32>, Vec<f32>) {
+        let mut air = Air::new(48_000.0);
+        let (mut out, mut added) = (Vec::new(), Vec::new());
+        for n in 0..96_000 {
+            let t = n as f64 / 48_000.0;
+            let v = tones.iter().map(|(f, a)| a * (std::f64::consts::TAU * f * t).sin()).sum::<f64>() as f32;
+            let y = air.process([v, v]);
+            if n >= 48_000 {
+                out.push(y[0]);
+                added.push(y[0] - v);
+            }
+        }
+        (out, added)
+    }
+
+    #[test]
+    fn air_tops_a_cut_song_and_leaves_a_whole_one() {
+        // Cut at 16 kHz: 9 kHz gains its double, and nothing under the cut is touched.
+        let cut = [(440.0, 0.3), (9_000.0, 0.05), (13_000.0, 0.03)];
+        let (out, added) = aired(&cut);
+        let top = tone_in(&out, 18_000.0, 48_000.0);
+        assert!(top > 0.003 && top < 0.03, "the made top is {top}");
+        for f in [440.0, 9_000.0, 13_000.0] {
+            assert!(tone_in(&added, f, 48_000.0) < 0.0015, "{f} Hz is changed");
+        }
+        // With a top of its own, it is given none.
+        let whole = [(440.0, 0.3), (9_000.0, 0.05), (13_000.0, 0.03), (18_500.0, 0.015)];
+        let (_, added) = aired(&whole);
+        assert!(tone_in(&added, 18_000.0, 48_000.0) < 0.001, "a whole song is added to");
+    }
+
+    #[test]
+    fn air_adds_no_delay_and_stands_aside_when_off() {
+        let mut air = Air::new(48_000.0);
+        let first = air.process([0.5, -0.5]);
+        assert!((first[0] - 0.5).abs() < 0.01 && (first[1] + 0.5).abs() < 0.01, "{first:?}");
+        set_air(false);
+        assert_eq!(air.process([0.25, 0.125]), [0.25, 0.125]);
+        set_air(true);
     }
 }

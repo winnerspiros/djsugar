@@ -98,6 +98,7 @@ impl Bridge {
         };
         setup.routes[0].device = crate::settings::output_device();
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
+        djsugar_engine::set_air(s.on(Opt::Air));
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
