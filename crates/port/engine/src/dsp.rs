@@ -391,7 +391,8 @@ impl Air {
             return x;
         }
         for (ear, heard) in self.ears.iter_mut().zip(&mut self.heard) {
-            let y = ear[1].process(ear[0].process(x));
+            let y = ear[0].process(x);
+            let y = ear[1].process(y);
             *heard += (y[0].abs().max(y[1].abs()) - *heard) * self.slow;
         }
         // In a silence nothing is learnt.
@@ -400,7 +401,8 @@ impl Air {
             let want = ((Self::WHOLE - own) / (Self::WHOLE - Self::CUT)).clamp(0.0, 1.0);
             self.need += (want - self.need) * self.slow;
         }
-        let b = self.band[1].process(self.band[0].process(x));
+        let b = self.band[0].process(x);
+        let b = self.band[1].process(b);
         // Its level is taken at once when it rises and let fall slowly: squared and set against it, the band's
         // overtones are as loud as it is, loud or soft, and never louder.
         let now = b[0].abs().max(b[1].abs());
@@ -752,40 +754,6 @@ mod tests {
         assert!(rms_after(800.0, [1.0, 0.0, 1.0]) < 0.08);
         assert!(rms_after(10_000.0, [1.0, 1.0, 0.0]) < 0.02);
     }
-}
-
-/// Makes the current thread's floating point treat denormal numbers as zero. Feedback effects (reverb, echo,
-/// phaser) decay towards zero through denormals, which many CPUs handle very slowly: a fading tail could then
-/// cost many times its usual CPU. Called at the start of every audio buffer, as is usual on an audio thread.
-pub fn flush_denormals() {
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: only sets the MXCSR flush-to-zero (bit 15) and
-    // denormals-are-zero (bit 6) flags of this thread.
-    unsafe {
-        let mut csr: u32 = 0;
-        std::arch::asm!("stmxcsr [{}]", in(reg) &mut csr, options(nostack));
-        csr |= 0x8040;
-        std::arch::asm!("ldmxcsr [{}]", in(reg) &csr, options(nostack, readonly));
-    }
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: only sets the FPCR flush-to-zero flag (bit 24) of this thread.
-    unsafe {
-        let mut fpcr: u64;
-        std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack));
-        fpcr |= 1 << 24;
-        std::arch::asm!("msr fpcr, {}", in(reg) fpcr, options(nomem, nostack));
-    }
-}
-
-#[cfg(test)]
-mod denormal_tests {
-    #[test]
-    fn denormals_flush_to_zero() {
-        super::flush_denormals();
-        let tiny = std::hint::black_box(f32::MIN_POSITIVE);
-        let half = std::hint::black_box(0.5f32);
-        assert_eq!(tiny * half, 0.0);
-    }
 
     /// How loud `freq` is in `x`.
     fn tone_in(x: &[f32], freq: f64, rate: f64) -> f64 {
@@ -838,5 +806,39 @@ mod denormal_tests {
         set_air(false);
         assert_eq!(air.process([0.25, 0.125]), [0.25, 0.125]);
         set_air(true);
+    }
+}
+
+/// Makes the current thread's floating point treat denormal numbers as zero. Feedback effects (reverb, echo,
+/// phaser) decay towards zero through denormals, which many CPUs handle very slowly: a fading tail could then
+/// cost many times its usual CPU. Called at the start of every audio buffer, as is usual on an audio thread.
+pub fn flush_denormals() {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: only sets the MXCSR flush-to-zero (bit 15) and
+    // denormals-are-zero (bit 6) flags of this thread.
+    unsafe {
+        let mut csr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut csr, options(nostack));
+        csr |= 0x8040;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &csr, options(nostack, readonly));
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: only sets the FPCR flush-to-zero flag (bit 24) of this thread.
+    unsafe {
+        let mut fpcr: u64;
+        std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack));
+        fpcr |= 1 << 24;
+        std::arch::asm!("msr fpcr, {}", in(reg) fpcr, options(nomem, nostack));
+    }
+}
+
+#[cfg(test)]
+mod denormal_tests {
+    #[test]
+    fn denormals_flush_to_zero() {
+        super::flush_denormals();
+        let tiny = std::hint::black_box(f32::MIN_POSITIVE);
+        let half = std::hint::black_box(0.5f32);
+        assert_eq!(tiny * half, 0.0);
     }
 }
