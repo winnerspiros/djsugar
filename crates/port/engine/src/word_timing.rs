@@ -155,6 +155,10 @@ pub const CHECKED: &str = "[re:DJ Sugar checked 2]";
 const CLOSE: f64 = 0.2;
 /// And how far the lines at any one place may be.
 const FAR: f64 = 1.0;
+/// Within this of the singing at every place, lyrics are at most moved as they stand, never set anew.
+const NEAR: f64 = 0.3;
+/// How finely the ear places a word: places that disagree by less on the whole say nothing.
+const HEARD_FINELY: f64 = 0.12;
 /// How many lines are listened for at each of the places lyrics are checked at.
 const SAMPLE: usize = 5;
 /// What holding timed lyrics against a track found.
@@ -268,6 +272,19 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
         let off: Vec<String> =
             places.iter().map(|(said, heard)| format!("{:+.2} at {said:.0} s", heard - said)).collect();
         crate::note(&format!("lyrics check: off by {}", off.join(", ")));
+        // Near everywhere, the places only say how finely the ear places a word: times a person set are not
+        // moved for that. Where they agree on which way, the lines are moved by that much and no more.
+        let by: Vec<f64> = places.iter().map(|(said, heard)| heard - said).collect();
+        if !by.is_empty() && by.iter().all(|o| o.abs() <= NEAR) {
+            let shift = by.iter().sum::<f64>() / by.len() as f64;
+            if shift.abs() < HEARD_FINELY {
+                return Ok(Checked::Right);
+            }
+            let set = retimed(lines, 1.0, shift);
+            if right(ear, samples, &worded(&set))? {
+                return Ok(Checked::Mended(set));
+            }
+        }
         // Moved or stretched as a whole, as most are: the four places say by how much, in a few seconds.
         if let Some((speed, offset)) = fitted(&places) {
             let set = retimed(lines, speed, offset);
@@ -419,7 +436,7 @@ fn mend(ear: &Ear, samples: &[f32], lines: &[Line], told: &dyn Fn(Stage)) -> Res
 /// How many words are held against what is sung at each place, and the fit below which they are another song's:
 /// measured, a song's own words fit by -1.5 to -3, another song's by -5 to -9.
 const FIT_WORDS: usize = 12;
-const WRONG_FIT: f32 = -4.5;
+const WRONG_FIT: f32 = -4.0;
 
 /// Every written word of `lines`: its line, its text with the space after, and its plain form.
 fn written(lines: &[Line]) -> Vec<(usize, String, String)> {

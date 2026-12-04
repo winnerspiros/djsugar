@@ -191,7 +191,46 @@ pub fn fold(s: &str) -> String {
     out
 }
 
+/// What a search for all by one artist starts with, their name in quotes after it.
+pub const BY: &str = "by:\"";
+
+/// The search that finds what `artist` is credited on, and nothing that merely has their name in its own.
+pub fn by(artist: &str) -> String {
+    format!("{BY}{}\"", artist.replace('"', ""))
+}
+
+/// Whether `name` is one of those `credit` names: "Stan" is in "Stan, Light & Skive", not in "Alexandra Stan".
+pub fn credited(credit: &str, name: &str) -> bool {
+    let name = fold(name);
+    !name.trim().is_empty() && (fold(credit) == name || credits(credit).any(|c| fold(c) == name))
+}
+
+/// Each of those a credit names, as it writes them: "Stan, Light & Skive" is three.
+pub fn credits(credit: &str) -> impl Iterator<Item = &str> {
+    const WORDS: [&str; 4] = [" feat. ", " ft. ", " featuring ", " x "];
+    let mut rest = credit;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let low = rest.to_ascii_lowercase();
+        let sign = low.find([',', '&', ';']).map(|at| (at, 1));
+        let word = WORDS.iter().filter_map(|w| low.find(w).map(|at| (at, w.len()))).min();
+        let (at, len) = sign.into_iter().chain(word).min().unwrap_or((rest.len(), 0));
+        let one = &rest[..at];
+        rest = &rest[at + len..];
+        Some(one.trim())
+    })
+    .filter(|c| !c.is_empty())
+}
+
 pub fn matches(entry: &Entry, query: &str) -> bool {
+    let named = query.strip_prefix(BY).and_then(|q| q.split_once('"'));
+    let query = match named {
+        Some((name, _)) if !credited(&entry.artist, name) => return false,
+        Some((_, rest)) => rest,
+        None => query,
+    };
     query.split_whitespace().all(|w| {
         let (negate, w) = w.strip_prefix('-').map_or((false, w), |r| (true, r));
         let w = fold(w);
@@ -373,6 +412,18 @@ pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_artist_is_found_by_credit_not_by_letters() {
+        let all: Vec<&str> = credits("Stan, Light & Skive feat. Fy x Seno").collect();
+        assert_eq!(all, ["Stan", "Light", "Skive", "Fy", "Seno"]);
+        let (own, shared, other) =
+            (e("Stan - One", "a"), e("Light, STAN - Two", "a"), e("Alexandra Stan - Three", "a"));
+        let q = by("Stan");
+        assert!(matches(&own, &q) && matches(&shared, &q) && !matches(&other, &q));
+        assert!(matches(&other, "stan"), "plain words still find letters");
+        assert!(matches(&own, &format!("{q} one")) && !matches(&own, &format!("{q} two")));
+    }
 
     #[test]
     fn health_counts_repeats_lost_places_and_nameless_tracks() {

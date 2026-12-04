@@ -306,6 +306,24 @@ impl Online {
         self.ask(move || Got::Page(key, catalog::artist_page(&id).ok()));
     }
 
+    /// Opens the page of the artist called `name`, found by that name: theirs whose name it is whole, or
+    /// failing that the first it finds.
+    pub fn open_named(&mut self, name: String, from: f32) {
+        let page = Page {
+            who: Artist { id: format!("named {name}"), name, ..Artist::default() },
+            loading: true,
+            ..Page::default()
+        };
+        let (name, key) = (page.who.name.clone(), page.key());
+        self.over(page, from);
+        self.ask(move || {
+            let found = catalog::artists(&name).unwrap_or_default();
+            let whole = found.iter().find(|a| a.name.eq_ignore_ascii_case(&name));
+            let who = whole.or(found.first()).map(|a| a.id.clone());
+            Got::Page(key, who.and_then(|id| catalog::artist_page(&id).ok()))
+        });
+    }
+
     /// Opens the page of the album `n` of the page shown.
     pub fn open_album(&mut self, n: usize, from: f32) {
         let Some((who, album)) = self.page().and_then(|p| Some((p.who.clone(), p.albums.get(n)?.clone()))) else {

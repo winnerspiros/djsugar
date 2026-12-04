@@ -1811,6 +1811,11 @@ fn tour(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 }
 
 fn toast(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    // The player shows what it does where it is done, and says nothing over its pages.
+    if crate::listen::shown(s) {
+        s.toast = None;
+        return;
+    }
     let Some((msg, at)) = &s.toast else { return };
     let age = at.elapsed();
     if age >= crate::state::TOAST {

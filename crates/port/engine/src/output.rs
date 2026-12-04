@@ -1398,6 +1398,15 @@ pub(crate) enum Playing {
 /// low-latency one that passes them by. Read as the outputs open.
 static PHONE_EFFECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How long what is handed to the output waits before it is heard, in microseconds; nought where it is not known.
+static OUTPUT_DELAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How long what the engine plays takes to be heard, in seconds, as the output last told; nought where it does
+/// not tell. What is shown in time with the music is shown this much after the engine plays it.
+pub fn output_delay() -> f64 {
+    f64::from(OUTPUT_DELAY.load(Ordering::Relaxed)) / 1e6
+}
+
 /// Whether Android's outputs open on the phone's own path, its sound effects on; elsewhere it does nothing.
 pub fn set_phone_effects(on: bool) {
     PHONE_EFFECTS.store(on, Ordering::Relaxed);
@@ -1764,8 +1773,11 @@ mod shared {
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         let channels = config.channels() as usize;
+        let rate = f64::from(config.sample_rate());
         let mut xruns = 0;
+        let mut calls = 0u32;
         let told = health.clone();
+        super::OUTPUT_DELAY.store(0, std::sync::atomic::Ordering::Relaxed);
         let stream = AudioStreamBuilder::new()
             .map_err(|e| e.to_string())?
             .direction(AudioDirection::Output)
@@ -1778,6 +1790,20 @@ mod shared {
                 // SAFETY: AAudio hands `frames` frames of f32 of the stream's channel count to fill.
                 let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * channels) };
                 fill(out);
+                // Now and then the stream is asked which frame is at the speaker: those written beyond it are
+                // still on their way, and that is how late the music is heard.
+                calls = calls.wrapping_add(1);
+                let asked = if calls % 16 == 1 { stream.timestamp(ndk::audio::Clockid::Monotonic).ok() } else { None };
+                if let Some(at) = asked {
+                    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                    // SAFETY: `now` is a timespec to write the time into.
+                    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+                    let nanos = now.tv_sec * 1_000_000_000 + now.tv_nsec;
+                    let heard = at.frame_position as f64 + (nanos - at.time_nanoseconds) as f64 / 1e9 * rate;
+                    let ahead = (stream.frames_written() + i64::from(frames)) as f64 - heard;
+                    let micros = (ahead / rate * 1e6).clamp(0.0, 2e6);
+                    super::OUTPUT_DELAY.store(micros as u32, std::sync::atomic::Ordering::Relaxed);
+                }
                 let now = stream.x_run_count();
                 if now > xruns {
                     xruns = now;

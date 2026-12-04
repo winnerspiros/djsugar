@@ -1,5 +1,5 @@
 //! The song playing on an Android phone's notification shade and lock screen: the app's `Playing` service shows
-//! it, and writes what is pressed to a file read back here.
+//! it, and says what is pressed down a socket heard here, or failing that writes it to a file read back here.
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -12,13 +12,62 @@ pub struct Sys {
     asked: bool,
 }
 
-/// How often the presses are looked for.
+/// How often the file of presses is looked for; the socket tells of them at once.
 const EVERY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A press as the service words it.
+fn press(word: &str) -> Option<Press> {
+    match word.trim().split_once(' ') {
+        Some(("seek", ms)) => ms.parse::<f64>().ok().map(|ms| Press::Seek(ms / 1e3)),
+        _ => match word.trim() {
+            "play" => Some(Press::Play),
+            "pause" => Some(Press::Pause),
+            "next" => Some(Press::Next),
+            "prev" => Some(Press::Prev),
+            _ => None,
+        },
+    }
+}
+
+/// Hands on the presses in `words` and wakes the app to them, hidden or still as it may be; false once the
+/// player is gone.
+fn pass(words: &str, presses: &Sender<Press>) -> bool {
+    let mut any = false;
+    for p in words.lines().filter_map(press) {
+        if presses.send(p).is_err() {
+            return false;
+        }
+        any = true;
+    }
+    if any && let Some(app) = crate::android::app() {
+        app.create_waker().wake();
+    }
+    true
+}
+
+/// Hears the presses the service says down the socket at `at`, each as it is made.
+fn hear(at: &std::path::Path, presses: Sender<Press>) {
+    use std::io::Read;
+    let _ = std::fs::remove_file(at);
+    let Ok(door) = std::os::unix::net::UnixListener::bind(at) else { return };
+    let heard = move || {
+        for mut one in door.incoming().flatten() {
+            let mut words = String::new();
+            let _ = one.set_read_timeout(Some(EVERY));
+            let _ = one.read_to_string(&mut words);
+            if !pass(&words, &presses) {
+                return;
+            }
+        }
+    };
+    let _ = std::thread::Builder::new().name("pressed-heard".into()).spawn(heard);
+}
 
 impl Sys {
     pub fn new(presses: Sender<Press>) -> Option<Self> {
         let said = crate::store::dir()?.join("playing.pressed");
         let _ = std::fs::remove_file(&said);
+        hear(&said.with_extension("heard"), presses.clone());
         let path = said.clone();
         let look = move || {
             loop {
@@ -64,24 +113,7 @@ fn read(said: &std::path::Path, presses: &Sender<Press>) -> bool {
     }
     let words = std::fs::read_to_string(&taking).unwrap_or_default();
     let _ = std::fs::remove_file(&taking);
-    for w in words.lines() {
-        let press = match w.split_once(' ') {
-            Some(("seek", ms)) => ms.parse::<f64>().ok().map(|ms| Press::Seek(ms / 1e3)),
-            _ => match w {
-                "play" => Some(Press::Play),
-                "pause" => Some(Press::Pause),
-                "next" => Some(Press::Next),
-                "prev" => Some(Press::Prev),
-                _ => None,
-            },
-        };
-        if let Some(p) = press
-            && presses.send(p).is_err()
-        {
-            return false;
-        }
-    }
-    true
+    pass(&words, presses)
 }
 
 /// Starts the service with what plays, or tells it to go when `gone`.

@@ -7,8 +7,8 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 use super::glass::{self, BLACK, FAINT, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mark, mix};
 use super::motion::{BOUNCE, GLIDE, SETTLE, SNAP, key};
 use super::{
-    INK, K_ART, K_BAR, K_HEART, K_PRESS, K_ROW, K_WORDS, REPEAT_OFF, REPEAT_ONE, SCROLL_QUEUE, blank, cover, press,
-    round, touch,
+    K_ART, K_BAR, K_HEART, K_PRESS, K_ROW, K_WORDS, REPEAT_OFF, REPEAT_ONE, SCROLL_QUEUE, blank, cover, press, round,
+    touch,
 };
 use crate::library::Source;
 use crate::settings::Opt;
@@ -67,7 +67,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 Source::Sample(_) => "Built in".into(),
             };
             let kind = format!("{ext} \u{b7} {:.1} kHz", f64::from(l.track.rate) / 1000.0);
-            let line = l.lyrics.lines.iter().rev().find(|ln| ln.start.is_some_and(|t| t <= gone));
+            let heard = s.heard(d);
+            let line = l.lyrics.lines.iter().rev().find(|ln| ln.start.is_some_and(|t| t <= heard));
             let line = line.map(|ln| ln.text.clone()).unwrap_or_default();
             (l.entry.title.to_string(), l.entry.artist.to_string(), gone, total, kind, line)
         }
@@ -93,16 +94,19 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         let open = s.listen.springs.from(key(K_WORDS, 0), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
         let shown = glass::scaled(art, 1.0 - open * 0.9);
         if open < 0.98 {
-            p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
             if s.listen_vis && live.is_some() {
-                visual(p, s, shown, live.unwrap_or(0), pal, (&line, 1.0 - open));
+                // The music's light lies on the page itself, wider than the cover it stands in for.
+                let wide = (r.w - shown.w).min(shown.w * 0.5).max(0.0) * 0.5;
+                let lit = Rect::new(shown.x - wide, shown.y - 14.0, shown.w + wide * 2.0, shown.h + 28.0);
+                visual(p, s, lit, live.unwrap_or(0), pal, (&line, 1.0 - open));
             } else {
+                p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
                 match loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())) {
                     Some(a) => a.draw(p, shown, radius * (1.0 - open)),
                     None => blank(p, shown, radius, &title),
                 }
+                p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, 0x20));
             }
-            p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, 0x20));
         }
         p.layer();
         if open > 0.01
@@ -112,7 +116,17 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             // Shown together, the pictures fill the words' ground, dimmed for reading.
             if s.listen_vis {
                 visual(p, s, pane, d, pal, ("", 0.0));
-                p.rect(pane.x, pane.y, pane.w, pane.h, 0.0, fade(BLACK, (0x70 as f32 * open) as u32));
+                p.gradient(
+                    pane.x,
+                    pane.y,
+                    pane.w,
+                    pane.h,
+                    0.0,
+                    fade(BLACK, 0),
+                    fade(BLACK, (0x48 as f32 * open) as u32),
+                    0.0,
+                    0,
+                );
             }
             sung(p, s, pane, d, pal, open);
         }
@@ -145,7 +159,22 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let mut y = under.max(r.y + r.h - below - (r.y + r.h - below - under).max(0.0) * 0.55);
     let big = if compact { 19.0 } else { 24.0 };
     p.text_in(x, y + big, w - 58.0, Style::new(big, Weight::Bold, TEXT), &title);
-    p.text_in(x, y + big + 23.0, w - 58.0, Style::new(14.5, Weight::Regular, SOFT), &artist);
+    // Each of those the song credits is a name to touch, and opens their page.
+    let by = Style::new(14.5, Weight::Semibold, mix(SOFT, TEXT, 0.35));
+    let (mut ax, end) = (x, x + w - 58.0);
+    for (k, name) in crate::library::credits(&artist).enumerate().take(6) {
+        if k > 0 && ax < end {
+            ax += p.text_in(ax, y + big + 23.0, end - ax, Style::new(14.5, Weight::Regular, SOFT), ", ");
+        }
+        if end - ax < 24.0 {
+            break;
+        }
+        let wide = p.text_in(ax, y + big + 23.0, end - ax, by, name);
+        if live.is_some() {
+            touch(s, Rect::new(ax - 3.0, y + big + 4.0, wide + 6.0, 28.0), Target::ListenBy(k as u8));
+        }
+        ax += wide;
+    }
     y += big + 34.0;
     if !compact {
         // The line being sung; a tap on it opens the words in full over the cover, and another folds them away.
@@ -166,7 +195,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let held = live.is_some_and(|d| s.pressed(Target::Overview(d)));
     let thick = s.listen.springs.from(key(K_BAR, 0), 4.0, if held { 10.0 } else { 4.0 }, SNAP, 0.05);
     let by = bar.y + 12.0 - thick * 0.5;
-    p.rect(bar.x, by, bar.w, thick, thick * 0.5, fade(WHITE, 0x34));
+    // A groove of glass, the song's light filling it.
+    glass::film(p, Rect::new(bar.x, by - 1.0, bar.w, thick + 2.0), thick * 0.5 + 1.0, 0x1c, 1.0);
     if total > 0.0 {
         let k = (gone / total) as f32;
         p.rect(bar.x, by, (bar.w * k).max(thick), thick, thick * 0.5, WHITE);
@@ -207,14 +237,18 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let rad = if compact { 28.0 } else { 36.0 };
     let (cx, cy) = (x + w * 0.5, bar.y + if compact { 52.0 } else { 62.0 } + rad);
     let size = press(s, key(K_PRESS, 13), Target::ListenToggle);
-    p.glow(cx - rad, cy - rad + 8.0, rad * 2.0, rad * 2.0, rad, 22.0, fade(BLACK, 0x58));
-    p.disc(cx, cy, rad * size, WHITE, rgb(0xe9e9f2));
+    // Glass like the rest, only more of it: the song's light held in it, and the mark white.
+    let rr = rad * size;
+    let disc = Rect::new(cx - rr, cy - rr, rr * 2.0, rr * 2.0);
+    p.glow(cx - rad, cy - rad + 6.0, rad * 2.0, rad * 2.0, rad, 20.0, fade(pal.lit, 0x30));
+    p.gradient(disc.x, disc.y, disc.w, disc.h, rr, fade(pal.lit, 0x40), fade(pal.lit, 0x14), 1.0, 0);
+    glass::film(p, disc, rr, 0x30, 1.0);
     mark(
         p,
         if on { Mark::Pause } else { Mark::Play },
         (cx + if on { 0.0 } else { rad * 0.06 }, cy),
         rad * 0.36 * size,
-        INK,
+        WHITE,
     );
     touch(s, Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0), Target::ListenToggle);
     let reach = (w * 0.3).min(118.0);
@@ -228,7 +262,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let pw = w.min(340.0);
     let pill = Rect::new(x + (w - pw) * 0.5, cy + rad + if compact { 12.0 } else { 22.0 }, pw, ph);
     // No look behind it: on the haze there is nothing for it to blur, and the page is drawn straight to the screen.
-    p.rect(pill.x, pill.y, pill.w, pill.h, ph * 0.5, fade(mix(pal.glow, NIGHT, 0.6), 0x30));
+    p.rect(pill.x, pill.y, pill.w, pill.h, ph * 0.5, fade(pal.glow, 0x0e));
     glass::film(p, pill, ph * 0.5, 0x12, 1.0);
     let liked = s.listen_liked();
     let mut seg = vec![
@@ -373,7 +407,8 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
         centred(p, r, Style::new(15.0, Weight::Semibold, dim(SOFT, open)), "No words for this song");
         return;
     }
-    let gone = s.decks[d].seconds(s.telemetry.decks[d].position);
+    // The second that is heard, not the one the engine has played to: the words light with the voice.
+    let gone = s.heard(d);
     let mood = Mood::of(temper(s, l));
     let (big, weight, middle) = mood.set();
     let big = big * (r.w / 400.0).clamp(0.8, 1.25);
@@ -383,10 +418,10 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
     let of = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for ln in &l.lyrics.lines {
-            ln.text.hash(&mut h);
-        }
-        (w.to_bits(), mood).hash(&mut h);
+        // Which words they are is told by where they are kept and how much of them there is, not by reading
+        // every one of them each frame.
+        let letters: usize = l.lyrics.lines.iter().map(|ln| ln.text.len()).sum();
+        (l.lyrics.lines.as_ptr() as usize, l.lyrics.lines.len(), letters, w.to_bits(), mood).hash(&mut h);
         h.finish()
     };
     if s.listen.words_laid.as_ref().is_none_or(|laid| laid.of != of) {
@@ -395,7 +430,10 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
     // Lent out while drawn: drawing moves the player's springs.
     let Some(laid) = s.listen.words_laid.take() else { return };
     let lines = &l.lyrics.lines;
-    let now = lines.iter().rposition(|ln| ln.start.is_some_and(|t| t <= gone));
+    // A line comes forward a moment before it is sung, as a reader's eye goes to it, so it has settled when
+    // its first word lights; the words themselves keep exact time.
+    const AHEAD: f64 = 0.16;
+    let now = lines.iter().rposition(|ln| ln.start.is_some_and(|t| t <= gone + AHEAD));
     let timed = lines.iter().any(|ln| ln.start.is_some());
     let until = |i: usize| {
         let from = lines[i].start.unwrap_or(0.0);
@@ -437,14 +475,17 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
         if row_y > r.y + r.h || row_y + rows.len() as f32 * size * 1.24 < r.y {
             continue;
         }
-        // The farther from the line sung, the fainter; those sung fainter than those to come.
+        // The farther from the line sung, the fainter and the more out of focus; those sung fainter than those
+        // to come. Only the line sung is sharp, as the one thing looked at is.
+        let off = now.map_or(0, |n| i.abs_diff(n));
         let rest = match now {
-            Some(n) if i < n => 0.34 / (1.0 + 0.3 * (n - i - 1) as f32),
-            Some(n) => 0.56 / (1.0 + 0.3 * i.saturating_sub(n + 1) as f32),
+            Some(n) if i < n => 0.4 / (1.0 + 0.22 * (n - i - 1) as f32),
+            Some(n) => 0.62 / (1.0 + 0.22 * i.saturating_sub(n + 1) as f32),
             None if timed => 0.56,
             None => 0.86,
         }
-        .max(0.14);
+        .max(0.16);
+        let haze = if timed { (0.9 + 0.85 * off.min(4) as f32) * (1.0 - grow) * (size / 20.0) } else { 0.0 };
         let scale = size / big;
         let full = if *again { lit } else { WHITE };
         for (nth, row) in rows.iter().enumerate() {
@@ -456,31 +497,76 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
             let x = r.x + pad + if middle { (w - row.wide * scale) * 0.5 } else { 0.0 };
             if Some(i) != now {
                 let a = open * edge * (rest + (1.0 - rest) * grow);
-                p.text_in(x, row_y, w, Style::new(size, weight, dim(full, a)), &row.text);
+                p.text_soft(x, row_y, w, Style::new(size, weight, dim(full, a)), &row.text, haze);
                 continue;
             }
             let before: usize = rows[..nth].iter().map(|row| row.words.len()).sum();
+            let count = (times.len() - 1).max(1);
             for (k, (bytes, along)) in row.words.iter().enumerate() {
                 let (from, to) = (times[before + k], times[before + k + 1]);
+                // As the line comes forward a ripple runs along it, each word dipping in its turn.
+                let turn = (grow * 1.4 - 0.4 * (before + k) as f32 / count as f32).clamp(0.0, 1.0);
+                let ripple = (turn * std::f32::consts::PI).sin() * size * 0.1;
+                // A word held long swells while it is held; the line's last word lands hardest.
+                let held = if to - from > 0.55 { ((gone - from) / (to - from)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                let long = (held * std::f32::consts::PI).sin();
+                let last = if before + k + 1 == count { 1.5 } else { 1.0 };
                 let through = (((gone - from) / (to - from).max(0.08)) as f32).clamp(0.0, 1.0);
-                let hit = (((gone - from) / 0.24) as f32).clamp(0.0, 1.0);
+                // A word starts to light a frame or two before its time and is most of the way lit on it: a
+                // light that only begins on the note is seen after it.
+                let hit = (((gone + 0.045 - from) / 0.15) as f32).clamp(0.0, 1.0);
                 let ease = 1.0 - (1.0 - hit).powi(3);
                 let swell = (hit * std::f32::consts::PI).sin();
+                // A word sung stays a little raised, so the line shows how far the singing has come.
+                let raised = ease * size * 0.035 - ripple;
+                // Struck, a word leaps out large at once and falls back into place.
+                let punch = hit.powf(0.35) * (1.0 - hit) * last;
                 // Calm, a word fills as long as it is sung; else it lights at once, with a lift or a swell.
                 let (light, lift, grown) = match mood {
-                    Mood::Calm => (through, 0.0, 1.0),
-                    Mood::Flowing => (ease, swell * size * 0.07, 1.0),
-                    Mood::Driven => (ease, 0.0, 1.0 + swell * 0.1),
+                    Mood::Calm => (through, raised, 1.0 + (through * std::f32::consts::PI).sin() * 0.03 + long * 0.05),
+                    Mood::Flowing => (ease, raised + swell * size * 0.08 * last, 1.0 + swell * 0.04 + long * 0.07),
+                    Mood::Driven => (ease, raised, 1.0 + punch * 0.5 + long * 0.06),
                 };
-                let colour = dim(mix(fade(full, 0x58), full, light), open * edge);
+                // The word being sung throws light about itself, most as it is hit; it dies away once sung.
+                let sung = (((gone - to) / 0.6) as f32).clamp(0.0, 1.0);
+                let shine = light * (1.0 - sung) * (0.45 + 0.4 * swell.max(long));
+                let colour = dim(mix(fade(full, 0x50), full, light), open * edge * grow.max(0.4));
                 let word = &row.text[bytes.clone()];
                 let st = Style::new(size * grown, weight, colour);
                 let wide = p.text_width(Style::new(size, weight, colour), word);
-                p.text(x + along * scale - wide * (grown - 1.0) * 0.5, row_y - lift, st, word);
+                let wx = x + along * scale - wide * (grown - 1.0) * 0.5;
+                if shine > 0.02 {
+                    let halo = Style::new(size * grown, weight, dim(mix(full, pal.lit, 0.55), open * edge * shine));
+                    p.text_soft(wx, row_y - lift, f32::INFINITY, halo, word, size * 0.3);
+                }
+                // Its echo: as a word is sung a ghost of it drifts up off it and is gone.
+                let gone_by = (((gone - from) / 0.7) as f32).clamp(0.0, 1.0);
+                if gone_by > 0.0 && gone_by < 1.0 {
+                    let ghost = dim(mix(full, pal.lit, 0.7), open * edge * (1.0 - gone_by).powi(2) * 0.3);
+                    let up = row_y - lift - gone_by * size * 0.45;
+                    p.text_soft(
+                        wx,
+                        up,
+                        f32::INFINITY,
+                        Style::new(size * grown, weight, ghost),
+                        word,
+                        size * (0.08 + 0.14 * gone_by),
+                    );
+                }
+                // What is still to be sung waits out of focus, and sharpens as its turn comes; a word struck
+                // hard is a blur for the instant it leaps.
+                let unsung = (1.0 - light) * size * 0.03;
+                let soft = (1.0 - grow) * haze_now(size) + unsung + punch * size * 0.05;
+                p.text_soft(wx, row_y - lift, f32::INFINITY, st, word, soft);
             }
         }
     }
     s.listen.words_laid = Some(laid);
+}
+
+/// How far out of focus the line coming to be sung starts, set at `size`.
+fn haze_now(size: f32) -> f32 {
+    size * 0.045
 }
 
 /// What plays next, as a sheet drawn up over `r`, `k` of the way there: the song playing, then the songs lined
@@ -645,13 +731,18 @@ fn roll(x: &mut u32) -> f32 {
     (*x >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// The pictures the GPU can draw: a tunnel, smoke, a kaleidoscope, curtains of light, rays, and a field of cells.
+/// The pictures the GPU can draw: a tunnel, smoke, a kaleidoscope, curtains of light, rays, a field of cells,
+/// northern lights, sand on a sung plate, a flight into lights, and lamps over a stage.
 const TUNNEL: u32 = 0;
 const SMOKE: u32 = 1;
 const KALEIDO: u32 = 2;
 const CURTAINS: u32 = 3;
 const RAYS: u32 = 4;
 const CELLS: u32 = 5;
+const AURORA: u32 = 6;
+const PLATE: u32 = 7;
+const FLIGHT: u32 = 8;
+const LAMPS: u32 = 9;
 
 /// A song's temper: whether its genre is a hard one or a soft one, its pace, and how loud it is throughout.
 fn temper(s: &State, l: &crate::state::Loaded) -> (bool, bool, f32, f32) {
@@ -683,6 +774,25 @@ fn temper(s: &State, l: &crate::state::Loaded) -> (bool, bool, f32, f32) {
     (hard, soft, l.grid.map_or(110.0, |g| g.bpm as f32), loud)
 }
 
+/// What the bubbles behind the pages take from the song on deck `d`: how much bass there is now, how near the
+/// last beat is, and the colour they lean to, warm for a hard song and cool for a soft one.
+pub(super) fn stir(s: &State, d: usize, pal: Palette) -> (f32, f32, u32) {
+    let Some(l) = s.decks[d].loaded.as_ref() else { return (0.0, 0.0, pal.lit) };
+    let pos = s.telemetry.decks[d].position.max(0.0);
+    let bass = l.detail.get(pos as usize / crate::state::DETAIL_FRAMES).map_or(0.0, |b| f32::from(b[1]) / 255.0);
+    let beat = l.grid.map_or(bass, |g| {
+        let len = g.beat_frames(l.track.rate);
+        (1.0 - ((pos - g.first_beat) / len).rem_euclid(1.0) as f32).powi(4)
+    });
+    let (hard, soft, ..) = temper(s, l);
+    let tint = match (hard, soft) {
+        (true, _) => mix(pal.lit, rgb(0xff5a3c), 0.24),
+        (_, true) => mix(pal.lit, rgb(0x6aa8ff), 0.24),
+        _ => pal.lit,
+    };
+    (bass, beat, tint)
+}
+
 /// How a song is drawn this run: its temper picks pictures that suit, the run and the song pick among them, and
 /// the same dice give the finish, the variation, the speed and the colours' order.
 fn look_for(s: &State, l: &crate::state::Loaded) -> ((u32, u32), f32, f32, [u8; 3]) {
@@ -694,11 +804,11 @@ fn look_for(s: &State, l: &crate::state::Loaded) -> ((u32, u32), f32, f32, [u8; 
         roll(&mut x);
     }
     let family: &[u32] = if hard || (!soft && bpm >= 124.0 && loud > 0.45) {
-        &[TUNNEL, RAYS, CELLS, KALEIDO]
+        &[TUNNEL, RAYS, CELLS, KALEIDO, FLIGHT, LAMPS, PLATE]
     } else if soft || bpm < 96.0 {
-        &[SMOKE, CURTAINS, KALEIDO]
+        &[SMOKE, CURTAINS, KALEIDO, AURORA, PLATE]
     } else {
-        &[SMOKE, KALEIDO, RAYS, CURTAINS, CELLS, TUNNEL]
+        &[SMOKE, KALEIDO, RAYS, CURTAINS, CELLS, TUNNEL, AURORA, PLATE, FLIGHT, LAMPS]
     };
     let look = family[(roll(&mut x) * family.len() as f32) as usize % family.len()];
     // Calm songs are finished plainly or with a slow swirl; hard ones may ripple, scan or grain.
@@ -736,7 +846,7 @@ fn visual(p: &mut Painter, s: &State, r: Rect, d: usize, pal: Palette, (line, co
         (1.0 - ((pos - g.first_beat) / len).rem_euclid(1.0) as f32).powi(4)
     });
     // Each word sung flares the picture as a beat does.
-    let gone = s.decks[d].seconds(pos);
+    let gone = s.heard(d);
     let word = l
         .lyrics
         .lines
@@ -747,9 +857,11 @@ fn visual(p: &mut Painter, s: &State, r: Rect, d: usize, pal: Palette, (line, co
     let beat = beat.max(((-(gone - word) * 6.0).exp() as f32) * 0.8);
     let hues = [pal.lit, pal.glow, mix(pal.glow, WHITE, 0.45)];
     let colours = order.map(|i| hues[usize::from(i)]);
-    p.scene((r.x, r.y, r.w, r.h), 22.0, look, seed, secs * speed, [lv[0], lv[1], lv[2], beat], colours);
+    // No box about it: the light thins away into the page a sixth of the way in from its edges.
+    let thin = r.w.min(r.h) * 0.16;
+    p.scene((r.x, r.y, r.w, r.h), thin, look, seed, secs * speed, [lv[0], lv[1], lv[2], beat], colours);
     // The cover floats in the middle of the pictures that have one.
-    if cover > 0.5 && matches!(look.0, TUNNEL | RAYS) && seed > 0.35 {
+    if cover > 0.5 && matches!(look.0, TUNNEL | RAYS | FLIGHT) && seed > 0.35 {
         let side = r.w.min(r.h) * (0.16 + lv[0] * 0.03 + beat * 0.015);
         let core = Rect::new(r.x + r.w * 0.5 - side, r.y + r.h * 0.5 - side, side * 2.0, side * 2.0);
         if let Some(art) = l.big.as_ref().or(l.art.as_ref()) {

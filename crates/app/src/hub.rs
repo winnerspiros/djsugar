@@ -245,9 +245,14 @@ impl Clients {
             Service::HearThis => self.hearthis.fetch(id, dir, progress),
             Service::Mixcloud => self.mixcloud.fetch(id, dir, progress),
             // These name the track; the sound is its match on YouTube.
-            Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => {
-                crate::spotify::matched(&self.youtube, hit, dir, sv.name(), progress)
-            }
+            Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => crate::spotify::matched(
+                &self.youtube,
+                hit,
+                dir,
+                sv.name(),
+                &|words, long| self.ytmusic.song(words, long),
+                progress,
+            ),
         }
     }
 }

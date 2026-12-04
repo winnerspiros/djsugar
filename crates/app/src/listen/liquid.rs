@@ -53,7 +53,17 @@ pub struct Liquid {
     /// Seconds left before the bubbles come to rest.
     awake: f32,
     began: Option<std::time::Instant>,
+    /// The bubbles in the order drawn, kept so that drawing asks for no memory.
+    shown: Vec<Bubble>,
+    /// The song's bass and how near its last beat is, each in 0..1, and the beat as it was a frame ago.
+    pub music: (f32, f32),
+    beat_was: f32,
+    /// Bubbles just burst: where, how large, and how long ago in seconds.
+    pub pops: Vec<((f32, f32), f32, f32)>,
 }
+
+/// How long a burst bubble's ring of spray is seen.
+pub const POP: f32 = 0.28;
 
 impl Liquid {
     fn throw(&mut self) -> f32 {
@@ -175,8 +185,18 @@ impl Liquid {
             l if l > 0.2 => (-self.lean.0 / l, -self.lean.1 / l),
             _ => (0.0, -1.0),
         };
+        // Each beat thumps the water: the bubbles shiver with it and are nudged on their way up, by as much
+        // as there is bass.
+        let kick = if lively && self.music.1 > 0.75 && self.beat_was <= 0.75 { self.music.0.max(0.25) } else { 0.0 };
+        self.beat_was = self.music.1;
         let mut burst = Vec::new();
         for (n, bub) in self.bubbles.iter_mut().enumerate() {
+            if kick > 0.0 {
+                let near = 0.5 + 0.5 * bub.z;
+                bub.squash = (bub.squash + kick * 0.075 * near).min(0.2);
+                bub.vel.0 += up.0 * kick * 16.0 * near;
+                bub.vel.1 += up.1 * kick * 16.0 * near;
+            }
             bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
             bub.turn += dt * bub.rock.0;
             let depth = 0.35 + 0.65 * bub.z;
@@ -211,8 +231,9 @@ impl Liquid {
             bub.vel.1 = (bub.vel.1 + pull.1 * dt) * (-dt * 1.5).exp();
             // A knock sets it wobbling, small ones quicker; a rising one keeps a little sway of its own.
             let knock = (bub.vel.0 - was.0).hypot(bub.vel.1 - was.1) / dt.max(1e-3);
-            let rest = if lively { 0.018 } else { 0.0 };
-            bub.squash = (bub.squash + knock * 2.5e-5).min(0.16).max(rest) * (-dt * 2.2).exp();
+            // Its skin is tight: a wobble rings down in a second or so, large ones a little longer.
+            let rest = if lively { 0.006 } else { 0.0 };
+            bub.squash = (bub.squash + knock * 2.5e-5).min(0.16).max(rest) * (-dt * 110.0 / bub.full.max(20.0)).exp();
             bub.wob += dt * 95.0 / bub.full.sqrt();
             bub.at.0 += bub.vel.0 * dt;
             bub.at.1 += bub.vel.1 * dt;
@@ -237,7 +258,13 @@ impl Liquid {
             }
         }
         // Burst at the top, each is blown again at the foot somewhere along it, at another depth.
+        self.pops.retain_mut(|pop| {
+            pop.2 += dt;
+            pop.2 < POP
+        });
         for n in burst {
+            let gone = self.bubbles[n];
+            self.pops.push((gone.at, gone.r, 0.0));
             let along = self.throw() - 0.5;
             let foot = (b.x + b.w * 0.5 - up.0 * b.w * 0.45, b.y + b.h * 0.5 - up.1 * b.h * 0.45);
             let at = (foot.0 - up.1 * along * b.w * 0.9, foot.1 + up.0 * along * b.h * 0.9);
@@ -335,10 +362,11 @@ impl Liquid {
     }
 
     /// The bubbles as they are drawn: the far ones first, for the near ones to pass in front.
-    pub fn drawn(&self) -> Vec<Bubble> {
-        let mut out = self.bubbles.clone();
-        out.sort_by(|a, b| a.z.total_cmp(&b.z));
-        out
+    pub fn drawn(&mut self) -> &[Bubble] {
+        self.shown.clear();
+        self.shown.extend_from_slice(&self.bubbles);
+        self.shown.sort_unstable_by(|a, b| a.z.total_cmp(&b.z));
+        &self.shown
     }
 }
 

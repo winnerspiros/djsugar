@@ -47,7 +47,8 @@ pub struct Glyph {
     pub pos: [f32; 2],
     pub uv: [u16; 4],
     pub colour: u32,
-    /// The glyph's turn about its corner, as cosine and sine in signed sixteenths of one.
+    /// The glyph's turn about its corner, as cosine and sine in signed sixteenths of one; the two shorter than
+    /// one together, the glyph is blurred, the farther the shorter.
     pub turn: [i16; 2],
 }
 
@@ -155,11 +156,20 @@ impl Painter {
     }
 
     pub fn text_in(&mut self, x: f32, baseline: f32, max: f32, style: Style, text: &str) -> f32 {
+        self.text_soft(x, baseline, max, style, text, 0.0)
+    }
+
+    /// [`Self::text_in`] out of focus, blurred `soft` far: words that are not the ones to read now, and the
+    /// light a bright word throws about itself.
+    pub fn text_soft(&mut self, x: f32, baseline: f32, max: f32, style: Style, text: &str, soft: f32) -> f32 {
         let s = self.scale;
         let glyphs = &mut self.glyphs;
         let colour = style.colour;
+        // The blur is told by the turn's length, as the shader reads it.
+        let soft = (soft * s).clamp(0.0, 48.0);
+        let turn = if soft > 0.05 { [(32767.0 / (1.0 + soft / 16.0)) as i16, 0] } else { UPRIGHT };
         let w = self.fonts.layout(text, x * s, baseline * s, style.px * s, style.weight, max * s, |r| {
-            glyphs.push(Glyph { pos: [r.x, r.y], uv: r.uv, colour, turn: UPRIGHT });
+            glyphs.push(Glyph { pos: [r.x, r.y], uv: r.uv, colour, turn });
         });
         w / s
     }
@@ -322,9 +332,9 @@ impl Painter {
         self.last().soft = blur * self.scale;
     }
 
-    /// Music drawn by the GPU over a rounded box: `look` picks the picture and `post` how it is finished, `seed`
-    /// in 0..1 varies both, `time` runs it, `levels` are bass, middle, top and the beat's flash in 0..1, and
-    /// `colours` tint it. One quad, so its cost is that of filling the box.
+    /// Music drawn by the GPU as light over what lies behind, in one quad: `look` picks the picture, `post` its
+    /// finish, `seed` in 0..1 varies both, `time` runs it, `levels` are bass, middle, top and the beat's flash in
+    /// 0..1, and `colours` tint it. It thins away to nothing over `radius` from the box's edge.
     #[allow(clippy::too_many_arguments)]
     pub fn scene(
         &mut self,
@@ -341,7 +351,7 @@ impl Painter {
         q.stroke = colours[1];
         q.fill2 = colours[2] | 1;
         q.border = time;
-        q.radial = 2.0 + (look % 6 * 10 + post % 10) as f32 + seed.clamp(0.0, 0.999);
+        q.radial = 2.0 + (look % 10 * 10 + post % 10) as f32 + seed.clamp(0.0, 0.999);
         q.arc = u32::from_le_bytes(levels.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
     }
 
@@ -374,6 +384,52 @@ impl Painter {
         }
     }
 
+    /// A film of clear glass from `top` to `bottom`, denser toward its edge, its rim lit by `rim` where it
+    /// catches the light and all but gone elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    pub fn film(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, top: u32, bottom: u32, rim: u32) {
+        self.gradient(x, y, w, h, radius, top, bottom, 0.0, rim);
+        self.last().radial = -2.0;
+    }
+
+    /// A soap bubble about (`cx`, `cy`), `rw` by `rh` from its middle, with a breath of `tint`: `depth` in 0..1
+    /// is how near it is, `lean` in -1..1 which way the light is shifted, and `age` runs the colours in its film.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bubble(&mut self, cx: f32, cy: f32, rw: f32, rh: f32, tint: u32, depth: f32, lean: (f32, f32), age: f32) {
+        self.rect(cx - rw, cy - rh, rw * 2.0, rh * 2.0, 0.0, tint);
+        let part = |v: f32| ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0).round() as u32;
+        let q = self.last();
+        q.stroke = 0x00ff_ffff | ((depth.clamp(0.0, 1.0) * 255.0) as u32) << 24;
+        (q.border, q.arc, q.radial) = (age, part(lean.0) | part(lean.1) << 16, -4.0);
+    }
+
+    /// A filled triangle, its corners rounded by `round`: one quad, whatever its size.
+    pub fn tri(&mut self, c: [(f32, f32); 3], round: f32, colour: u32) {
+        let mid = ((c[0].0 + c[1].0 + c[2].0) / 3.0, (c[0].1 + c[1].1 + c[2].1) / 3.0);
+        // Pulled in toward the middle by the rounding, which the shader grows back out all round.
+        let c = c.map(|(x, y)| {
+            let (dx, dy) = (mid.0 - x, mid.1 - y);
+            let l = dx.hypot(dy).max(1e-3);
+            (x + dx / l * round * 1.6, y + dy / l * round * 1.6)
+        });
+        let (x0, x1) = (c[0].0.min(c[1].0).min(c[2].0) - round - 1.0, c[0].0.max(c[1].0).max(c[2].0) + round + 1.0);
+        let (y0, y1) = (c[0].1.min(c[1].1).min(c[2].1) - round - 1.0, c[0].1.max(c[1].1).max(c[2].1) + round + 1.0);
+        let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        let packed = c.map(|(x, y)| {
+            let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            part((x - x0) / w) | part((y - y0) / h) << 16
+        });
+        self.rect(x0, y0, w, h, round, colour);
+        let q = self.last();
+        (q.stroke, q.fill2, q.arc, q.radial) = (packed[0], packed[1], packed[2], -3.0);
+    }
+
+    /// Two notes beamed, drawn as one shape about (`cx`, `cy`), `u` from its middle to its edge.
+    pub fn note(&mut self, cx: f32, cy: f32, u: f32, colour: u32) {
+        self.rect(cx - u, cy - u, u * 2.0, u * 2.0, 0.0, colour);
+        self.last().radial = -1.0;
+    }
+
     fn last(&mut self) -> &mut Quad {
         self.quads.last_mut().expect("pushed")
     }
@@ -386,6 +442,23 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shaders_are_sound() {
+        use wgpu::naga::{front::wgsl, valid};
+        let all = [
+            ("quad", include_str!("quad.wgsl")),
+            ("glyph", include_str!("glyph.wgsl")),
+            ("glass", include_str!("glass.wgsl")),
+            ("blur", include_str!("blur.wgsl")),
+            ("pic", include_str!("pic.wgsl")),
+        ];
+        for (name, text) in all {
+            let module = wgsl::parse_str(text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(text)));
+            let mut check = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty());
+            check.validate(&module).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(text)));
+        }
+    }
 
     #[test]
     fn colours_pack_as_rgba_bytes() {

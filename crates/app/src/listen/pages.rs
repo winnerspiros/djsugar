@@ -4,7 +4,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
 use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
-use super::glass::{self, BLACK, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
+use super::glass::{self, BLACK, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{BOUNCE, SNAP, key};
 use super::{
     INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LISTS, SCROLL_SEARCH, backdrop, cover, press, round, touch,
@@ -39,16 +39,26 @@ pub(super) fn pill(
 }
 
 /// The artists with the most songs, each by one of its songs; counted again only when the library changes.
-fn artists(s: &mut State) -> Vec<(u32, u32)> {
+fn artists(s: &mut State) -> Vec<(u32, u8, u32)> {
     if s.listen.artists.0 != s.entries.len() {
-        let mut by: std::collections::HashMap<&str, (u32, u32)> = std::collections::HashMap::new();
+        // Everyone a song credits counts it as theirs; a song of theirs alone is the one that shows them.
+        let mut by: std::collections::HashMap<String, (bool, u32, u8, u32)> = std::collections::HashMap::new();
         for (i, e) in s.entries.iter().enumerate() {
-            if !e.artist.is_empty() {
-                by.entry(&e.artist).or_insert((i as u32, 0)).1 += 1;
+            let alone = crate::library::credits(&e.artist).count() == 1;
+            for (k, name) in crate::library::credits(&e.artist).enumerate().take(usize::from(u8::MAX)) {
+                // A file named by its place on a record has that number where an artist's name would be.
+                if name.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let known = by.entry(crate::library::fold(name)).or_insert((alone, i as u32, k as u8, 0));
+                if alone && !known.0 {
+                    (known.0, known.1, known.2) = (true, i as u32, k as u8);
+                }
+                known.3 += 1;
             }
         }
-        let mut most: Vec<(u32, u32)> = by.into_values().collect();
-        most.sort_by_key(|&(first, n)| (std::cmp::Reverse(n), first));
+        let mut most: Vec<(u32, u8, u32)> = by.into_values().map(|(_, i, k, n)| (i, k, n)).collect();
+        most.sort_by_key(|&(first, _, n)| (std::cmp::Reverse(n), first));
         most.truncate(8);
         s.listen.artists = (s.entries.len(), most);
     }
@@ -186,10 +196,10 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
     let most = artists(s);
     let across = if r.w > 620.0 { 4 } else { 2 };
     let cw = (r.w - gap * (across as f32 - 1.0)) / across as f32;
-    for (n, &(i, count)) in most.iter().enumerate() {
+    for (n, &(i, k, count)) in most.iter().enumerate() {
         let Some(e) = s.entries.get(i as usize) else { continue };
-        let name = e.artist.to_string();
-        let t = Target::ListenArtist(i);
+        let Some(name) = crate::library::credits(&e.artist).nth(usize::from(k)).map(str::to_owned) else { continue };
+        let t = Target::ListenArtist(i, k);
         let cell =
             Rect::new(r.x + (n % across) as f32 * (cw + gap), r.y + (n / across) as f32 * (CARD + gap), cw, CARD);
         let size = s.listen.springs.from(
@@ -200,21 +210,16 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
             0.001,
         );
         let card = glass::scaled(cell, size);
+        // Clear glass with a breath of the artist's own colour, and a cover of theirs for a face.
         let c = glass::named(&name);
-        p.gradient(
-            card.x,
-            card.y,
-            card.w,
-            card.h,
-            18.0,
-            mix(c, NIGHT, 0.3),
-            mix(c, NIGHT, 0.72),
-            1.0,
-            fade(WHITE, 0x1c),
-        );
-        p.text_in(card.x + 16.0, card.y + 34.0, card.w - 32.0, Style::new(16.5, Weight::Bold, TEXT), &name);
+        p.gradient(card.x, card.y, card.w, card.h, 18.0, fade(c, 0x1c), fade(c, 0x06), 1.0, 0);
+        glass::film(p, card, 18.0, 0x12, 1.0);
+        let face = card.h - 24.0;
+        cover(p, s, i, Rect::new(card.x + 12.0, card.y + 12.0, face, face), face * 0.5);
+        let (tx, tw) = (card.x + face + 24.0, card.w - face - 36.0);
+        p.text_in(tx, card.y + 35.0, tw, Style::new(16.0, Weight::Bold, TEXT), &name);
         let songs = if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
-        p.text(card.x + 16.0, card.y + 56.0, Style::new(13.0, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
+        p.text_in(tx, card.y + 56.0, tw, Style::new(13.0, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
         if cell.y + cell.h * 0.5 < r.h {
             touch(s, cell, t);
         }
@@ -333,26 +338,26 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         }
     } else {
         // The artists of the songs found, each once, to see all of theirs.
-        let mut by: Vec<u32> = Vec::new();
+        let lead = |s: &State, i: u32| crate::library::credits(&s.entries[i as usize].artist).next().map(str::to_owned);
+        let mut by: Vec<(u32, String)> = Vec::new();
         for &i in &songs {
-            let artist = &s.entries[i as usize].artist;
-            if by.len() < 4 && !artist.is_empty() && !by.iter().any(|&b| s.entries[b as usize].artist == *artist) {
-                by.push(i);
+            if let Some(artist) = lead(s, i).filter(|a| by.len() < 4 && !by.iter().any(|b| b.1.eq_ignore_ascii_case(a)))
+            {
+                by.push((i, artist));
             }
         }
         if !by.is_empty() {
             let mut cx = x;
-            for (n, &i) in by.iter().enumerate() {
-                let name = s.entries[i as usize].artist.to_string();
-                let t = Target::ListenArtist(i);
+            for (n, (i, name)) in by.iter().enumerate() {
+                let t = Target::ListenArtist(*i, 0);
                 let st = Style::new(14.0, Weight::Bold, TEXT);
-                let cw = (p.text_width(st, &name) + 34.0).min(w);
+                let cw = (p.text_width(st, name) + 34.0).min(w);
                 if cx + cw > x + w {
                     break;
                 }
                 let chip = glass::scaled(Rect::new(cx, y, cw, 38.0), press(s, key(K_PRESS, 60 + n as u32), t));
                 glass::film(p, chip, 19.0, 0x1e, 1.0);
-                p.text_in(chip.x + 15.0, chip.y + 24.0, chip.w - 30.0, st, &name);
+                p.text_in(chip.x + 15.0, chip.y + 24.0, chip.w - 30.0, st, name);
                 if reach(y - 15.0) {
                     touch(s, Rect::new(cx, y, cw, 38.0), t);
                 }
@@ -523,7 +528,9 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         0.0,
         0,
     );
-    p.text(r.x + pad, r.y + 46.0, Style::new(34.0, Weight::Bold, TEXT), "Library");
+    let theirs = s.query.strip_prefix(crate::library::BY).and_then(|q| q.split_once('"')).map(|q| q.0.to_owned());
+    let name = theirs.as_deref().unwrap_or("Library");
+    p.text_in(r.x + pad, r.y + 46.0, r.w - pad * 2.0, Style::new(34.0, Weight::Bold, TEXT), name);
     let (words, on) = (s.query.clone(), s.search_focus);
     let ask =
         Field { hint: "Find in your library", focus: Target::SearchFocus, wipe: Target::SearchClear, wipe_key: 58 };
@@ -582,7 +589,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         .iter()
         .enumerate()
         .map(|(n, (name, k))| {
-            (name.clone(), format!("{} songs", k.len()), Mark::Queue, Target::Shelf(Shelf::Playlist(n)))
+            (name.clone(), format!("{} songs", k.len()), Mark::Disc, Target::Shelf(Shelf::Playlist(n)))
         })
         .collect();
     lists.push(("New playlist".to_string(), String::new(), Mark::Plus, Target::NewPlaylist));
@@ -597,7 +604,17 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         groups.push(("Tags", tags));
     }
     for sv in s.hub.signed_in() {
-        let n = crate::hub::Service::ALL.iter().position(|&x| x == sv).unwrap_or(0) as u8;
+        use crate::hub::Service;
+        let n = Service::ALL.iter().position(|&x| x == sv).unwrap_or(0) as u8;
+        let its = match sv {
+            Service::YouTube => Mark::Tube,
+            Service::Spotify => Mark::Rings,
+            Service::SoundCloud | Service::Mixcloud => Mark::Cloud,
+            Service::Deezer => Mark::Blocks,
+            Service::Tidal => Mark::Diamonds,
+            Service::AppleMusic => Mark::Note,
+            _ => Mark::Wave,
+        };
         let rows = vec![
             (
                 "Liked".to_owned(),
@@ -605,12 +622,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
                 Mark::Heart,
                 Target::ListenAccount(n, false),
             ),
-            (
-                "Playlists".to_owned(),
-                format!("Your playlists on {}", sv.title()),
-                Mark::Queue,
-                Target::ListenAccount(n, true),
-            ),
+            ("Playlists".to_owned(), format!("Your playlists on {}", sv.title()), its, Target::ListenAccount(n, true)),
         ];
         groups.push((sv.title(), rows));
     }
@@ -619,7 +631,9 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         .iter()
         .enumerate()
         .filter(|(_, (name, _))| !name.is_empty())
-        .map(|(n, (name, k))| (name.clone(), format!("{} songs", k.len()), Mark::Wave, Target::Shelf(Shelf::Genre(n))))
+        .map(|(n, (name, k))| {
+            (name.clone(), format!("{} songs", k.len()), Mark::of_genre(name), Target::Shelf(Shelf::Genre(n)))
+        })
         .collect();
     if !genres.is_empty() {
         groups.push(("Genres", genres));
@@ -628,7 +642,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         .folders()
         .into_iter()
         .enumerate()
-        .map(|(n, f)| (f.to_string(), String::new(), Mark::Library, Target::Shelf(Shelf::Folder(n))))
+        .map(|(n, f)| (f.to_string(), String::new(), Mark::Folder, Target::Shelf(Shelf::Folder(n))))
         .collect();
     if !folders.is_empty() {
         groups.push(("Folders", folders));
@@ -654,8 +668,9 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             }
             let b = Rect::new(r.x + pad - 8.0, y, r.w - pad * 2.0 + 16.0, ROW - 4.0);
             let c = row(p, s, b, (&title, &by, ""), key(K_ROW, 900 + n), t);
-            glass::film(p, c, 12.0, 0x22, 1.0);
-            mark(p, m, (c.x + c.w * 0.5, c.y + c.h * 0.5), c.w * 0.2, TEXT);
+            // A service's lists all wear its colour; the others each their own name's.
+            let of = if matches!(t, Target::ListenAccount(..)) { head } else { title.as_str() };
+            glass::icon(p, c, glass::named(of), m);
             touch(s, b, t);
             y += ROW;
             n += 1;

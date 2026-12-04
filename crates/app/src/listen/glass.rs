@@ -120,7 +120,7 @@ pub fn named(name: &str) -> u32 {
 /// A pane of glass: its shadow on what lies under it, a body the colour of `tint` that lets a little through,
 /// lighter toward the top, and a rim that catches the light. `k` is how much of it is there.
 pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
-    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.6), 0x26), fade(BLACK, 0x30), k);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, rgb(0x101014), 0.45), 0x1a), fade(BLACK, 0x28), k);
 }
 
 /// A bubble `z` deep (1 at the glass), out of round where its wobble has it.
@@ -133,46 +133,38 @@ pub struct Bead {
     pub squash: f32,
 }
 
-/// A soap bubble, sharp and clear: nothing in its middle, a film that thickens to a bright rim, the film's colours
-/// running round it, a window of glare high on the side away from the lean and a fainter one bounced off the far
-/// wall. The far ones are fainter.
+/// A soap bubble, drawn whole by the GPU: clear in its middle, its film's colours running, a window mirrored
+/// on its lit side. The far ones are fainter and softer.
 pub fn bubble(p: &mut Painter, b: &Bead, lean: (f32, f32), tint: u32) {
-    let ((x, y), r) = (b.at, b.r);
     let s = b.wob.sin() * b.squash;
-    let (rw, rh) = (r * (1.0 + s), r / (1.0 + s));
-    let k = 0.4 + 0.6 * b.z;
-    let a = |v: f32| (v * k) as u32;
-    p.disc(x, y, rw.min(rh), fade(tint, a(4.0)), fade(mix(tint, WHITE, 0.7), a(46.0)));
-    p.outlined(x - rw, y - rh, rw * 2.0, rh * 2.0, rw.min(rh), 0, (r * 0.03).max(0.8), fade(WHITE, a(150.0)));
-    let swirl = b.wob * 0.02;
-    let thick = (r * 0.07).max(1.0);
-    for (at, sweep, colour, alpha) in [
-        (0.08, 0.2, tint, 120.0),
-        (0.3, 0.14, rgb(0xff7ad9), 90.0),
-        (0.58, 0.18, rgb(0x7affd4), 80.0),
-        (0.8, 0.12, rgb(0x8fb4ff), 80.0),
-    ] {
-        p.arc(x, y, rw.min(rh) - thick * 0.6, thick, at + swirl, sweep, fade(colour, a(alpha)));
+    p.bubble(b.at.0, b.at.1, b.r * (1.0 + s), b.r / (1.0 + s), tint, b.z, lean, b.wob);
+}
+
+/// The spray of a bubble just burst, `k` of the way gone: a ring flying outward and thinning.
+pub fn pop(p: &mut Painter, at: (f32, f32), r: f32, k: f32) {
+    let out = r * (1.0 + 0.45 * (1.0 - (1.0 - k).powi(3)));
+    let a = ((1.0 - k).powi(2) * 150.0) as u32;
+    p.outlined(at.0 - out, at.1 - out, out * 2.0, out * 2.0, out, 0, (r * 0.05 * (1.0 - k)).max(0.6), fade(WHITE, a));
+    for n in 0..6 {
+        let turn = n as f32 * 1.047 + r;
+        let far = out * (1.02 + 0.25 * k);
+        p.disc(
+            at.0 + turn.cos() * far,
+            at.1 + turn.sin() * far,
+            (r * 0.05 * (1.0 - k)).max(0.5),
+            fade(WHITE, a),
+            fade(WHITE, a),
+        );
     }
-    let (gx, gy) = (-0.4 - lean.0 * 0.18, -0.44 - lean.1 * 0.18);
-    p.glow(
-        x + gx * rw - r * 0.26,
-        y + gy * rh - r * 0.14,
-        r * 0.52,
-        r * 0.28,
-        r * 0.14,
-        r * 0.1,
-        fade(WHITE, a(110.0)),
-    );
-    p.disc(x + gx * rw * 1.15, y + gy * rh * 0.7, (r * 0.07).max(1.0), fade(WHITE, a(230.0)), fade(WHITE, 0));
-    p.glow(x - gx * rw - r * 0.16, y - gy * rh - r * 0.08, r * 0.32, r * 0.16, r * 0.08, r * 0.1, fade(WHITE, a(40.0)));
 }
 
 /// A thinner pane with nothing under it to shade: a chip, a button, a row lit up. Clear flat glass: a breath of
-/// white, a hair lighter at the top, inside a fine bright rim.
+/// white, a hair lighter at the top, inside a fine rim that is lit on two sides.
 pub fn film(p: &mut Painter, r: Rect, radius: f32, strength: u32, k: f32) {
-    let rim = dim(fade(WHITE, (strength * 2 + 0x18).min(0x78)), k);
-    p.gradient(r.x, r.y, r.w, r.h, radius, dim(fade(WHITE, strength), k), dim(fade(WHITE, strength / 2), k), 1.0, rim);
+    // The body is all but clear and the rim does the telling, bright only where it catches the light.
+    let rim = dim(fade(WHITE, (strength * 3 + 0x58).min(0xd0)), k);
+    let (top, bottom) = (dim(fade(WHITE, strength * 2 / 3), k), dim(fade(WHITE, strength / 4), k));
+    p.film(r.x, r.y, r.w, r.h, radius, top, bottom, rim);
 }
 
 /// `r` scaled about its middle.
@@ -180,21 +172,9 @@ pub fn scaled(r: Rect, k: f32) -> Rect {
     Rect::new(r.x + r.w * (1.0 - k) * 0.5, r.y + r.h * (1.0 - k) * 0.5, r.w * k, r.h * k)
 }
 
-/// A filled triangle, as thin rows from its top corner to its lowest.
-pub fn tri(p: &mut Painter, mut c: [(f32, f32); 3], colour: u32) {
-    c.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let across = |a: (f32, f32), b: (f32, f32), y: f32| {
-        if (b.1 - a.1).abs() < 1e-3 { b.0 } else { a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)).clamp(0.0, 1.0) }
-    };
-    let step = 0.5;
-    let mut y = c[0].1;
-    while y < c[2].1 {
-        let long = across(c[0], c[2], y);
-        let short = if y < c[1].1 { across(c[0], c[1], y) } else { across(c[1], c[2], y) };
-        let (x0, x1) = (long.min(short), long.max(short));
-        p.rect(x0, y - 0.25, (x1 - x0).max(0.5), step + 0.5, 0.0, colour);
-        y += step;
-    }
+/// A filled triangle.
+pub fn tri(p: &mut Painter, c: [(f32, f32); 3], colour: u32) {
+    p.tri(c, 0.0, colour);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,6 +203,52 @@ pub enum Mark {
     Wave,
     Note,
     Plus,
+    /// A screen with a play mark: videos.
+    Tube,
+    /// Three bows of sound.
+    Rings,
+    /// A cloud risen out of bars.
+    Cloud,
+    /// Columns of blocks, each taller than the last.
+    Blocks,
+    /// Diamonds side by side and one under.
+    Diamonds,
+    /// A record.
+    Disc,
+    /// A singer's microphone.
+    Mic,
+    /// A bolt of lightning.
+    Bolt,
+    Folder,
+}
+
+impl Mark {
+    /// The mark that stands for a kind of music.
+    pub fn of_genre(genre: &str) -> Self {
+        let g = genre.to_lowercase();
+        let has = |all: &[&str]| all.iter().any(|w| g.contains(w));
+        if has(&["rap", "hip", "trap", "drill", "pop", "laik", "soul", "r&b", "rnb"]) {
+            Self::Mic
+        } else if has(&["rock", "metal", "punk", "hard"]) {
+            Self::Bolt
+        } else if has(&["house", "techno", "edm", "dance", "electr", "trance", "bass", "dnb", "garage"]) {
+            Self::Visual
+        } else if has(&["jazz", "class", "blues", "folk", "acoust", "entechn"]) {
+            Self::Note
+        } else {
+            Self::Disc
+        }
+    }
+}
+
+/// A tile of clear glass with a breath of `colour` in it, lit from above, and `m` etched in it: what a list, a
+/// kind of music or a service goes by in a row.
+pub fn icon(p: &mut Painter, r: Rect, colour: u32, m: Mark) {
+    let radius = r.w.min(r.h) * 0.28;
+    p.gradient(r.x, r.y, r.w, r.h, radius, fade(colour, 0x34), fade(colour, 0x0c), 1.0, 0);
+    film(p, r, radius, 0x10, 1.0);
+    p.gradient(r.x + 2.0, r.y + 1.5, r.w - 4.0, r.h * 0.46, radius - 1.5, fade(WHITE, 0x1c), fade(WHITE, 0x01), 0.0, 0);
+    mark(p, m, (r.x + r.w * 0.5, r.y + r.h * 0.5), r.w.min(r.h) * 0.2, mix(colour, WHITE, 0.82));
 }
 
 /// A stroke with round ends, as a modern line icon draws.
@@ -235,17 +261,7 @@ fn stroke(p: &mut Painter, a: (f32, f32), b: (f32, f32), w: f32, c: u32) {
 
 /// A filled triangle with its corners rounded by `round`.
 fn soft_tri(p: &mut Painter, c: [(f32, f32); 3], round: f32, colour: u32) {
-    let mid = ((c[0].0 + c[1].0 + c[2].0) / 3.0, (c[0].1 + c[1].1 + c[2].1) / 3.0);
-    // Pulled in toward the middle by the rounding, then grown back out by a round stroke along each side.
-    let inset = c.map(|(x, y)| {
-        let (dx, dy) = (mid.0 - x, mid.1 - y);
-        let l = dx.hypot(dy).max(1e-3);
-        (x + dx / l * round * 1.6, y + dy / l * round * 1.6)
-    });
-    tri(p, inset, colour);
-    for n in 0..3 {
-        stroke(p, inset[n], inset[(n + 1) % 3], round * 2.0, colour);
-    }
+    p.tri(c, round, colour);
 }
 
 /// A button's mark, `u` from its middle to its edge.
@@ -384,22 +400,59 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
             p.rect(cx - u * 0.8, cy - w * 0.5, u * 1.6, w, w * 0.5, c);
             p.rect(cx - w * 0.5, cy - u * 0.8, w, u * 1.6, w * 0.5, c);
         }
-        Mark::Note => {
-            // Two notes beamed, clean as a modern glyph: round heads a little wider than tall, straight stems up
-            // from their right sides, and a solid beam with square ends rising to the right.
-            let (hw, hh) = (u * 0.66, u * 0.5);
-            let stem = (u * 0.15).max(1.4);
-            let beam = u * 0.3;
-            let heads = [(cx - u * 0.95, cy + u * 0.42), (cx + u * 0.25, cy + u * 0.22)];
-            let tops = [cy - u * 0.72, cy - u * 0.92];
-            for ((hx, hy), top) in heads.into_iter().zip(tops) {
-                p.rect(hx, hy, hw, hh, hh * 0.5, c);
-                p.rect(hx + hw - stem, top, stem, hy + hh * 0.5 - top, 0.0, c);
+        Mark::Note => p.note(cx, cy, u * 1.15, c),
+        Mark::Tube => {
+            p.outlined(cx - u, cy - u * 0.74, u * 2.0, u * 1.48, u * 0.42, 0, w, c);
+            soft_tri(p, [at(-0.28, -0.4), at(-0.28, 0.4), at(0.46, 0.0)], r * 0.7, c);
+        }
+        Mark::Rings => {
+            for (n, far) in [1.55f32, 1.08, 0.61].into_iter().enumerate() {
+                let bow = 0.2 - n as f32 * 0.025;
+                p.arc(cx, cy + u * 0.8, u * far, w * (1.1 - n as f32 * 0.08), 1.0 - bow * 0.5, bow, c);
             }
-            let (l, r) = (heads[0].0 + hw - stem, heads[1].0 + hw);
-            let q = [(l, tops[0]), (r, tops[1]), (r, tops[1] + beam), (l, tops[0] + beam)];
-            tri(p, [q[0], q[1], q[2]], c);
-            tri(p, [q[0], q[2], q[3]], c);
+        }
+        Mark::Cloud => {
+            p.rect(cx - u * 0.2, cy - u * 0.62, u * 1.2, u * 1.24, u * 0.6, c);
+            p.rect(cx - u * 0.2, cy - u * 0.05, u * 0.6, u * 0.67, 0.0, c);
+            for (n, h) in [0.42f32, 0.7, 0.95].into_iter().enumerate() {
+                let x = cx - u * (1.0 - n as f32 * 0.3);
+                p.rect(x, cy + u * 0.62 - u * h, u * 0.17, u * h, u * 0.085, c);
+            }
+        }
+        Mark::Blocks => {
+            for col in 0..4 {
+                for row in 0..=col {
+                    let (x, y) = (cx + (col as f32 - 2.0) * u * 0.5 + u * 0.04, cy + u * 0.72 - row as f32 * u * 0.42);
+                    p.rect(x, y - u * 0.3, u * 0.42, u * 0.3, u * 0.08, fade(c, 0xff - (col - row) as u32 * 0x28));
+                }
+            }
+        }
+        Mark::Diamonds => {
+            for (x, y) in [(-0.66, -0.3), (0.0, -0.3), (0.66, -0.3), (0.0, 0.36)] {
+                let (mx, my, h) = (cx + x * u, cy + y * u, u * 0.31);
+                tri(p, [(mx - h, my), (mx + h, my), (mx, my - h)], c);
+                tri(p, [(mx - h, my), (mx + h, my), (mx, my + h)], c);
+            }
+        }
+        Mark::Disc => {
+            p.arc(cx, cy, u * 0.95, w, 0.0, 1.0, c);
+            p.arc(cx, cy, u * 0.56, w * 0.5, 0.03, 0.2, fade(c, 0x90));
+            p.arc(cx, cy, u * 0.56, w * 0.5, 0.53, 0.2, fade(c, 0x90));
+            p.rect(cx - u * 0.2, cy - u * 0.2, u * 0.4, u * 0.4, u * 0.2, c);
+        }
+        Mark::Mic => {
+            p.rect(cx - u * 0.3, cy - u * 0.95, u * 0.6, u * 1.2, u * 0.3, c);
+            p.arc(cx, cy - u * 0.1, u * 0.62, w, 0.25, 0.5, c);
+            stroke(p, at(0.0, 0.5), at(0.0, 0.9), w, c);
+            stroke(p, at(-0.35, 0.9), at(0.35, 0.9), w, c);
+        }
+        Mark::Bolt => {
+            soft_tri(p, [at(0.3, -1.0), at(-0.62, 0.16), at(0.12, 0.16)], r * 0.5, c);
+            soft_tri(p, [at(-0.3, 1.0), at(0.62, -0.16), at(-0.12, -0.16)], r * 0.5, c);
+        }
+        Mark::Folder => {
+            p.rect(cx - u * 0.9, cy - u * 0.72, u * 0.9, u * 0.6, u * 0.16, c);
+            p.rect(cx - u * 0.9, cy - u * 0.42, u * 1.8, u * 1.14, u * 0.22, c);
         }
     }
 }

@@ -283,6 +283,8 @@ pub enum Target {
     ListenAll,
     /// The song playing shows its words over its cover, or its cover.
     ListenWords,
+    /// One of those the song playing credits, by their place among them: opens their page.
+    ListenBy(u8),
     ListenVis,
     ListenFull,
     /// Opens the page of the song playing, and sends it back down.
@@ -309,7 +311,7 @@ pub enum Target {
     /// A song asked for next by a swipe, by place in the queue.
     ListenQueued(u16),
     /// The artist of a song of the library, to show that artist's songs.
-    ListenArtist(u32),
+    ListenArtist(u32, u8),
     /// A song of the library picked by itself: played now, songs like it after.
     ListenPick(u32),
     /// A song that is not the library's, by its shelf and place there, to get and play; an artist likewise, to
@@ -992,6 +994,8 @@ pub struct State {
     /// The controllers plugged in.
     pub desk: Option<crate::controllers::Desk>,
     pub telemetry: Telemetry,
+    /// Where each deck was when the engine last told of it moving on, and when that was.
+    told: [(f64, std::time::Instant); DECKS],
     pub decks: [DeckUi; DECKS],
     pub crossfader: f32,
     pub samples: Vec<Option<Arc<Track>>>,
@@ -1293,6 +1297,7 @@ impl State {
             desk,
             control,
             telemetry: Telemetry::default(),
+            told: [(0.0, std::time::Instant::now()); DECKS],
             decks: std::array::from_fn(|_| DeckUi::new()),
             crossfader: 0.0,
             samples: vec![None; SAMPLES.len()],
@@ -1757,6 +1762,11 @@ impl State {
                 }
             }
             self.telemetry = c.poll();
+            for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {
+                if told.0 != now.position {
+                    *told = (now.position, std::time::Instant::now());
+                }
+            }
             let playing = self.telemetry.decks.iter().any(|d| d.playing);
             djsugar_engine::background::set_playing(playing);
             #[cfg(target_os = "android")]
@@ -4242,6 +4252,17 @@ impl State {
                 self.listen.open = false;
                 self.listen.queue = false;
             }
+            Target::ListenBy(k) => {
+                let playing = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref());
+                let name =
+                    playing.and_then(|l| library::credits(&l.entry.artist).nth(usize::from(k)).map(str::to_owned));
+                if let Some(name) = name {
+                    let from = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
+                    self.listen.online.open_named(name, from);
+                    self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+                    (self.listen.open, self.listen.queue, self.listen_full) = (false, false, false);
+                }
+            }
             Target::ListenQueue => self.listen.queue = !self.listen.queue,
             Target::ListenVis => self.listen_vis = !self.listen_vis,
             Target::ListenFull => self.listen_full = !self.listen_full,
@@ -4968,10 +4989,10 @@ impl State {
             }
             // A tap on the bare page leaves a bubble there.
             Some(Target::ListenScroll(_)) if !d.moved => self.listen.liquid.blow(d.start),
-            Some(Target::ListenArtist(i)) if !d.moved => {
-                if let Some(e) = self.entries.get(i as usize) {
-                    let artist = e.artist.to_string();
-                    self.search(artist);
+            Some(Target::ListenArtist(i, k)) if !d.moved => {
+                let name = self.entries.get(i as usize).and_then(|e| library::credits(&e.artist).nth(usize::from(k)));
+                if let Some(theirs) = name.map(library::by) {
+                    self.search(theirs);
                     self.listen_tab = LISTEN_LIBRARY;
                 }
             }
@@ -5232,7 +5253,7 @@ impl State {
                 self.listen.scroll[crate::listen::SCROLL_LISTS].drag(delta.1);
             }
             Target::ListenSong(_)
-            | Target::ListenArtist(_)
+            | Target::ListenArtist(..)
             | Target::ListenPick(_)
             | Target::ListenOnline(..)
             | Target::ListenWho(..)
@@ -5324,7 +5345,7 @@ fn quit_asks(phone: bool, playing: bool) -> bool {
 /// How long Listen crossfades from one song into the next, in seconds, when it doesn't mix as Automix does.
 const PLAYER_FADE: f64 = 6.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
-const QUICK_FADE: f64 = 1.5;
+const QUICK_FADE: f64 = 0.35;
 /// Listen's pages.
 /// The text fields that can be typed into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5381,7 +5402,9 @@ impl State {
     /// Carries out what the system's media buttons asked for, and tells it what plays when that changes.
     fn media_tick(&mut self) {
         use crate::media::Press;
-        for p in self.media.pressed() {
+        let pressed = self.media.pressed();
+        let any = !pressed.is_empty();
+        for p in pressed {
             let playing = self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing);
             match p {
                 Press::Toggle => self.listen_toggle(),
@@ -5398,7 +5421,8 @@ impl State {
                 Press::Play | Press::Pause => {}
             }
         }
-        if !self.media.due() {
+        // What a press changed is told at once: the button pressed shows it.
+        if !self.media.due() && !any {
             return;
         }
         let live = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref().map(|l| (d, l)));
@@ -5707,7 +5731,6 @@ impl State {
 
     /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.
     fn listen_begin(&mut self, d: usize) {
-        let quick = self.player_mix();
         let next = self.listen_index(d).map_or(0, |i| self.listen_from(i as usize));
         let a = self.auto.get_or_insert_with(|| {
             let mut a = Auto::new(false);
@@ -5715,9 +5738,10 @@ impl State {
             a
         });
         a.held = false;
+        // A song asked for is wanted now, however long Automix would take over a mix of its own choosing.
         if self.telemetry.decks[1 - d].playing {
             a.now = true;
-            a.quick = quick;
+            a.quick = true;
         } else {
             self.send(Command::Play(d, true));
             self.telemetry.decks[d].playing = true;
@@ -5791,7 +5815,6 @@ impl State {
         {
             return self.listen_play(i);
         }
-        let quick = self.player_mix();
         let Some(live) = self.listen_live() else { return self.listen_toggle() };
         let other = 1 - live;
         let a = self.auto.get_or_insert_with(|| Auto::new(false));
@@ -5814,11 +5837,22 @@ impl State {
         if self.telemetry.decks[live].playing {
             if let Some(a) = &mut self.auto {
                 a.now = true;
-                a.quick = quick;
+                a.quick = true;
             }
         } else {
             self.listen_begin(other);
         }
+    }
+
+    /// The second of deck `d`'s song that is at the ear now. The engine tells where it has played to a buffer at
+    /// a time, and the output holds that a while before it sounds: the place is carried on from when it was
+    /// told, and set back by the output's delay, so what is shown in time with the song is.
+    pub fn heard(&self, d: usize) -> f64 {
+        /// The longest the place is carried on with nothing told: past it the engine has stopped telling.
+        const CARRIED: f64 = 0.06;
+        let (at, when) = self.told[d];
+        let on = if self.telemetry.decks[d].playing { when.elapsed().as_secs_f64().min(CARRIED) } else { 0.0 };
+        (self.decks[d].seconds(at) + on - djsugar_engine::output_delay()).max(0.0)
     }
 
     /// Where the song on deck `d` is in the library.

@@ -64,9 +64,15 @@ pub fn name(dir: &Path) -> Option<String> {
     v["name"].as_str().map(str::to_owned)
 }
 
-/// The YouTube hit that is the track: the first whose length is the track's, give or take, or else the first.
+/// Whether a hit runs as long as the track, give or take.
+fn same_length(h: &Hit, seconds: u32) -> bool {
+    seconds > 0 && h.seconds.abs_diff(seconds) <= 3
+}
+
+/// The YouTube hit that is the track: the first whose length is the track's, or else the first.
 fn closest(found: &[Hit], seconds: u32) -> Option<&Hit> {
-    found.iter().find(|h| seconds > 0 && h.seconds.abs_diff(seconds) <= 3).or(found.first())
+    let same = found.iter().find(|h| same_length(h, seconds));
+    same.or(found.first())
 }
 
 static ACCOUNT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -99,7 +105,7 @@ pub fn fetch(
         let (d, id) = (dir.to_path_buf(), hit.id.clone());
         move || djsugar_spotify::lyrics(&d, &id).ok().flatten()
     });
-    let sound = matched(youtube, hit, cache, "spotify", progress)?;
+    let sound = matched(youtube, hit, cache, "spotify", &|_, _| None, progress)?;
     let lrc = sound.with_extension("lrc");
     // The words may take longer than the sound; the deck does not wait for them.
     if !lrc.exists() {
@@ -118,6 +124,7 @@ pub fn matched(
     hit: &Hit,
     cache: &Path,
     service: &str,
+    other: &dyn Fn(&str, u32) -> Option<String>,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
     let known = cache.join(format!("{}-{}.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
@@ -125,12 +132,25 @@ pub fn matched(
         Ok(video) => video,
         Err(_) => {
             let began = std::time::Instant::now();
-            let found = youtube.search(&format!("{} {}", hit.artist, hit.title), None)?;
+            // A catalogue may spell a name as YouTube does not (a Greek title in Latin letters, each its own
+            // way): asked by both names and finding nothing, it is asked as a song of YouTube Music, whose
+            // search forgives more, and last by the title alone, taking only what runs exactly as long.
+            let both = format!("{} {}", hit.artist, hit.title);
+            let mut failed = Error::Refused("Nothing found".into());
+            let mut ask = |words: &str, strict: bool| match youtube.search(words, None) {
+                Ok(found) if strict => found.hits.iter().find(|h| same_length(h, hit.seconds)).map(|h| h.id.clone()),
+                Ok(found) => closest(&found.hits, hit.seconds).map(|h| h.id.clone()),
+                Err(e) => {
+                    failed = e;
+                    None
+                }
+            };
+            let best = ask(&both, false).or_else(|| other(&both, hit.seconds)).or_else(|| ask(&hit.title, true));
             crate::log::note(&format!("{service} {}: matched in {} ms", hit.id, began.elapsed().as_millis()));
-            let best = closest(&found.hits, hit.seconds).ok_or(Error::Refused("Nothing found".into()))?;
+            let best = best.ok_or(failed)?;
             let _ = std::fs::create_dir_all(cache);
-            let _ = std::fs::write(&known, &best.id);
-            best.id.clone()
+            let _ = std::fs::write(&known, &best);
+            best
         }
     };
     youtube.fetch(&video, cache, progress)

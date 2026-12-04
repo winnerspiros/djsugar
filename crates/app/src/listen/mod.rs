@@ -92,10 +92,12 @@ pub struct Player {
     palette: (u64, [Palette; 3]),
     covers: Covers,
     /// The artists with the most songs, each by one of its songs and their number, for the library as counted.
-    artists: (usize, Vec<(u32, u32)>),
+    artists: (usize, Vec<(u32, u8, u32)>),
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
+    /// The colour the bubbles lean to: the cover's, warmed or cooled by the song's temper.
+    pub bubble_tint: u32,
     /// Something drawn last frame is smooth at sixty frames a second: bubbles adrift, words sung, the music's pictures.
     pub smooth: bool,
     /// The song's cover blurred to a haze for its page to lie on, and the cover it was made from.
@@ -148,6 +150,7 @@ impl Default for Player {
             artists: (usize::MAX, Vec::new()),
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
+            bubble_tint: WHITE,
             smooth: false,
             haze: None,
             words_laid: None,
@@ -415,6 +418,9 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
     // The pages, and the bubbles behind them, are drawn only while some of them shows.
     let under = if side { full < 0.999 } else { sheet < 0.999 };
+    let (bass, beat, tint) = live.map_or((0.0, 0.0, pal.lit), |d| now::stir(s, d, pal));
+    s.listen.liquid.music = (bass, beat);
+    s.listen.bubble_tint = tint;
     if under {
         s.listen.liquid.step(dt, r, lively);
     }
@@ -553,10 +559,16 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     }
     // The far ones shift less as the phone leans, which reads as depth.
     let lean = s.listen.liquid.lean;
+    let (swell, tint) = (s.listen.liquid.music.0 * 0.04, s.listen.bubble_tint);
+    for &(at, size, age) in &s.listen.liquid.pops {
+        glass::pop(p, at, size, age / liquid::POP);
+    }
     for b in s.listen.liquid.drawn() {
         let at = (b.at.0 + lean.0 * (b.z - 0.5) * 14.0, b.at.1 + lean.1 * (b.z - 0.5) * 14.0);
         if at.0 + b.r > r.x && at.0 - b.r < r.x + r.w {
-            glass::bubble(p, &glass::Bead { at, r: b.r, z: b.z, wob: b.wob, squash: b.squash }, lean, pal.lit);
+            // They breathe with the bass, the near ones most.
+            let size = b.r * (1.0 + swell * (0.4 + 0.6 * b.z));
+            glass::bubble(p, &glass::Bead { at, r: size, z: b.z, wob: b.wob, squash: b.squash }, lean, tint);
         }
     }
     let foot = NAV + GAP * 2.0 + if strip { MINI + GAP } else { 0.0 };
@@ -595,10 +607,11 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         glass::pane(p, over, 22.0, pal.glow, 1.0);
     }
     glass::pane(p, nav, nav.h * 0.5, pal.deep, 1.0);
+    // The bar's lens is glass too, and is asked for before anything is drawn on either pane.
+    bar(p, s, nav, tab, pal);
     if strip {
         mini(p, s, over, live, pal);
     }
-    bar(p, s, nav, tab, pal);
 }
 
 /// The bar at the side of list `n` that shows where in it the page is, while it moves and a little after; held,
@@ -644,23 +657,23 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 3.0);
     let (dw, dh) = (w * sw, (r.h - 12.0) * sh);
     let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
-    if lift > 0.05 {
-        p.glass(
-            drop.x,
-            drop.y,
-            drop.w,
-            drop.h,
-            drop.h * 0.5,
-            fade(WHITE, 0x04),
-            fade(glass::BLACK, (lift.min(1.0) * 40.0) as u32),
-            lift.min(1.0),
-        );
-        p.lens();
-    }
-    // At rest a platter of clear glass over its page, its colour barely there.
+    // A lens at all times, bending the bar under it: slight at rest, whole when lifted.
+    let there = (0.55 + 0.45 * lift).min(1.0);
+    p.glass(
+        drop.x,
+        drop.y,
+        drop.w,
+        drop.h,
+        drop.h * 0.5,
+        fade(WHITE, 0x04),
+        fade(glass::BLACK, (lift.min(1.0) * 40.0) as u32),
+        there,
+    );
+    p.lens();
+    // At rest a breath of the song's colour in it, and its rim lit.
     let solid = (1.0 - lift).clamp(0.0, 1.0);
-    p.rect(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, (0x16 as f32 * solid) as u32));
-    glass::film(p, drop, drop.h * 0.5, (0x16 as f32 * solid) as u32 + 0x06, 1.0);
+    p.rect(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, (0x0c as f32 * solid) as u32));
+    glass::film(p, drop, drop.h * 0.5, (0x0c as f32 * solid) as u32 + 0x08, 1.0);
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);
         let on = t == tab;

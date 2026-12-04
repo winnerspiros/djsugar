@@ -108,25 +108,55 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     p.glow(r.x, r.y + 8.0, r.w, r.h, 12.0, 24.0, fade(rgb(0x000000), 0xc0));
     p.outlined(r.x, r.y, r.w, r.h, 12.0, theme::PANEL, 1.0, theme::BORDER);
     hit(s, r, Target::MenuBody);
-    // Pages down the left; on a narrow screen they shrink to their names.
-    let sw = if cw < 560.0 { 120.0 } else { 220.0 };
-    p.rect(r.x + 1.0, r.y + 1.0, sw, r.h - 2.0, 11.0, SIDE);
-    p.rect(r.x + sw, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
-    p.text(r.x + 14.0, r.y + 38.0, Style::new(20.0, Weight::Bold, theme::TEXT), "Settings");
-    for (n, name) in settings::PAGES.iter().enumerate() {
-        let b = Rect::new(r.x + 8.0, r.y + 60.0 + n as f32 * 40.0, sw - 16.0, 36.0);
-        let on = n == page;
-        let t = Target::Prefs(n as u8);
-        if on || s.pressed(t) {
-            p.rect(b.x, b.y, b.w, b.h, 8.0, HOVER);
+    // Pages down the left; a narrow screen has no room beside them, and lists them across its top instead.
+    let narrow = cw < 560.0;
+    let sw = if narrow { 0.0 } else { 220.0 };
+    let mut head = 16.0;
+    if narrow {
+        p.text(r.x + 16.0, r.y + 36.0, Style::new(20.0, Weight::Bold, theme::TEXT), "Settings");
+        let (mut x, mut y) = (r.x + 12.0, r.y + 54.0);
+        for (n, name) in settings::PAGES.iter().enumerate() {
+            let on = n == page;
+            let st = Style::new(13.0, if on { Weight::Semibold } else { Weight::Regular }, theme::TEXT);
+            let bw = p.text_width(st, name) + 22.0;
+            if x + bw > r.x + r.w - 12.0 {
+                (x, y) = (r.x + 12.0, y + 36.0);
+            }
+            let b = Rect::new(x, y, bw, 30.0);
+            let t = Target::Prefs(n as u8);
+            let fill = if on {
+                theme::ACCENT
+            } else if s.pressed(t) {
+                HOVER
+            } else {
+                theme::CONTROL
+            };
+            p.rect(b.x, b.y, b.w, b.h, 15.0, fill);
+            theme::centred(p, b, st, name);
+            hit(s, b, t);
+            x += bw + 6.0;
         }
-        let st = Style::new(
-            14.0,
-            if on { Weight::Semibold } else { Weight::Regular },
-            if on { theme::ACCENT } else { theme::TEXT },
-        );
-        p.text_in(b.x + 10.0, b.y + 23.0, b.w - 16.0, st, name);
-        hit(s, b, t);
+        head = y + 30.0 - r.y;
+        p.rect(r.x, r.y + head + 9.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    } else {
+        p.rect(r.x + 1.0, r.y + 1.0, sw, r.h - 2.0, 11.0, SIDE);
+        p.rect(r.x + sw, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
+        p.text(r.x + 14.0, r.y + 38.0, Style::new(20.0, Weight::Bold, theme::TEXT), "Settings");
+        for (n, name) in settings::PAGES.iter().enumerate() {
+            let b = Rect::new(r.x + 8.0, r.y + 60.0 + n as f32 * 40.0, sw - 16.0, 36.0);
+            let on = n == page;
+            let t = Target::Prefs(n as u8);
+            if on || s.pressed(t) {
+                p.rect(b.x, b.y, b.w, b.h, 8.0, HOVER);
+            }
+            let st = Style::new(
+                14.0,
+                if on { Weight::Semibold } else { Weight::Regular },
+                if on { theme::ACCENT } else { theme::TEXT },
+            );
+            p.text_in(b.x + 10.0, b.y + 23.0, b.w - 16.0, st, name);
+            hit(s, b, t);
+        }
     }
     let close = Rect::new(r.x + r.w - 40.0, r.y + 14.0, 26.0, 26.0);
     let down = s.pressed(Target::PrefsClose);
@@ -135,11 +165,13 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     p.line((cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0), 1.6, theme::DIM);
     p.line((cx + 5.0, cy - 5.0), (cx - 5.0, cy + 5.0), 1.6, theme::DIM);
     hit(s, close, Target::PrefsClose);
-    let body = Rect::new(r.x + sw + 28.0, r.y + 16.0, r.w - sw - 28.0 - 20.0, r.h - 32.0);
+    let side = if narrow { 16.0 } else { 28.0 };
+    let body = Rect::new(r.x + sw + side, r.y + head, r.w - sw - side - side.min(20.0), r.h - head - 16.0);
+    let named = Style::new(if narrow { 15.0 } else { 20.0 }, Weight::Bold, theme::TEXT);
     p.text(
         body.x,
-        body.y + 24.0,
-        Style::new(20.0, Weight::Bold, theme::TEXT),
+        body.y + if narrow { 34.0 } else { 24.0 },
+        named,
         settings::PAGES[page.min(settings::PAGES.len() - 1)],
     );
     let ports = s.desk.as_ref().map(|d| (d.ports(), d.known())).unwrap_or_default();
@@ -159,16 +191,16 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     let top = body.y + 50.0;
     let bottom = body.y + body.h;
-    let total: f32 = rows.iter().map(row_h).sum();
+    let total: f32 = rows.iter().map(|row| row_h(row, narrow)).sum();
     s.prefs_max = (total - (bottom - top)).max(0.0);
     s.prefs_scroll = s.prefs_scroll.min(s.prefs_max);
     hit(s, Rect::new(body.x, top, body.w, bottom - top), Target::PrefsScroll);
     // Only rows wholly inside the card are drawn, so none spills over its edge.
     let mut y = top - s.prefs_scroll;
     for row in &rows {
-        let rh = row_h(row);
+        let rh = row_h(row, narrow);
         if y >= top - 0.5 && y + rh <= bottom + 0.5 {
-            row_at(p, s, Rect::new(body.x, y, body.w, 0.0), row);
+            row_at(p, s, Rect::new(body.x, y, body.w, 0.0), row, narrow);
         }
         y += rh;
     }
@@ -182,9 +214,13 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     choices(p, s, w, h);
 }
 
-/// One row of a page at the top of `r`; returns its height.
-fn row_h(row: &Row) -> f32 {
+/// How tall a setting with several choices is where they lie under its name, not beside it.
+const STACKED: f32 = 92.0;
+
+/// How tall a row of a page is; `narrow`, a setting's choices lie under its name.
+fn row_h(row: &Row, narrow: bool) -> f32 {
     match row {
+        Row::Opt(o) if narrow && !matches!(settings::spec(*o).kind, Kind::Switch) => STACKED,
         Row::Heading(_) => 34.0,
         Row::Info(..) | Row::Device(..) | Row::Bind(..) | Row::Output(..) | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
@@ -202,7 +238,7 @@ fn info(p: &mut Painter, r: Rect, title: Style, small: Style, label: &str, value
     h
 }
 
-fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row) -> f32 {
+fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f32 {
     let title = Style::new(13.0, Weight::Regular, theme::TEXT);
     let small = Style::new(11.5, Weight::Regular, theme::DIM);
     match row {
@@ -257,25 +293,31 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row) -> f32 {
             hit(s, b, Target::Rescan);
             52.0
         }
-        Row::Opt(o) => opt_row(p, s, r, *o, title, small),
+        Row::Opt(o) => opt_row(p, s, r, *o, (title, small), narrow),
     }
 }
 
-/// A setting: its title and what it does, the control on the right.
-fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, title: Style, small: Style) -> f32 {
+/// A setting: its title and what it does, the control on the right, or under them the row's whole width where
+/// the screen is `narrow` and the control is more than a switch.
+fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Style, Style), narrow: bool) -> f32 {
     let spec = settings::spec(o);
-    let h = 52.0;
+    let stacked = narrow && !matches!(spec.kind, Kind::Switch);
+    let h = if stacked { STACKED } else { 52.0 };
     let v = s.settings.get(o);
     let cw = match spec.kind {
+        _ if stacked => r.w,
         Kind::Switch => 38.0,
-        Kind::Segmented(c) => c.iter().map(|t| p.text_width(small, t) + 24.0).sum::<f32>(),
-        Kind::Menu(_) => 160.0,
-    }
-    .min(r.w * 0.5);
-    let tw = r.w - cw - 16.0;
+        Kind::Segmented(c) => c.iter().map(|t| p.text_width(small, t) + 24.0).sum::<f32>().min(r.w * 0.5),
+        Kind::Menu(_) => 160.0f32.min(r.w * 0.5),
+    };
+    let tw = if stacked { r.w } else { r.w - cw - 16.0 };
     p.text_in(r.x, r.y + 20.0, tw, title, spec.title);
     p.text_in(r.x, r.y + 37.0, tw, small, spec.detail);
-    let c = Rect::new(r.x + r.w - cw, r.y + (h - 26.0) * 0.5, cw, 26.0);
+    let c = if stacked {
+        Rect::new(r.x, r.y + 48.0, cw, 32.0)
+    } else {
+        Rect::new(r.x + r.w - cw, r.y + (h - 26.0) * 0.5, cw, 26.0)
+    };
     match spec.kind {
         Kind::Switch => {
             let sw = Rect::new(c.x, c.y + 2.0, 38.0, 22.0);
@@ -290,7 +332,9 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, title: Style, small:
             p.outlined(c.x, c.y, c.w, c.h, 6.0, theme::CONTROL, 1.0, theme::BORDER);
             let mut x = c.x;
             for (i, n) in names.iter().enumerate() {
-                let bw = (p.text_width(small, n) + 24.0).min(c.w / names.len() as f32 * 1.6);
+                // Stacked, the choices share the width evenly; beside the name, each is as wide as its word.
+                let even = c.w / names.len() as f32;
+                let bw = if stacked { even } else { (p.text_width(small, n) + 24.0).min(even * 1.6) };
                 let b = Rect::new(x, c.y, bw, c.h);
                 let on = usize::from(v) == i;
                 if on {
@@ -301,7 +345,11 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, title: Style, small:
                     if on { Weight::Semibold } else { Weight::Regular },
                     if on { theme::TEXT } else { theme::DIM },
                 );
-                theme::centred(p, b, st, n);
+                if p.text_width(st, n) > b.w - 6.0 {
+                    p.text_in(b.x + 4.0, b.y + b.h * 0.5 + 4.0, b.w - 8.0, st, n);
+                } else {
+                    theme::centred(p, b, st, n);
+                }
                 hit(s, b, Target::PrefPick(o, i as u8));
                 x += bw;
             }
@@ -310,9 +358,15 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, title: Style, small:
             let open = s.pref_menu.is_some_and(|m| m.0 == o);
             p.outlined(c.x, c.y, c.w, c.h, 6.0, theme::WELL, 1.0, if open { theme::ACCENT } else { theme::BORDER });
             let now = names.get(usize::from(v)).copied().unwrap_or("");
-            p.text_in(c.x + 10.0, c.y + 17.0, c.w - 30.0, Style::new(12.5, Weight::Regular, theme::TEXT), now);
+            p.text_in(
+                c.x + 10.0,
+                c.y + c.h * 0.5 + 4.0,
+                c.w - 30.0,
+                Style::new(12.5, Weight::Regular, theme::TEXT),
+                now,
+            );
             // A down chevron.
-            let (ex, ey) = (c.x + c.w - 14.0, c.y + 13.0);
+            let (ex, ey) = (c.x + c.w - 14.0, c.y + c.h * 0.5);
             p.line((ex - 4.0, ey - 2.0), (ex, ey + 2.0), 1.5, theme::DIM);
             p.line((ex, ey + 2.0), (ex + 4.0, ey - 2.0), 1.5, theme::DIM);
             hit(s, c, Target::Pref(o));

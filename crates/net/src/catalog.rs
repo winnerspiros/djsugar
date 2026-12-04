@@ -141,7 +141,8 @@ fn artist(a: &Value) -> Option<Artist> {
     Some(Artist {
         id: a["id"].as_u64()?.to_string(),
         name: a["name"].as_str()?.to_owned(),
-        art: a["picture_big"].as_str().unwrap_or_default().to_owned(),
+        // With no picture of them Deezer gives a grey head, told by the empty name in its address.
+        art: a["picture_big"].as_str().filter(|u| !u.contains("/artist//")).unwrap_or_default().to_owned(),
         fans: a["nb_fan"].as_u64().unwrap_or(0) as u32,
     })
 }
@@ -210,7 +211,25 @@ fn day_of(date: &str) -> Option<u64> {
 
 /// The artists `query` names, the likeliest first.
 pub fn artists(query: &str) -> Result<Vec<Artist>> {
-    Ok(listed(&get(&format!("https://api.deezer.com/search/artist?q={}&limit=8", encode(query)))?, artist))
+    let found = listed(&get(&format!("https://api.deezer.com/search/artist?q={}&limit=40", encode(query)))?, artist);
+    Ok(named(found, query))
+}
+
+/// Those of `found` that `query` names, the ones it names whole first: Deezer answers "stan" with whoever sang a
+/// song called so, and those are not who was asked for.
+fn named(found: Vec<Artist>, query: &str) -> Vec<Artist> {
+    let asked = query.trim().to_lowercase();
+    let words = |name: &str| asked.split_whitespace().all(|w| name.contains(w));
+    let mut kept: Vec<(bool, Artist)> = Vec::new();
+    for a in found {
+        let name = a.name.to_lowercase();
+        if words(&name) {
+            kept.push((name != asked, a));
+        }
+    }
+    // Stable: among the whole and among the rest, Deezer's own order, the most heard first.
+    kept.sort_by_key(|k| k.0);
+    kept.into_iter().map(|k| k.1).take(8).collect()
 }
 
 /// An artist's own page.
@@ -232,12 +251,27 @@ pub fn artist_page(id: &str) -> Result<ArtistPage> {
     // Some have no chart of their own, audiobooks among them: then whatever is filed under their name.
     if top.is_empty() {
         top = search(Which::Deezer, &format!("artist:\"{}\"", who.name), None)?.hits;
+        // That search is loose, and finds songs by anyone whose name is near theirs.
+        let name = who.name.to_lowercase();
+        top.retain(|h| h.artist.to_lowercase() == name);
         top.truncate(20);
     }
+    // Without a picture of them, their newest record's cover stands for it.
+    let faceless = who.art.is_empty();
     let near = listed(&get(&format!("https://api.deezer.com/artist/{id}/related?limit=20"))?, artist);
     let mut albums = listed(&get(&format!("https://api.deezer.com/artist/{id}/albums?limit=100"))?, album);
     albums.sort_by(|a, b| b.date.cmp(&a.date));
     albums.dedup_by(|a, b| a.title.eq_ignore_ascii_case(&b.title) && a.single == b.single);
+    let mut who = who;
+    if faceless {
+        who.art = albums
+            .iter()
+            .map(|a| &a.art)
+            .chain(top.iter().map(|h| &h.art))
+            .find(|a| !a.is_empty())
+            .cloned()
+            .unwrap_or_default();
+    }
     Ok(ArtistPage { who, top, albums, near })
 }
 
@@ -277,6 +311,17 @@ fn apple(t: &Value) -> Option<Hit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_artist_search_keeps_only_those_named() {
+        let who = |name: &str| Artist { name: name.into(), ..Artist::default() };
+        let found = ["Eminem", "Dido", "Alexandra Stan", "Stan Getz", "Stan", "STAN"].map(who).to_vec();
+        let names: Vec<String> = named(found, " stan ").into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["Stan", "STAN", "Alexandra Stan", "Stan Getz"]);
+        let grey =
+            json!({"id": 1, "name": "N", "picture_big": "https://cdn-images.dzcdn.net/images/artist//500x500.jpg"});
+        assert_eq!(artist(&grey).map(|a| a.art), Some(String::new()));
+    }
 
     #[test]
     fn pictures_are_asked_for_large() {

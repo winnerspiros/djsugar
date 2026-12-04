@@ -13,19 +13,26 @@ import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.IBinder;
+import android.os.SystemClock;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /// The song playing in the notification shade and on the lock screen, with its buttons, and to the media keys of
-/// headphones and cars. The app tells it what plays; what is pressed is written as a word on a line of the file
-/// the app named, for it to read.
+/// headphones and cars. The app tells it what plays; what is pressed is said as a word down the socket
+/// beside the file the app named, or written on a line of that file if nobody hears.
 public class Playing extends Service {
     private static final String CHANNEL = "playing";
     private MediaSession session;
     private String out;
     private String artPath;
     private Bitmap art;
+    private String title;
+    private String artist;
+    private long length;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -95,20 +102,25 @@ public class Playing extends Service {
     /// What the app says plays, in the session and the notification.
     private void show(Intent in) {
         out = in.getStringExtra("out");
-        String title = in.getStringExtra("title");
-        String artist = in.getStringExtra("artist");
+        title = in.getStringExtra("title");
+        artist = in.getStringExtra("artist");
+        length = in.getLongExtra("length", 0);
         String path = in.getStringExtra("art");
-        boolean on = in.getBooleanExtra("playing", false);
         if (path == null) {
             art = null;
         } else if (!path.equals(artPath)) {
             art = BitmapFactory.decodeFile(path);
         }
         artPath = path;
+        draw(in.getBooleanExtra("playing", false), in.getLongExtra("at", 0));
+    }
+
+    /// The session and the notification as playing or paused at `at` milliseconds.
+    private void draw(boolean on, long at) {
         MediaMetadata.Builder about = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, in.getLongExtra("length", 0));
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, length);
         if (art != null) {
             about.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
         }
@@ -117,7 +129,7 @@ public class Playing extends Service {
             | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO;
         int state = on ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         session.setPlaybackState(
-            new PlaybackState.Builder().setActions(can).setState(state, in.getLongExtra("at", 0), on ? 1f : 0f).build());
+            new PlaybackState.Builder().setActions(can).setState(state, at, on ? 1f : 0f).build());
         Intent app = getPackageManager().getLaunchIntentForPackage(getPackageName());
         Notification.Builder n = new Notification.Builder(this, CHANNEL)
             .setSmallIcon(mark())
@@ -152,9 +164,28 @@ public class Playing extends Service {
         return new Notification.Action.Builder(Icon.createWithResource("android", icon), name, p).build();
     }
 
+    /// Tells the app of a press. A pause or a play shows on the button at once, before the app answers: it
+    /// says what plays again as soon as it has done it.
     private void say(String word) {
         if (out == null) {
             return;
+        }
+        boolean play = "play".equals(word);
+        if (play || "pause".equals(word)) {
+            PlaybackState was = session.getController().getPlaybackState();
+            long at = was == null ? 0 : was.getPosition();
+            if (was != null && was.getState() == PlaybackState.STATE_PLAYING) {
+                at += SystemClock.elapsedRealtime() - was.getLastPositionUpdateTime();
+            }
+            draw(play, at);
+        }
+        String heard = out.replaceAll("\\.[^./]*$", "") + ".heard";
+        try (LocalSocket to = new LocalSocket()) {
+            to.connect(new LocalSocketAddress(heard, LocalSocketAddress.Namespace.FILESYSTEM));
+            to.getOutputStream().write((word + "\n").getBytes(StandardCharsets.UTF_8));
+            return;
+        } catch (IOException e) {
+            // Nobody hears there: the file is read a little later.
         }
         try (FileWriter w = new FileWriter(out, true)) {
             w.write(word + "\n");
