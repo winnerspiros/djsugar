@@ -57,6 +57,9 @@ pub struct Bridge {
     rate: [f64; DECKS],
     slots: Vec<Slot>,
     next: usize,
+    /// A track asked for on a deck that the engine has not yet taken up: the engine's count of its loads when
+    /// it was asked, when that was, and whether the deck is to play once it is there.
+    coming: [Option<(f64, std::time::Instant, bool)>; DECKS],
     pub last: Telemetry,
 }
 
@@ -98,7 +101,7 @@ impl Bridge {
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
-        Self { engine, reg, rate: [44_100.0; DECKS], slots, next: 0, last: Telemetry::default() }
+        Self { engine, reg, rate: [44_100.0; DECKS], slots, next: 0, coming: [None; DECKS], last: Telemetry::default() }
     }
 
     /// The controls a controller mapping drives, and the library's own.
@@ -173,7 +176,26 @@ impl Bridge {
     pub fn load(&mut self, d: usize, path: &Path, rate: u32) {
         self.rate[d] = f64::from(rate.max(1));
         let track = scan::read_track(d, path);
-        self.engine.load_track(d, Arc::new(track));
+        let loads = self.get(&deck_group(d), "loads");
+        // The engine opens the file on a thread of its own and stops the deck as it takes the track up: a
+        // start asked for before then would play the last track a moment and be lost.
+        if self.engine.load_track(d, Arc::new(track)) {
+            self.coming[d] = Some((loads, std::time::Instant::now(), false));
+        }
+    }
+
+    /// Whether deck `d` still waits for the track last asked for; one that never comes is given up.
+    fn awaited(&mut self, d: usize) -> bool {
+        const GIVEN_UP: std::time::Duration = std::time::Duration::from_secs(30);
+        let Some((loads, since, play)) = self.coming[d] else { return false };
+        if self.get(&deck_group(d), "loads") == loads && since.elapsed() < GIVEN_UP {
+            return true;
+        }
+        self.coming[d] = None;
+        if play && since.elapsed() < GIVEN_UP {
+            self.deck(d, "play", 1.0);
+        }
+        false
     }
 
     /// Plays a sample file on the next free sampler slot, loading it first
@@ -211,6 +233,11 @@ impl Bridge {
         match c {
             Command::Load(..) | Command::Sample(..) | Command::Station(_) | Command::Echo(..) => {}
             Command::Unload(d) => self.deck(d, "eject", 1.0),
+            Command::Play(d, on) if self.awaited(d) => {
+                if let Some(c) = &mut self.coming[d] {
+                    c.2 = on;
+                }
+            }
             Command::Play(d, on) => self.deck(d, "play", f64::from(u8::from(on))),
             Command::Seek(d, frames) => {
                 let length = self.get(&deck_group(d), "duration") * self.rate[d];
@@ -327,9 +354,12 @@ impl Bridge {
         let mut t = Telemetry::default();
         for (d, s) in t.decks.iter_mut().enumerate() {
             let g = deck_group(d);
+            // A deck waiting for its track is at that track's start, and plays if it has been asked to.
+            let wait = if self.awaited(d) { self.coming[d].map(|c| c.2) } else { None };
+            let at = if wait.is_some() { 0.0 } else { self.get(&g, "playposition").max(0.0) };
             *s = DeckState {
-                position: self.get(&g, "playposition").max(0.0) * self.get(&g, "duration") * self.rate[d],
-                playing: self.get(&g, "play") != 0.0,
+                position: at * self.get(&g, "duration") * self.rate[d],
+                playing: wait.unwrap_or_else(|| self.get(&g, "play") != 0.0),
                 peak: self.get(&g, "VuMeter") as f32,
                 sync_lock: self.get(&g, "sync_enabled") != 0.0,
                 sync_leader: self.get(&g, "sync_leader").round() as u8,

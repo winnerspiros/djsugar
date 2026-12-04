@@ -132,7 +132,7 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));
     c = mix(c, i.tint.rgb, i.tint.a);
-    c = c * 0.92 + 0.012;
+    c = c * 0.98 + 0.028;
     // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
     let spill = exp(-depth * 3.0) * 0.35;
     let out_there = seen(here + n * curve * 0.9, i.view);
@@ -145,14 +145,14 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let facing = dot(n, light);
     let sd = -d;
     let band = exp(-max(sd - 0.4, 0.0) * max(sd - 0.4, 0.0) / 0.5);
-    c = mix(c, seen(here - n * curve, i.view) * 0.55, band * 0.22 * (0.5 + 0.5 * facing));
+    c = mix(c, seen(here - n * curve, i.view) * 0.55, band * 0.1 * (0.5 + 0.5 * facing));
     let rim = 0.6 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.4 * exp(-sd / 3.5);
-    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.85 + pow(max(-facing, 0.0), 2.5) * 0.4 + 0.1);
+    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.85 + pow(max(-facing, 0.0), 2.5) * 0.45 + 0.2);
     // Light focused through the body gathers inside the far edge.
     c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.12);
     // A sheen across the curve, and the body a little darker where it turns away.
     let sheen = bevel * (0.5 + 0.5 * facing) * 0.16;
-    c = c * (1.0 - bevel * 0.18 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
+    c = c * (1.0 - bevel * 0.07 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
     // Round all over, it is a bead: the light sits on it as a spot, and gathers again low on the far side.
     if curve >= i.shape.x {
         c += vec3(glint(i.local, i.shape.x, light) + glint(i.local - i.one.xy, i.one.z, light)

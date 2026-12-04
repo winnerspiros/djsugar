@@ -335,10 +335,10 @@ fn scene(i: Out) -> vec4<f32> {
     col = max(col / (1.0 + col) * 1.35, vec3(0.0));
     // Light on what lies behind, not a picture in a box: where it is dark the ground shows through, only a
     // little dimmed so the light tells, and it thins away to nothing over its rounding, with no edge to see.
-    let d = rounded(i.local, i.half, i.shape.x);
-    let edge = smoothstep(0.0, 1.0, clamp(-d / max(i.shape.x, 1.0), 0.0, 1.0));
+    let out = length(i.local / max(i.half, vec2(1.0)));
+    let edge = smoothstep(1.0, 0.3, out);
     let bright = max(col.r, max(col.g, col.b));
-    let cover = clamp(0.22 + bright * 1.6, 0.0, 1.0);
+    let cover = clamp(bright * 0.9, 0.0, 0.7);
     return vec4(col, cover) * edge;
 }
 

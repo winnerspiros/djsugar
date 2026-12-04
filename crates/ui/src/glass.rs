@@ -1,11 +1,11 @@
 //! Glass that shows what lies behind it. A frame with panes is drawn into a picture of its own; where panes come,
-//! that picture is blurred by halving it four times and doubling it back twice, and the panes bend and tint the
-//! result. The finished picture is then copied to the screen.
+//! that picture is blurred by halving it three times and doubling it back once, and the panes bend and tint the
+//! result; a clear pane looks at the picture as it is. The finished picture is then copied to the screen.
 
 use crate::Pane;
 
-/// How often the scene is halved: a blur about thirty pixels wide.
-const HALVES: usize = 4;
+/// How often the scene is halved: a light frost, about twelve pixels wide.
+const HALVES: usize = 3;
 /// Which of the halved pictures the panes look through, after the smaller ones were doubled back into it.
 const SEEN: usize = 1;
 
@@ -25,6 +25,8 @@ struct Sheet {
 struct Behind {
     size: (u32, u32),
     scene: Sheet,
+    /// The scene as it was when a clear pane came, for that pane to look at.
+    clear: Sheet,
     halved: Vec<Sheet>,
 }
 
@@ -164,7 +166,8 @@ impl Glass {
         if self.behind.as_ref().is_none_or(|b| b.size != size) {
             let scene = self.sheet(device, size.0, size.1);
             let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
-            self.behind = Some(Behind { size, scene, halved });
+            let clear = self.sheet(device, size.0, size.1);
+            self.behind = Some(Behind { size, scene, clear, halved });
         }
         crate::render::upload(device, queue, &mut self.instances, bytemuck::cast_slice(panes));
         self.behind.as_ref().map(|b| b.scene.view.clone()).expect("made above")
@@ -194,9 +197,12 @@ impl Glass {
         pass.draw(0..3, 0..1);
     }
 
-    /// Blurs the scene as drawn so far, between two passes over it.
-    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// Blurs the scene as drawn so far, between two passes over it; for clear panes it is only copied.
+    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder, clear: bool) {
         let Some(b) = &self.behind else { return };
+        if clear {
+            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene);
+        }
         let mut from = &b.scene;
         for to in &b.halved {
             Self::fill(encoder, &to.view, &self.down, from);
@@ -208,10 +214,10 @@ impl Glass {
     }
 
     /// Draws `panes` of those sent, in a pass over the scene.
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, panes: std::ops::Range<u32>) {
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, panes: std::ops::Range<u32>, clear: bool) {
         let Some(b) = &self.behind else { return };
         pass.set_pipeline(&self.panes);
-        pass.set_bind_group(1, &b.halved[SEEN].seen, &[]);
+        pass.set_bind_group(1, if clear { &b.clear.seen } else { &b.halved[SEEN].seen }, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.draw(0..4, panes);
     }

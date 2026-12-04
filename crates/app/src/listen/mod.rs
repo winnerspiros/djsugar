@@ -607,7 +607,6 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         glass::pane(p, over, 22.0, pal.glow, 1.0);
     }
     glass::pane(p, nav, nav.h * 0.5, pal.deep, 1.0);
-    // The bar's lens is glass too, and is asked for before anything is drawn on either pane.
     bar(p, s, nav, tab, pal);
     if strip {
         mini(p, s, over, live, pal);
@@ -656,26 +655,13 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let speed = ((x - was) / (w * 0.18)).abs().min(1.0);
     let run = s.listen.springs.unit(key(K_NAV, 2), speed, SETTLE).clamp(0.0, 1.0);
     let go = run.max(lift.min(1.0));
-    let (sw, sh) = (1.0 + run * 0.32 + lift * 0.1, 1.0 + run * 0.1 + lift * 0.22);
+    let (sw, sh) = (1.0 + run * 0.3 + lift * 0.12, 1.0 + go * 0.3);
     let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 3.0);
     let (dw, dh) = (w * sw, (r.h - 8.0) * sh);
     let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
-    // A lens at all times, clear and bending the bar under it: more so under way or lifted.
-    p.glass(
-        drop.x,
-        drop.y,
-        drop.w,
-        drop.h,
-        drop.h * 0.5,
-        fade(WHITE, 0x0a + (go * 10.0) as u32),
-        fade(glass::BLACK, 0x1c + (go * 36.0) as u32),
-        0.7 + 0.3 * go,
-    );
-    p.lens();
-    // At rest a breath of the song's colour in it; its rim lit always, brighter under way.
-    let solid = (1.0 - lift).clamp(0.0, 1.0);
-    p.rect(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, (16.0 * solid) as u32));
-    glass::film(p, drop, drop.h * 0.5, 0x14 + (go * 16.0) as u32, 1.0);
+    // At rest the open page lies on a knob a shade lighter than the bar.
+    let knob = Rect::new(x + 2.0, r.y + 5.0, w - 4.0, r.h - 10.0);
+    p.rect(knob.x, knob.y, knob.w, knob.h, knob.h * 0.5, fade(WHITE, (30.0 * (1.0 - go)) as u32));
     let lit = mix(pal.lit, WHITE, 0.45);
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);
@@ -684,10 +670,17 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
         let near = ((1.0 - off) * 2.0).clamp(0.0, 1.0);
         let k = press(s, key(K_PRESS, 100 + n as u32), Target::ListenTab(t));
         let ink = mix(SOFT, lit, near);
-        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k * (1.0 + 0.14 * near * go), ink);
+        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k, ink);
         let st = Style::new(11.5, if near > 0.5 { Weight::Bold } else { Weight::Semibold }, ink);
         crate::theme::centred(p, Rect::new(b.x, b.y + 39.0, b.w, 17.0), st, label);
         touch(s, b, Target::ListenTab(t));
+    }
+    // Under way or lifted, the knob is a drop of clear glass over the pages, which are seen bent through it.
+    if go > 0.01 {
+        let shade = fade(glass::BLACK, (go * 44.0) as u32);
+        p.glass(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(WHITE, 0x08), shade, go);
+        p.clear(go);
+        glass::film(p, drop, drop.h * 0.5, (go * 28.0) as u32, go);
     }
 }
 

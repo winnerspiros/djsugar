@@ -87,7 +87,7 @@ pub struct Painter {
     quads: Vec<Quad>,
     panes: Vec<Pane>,
     /// The panes that come between two layers: after which layer, and which panes.
-    sheets: Vec<(usize, std::ops::Range<u32>)>,
+    sheets: Vec<(usize, std::ops::Range<u32>, bool)>,
     glyphs: Vec<Glyph>,
     pics: Vec<Pic>,
     layers: Vec<(u32, u32, u32)>,
@@ -202,10 +202,10 @@ impl Painter {
         let bare = self.layers.last() == Some(&self.counts());
         let layers = self.layers.len();
         match self.sheets.last_mut() {
-            Some((layer, panes)) if bare && *layer == layers => panes.end = n + 1,
+            Some((layer, panes, false)) if bare && *layer == layers => panes.end = n + 1,
             _ => {
                 self.layer();
-                self.sheets.push((self.layers.len(), n..n + 1));
+                self.sheets.push((self.layers.len(), n..n + 1, false));
             }
         }
         let curve = (radius.min(w.min(h) * 0.5) * 0.7).clamp(4.0, 20.0) * s;
@@ -234,6 +234,19 @@ impl Painter {
         }
     }
 
+    /// Makes the glass last asked for clear, with no frost in it, and a share `k` of the way to a lens. What is
+    /// behind it is seen sharp, so it is asked for by itself, after what it lies over.
+    pub fn clear(&mut self, k: f32) {
+        let k = k.clamp(0.0, 1.0);
+        if let Some(p) = self.panes.last_mut() {
+            p.curve += (p.radius - p.curve) * k;
+            p.bend += (p.radius * 0.8 - p.bend) * k;
+        }
+        if let Some(s) = self.sheets.last_mut() {
+            s.2 = true;
+        }
+    }
+
     /// A drop of the same glass that runs into the pane last asked for once within `join` of it. A pane takes
     /// two; more are left out.
     pub fn drop(&mut self, x: f32, y: f32, radius: f32, join: f32) {
@@ -248,8 +261,8 @@ impl Painter {
     }
 
     /// The panes to draw before the span that follows `layers` layers.
-    pub(crate) fn sheet(&self, layers: usize) -> Option<std::ops::Range<u32>> {
-        self.sheets.iter().find(|s| s.0 == layers).map(|s| s.1.clone())
+    pub(crate) fn sheet(&self, layers: usize) -> Option<(std::ops::Range<u32>, bool)> {
+        self.sheets.iter().find(|s| s.0 == layers).map(|s| (s.1.clone(), s.2))
     }
 
     pub fn pics(&self) -> &[Pic] {

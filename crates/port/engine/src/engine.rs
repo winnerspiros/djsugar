@@ -2063,6 +2063,7 @@ impl Engine {
                     d.declick = None;
                     d.c.duration.set(track.duration);
                     d.c.track_loaded.set_bool(true);
+                    d.c.loads.set(d.c.loads.get() + 1.0);
                     d.show_grid_lock(track.info.grid_locked);
                     d.c.beats_edit.set_bool(false);
                     d.c.cue_point.set(track.first_beat);

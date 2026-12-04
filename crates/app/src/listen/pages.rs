@@ -417,6 +417,7 @@ struct Field {
 /// typing, and a round button that wipes them.
 fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: bool, f: &Field, pal: Palette) {
     let r = field.h * 0.5;
+    glass::pane(p, field, r, pal.glow, 1.0);
     glass::film(p, field, r, if on { 0x30 } else { 0x1e }, 1.0);
     mark(p, Mark::Search, (field.x + r, field.y + r), 8.0, if on { TEXT } else { SOFT });
     let st = Style::new(16.0, Weight::Regular, TEXT);

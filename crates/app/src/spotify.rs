@@ -69,10 +69,44 @@ fn same_length(h: &Hit, seconds: u32) -> bool {
     seconds > 0 && h.seconds.abs_diff(seconds) <= 3
 }
 
-/// The YouTube hit that is the track: the first whose length is the track's, or else the first.
-fn closest(found: &[Hit], seconds: u32) -> Option<&Hit> {
-    let same = found.iter().find(|h| same_length(h, seconds));
-    same.or(found.first())
+/// A name with only its letters and digits left, in small letters.
+fn bare(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a hit's name holds the track's.
+fn named(h: &Hit, title: &str) -> bool {
+    let title = bare(title);
+    !title.is_empty() && bare(&h.title).contains(&title)
+}
+
+/// Whether a hit says it is another take of a song than the track is: a remix, a live one, a cover.
+fn another_take(h: &Hit, title: &str) -> bool {
+    const TAKES: [&str; 10] =
+        ["remix", "live", "cover", "karaoke", "instrumental", "spedup", "slowed", "nightcore", "8d", "unreleased"];
+    let (theirs, ours) = (bare(&h.title), bare(title));
+    TAKES.iter().any(|t| theirs.contains(t) && !ours.contains(t))
+}
+
+/// The YouTube hit that is the track: one that runs as long, by the track's name before any other and not
+/// another take of it if that can be helped. None when none runs as long.
+fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
+    let same = || found.iter().filter(|h| same_length(h, track.seconds));
+    same()
+        .find(|h| named(h, &track.title) && !another_take(h, &track.title))
+        .or_else(|| same().find(|h| !another_take(h, &track.title)))
+        .or_else(|| same().next())
+}
+
+/// The hit to take when none runs as long as the track: of those with its name the nearest in length, or
+/// else the first, another take passed over while there is anything else.
+fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
+    let own = || found.iter().filter(|h| !another_take(h, &track.title));
+    own()
+        .filter(|h| named(h, &track.title))
+        .min_by_key(|h| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 })
+        .or_else(|| own().next())
+        .or(found.first())
 }
 
 static ACCOUNT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -127,25 +161,28 @@ pub fn matched(
     other: &dyn Fn(&str, u32) -> Option<String>,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
-    let known = cache.join(format!("{}-{}.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
+    let known = cache.join(format!("{}-{}.is.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
     let video = match std::fs::read_to_string(&known) {
         Ok(video) => video,
         Err(_) => {
             let began = std::time::Instant::now();
-            // A catalogue may spell a name as YouTube does not (a Greek title in Latin letters, each its own
-            // way): asked by both names and finding nothing, it is asked as a song of YouTube Music, whose
-            // search forgives more, and last by the title alone, taking only what runs exactly as long.
+            // A catalogue may spell a name as YouTube does not: nothing found that runs as long, YouTube Music
+            // is asked, then the title alone; only then is a video of another length taken, by its name.
             let both = format!("{} {}", hit.artist, hit.title);
             let mut failed = Error::Refused("Nothing found".into());
-            let mut ask = |words: &str, strict: bool| match youtube.search(words, None) {
-                Ok(found) if strict => found.hits.iter().find(|h| same_length(h, hit.seconds)).map(|h| h.id.clone()),
-                Ok(found) => closest(&found.hits, hit.seconds).map(|h| h.id.clone()),
+            let mut ask = |words: &str| match youtube.search(words, None) {
+                Ok(found) => found.hits,
                 Err(e) => {
                     failed = e;
-                    None
+                    Vec::new()
                 }
             };
-            let best = ask(&both, false).or_else(|| other(&both, hit.seconds)).or_else(|| ask(&hit.title, true));
+            let first = ask(&both);
+            let best = closest(&first, hit)
+                .map(|h| h.id.clone())
+                .or_else(|| other(&both, hit.seconds))
+                .or_else(|| closest(&ask(&hit.title), hit).map(|h| h.id.clone()))
+                .or_else(|| nearest(&first, hit).map(|h| h.id.clone()));
             crate::log::note(&format!("{service} {}: matched in {} ms", hit.id, began.elapsed().as_millis()));
             let best = best.ok_or(failed)?;
             let _ = std::fs::create_dir_all(cache);
@@ -176,17 +213,29 @@ mod tests {
 
     #[test]
     fn the_match_is_the_hit_of_the_same_length() {
-        let hit = |id: &str, seconds| Hit {
+        let hit = |id: &str, title: &str, seconds| Hit {
             id: id.into(),
-            title: String::new(),
+            title: title.into(),
             artist: String::new(),
             seconds,
             art: String::new(),
         };
-        let found = [hit("video", 251), hit("audio", 201), hit("live", 340)];
-        assert_eq!(closest(&found, 200).map(|h| h.id.as_str()), Some("audio"));
-        assert_eq!(closest(&found, 90).map(|h| h.id.as_str()), Some("video"), "none fits: the first");
-        assert_eq!(closest(&found, 0).map(|h| h.id.as_str()), Some("video"));
-        assert!(closest(&[], 200).is_none());
+        let found = [
+            hit("other", "Stan, Ivan Greko - Isws (Official Music Video)", 251),
+            hit("remix", "Leuko (Remix by Someone)", 201),
+            hit("audio", "LEUKO", 201),
+            hit("clip", "Ivan Greko - Leuko (Official Music Video)", 215),
+        ];
+        let id = |h: Option<&Hit>| h.map(|h| h.id.clone());
+        let track = |seconds| hit("", "Leuko", seconds);
+        assert_eq!(id(closest(&found, &track(200))).as_deref(), Some("audio"), "as long, by its name, no remix");
+        assert_eq!(id(closest(&found, &track(250))).as_deref(), Some("other"), "as long is as long");
+        assert!(closest(&found, &track(90)).is_none(), "none runs as long");
+        assert!(closest(&found, &track(0)).is_none());
+        assert_eq!(id(nearest(&found, &track(90))).as_deref(), Some("audio"), "by its name, the nearest in length");
+        assert_eq!(id(nearest(&found, &track(0))).as_deref(), Some("audio"));
+        assert_eq!(id(nearest(&found[..1], &track(90))).as_deref(), Some("other"), "nothing else: the first");
+        assert_eq!(id(nearest(&found[1..2], &track(90))).as_deref(), Some("remix"));
+        assert!(nearest(&[], &track(200)).is_none());
     }
 }

@@ -2173,6 +2173,10 @@ impl State {
             // song does.
             let start = start.min(pos);
             a.fade = Some((from, start, len));
+            // The song coming in has to be playing for the mix to get anywhere: asked again if it is not.
+            if !self.telemetry.decks[1 - from].playing {
+                self.send(Command::Play(1 - from, true));
+            }
             let t = if len > 0.0 { ((pos - start) / len).clamp(0.0, 1.0) as f32 } else { 1.0 };
             let dir = if from == 0 { 1.0 } else { -1.0 };
             self.crossfade(-dir + 2.0 * dir * t);

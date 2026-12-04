@@ -402,12 +402,12 @@ impl<'w> Renderer<'w> {
         let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }));
         pass.set_bind_group(0, &self.bind_group, &[]);
         for (n, [q, p, g]) in painter.spans().enumerate() {
-            if let Some(panes) = painter.sheet(n) {
+            if let Some((panes, clear)) = painter.sheet(n) {
                 drop(pass);
-                self.glass.blur(encoder);
+                self.glass.blur(encoder, clear);
                 pass = open(encoder, onto, wgpu::LoadOp::Load);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                self.glass.draw(&mut pass, panes);
+                self.glass.draw(&mut pass, panes, clear);
             }
             if !q.is_empty() {
                 pass.set_pipeline(&self.pipeline);

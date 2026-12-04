@@ -152,6 +152,8 @@ pub(crate) struct DeckControls {
     pub(crate) vu: ControlHandle,
     pub(crate) vu_lr: [ControlHandle; 2],
     pub(crate) track_loaded: ControlHandle,
+    /// How many tracks the deck has taken up, so one asked for can be told from the one before it.
+    pub(crate) loads: ControlHandle,
     pub(crate) bpm: ControlHandle,
     pub(crate) duration: ControlHandle,
     pub(crate) beat_active: ControlHandle,
@@ -408,6 +410,7 @@ impl DeckControls {
             vu: reg.indicator(g, "VuMeter", 1.0),
             vu_lr: ["L", "R"].map(|s| reg.indicator(g, &format!("VuMeter{s}"), 1.0)),
             track_loaded: reg.indicator(g, "track_loaded", 1.0),
+            loads: reg.indicator(g, "loads", 1e15),
             bpm: reg.indicator(g, "bpm", 300.0),
             duration: reg.indicator(g, "duration", 3600.0),
             beat_active: reg.indicator(g, "beat_active", 1.0),
