@@ -732,6 +732,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
         Checked::Mended(_) => "the times were off and are set by ear",
         Checked::Wrong => "they are not what is sung, and are put aside",
         Checked::Right => "the times are left as they came",
+        Checked::Placed(_) => "the lines are left as they came, their words set by ear",
     };
     crate::log::note(&format!("lyrics checked in {:.0} s: {what}", began.elapsed().as_secs_f64()));
     // Not what is sung: another song's, found by its name. Kept, they would show every time the track plays.
@@ -739,7 +740,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
         let _ = std::fs::rename(&lrc, path.with_extension(REFUSED));
         return Ok(None);
     }
-    let mended = if let Checked::Mended(lines) = checked { Some(lines) } else { None };
+    let mended = if let Checked::Mended(lines) | Checked::Placed(lines) = checked { Some(lines) } else { None };
     let kept = match &mended {
         Some(lines) => lrc::to_lrc(lines),
         None => kept.strip_prefix(UNSURE).unwrap_or(&kept).trim_start().to_owned(),

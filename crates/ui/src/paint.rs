@@ -351,7 +351,7 @@ impl Painter {
         q.stroke = colours[1];
         q.fill2 = colours[2] | 1;
         q.border = time;
-        q.radial = 2.0 + (look % 10 * 10 + post % 10) as f32 + seed.clamp(0.0, 0.999);
+        q.radial = 2.0 + (look % 20 * 10 + post % 10) as f32 + seed.clamp(0.0, 0.999);
         q.arc = u32::from_le_bytes(levels.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
     }
 

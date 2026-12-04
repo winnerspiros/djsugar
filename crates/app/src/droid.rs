@@ -67,6 +67,9 @@ struct Shell {
 /// How often the app looks after its music when no frame is drawn.
 const UNDRAWN: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// How long a key typed on the phone's keyboard waits at most to be seen.
+const TYPING: std::time::Duration = std::time::Duration::from_millis(16);
+
 impl Shell {
     fn open(&mut self) {
         let Some(native) = self.app.native_window() else { return };
@@ -308,6 +311,8 @@ pub fn run(app: AndroidApp, read: Reader) {
             // what the notification's buttons ask.
             _ => Some(UNDRAWN),
         };
+        // What the phone's keyboard types wakes nothing here: asked after each frame's time while it is up.
+        let wait = if shell.keyboard { wait.map(|w| w.min(TYPING)) } else { wait };
         let mut quit = false;
         // A still screen wakes to a shake for the bubbles; within an undrawn wait at most.
         shell.dirty |= crate::tilt::stirred();

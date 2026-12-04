@@ -149,7 +149,7 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
 
 /// The tag of lyrics whose times this app has held against the track, so that it doesn't again.
 /// Raised when the check grows stricter, so files passed by an older one are heard again.
-pub const CHECKED: &str = "[re:DJ Sugar checked 2]";
+pub const CHECKED: &str = "[re:DJ Sugar checked 3]";
 
 /// How far, in seconds, lyrics that came with times may be from the singing and be left as they are.
 const CLOSE: f64 = 0.2;
@@ -166,6 +166,8 @@ const SAMPLE: usize = 5;
 pub enum Checked {
     /// The words are sung where they say.
     Right,
+    /// The lines are sung where they say, and each word in them is here set where it is heard.
+    Placed(Vec<Line>),
     /// They were off, and are here set where they are heard.
     Mended(Vec<Line>),
     /// They are not what is sung, as far as could be made out.
@@ -262,57 +264,131 @@ pub fn retimed(lines: &[Line], speed: f64, offset: f64) -> Vec<Line> {
 pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: Report) -> Result<Checked, String> {
     let told = report.clone();
     listen(path, report, |ear, samples| {
-        // The cheap tellings come first: each is a handful of short listens, where hearing the whole track is the
-        // length of the track.
-        let (fine, places) = measured(ear, samples, &worded(lines), false)?;
-        if fine {
+        // Lines put right as they stand have their words only spread along them: those are then listened for.
+        Ok(match lines_checked(path, lines, moved, ear, samples, &told)? {
+            Checked::Right => by_word(ear, samples, lines)?.map_or(Checked::Right, Checked::Placed),
+            Checked::Mended(set) => Checked::Mended(by_word(ear, samples, &set)?.unwrap_or(set)),
+            other => other,
+        })
+    })
+}
+
+/// How far from where its line says it starts a line's first word may be heard and the hearing be believed.
+const OWN_LINE: f64 = 0.6;
+
+/// `lines` timed by line only, with each word where it is heard: the lines stay where they are, but for a first
+/// word clearly heard elsewhere. A line the ear places far from its time keeps its words spread. None when the
+/// lines have word times already, or none was heard.
+fn by_word(ear: &Ear, samples: &[f32], lines: &[Line]) -> Result<Option<Vec<Line>>, String> {
+    if lines.iter().any(|l| !l.words.is_empty()) {
+        return Ok(None);
+    }
+    let spread = worded(lines);
+    let known: Vec<(&str, f64)> =
+        spread.iter().flat_map(|l| l.words.iter().map(|w| (w.text.as_str(), w.start))).collect();
+    if known.is_empty() {
+        return Ok(None);
+    }
+    let found = ear.place(samples, &known, &|_| going())?;
+    let mut out = lines.to_vec();
+    let (mut k, mut heard) = (0, 0usize);
+    for (i, line) in spread.iter().enumerate() {
+        let n = line.words.len();
+        let times = &found[k..k + n];
+        k += n;
+        let (Some(start), Some(&first)) = (line.start, times.first()) else { continue };
+        let until = lines[i + 1..].iter().find_map(|l| l.start).unwrap_or(f64::INFINITY);
+        if (first - start).abs() > OWN_LINE || times.last().is_some_and(|&t| t >= until) {
+            continue;
+        }
+        let mut at = if (first - start).abs() < HEARD_FINELY { start } else { first };
+        out[i].start = Some(at);
+        out[i].words = line
+            .words
+            .iter()
+            .zip(times)
+            .enumerate()
+            .map(|(w, (word, &t))| {
+                if w > 0 {
+                    at = t.max(at + 0.04);
+                }
+                Word { start: at, text: word.text.clone() }
+            })
+            .collect();
+        heard += 1;
+    }
+    crate::note(&format!("lyrics: the words of {heard} of {} lines are set where they are heard", spread.len()));
+    Ok((heard > 0).then_some(out))
+}
+
+/// What [`check_words`] finds of the lines as they stand, before their words are listened for.
+fn lines_checked(
+    path: &Path,
+    lines: &[Line],
+    moved: Option<&[Line]>,
+    ear: &Ear,
+    samples: &[f32],
+    told: &Report,
+) -> Result<Checked, String> {
+    // The cheap tellings come first: each is a handful of short listens, where hearing the whole track is the
+    // length of the track.
+    let (fine, places) = measured(ear, samples, &worded(lines), false)?;
+    // Close everywhere, they may still be early or late by the same little everywhere: that is taken out.
+    let lean = |places: &[(f64, f64)]| {
+        let mut by: Vec<f64> = places.iter().map(|(said, heard)| heard - said).collect();
+        by.sort_by(f64::total_cmp);
+        by.get(by.len() / 2).map_or(0.0, |&m| (m + by[(by.len() - 1) / 2]) / 2.0)
+    };
+    if fine && lean(&places).abs() < HEARD_FINELY {
+        return Ok(Checked::Right);
+    }
+    told(Stage::Listening(20));
+    let off: Vec<String> = places.iter().map(|(said, heard)| format!("{:+.2} at {said:.0} s", heard - said)).collect();
+    crate::note(&format!("lyrics check: off by {}", off.join(", ")));
+    // Near everywhere, the places only say how finely the ear places a word: times a person set are not
+    // moved for that. Where they agree on which way, the lines are moved by that much and no more.
+    let by: Vec<f64> = places.iter().map(|(said, heard)| heard - said).collect();
+    // The middle of them, so that one place heard a little further off does not send the rest elsewhere.
+    let shift = lean(&places);
+    if !by.is_empty() && by.iter().all(|o| (o - shift).abs() <= NEAR && o.abs() <= 2.0 * NEAR) {
+        if shift.abs() < HEARD_FINELY {
             return Ok(Checked::Right);
         }
-        told(Stage::Listening(20));
-        let off: Vec<String> =
-            places.iter().map(|(said, heard)| format!("{:+.2} at {said:.0} s", heard - said)).collect();
-        crate::note(&format!("lyrics check: off by {}", off.join(", ")));
-        // Near everywhere, the places only say how finely the ear places a word: times a person set are not
-        // moved for that. Where they agree on which way, the lines are moved by that much and no more.
-        let by: Vec<f64> = places.iter().map(|(said, heard)| heard - said).collect();
-        if !by.is_empty() && by.iter().all(|o| o.abs() <= NEAR) {
-            let shift = by.iter().sum::<f64>() / by.len() as f64;
-            if shift.abs() < HEARD_FINELY {
-                return Ok(Checked::Right);
-            }
-            let set = retimed(lines, 1.0, shift);
-            if right(ear, samples, &worded(&set))? {
-                return Ok(Checked::Mended(set));
-            }
+        let set = retimed(lines, 1.0, shift);
+        if right(ear, samples, &worded(&set))? {
+            return Ok(Checked::Mended(set));
         }
-        // Moved or stretched as a whole, as most are: the four places say by how much, in a few seconds.
-        if let Some((speed, offset)) = fitted(&places) {
-            let set = retimed(lines, speed, offset);
-            if right(ear, samples, &worded(&set))? {
-                return Ok(Checked::Mended(set));
-            }
+    }
+    if fine {
+        return Ok(Checked::Right);
+    }
+    // Moved or stretched as a whole, as most are: the four places say by how much, in a few seconds.
+    if let Some((speed, offset)) = fitted(&places) {
+        let set = retimed(lines, speed, offset);
+        if right(ear, samples, &worded(&set))? {
+            return Ok(Checked::Mended(set));
         }
-        if let Some(moved) = moved {
-            if right(ear, samples, &worded(moved))? {
-                return Ok(Checked::Mended(moved.to_vec()));
-            }
+    }
+    if let Some(moved) = moved {
+        if right(ear, samples, &worded(moved))? {
+            return Ok(Checked::Mended(moved.to_vec()));
         }
-        // Where the voice is says how far off they are, even in a language the model barely makes out.
-        let voiced: Option<Vec<Line>> = crate::vocals::analyse(path, None, going)
-            .ok()
-            .and_then(|levels| by_voice(lines, &levels, crate::vocals::RATE))
-            .map(|(speed, offset)| retimed(lines, speed, offset));
-        told(Stage::Listening(30));
-        if let Some(set) = &voiced {
-            if right(ear, samples, &worded(set))? {
-                return Ok(Checked::Mended(set.clone()));
-            }
+    }
+    // Where the voice is says how far off they are, even in a language the model barely makes out.
+    let voiced: Option<Vec<Line>> = crate::vocals::analyse(path, None, going)
+        .ok()
+        .and_then(|levels| by_voice(lines, &levels, crate::vocals::RATE))
+        .map(|(speed, offset)| retimed(lines, speed, offset));
+    told(Stage::Listening(30));
+    if let Some(set) = &voiced {
+        if right(ear, samples, &worded(set))? {
+            return Ok(Checked::Mended(set.clone()));
         }
-        match mend(ear, samples, lines, &|stage| told(stage))? {
-            Some(lines) => Ok(Checked::Mended(lines)),
-            None => Ok(Checked::Wrong),
-        }
-    })
+    }
+    match mend(ear, samples, lines, &|stage| told(stage))? {
+        Some(lines) => Ok(Checked::Mended(lines)),
+        None => Ok(Checked::Wrong),
+    }
 }
 
 /// `lines` with each word given a time, spread over its line where the lyrics time lines only.

@@ -26,6 +26,8 @@ public class Stage extends NativeActivity {
     private String text = "";
     private int anchor, at;
     private boolean changed, entered;
+    /** Whether the app has a field being typed in. Read and set on the UI thread. */
+    private boolean wanted;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -73,11 +75,14 @@ public class Stage extends NativeActivity {
             int a = units(e, from), b = units(e, to);
             Selection.setSelection(e, a, b);
             InputMethodManager k = keyboard();
+            wanted = true;
+            // The field may have lost its focus to the screen under it: what is typed then goes nowhere.
+            boolean lost = !field.isFocused();
+            if (lost) field.requestFocus();
             if (open) {
-                field.requestFocus();
                 k.restartInput(field);
-                k.showSoftInput(field, 0);
-            } else if (!same) {
+                if (!k.showSoftInput(field, 0)) field.post(() -> keyboard().showSoftInput(field, 0));
+            } else if (!same || lost) {
                 k.restartInput(field);
             } else {
                 k.updateSelection(field, Math.min(a, b), Math.max(a, b), -1, -1);
@@ -87,6 +92,7 @@ public class Stage extends NativeActivity {
 
     public void typeEnd() {
         runOnUiThread(() -> {
+            wanted = false;
             keyboard().hideSoftInputFromWindow(field.getWindowToken(), 0);
             field.clearFocus();
         });
@@ -120,6 +126,26 @@ public class Stage extends NativeActivity {
             super(c);
             setFocusable(true);
             setFocusableInTouchMode(true);
+        }
+
+        /** Focus taken away while a field is typed in is taken back, and the keyboard tied to it again. */
+        @Override
+        protected void onFocusChanged(boolean has, int way, android.graphics.Rect last) {
+            super.onFocusChanged(has, way, last);
+            if (!has && wanted) post(() -> {
+                if (wanted && !isFocused() && requestFocus()) keyboard().restartInput(this);
+            });
+        }
+
+        /** Back in front with a field still typed in: the keyboard is tied to it again. */
+        @Override
+        public void onWindowFocusChanged(boolean has) {
+            super.onWindowFocusChanged(has);
+            if (has && wanted) post(() -> {
+                if (!wanted) return;
+                requestFocus();
+                keyboard().restartInput(this);
+            });
         }
 
         @Override

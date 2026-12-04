@@ -1078,8 +1078,9 @@ pub struct State {
     pub auto: Option<Auto>,
     /// Listen's page, by [`Target::ListenTab`]'s numbering.
     pub listen_tab: u8,
-    /// A deck Listen loads to play: it starts, or is mixed into, once the track there is no longer the one named.
-    pub listen_start: Option<(usize, Option<String>, std::time::Instant)>,
+    /// A deck Listen loads to play: it starts, or is mixed into, once a load asked for after this one has ended
+    /// there, be it of the very song the deck held.
+    pub listen_start: Option<(usize, u64, std::time::Instant)>,
     /// The songs Listen has played, oldest first, for going back.
     listen_played: Vec<String>,
     /// The song playing shows its words in place of its cover.
@@ -2168,6 +2169,10 @@ impl State {
         let other = 1 - live;
         if let Some((from, start, len)) = a.fade {
             let pos = self.telemetry.decks[1 - from].position;
+            // A deck just loaded still told of its last song's place when the mix began: it begins where the new
+            // song does.
+            let start = start.min(pos);
+            a.fade = Some((from, start, len));
             let t = if len > 0.0 { ((pos - start) / len).clamp(0.0, 1.0) as f32 } else { 1.0 };
             let dir = if from == 0 { 1.0 } else { -1.0 };
             self.crossfade(-dir + 2.0 * dir * t);
@@ -4498,7 +4503,7 @@ impl State {
             }
             Target::HubLoad(hit, _) if self.view == View::Lib => {
                 let d = self.listen_deck();
-                self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+                self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
                 self.mix_held[d] = None;
                 self.hub.fetch(hit, d);
             }
@@ -5473,7 +5478,7 @@ impl State {
             self.listen_begin(d);
             return;
         }
-        self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.load_deck(d, index);
     }
 
@@ -5496,7 +5501,7 @@ impl State {
         self.mix_held[d] = None;
         self.hub.fetch_hit(&hit, from, d);
         self.listen.radio = true;
-        self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
     }
 
@@ -5643,7 +5648,7 @@ impl State {
             Up::Hit(h, sv) => {
                 if now {
                     self.listen_settle();
-                    self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+                    self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
                 }
                 self.hub.fetch_hit(&h, sv, d);
             }
@@ -5725,7 +5730,7 @@ impl State {
         self.listen.heard.push(crate::listen::plain_title(&hit.title));
         self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
         self.listen.radio = true;
-        self.listen_start = Some((d, self.loaded_key(d), std::time::Instant::now()));
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
     }
 
@@ -5742,7 +5747,9 @@ impl State {
         if self.telemetry.decks[1 - d].playing {
             a.now = true;
             a.quick = true;
+            crate::log::note(&format!("the player mixes into deck {d} now"));
         } else {
+            crate::log::note(&format!("the player starts deck {d}"));
             self.send(Command::Play(d, true));
             self.telemetry.decks[d].playing = true;
             self.crossfade(if d == 0 { -1.0 } else { 1.0 });
@@ -5757,7 +5764,7 @@ impl State {
             let coming = self.hub.fetching.iter().any(|f| f.1 == d) || self.decks[d].loading;
             if !coming && at.elapsed() > std::time::Duration::from_secs(90) {
                 self.listen_start = None;
-            } else if !self.decks[d].loading && self.decks[d].loaded.is_some() && self.loaded_key(d) != *was {
+            } else if !self.decks[d].loading && self.decks[d].loaded.is_some() && self.decks[d].load_number != *was {
                 self.listen_start = None;
                 self.listen_begin(d);
             }
@@ -5828,7 +5835,7 @@ impl State {
             if !self.decks[other].loading
                 && let Some(i) = self.auto_next(&mut a, other)
             {
-                self.listen_start = Some((other, self.loaded_key(other), std::time::Instant::now()));
+                self.listen_start = Some((other, self.decks[other].load_number, std::time::Instant::now()));
                 self.load_deck(other, i);
             }
             self.auto = Some(a);
@@ -5850,8 +5857,10 @@ impl State {
     pub fn heard(&self, d: usize) -> f64 {
         /// The longest the place is carried on with nothing told: past it the engine has stopped telling.
         const CARRIED: f64 = 0.06;
+        /// What is drawn now is on the screen a frame or two on: it is drawn for then.
+        const SHOWN: f64 = 0.02;
         let (at, when) = self.told[d];
-        let on = if self.telemetry.decks[d].playing { when.elapsed().as_secs_f64().min(CARRIED) } else { 0.0 };
+        let on = if self.telemetry.decks[d].playing { when.elapsed().as_secs_f64().min(CARRIED) + SHOWN } else { 0.0 };
         (self.decks[d].seconds(at) + on - djsugar_engine::output_delay()).max(0.0)
     }
 

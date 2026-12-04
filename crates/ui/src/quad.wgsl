@@ -229,6 +229,68 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
             }
             return col;
         }
+        // A galaxy: arms of dust wound about a bright heart, turning, stars sparking with the top end.
+        case 10u: {
+            let arms = 2.0 + floor(s * 3.0);
+            let wound = ang + log(r + 0.05) * (2.4 + s) - t * 0.22;
+            let arm = pow(0.5 + 0.5 * cos(wound * arms), 2.0 + l.y * 3.0);
+            let dust = fbm(vec2(wound * 1.5, r * 5.0 - t * 0.15));
+            var col = tint(r * 0.6 + s + dust * 0.25, a, b, c) * arm * (0.35 + dust) * (0.5 + l.x * 1.3) * exp(-r * 1.3) * 2.2;
+            let g = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * p * 26.0;
+            let h = hash(floor(g));
+            let f = fract(g) - 0.5;
+            col += vec3(step(0.975 - l.z * 0.03, h) * exp(-dot(f, f) * 60.0) * (0.4 + 0.6 * sin(t * 2.0 + h * 40.0)));
+            return col + mix(c, vec3(1.0), 0.5) * exp(-r * r * 22.0) * (0.5 + l.w * 0.8);
+        }
+        // Lamp oil: warm blobs that rise, meet and part, swelling with the bass, lit at their skin.
+        case 11u: {
+            var f = 0.0;
+            for (var k = 0; k < 5; k++) {
+                let fk = f32(k);
+                let at = vec2(sin(t * (0.21 + fk * 0.07) + fk * 2.4 + s * 6.0) * 0.75, cos(t * (0.17 + fk * 0.05) + fk * 1.3) * 0.65);
+                let lv = select(select(l.z, l.y, k % 3 == 1), l.x, k % 3 == 0);
+                let big = 0.2 + fk * 0.02 + lv * 0.12;
+                let off = p - at;
+                f += big * big / (dot(off, off) + 0.002);
+            }
+            let body = smoothstep(0.92, 1.08, f);
+            let skin = exp(-(f - 1.0) * (f - 1.0) * 9.0);
+            var col = tint(f * 0.12 + s + t * 0.02, a, b, c) * body * (0.35 + 0.25 * min(f, 3.0)) * (0.6 + l.x * 0.6);
+            col += mix(c, vec3(1.0), 0.3) * skin * (0.25 + l.z * 0.9 + l.w * 0.4);
+            return col;
+        }
+        // Ribbons of neon: five strings plucked by the music, each ringing to its own part of it.
+        case 12u: {
+            var col = vec3(0.0);
+            for (var k = 0; k < 5; k++) {
+                let fk = f32(k);
+                let lv = select(select(l.z, l.y, k % 3 == 1), l.x, k % 3 == 0);
+                let swing = (0.1 + lv * 0.26) * sin(p.x * (2.0 + fk * 0.7 + s * 2.0) + t * (0.9 + fk * 0.3) + fk);
+                let y = p.y - (fk - 2.0) * 0.24 - swing - 0.05 * sin(p.x * 9.0 - t * 2.0) * l.w;
+                let thin = 0.008 + lv * 0.012;
+                col += tint(fk * 0.2 + s + p.x * 0.12, a, b, c) * (thin / (abs(y) + thin)) * (0.3 + lv * 1.2);
+                col += vec3(exp(-y * y * 9000.0)) * (0.2 + lv * 0.6);
+            }
+            return col;
+        }
+        // Cut glass: facets folded over and over, each catching the colours as it turns to the beat.
+        case 13u: {
+            var q = p * (1.1 + s * 0.6);
+            var glow = 0.0;
+            var hue = 0.0;
+            for (var k = 0; k < 4; k++) {
+                let fk = f32(k);
+                q = abs(q) - vec2(0.42 + 0.06 * sin(t * 0.3 + fk), 0.3 + l.x * 0.08);
+                let w = t * 0.11 + fk * 0.9 + s * TAU;
+                q = mat2x2<f32>(cos(w), sin(w), -sin(w), cos(w)) * q;
+                let edge = min(abs(q.x), abs(q.y));
+                glow += exp(-edge * (26.0 - l.y * 12.0)) / (1.0 + fk * 0.6);
+                hue += edge;
+            }
+            var col = tint(hue * 0.9 + s + t * 0.03, a, b, c) * glow * (0.35 + l.x * 0.8);
+            col += vec3(pow(glow * 0.5, 4.0)) * (0.2 + l.z + l.w * 0.6);
+            return col * smoothstep(1.9, 0.5, r);
+        }
         // A field of cells, each breathing at its own beat, the high end making them spark.
         default: {
             let g = p * (4.0 + s * 4.0) + vec2(0.0, t * 0.3);
@@ -261,7 +323,11 @@ fn scene(i: Out) -> vec4<f32> {
         let tw = 0.4 * sin(t * 0.2) * (1.0 - length(p) * 0.5);
         p = mat2x2<f32>(cos(tw), sin(tw), -sin(tw), cos(tw)) * p;
     }
+    // Every picture breathes in on the beat, and draws back.
+    p *= 1.0 - 0.035 * l.w;
     var col = look(n, p, t, s, l, i.fill.rgb, i.stroke.rgb, i.fill2.rgb);
+    // A bloom off the middle on the beat, in the song's colours.
+    col += mix(i.fill.rgb, i.fill2.rgb, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.12;
     // Finishing: fine lines as on a screen, or a grain that moves.
     if post == 4u { col *= 0.85 + 0.15 * sin(i.local.y * 1.6); }
     if post == 5u { col += (hash(i.local + fract(t) * 91.0) - 0.5) * 0.05; }
@@ -272,7 +338,7 @@ fn scene(i: Out) -> vec4<f32> {
     let d = rounded(i.local, i.half, i.shape.x);
     let edge = smoothstep(0.0, 1.0, clamp(-d / max(i.shape.x, 1.0), 0.0, 1.0));
     let bright = max(col.r, max(col.g, col.b));
-    let cover = clamp(0.34 + bright * 1.5, 0.0, 1.0);
+    let cover = clamp(0.22 + bright * 1.6, 0.0, 1.0);
     return vec4(col, cover) * edge;
 }
 
@@ -392,7 +458,13 @@ fn film(i: Out) -> vec4<f32> {
     let depth = clamp(-d / max(min(i.half.x, i.half.y) * 0.55, 1.0), 0.0, 1.0);
     let body = mix(i.fill, i.fill2, t) * (1.0 + 1.6 * pow(1.0 - depth, 3.0));
     let rim = clamp(1.0 - abs(d + 0.9) / 0.9, 0.0, 1.0) * (0.14 + 0.86 * lit * lit * lit);
-    return (body + i.stroke * rim) * clamp(0.5 - d, 0.0, 1.0);
+    // Glass has a thickness: under its upper edge the light it carries inside shows as a soft sheen, a second
+    // fainter line of light lies a little way in from the rim, and its foot is a shade darker.
+    let facing = max(dot(n, vec2(-0.3, -0.954)), 0.0);
+    let sheen = pow(1.0 - depth, 2.0) * facing * 0.2 + smoothstep(0.5, 0.0, t) * 0.035;
+    let inner = clamp(1.0 - abs(d + 3.4) / 1.6, 0.0, 1.0) * lit * 0.16;
+    let foot = vec4(0.0, 0.0, 0.0, smoothstep(0.55, 1.0, t) * 0.07 * i.stroke.a);
+    return (body + i.stroke * (rim + sheen + inner) + foot) * clamp(0.5 - d, 0.0, 1.0);
 }
 
 @fragment

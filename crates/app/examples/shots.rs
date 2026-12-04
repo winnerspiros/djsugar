@@ -753,7 +753,16 @@ fn menu(ui: &mut Ui, r: &mut Renderer<'_>, (name, scale): (&str, f32), faults: &
 fn four(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     for on in [true, false] {
         for tap in ["AppMenu", "Prefs(0)", "Prefs(1)", "Pref(FourDecks)", "PrefsClose"] {
+            // On a narrow screen the page is longer than the card: scrolled to until the setting shows.
+            for _ in 0..40 {
+                if !tap.starts_with("Pref(") || ui.targets().iter().any(|t| t.0 == tap) {
+                    break;
+                }
+                ui.wheel(100.0, 100.0, -60.0);
+                ui.render(r);
+            }
             if !ui.tap(tap) {
+                while ui.back() {}
                 faults.push(format!("{name}: four decks: no {tap}"));
                 return;
             }

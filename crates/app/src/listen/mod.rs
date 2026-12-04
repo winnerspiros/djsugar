@@ -651,36 +651,41 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let x = s.listen.springs.px(key(K_NAV, 0), home, SETTLE);
     let was = std::mem::replace(&mut s.listen.nav_was, x);
     let lift = s.listen.springs.unit(key(K_NAV, 1), if held.is_some() { 1.0 } else { 0.0 }, SETTLE).clamp(0.0, 1.2);
-    // Moving, it stretches a touch along the way it goes, its glass kept; held, it grows into the lens.
-    let speed = ((x - was) / (w * 0.25)).abs().min(1.0);
-    let (sw, sh) = (1.0 + speed * 0.08 + lift * 0.1, 1.0 / (1.0 + speed * 0.08) + lift * 0.22);
+    // Under way it runs long, as a drop drawn along the bar does, and stands a little proud of it; held, it grows
+    // into the lens.
+    let speed = ((x - was) / (w * 0.18)).abs().min(1.0);
+    let run = s.listen.springs.unit(key(K_NAV, 2), speed, SETTLE).clamp(0.0, 1.0);
+    let go = run.max(lift.min(1.0));
+    let (sw, sh) = (1.0 + run * 0.32 + lift * 0.1, 1.0 + run * 0.1 + lift * 0.22);
     let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 3.0);
-    let (dw, dh) = (w * sw, (r.h - 12.0) * sh);
+    let (dw, dh) = (w * sw, (r.h - 8.0) * sh);
     let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
-    // A lens at all times, bending the bar under it: slight at rest, whole when lifted.
-    let there = (0.55 + 0.45 * lift).min(1.0);
+    // A lens at all times, clear and bending the bar under it: more so under way or lifted.
     p.glass(
         drop.x,
         drop.y,
         drop.w,
         drop.h,
         drop.h * 0.5,
-        fade(WHITE, 0x04),
-        fade(glass::BLACK, (lift.min(1.0) * 40.0) as u32),
-        there,
+        fade(WHITE, 0x0a + (go * 10.0) as u32),
+        fade(glass::BLACK, 0x1c + (go * 36.0) as u32),
+        0.7 + 0.3 * go,
     );
     p.lens();
-    // At rest a breath of the song's colour in it, and its rim lit.
+    // At rest a breath of the song's colour in it; its rim lit always, brighter under way.
     let solid = (1.0 - lift).clamp(0.0, 1.0);
-    p.rect(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, (0x0c as f32 * solid) as u32));
-    glass::film(p, drop, drop.h * 0.5, (0x0c as f32 * solid) as u32 + 0x08, 1.0);
+    p.rect(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, (16.0 * solid) as u32));
+    glass::film(p, drop, drop.h * 0.5, 0x14 + (go * 16.0) as u32, 1.0);
+    let lit = mix(pal.lit, WHITE, 0.45);
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);
-        let on = t == tab;
+        // A page is lit by the drop over it, wherever the drop is on its way.
+        let off = (b.x + b.w * 0.5 - cx).abs() / (dw * 0.5 + 6.0);
+        let near = ((1.0 - off) * 2.0).clamp(0.0, 1.0);
         let k = press(s, key(K_PRESS, 100 + n as u32), Target::ListenTab(t));
-        let ink = if on { mix(pal.lit, WHITE, 0.5) } else { SOFT };
-        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k, ink);
-        let st = Style::new(11.5, if on { Weight::Bold } else { Weight::Semibold }, ink);
+        let ink = mix(SOFT, lit, near);
+        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k * (1.0 + 0.14 * near * go), ink);
+        let st = Style::new(11.5, if near > 0.5 { Weight::Bold } else { Weight::Semibold }, ink);
         crate::theme::centred(p, Rect::new(b.x, b.y + 39.0, b.w, 17.0), st, label);
         touch(s, b, Target::ListenTab(t));
     }
