@@ -101,7 +101,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 46] = [
+pub const OPTIONS: [Spec; 47] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
