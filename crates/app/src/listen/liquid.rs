@@ -49,6 +49,8 @@ pub struct Liquid {
     pub lean: (f32, f32),
     /// How hard the phone was just jerked, across and along, in pulls of gravity; taken up by the next step.
     pub shake: (f32, f32),
+    /// The water itself, set swinging by a jerk: how far it has gone from rest, and how fast it goes.
+    slosh: ((f32, f32), (f32, f32)),
     /// The way it has been held lately: only a turn away from that stirs the bubbles.
     rest: (f32, f32),
     /// The lean the bubbles last answered to, and whether the first of them have drifted in.
@@ -171,18 +173,14 @@ impl Liquid {
             self.bubbles.push(first);
         }
         self.begun = true;
-        // Jerked, the phone moves and the bubbles, left behind in the water, go the other way and shiver; how far
-        // and how hard by how hard it was, the near ones most. A jerk too small to feel stirs nothing.
+        // Jerked, the phone moves and the water, left behind, goes the other way, then swings back and forth
+        // until it settles. A jerk too small to feel stirs nothing.
         let shake = std::mem::take(&mut self.shake);
-        let hard = shake.0.hypot(shake.1);
-        if hard > 0.12 {
-            self.awake = AWAKE;
-            for bub in &mut self.bubbles {
-                let k = (0.4 + 0.6 * bub.z) * (40.0 / bub.full).sqrt();
-                bub.vel.0 -= shake.0 * 420.0 * k;
-                bub.vel.1 -= shake.1 * 420.0 * k;
-                bub.squash = (bub.squash + hard * 0.08 * k).min(0.22);
-            }
+        if shake.0.hypot(shake.1) > 0.12 {
+            self.slosh.1 = (self.slosh.1.0 - shake.0 * 260.0, self.slosh.1.1 - shake.1 * 260.0);
+        }
+        if self.slosh.1.0.hypot(self.slosh.1.1) > 3.0 {
+            self.awake = self.awake.max(1.0);
         }
         // Held still the phone stirs nothing; turned, it does.
         if (self.lean.0 - self.leant.0).hypot(self.lean.1 - self.leant.1) > 0.06 {
@@ -205,6 +203,13 @@ impl Liquid {
         self.rest =
             (self.rest.0 + (self.lean.0 - self.rest.0) * ease, self.rest.1 + (self.lean.1 - self.rest.1) * ease);
         let turn = (self.lean.0 - self.rest.0, self.lean.1 - self.rest.1);
+        // The water swings about once a second, losing most of its swing each time.
+        let (gone, going) = &mut self.slosh;
+        for (at, vel) in [(&mut gone.0, &mut going.0), (&mut gone.1, &mut going.1)] {
+            *vel += (-*at * 42.0 - *vel * 2.6) * dt;
+            *at += *vel * dt;
+        }
+        let flow = self.slosh.1;
         let mut cut = None;
         // Up is away from the way the phone is held down, upright when it lies flat.
         let up = match self.lean.0.hypot(self.lean.1) {
@@ -241,6 +246,10 @@ impl Liquid {
             bub.turn += dt * bub.rock.0;
             let depth = 0.35 + 0.65 * bub.z;
             let mut pull = (-turn.0 * 360.0 * depth, -turn.1 * 360.0 * depth);
+            // The water carries it along, a small one sooner than a large, which lags and is drawn out by it.
+            let light = (40.0 / bub.full).sqrt().min(2.0) * depth;
+            pull.0 += (flow.0 - bub.vel.0 * 0.4) * 5.0 * light;
+            pull.1 += (flow.1 - bub.vel.1 * 0.4) * 5.0 * light;
             if lively {
                 // Rising, the drag holding it to a speed that grows with its size, and rocking across the way up.
                 let rise = (6.0 + bub.full * 0.6) * depth;
@@ -248,6 +257,9 @@ impl Liquid {
                 let want = (up.0 * rise - up.1 * side, up.1 * rise + up.0 * side);
                 pull.0 += (want.0 - bub.vel.0) * 1.5;
                 pull.1 += (want.1 - bub.vel.1) * 1.5;
+                // Slow currents in the water bear it off its line, each place and moment its own way.
+                pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 11.0 * depth;
+                pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 6.0 * depth;
                 let ahead = (bub.at.0 - b.x - b.w * 0.5) * up.0 + (bub.at.1 - b.y - b.h * 0.5) * up.1;
                 let half = (b.w * up.0).abs().max((b.h * up.1).abs()) * 0.5;
                 if ahead > half - bub.r * 0.95 {
