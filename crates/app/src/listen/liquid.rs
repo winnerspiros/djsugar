@@ -30,7 +30,12 @@ pub struct Bubble {
     /// Its wobble: where in the swing, and how much it is out of round. A knock sets it going; it rings down.
     pub wob: f32,
     pub squash: f32,
+    /// A finger held on the page is blowing it up.
+    fed: bool,
 }
+
+/// A finger held where a bubble is to be blown: which, where it came down, for how long, and the size it bursts at.
+type Puff = (u64, (f32, f32), f32, f32);
 
 /// A finger down: which, where, how fast it goes, and when it was last seen.
 type Finger = (u64, (f32, f32), (f32, f32), std::time::Duration);
@@ -60,6 +65,9 @@ pub struct Liquid {
     beat_was: f32,
     /// Bubbles just burst: where, how large, and how long ago in seconds.
     pub pops: Vec<((f32, f32), f32, f32)>,
+    /// The bubble being blown by a held finger, and whether the finger just lifted blew one.
+    puff: Option<Puff>,
+    blew: bool,
 }
 
 /// How long a burst bubble's ring of spray is seen.
@@ -98,10 +106,27 @@ impl Liquid {
 
     pub fn lift(&mut self, id: u64) {
         self.fingers.retain(|f| f.0 != id);
+        if self.puff.is_some_and(|p| p.0 == id) {
+            self.puff = None;
+            // Let go, the blown one is a bubble as any other, set ringing.
+            for bub in self.bubbles.iter_mut().filter(|b| b.fed) {
+                (bub.fed, bub.squash, self.blew) = (false, 0.2, true);
+            }
+        }
+    }
+
+    /// A finger comes down on the bare page: held there, it blows a bubble that grows until it bursts.
+    pub fn puff(&mut self, id: u64, at: (f32, f32)) {
+        let burst = 0.55 + self.throw() * 0.45;
+        self.puff = Some((id, at, 0.0, burst));
+        self.blew = false;
     }
 
     /// A new bubble where the page was tapped, near the glass; the oldest goes when there are too many.
     pub fn blow(&mut self, at: (f32, f32)) {
+        if std::mem::take(&mut self.blew) {
+            return;
+        }
         if self.bubbles.len() >= MOST {
             self.bubbles.remove(0);
         }
@@ -124,6 +149,7 @@ impl Liquid {
             rock: (pace * 11.0 / full.sqrt(), reach),
             wob: turn,
             squash: 0.12,
+            fed: false,
         }
     }
 
@@ -190,10 +216,24 @@ impl Liquid {
         let kick = if lively && self.music.1 > 0.75 && self.beat_was <= 0.75 { self.music.0.max(0.25) } else { 0.0 };
         self.beat_was = self.music.1;
         let mut burst = Vec::new();
+        let blown = self.breath(dt, b);
         for (n, bub) in self.bubbles.iter_mut().enumerate() {
+            if bub.fed {
+                let Some((at, most)) = blown else { continue };
+                // Blown, it swells the faster the bigger it is, shivering harder the nearer it is to bursting.
+                bub.full += (10.0 + bub.full * 0.35) * dt;
+                bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
+                (bub.at, bub.vel) = (at, (0.0, 0.0));
+                bub.wob += dt * 95.0 / bub.full.sqrt();
+                bub.squash = 0.02 + 0.07 * (bub.full / most).powi(3);
+                if bub.full >= most {
+                    burst.push(n);
+                }
+                continue;
+            }
             if kick > 0.0 {
                 let near = 0.5 + 0.5 * bub.z;
-                bub.squash = (bub.squash + kick * 0.075 * near).min(0.2);
+                bub.squash = (bub.squash + kick * 0.11 * near).min(0.24);
                 bub.vel.0 += up.0 * kick * 16.0 * near;
                 bub.vel.1 += up.1 * kick * 16.0 * near;
             }
@@ -232,7 +272,7 @@ impl Liquid {
             // A knock sets it wobbling, small ones quicker; a rising one keeps a little sway of its own.
             let knock = (bub.vel.0 - was.0).hypot(bub.vel.1 - was.1) / dt.max(1e-3);
             // Its skin is tight: a wobble rings down in a second or so, large ones a little longer.
-            let rest = if lively { 0.006 } else { 0.0 };
+            let rest = if lively { 0.006 + self.music.0 * 0.03 } else { 0.0 };
             bub.squash = (bub.squash + knock * 2.5e-5).min(0.16).max(rest) * (-dt * 110.0 / bub.full.max(20.0)).exp();
             bub.wob += dt * 95.0 / bub.full.sqrt();
             bub.at.0 += bub.vel.0 * dt;
@@ -264,6 +304,9 @@ impl Liquid {
         });
         for n in burst {
             let gone = self.bubbles[n];
+            if gone.fed {
+                self.puff = None;
+            }
             self.pops.push((gone.at, gone.r, 0.0));
             let along = self.throw() - 0.5;
             let foot = (b.x + b.w * 0.5 - up.0 * b.w * 0.45, b.y + b.h * 0.5 - up.1 * b.h * 0.45);
@@ -276,6 +319,33 @@ impl Liquid {
             self.cut(n, way);
         }
         self.meet(dt);
+    }
+
+    /// A held finger's breath: after a moment still, a bubble is begun under it. Where the one being blown is
+    /// held, and the size it bursts at.
+    fn breath(&mut self, dt: f32, b: Rect) -> Option<((f32, f32), f32)> {
+        let (id, start, held, burst) = self.puff.as_mut()?;
+        let at = self.fingers.iter().find(|f| f.0 == *id)?.1;
+        *held += dt;
+        let (start, held, most) = (*start, *held, *burst * b.w.min(b.h) * 0.42);
+        if !self.bubbles.iter().any(|b| b.fed) {
+            // A finger that has gone off is scrolling the page, not blowing.
+            if (at.0 - start.0).hypot(at.1 - start.1) > 12.0 {
+                self.puff = None;
+                return None;
+            }
+            if held < 0.3 {
+                return None;
+            }
+            if self.bubbles.len() >= MOST {
+                self.bubbles.remove(0);
+            }
+            let mut fresh = self.made(at, 1.0);
+            (fresh.full, fresh.fed) = (14.0, true);
+            self.bubbles.push(fresh);
+        }
+        self.awake = AWAKE;
+        Some((at, most))
     }
 
     /// Cuts bubble `n` in two across the `way` a finger went through it: the same glass, in two halves that part.
@@ -312,6 +382,9 @@ impl Liquid {
         for a in 0..self.bubbles.len() {
             for b in a + 1..self.bubbles.len() {
                 let (p, q) = (self.bubbles[a], self.bubbles[b]);
+                if p.fed || q.fed {
+                    continue;
+                }
                 let (dx, dy) = (q.at.0 - p.at.0, q.at.1 - p.at.1);
                 let far = dx.hypot(dy).max(0.5);
                 let reach = p.r + q.r;
@@ -428,6 +501,23 @@ mod tests {
         l.meet(0.016);
         assert_eq!(l.bubbles.len(), 1);
         assert!((l.bubbles[0].full - 800f32.sqrt()).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_held_finger_blows_a_bubble_until_it_bursts() {
+        let (mut l, b) = pool();
+        l.bubbles.clear();
+        l.finger(1, (200.0, 400.0));
+        l.puff(1, (200.0, 400.0));
+        let mut most = 0f32;
+        for _ in 0..1200 {
+            l.step(0.016, b, false);
+            l.finger(1, (200.0, 400.0));
+            most = most.max(l.bubbles.iter().filter(|b| b.fed).map(|b| b.r).fold(0.0, f32::max));
+        }
+        assert!(most > LARGE, "it grows past what two joined come to: {most}");
+        assert!(most <= 400.0 * 0.42);
+        assert!(l.puff.is_none() && l.bubbles.iter().all(|b| !b.fed), "it has burst");
     }
 
     #[test]

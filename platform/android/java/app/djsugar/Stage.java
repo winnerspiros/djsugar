@@ -67,13 +67,17 @@ public class Stage extends NativeActivity {
     public void typeInto(final String words, final int from, final int to, final boolean open) {
         runOnUiThread(() -> {
             Editable e = field.edit;
-            boolean same = e.toString().equals(words);
-            if (!same) {
-                e.replace(0, e.length(), words);
-                BaseInputConnection.removeComposingSpans(e);
+            // Keys pressed that the app has not yet read are newer than what it sends: they stand.
+            boolean ahead;
+            synchronized (lock) {
+                ahead = changed;
             }
-            int a = units(e, from), b = units(e, to);
-            Selection.setSelection(e, a, b);
+            boolean same = ahead || e.toString().equals(words);
+            if (!same) e.replace(0, e.length(), words);
+            BaseInputConnection.removeComposingSpans(e);
+            int a = ahead ? Selection.getSelectionStart(e) : units(e, from);
+            int b = ahead ? Selection.getSelectionEnd(e) : units(e, to);
+            if (!ahead) Selection.setSelection(e, a, b);
             InputMethodManager k = keyboard();
             wanted = true;
             // The field may have lost its focus to the screen under it: what is typed then goes nowhere.
@@ -155,7 +159,10 @@ public class Stage extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo out) {
-            out.inputType = InputType.TYPE_CLASS_TEXT;
+            // A keyboard that guesses at words keeps a word of its own in hand, and puts it back over what the
+            // app has cleared or changed: this one is asked for plain letters, each given as it is pressed.
+            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             out.imeOptions = EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
             out.initialSelStart = Selection.getSelectionStart(edit);
             out.initialSelEnd = Selection.getSelectionEnd(edit);

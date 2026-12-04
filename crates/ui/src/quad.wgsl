@@ -315,7 +315,6 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
                 let cut = step(sin((p.y - hz) * 46.0 - t * 1.5), 0.2 - (p.y - hz + 0.36) * 2.2);
                 col = mix(c, a, clamp(sun.y / size * 0.5 + 0.5, 0.0, 1.0)) * smoothstep(size, size - 0.012, d) * cut;
                 col += a * exp(-d * 2.6) * (0.25 + 0.5 * l.x);
-                col += vec3(step(0.988, hash(floor(p * 70.0)))) * (0.2 + l.z) * smoothstep(size, size + 0.1, d);
                 let bar = floor(p.x * 16.0);
                 let h = hash(vec2(bar, 2.0 + floor(s * 9.0)));
                 let m = clamp(abs(p.x) * 0.9, 0.0, 1.0);
@@ -330,7 +329,6 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
         case 15u: {
             let size = 0.6 + 0.07 * l.x + 0.04 * l.w;
             var col = a * exp(-max(r - size, 0.0) * 5.0) * (0.25 + 0.5 * l.x);
-            col += vec3(step(0.99, hash(floor(p * 60.0)))) * (0.15 + l.z * 0.6);
             if r < size {
                 let nrm = vec3(p, sqrt(size * size - r * r)) / size;
                 let lon = atan2(nrm.x, nrm.z) + t * 0.25;
@@ -414,7 +412,10 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
 
 fn scene(i: Out) -> vec4<f32> {
     let side = min(i.half.x, i.half.y);
-    var p = i.local / side;
+    // The second colour's strength is how far down the box the picture's middle lies.
+    let mid = max(i.stroke.a, 0.004);
+    let two = i.stroke.rgb / mid;
+    var p = (i.local - vec2(0.0, (mid * 2.0 - 1.0) * i.half.y)) / side;
     let kind = i.shape.w - 2.0;
     let n = u32(kind / 10.0);
     let post = u32(kind) % 10u;
@@ -424,29 +425,16 @@ fn scene(i: Out) -> vec4<f32> {
     // The first colour's own strength is how far the whole picture has come in.
     let come = i.fill.a;
     let own = i.fill.rgb / max(come, 0.004);
-    // Warps on the way in: a mirror, a ripple out from the middle on the beat, or a slow swirl.
+    // Warps on the way in: a mirror, a slow ripple out from the middle, or a slow swirl.
     if post == 1u { p.x = abs(p.x); }
-    if post == 2u { p *= 1.0 - 0.08 * l.w * sin(length(p) * 12.0 - t * 4.0); }
+    if post == 2u { p *= 1.0 - 0.02 * sin(length(p) * 12.0 - t * 2.0); }
     if post == 3u {
         let tw = 0.4 * sin(t * 0.2) * (1.0 - length(p) * 0.5);
         p = mat2x2<f32>(cos(tw), sin(tw), -sin(tw), cos(tw)) * p;
     }
-    // Every picture breathes in on the beat, and draws back.
-    p *= 1.0 - 0.035 * l.w;
-    var col = look(n, p, t, s, l, own, i.stroke.rgb, i.fill2.rgb);
-    // A bloom off the middle on the beat, in the song's colours.
-    col += mix(own, i.fill2.rgb, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.12;
-    // A ring of light thrown out from the middle by each beat, fading as it goes.
-    let gap = (length(p) - (1.0 - l.w) * 1.8) * 7.0;
-    col += i.stroke.rgb * exp(-gap * gap) * l.w * 0.22;
-    // Dust of light adrift over it all, twinkling with the highs.
-    let grid = p * 9.0 + vec2(t * 0.15, -t * 0.22);
-    let cell = floor(grid);
-    let odd = hash(cell);
-    let off = vec2(hash(cell + vec2(3.1, 0.0)), hash(cell + vec2(0.0, 7.7))) - 0.5;
-    let mote = smoothstep(0.08, 0.0, length(fract(grid) - 0.5 - off * 0.6)) * step(0.72, odd);
-    let wink = 0.5 + 0.5 * sin(t * (2.0 + odd * 5.0) + odd * 40.0);
-    col += mix(i.fill2.rgb, vec3(1.0), 0.5) * mote * wink * (0.2 + l.z * 0.9);
+    var col = look(n, p, t, s, l, own, two, i.fill2.rgb);
+    // A soft bloom off the middle on the beat, in the song's colours.
+    col += mix(own, i.fill2.rgb, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.07;
     // Finishing: fine lines as on a screen, or a grain that moves.
     if post == 4u { col *= 0.85 + 0.15 * sin(i.local.y * 1.6); }
     if post == 5u { col += (hash(i.local + fract(t) * 91.0) - 0.5) * 0.05; }

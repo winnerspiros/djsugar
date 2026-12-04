@@ -81,6 +81,9 @@ pub struct Player {
     pub pull: f32,
     /// How far a finger has pulled what plays next down by its head.
     pub queue_pull: f32,
+    /// Which way that finger was last going, down being more than nothing; and how tall the sheet it pulls is.
+    pub queue_way: f32,
+    pub queue_tall: f32,
     /// How far the cover has been slid sideways, by a finger or on its way back; and which way the finger on
     /// it is going, once it is clear: along for another song, or down to close.
     pub swipe: f32,
@@ -143,6 +146,8 @@ impl Default for Player {
             queue: false,
             pull: 0.0,
             queue_pull: 0.0,
+            queue_way: 0.0,
+            queue_tall: 0.0,
             swipe: 0.0,
             across: None,
             shuffle: None,
@@ -306,7 +311,9 @@ impl Player {
         } else {
             0
         };
-        if std::mem::take(&mut self.queue_pull) > 90.0 {
+        // Let go, it follows the way the finger was going; let go at rest, the nearer end has it.
+        let (pulled, way) = (std::mem::take(&mut self.queue_pull), std::mem::take(&mut self.queue_way));
+        if pulled > 0.0 && (way > 1.5 || (way > -1.5 && pulled > self.queue_tall * 0.5)) {
             self.queue = false;
         }
         if std::mem::take(&mut self.pull) > 110.0 {
@@ -571,6 +578,9 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     }
     for b in s.listen.liquid.drawn() {
         let at = (b.at.0 + lean.0 * (b.z - 0.5) * 14.0, b.at.1 + lean.1 * (b.z - 0.5) * 14.0);
+        // The bass sets them trembling, the near ones most.
+        let shiver = swell * 30.0 * (0.4 + 0.6 * b.z);
+        let at = (at.0 + (b.wob * 6.7).sin() * shiver, at.1 + (b.wob * 5.3).cos() * shiver);
         if at.0 + b.r > r.x && at.0 - b.r < r.x + r.w {
             // They breathe with the bass, the near ones most.
             let size = b.r * (1.0 + swell * (0.4 + 0.6 * b.z));

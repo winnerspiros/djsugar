@@ -4021,6 +4021,9 @@ impl State {
         }
         if self.view == View::Lib {
             self.listen.liquid.finger(id, (x, y));
+            if matches!(target, Some(Target::ListenScroll(_))) {
+                self.listen.liquid.puff(id, (x, y));
+            }
         }
         if let Some(t) = target.filter(|_| !caught) {
             let again = self.last_press.is_some_and(|(last, at)| last == t && at.elapsed() < DOUBLE_TAP);
@@ -5243,7 +5246,10 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
-            Target::ListenQueueGrip => self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0),
+            Target::ListenQueueGrip => {
+                self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
+                self.listen.queue_way = self.listen.queue_way * 0.6 + delta.1 * 0.4;
+            }
             // Its rows at their top, a pull down on them draws the whole of it down too.
             Target::ListenScroll(n)
                 if usize::from(n) == crate::listen::SCROLL_QUEUE
@@ -5251,6 +5257,7 @@ impl State {
                     && (delta.1 > 0.0 || self.listen.queue_pull > 0.0) =>
             {
                 self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
+                self.listen.queue_way = self.listen.queue_way * 0.6 + delta.1 * 0.4;
             }
             Target::ListenCover => {
                 let start = self.drags.iter().find(|d| d.target == Some(t)).map_or((x, y), |d| d.start);

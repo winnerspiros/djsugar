@@ -345,9 +345,8 @@ impl Painter {
         self.last().soft = blur * self.scale;
     }
 
-    /// Music drawn by the GPU as light over what lies behind, in one quad: `look` picks the picture, `post` its
-    /// finish, `seed` in 0..1 varies both, `time` runs it, `levels` are bass, middle, top and the beat's flash in
-    /// 0..1, and `colours` tint it. It thins away to nothing over `radius` from the box's edge.
+    /// Music drawn by the GPU as light over what lies behind: `look` is the picture and its finish, `levels` are
+    /// bass, middle, top and beat, and `middle` is how far down the box the picture's middle lies.
     #[allow(clippy::too_many_arguments)]
     pub fn scene(
         &mut self,
@@ -358,10 +357,11 @@ impl Painter {
         time: f32,
         levels: [f32; 4],
         colours: [u32; 3],
+        middle: f32,
     ) {
         self.rect(x, y, w, h, radius, colours[0]);
         let q = self.last();
-        q.stroke = colours[1];
+        q.stroke = colours[1] & 0x00ff_ffff | ((middle.clamp(0.02, 1.0) * 255.0) as u32) << 24;
         q.fill2 = colours[2] | 1;
         q.border = time;
         q.radial = 2.0 + (look % 20 * 10 + post % 10) as f32 + seed.clamp(0.0, 0.999);

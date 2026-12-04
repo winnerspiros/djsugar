@@ -44,6 +44,23 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         p.layer();
         p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(NIGHT, 0x30), fade(NIGHT, 0x98), 0.0, 0);
     }
+    // With pages beside it, its ground runs into theirs with no line between: their colour comes in over it.
+    let beside = s.listen.bounds.x + s.listen.bounds.w - (r.x + r.w);
+    if !sheet && beside > 1.0 {
+        const STEPS: u32 = 32;
+        let reach = (r.w * 0.4).min(220.0);
+        let (top, foot) = (super::page_colour(r, r.y, pal), super::page_colour(r, r.y + r.h, pal));
+        // Each sheet of it runs on to the edge over the ones before, so no joins show between them.
+        let ease = |n: u32| {
+            let k = n as f32 / STEPS as f32;
+            k * k * (3.0 - 2.0 * k)
+        };
+        for n in 0..STEPS {
+            let a = ((1.0 - (1.0 - ease(n + 1)) / (1.0 - ease(n)).max(0.001)) * 255.0) as u32;
+            let from = reach * (1.0 - n as f32 / STEPS as f32);
+            p.gradient(r.x + r.w - from, r.y, from, r.h, 0.0, fade(top, a), fade(foot, a), 0.0, 0);
+        }
+    }
     if sheet {
         touch(
             s,
@@ -97,8 +114,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             if s.listen_vis && live.is_some() {
                 // The music's light lies on the page itself, about where the cover stood, as far as the page
                 // goes on every side, so that no edge of it is seen however wide the page.
-                let lit = about(r, shown.y + shown.h * 0.5);
-                visual(p, s, lit, live.unwrap_or(0), pal, (&line, 1.0 - open));
+                visual(p, s, (r, shown.y + shown.h * 0.5), live.unwrap_or(0), pal, (&line, 1.0 - open));
                 shade(p, r, shown.y + shown.h);
             } else {
                 p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
@@ -116,18 +132,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let pane = Rect::new(r.x, r.y + top, r.w, card.y + card.h - r.y - top);
             // Shown together, the pictures fill the words' ground, dimmed for reading.
             if s.listen_vis {
-                visual(p, s, about(r, pane.y + pane.h * 0.5), d, pal, ("", 0.0));
-                p.gradient(
-                    pane.x,
-                    pane.y,
-                    pane.w,
-                    pane.h,
-                    0.0,
-                    fade(BLACK, 0),
-                    fade(BLACK, (0x48 as f32 * open) as u32),
-                    0.0,
-                    0,
-                );
+                visual(p, s, (r, pane.y + pane.h * 0.5), d, pal, ("", 0.0));
+                p.rect(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, (0x40 as f32 * open) as u32));
             }
             sung(p, s, pane, d, pal, open);
         }
@@ -261,6 +267,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let ph = if compact { 44.0 } else { 52.0 };
     let pw = w.min(340.0);
     let pill = Rect::new(x + (w - pw) * 0.5, cy + rad + if compact { 12.0 } else { 22.0 }, pw, ph);
+    glass::pane(p, pill, ph * 0.5, pal.glow, 1.0);
     glass::film(p, pill, ph * 0.5, 0x1a, 1.0);
     let liked = s.listen_liked();
     let mut seg = vec![
@@ -467,17 +474,13 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
         if row_y > r.y + r.h || row_y + rows.len() as f32 * size * 1.24 < r.y {
             continue;
         }
-        // The farther from the line sung, the fainter and the more out of focus; those sung fainter than those
-        // to come. Only the line sung is sharp, as the one thing looked at is.
-        let off = now.map_or(0, |n| i.abs_diff(n));
+        // Every line is sharp: those sung stand fainter than those to come, and the line sung alone is full.
         let rest = match now {
-            Some(n) if i < n => 0.4 / (1.0 + 0.22 * (n - i - 1) as f32),
-            Some(n) => 0.62 / (1.0 + 0.22 * i.saturating_sub(n + 1) as f32),
-            None if timed => 0.56,
+            Some(n) if i < n => 0.3,
+            Some(_) => 0.5,
+            None if timed => 0.5,
             None => 0.86,
-        }
-        .max(0.16);
-        let haze = if timed { (0.9 + 0.85 * off.min(4) as f32) * (1.0 - grow) * (size / 20.0) } else { 0.0 };
+        };
         let scale = size / big;
         let full = if *again { lit } else { WHITE };
         for (nth, row) in rows.iter().enumerate() {
@@ -489,7 +492,7 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
             let x = r.x + pad + if middle { (w - row.wide * scale) * 0.5 } else { 0.0 };
             if Some(i) != now {
                 let a = open * edge * (rest + (1.0 - rest) * grow);
-                p.text_soft(x, row_y, w, Style::new(size, weight, dim(full, a)), &row.text, haze);
+                p.text_in(x, row_y, w, Style::new(size, weight, dim(full, a)), &row.text);
                 continue;
             }
             let before: usize = rows[..nth].iter().map(|row| row.words.len()).sum();
@@ -623,6 +626,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let rise = r.h * 0.1;
     let drawn = s.listen.springs.px(key(K_ROW, 9000), s.listen.queue_pull, SNAP);
     let sheet = Rect::new(r.x, r.y + rise + (1.0 - k) * r.h + drawn, r.w, r.h - rise);
+    s.listen.queue_tall = sheet.h;
     let ground = mix(mix(pal.deep, NIGHT, 0.72), BLACK, 0.1);
     let head = |p: &mut Painter| {
         p.rect(sheet.x, sheet.y, sheet.w, HEAD, 26.0, ground);
@@ -784,13 +788,11 @@ const SMOKE: u32 = 1;
 const KALEIDO: u32 = 2;
 const CURTAINS: u32 = 3;
 const RAYS: u32 = 4;
-const CELLS: u32 = 5;
 const AURORA: u32 = 6;
 const PLATE: u32 = 7;
 const FLIGHT: u32 = 8;
 const LAMPS: u32 = 9;
 const GALAXY: u32 = 10;
-const LAVA: u32 = 11;
 const RIBBONS: u32 = 12;
 const PRISM: u32 = 13;
 /// And the ones with depth: a road to a striped sun, a world turning, bars in a ring, oil on water, ridges.
@@ -861,14 +863,11 @@ fn look_for(s: &State, l: &crate::state::Loaded, part: u32) -> ((u32, u32), f32,
         roll(&mut x);
     }
     let family: &[u32] = if hard || (!soft && bpm >= 124.0 && loud > 0.45) {
-        &[ROAD, RING, RIDGES, WORLD, ROAD, RING, TUNNEL, RAYS, CELLS, KALEIDO, FLIGHT, LAMPS, RIBBONS, PRISM, GALAXY]
+        &[ROAD, RING, RIDGES, WORLD, ROAD, RING, TUNNEL, RAYS, KALEIDO, FLIGHT, LAMPS, RIBBONS, PRISM, GALAXY]
     } else if soft || bpm < 96.0 {
-        &[OIL, WORLD, RIDGES, OIL, SMOKE, CURTAINS, AURORA, GALAXY, LAVA]
+        &[OIL, WORLD, RIDGES, OIL, SMOKE, CURTAINS, AURORA, GALAXY]
     } else {
-        &[
-            ROAD, WORLD, RING, OIL, RIDGES, RING, OIL, SMOKE, KALEIDO, RAYS, TUNNEL, AURORA, PLATE, FLIGHT, GALAXY,
-            LAVA, PRISM,
-        ]
+        &[ROAD, RING, OIL, RIDGES, RING, OIL, SMOKE, KALEIDO, RAYS, TUNNEL, AURORA, PLATE, FLIGHT, GALAXY, PRISM]
     };
     let look = family[(roll(&mut x) * family.len() as f32) as usize % family.len()];
     // Calm songs are finished plainly or with a slow swirl; hard ones may ripple, scan or grain.
@@ -884,12 +883,6 @@ fn look_for(s: &State, l: &crate::state::Loaded, part: u32) -> ((u32, u32), f32,
     ((look, post), seed, speed, order)
 }
 
-/// The player's page widened about the height `cy`, so that a picture with its middle there covers all of it.
-fn about(r: Rect, cy: f32) -> Rect {
-    let half = (cy - r.y).max(r.y + r.h - cy);
-    Rect::new(r.x, cy - half, r.w, half * 2.0)
-}
-
 /// A shade deepening down the page from `y`, for the player's marks to be read over the pictures.
 fn shade(p: &mut Painter, r: Rect, y: f32) {
     p.gradient(r.x, y, r.w, r.y + r.h - y, 0.0, fade(BLACK, 0), fade(BLACK, 0x58), 0.0, 0);
@@ -898,7 +891,8 @@ fn shade(p: &mut Painter, r: Rect, y: f32) {
 /// The music drawn in place of the cover by the GPU, in this run's look for the song, tinted from its cover, the
 /// line sung across it. Its levels are the bands found when the song was loaded, eased over a few moments, so
 /// nothing is listened to while it draws, and the whole picture is one shape.
-fn visual(p: &mut Painter, s: &State, r: Rect, d: usize, pal: Palette, (line, cover): (&str, f32)) {
+fn visual(p: &mut Painter, s: &State, (r, cy): (Rect, f32), d: usize, pal: Palette, (line, cover): (&str, f32)) {
+    let middle = (cy - r.y) / r.h.max(1.0);
     let Some(l) = s.decks[d].loaded.as_ref() else { return };
     let pos = s.telemetry.decks[d].position.max(0.0);
     let secs = (pos / f64::from(l.track.rate.max(1))) as f32;
@@ -923,21 +917,13 @@ fn visual(p: &mut Painter, s: &State, r: Rect, d: usize, pal: Palette, (line, co
         let len = g.beat_frames(l.track.rate);
         (1.0 - ((pos - g.first_beat) / len).rem_euclid(1.0) as f32).powi(4)
     });
-    // Each word sung flares the picture as a beat does.
-    let gone = s.heard(d);
-    let word = l
-        .lyrics
-        .lines
-        .iter()
-        .flat_map(|ln| ln.words.iter().map(|w| w.start).chain(ln.start))
-        .filter(|&t| t <= gone)
-        .fold(f64::MIN, f64::max);
-    let beat = beat.max(((-(gone - word) * 6.0).exp() as f32) * 0.8);
+    // The beat is felt, not jumped to: the pictures only lean on it.
+    let beat = beat * 0.45;
     // The bass back after a second or two without it is the song's drop: the picture is struck by it whole.
     let per = l.track.rate as usize / crate::state::DETAIL_FRAMES;
     let before = l.detail.get(at.saturating_sub(per * 2)..at.saturating_sub(per / 2)).unwrap_or(&[]);
     let quiet = before.iter().map(|b| f32::from(b[1]) / 255.0).sum::<f32>() / before.len().max(1) as f32;
-    let beat = beat.max(((lv[0] - quiet * 1.8 - 0.25) * 2.5).clamp(0.0, 1.0));
+    let beat = beat.max(((lv[0] - quiet * 1.8 - 0.25) * 2.5).clamp(0.0, 0.8));
     let hues = [pal.lit, pal.glow, mix(pal.glow, WHITE, 0.45)];
     let colours = order.map(|i| hues[usize::from(i)]);
     // No box about it: it runs to the screen's edges, and thins away only toward pages lying beside it.
@@ -947,24 +933,28 @@ fn visual(p: &mut Painter, s: &State, r: Rect, d: usize, pal: Palette, (line, co
     if come < 1.0 && part > 0 {
         let (look, seed, speed, order) = look_for(s, l, part - 1);
         let colours = order.map(|i| hues[usize::from(i)]);
-        p.scene((r.x, r.y, r.w, r.h), thin, look, seed, secs * speed, levels, colours);
+        p.scene((r.x, r.y, r.w, r.h), thin, look, seed, secs * speed, levels, colours, middle);
     }
     let colours = [fade(colours[0], (come * 255.0) as u32), colours[1], colours[2]];
-    p.scene((r.x, r.y, r.w, r.h), thin, look, seed, secs * speed, levels, colours);
+    p.scene((r.x, r.y, r.w, r.h), thin, look, seed, secs * speed, levels, colours, middle);
     // The cover floats in the middle of the pictures that have one.
     let held = look.0 == RING || (matches!(look.0, TUNNEL | RAYS | FLIGHT | GALAXY) && seed > 0.35);
     if cover > 0.5 && held {
         let side = r.w.min(r.h) * (0.16 + lv[0] * 0.03 + beat * 0.015);
-        let core = Rect::new(r.x + r.w * 0.5 - side, r.y + r.h * 0.5 - side, side * 2.0, side * 2.0);
+        let core = Rect::new(r.x + r.w * 0.5 - side, cy - side, side * 2.0, side * 2.0);
         if let Some(art) = l.big.as_ref().or(l.art.as_ref()) {
             p.glow(core.x, core.y, core.w, core.h, side, side * 0.5, fade(BLACK, 0x90));
             art.draw(p, core, side);
         }
     }
     if !line.is_empty() {
-        let st = Style::new((r.w.min(r.h) * 0.06).clamp(14.0, 26.0), Weight::Bold, fade(WHITE, 0xf0));
+        // A long line is set smaller so that all of it is read.
+        let size = (r.w.min(r.h) * 0.06).clamp(14.0, 26.0);
+        let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), line);
+        let size = size * ((r.w - 32.0) / wide.max(1.0)).clamp(0.55, 1.0);
+        let st = Style::new(size, Weight::Bold, fade(WHITE, 0xf0));
         let w = p.text_width(st, line).min(r.w - 24.0);
-        let foot = r.y + r.h * 0.5 + r.w.min(r.h) * 0.36;
+        let foot = cy + r.w.min(r.h) * 0.36;
         p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, foot - 26.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
         p.text_in(r.x + r.w * 0.5 - w * 0.5, foot, r.w - 24.0, st, line);
     }

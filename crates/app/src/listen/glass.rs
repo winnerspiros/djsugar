@@ -120,7 +120,7 @@ pub fn named(name: &str) -> u32 {
 /// A pane of glass: a light shadow on what lies under it, a clear body with a breath of white and of `tint`
 /// in it, and a rim that catches the light. `k` is how much of it is there.
 pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
-    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x16), fade(BLACK, 0x1a), k);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x0c), fade(BLACK, 0x1a), k);
 }
 
 /// A bubble `z` deep (1 at the glass), out of round where its wobble has it.
@@ -163,7 +163,7 @@ pub fn pop(p: &mut Painter, at: (f32, f32), r: f32, k: f32) {
 pub fn film(p: &mut Painter, r: Rect, radius: f32, strength: u32, k: f32) {
     // The body is all but clear and the rim does the telling, bright only where it catches the light.
     let rim = dim(fade(WHITE, (strength * 3 + 0x58).min(0xd0)), k);
-    let (top, bottom) = (dim(fade(WHITE, strength * 2 / 3), k), dim(fade(WHITE, strength / 4), k));
+    let (top, bottom) = (dim(fade(WHITE, strength / 3), k), dim(fade(WHITE, strength / 8), k));
     p.film(r.x, r.y, r.w, r.h, radius, top, bottom, rim);
 }
 

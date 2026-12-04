@@ -110,12 +110,13 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         pill(p, s, (cx, y), (Mark::HeartFull, LIKED, false), 43, Target::Shelf(crate::state::Shelf::Playlist(n)));
     }
     y += 66.0;
-    // The dial: the songs last played, then the library's own, three rows of them.
+    // The dial: the songs last played, or the library's own while none has been, up to three rows.
     let head = Style::new(21.0, Weight::Bold, TEXT);
     let gap = 12.0;
     let cols = (((w + gap) / (168.0 + gap)).floor() as usize).clamp(2, 6);
     let mut dial: Vec<u32> = Vec::with_capacity(cols * 3);
-    for &i in s.history.iter().chain(&s.shown) {
+    let fill: &[u32] = if s.history.is_empty() { &s.shown } else { &[] };
+    for &i in s.history.iter().chain(fill) {
         if dial.len() == cols * 3 {
             break;
         }
