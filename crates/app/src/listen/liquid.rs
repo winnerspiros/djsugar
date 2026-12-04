@@ -226,9 +226,10 @@ impl Liquid {
             if bub.fed {
                 let Some((at, most)) = blown else { continue };
                 // Blown, it swells the faster the bigger it is, shivering harder the nearer it is to bursting.
-                bub.full += (10.0 + bub.full * 0.35) * dt;
+                bub.full += (26.0 + bub.full * 0.5) * dt;
                 bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
-                (bub.at, bub.vel) = (at, (0.0, 0.0));
+                // It hangs over the finger, where it can be seen.
+                (bub.at, bub.vel) = ((at.0, at.1 - bub.r - 34.0), (0.0, 0.0));
                 bub.wob += dt * 95.0 / bub.full.sqrt();
                 bub.squash = 0.02 + 0.07 * (bub.full / most).powi(3);
                 if bub.full >= most {
@@ -248,8 +249,8 @@ impl Liquid {
             let mut pull = (-turn.0 * 360.0 * depth, -turn.1 * 360.0 * depth);
             // The water carries it along, a small one sooner than a large, which lags and is drawn out by it.
             let light = (40.0 / bub.full).sqrt().min(2.0) * depth;
-            pull.0 += (flow.0 - bub.vel.0 * 0.4) * 5.0 * light;
-            pull.1 += (flow.1 - bub.vel.1 * 0.4) * 5.0 * light;
+            pull.0 += flow.0 * 6.0 * light;
+            pull.1 += flow.1 * 6.0 * light;
             if lively {
                 // Rising, the drag holding it to a speed that grows with its size, and rocking across the way up.
                 let rise = (6.0 + bub.full * 0.6) * depth;
@@ -346,14 +347,14 @@ impl Liquid {
                 self.puff = None;
                 return None;
             }
-            if held < 0.3 {
+            if held < 0.22 {
                 return None;
             }
             if self.bubbles.len() >= MOST {
                 self.bubbles.remove(0);
             }
             let mut fresh = self.made(at, 1.0);
-            (fresh.full, fresh.fed) = (14.0, true);
+            (fresh.full, fresh.fed) = (24.0, true);
             self.bubbles.push(fresh);
         }
         self.awake = AWAKE;

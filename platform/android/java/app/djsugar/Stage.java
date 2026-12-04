@@ -24,6 +24,8 @@ public class Stage extends NativeActivity {
     private Field field;
     private final Object lock = new Object();
     private String text = "";
+    /** The words the app was last given: it sending others means it changed them itself. */
+    private String given = "";
     private int anchor, at;
     private boolean changed, entered;
     /** Whether the app has a field being typed in. Read and set on the UI thread. */
@@ -67,10 +69,12 @@ public class Stage extends NativeActivity {
     public void typeInto(final String words, final int from, final int to, final boolean open) {
         runOnUiThread(() -> {
             Editable e = field.edit;
-            // Keys pressed that the app has not yet read are newer than what it sends: they stand.
+            // Keys pressed that the app has not yet read are newer than what it sends: they stand, unless the
+            // app has changed the words itself, as by clearing them.
             boolean ahead;
             synchronized (lock) {
-                ahead = changed;
+                ahead = changed && words.equals(given);
+                if (!ahead) given = words;
             }
             boolean same = ahead || e.toString().equals(words);
             if (!same) e.replace(0, e.length(), words);
@@ -107,6 +111,7 @@ public class Stage extends NativeActivity {
         synchronized (lock) {
             if (!changed) return null;
             changed = false;
+            given = text;
             String out = anchor + "\u0001" + at + "\u0001" + (entered ? 1 : 0) + "\u0001" + text;
             entered = false;
             return out;

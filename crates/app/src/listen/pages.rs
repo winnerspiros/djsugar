@@ -115,8 +115,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let gap = 12.0;
     let cols = (((w + gap) / (168.0 + gap)).floor() as usize).clamp(2, 6);
     let mut dial: Vec<u32> = Vec::with_capacity(cols * 3);
-    let fill: &[u32] = if s.history.is_empty() { &s.shown } else { &[] };
-    for &i in s.history.iter().chain(fill) {
+    for &i in &s.history {
         if dial.len() == cols * 3 {
             break;
         }
@@ -127,7 +126,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let side = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     let mut names = Vec::with_capacity(dial.len());
     if !dial.is_empty() {
-        p.text(x, y + 18.0, head, if s.history.is_empty() { "Start here" } else { "Jump back in" });
+        p.text(x, y + 18.0, head, "Jump back in");
         y += 34.0;
         for (n, &i) in dial.iter().enumerate() {
             let t = Target::ListenPick(i);

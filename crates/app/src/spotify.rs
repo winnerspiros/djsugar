@@ -110,9 +110,11 @@ fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
 }
 
 /// The hit to take when none runs as long as the track: of those with its name the nearest in length, another
-/// take passed over while there is anything else. None when none has its name: another song is never taken.
+/// take passed over while there is anything else. None when none has its name or all are cuts of it.
 fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
-    let own = || found.iter().filter(|h| named(h, &track.title));
+    // One much shorter than the track is a cut of it, shown ahead of the song: never the song.
+    let whole = |h: &&Hit| track.seconds == 0 || h.seconds == 0 || h.seconds * 3 >= track.seconds * 2;
+    let own = || found.iter().filter(|h| named(h, &track.title)).filter(whole);
     let near = |h: &&Hit| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 };
     own().filter(|h| !another_take(h, &track.title)).min_by_key(near).or_else(|| own().min_by_key(near))
 }
@@ -169,7 +171,7 @@ pub fn matched(
     other: &dyn Fn(&str) -> Vec<Hit>,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
-    let known = cache.join(format!("{}-{}.is.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
+    let known = cache.join(format!("{}-{}.song.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
     let video = match std::fs::read_to_string(&known) {
         Ok(video) => video,
         Err(_) => {
@@ -248,5 +250,6 @@ mod tests {
         assert!(nearest(&found[..1], &track(90)).is_none(), "another song is never taken");
         assert_eq!(id(nearest(&found[1..2], &track(90))).as_deref(), Some("remix"));
         assert!(nearest(&[], &track(200)).is_none());
+        assert!(nearest(&found[2..3], &track(400)).is_none(), "half as long, it is a cut of the song");
     }
 }

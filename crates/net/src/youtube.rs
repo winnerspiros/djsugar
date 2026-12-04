@@ -539,37 +539,52 @@ impl YouTube {
         let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
         let cookies = cookies.as_str();
         let got = std::thread::scope(|scope| {
-            let ask = |&(c, signed): &(&'static Client, bool)| {
-                scope.spawn(move || self.answer(video, c, signed, tokens, cookies))
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ask = |i: usize| {
+                let (tx, (c, signed)) = (tx.clone(), asked[i]);
+                scope.spawn(move || {
+                    let _ = tx.send((i, self.answer(video, c, signed, tokens, cookies)));
+                });
             };
-            // The second client is asked alongside the first: when the first fails or has an advert, its answer
-            // is already here. Only the two, so the asks per song stay few.
-            let mut next = asked.first().map(ask);
-            for (i, &(c, signed)) in asked.iter().enumerate() {
-                if let Some((f, ..)) = &held
-                    && f.first()
-                        .and_then(|f| f.ready)
-                        .is_none_or(|at| at <= Instant::now() + Duration::from_millis(500))
-                {
-                    break;
-                }
-                let now = next.take().unwrap_or_else(|| ask(&asked[i]));
-                if i == 0 {
-                    next = asked.get(1).map(ask);
-                }
-                let formats = match now.join().unwrap_or(Err((Error::Parse("a client's ask crashed"), false))) {
+            // Two clients are asked at once, and three more each time an answer is no use: they are heard in
+            // the order they answer, so a slow one holds nobody up.
+            let (mut sent, mut back) = (asked.len().min(2), 0);
+            (0..sent).for_each(&ask);
+            while back < sent {
+                let ready = held.as_ref().map(|(f, ..)| f.first().and_then(|f| f.ready));
+                let answer = match ready {
+                    None => rx.recv().ok(),
+                    Some(at) => {
+                        let left = at.map(|at| at.saturating_duration_since(Instant::now()));
+                        let left = left.unwrap_or_default().saturating_sub(Duration::from_millis(500));
+                        rx.recv_timeout(left).ok()
+                    }
+                };
+                let Some((i, answer)) = answer else { break };
+                back += 1;
+                let (c, signed) = asked[i];
+                let more = (sent..asked.len().min(sent + 3)).collect::<Vec<_>>();
+                let on = || {
+                    more.iter().copied().for_each(&ask);
+                    more.len()
+                };
+                let formats = match answer {
                     Ok(f) => f,
                     Err((e, bot)) => {
                         refused += usize::from(bot && !signed);
                         last = e;
+                        sent += on();
                         continue;
                     }
                 };
-                if held.is_none() && formats.first().is_some_and(|f| f.ready.is_some()) {
-                    let wait =
-                        formats[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
-                    crate::note(&format!("youtube {video} as {}: an advert ahead, {wait} ms; asking on", c.name));
-                    held = Some((formats, c, signed));
+                if formats.first().is_some_and(|f| f.ready.is_some()) {
+                    if held.is_none() {
+                        let wait =
+                            formats[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
+                        crate::note(&format!("youtube {video} as {}: an advert ahead, {wait} ms; asking on", c.name));
+                        held = Some((formats, c, signed));
+                    }
+                    sent += on();
                     continue;
                 }
                 match take(formats, c.agent) {
@@ -578,6 +593,7 @@ impl YouTube {
                     Err(e) => {
                         crate::note(&format!("youtube {video} as {}: {e}", c.name));
                         last = e;
+                        sent += on();
                     }
                 }
             }

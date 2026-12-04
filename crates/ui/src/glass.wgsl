@@ -88,17 +88,6 @@ fn outline(p: vec2<f32>, i: Out) -> f32 {
     return d;
 }
 
-// The light on a bead `r` wide, `p` from its middle: a spot toward the light, a crescent away from it.
-fn glint(p: vec2<f32>, r: f32, light: vec2<f32>) -> f32 {
-    if r <= 0.0 {
-        return 0.0;
-    }
-    let q = p / r;
-    let spot = q - light * 0.48;
-    let far = max(dot(normalize(q + vec2(0.0001)), -light), 0.0);
-    let ring = length(q) - 0.74;
-    return exp(-dot(spot, spot) / 0.045) * 0.42 + exp(-ring * ring / 0.012) * far * far * far * 0.2;
-}
 
 fn seen(px: vec2<f32>, view: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(behind, samp, clamp(px / view, vec2(0.0), vec2(1.0)), 0.0).rgb;
@@ -126,15 +115,21 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let u = 1.0 - depth;
     let bevel = 1.0 - sqrt(max(1.0 - u * u, 0.0));
     let here = i.pos.xy;
-    let bend = -n * i.shape.z * bevel;
-    var c = vec3(seen(here + bend * 0.82, i.view).r, seen(here + bend, i.view).g, seen(here + bend * 1.18, i.view).b);
+    // Flat glass: what is behind is barely bent at the edge, and softened all over as through a frosted sheet.
+    let bend = -n * i.shape.z * bevel * 0.3;
+    var c = seen(here + bend, i.view) * 0.2;
+    for (var k = 0; k < 8; k++) {
+        let turn = f32(k) * 0.7854 + 0.39;
+        let far = select(4.0, 9.0, k % 2 == 1);
+        c += seen(here + bend + vec2(cos(turn), sin(turn)) * far, i.view) * 0.1;
+    }
     // Glass deepens the colours it lets through, then takes its own.
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));
     c = mix(c, i.tint.rgb, i.tint.a);
     c = c * 0.98 + 0.028;
     // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
-    let spill = exp(-depth * 3.0) * 0.35;
+    let spill = exp(-depth * 3.0) * 0.1;
     let out_there = seen(here + n * curve * 0.9, i.view);
     let og = dot(out_there, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, max(mix(vec3(og), out_there, 1.5), vec3(0.0)), spill);
@@ -147,17 +142,12 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let band = exp(-max(sd - 0.4, 0.0) * max(sd - 0.4, 0.0) / 0.5);
     c = mix(c, seen(here - n * curve, i.view) * 0.55, band * 0.1 * (0.5 + 0.5 * facing));
     let rim = 0.6 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.4 * exp(-sd / 3.5);
-    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.85 + pow(max(-facing, 0.0), 2.5) * 0.45 + 0.2);
+    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.55 + pow(max(-facing, 0.0), 2.5) * 0.25 + 0.14);
     // Light focused through the body gathers inside the far edge.
-    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.12);
+    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.03);
     // A sheen across the curve, and the body a little darker where it turns away.
-    let sheen = bevel * (0.5 + 0.5 * facing) * 0.16;
+    let sheen = bevel * (0.5 + 0.5 * facing) * 0.04;
     c = c * (1.0 - bevel * 0.07 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
-    // Round all over, it is a bead: the light sits on it as a spot, and gathers again low on the far side.
-    if curve >= i.shape.x {
-        c += vec3(glint(i.local, i.shape.x, light) + glint(i.local - i.one.xy, i.one.z, light)
-            + glint(i.local - i.two.xy, i.two.z, light));
-    }
     let a = cover * there;
     return vec4(c * a, a + dark * (1.0 - a));
 }
