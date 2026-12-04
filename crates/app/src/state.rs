@@ -292,6 +292,8 @@ pub enum Target {
     ListenClose,
     /// That page itself: pulled down far enough, it closes.
     ListenSheet,
+    /// The head of what plays next: held and drawn down, it goes with the finger, and far enough it closes.
+    ListenQueueGrip,
     /// The cover on the open page: slid along for the next song or the one before, or pulled down to close.
     ListenCover,
     /// Opens or closes what plays next.
@@ -5241,6 +5243,15 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
+            Target::ListenQueueGrip => self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0),
+            // Its rows at their top, a pull down on them draws the whole of it down too.
+            Target::ListenScroll(n)
+                if usize::from(n) == crate::listen::SCROLL_QUEUE
+                    && self.listen.scroll[crate::listen::SCROLL_QUEUE].at <= 0.0
+                    && (delta.1 > 0.0 || self.listen.queue_pull > 0.0) =>
+            {
+                self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
+            }
             Target::ListenCover => {
                 let start = self.drags.iter().find(|d| d.target == Some(t)).map_or((x, y), |d| d.start);
                 self.listen.slide(delta, (x - start.0, y - start.1));

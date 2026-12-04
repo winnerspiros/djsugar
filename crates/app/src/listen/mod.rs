@@ -79,6 +79,8 @@ pub struct Player {
     pub queue: bool,
     /// How far a finger has pulled the open page down.
     pub pull: f32,
+    /// How far a finger has pulled what plays next down by its head.
+    pub queue_pull: f32,
     /// How far the cover has been slid sideways, by a finger or on its way back; and which way the finger on
     /// it is going, once it is clear: along for another song, or down to close.
     pub swipe: f32,
@@ -140,6 +142,7 @@ impl Default for Player {
             open: false,
             queue: false,
             pull: 0.0,
+            queue_pull: 0.0,
             swipe: 0.0,
             across: None,
             shuffle: None,
@@ -303,6 +306,9 @@ impl Player {
         } else {
             0
         };
+        if std::mem::take(&mut self.queue_pull) > 90.0 {
+            self.queue = false;
+        }
         if std::mem::take(&mut self.pull) > 110.0 {
             self.open = false;
             self.queue = false;

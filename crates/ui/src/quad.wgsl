@@ -291,6 +291,111 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
             col += vec3(pow(glow * 0.5, 4.0)) * (0.2 + l.z + l.w * 0.6);
             return col * smoothstep(1.9, 0.5, r);
         }
+        // A road of light laid to the horizon, a striped sun over it and a skyline that rises with the music.
+        case 14u: {
+            let hz = -0.12;
+            var col = vec3(0.0);
+            if p.y > hz {
+                let depth = 0.5 / (p.y - hz + 0.02);
+                let gx = p.x * depth;
+                let gz = depth + t * (1.2 + l.x * 2.0);
+                let wide = 0.03 + 0.012 * depth;
+                let dx = abs(fract(gx + 0.5) - 0.5);
+                let dz = abs(fract(gz + 0.5) - 0.5);
+                let line = max(smoothstep(wide, 0.0, dx), smoothstep(wide, 0.0, dz));
+                let far = exp(-depth * 0.11);
+                col = a * line * far * (0.7 + l.w);
+                let lit = step(0.8, hash(vec2(floor(gz), floor(gx) + floor(s * 9.0))));
+                col += c * lit * far * 0.35 * l.y;
+                col += b * exp(-(p.y - hz) * 7.0) * (0.35 + 0.4 * l.x);
+            } else {
+                let sun = p - vec2(0.0, hz - 0.36);
+                let d = length(sun);
+                let size = 0.33 + 0.03 * l.x;
+                let cut = step(sin((p.y - hz) * 46.0 - t * 1.5), 0.2 - (p.y - hz + 0.36) * 2.2);
+                col = mix(c, a, clamp(sun.y / size * 0.5 + 0.5, 0.0, 1.0)) * smoothstep(size, size - 0.012, d) * cut;
+                col += a * exp(-d * 2.6) * (0.25 + 0.5 * l.x);
+                col += vec3(step(0.988, hash(floor(p * 70.0)))) * (0.2 + l.z) * smoothstep(size, size + 0.1, d);
+                let bar = floor(p.x * 16.0);
+                let h = hash(vec2(bar, 2.0 + floor(s * 9.0)));
+                let m = clamp(abs(p.x) * 0.9, 0.0, 1.0);
+                let lvl = mix(mix(l.x, l.y, clamp(m * 2.0, 0.0, 1.0)), l.z, clamp(m * 2.0 - 1.0, 0.0, 1.0));
+                let tall = 0.03 + (0.1 + 0.3 * lvl) * (0.5 + 0.5 * sin(t * (2.0 + h * 5.0) + h * TAU));
+                let on = step(hz - p.y, tall) * step(0.14, fract(p.x * 16.0));
+                col = mix(col, b * (0.5 + 0.6 * (hz - p.y) / tall), on * 0.9);
+            }
+            return col;
+        }
+        // A world turning: clouds of colour banded round it, lit from one side, a ring of dust about it.
+        case 15u: {
+            let size = 0.6 + 0.07 * l.x + 0.04 * l.w;
+            var col = a * exp(-max(r - size, 0.0) * 5.0) * (0.25 + 0.5 * l.x);
+            col += vec3(step(0.99, hash(floor(p * 60.0)))) * (0.15 + l.z * 0.6);
+            if r < size {
+                let nrm = vec3(p, sqrt(size * size - r * r)) / size;
+                let lon = atan2(nrm.x, nrm.z) + t * 0.25;
+                let lat = asin(clamp(nrm.y, -1.0, 1.0));
+                let f = fbm(vec2(lon * 2.0, lat * 3.0 - t * 0.15) + s * 9.0);
+                let bands = 0.5 + 0.5 * sin(f * 10.0 + lat * 6.0 + t * 0.6);
+                let sun = normalize(vec3(-0.5, -0.6, 0.6));
+                let dif = max(dot(nrm, sun), 0.0);
+                let spec = pow(max(dot(reflect(vec3(0.0, 0.0, -1.0), nrm), sun), 0.0), 24.0);
+                col = tint(f * 1.5 + s, a, b, c) * (0.25 + 0.75 * bands) * (0.2 + 0.95 * dif);
+                col += c * pow(1.0 - nrm.z, 3.0) * (0.6 + l.y) + vec3(spec) * 0.6;
+            }
+            let q = vec2(p.x, p.y * 3.2 + p.x * 0.6);
+            let dots = 0.5 + 0.5 * sin(atan2(q.y, q.x) * 40.0 - t * 2.0);
+            let seen = select(0.0, 1.0, q.y > 0.0 || r > size);
+            col += b * exp(-abs(length(q) - size * 1.75) * 28.0) * (0.35 + 0.7 * dots * l.z + 0.5 * l.w) * seen;
+            return col;
+        }
+        // The music's bars stood in a ring: bass at the foot, the top end at the head, a heart beating within.
+        case 16u: {
+            let seg = (ang / TAU + 0.75) * 48.0;
+            let id = floor(seg);
+            let m = abs(fract(id / 48.0) * 2.0 - 1.0);
+            let lvl = mix(mix(l.x, l.y, clamp(m * 2.0, 0.0, 1.0)), l.z, clamp(m * 2.0 - 1.0, 0.0, 1.0));
+            let h = hash(vec2(id, 3.0 + floor(s * 9.0)));
+            let long = 0.05 + 0.5 * lvl * (0.55 + 0.45 * sin(t * (3.0 + h * 5.0) + h * TAU)) + 0.1 * l.w;
+            let r0 = 0.42 + 0.04 * l.w;
+            let bar = smoothstep(0.0, 0.01, r - r0) * smoothstep(r0 + long + 0.01, r0 + long, r);
+            let gap = smoothstep(0.5, 0.34, abs(fract(seg) - 0.5));
+            var col = tint(m * 0.8 + s + (r - r0), a, b, c) * bar * gap * 1.3;
+            col += c * exp(-abs(r - r0 - long) * 30.0) * gap * 0.5;
+            col += a * exp(-abs(r - r0 + 0.02) * 60.0) * 0.8;
+            let heart = smoothstep(r0 - 0.03, r0 - 0.07, r);
+            col += mix(a, b, fbm(p * 3.0 + t * 0.2)) * heart * (0.12 + 0.5 * l.x);
+            let wave = sin(ang * 6.0 + t) * 0.03 * l.y;
+            col += b * exp(-abs(r - 1.2 - wave - 0.1 * l.x) * 40.0) * 0.35;
+            col += tint(fbm(p * 1.3 - t * 0.05) + s, a, b, c) * 0.07;
+            return col;
+        }
+        // Oil on water: colour folded through itself twice over, its ridges catching the light.
+        case 17u: {
+            let q = p * (1.1 + s * 0.6);
+            let w1 = vec2(fbm(q + vec2(0.0, t * 0.12)), fbm(q + vec2(5.2, -t * 0.1)));
+            let w2 = vec2(fbm(q + 3.0 * w1 + vec2(1.7, 9.2) + t * 0.07), fbm(q + 3.0 * w1 + vec2(8.3, 2.8) - t * 0.06));
+            let f = fbm(q + 3.5 * w2 * (0.8 + 0.5 * l.x));
+            var col = tint(f * 1.6 + length(w2) * 0.8 + s + t * 0.02, a, b, c);
+            col *= 0.2 + 1.5 * f * f + 0.6 * pow(length(w1), 3.0);
+            col += c * pow(1.0 - abs(2.0 * f - 1.0), 8.0) * (0.12 + 0.6 * l.z);
+            return col * (0.8 + 0.5 * l.w);
+        }
+        // Ridges one behind another, each a line of the music drawn across, the near ones hiding the far.
+        case 18u: {
+            var col = vec3(0.0);
+            let env = exp(-p.x * p.x * (2.4 - l.x));
+            for (var k = 0; k < 14; k++) {
+                let fk = f32(k);
+                let lvl = 0.1 + 0.55 * mix(l.z, l.x, fk / 13.0);
+                let tall = fbm(vec2(p.x * 3.0 + fk * 7.3 + s * 20.0, t * 0.5 + fk * 0.37)) * env * lvl;
+                let under = p.y - (-0.7 + fk * 0.115 - tall);
+                col *= 1.0 - smoothstep(0.0, 0.012, under);
+                col += tint(fk / 14.0 + s, a, b, c) * exp(-abs(under) * 90.0) * (0.75 + l.w);
+                col += tint(fk / 14.0 + s, a, b, c) * exp(-max(under, 0.0) * 9.0) * step(0.0, under) * 0.1;
+            }
+            return col;
+        }
         // A field of cells, each breathing at its own beat, the high end making them spark.
         default: {
             let g = p * (4.0 + s * 4.0) + vec2(0.0, t * 0.3);
@@ -316,6 +421,9 @@ fn scene(i: Out) -> vec4<f32> {
     let s = fract(kind);
     let t = i.shape.y;
     let l = unpack4x8unorm(i.raw);
+    // The first colour's own strength is how far the whole picture has come in.
+    let come = i.fill.a;
+    let own = i.fill.rgb / max(come, 0.004);
     // Warps on the way in: a mirror, a ripple out from the middle on the beat, or a slow swirl.
     if post == 1u { p.x = abs(p.x); }
     if post == 2u { p *= 1.0 - 0.08 * l.w * sin(length(p) * 12.0 - t * 4.0); }
@@ -325,21 +433,33 @@ fn scene(i: Out) -> vec4<f32> {
     }
     // Every picture breathes in on the beat, and draws back.
     p *= 1.0 - 0.035 * l.w;
-    var col = look(n, p, t, s, l, i.fill.rgb, i.stroke.rgb, i.fill2.rgb);
+    var col = look(n, p, t, s, l, own, i.stroke.rgb, i.fill2.rgb);
     // A bloom off the middle on the beat, in the song's colours.
-    col += mix(i.fill.rgb, i.fill2.rgb, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.12;
+    col += mix(own, i.fill2.rgb, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.12;
+    // A ring of light thrown out from the middle by each beat, fading as it goes.
+    let gap = (length(p) - (1.0 - l.w) * 1.8) * 7.0;
+    col += i.stroke.rgb * exp(-gap * gap) * l.w * 0.22;
+    // Dust of light adrift over it all, twinkling with the highs.
+    let grid = p * 9.0 + vec2(t * 0.15, -t * 0.22);
+    let cell = floor(grid);
+    let own = hash(cell);
+    let off = vec2(hash(cell + vec2(3.1, 0.0)), hash(cell + vec2(0.0, 7.7))) - 0.5;
+    let mote = smoothstep(0.08, 0.0, length(fract(grid) - 0.5 - off * 0.6)) * step(0.72, own);
+    let wink = 0.5 + 0.5 * sin(t * (2.0 + own * 5.0) + own * 40.0);
+    col += mix(i.fill2.rgb, vec3(1.0), 0.5) * mote * wink * (0.2 + l.z * 0.9);
     // Finishing: fine lines as on a screen, or a grain that moves.
     if post == 4u { col *= 0.85 + 0.15 * sin(i.local.y * 1.6); }
     if post == 5u { col += (hash(i.local + fract(t) * 91.0) - 0.5) * 0.05; }
     // Filmic roll-off so the brightest beats do not clip.
     col = max(col / (1.0 + col) * 1.35, vec3(0.0));
+    // Its colours a little deeper than they came, and the page under it dimmed all over so they tell.
+    col = max(mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, 1.3), vec3(0.0));
     // Light on what lies behind, not a picture in a box: where it is dark the ground shows through, only a
     // little dimmed so the light tells, and it thins away to nothing over its rounding, with no edge to see.
-    let out = length(i.local / max(i.half, vec2(1.0)));
-    let edge = smoothstep(1.0, 0.3, out);
+    let edge = smoothstep(0.0, 1.0, (i.half.x - i.local.x) / max(i.shape.x, 0.001));
     let bright = max(col.r, max(col.g, col.b));
-    let cover = clamp(bright * 0.9, 0.0, 0.7);
-    return vec4(col, cover) * edge;
+    let cover = clamp(bright * 1.4, 0.3, 0.92);
+    return vec4(col, cover) * edge * come;
 }
 
 fn limb(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -455,16 +575,11 @@ fn film(i: Out) -> vec4<f32> {
     n *= sign(i.local + vec2(0.0001));
     let lit = abs(dot(n, vec2(-0.5, -0.866)));
     let t = clamp(i.local.y / max(i.half.y, 1.0) * 0.5 + 0.5, 0.0, 1.0);
-    let depth = clamp(-d / max(min(i.half.x, i.half.y) * 0.55, 1.0), 0.0, 1.0);
-    let body = mix(i.fill, i.fill2, t) * (1.0 + 1.6 * pow(1.0 - depth, 3.0));
-    let rim = clamp(1.0 - abs(d + 0.9) / 0.9, 0.0, 1.0) * (0.14 + 0.86 * lit * lit * lit);
-    // Glass has a thickness: under its upper edge the light it carries inside shows as a soft sheen, a second
-    // fainter line of light lies a little way in from the rim, and its foot is a shade darker.
-    let facing = max(dot(n, vec2(-0.3, -0.954)), 0.0);
-    let sheen = pow(1.0 - depth, 2.0) * facing * 0.2 + smoothstep(0.5, 0.0, t) * 0.035;
-    let inner = clamp(1.0 - abs(d + 3.4) / 1.6, 0.0, 1.0) * lit * 0.16;
-    let foot = vec4(0.0, 0.0, 0.0, smoothstep(0.55, 1.0, t) * 0.07 * i.stroke.a);
-    return (body + i.stroke * (rim + sheen + inner) + foot) * clamp(0.5 - d, 0.0, 1.0);
+    // Flat clear glass: an even body, a hair of light under its upper edge, and one fine rim.
+    let body = mix(i.fill, i.fill2, t);
+    let rim = clamp(1.0 - abs(d + 0.7) / 0.7, 0.0, 1.0) * (0.2 + 0.8 * lit * lit * lit);
+    let sheen = smoothstep(0.5, 0.0, t) * 0.03;
+    return (body + i.stroke * (rim + sheen)) * clamp(0.5 - d, 0.0, 1.0);
 }
 
 @fragment

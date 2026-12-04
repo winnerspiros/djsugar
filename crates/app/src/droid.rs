@@ -59,7 +59,8 @@ struct Shell {
     free: bool,
     locked: bool,
     /// The count of changes to the field made here that the phone's keyboard was last told of.
-    typed_rev: u32,
+    /// The words and caret the phone's keyboard has: what it last gave, or was last given.
+    told: (String, usize, usize),
     /// When the last frame was drawn.
     last: std::time::Instant,
 }
@@ -112,19 +113,21 @@ impl Shell {
     fn draw(&mut self) {
         // Asked for again at each touch of a field: the keyboard may have been put away with the field still on.
         let (typing, asked) = (self.ui.typing(), self.ui.keys_asked());
-        let (text, anchor, at, rev) = self.ui.typed();
+        let (text, anchor, at, _) = self.ui.typed();
+        let now = (text, anchor, at);
         if typing != self.keyboard || (typing && asked) {
             self.keyboard = typing;
             if typing {
-                crate::android::keyboard_on(&self.app, &text, anchor, at, true);
+                crate::android::keyboard_on(&self.app, &now.0, anchor, at, true);
             } else {
                 crate::android::keyboard_off(&self.app);
             }
-            self.typed_rev = rev;
-        } else if typing && rev != self.typed_rev {
-            // Changed here (a key of a keyboard plugged in, a touch on the field): the phone's keyboard follows.
-            self.typed_rev = rev;
-            crate::android::keyboard_on(&self.app, &text, anchor, at, false);
+            self.told = now;
+        } else if typing && now != self.told {
+            // Not what the phone's keyboard has (a field cleared or another one taken up, a key of a keyboard
+            // plugged in, a touch on the field): it is given them, or it would type on from words long gone.
+            crate::android::keyboard_on(&self.app, &now.0, anchor, at, false);
+            self.told = now;
         }
         let Some((_, renderer)) = &mut self.gpu else { return };
         self.ui.render(renderer);
@@ -297,7 +300,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         dirty: true,
         free: false,
         locked: false,
-        typed_rev: 0,
+        told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
     };
     crate::stage("waiting for window");
@@ -355,7 +358,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             && let Some((text, anchor, at, enter)) = crate::android::keyboard_typed(&app)
         {
             shell.ui.set_typed(&text, anchor, at);
-            shell.typed_rev = shell.ui.typed().3;
+            shell.told = (text, anchor, at);
             if enter {
                 shell.ui.key(Key::Enter, Mods::default());
             }

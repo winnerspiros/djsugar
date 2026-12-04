@@ -499,8 +499,8 @@ mod tests {
         p.drop(9.0, 9.0, 2.0, 3.0);
         assert_eq!(p.panes()[2].drops[1], [1.0, 1.0, 2.0, 3.0]);
         assert_eq!(p.sheet(0), None);
-        assert_eq!(p.sheet(1), Some(0..2));
-        assert_eq!(p.sheet(2), Some(2..3));
+        assert_eq!(p.sheet(1), Some((0..2, false)));
+        assert_eq!(p.sheet(2), Some((2..3, false)));
         assert_eq!(p.spans().count(), 3);
     }
 

@@ -273,14 +273,13 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Play => soft_tri(p, [at(-0.6, -0.92), at(-0.6, 0.92), at(0.95, 0.0)], r, c),
         Mark::Pause => {
             for x in [-0.62, 0.2] {
-                p.rect(cx + x * u, cy - u * 0.85, u * 0.42, u * 1.7, u * 0.21, c);
+                p.rect(cx + x * u, cy - u * 0.85, u * 0.42, u * 1.7, u * 0.12, c);
             }
         }
         Mark::Next | Mark::Prev => {
             let d = if m == Mark::Next { 1.0 } else { -1.0 };
-            soft_tri(p, [at(-0.95 * d, -0.75), at(-0.95 * d, 0.75), at(0.05 * d, 0.0)], r * 0.8, c);
-            soft_tri(p, [at(-0.1 * d, -0.75), at(-0.1 * d, 0.75), at(0.8 * d, 0.0)], r * 0.8, c);
-            p.rect(cx + (if d > 0.0 { 0.72 } else { -0.94 }) * u, cy - u * 0.75, u * 0.22, u * 1.5, u * 0.11, c);
+            soft_tri(p, [at(-1.0 * d, -0.62), at(-1.0 * d, 0.62), at(0.02 * d, 0.0)], r, c);
+            soft_tri(p, [at(-0.02 * d, -0.62), at(-0.02 * d, 0.62), at(1.0 * d, 0.0)], r, c);
         }
         Mark::Shuffle => {
             for d in [1.0, -1.0] {

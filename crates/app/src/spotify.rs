@@ -88,25 +88,33 @@ fn another_take(h: &Hit, title: &str) -> bool {
     TAKES.iter().any(|t| theirs.contains(t) && !ours.contains(t))
 }
 
-/// The YouTube hit that is the track: one that runs as long, by the track's name before any other and not
-/// another take of it if that can be helped. None when none runs as long.
+/// Whether a name is written in letters other than Latin ones.
+fn foreign(name: &str) -> bool {
+    name.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
+}
+
+/// Whether a hit may be the track: it carries its name, or is written in other letters, where a name cannot
+/// be compared. One in the same letters under another name is another song.
+fn may_be(h: &Hit, title: &str) -> bool {
+    named(h, title) || foreign(&h.title) != foreign(title)
+}
+
+/// The YouTube hit that is the track: one that runs as long and may be it, by the track's name before any
+/// other and not another take of it if that can be helped. None when there is none such.
 fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
-    let same = || found.iter().filter(|h| same_length(h, track.seconds));
+    let same = || found.iter().filter(|h| same_length(h, track.seconds) && may_be(h, &track.title));
     same()
         .find(|h| named(h, &track.title) && !another_take(h, &track.title))
         .or_else(|| same().find(|h| !another_take(h, &track.title)))
         .or_else(|| same().next())
 }
 
-/// The hit to take when none runs as long as the track: of those with its name the nearest in length, or
-/// else the first, another take passed over while there is anything else.
+/// The hit to take when none runs as long as the track: of those with its name the nearest in length, another
+/// take passed over while there is anything else. None when none has its name: another song is never taken.
 fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
-    let own = || found.iter().filter(|h| !another_take(h, &track.title));
-    own()
-        .filter(|h| named(h, &track.title))
-        .min_by_key(|h| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 })
-        .or_else(|| own().next())
-        .or(found.first())
+    let own = || found.iter().filter(|h| named(h, &track.title));
+    let near = |h: &&Hit| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 };
+    own().filter(|h| !another_take(h, &track.title)).min_by_key(near).or_else(|| own().min_by_key(near))
 }
 
 static ACCOUNT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -139,7 +147,7 @@ pub fn fetch(
         let (d, id) = (dir.to_path_buf(), hit.id.clone());
         move || djsugar_spotify::lyrics(&d, &id).ok().flatten()
     });
-    let sound = matched(youtube, hit, cache, "spotify", &|_, _| None, progress)?;
+    let sound = matched(youtube, hit, cache, "spotify", &|_| Vec::new(), progress)?;
     let lrc = sound.with_extension("lrc");
     // The words may take longer than the sound; the deck does not wait for them.
     if !lrc.exists() {
@@ -158,7 +166,7 @@ pub fn matched(
     hit: &Hit,
     cache: &Path,
     service: &str,
-    other: &dyn Fn(&str, u32) -> Option<String>,
+    other: &dyn Fn(&str) -> Vec<Hit>,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
     let known = cache.join(format!("{}-{}.is.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
@@ -178,11 +186,12 @@ pub fn matched(
                 }
             };
             let first = ask(&both);
+            let songs = other(&both);
             let best = closest(&first, hit)
+                .or_else(|| closest(&songs, hit))
                 .map(|h| h.id.clone())
-                .or_else(|| other(&both, hit.seconds))
                 .or_else(|| closest(&ask(&hit.title), hit).map(|h| h.id.clone()))
-                .or_else(|| nearest(&first, hit).map(|h| h.id.clone()));
+                .or_else(|| nearest(&songs, hit).or_else(|| nearest(&first, hit)).map(|h| h.id.clone()));
             crate::log::note(&format!("{service} {}: matched in {} ms", hit.id, began.elapsed().as_millis()));
             let best = best.ok_or(failed)?;
             let _ = std::fs::create_dir_all(cache);
@@ -229,12 +238,14 @@ mod tests {
         let id = |h: Option<&Hit>| h.map(|h| h.id.clone());
         let track = |seconds| hit("", "Leuko", seconds);
         assert_eq!(id(closest(&found, &track(200))).as_deref(), Some("audio"), "as long, by its name, no remix");
-        assert_eq!(id(closest(&found, &track(250))).as_deref(), Some("other"), "as long is as long");
+        assert!(closest(&found, &track(250)).is_none(), "as long, but another song by its name");
         assert!(closest(&found, &track(90)).is_none(), "none runs as long");
         assert!(closest(&found, &track(0)).is_none());
+        let greek = [hit("greek", "Λευκό", 201)];
+        assert_eq!(id(closest(&greek, &track(200))).as_deref(), Some("greek"), "other letters: its length tells");
         assert_eq!(id(nearest(&found, &track(90))).as_deref(), Some("audio"), "by its name, the nearest in length");
         assert_eq!(id(nearest(&found, &track(0))).as_deref(), Some("audio"));
-        assert_eq!(id(nearest(&found[..1], &track(90))).as_deref(), Some("other"), "nothing else: the first");
+        assert!(nearest(&found[..1], &track(90)).is_none(), "another song is never taken");
         assert_eq!(id(nearest(&found[1..2], &track(90))).as_deref(), Some("remix"));
         assert!(nearest(&[], &track(200)).is_none());
     }

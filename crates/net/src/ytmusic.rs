@@ -299,10 +299,15 @@ impl Account {
         Ok(name)
     }
 
+    /// The songs that `query` finds, the likeliest first.
+    pub fn songs(&self, query: &str) -> Vec<Hit> {
+        self.post("search", json!({ "query": query, "params": SONGS }), false)
+            .map_or_else(|_| Vec::new(), |v| tracks(&v))
+    }
+
     /// The song that `query` names: the first found whose length is about `seconds`, or the top one if not far off.
     pub fn song(&self, query: &str, seconds: u32) -> Option<String> {
-        let v = self.post("search", json!({ "query": query, "params": SONGS }), false).ok()?;
-        let found = tracks(&v);
+        let found = self.songs(query);
         let near = |h: &&Hit, by: u32| seconds == 0 || h.seconds.abs_diff(seconds) <= by;
         found.iter().find(|h| near(h, 6)).or(found.first().filter(|h| near(h, 30))).map(|h| h.id.clone())
     }

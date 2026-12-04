@@ -250,7 +250,7 @@ impl Clients {
                 hit,
                 dir,
                 sv.name(),
-                &|words, long| self.ytmusic.song(words, long),
+                &|words| self.ytmusic.songs(words),
                 progress,
             ),
         }
