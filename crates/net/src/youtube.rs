@@ -1244,9 +1244,9 @@ mod tests {
             {"mimeType": "audio/webm", "bitrate": 160, "url": "https://r.example/v?n=q"}
         ]}});
         let f = player_formats(&v).unwrap();
-        assert_eq!(f[0].url, "https://r.example/videoplayback?n=xyz&id=1");
-        assert_eq!(f[0].sig, Some(("AB=C".to_string(), "sig".to_string())));
-        assert_eq!(f[1].sig, None);
+        assert_eq!(f[1].url, "https://r.example/videoplayback?n=xyz&id=1");
+        assert_eq!(f[1].sig, Some(("AB=C".to_string(), "sig".to_string())));
+        assert_eq!(f[0].sig, None);
         assert_eq!(form("a=1+2&b=%2F%zz"), [("a".into(), "1 2".into()), ("b".into(), "/%zz".into())]);
     }
 

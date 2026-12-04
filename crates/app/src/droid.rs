@@ -341,8 +341,9 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::RedrawNeeded { .. } => shell.dirty = true,
                 MainEvent::GainedFocus => {
                     crate::android::immersive(&app);
-                    // A window come back has lost what it was told: the screen is kept lit again if a song plays.
-                    crate::android::keep_awake(shell.ui.state.telemetry.decks.iter().any(|d| d.playing));
+                    // A window come back has lost what it was told: the screen's keeping is asked again, after
+                    // this event, which holds the lock that asking takes.
+                    shell.ui.state.relight();
                     shell.ui.rescan_if_empty();
                     shell.dirty = true;
                 }

@@ -3527,6 +3527,12 @@ impl State {
     }
 
     /// Says that a change takes effect once the app starts again, as the audio output only opens at the start.
+    /// The window is back and has lost what it was told: the screen's keeping is asked again on the next frame.
+    #[cfg(target_os = "android")]
+    pub(crate) fn relight(&mut self) {
+        self.awake = false;
+    }
+
     fn restart_note(&mut self) {
         self.toast = Some(("Restart DJ Sugar for this to take effect".into(), std::time::Instant::now()));
     }
