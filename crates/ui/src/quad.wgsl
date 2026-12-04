@@ -442,10 +442,10 @@ fn scene(i: Out) -> vec4<f32> {
     // Dust of light adrift over it all, twinkling with the highs.
     let grid = p * 9.0 + vec2(t * 0.15, -t * 0.22);
     let cell = floor(grid);
-    let own = hash(cell);
+    let odd = hash(cell);
     let off = vec2(hash(cell + vec2(3.1, 0.0)), hash(cell + vec2(0.0, 7.7))) - 0.5;
-    let mote = smoothstep(0.08, 0.0, length(fract(grid) - 0.5 - off * 0.6)) * step(0.72, own);
-    let wink = 0.5 + 0.5 * sin(t * (2.0 + own * 5.0) + own * 40.0);
+    let mote = smoothstep(0.08, 0.0, length(fract(grid) - 0.5 - off * 0.6)) * step(0.72, odd);
+    let wink = 0.5 + 0.5 * sin(t * (2.0 + odd * 5.0) + odd * 40.0);
     col += mix(i.fill2.rgb, vec3(1.0), 0.5) * mote * wink * (0.2 + l.z * 0.9);
     // Finishing: fine lines as on a screen, or a grain that moves.
     if post == 4u { col *= 0.85 + 0.15 * sin(i.local.y * 1.6); }
