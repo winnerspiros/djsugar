@@ -796,6 +796,17 @@ impl Hub {
         });
     }
 
+    /// Gets YouTube ready before a song is asked of it: the player's script and the page that makes its
+    /// tokens, a second of the first song's wait otherwise.
+    pub fn warm(&self) {
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(60)) {
+            *last = Some(std::time::Instant::now());
+            sugar_net::youtube::warm(&self.clients.youtube.visitor());
+        }
+    }
+
     pub fn suggested_on(&self) -> &'static str {
         self.suggested_for.1.title()
     }

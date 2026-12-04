@@ -1407,6 +1407,25 @@ pub fn output_delay() -> f64 {
     f64::from(OUTPUT_DELAY.load(Ordering::Relaxed)) / 1e6
 }
 
+/// How many heavy jobs are running that stall the whole phone now and then, as a model loading onto its NPU.
+static HEAVY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Held while such a job runs: Android's shared output queues all it can hold meanwhile, so a stall of a tenth
+/// of a second is not heard, and goes back to its short queue after. Elsewhere it does nothing.
+pub struct Heavy(());
+
+/// See [`Heavy`].
+pub fn heavy() -> Heavy {
+    HEAVY.fetch_add(1, Ordering::Relaxed);
+    Heavy(())
+}
+
+impl Drop for Heavy {
+    fn drop(&mut self) {
+        HEAVY.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Whether Android's outputs open on the phone's own path, its sound effects on; elsewhere it does nothing.
 pub fn set_phone_effects(on: bool) {
     PHONE_EFFECTS.store(on, Ordering::Relaxed);
@@ -1776,6 +1795,8 @@ mod shared {
         let rate = f64::from(config.sample_rate());
         let mut xruns = 0;
         let mut calls = 0u32;
+        // The queue's length as the stream's dry runs have set it, and whether it is at its deepest for now.
+        let (mut short, mut deep) = (None::<i32>, false);
         let told = health.clone();
         super::OUTPUT_DELAY.store(0, std::sync::atomic::Ordering::Relaxed);
         let stream = AudioStreamBuilder::new()
@@ -1808,6 +1829,25 @@ mod shared {
                 if now > xruns {
                     xruns = now;
                     health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun));
+                    // Run dry, the queue is too short for what the phone is busy with: a burst more each time.
+                    let more = short.unwrap_or(stream.frames_per_burst() * 2) + stream.frames_per_burst();
+                    if more <= stream.buffer_capacity_in_frames() {
+                        short = Some(more);
+                        if !deep {
+                            let _ = stream.set_buffer_size_in_frames(more);
+                        }
+                    }
+                }
+                // A heavy job running, the queue is as deep as it goes; after it, short again.
+                let heavy = super::HEAVY.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                if heavy != deep {
+                    deep = heavy;
+                    let frames = match (deep, short) {
+                        (true, _) => stream.buffer_capacity_in_frames(),
+                        (false, Some(frames)) => frames,
+                        (false, None) => stream.frames_per_burst() * 2,
+                    };
+                    let _ = stream.set_buffer_size_in_frames(frames);
                 }
                 AudioCallbackResult::Continue
             }))

@@ -215,6 +215,8 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
         crate::background::lower_priority();
         djsugar_asr::on_thread_start(crate::background::lower_priority);
         let began = std::time::Instant::now();
+        // Loading onto the NPU stalls the phone for a moment now and then: the sound is queued deep meanwhile.
+        let busy = crate::output::heavy();
         let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads()))
             .map_err(|_| "the aligner crashed".to_owned())
             .and_then(|r| r);
@@ -235,6 +237,7 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
             crate::note(&format!("gpu measured, {m}"));
         }
         crate::note(&format!("aligner: loaded on {on} in {} ms, kept for the next song", began.elapsed().as_millis()));
+        drop(busy);
         loop {
             let ask = match asks.recv_timeout(KEPT) {
                 Ok(ask) => ask,
@@ -252,6 +255,7 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             };
             let (sound, pieces, answer) = ask;
+            let _busy = crate::output::heavy();
             let placed = match &loaded {
                 Ok(ear) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ear.align(&sound, &pieces)))
                     .map(|p| p.iter().map(|w| (w.start, w.end)).collect())

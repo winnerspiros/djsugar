@@ -13,7 +13,7 @@ const LARGE: f32 = 58.0;
 /// How fast a finger has to go through a bubble to cut it, in points a second.
 const CUT: f32 = 620.0;
 /// How long the bubbles go on by themselves after the last thing that stirred them.
-const AWAKE: f32 = 5.0;
+const AWAKE: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bubble {
@@ -253,19 +253,24 @@ impl Liquid {
             pull.1 += flow.1 * 6.0 * light;
             if lively {
                 // Rising, the drag holding it to a speed that grows with its size, and rocking across the way up.
-                let rise = (6.0 + bub.full * 0.6) * depth;
+                let rise = (9.0 + bub.full * 0.8) * depth;
                 let side = bub.turn.sin() * bub.rock.1 * bub.rock.0;
                 let want = (up.0 * rise - up.1 * side, up.1 * rise + up.0 * side);
                 pull.0 += (want.0 - bub.vel.0) * 1.5;
                 pull.1 += (want.1 - bub.vel.1) * 1.5;
                 // Slow currents in the water bear it off its line, each place and moment its own way.
-                pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 11.0 * depth;
-                pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 6.0 * depth;
+                pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 16.0 * depth;
+                pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 10.0 * depth;
                 let ahead = (bub.at.0 - b.x - b.w * 0.5) * up.0 + (bub.at.1 - b.y - b.h * 0.5) * up.1;
                 let half = (b.w * up.0).abs().max((b.h * up.1).abs()) * 0.5;
                 if ahead > half - bub.r * 0.95 {
                     burst.push(n);
                 }
+            } else {
+                // With no music the currents alone bear it about, dying away as the water comes to rest.
+                let still = self.awake.min(2.0) * 0.5 * depth;
+                pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 18.0 * still;
+                pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 14.0 * still;
             }
             for f in &self.fingers {
                 let (dx, dy) = (bub.at.0 - f.1.0, bub.at.1 - f.1.1);
@@ -539,7 +544,7 @@ mod tests {
         l.finger(1, (10.0, 10.0));
         l.lift(1);
         assert!(l.moving());
-        for _ in 0..400 {
+        for _ in 0..900 {
             l.step(0.016, b, false);
         }
         assert!(!l.moving());

@@ -127,27 +127,28 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));
     c = mix(c, i.tint.rgb, i.tint.a);
-    c = c * 0.98 + 0.028;
+    // Clear glass: what is behind comes through a little brighter, with no milk of the glass's own.
+    c = c * 1.08 + 0.007;
     // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
-    let spill = exp(-depth * 3.0) * 0.1;
+    let spill = exp(-depth * 3.0) * 0.05;
     let out_there = seen(here + n * curve * 0.9, i.view);
     let og = dot(out_there, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, max(mix(vec3(og), out_there, 1.5), vec3(0.0)), spill);
     // The light: full along the rim that faces it, half where it leaves the glass on the far side. The rim is a
-    // fine bright line just inside the outline with a softer falloff behind it, over a faint dark band that takes
+    // fine bright line just inside the outline with next to no glow behind it, over a faint dark band that takes
     // the colour of what is behind the body, so the edge reads as glass turning, not a drawn line.
     let light = normalize(vec2(-0.55, -0.83));
     let facing = dot(n, light);
     let sd = -d;
     let band = exp(-max(sd - 0.4, 0.0) * max(sd - 0.4, 0.0) / 0.5);
     c = mix(c, seen(here - n * curve, i.view) * 0.55, band * 0.1 * (0.5 + 0.5 * facing));
-    let rim = 0.6 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.4 * exp(-sd / 3.5);
-    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.55 + pow(max(-facing, 0.0), 2.5) * 0.25 + 0.14);
+    let rim = 0.9 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.1 * exp(-sd / 1.6);
+    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.6 + pow(max(-facing, 0.0), 2.5) * 0.3 + 0.16);
     // Light focused through the body gathers inside the far edge.
-    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.03);
+    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.012);
     // A sheen across the curve, and the body a little darker where it turns away.
-    let sheen = bevel * (0.5 + 0.5 * facing) * 0.04;
-    c = c * (1.0 - bevel * 0.07 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
+    let sheen = bevel * (0.5 + 0.5 * facing) * 0.012;
+    c = c * (1.0 - bevel * 0.025 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
     let a = cover * there;
     return vec4(c * a, a + dark * (1.0 - a));
 }

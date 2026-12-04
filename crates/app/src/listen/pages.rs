@@ -65,6 +65,55 @@ fn artists(s: &mut State) -> Vec<(u32, u8, u32)> {
     s.listen.artists.1.clone()
 }
 
+/// Songs of the library to put before the listener: `want` of them not lately played, those by the artists
+/// last heard first and no more than two by one artist. `seed` turns the pick over, as from one day to the next.
+pub fn suggest(artists: &[&str], history: &[u32], seed: u64, want: usize) -> Vec<u32> {
+    let heard: Vec<String> = history
+        .iter()
+        .take(12)
+        .filter_map(|&i| artists.get(i as usize))
+        .flat_map(|a| crate::library::credits(a).map(crate::library::fold))
+        .collect();
+    let played: std::collections::HashSet<u32> = history.iter().take(60).copied().collect();
+    let mut order: Vec<(bool, u64, u32, String)> = Vec::with_capacity(artists.len());
+    for (i, a) in artists.iter().enumerate() {
+        if played.contains(&(i as u32)) {
+            continue;
+        }
+        let who = crate::library::credits(a).next().map(crate::library::fold).unwrap_or_default();
+        let theirs = crate::library::credits(a).any(|c| heard.contains(&crate::library::fold(c)));
+        let turn =
+            (i as u64 ^ seed).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        order.push((!theirs, turn, i as u32, who));
+    }
+    order.sort_unstable_by_key(|a| (a.0, a.1));
+    let mut by: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(want);
+    for (_, _, i, who) in order {
+        if out.len() == want {
+            break;
+        }
+        let n = by.entry(who).or_insert(0);
+        if *n < 2 {
+            *n += 1;
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// What [`suggest`] picks today, picked again only when the library, the song last played or the day changes.
+fn suggested(s: &mut State, want: usize) -> Vec<u32> {
+    let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+    let of = (s.entries.len(), s.history.first().copied().unwrap_or(u32::MAX), day, want);
+    if s.listen.suggested.0 != of {
+        let artists: Vec<&str> = s.entries.iter().map(|e| &*e.artist).collect();
+        let picks = suggest(&artists, &s.history, day, want);
+        s.listen.suggested = (of, picks);
+    }
+    s.listen.suggested.1.clone()
+}
+
 /// Home: ways to start, a dial of covers (the songs last played first), and the artists with the most songs.
 /// The page moves under a finger; `foot` of it lies behind the bars.
 pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
@@ -110,7 +159,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         pill(p, s, (cx, y), (Mark::HeartFull, LIKED, false), 43, Target::Shelf(crate::state::Shelf::Playlist(n)));
     }
     y += 66.0;
-    // The dial: the songs last played, or the library's own while none has been, up to three rows.
+    // The dial: the songs last played, up to three rows, then songs picked for the listener.
     let head = Style::new(21.0, Weight::Bold, TEXT);
     let gap = 12.0;
     let cols = (((w + gap) / (168.0 + gap)).floor() as usize).clamp(2, 6);
@@ -123,17 +172,21 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             dial.push(i);
         }
     }
+    let picks = suggested(s, cols * 2);
     let side = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-    let mut names = Vec::with_capacity(dial.len());
-    if !dial.is_empty() {
-        p.text(x, y + 18.0, head, "Jump back in");
+    let mut names = Vec::with_capacity(dial.len() + picks.len());
+    for (from, name, tiles) in [(0, "Jump back in", &dial), (64, "Picked for you", &picks)] {
+        if tiles.is_empty() {
+            continue;
+        }
+        p.text(x, y + 18.0, head, name);
         y += 34.0;
-        for (n, &i) in dial.iter().enumerate() {
+        for (n, &i) in tiles.iter().enumerate() {
             let t = Target::ListenPick(i);
             let cell =
                 Rect::new(x + (n % cols) as f32 * (side + gap), y + (n / cols) as f32 * (side + gap), side, side);
-            let size =
-                s.listen.springs.from(key(K_TILE, n as u32), 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
+            let to = if s.pressed(t) { 0.93 } else { 1.0 };
+            let size = s.listen.springs.from(key(K_TILE, from + n as u32), 1.0, to, BOUNCE, 0.001);
             let tile = glass::scaled(cell, size);
             cover(p, s, i, tile, 18.0);
             names.push((tile, i));
@@ -141,10 +194,11 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
                 touch(s, cell, t);
             }
         }
-        y += dial.len().div_ceil(cols) as f32 * (side + gap) + 22.0;
+        y += tiles.len().div_ceil(cols) as f32 * (side + gap) + 22.0;
     }
     // What is not the library's: those followed, then what the world is playing.
     s.listen.online.chart();
+    s.hub.warm();
     let shelf = Shelf { of: FOLLOWED, most: 16, seen: (r.y, r.y + r.h), low: r.y + r.h - foot };
     let country = &s.listen.online.local.0;
     let local = if country.is_empty() { "Trending near you".to_string() } else { format!("Trending in {country}") };
@@ -684,3 +738,23 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
 
 /// A row of Lists: its name, what it holds, its mark, and what touching it does.
 type ListRow = (String, String, Mark, Target);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn picks_lead_with_the_artists_last_heard_and_leave_out_what_was_played() {
+        let artists = ["Ana", "Ana", "Ana", "Ana", "Bo", "Cy & Ana", "Di", "Di"];
+        let picks = super::suggest(&artists, &[0], 7, 4);
+        assert_eq!(picks.len(), 4);
+        assert!(!picks.contains(&0), "the song just played is not put forward again");
+        let theirs = |i: &u32| artists[*i as usize].contains("Ana");
+        assert!(picks[..2].iter().all(theirs), "the artist last heard comes first");
+        assert!(picks.iter().filter(|&&i| artists[i as usize] == "Ana").count() <= 2, "two by one artist at most");
+        assert_ne!(
+            super::suggest(&artists, &[], 1, 8),
+            super::suggest(&artists, &[], 2, 8),
+            "another day, another pick"
+        );
+        assert!(super::suggest(&[], &[3], 1, 4).is_empty());
+    }
+}

@@ -1586,7 +1586,9 @@ impl State {
         if held || self.listen.quick() {
             Duration::ZERO
         } else if self.listen.smooth {
-            Duration::from_millis(16)
+            // A phone running hot draws them half as often: the heat slows every core, the sound's with them.
+            let hot = djsugar_engine::background::heat() >= djsugar_engine::background::HOT;
+            Duration::from_millis(if hot { 33 } else { 16 })
         } else if playing || self.listen.moving() {
             Duration::from_millis(50)
         } else {

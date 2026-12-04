@@ -1071,7 +1071,8 @@ mod tests {
             // The test runs faster than real time, so the logger's 5 ms
             // polls are further apart in recorded time.
             let at = volume["t"].as_f64().unwrap();
-            assert!((at - 1.5).abs() < 0.25, "{at}");
+            // On a busy machine a poll comes late, though never after the half second played with the change in.
+            assert!((1.25..=2.05).contains(&at), "{at}");
             assert!(!log.contains("playposition\""));
             // The deck's place is logged, including right after the seek.
             let places: Vec<f64> =

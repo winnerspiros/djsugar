@@ -557,7 +557,28 @@ impl YouTube {
                     Some(at) => {
                         let left = at.map(|at| at.saturating_duration_since(Instant::now()));
                         let left = left.unwrap_or_default().saturating_sub(Duration::from_millis(500));
-                        rx.recv_timeout(left).ok()
+                        match rx.recv_timeout(left.min(Duration::from_secs(1))) {
+                            Ok(answer) => Some(answer),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if left > Duration::from_secs(1) => {
+                                // Waiting on the others, the held link is tried: answered, it is held no more.
+                                if let Some((f, c, _)) = &mut held
+                                    && f.first().is_some_and(|f| !f.pieces)
+                                    && crate::http::opens(
+                                        &with_token(&f[0], tokens, c.agent),
+                                        &[("User-Agent", c.agent)],
+                                    )
+                                {
+                                    crate::note(&format!(
+                                        "youtube {video}: the held link opened with {} ms to go",
+                                        left.as_millis()
+                                    ));
+                                    f.iter_mut().for_each(|f| f.ready = None);
+                                    break;
+                                }
+                                continue;
+                            }
+                            Err(_) => None,
+                        }
                     }
                 };
                 let Some((i, answer)) = answer else { break };
@@ -572,6 +593,9 @@ impl YouTube {
                     Ok(f) => f,
                     Err((e, bot)) => {
                         refused += usize::from(bot && !signed);
+                        if !bot {
+                            crate::note(&format!("youtube {video} as {}: {e}", c.name));
+                        }
                         last = e;
                         sent += on();
                         continue;
@@ -667,9 +691,24 @@ impl YouTube {
             let mut refused_files = false;
             for f in formats {
                 let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
-                while f.ready.is_some_and(|at| at > Instant::now()) {
+                let url = with_token(&f, tokens.as_ref(), ua);
+                // Held for an advert, a file's link is tried each second meanwhile: it is often answered sooner.
+                let mut tried = Instant::now();
+                while let Some(left) = f.ready.map(|at| at.saturating_duration_since(Instant::now()))
+                    && !left.is_zero()
+                {
                     if !progress(0, 1) {
                         return Err(Error::Stopped);
+                    }
+                    if !f.pieces && !refused_files && tried <= Instant::now() {
+                        if crate::http::opens(&url, headers) {
+                            crate::note(&format!(
+                                "youtube: the link opened {} ms before its advert ends",
+                                left.as_millis()
+                            ));
+                            break;
+                        }
+                        tried = Instant::now() + Duration::from_secs(1);
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -690,13 +729,6 @@ impl YouTube {
                     continue;
                 }
                 let to = dir.join(format!("{video}.{}", f.ext()));
-                // Proxied mirror links carry no signature, so they take no token.
-                let url = match &tokens {
-                    Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
-                        format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
-                    }
-                    _ => f.url.clone(),
-                };
                 // A client's formats all sit on one server: the others the link names hold the file too.
                 let others = elsewhere(&url);
                 let links: Vec<&str> = std::iter::once(url.as_str()).chain(others.iter().map(String::as_str)).collect();
@@ -741,6 +773,17 @@ impl YouTube {
             self.lock().visitor.clone_from(&t.visitor);
         }
         Ok(t)
+    }
+}
+
+/// A file's link with the streaming token on it. Proxied mirror links (no `ua`) carry no signature, so they
+/// take none.
+fn with_token(f: &Format, tokens: Option<&PoTokens>, ua: &str) -> String {
+    match tokens {
+        Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
+            format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
+        }
+        _ => f.url.clone(),
     }
 }
 

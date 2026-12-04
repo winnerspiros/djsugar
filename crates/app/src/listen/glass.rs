@@ -120,7 +120,7 @@ pub fn named(name: &str) -> u32 {
 /// A pane of glass: a light shadow on what lies under it, a clear body with a breath of white and of `tint`
 /// in it, and a rim that catches the light. `k` is how much of it is there.
 pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
-    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x0c), fade(BLACK, 0x1a), k);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x05), fade(BLACK, 0x1a), k);
 }
 
 /// A bubble `z` deep (1 at the glass), out of round where its wobble has it.

@@ -60,6 +60,16 @@ pub fn length(url: &str, headers: &[(&str, &str)]) -> Result<Option<u64>> {
     Ok(total.or_else(|| resp.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok())))
 }
 
+/// Whether the file at `url` is handed out yet: one byte of it asked for, with little time to answer.
+pub fn opens(url: &str, headers: &[(&str, &str)]) -> bool {
+    let mut req = agent().get(url).header("Range", "bytes=0-0");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let resp = req.config().timeout_global(Some(Duration::from_millis(1500))).build().call();
+    resp.is_ok_and(|r| r.status().as_u16() < 300)
+}
+
 /// How long a server may take to answer a request for a piece, and to send the piece. A piece that runs out of
 /// time is asked for again from where it stopped, so a slow line still gets there and a dead one gives up.
 const ANSWER: Duration = Duration::from_secs(15);

@@ -360,8 +360,14 @@ pub fn run(app: AndroidApp, read: Reader) {
         if shell.keyboard
             && let Some((text, anchor, at, enter)) = crate::android::keyboard_typed(&app)
         {
-            shell.ui.set_typed(&text, anchor, at);
-            shell.told = (text, anchor, at);
+            // Words the app changed itself since it last told the keyboard, as by the cross that clears them,
+            // stand: what the keyboard says of the old ones, such as a word it was still forming and ends at
+            // that very touch, is let go, and the drawing that follows gives it the new.
+            let (now, a, b, _) = shell.ui.typed();
+            if (now, a, b) == shell.told {
+                shell.ui.set_typed(&text, anchor, at);
+                shell.told = (text, anchor, at);
+            }
             if enter {
                 shell.ui.key(Key::Enter, Mods::default());
             }

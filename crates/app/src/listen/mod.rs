@@ -98,6 +98,9 @@ pub struct Player {
     covers: Covers,
     /// The artists with the most songs, each by one of its songs and their number, for the library as counted.
     artists: (usize, Vec<(u32, u8, u32)>),
+    /// The songs picked for the listener, and what they were picked for: the library's size, the song last
+    /// played, the day and how many.
+    suggested: ((usize, u32, u64, usize), Vec<u32>),
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
@@ -156,6 +159,7 @@ impl Default for Player {
             palette: (u64::MAX, [Palette::default(); 3]),
             covers: Covers::default(),
             artists: (usize::MAX, Vec::new()),
+            suggested: ((usize::MAX, 0, 0, 0), Vec::new()),
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
             bubble_tint: WHITE,
@@ -675,9 +679,9 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 3.0);
     let (dw, dh) = (w * sw, (r.h - 8.0) * sh);
     let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
-    // At rest the open page lies on a knob a shade lighter than the bar.
+    // At rest the open page lies under a slip of clear glass, told by its fine rim.
     let knob = Rect::new(x + 2.0, r.y + 5.0, w - 4.0, r.h - 10.0);
-    p.rect(knob.x, knob.y, knob.w, knob.h, knob.h * 0.5, fade(WHITE, (30.0 * (1.0 - go)) as u32));
+    glass::film(p, knob, knob.h * 0.5, 0x24, 1.0 - go);
     let lit = mix(pal.lit, WHITE, 0.45);
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);
