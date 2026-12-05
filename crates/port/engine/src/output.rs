@@ -657,6 +657,8 @@ pub(crate) struct Outputs {
     input_retry_at: Option<Instant>,
     /// The person was told the device went away.
     lost_reported: bool,
+    /// The outputs were let go while nothing is to be heard (see [`Outputs::rest`]).
+    resting: bool,
 }
 
 impl Outputs {
@@ -682,6 +684,7 @@ impl Outputs {
             input_lost: Arc::new(AtomicBool::new(false)),
             input_retry_at: None,
             lost_reported: false,
+            resting: false,
         };
         o.configure(setup);
         o
@@ -895,10 +898,29 @@ impl Outputs {
         out
     }
 
+    /// Lets the outputs go while nothing is to be heard, and opens them again: an open one keeps a phone and its
+    /// sound chip awake though all it is given is silence. The engine stands still meanwhile.
+    pub(crate) fn rest(&mut self, on: bool) {
+        if on == self.resting {
+            return;
+        }
+        self.resting = on;
+        if on {
+            self.streams.clear();
+            self.timer = None;
+        } else {
+            let setup = self.setup.clone();
+            self.configure_outputs(&setup);
+        }
+    }
+
     /// Reopens the outputs after a device went away or its stream stopped,
     /// once the clock device is there again. Call it every so often; it says
     /// what happened, for the person at the decks.
     pub(crate) fn recover(&mut self) -> Option<String> {
+        if self.resting {
+            return None;
+        }
         if !self.health.lost.load(Ordering::Acquire) {
             return self.recover_inputs();
         }

@@ -68,6 +68,9 @@ struct Shell {
 /// How often the app looks after its music when no frame is drawn.
 const UNDRAWN: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// How often it looks once the sound rests too: only for a button of the notification, or the window back.
+const RESTING: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// How long a key typed on the phone's keyboard waits at most to be seen.
 const TYPING: std::time::Duration = std::time::Duration::from_millis(16);
 
@@ -87,6 +90,7 @@ impl Shell {
         crate::stage("gpu ready");
         crate::log::drawn_by(&renderer.about);
         self.gpu = Some((window, renderer));
+        self.ui.state.hidden = false;
         self.size = (0, 0);
         self.keyboard = false;
         self.fit();
@@ -312,11 +316,12 @@ pub fn run(app: AndroidApp, read: Reader) {
             (true, false, true) => Some(due.min(UNDRAWN)),
             // Undrawn (hidden, or nothing moving) the app still wakes to play on: the next song in Listen, and
             // what the notification's buttons ask.
+            _ if shell.ui.state.resting => Some(RESTING),
             _ => Some(UNDRAWN),
         };
         // What the phone's keyboard types wakes nothing here: asked after each frame's time while it is up.
         let wait = if shell.keyboard { wait.map(|w| w.min(TYPING)) } else { wait };
-        let mut quit = false;
+        let (mut quit, mut closing) = (false, false);
         // A still screen wakes to a shake for the bubbles; within an undrawn wait at most.
         shell.dirty |= crate::tilt::stirred();
         app.poll_events(wait, |event| {
@@ -332,6 +337,8 @@ pub fn run(app: AndroidApp, read: Reader) {
                     shell.ui.release_all();
                     shell.gpu = None;
                     shell.drawn = false;
+                    // Nobody sees the bubbles lean: the sensor that tells of it is let sleep.
+                    crate::tilt::lean(false);
                 }
                 MainEvent::WindowResized { .. }
                 | MainEvent::ConfigChanged { .. }
@@ -351,7 +358,10 @@ pub fn run(app: AndroidApp, read: Reader) {
                     shell.ui.release_all();
                     shell.dirty = true;
                 }
-                MainEvent::Destroy => quit = true,
+                MainEvent::Destroy => {
+                    quit = true;
+                    closing = crate::android::finishing(&app);
+                }
                 _ => {}
             }
         });
@@ -379,8 +389,9 @@ pub fn run(app: AndroidApp, read: Reader) {
             crate::android::orient(&app, way.0, way.1);
         }
         if quit {
-            if crate::android::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
-                // Nothing keeps playing after Quit: the audio and the download threads end with the process.
+            if closing || crate::android::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+                // Nothing keeps playing after Quit, or after the app is swiped away: the audio, the models' and
+                // the download threads end with the process, and the notification with them.
                 std::process::exit(0);
             }
             return;
@@ -399,6 +410,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             shell.draw();
             shell.last = std::time::Instant::now();
         } else if shell.last.elapsed() >= UNDRAWN {
+            shell.ui.state.hidden = shell.gpu.is_none();
             shell.ui.tick();
             shell.last = std::time::Instant::now();
         }

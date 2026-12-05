@@ -935,6 +935,19 @@ pub(crate) mod android {
         });
     }
 
+    /// Whether the activity ends for good, as when the app is swiped away, and is not only made anew.
+    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+    pub(crate) fn finishing(app: &AndroidApp) -> bool {
+        use jni::objects::JObject;
+        use jni::{jni_sig, jni_str};
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            env.call_method(&activity, jni_str!("isFinishing"), jni_sig!("()Z"), &[])?.z()
+        })
+        .unwrap_or(false)
+    }
+
     /// CI sets this property to a video ID to prove the token mint works on a
     /// real device; it starts after the first frame so its web view can't hold
     /// up the window.

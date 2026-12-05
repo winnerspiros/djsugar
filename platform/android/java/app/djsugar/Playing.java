@@ -93,6 +93,14 @@ public class Playing extends Service {
         return START_NOT_STICKY;
     }
 
+    /// The app swiped away is the app closed: nothing of it plays on or stays behind.
+    @Override
+    public void onTaskRemoved(Intent root) {
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     @Override
     public void onDestroy() {
         session.release();

@@ -135,6 +135,11 @@ impl Bridge {
         self.engine.take_alerts()
     }
 
+    /// Lets the sound's device go while nothing is to be heard, or takes it again.
+    pub fn rest(&self, on: bool) {
+        self.engine.rest(on);
+    }
+
     /// Dropouts since the start and the slowest callback lately, in percent of its buffer's time.
     pub fn audio_health(&self) -> (u32, u32) {
         (self.get("[App]", "audio_latency_overload_count") as u32, self.get("[App]", "audio_latency_usage") as u32)

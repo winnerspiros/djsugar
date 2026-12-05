@@ -613,6 +613,13 @@ impl AudioEngine {
     }
 
     /// Shows `message` to the person at the decks.
+    /// Lets the audio outputs go while nothing is to be heard, or takes them again (see `Outputs::rest`).
+    pub fn rest(&self, on: bool) {
+        if let Ok(mut output) = self.output.try_borrow_mut() {
+            output.rest(on);
+        }
+    }
+
     pub fn alert(&self, message: String) {
         alert(&self.alerts, message);
     }

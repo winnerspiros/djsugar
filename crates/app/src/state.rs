@@ -21,6 +21,10 @@ pub const QUEUE_ROW: f32 = 38.0;
 pub fn queue_slot(top: f32, shown: usize, y: f32) -> usize {
     (((y - top) / QUEUE_ROW).floor().max(0.0) as usize).min(shown.saturating_sub(1))
 }
+
+/// How long the app, hidden, has nothing playing before it lets the sound's device go.
+const REST: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The view switch fade, as long as the reference's reflow transition.
 pub const VIEW_FADE: std::time::Duration = std::time::Duration::from_millis(150);
 const TAP: f32 = 8.0;
@@ -1057,6 +1061,11 @@ pub struct State {
     scans: u32,
     /// The view last written down, to open on next time.
     view_kept: View,
+    /// No window shows the app: it runs behind another, or with the screen off.
+    pub hidden: bool,
+    /// Since when, hidden, nothing has played or been asked of the sound; and whether its device was let go for it.
+    quiet: Option<std::time::Instant>,
+    pub resting: bool,
     /// When the last look through the music folders ended.
     scanned: Option<std::time::Instant>,
     /// Whether a scan was asked for while one was under way.
@@ -1368,6 +1377,9 @@ impl State {
             listen: crate::listen::Player::default(),
             view: View::last(),
             view_kept: View::last(),
+            hidden: false,
+            quiet: None,
+            resting: false,
             view_at: None,
             show_fx: false,
             show_samplers: false,
@@ -1489,6 +1501,8 @@ impl State {
     }
 
     fn send(&mut self, c: Command) {
+        self.quiet = None;
+        self.rest(false);
         if let Some(ctl) = &mut self.control {
             ctl.send(c);
         }
@@ -1590,7 +1604,8 @@ impl State {
         } else if self.listen.smooth {
             // A phone running hot draws them half as often: the heat slows every core, the sound's with them.
             let hot = djsugar_engine::background::heat() >= djsugar_engine::background::HOT;
-            Duration::from_millis(if hot { 33 } else { 16 })
+            // So does one with nothing playing: what drifts by itself then is watched less closely.
+            Duration::from_millis(if hot || !playing { 33 } else { 16 })
         } else if playing || self.listen.moving() {
             Duration::from_millis(50)
         } else {
@@ -1598,7 +1613,30 @@ impl State {
         }
     }
 
+    fn rest(&mut self, on: bool) {
+        if on != self.resting
+            && let Some(ctl) = &self.control
+        {
+            self.resting = on;
+            ctl.rest(on);
+            crate::log::note(if on { "nothing plays and no window shows: the sound rests" } else { "the sound wakes" });
+        }
+    }
+
+    /// Hidden and with nothing playing or asked of it for [`REST`], the app lets the sound's device go: held open,
+    /// it keeps the phone awake for silence. A window, a recording or anything asked of the sound wakes it.
+    fn rest_tick(&mut self) {
+        let wanted = !self.hidden || self.recorder.is_some() || self.telemetry.decks.iter().any(|d| d.playing);
+        if wanted {
+            self.quiet = None;
+            self.rest(false);
+        } else if self.quiet.get_or_insert_with(std::time::Instant::now).elapsed() >= REST {
+            self.rest(true);
+        }
+    }
+
     pub fn tick(&mut self) {
+        self.rest_tick();
         if self.view != self.view_kept {
             self.view_kept = self.view;
             crate::store::save_view(self.view.name());
