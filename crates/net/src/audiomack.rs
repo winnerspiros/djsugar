@@ -120,7 +120,7 @@ fn hmac(key: &[u8], text: &[u8]) -> [u8; 20] {
     Sha1::new().chain_update(outer).chain_update(first).finalize().into()
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for three in bytes.chunks(3) {

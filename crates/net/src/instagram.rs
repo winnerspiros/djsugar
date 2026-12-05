@@ -85,8 +85,27 @@ impl Account {
         let url = format!("{API}/{path}");
         let mid = cookies.split(';').find_map(|p| p.trim().strip_prefix("mid=")).unwrap_or_default();
         let android = format!("android-{}", &device().replace('-', "")[..16]);
-        let mut headers =
-            vec![("Cookie", cookies.as_str()), ("User-Agent", agent_name), ("X-IG-App-ID", app), ("X-CSRFToken", csrf)];
+        let user = cookies.split(';').find_map(|p| p.trim().strip_prefix("ds_user_id=")).unwrap_or_default();
+        let session = cookies.split(';').find_map(|p| p.trim().strip_prefix("sessionid=")).unwrap_or_default();
+        // The app carries its session as a token rather than cookies; the site's session makes one.
+        let bearer = format!(
+            "Bearer IGT:2:{}",
+            crate::audiomack::base64(
+                serde_json::json!({"ds_user_id": user, "sessionid": session, "should_use_header_over_cookies": true})
+                    .to_string()
+                    .as_bytes()
+            )
+        );
+        let mut headers = vec![("User-Agent", agent_name), ("X-IG-App-ID", app), ("X-CSRFToken", csrf)];
+        if app == OWN_APP {
+            headers.extend([
+                ("Authorization", bearer.as_str()),
+                ("IG-U-DS-USER-ID", user),
+                ("IG-INTENDED-USER-ID", user),
+            ]);
+        } else {
+            headers.push(("Cookie", cookies.as_str()));
+        }
         if app == OWN_APP {
             // What the app says of the phone it is on, without which its library gives no answer.
             headers.extend([
@@ -173,16 +192,33 @@ impl Account {
             ("_uuid", device()),
             ("browse_session_id", browse.as_str()),
         ];
-        Ok((self.read(&self.ask("music/search_v2/", Some(&form))?), None))
+        // The search the app makes now, and where that finds nothing or is turned away, the one it made before.
+        let global = format!(
+            "music/audio_global_search/?query={}&browse_session_id={}&search_session_id={}",
+            crate::soundcloud::encode(query),
+            browse,
+            search
+        );
+        let first = self.ask(&global, None).map(|v| self.read(&v));
+        match first {
+            Ok(hits) if !hits.is_empty() => Ok((hits, None)),
+            first => match self.ask("music/search_v2/", Some(&form)) {
+                Ok(v) => Ok((self.read(&v), None)),
+                Err(e) => first.map(|h| (h, None)).map_err(|f| match (f, e) {
+                    (Error::Refused(f), Error::Refused(e)) => Error::Refused(format!("{f}; then {e}")),
+                    (_, e) => e,
+                }),
+            },
+        }
     }
 
     /// The sounds the account saved.
     pub fn list(&self, _list: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
-        let form: &[(&str, &str)] = match more {
-            Some(from) => &[("max_id", from)],
-            None => &[],
-        };
-        let v = self.ask("music/playlist/bookmarked/", Some(form))?;
+        let mut form = vec![("_uuid", device()), ("product", "story_camera_music_overlay_post_capture")];
+        if let Some(from) = more {
+            form.push(("max_id", from));
+        }
+        let v = self.ask("music/playlist/bookmarked/", Some(&form))?;
         let next = v["page_info"]["next_max_id"].as_str().filter(|n| !n.is_empty()).map(str::to_owned);
         Ok((self.read(&v), next))
     }

@@ -746,7 +746,8 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         let its = match sv {
             Service::YouTube => Mark::Tube,
             Service::Spotify => Mark::Rings,
-            Service::SoundCloud | Service::Mixcloud => Mark::Cloud,
+            Service::SoundCloud => Mark::Cloud,
+            Service::Mixcloud => Mark::Show,
             Service::Deezer => Mark::Blocks,
             Service::Tidal => Mark::Diamonds,
             Service::AppleMusic => Mark::Note,
@@ -754,7 +755,12 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             Service::Vk => Mark::Vee,
             Service::AmazonMusic => Mark::Smile,
             Service::Beatport => Mark::Ringed,
-            _ => Mark::Wave,
+            Service::Audiomack => Mark::Bars,
+            Service::Panik => Mark::Stem,
+            Service::Bandcamp => Mark::Tent,
+            Service::Audius => Mark::Peak,
+            Service::HearThis => Mark::Spread,
+            Service::Archive => Mark::Columns,
         };
         let rows = vec![
             (

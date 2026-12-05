@@ -239,6 +239,20 @@ pub enum Mark {
     Mic,
     /// A bolt of lightning.
     Bolt,
+    /// Three bars of a level, the middle one tallest.
+    Bars,
+    /// A bowl on a long stem: a p.
+    Stem,
+    /// A tent pitched on its ground.
+    Tent,
+    /// A peak with a bar across it.
+    Peak,
+    /// A sound and the rings it spreads in.
+    Spread,
+    /// A roof on columns.
+    Columns,
+    /// A play mark between two bars.
+    Show,
     Folder,
 }
 
@@ -469,6 +483,47 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Ringed => {
             p.arc(cx + u * 0.15, cy + u * 0.3, u * 0.6, w, 0.0, 1.0, c);
             stroke(p, at(-0.45, -0.95), at(-0.45, 0.9), w, c);
+        }
+        Mark::Bars => {
+            for (x, reach) in [(-0.55, 0.45), (0.0, 0.9), (0.55, 0.6)] {
+                stroke(p, at(x, -reach), at(x, reach), w * 1.2, c);
+            }
+        }
+        Mark::Stem => {
+            stroke(p, at(-0.45, -0.7), at(-0.45, 0.95), w, c);
+            p.arc(cx + u * 0.1, cy - u * 0.2, u * 0.5, w, 0.0, 1.0, c);
+        }
+        Mark::Tent => {
+            stroke(p, at(0.0, -0.8), at(-0.85, 0.7), w, c);
+            stroke(p, at(0.0, -0.8), at(0.85, 0.7), w, c);
+            stroke(p, at(0.0, 0.0), at(0.0, 0.7), w * 0.8, c);
+            stroke(p, at(-0.95, 0.75), at(0.95, 0.75), w * 0.8, c);
+        }
+        Mark::Peak => {
+            stroke(p, at(-0.8, 0.75), at(0.0, -0.8), w, c);
+            stroke(p, at(0.0, -0.8), at(0.8, 0.75), w, c);
+            stroke(p, at(-0.45, 0.2), at(0.45, 0.2), w, c);
+        }
+        Mark::Spread => {
+            let (x, y) = at(-0.55, 0.0);
+            p.rect(x - u * 0.22, y - u * 0.22, u * 0.44, u * 0.44, u * 0.22, c);
+            for reach in [0.7, 1.25] {
+                p.arc(x, y, u * reach, w * 0.8, 0.88, 0.24, c);
+            }
+        }
+        Mark::Columns => {
+            stroke(p, at(-0.9, -0.45), at(0.0, -0.9), w * 0.8, c);
+            stroke(p, at(0.0, -0.9), at(0.9, -0.45), w * 0.8, c);
+            stroke(p, at(-0.9, 0.8), at(0.9, 0.8), w, c);
+            for x in [-0.6, -0.2, 0.2, 0.6] {
+                stroke(p, at(x, -0.3), at(x, 0.6), w * 0.8, c);
+            }
+        }
+        Mark::Show => {
+            for x in [-0.8, 0.8] {
+                stroke(p, at(x, -0.5), at(x, 0.5), w, c);
+            }
+            soft_tri(p, [at(-0.35, -0.55), at(-0.35, 0.55), at(0.5, 0.0)], r, c);
         }
         Mark::Disc => {
             p.arc(cx, cy, u * 0.95, w, 0.0, 1.0, c);
