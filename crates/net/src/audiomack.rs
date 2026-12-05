@@ -1,0 +1,200 @@
+//! Audiomack, asked as its site asks it and with no account: a search, what is trending, each track's whole sound,
+//! its picture and the genre it is filed under.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use sha1::{Digest, Sha1};
+
+use crate::http::{agent, net, read};
+use crate::{Error, Hit, Result};
+
+const API: &str = "https://api.audiomack.com/v1";
+/// The site's own name and word, with which every ask is signed.
+const KEY: &str = "audiomack-web";
+const SECRET: &[u8] = b"bd8a07e9f23fbe9d808646b730f89b8e&";
+const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const PAGE: usize = 20;
+const TIMEOUT: Duration = Duration::from_secs(12);
+
+#[derive(Debug, Default)]
+pub struct Audiomack;
+
+impl Audiomack {
+    /// `more` is the next page's number.
+    pub fn search(&self, query: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+        let page: usize = more.and_then(|m| m.parse().ok()).unwrap_or(1);
+        let (limit, at) = (PAGE.to_string(), page.to_string());
+        let with = [("q", query), ("show", "songs"), ("sort", "popular"), ("limit", &limit), ("page", &at)];
+        let v = get(&format!("{API}/search"), &with)?;
+        let all = v["results"].as_array().cloned().unwrap_or_default();
+        let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
+        Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
+    }
+
+    /// The songs trending now, each with the genre it is filed under.
+    pub fn trending(&self) -> Result<Vec<(Hit, String)>> {
+        let v = get(&format!("{API}/music/trending/page/1"), &[])?;
+        Ok(v["results"].as_array().into_iter().flatten().filter_map(song).collect())
+    }
+
+    /// The genre Audiomack files the song under, by its name there; none when it has no such song.
+    pub fn genre(&self, artist: &str, title: &str) -> Result<Option<String>> {
+        let words = format!("{artist} {title}");
+        let with = [("q", words.trim()), ("show", "songs"), ("sort", "popular"), ("limit", "5"), ("page", "1")];
+        let v = get(&format!("{API}/search"), &with)?;
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let found = v["results"].as_array().into_iter().flatten().filter_map(song);
+        Ok(found
+            .filter(|(h, g)| !g.is_empty() && same(&h.title, title) && same(&h.artist, artist))
+            .map(|(_, g)| g)
+            .next())
+    }
+
+    /// Downloads the track's sound; refused for the songs Audiomack gives only to its own players.
+    pub fn fetch(&self, id: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::Refused("Not an Audiomack track".into()));
+        }
+        let to = dir.join(format!("am-{id}.m4a"));
+        if to.is_file() {
+            return Ok(to);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let with = [("environment", "desktop-web"), ("hq", "true"), ("section", "/search")];
+        let v = get(&format!("{API}/music/play/{id}"), &with)?;
+        let url = v["signedUrl"].as_str().filter(|u| u.starts_with("https://")).ok_or(Error::Parse("no stream"))?;
+        crate::http::download(url, &[("User-Agent", AGENT)], &to, None, 4, progress).map(|_| to)
+    }
+}
+
+fn get(url: &str, with: &[(&str, &str)]) -> Result<Value> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let once = format!("{:x}{:x}", now.as_nanos(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let asked = format!("{url}?{}", signed(url, with, &once, now.as_secs()));
+    let sent = agent()
+        .get(&asked)
+        .header("User-Agent", AGENT)
+        .header("Origin", "https://audiomack.com")
+        .header("Referer", "https://audiomack.com/")
+        .config()
+        .timeout_global(Some(TIMEOUT))
+        .build()
+        .call();
+    match read(sent)? {
+        (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
+        (s, _) => Err(Error::Status(s)),
+    }
+}
+
+/// The ask's words with the site's signature of them, as the address carries them.
+fn signed(url: &str, with: &[(&str, &str)], once: &str, seconds: u64) -> String {
+    use crate::soundcloud::encode;
+    let stamp = seconds.to_string();
+    let mut all = vec![
+        ("oauth_consumer_key", KEY),
+        ("oauth_nonce", once),
+        ("oauth_signature_method", "HMAC-SHA1"),
+        ("oauth_timestamp", &stamp),
+        ("oauth_version", "1.0"),
+    ];
+    all.extend_from_slice(with);
+    all.sort_unstable();
+    let words: Vec<String> = all.iter().map(|(k, v)| format!("{}={}", encode(k), encode(v))).collect();
+    let words = words.join("&");
+    let base = format!("GET&{}&{}", encode(url), encode(&words));
+    format!("{words}&oauth_signature={}", encode(&base64(&hmac(SECRET, base.as_bytes()))))
+}
+
+/// HMAC-SHA1 of `text` under `key`, which is shorter than a block.
+fn hmac(key: &[u8], text: &[u8]) -> [u8; 20] {
+    let (mut inner, mut outer) = ([0x36u8; 64], [0x5cu8; 64]);
+    for (n, b) in key.iter().enumerate().take(64) {
+        inner[n] ^= b;
+        outer[n] ^= b;
+    }
+    let first = Sha1::new().chain_update(inner).chain_update(text).finalize();
+    Sha1::new().chain_update(outer).chain_update(first).finalize().into()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let n = three.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for place in 0..4 {
+            let letter = LETTERS[(n >> (18 - 6 * place) & 63) as usize] as char;
+            out.push(if place <= three.len() { letter } else { '=' });
+        }
+    }
+    out
+}
+
+/// A song of an answer, and its genre.
+fn song(t: &Value) -> Option<(Hit, String)> {
+    if t["type"].as_str().is_some_and(|kind| kind != "song") {
+        return None;
+    }
+    let text = |v: &Value| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string()));
+    let mut artist = t["artist"].as_str().unwrap_or_default().to_owned();
+    // Uploaders put tags among the guests.
+    if let Some(guests) = t["featuring"].as_str().filter(|f| !f.is_empty() && !f.contains('#')) {
+        artist = format!("{artist}, {guests}");
+    }
+    let hit = Hit {
+        id: text(&t["id"]).filter(|id| id.bytes().all(|b| b.is_ascii_digit()))?,
+        title: t["title"].as_str()?.to_owned(),
+        artist,
+        seconds: text(&t["duration"]).and_then(|d| d.parse().ok()).unwrap_or(0),
+        art: t["image"].as_str().or(t["image_base"].as_str()).unwrap_or_default().to_owned(),
+    };
+    Some((hit, t["genre"].as_str().unwrap_or_default().to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// What the site's own signing makes of the ask below.
+    const SIGNATURE: &str = "itbx6hZp6OmPlu43x/hBI494uqk=";
+
+    #[test]
+    fn signs_as_the_site_does() {
+        let got = signed(&format!("{API}/search"), &[("q", "last last & more")], "abc", 1_700_000_000);
+        assert!(got.ends_with(&format!("&oauth_signature={}", crate::soundcloud::encode(SIGNATURE))), "{got}");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+    }
+
+    #[test]
+    fn reads_a_song() {
+        let t = json!({"id": "19096672", "type": "song", "title": "Last Last", "artist": "Burna Boy", "featuring": "",
+            "duration": "173", "genre": "afrobeats", "image": "https://i.audiomack.com/x.webp"});
+        let (h, genre) = song(&t).unwrap();
+        assert_eq!(
+            (h.id.as_str(), h.seconds, h.artist.as_str(), genre.as_str()),
+            ("19096672", 173, "Burna Boy", "afrobeats")
+        );
+        assert!(song(&json!({"id": 1, "type": "album", "title": "x"})).is_none());
+    }
+
+    #[test]
+    #[ignore = "asks Audiomack itself"]
+    fn live_search_genre_and_sound() {
+        let am = Audiomack;
+        let (hits, more) = am.search("burna boy last last", None).unwrap();
+        assert!(more.is_some() && hits.iter().any(|h| h.title == "Last Last"), "{hits:?}");
+        assert_eq!(am.genre("Burna Boy", "Last Last").unwrap().as_deref(), Some("afrobeats"));
+        assert!(am.trending().unwrap().len() > 10);
+        // Some songs it gives only to its own players; one of those trending comes whole.
+        let dir = std::env::temp_dir().join("am-live");
+        let short = am.trending().unwrap().into_iter().map(|(h, _)| h).filter(|h| h.seconds < 400);
+        let file = short.take(8).find_map(|h| am.fetch(&h.id, &dir, &|_, _| true).ok()).unwrap();
+        assert!(std::fs::metadata(file).unwrap().len() > 1_000_000);
+    }
+}

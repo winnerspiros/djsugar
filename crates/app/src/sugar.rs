@@ -592,6 +592,28 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
                 }
             }
         }
+        // Two strokes meeting: a v.
+        Service::Vk => {
+            p.line(at(0.26, 0.3), at(0.5, 0.72), stroke, ink);
+            p.line(at(0.5, 0.72), at(0.74, 0.3), stroke, ink);
+        }
+        // A lens in its frame.
+        Service::Instagram => {
+            let (cx, cy) = at(0.5, 0.5);
+            p.arc(cx, cy, u * 0.3, stroke, 0.0, 1.0, ink);
+            p.arc(cx, cy, u * 0.12, stroke, 0.0, 1.0, ink);
+        }
+        // A smile.
+        Service::AmazonMusic => {
+            let (cx, cy) = at(0.5, 0.3);
+            p.arc(cx, cy, u * 0.36, stroke, 0.1, 0.3, ink);
+        }
+        // A wave's three bars.
+        Service::Audiomack => {
+            for (x, reach) in [(0.3, 0.14), (0.5, 0.26), (0.7, 0.18)] {
+                p.line(at(x, 0.5 - reach), at(x, 0.5 + reach), stroke, ink);
+            }
+        }
         // A record's ring on a stem: a lower-case b.
         Service::Beatport => {
             let (cx, cy) = at(0.54, 0.6);

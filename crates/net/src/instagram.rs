@@ -1,0 +1,237 @@
+//! The music library Instagram lays under its reels, asked as its site asks it: a search, the sounds the account
+//! saved, each track's own sound and picture. All of it takes an account, signed in on Instagram's page in the app.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+use crate::http::{agent, net, read};
+use crate::{Error, Hit, Result};
+
+/// Signing in to Instagram: its page, the site, and the cookie that is the session.
+pub const SIGN_IN: (&str, &str, &str) = ("https://www.instagram.com/accounts/login/", "www.instagram.com", "sessionid");
+pub const LIKED: &str = "liked";
+const API: &str = "https://www.instagram.com/api/v1";
+/// Instagram's own site, as which it is asked.
+const APP: &str = "936619743392459";
+const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const TIMEOUT: Duration = Duration::from_secs(12);
+
+#[derive(Debug, Default)]
+pub struct Account {
+    cookies: Mutex<String>,
+    /// Where each track seen had its sound: the links run out, so they are asked again when they fail.
+    sounds: Mutex<HashMap<String, String>>,
+}
+
+impl Account {
+    fn held(&self) -> String {
+        self.cookies.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn signed_in(&self) -> bool {
+        !self.held().is_empty()
+    }
+
+    pub fn sign_out(&self) {
+        self.restore("");
+    }
+
+    pub fn restore(&self, cookies: &str) {
+        *self.cookies.lock().unwrap_or_else(PoisonError::into_inner) = cookies.trim().to_owned();
+    }
+
+    /// Takes the sign-in page's cookies; the account's name.
+    pub fn sign_in(&self, cookies: &str) -> Result<String> {
+        self.restore(cookies);
+        match self.ask("accounts/current_user/?edit=true", None) {
+            Ok(v) => Ok(v["user"]["username"].as_str().unwrap_or_default().to_owned()),
+            Err(e) => {
+                self.sign_out();
+                Err(e)
+            }
+        }
+    }
+
+    /// Asks `path` as the account, with `form` posted when there is one.
+    fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
+        let cookies = self.held();
+        if cookies.is_empty() {
+            return Err(Error::Refused("Sign in to Instagram to use its music".into()));
+        }
+        let csrf = cookies.split(';').find_map(|p| p.trim().strip_prefix("csrftoken=")).unwrap_or_default();
+        let url = format!("{API}/{path}");
+        let headers = [
+            ("Cookie", cookies.as_str()),
+            ("User-Agent", AGENT),
+            ("X-IG-App-ID", APP),
+            ("X-CSRFToken", csrf),
+            ("X-Requested-With", "XMLHttpRequest"),
+            ("Referer", "https://www.instagram.com/"),
+        ];
+        let sent = match form {
+            Some(form) => {
+                let body: Vec<String> =
+                    form.iter().map(|(k, v)| format!("{k}={}", crate::soundcloud::encode(v))).collect();
+                let mut ask = agent().post(&url).header("Content-Type", "application/x-www-form-urlencoded");
+                for (k, v) in headers {
+                    ask = ask.header(k, v);
+                }
+                ask.config().timeout_global(Some(TIMEOUT)).build().send(body.join("&").as_str())
+            }
+            None => {
+                let mut ask = agent().get(&url);
+                for (k, v) in headers {
+                    ask = ask.header(k, v);
+                }
+                ask.config().timeout_global(Some(TIMEOUT)).build().call()
+            }
+        };
+        match read(sent)? {
+            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
+            (401 | 403, _) => Err(Error::Refused("Instagram no longer takes this sign-in. Sign in again".into())),
+            (s, _) => Err(Error::Status(s)),
+        }
+    }
+
+    /// Reads the tracks in an answer, and keeps where their sounds are.
+    fn read(&self, v: &Value) -> Vec<Hit> {
+        let mut found = Vec::new();
+        tracks(v, &mut found);
+        let mut sounds = self.sounds.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut hits: Vec<Hit> = Vec::new();
+        for (hit, sound) in found {
+            if hits.iter().any(|h| h.id == hit.id) {
+                continue;
+            }
+            if !sound.is_empty() {
+                sounds.insert(hit.id.clone(), sound);
+            }
+            hits.push(hit);
+        }
+        hits
+    }
+
+    pub fn search(&self, query: &str, _more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+        let (search, browse) = (session(), session());
+        let form = [
+            ("from_typeahead", "false"),
+            ("search_session_id", search.as_str()),
+            ("product", "story_camera_music_overlay_post_capture"),
+            ("q", query),
+            ("browse_session_id", browse.as_str()),
+        ];
+        Ok((self.read(&self.ask("music/search_v2/", Some(&form))?), None))
+    }
+
+    /// The sounds the account saved.
+    pub fn list(&self, _list: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+        let form: &[(&str, &str)] = match more {
+            Some(from) => &[("max_id", from)],
+            None => &[],
+        };
+        let v = self.ask("music/playlist/bookmarked/", Some(form))?;
+        let next = v["page_info"]["next_max_id"].as_str().filter(|n| !n.is_empty()).map(str::to_owned);
+        Ok((self.read(&v), next))
+    }
+
+    /// Downloads the track's own sound.
+    pub fn fetch(&self, id: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::Refused("Not an Instagram track".into()));
+        }
+        let to = dir.join(format!("ig-{id}.m4a"));
+        if to.is_file() {
+            return Ok(to);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let known = || self.sounds.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned();
+        let get = |url: &str| crate::http::download(url, &[("User-Agent", AGENT)], &to, None, 4, progress);
+        if let Some(url) = known()
+            && get(&url).is_ok()
+        {
+            return Ok(to);
+        }
+        let form = [("audio_cluster_id", id), ("original_sound_audio_asset_id", id)];
+        self.read(&self.ask("clips/music/", Some(&form))?);
+        let url = known().ok_or(Error::Parse("no stream"))?;
+        get(&url).map(|_| to)
+    }
+}
+
+/// A name for one round of asking, as the site makes them.
+fn session() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let (a, b) = (now as u64, (now >> 64) as u64 ^ COUNT.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed));
+    let mixed = a.rotate_left(17) ^ b.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    format!(
+        "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
+        a as u32,
+        (a >> 32) as u16,
+        mixed as u16 & 0xfff,
+        (mixed >> 16) as u16 & 0xfff,
+        mixed >> 16 & 0xffff_ffff_ffff
+    )
+}
+
+/// Every track anywhere in an answer, with where its sound is: the answers nest them differently.
+fn tracks(v: &Value, out: &mut Vec<(Hit, String)>) {
+    match v {
+        Value::Object(o) => {
+            let id = [&v["audio_cluster_id"], &v["audio_asset_id"], &v["id"]]
+                .into_iter()
+                .find_map(|i| i.as_str().map(str::to_owned).or_else(|| i.as_u64().map(|n| n.to_string())));
+            if let (Some(id), Some(title), true) = (id, v["title"].as_str(), o.contains_key("duration_in_ms")) {
+                let sound = [&v["progressive_download_url"], &v["fast_start_progressive_download_url"]]
+                    .into_iter()
+                    .find_map(|u| u.as_str().filter(|u| u.starts_with("https://")));
+                let art =
+                    [&v["cover_artwork_uri"], &v["cover_artwork_thumbnail_uri"]].into_iter().find_map(Value::as_str);
+                let hit = Hit {
+                    id,
+                    title: title.to_owned(),
+                    artist: v["display_artist"].as_str().unwrap_or_default().to_owned(),
+                    seconds: (v["duration_in_ms"].as_u64().unwrap_or(0) / 1000) as u32,
+                    art: art.unwrap_or_default().to_owned(),
+                };
+                out.push((hit, sound.unwrap_or_default().to_owned()));
+                return;
+            }
+            o.values().for_each(|inner| tracks(inner, out));
+        }
+        Value::Array(a) => a.iter().for_each(|inner| tracks(inner, out)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_tracks_wherever_they_lie() {
+        let track = json!({"audio_cluster_id": "77", "id": "9", "title": "N", "display_artist": "A",
+            "duration_in_ms": 201_900, "cover_artwork_uri": "https://x/c.jpg",
+            "progressive_download_url": "https://x/s.m4a"});
+        let v = json!({"items": [{"track": track}, {"metadata": {"music_info": {"music_asset_info": track}}}],
+            "user": {"id": "1", "title": "not a track"}});
+        let account = Account::default();
+        let hits = account.read(&v);
+        assert_eq!(hits.len(), 1, "the same track twice is one");
+        assert_eq!((hits[0].id.as_str(), hits[0].seconds, hits[0].art.as_str()), ("77", 201, "https://x/c.jpg"));
+        assert_eq!(account.sounds.lock().unwrap().get("77").map(String::as_str), Some("https://x/s.m4a"));
+        let (a, b) = (session(), session());
+        assert!(a != b && a.len() == 36 && a.split('-').count() == 5, "{a}");
+    }
+
+    #[test]
+    fn unsigned_it_asks_nothing() {
+        assert!(matches!(Account::default().search("x", None), Err(Error::Refused(_))));
+    }
+}

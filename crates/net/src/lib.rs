@@ -1,8 +1,10 @@
 //! Streaming services: search them and fetch their audio for the decks.
 //! Calls block, so the app runs them on worker threads. Pure Rust down to TLS.
 
+pub mod amazon;
 pub mod apple;
 pub mod archive;
+pub mod audiomack;
 pub mod audius;
 pub mod bandcamp;
 pub mod beatport;
@@ -15,6 +17,7 @@ pub mod genre;
 pub mod hearthis;
 pub mod hls;
 pub mod http;
+pub mod instagram;
 pub mod kugou;
 pub mod lrclib;
 pub mod lrcred;
@@ -27,6 +30,7 @@ pub mod said;
 pub mod soundcloud;
 pub mod sponsorblock;
 pub mod tidal;
+pub mod vk;
 mod worded;
 pub mod youtube;
 pub mod ytmusic;

@@ -51,10 +51,14 @@ pub enum Service {
     AppleMusic,
     Tidal,
     Beatport,
+    Vk,
+    Instagram,
+    AmazonMusic,
+    Audiomack,
 }
 
 impl Service {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 16] = [
         Self::YouTube,
         Self::SoundCloud,
         Self::Spotify,
@@ -62,6 +66,10 @@ impl Service {
         Self::Deezer,
         Self::Tidal,
         Self::Beatport,
+        Self::AmazonMusic,
+        Self::Vk,
+        Self::Instagram,
+        Self::Audiomack,
         Self::Mixcloud,
         Self::Bandcamp,
         Self::Audius,
@@ -83,6 +91,10 @@ impl Service {
             Self::AppleMusic => "APPLE MUSIC",
             Self::Tidal => "TIDAL",
             Self::Beatport => "BEATPORT",
+            Self::Vk => "VK",
+            Self::Instagram => "INSTAGRAM",
+            Self::AmazonMusic => "AMAZON MUSIC",
+            Self::Audiomack => "AUDIOMACK",
         }
     }
 
@@ -101,6 +113,10 @@ impl Service {
             Self::AppleMusic => "Apple Music",
             Self::Tidal => "TIDAL",
             Self::Beatport => "Beatport",
+            Self::Vk => "VK Music",
+            Self::Instagram => "Instagram",
+            Self::AmazonMusic => "Amazon Music",
+            Self::Audiomack => "Audiomack",
         }
     }
 
@@ -128,6 +144,9 @@ impl Service {
             Self::Deezer => (sugar_net::deezer::SIGN_IN, true),
             Self::AppleMusic => (sugar_net::apple::SIGN_IN, true),
             Self::Beatport => (sugar_net::beatport::SIGN_IN, true),
+            Self::Vk => (sugar_net::vk::SIGN_IN, false),
+            Self::Instagram => (sugar_net::instagram::SIGN_IN, false),
+            Self::AmazonMusic => (sugar_net::amazon::SIGN_IN, false),
             _ => return None,
         };
         Some(crate::signin::Form { url, host, cookie, wide })
@@ -148,6 +167,10 @@ impl Service {
             Self::AppleMusic => 0xfa243c,
             Self::Tidal => 0x33ffee,
             Self::Beatport => 0x01ff95,
+            Self::Vk => 0x0077ff,
+            Self::Instagram => 0xe1306c,
+            Self::AmazonMusic => 0x25d1da,
+            Self::Audiomack => 0xffa200,
         }
     }
 }
@@ -188,6 +211,14 @@ struct Clients {
     tidal_file: PathBuf,
     beatport: sugar_net::beatport::Account,
     beatport_file: PathBuf,
+    /// The VK, Instagram and Amazon Music accounts, and the files they are kept in.
+    vk: sugar_net::vk::Account,
+    vk_file: PathBuf,
+    instagram: sugar_net::instagram::Account,
+    instagram_file: PathBuf,
+    amazon: sugar_net::amazon::Account,
+    amazon_file: PathBuf,
+    audiomack: sugar_net::audiomack::Audiomack,
     /// Where a sign-in page leaves its answer.
     answer: PathBuf,
 }
@@ -207,6 +238,32 @@ impl Clients {
             },
             Service::Tidal if listed => self.tidal.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Beatport if listed => self.beatport.list(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Vk if listed => self.vk.list(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Instagram if listed => self.instagram.list(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Vk if self.vk.signed_in() => self.vk.search(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Instagram => self.instagram.search(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::AmazonMusic if self.amazon.signed_in() && more.is_none() && !listed => {
+                self.amazon.search(q).map(|hits| Page { hits, more: None })
+            }
+            Service::Audiomack => self.audiomack.search(q, more).map(|(hits, more)| Page { hits, more }),
+            // Unsigned, VK shows what it shows anyone of what was asked for, then the catalogue's.
+            Service::Vk => {
+                let mut page = catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })?;
+                if more.is_none() {
+                    let asked: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_owned).collect();
+                    let named = |h: &Hit| {
+                        let name = format!("{} {}", h.artist, h.title).to_lowercase();
+                        asked.iter().all(|w| name.contains(w.as_str()))
+                    };
+                    let mut own: Vec<Hit> = self.vk.chart().unwrap_or_default().into_iter().filter(named).collect();
+                    own.append(&mut page.hits);
+                    page.hits = own;
+                }
+                Ok(page)
+            }
+            Service::AmazonMusic => {
+                catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })
+            }
             // Searched by name in Deezer's catalogue: the tracks are the same, and the sound is the match anyway.
             Service::Tidal | Service::Beatport => {
                 catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })
@@ -244,6 +301,26 @@ impl Clients {
             Service::Bandcamp => self.bandcamp.fetch(id, dir, progress),
             Service::HearThis => self.hearthis.fetch(id, dir, progress),
             Service::Mixcloud => self.mixcloud.fetch(id, dir, progress),
+            // Their own sound where they give it, else the track's match.
+            Service::Vk | Service::Instagram | Service::AmazonMusic | Service::Audiomack => {
+                let own = match sv {
+                    Service::Vk if sugar_net::vk::own_id(id) => self.vk.fetch(id, dir, progress).ok(),
+                    Service::Instagram => self.instagram.fetch(id, dir, progress).ok(),
+                    Service::Audiomack => self.audiomack.fetch(id, dir, progress).ok(),
+                    _ => None,
+                };
+                match own {
+                    Some(file) => Ok(file),
+                    None => crate::spotify::matched(
+                        &self.youtube,
+                        hit,
+                        dir,
+                        sv.name(),
+                        &|words| self.ytmusic.songs(words),
+                        progress,
+                    ),
+                }
+            }
             // These name the track; the sound is its match on YouTube.
             Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => crate::spotify::matched(
                 &self.youtube,
@@ -267,6 +344,21 @@ impl Clients {
             let name = self.beatport.sign_in(cookies).ok()?;
             keep(&self.beatport_file, cookies);
             return Some(name);
+        }
+        if sv == Service::Vk {
+            let name = self.vk.sign_in(cookies).ok()?;
+            keep(&self.vk_file, cookies);
+            return Some(name);
+        }
+        if sv == Service::Instagram {
+            let name = self.instagram.sign_in(cookies).ok()?;
+            keep(&self.instagram_file, cookies);
+            return Some(name);
+        }
+        if sv == Service::AmazonMusic {
+            self.amazon.sign_in(cookies).ok()?;
+            keep(&self.amazon_file, cookies);
+            return Some(String::new());
         }
         if sv == Service::AppleMusic {
             let token = cookies.split(';').find_map(|p| p.trim().strip_prefix("media-user-token="))?;
@@ -395,7 +487,23 @@ impl Hub {
         let (tidal, beatport) = (sugar_net::tidal::Account::default(), sugar_net::beatport::Account::default());
         tidal.restore(&std::fs::read_to_string(&tidal_file).unwrap_or_default());
         beatport.restore(&std::fs::read_to_string(&beatport_file).unwrap_or_default());
+        let (vk_file, instagram_file, amazon_file) = (
+            cache.with_file_name("vk_account"),
+            cache.with_file_name("instagram_account"),
+            cache.with_file_name("amazon_account"),
+        );
+        let (vk, instagram, amazon) = (
+            sugar_net::vk::Account::default(),
+            sugar_net::instagram::Account::default(),
+            sugar_net::amazon::Account::default(),
+        );
+        vk.restore(&std::fs::read_to_string(&vk_file).unwrap_or_default());
+        instagram.restore(&std::fs::read_to_string(&instagram_file).unwrap_or_default());
+        amazon.restore(&std::fs::read_to_string(&amazon_file).unwrap_or_default());
         let mut accounts = [const { None }; Service::ALL.len()];
+        accounts[Service::Vk as usize] = vk.signed_in().then(String::new);
+        accounts[Service::Instagram as usize] = instagram.signed_in().then(String::new);
+        accounts[Service::AmazonMusic as usize] = amazon.signed_in().then(String::new);
         accounts[Service::Tidal as usize] = tidal.signed_in().then(String::new);
         accounts[Service::Beatport as usize] = beatport.signed_in().then(String::new);
         accounts[Service::AppleMusic as usize] = apple.signed_in().then(String::new);
@@ -453,6 +561,13 @@ impl Hub {
                 tidal_file,
                 beatport,
                 beatport_file,
+                vk,
+                vk_file,
+                instagram,
+                instagram_file,
+                amazon,
+                amazon_file,
+                audiomack: sugar_net::audiomack::Audiomack,
                 answer: cache.with_file_name("signin_answer"),
             }),
             cache,
@@ -625,6 +740,18 @@ impl Hub {
             Service::Beatport => {
                 self.clients.beatport.sign_out();
                 let _ = std::fs::remove_file(&self.clients.beatport_file);
+            }
+            Service::Vk => {
+                self.clients.vk.sign_out();
+                let _ = std::fs::remove_file(&self.clients.vk_file);
+            }
+            Service::Instagram => {
+                self.clients.instagram.sign_out();
+                let _ = std::fs::remove_file(&self.clients.instagram_file);
+            }
+            Service::AmazonMusic => {
+                self.clients.amazon.sign_out();
+                let _ = std::fs::remove_file(&self.clients.amazon_file);
             }
             Service::AppleMusic => {
                 self.clients.apple.sign_out();
