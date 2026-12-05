@@ -547,7 +547,7 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
     for (name, _) in MODELS {
         files.push(crate::separation::model_or_fetch(name, &MODELS)?);
     }
-    let _heavy = crate::background::heavy();
+    let _turn = crate::background::turn(crate::background::Work::Words);
     report(Stage::Listening(0));
     if crate::background::is_low() {
         crate::background::lower_rten_priority();

@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Once;
+use std::sync::{Condvar, Mutex, Once, PoisonError};
 
 static PLAYING: AtomicBool = AtomicBool::new(false);
 
@@ -163,11 +163,60 @@ fn ask_heat() -> u8 {
     0
 }
 
-/// Held by the work that takes cores for minutes (listening for words): one at a time, each done in half the
-/// time, rather than both at once and each late.
-pub fn heavy() -> std::sync::MutexGuard<'static, ()> {
-    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    HEAVY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+/// The work that takes cores for long, in the order it is let on when several wait: a song's beats are wanted
+/// before it is mixed in, its words while it is sung, its stems only if they are asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Beats,
+    Words,
+    Stems,
+}
+
+/// Who has the cores and who waits for them.
+#[derive(Default)]
+struct Turns {
+    state: Mutex<(bool, [u32; 3])>,
+    freed: Condvar,
+}
+
+impl Turns {
+    fn take(&self, work: Work) {
+        let rank = work as usize;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.1[rank] += 1;
+        while state.0 || state.1[..rank].iter().any(|&n| n > 0) {
+            state = self.freed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state.1[rank] -= 1;
+        state.0 = true;
+    }
+
+    fn give(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0 = false;
+        self.freed.notify_all();
+    }
+}
+
+static TURNS: Turns = Turns { state: Mutex::new((false, [0; 3])), freed: Condvar::new() };
+
+/// A turn at the cores, given back when dropped.
+pub struct Turn(());
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TURNS.give();
+    }
+}
+
+/// Waits for a turn at the cores. Listening for words always takes one, one song at a time, each done in half
+/// the time rather than both late. On a phone the beats' and the stems' models take one too: all three at once
+/// warmed it until every core was slowed, and the screen with them. None where no turn is needed.
+pub fn turn(work: Work) -> Option<Turn> {
+    if work != Work::Words && !cfg!(target_os = "android") {
+        return None;
+    }
+    TURNS.take(work);
+    Some(Turn(()))
 }
 
 #[cfg(test)]
@@ -184,6 +233,32 @@ mod tests {
         .join()
         .unwrap();
         assert!(!is_low());
+    }
+
+    #[test]
+    fn the_beats_go_before_the_words_and_the_stems_last() {
+        let turns = std::sync::Arc::new(Turns::default());
+        let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+        turns.take(Work::Words);
+        let waiting: Vec<_> = [Work::Stems, Work::Words, Work::Beats]
+            .into_iter()
+            .map(|work| {
+                let (theirs, order) = (turns.clone(), order.clone());
+                let thread = std::thread::spawn(move || {
+                    theirs.take(work);
+                    order.lock().unwrap().push(work);
+                    theirs.give();
+                });
+                while turns.state.lock().unwrap().1[work as usize] == 0 {
+                    std::thread::yield_now();
+                }
+                thread
+            })
+            .collect();
+        assert!(order.lock().unwrap().is_empty(), "one at a time");
+        turns.give();
+        waiting.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Words, Work::Stems]);
     }
 
     #[test]

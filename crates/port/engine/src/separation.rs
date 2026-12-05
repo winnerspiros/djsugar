@@ -157,13 +157,23 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let net = spleeter_net()?;
     // Between pieces, a device growing warm gets the separation down to half its cores, and a hot one to one core
     // until it cools.
+    // On a phone each piece waits its turn behind a song's beats and words, and takes one core while a song plays.
+    let mine = crate::background::Work::Stems;
+    let turn = std::cell::RefCell::new(crate::background::turn(mine));
     let keep_going = || {
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
+        let phone = cfg!(target_os = "android") && crate::background::playing();
         spleeter::cpu::set_threads(match crate::background::heat() {
+            _ if phone => 1,
             0 => half,
             heat if heat < crate::background::HOT => (half / 2).max(1),
             _ => 1,
         });
+        if !keep_going() {
+            return false;
+        }
+        drop(turn.take());
+        turn.replace(crate::background::turn(mine));
         keep_going()
     };
     let rate = audio.sample_rate;

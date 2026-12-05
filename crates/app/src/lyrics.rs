@@ -660,11 +660,19 @@ fn called_off(path: &std::path::Path) -> bool {
 /// The file each deck holds: only those are worth listening to.
 static WANTED: std::sync::Mutex<Vec<(usize, std::path::PathBuf)>> = std::sync::Mutex::new(Vec::new());
 
-/// Notes that `deck` now holds the file at `path`.
+/// The file being listened to now.
+static HEARD: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// Notes that `deck` now holds the file at `path`. A song listened to that no deck holds any longer is let be at
+/// once: skipped past, it kept a core for half a minute more.
 pub fn want(deck: usize, path: &std::path::Path) {
     let mut wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
     wanted.retain(|(d, _)| *d != deck);
     wanted.push((deck, path.to_owned()));
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    if heard.as_ref().is_some_and(|h| !wanted.iter().any(|(_, p)| p == h)) {
+        djsugar_engine::word_timing::stop();
+    }
 }
 
 /// Gives a file's lyrics what they lack by listening to it, one track at a time: times for words that have none,
@@ -676,6 +684,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
     if called_off(path) || !WANTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p == path) {
         return None;
     }
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_owned());
     let heard = if lyrics.lines.is_empty() {
         Ok(None)
     } else if lyrics.untimed() {
@@ -694,6 +703,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
     } else {
         Ok(None)
     };
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
     heard.map_err(|why| crate::log::note(&format!("lyrics not heard: {why}"))).ok().flatten()
 }
 

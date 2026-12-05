@@ -53,6 +53,7 @@ fn detect(audio: &Audio) -> Result<(Vec<f64>, Vec<f64>), String> {
     // Loaded once; one track at a time.
     type Model = <RtenRuntime as Runtime>::Model;
     static TRACKER: Mutex<Option<BeatThis<Model>>> = Mutex::new(None);
+    let _turn = crate::background::turn(crate::background::Work::Beats);
     let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
     if tracker.is_none() {
         let loaded = model_or_fetch(MEL, &MODELS).and_then(|mel| {
