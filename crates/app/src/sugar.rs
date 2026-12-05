@@ -598,10 +598,14 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
             p.line(at(0.5, 0.72), at(0.74, 0.3), stroke, ink);
         }
         // A lens in its frame.
+        // A lens in a rounded frame, with the flash in its corner.
         Service::Instagram => {
+            let (x, y) = at(0.2, 0.2);
+            p.outlined(x, y, u * 0.6, u * 0.6, u * 0.17, 0, stroke, ink);
             let (cx, cy) = at(0.5, 0.5);
-            p.arc(cx, cy, u * 0.3, stroke, 0.0, 1.0, ink);
-            p.arc(cx, cy, u * 0.12, stroke, 0.0, 1.0, ink);
+            p.arc(cx, cy, u * 0.14, stroke, 0.0, 1.0, ink);
+            let (fx, fy) = at(0.66, 0.31);
+            p.rect(fx, fy, u * 0.06, u * 0.06, u * 0.03, ink);
         }
         // A smile.
         Service::AmazonMusic => {
