@@ -241,7 +241,7 @@ pub enum Mark {
     Bolt,
     /// Three bars of a level, the middle one tallest.
     Bars,
-    /// A bowl on a long stem: a p.
+    /// Panik Records' letters: a p and an r.
     Stem,
     /// A tent pitched on its ground.
     Tent,
@@ -490,8 +490,10 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
             }
         }
         Mark::Stem => {
-            stroke(p, at(-0.45, -0.7), at(-0.45, 0.95), w, c);
-            p.arc(cx + u * 0.1, cy - u * 0.2, u * 0.5, w, 0.0, 1.0, c);
+            stroke(p, at(-0.85, -0.6), at(-0.85, 0.95), w, c);
+            p.arc(cx - u * 0.45, cy - u * 0.2, u * 0.4, w, 0.0, 1.0, c);
+            stroke(p, at(0.4, -0.6), at(0.4, 0.4), w, c);
+            p.arc(cx + u * 0.8, cy - u * 0.2, u * 0.4, w, 0.5, 0.3, c);
         }
         Mark::Tent => {
             stroke(p, at(0.0, -0.8), at(-0.85, 0.7), w, c);

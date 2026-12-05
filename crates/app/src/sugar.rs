@@ -619,10 +619,14 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
             }
         }
         // A bowl on a long stem: a p.
+        // Panik Records: a p and an r.
         Service::Panik => {
-            p.line(at(0.36, 0.26), at(0.36, 0.78), stroke, ink);
-            let (cx, cy) = at(0.52, 0.42);
-            p.arc(cx, cy, u * 0.16, stroke, 0.0, 1.0, ink);
+            p.line(at(0.22, 0.3), at(0.22, 0.8), stroke, ink);
+            let (cx, cy) = at(0.36, 0.44);
+            p.arc(cx, cy, u * 0.14, stroke, 0.0, 1.0, ink);
+            p.line(at(0.62, 0.3), at(0.62, 0.6), stroke, ink);
+            let (rx, ry) = at(0.75, 0.43);
+            p.arc(rx, ry, u * 0.13, stroke, 0.5, 0.3, ink);
         }
         // A record's ring on a stem: a lower-case b.
         Service::Beatport => {
