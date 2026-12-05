@@ -13,9 +13,13 @@ thread_local! {
     static LOW: Cell<bool> = const { Cell::new(false) };
 }
 
-/// How many threads Beat This! (on rten's thread pool) runs on: a quarter
-/// of the cores, between 2 and 4, rather than every fast core.
+/// How many threads Beat This! (on rten's thread pool) runs on: a quarter of the cores, between 2 and 4, rather
+/// than every fast core. A phone gives it one: there it runs beside the words' and the stems' models while a
+/// song plays, and the three together warmed the phone until every core was slowed.
 pub fn beat_threads() -> usize {
+    if cfg!(target_os = "android") {
+        return 1;
+    }
     std::thread::available_parallelism().map_or(2, |n| n.get() / 4).clamp(2, 4)
 }
 
@@ -184,6 +188,7 @@ mod tests {
 
     #[test]
     fn beat_this_takes_a_few_cores() {
-        assert!((2..=4).contains(&beat_threads()));
+        let few = if cfg!(target_os = "android") { 1..=1 } else { 2..=4 };
+        assert!(few.contains(&beat_threads()));
     }
 }
