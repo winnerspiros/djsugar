@@ -83,15 +83,30 @@ impl Account {
         }
         let csrf = cookies.split(';').find_map(|p| p.trim().strip_prefix("csrftoken=")).unwrap_or_default();
         let url = format!("{API}/{path}");
-        let headers = [
-            ("Cookie", cookies.as_str()),
-            ("User-Agent", agent_name),
-            ("X-IG-App-ID", app),
-            ("X-CSRFToken", csrf),
-            ("X-Requested-With", "XMLHttpRequest"),
-            ("Referer", "https://www.instagram.com/"),
-            ("Origin", "https://www.instagram.com"),
-        ];
+        let mid = cookies.split(';').find_map(|p| p.trim().strip_prefix("mid=")).unwrap_or_default();
+        let android = format!("android-{}", &device().replace('-', "")[..16]);
+        let mut headers =
+            vec![("Cookie", cookies.as_str()), ("User-Agent", agent_name), ("X-IG-App-ID", app), ("X-CSRFToken", csrf)];
+        if app == OWN_APP {
+            // What the app says of the phone it is on, without which its library gives no answer.
+            headers.extend([
+                ("X-IG-Device-ID", device()),
+                ("X-IG-Android-ID", android.as_str()),
+                ("X-IG-Capabilities", "3brTv10="),
+                ("X-IG-Connection-Type", "WIFI"),
+                ("X-IG-App-Locale", "en_US"),
+                ("X-IG-Device-Locale", "en_US"),
+                ("X-IG-WWW-Claim", "0"),
+                ("X-MID", mid),
+                ("Accept-Language", "en-US"),
+            ]);
+        } else {
+            headers.extend([
+                ("X-Requested-With", "XMLHttpRequest"),
+                ("Referer", "https://www.instagram.com/"),
+                ("Origin", "https://www.instagram.com"),
+            ]);
+        }
         let sent = match form {
             Some(form) => {
                 let body: Vec<String> =
@@ -118,13 +133,13 @@ impl Account {
             (200..=299, body) => {
                 let v: Value = serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?;
                 match v["status"].as_str() {
-                    Some("fail") => Err(Error::Refused(told(&body).unwrap_or_else(|| "Instagram refused".into()))),
+                    Some("fail") => Err(Error::Refused(format!("200 to {path}: {}", told(&body).unwrap_or_default()))),
                     _ => Ok(v),
                 }
             }
             (s @ 400..=499, body) => {
                 let why = told(&body).unwrap_or_default();
-                Err(Error::Refused(format!("Instagram answered {s} to {path}: {why}")))
+                Err(Error::Refused(format!("{s} to {path}: {why}")))
             }
             (s, _) => Err(Error::Status(s)),
         }
@@ -155,6 +170,7 @@ impl Account {
             ("search_session_id", search.as_str()),
             ("product", "story_camera_music_overlay_post_capture"),
             ("q", query),
+            ("_uuid", device()),
             ("browse_session_id", browse.as_str()),
         ];
         Ok((self.read(&self.ask("music/search_v2/", Some(&form))?), None))
@@ -193,6 +209,12 @@ impl Account {
         let url = known().ok_or(Error::Parse("no stream"))?;
         get(&url).map(|_| to)
     }
+}
+
+/// The name this phone goes by for as long as the app runs.
+fn device() -> &'static str {
+    static DEVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DEVICE.get_or_init(session)
 }
 
 /// A name for one round of asking, as the site makes them.

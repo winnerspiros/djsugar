@@ -225,6 +225,14 @@ pub enum Mark {
     Blocks,
     /// Diamonds side by side and one under.
     Diamonds,
+    /// A lens in its frame.
+    Lens,
+    /// Two strokes meeting: a v.
+    Vee,
+    /// A smile under a note's head.
+    Smile,
+    /// A record's ring on a stem.
+    Ringed,
     /// A record.
     Disc,
     /// A singer's microphone.
@@ -444,6 +452,23 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
                 tri(p, [(mx - h, my), (mx + h, my), (mx, my - h)], c);
                 tri(p, [(mx - h, my), (mx + h, my), (mx, my + h)], c);
             }
+        }
+        Mark::Lens => {
+            p.outlined(cx - u * 0.95, cy - u * 0.95, u * 1.9, u * 1.9, u * 0.5, 0, w, c);
+            p.arc(cx, cy, u * 0.42, w, 0.0, 1.0, c);
+            p.rect(cx + u * 0.42, cy - u * 0.62, u * 0.2, u * 0.2, u * 0.1, c);
+        }
+        Mark::Vee => {
+            stroke(p, at(-0.8, -0.6), at(0.0, 0.7), w * 1.2, c);
+            stroke(p, at(0.0, 0.7), at(0.8, -0.6), w * 1.2, c);
+        }
+        Mark::Smile => {
+            p.arc(cx, cy - u * 0.5, u * 1.2, w * 1.1, 0.1, 0.3, c);
+            p.rect(cx - u * 0.22, cy - u * 0.7, u * 0.44, u * 0.44, u * 0.22, c);
+        }
+        Mark::Ringed => {
+            p.arc(cx + u * 0.15, cy + u * 0.3, u * 0.6, w, 0.0, 1.0, c);
+            stroke(p, at(-0.45, -0.95), at(-0.45, 0.9), w, c);
         }
         Mark::Disc => {
             p.arc(cx, cy, u * 0.95, w, 0.0, 1.0, c);

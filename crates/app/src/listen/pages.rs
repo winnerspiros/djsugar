@@ -750,6 +750,10 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             Service::Deezer => Mark::Blocks,
             Service::Tidal => Mark::Diamonds,
             Service::AppleMusic => Mark::Note,
+            Service::Instagram => Mark::Lens,
+            Service::Vk => Mark::Vee,
+            Service::AmazonMusic => Mark::Smile,
+            Service::Beatport => Mark::Ringed,
             _ => Mark::Wave,
         };
         let rows = vec![
