@@ -21,6 +21,10 @@ const API: &str = "https://i.instagram.com/api/v1";
 const APP: &str = "936619743392459";
 /// The phone browser the sign-in page is, as which the session was made.
 const AGENT: &str = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+/// Instagram's own app on a phone, which its music library may answer where it will not answer a browser.
+const OWN_APP: &str = "567067343352427";
+const OWN_AGENT: &str =
+    "Instagram 361.0.0.46.88 Android (34/14; 480dpi; 1080x2340; samsung; SM-S918B; dm3q; qcom; en_US; 674675155)";
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Default)]
@@ -53,19 +57,26 @@ impl Account {
             return Err(Error::Refused("Instagram gave no session".into()));
         }
         self.restore(cookies);
-        match self.ask("accounts/current_user/?edit=true", None) {
-            Ok(v) => Ok(v["user"]["username"].as_str().unwrap_or_default().to_owned()),
-            Err(Error::Refused(why)) => {
-                self.sign_out();
-                Err(Error::Refused(why))
+        // The session is what was come for; the name is told only where Instagram cares to.
+        let named = self.ask("accounts/current_user/?edit=true", None).ok();
+        Ok(named.and_then(|v| v["user"]["username"].as_str().map(str::to_owned)).unwrap_or_default())
+    }
+
+    /// Asks `path` as the account, with `form` posted when there is one: as the browser the session was made
+    /// in, and where that is turned away, as Instagram's own app.
+    fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
+        match self.ask_as(AGENT, APP, path, form) {
+            Err(Error::Refused(first)) if self.signed_in() => {
+                self.ask_as(OWN_AGENT, OWN_APP, path, form).map_err(|second| match second {
+                    Error::Refused(second) => Error::Refused(format!("{first}; as the app: {second}")),
+                    other => other,
+                })
             }
-            // The name is not what the session is for.
-            Err(_) => Ok(String::new()),
+            answer => answer,
         }
     }
 
-    /// Asks `path` as the account, with `form` posted when there is one.
-    fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
+    fn ask_as(&self, agent_name: &str, app: &str, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
         let cookies = self.held();
         if cookies.is_empty() {
             return Err(Error::Refused("Sign in to Instagram to use its music".into()));
@@ -74,8 +85,8 @@ impl Account {
         let url = format!("{API}/{path}");
         let headers = [
             ("Cookie", cookies.as_str()),
-            ("User-Agent", AGENT),
-            ("X-IG-App-ID", APP),
+            ("User-Agent", agent_name),
+            ("X-IG-App-ID", app),
             ("X-CSRFToken", csrf),
             ("X-Requested-With", "XMLHttpRequest"),
             ("Referer", "https://www.instagram.com/"),
@@ -111,9 +122,9 @@ impl Account {
                     _ => Ok(v),
                 }
             }
-            (401 | 403, body) => {
+            (s @ 400..=499, body) => {
                 let why = told(&body).unwrap_or_default();
-                Err(Error::Refused(format!("Instagram no longer takes this sign-in. Sign in again ({why})")))
+                Err(Error::Refused(format!("Instagram answered {s} to {path}: {why}")))
             }
             (s, _) => Err(Error::Status(s)),
         }
