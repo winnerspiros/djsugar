@@ -38,9 +38,15 @@ struct Slot {
     top: i16,
 }
 
+/// Finds a font of the system's for the letters the app's own has none of.
+pub type Spare = fn() -> Option<&'static [u8]>;
+
 pub struct Fonts {
     faces: [ScalerFont; 3],
     scale_unit: f32,
+    /// The system's font for other scripts and its unit, once a letter wanted it; before that, how to find it.
+    spare: Option<(ScalerFont, f32)>,
+    find_spare: Option<Spare>,
     cache: HashMap<u64, Option<Slot>, BuildHasherDefault<IdHasher>>,
     raster: Raster,
     pub(crate) pixels: Vec<u8>,
@@ -112,6 +118,8 @@ impl Fonts {
         Self {
             faces,
             scale_unit,
+            spare: None,
+            find_spare: None,
             cache: HashMap::default(),
             raster: Raster::new(),
             pixels: vec![0; ATLAS * ATLAS],
@@ -120,12 +128,42 @@ impl Fonts {
         }
     }
 
-    pub fn width(&self, text: &str, px: f32, weight: Weight) -> f32 {
+    /// Letters the font has none of are drawn from the one `find` gives, looked for when the first is met.
+    #[must_use]
+    pub fn with_spare(mut self, find: Spare) -> Self {
+        self.find_spare = Some(find);
+        self
+    }
+
+    /// The glyph for `c`, whether it is the spare font's, and how far it moves the pen at one unit of size.
+    fn find(&self, c: char, weight: Weight) -> Option<(GlyphId, bool, f32)> {
         let f = &self.faces[weight as usize];
-        let (map, metrics) = (f.font().charmap(), f.linear_glyph_metrics());
-        text.chars().filter_map(|c| map.map_unicode(c)).map(|g| metrics.h_advance(g)).sum::<f32>()
-            * px
-            * self.scale_unit
+        if let Some(g) = f.font().charmap().map_unicode(c) {
+            return Some((g, false, f.linear_glyph_metrics().h_advance(g) * self.scale_unit));
+        }
+        let (f, unit) = self.spare.as_ref()?;
+        let g = f.font().charmap().map_unicode(c)?;
+        Some((g, true, f.linear_glyph_metrics().h_advance(g) * unit))
+    }
+
+    /// Has the spare font on hand if `text` holds a letter the app's own lacks.
+    fn spare_for(&mut self, text: &str) {
+        if self.find_spare.is_none() || text.is_ascii() {
+            return;
+        }
+        let map = self.faces[0].font().charmap();
+        if text.chars().all(|c| c.is_whitespace() || map.map_unicode(c).is_some()) {
+            return;
+        }
+        let found = self.find_spare.take().and_then(|find| find()).and_then(|data| Font::new(data, 0));
+        self.spare = found.map(|font| {
+            let unit = f32::from(font.units_per_em()).recip();
+            (ScalerFont::unhinted(font.instance_builder().build(), None), unit)
+        });
+    }
+
+    pub fn width(&self, text: &str, px: f32, weight: Weight) -> f32 {
+        text.chars().filter_map(|c| self.find(c, weight)).map(|(.., advance)| advance).sum::<f32>() * px
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -139,6 +177,7 @@ impl Fonts {
         max: f32,
         mut emit: impl FnMut(Run),
     ) -> f32 {
+        self.spare_for(text);
         let full = self.width(text, px, weight);
         let (limit, ellipsis) =
             if full <= max { (f32::INFINITY, false) } else { (max - self.width("\u{2026}", px, weight), true) };
@@ -170,17 +209,18 @@ impl Fonts {
         emit: &mut impl FnMut(Run),
         limit: f32,
     ) -> Option<f32> {
-        let f = &self.faces[weight as usize];
-        let Some(g) = f.font().charmap().map_unicode(c) else { return Some(0.0) };
-        let adv = f.linear_glyph_metrics().h_advance(g) * s;
+        let Some((g, spare, advance)) = self.find(c, weight) else { return Some(0.0) };
+        let adv = advance * px;
         if pen + adv - x > limit {
             return None;
         }
-        let key = u64::from(g.to_u32()) | ((px * 4.0).round() as u64) << 16 | (weight as u64) << 40;
+        let s = if spare { px * self.spare.as_ref().map_or(self.scale_unit, |(_, unit)| *unit) } else { s };
+        let key =
+            u64::from(g.to_u32()) | ((px * 4.0).round() as u64) << 16 | (weight as u64) << 40 | u64::from(spare) << 44;
         let slot = match self.cache.get(&key) {
             Some(&slot) => slot,
             None => {
-                let slot = self.rasterize(weight, g, s);
+                let slot = self.rasterize(weight, spare, g, s);
                 self.cache.insert(key, slot);
                 slot
             }
@@ -191,8 +231,11 @@ impl Fonts {
         Some(adv)
     }
 
-    fn rasterize(&mut self, weight: Weight, g: GlyphId, s: f32) -> Option<Slot> {
-        let f = &self.faces[weight as usize];
+    fn rasterize(&mut self, weight: Weight, spare: bool, g: GlyphId, s: f32) -> Option<Slot> {
+        let f = match &self.spare {
+            Some((f, _)) if spare => f,
+            _ => &self.faces[weight as usize],
+        };
         let e = f.linear_glyph_metrics().extents(g)?;
         if e.width <= 0.0 || e.height <= 0.0 {
             return None;
@@ -240,6 +283,28 @@ mod tests {
     use super::*;
 
     static FONT: &[u8] = include_bytes!("../../../res/fonts/Inter.ttf");
+
+    #[test]
+    fn letters_the_font_lacks_come_from_the_spare() {
+        fn spare() -> Option<&'static [u8]> {
+            let all = [
+                "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+                "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+            ];
+            all.iter().find_map(|p| std::fs::read(p).ok()).map(|data| &*data.leak())
+        }
+        if spare().is_none() {
+            return;
+        }
+        let mut plain = Fonts::new(FONT);
+        let mut runs = 0;
+        plain.layout("\u{3042}\u{6f22}", 0.0, 20.0, 16.0, Weight::Regular, 500.0, |_| runs += 1);
+        assert_eq!((runs, plain.width("\u{3042}", 16.0, Weight::Regular)), (0, 0.0));
+        let mut f = Fonts::new(FONT).with_spare(spare);
+        let wide = f.layout("a\u{3042}\u{6f22}", 0.0, 20.0, 16.0, Weight::Semibold, 500.0, |_| runs += 1);
+        assert_eq!(runs, 3);
+        assert!(wide > 30.0 && f.width("\u{3042}", 16.0, Weight::Regular) > 10.0, "{wide}");
+    }
 
     #[test]
     fn glyphs_are_cached_once() {

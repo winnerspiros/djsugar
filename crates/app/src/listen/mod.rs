@@ -65,12 +65,14 @@ pub const SCROLL_QUEUE: usize = 1;
 pub const SCROLL_SEARCH: usize = 2;
 pub const SCROLL_ARTIST: usize = 3;
 pub const SCROLL_LISTS: usize = 4;
+/// The library's place, which the DJ's library keeps: this only carries a fling of it.
+pub const SCROLL_LIBRARY: usize = 5;
 
 /// What the player keeps between frames.
 #[derive(Debug)]
 pub struct Player {
     springs: Springs,
-    pub scroll: [Scroll; 5],
+    pub scroll: [Scroll; 6],
     /// Where each of those lists was last drawn, for the wheel.
     pub areas: [Rect; 5],
     /// The song playing has its page open over the rest.
@@ -146,7 +148,7 @@ impl Default for Player {
     fn default() -> Self {
         Self {
             springs: Springs::default(),
-            scroll: [Scroll::default(); 5],
+            scroll: [Scroll::default(); 6],
             areas: [Rect::default(); 5],
             open: false,
             queue: false,

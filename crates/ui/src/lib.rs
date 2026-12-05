@@ -8,4 +8,4 @@ mod text;
 pub use paint::{Glyph, Painter, Pane, Pic, Quad, Style, rgb, rgba};
 pub use pictures::{BIG, CELL, Pictures};
 pub use render::{Pixels, Renderer, RendererError};
-pub use text::{Fonts, Weight};
+pub use text::{Fonts, Spare, Weight};

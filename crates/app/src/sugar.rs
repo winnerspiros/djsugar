@@ -614,6 +614,12 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
                 p.line(at(x, 0.5 - reach), at(x, 0.5 + reach), stroke, ink);
             }
         }
+        // A bowl on a long stem: a p.
+        Service::Panik => {
+            p.line(at(0.36, 0.26), at(0.36, 0.78), stroke, ink);
+            let (cx, cy) = at(0.52, 0.42);
+            p.arc(cx, cy, u * 0.16, stroke, 0.0, 1.0, ink);
+        }
         // A record's ring on a stem: a lower-case b.
         Service::Beatport => {
             let (cx, cy) = at(0.54, 0.6);
@@ -2736,30 +2742,43 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let r = Rect::new(r.x + rw, r.y, r.w - rw, r.h);
     p.rect(r.x, r.y, r.w, r.h, 0.0, INK);
-    let bar = 40.0;
-    p.rect(r.x, r.y + bar - 1.0, r.w, 1.0, 0.0, EDGE);
+    let line = 40.0;
     let mut x = r.x + 10.0;
     // The rail already names the services; the tabs stand in where it is absent.
     // Tabs that would crowd the search out keep only their marks, the chosen one its name.
-    let full: f32 = Service::ALL.iter().map(|sv| p.text_width(TAB, sv.name()) + 46.0).sum();
-    let named = full <= r.w - 20.0 - 240.0;
+    let wide = |p: &Painter, sv: Service| p.text_width(TAB, sv.name()) + 46.0;
+    let full: f32 = Service::ALL.iter().map(|sv| wide(p, *sv)).sum();
+    let room = r.w - 20.0 - 240.0;
+    let named = full <= room;
+    // Where even the marks crowd it out, they fold onto lines of their own above the search.
+    let marks = wide(p, s.hub.service) + 40.0 * (Service::ALL.len() - 1) as f32;
+    let folded = rw == 0.0 && !named && marks > room;
+    let mut top = r.y;
     for sv in Service::ALL.into_iter().filter(|_| rw == 0.0) {
         let on = s.hub.service == sv;
         let label = named || on;
-        let tw = if label { p.text_width(TAB, sv.name()) + 46.0 } else { 40.0 };
-        service_mark(p, sv, Rect::new(x + 12.0, r.y + 11.0, 16.0, 16.0));
+        let tw = if label { wide(p, sv) } else { 40.0 };
+        if folded && x + tw > r.x + r.w - 10.0 {
+            (x, top) = (r.x + 10.0, top + line);
+        }
+        service_mark(p, sv, Rect::new(x + 12.0, top + 11.0, 16.0, 16.0));
         if label {
-            p.text(x + 34.0, r.y + 24.0, Style { colour: if on { TEXT } else { GREY }, ..TAB }, sv.name());
+            p.text(x + 34.0, top + 24.0, Style { colour: if on { TEXT } else { GREY }, ..TAB }, sv.name());
         }
         if on {
-            p.rect(x + 8.0, r.y + bar - 3.0, tw - 16.0, 2.0, 1.0, rgb(sv.colour()));
+            p.rect(x + 8.0, top + line - 3.0, tw - 16.0, 2.0, 1.0, rgb(sv.colour()));
         }
-        hit(s, Rect::new(x, r.y, tw, bar), Target::HubService(sv));
+        hit(s, Rect::new(x, top, tw, line), Target::HubService(sv));
         x += tw;
     }
+    if folded {
+        (x, top) = (r.x - 2.0, top + line);
+    }
+    let bar = top + line - r.y;
+    p.rect(r.x, r.y + bar - 1.0, r.w, 1.0, 0.0, EDGE);
     let fx = x + if rw > 0.0 { 2.0 } else { 12.0 };
     let fw = (r.x + r.w - fx - 110.0).max(120.0);
-    let field = Rect::new(fx, r.y + 6.0, fw, bar - 12.0);
+    let field = Rect::new(fx, top + 6.0, fw, line - 12.0);
     p.outlined(field.x, field.y, field.w, field.h, 4.0, DEEP, 1.0, if s.hub.focus { ACCENT } else { EDGE });
     let (shown, ink) = if s.hub.query.is_empty() && !s.hub.focus {
         (format!("Search {}", s.hub.service.title()), DARK)

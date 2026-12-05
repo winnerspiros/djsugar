@@ -25,6 +25,7 @@ pub mod lyricsovh;
 pub mod mixcloud;
 pub mod netease;
 pub mod pages;
+pub mod panik;
 pub mod qq;
 pub mod said;
 pub mod soundcloud;

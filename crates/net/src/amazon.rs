@@ -12,7 +12,8 @@ use crate::{Error, Hit, Result};
 /// Signing in to Amazon Music: its page, the site, and the cookie that is the session.
 pub const SIGN_IN: (&str, &str, &str) = ("https://music.amazon.com/forceSignIn", "music.amazon.com", "at-main");
 const SITE: &str = "https://music.amazon.com";
-const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+/// The phone browser the sign-in page is, as which the session was made.
+const AGENT: &str = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Default)]
@@ -56,11 +57,18 @@ impl Account {
             .build()
             .call();
         let v: Value = match read(sent)? {
-            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?,
+            (200..=299, body) => {
+                serde_json::from_str(&body).map_err(|_| Error::Parse("the session's page was not JSON"))?
+            }
             (s, _) => return Err(Error::Status(s)),
         };
         if v["accessToken"].as_str().is_none_or(str::is_empty) {
-            return Err(Error::Refused("Amazon Music did not accept the sign-in".into()));
+            // What the site did say of the session, without its words: for the log.
+            let known = v["customerId"].as_str().is_some_and(|id| !id.is_empty());
+            let region = v["siteRegion"].as_str().unwrap_or("?");
+            return Err(Error::Refused(format!(
+                "Amazon Music gave no pass (customer known: {known}, region {region})"
+            )));
         }
         self.lock().1 = v;
         Ok(())

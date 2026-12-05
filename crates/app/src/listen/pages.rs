@@ -7,7 +7,8 @@ use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
 use super::glass::{self, BLACK, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{BOUNCE, SNAP, key};
 use super::{
-    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LISTS, SCROLL_SEARCH, backdrop, cover, press, round, touch,
+    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH, backdrop, cover,
+    press, round, touch,
 };
 use crate::state::{LISTEN_SEARCH, State, Target};
 use crate::sugar::{fade, hit};
@@ -607,6 +608,14 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     s.row_h = ROW;
     s.library = list;
     hit(s, list, Target::Library);
+    // A fling carries the list on; at rest its place is whatever the library was last moved to.
+    let fling = &mut s.listen.scroll[SCROLL_LIBRARY];
+    fling.max = (s.shown.len() as f32 * ROW - (list.h - STRIP)).max(0.0);
+    if fling.busy() {
+        s.scroll = fling.at.max(0.0);
+    } else {
+        fling.at = s.scroll;
+    }
     let playing = s.listen_live().and_then(|d| s.listen_index(d));
     let on = s.listen_live().is_some_and(|d| s.telemetry.decks[d].playing);
     let top = list.y + STRIP;

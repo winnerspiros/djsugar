@@ -95,7 +95,7 @@ impl Ui {
         std::thread::spawn(|| sugar_net::cipher::load().ok());
         stage("state ready");
         Self {
-            painter: Painter::new(Fonts::new(FONT)),
+            painter: Painter::new(Fonts::new(FONT).with_spare(spare_font)),
             state,
             size: (1.0, 1.0),
             scale: 1.0,
@@ -1039,4 +1039,26 @@ fn core_speed(core: usize) -> String {
         khz(core, "cpuinfo_max_freq") / 1000,
         top / 1000
     )
+}
+
+/// The system's own font for the scripts the app's has none of: Japanese, Chinese, Korean.
+fn spare_font() -> Option<&'static [u8]> {
+    const PLACES: [&str; 10] = [
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSansCJKjp-Regular.otf",
+        "/system/fonts/DroidSansFallback.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "C:\\Windows\\Fonts\\YuGothR.ttc",
+        "C:\\Windows\\Fonts\\msgothic.ttc",
+    ];
+    let found = PLACES.iter().find_map(|place| Some((place, std::fs::read(place).ok()?)));
+    match &found {
+        Some((place, data)) => log::note(&format!("other scripts are drawn from {place}, {} KB", data.len() / 1024)),
+        None => log::note("no font of the system's for other scripts"),
+    }
+    found.map(|(_, data)| &*data.leak())
 }

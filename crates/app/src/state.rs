@@ -5346,6 +5346,9 @@ impl State {
             Target::Library if self.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
             }
+            Target::Library if self.view == View::Lib => {
+                self.listen.scroll[crate::listen::SCROLL_LIBRARY].drag(delta.1);
+            }
             Target::Library => self.scroll_by(-delta.1),
             Target::Pref(_) | Target::PrefsScroll => self.prefs_scroll_by(-delta.1),
             Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll_by(-delta.1),

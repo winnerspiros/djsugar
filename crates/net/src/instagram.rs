@@ -15,10 +15,12 @@ use crate::{Error, Hit, Result};
 /// Signing in to Instagram: its page, the site, and the cookie that is the session.
 pub const SIGN_IN: (&str, &str, &str) = ("https://www.instagram.com/accounts/login/", "www.instagram.com", "sessionid");
 pub const LIKED: &str = "liked";
-const API: &str = "https://www.instagram.com/api/v1";
+/// Where the music library answers: the site itself has none of it.
+const API: &str = "https://i.instagram.com/api/v1";
 /// Instagram's own site, as which it is asked.
 const APP: &str = "936619743392459";
-const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+/// The phone browser the sign-in page is, as which the session was made.
+const AGENT: &str = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Default)]
@@ -45,15 +47,20 @@ impl Account {
         *self.cookies.lock().unwrap_or_else(PoisonError::into_inner) = cookies.trim().to_owned();
     }
 
-    /// Takes the sign-in page's cookies; the account's name.
+    /// Takes the sign-in page's cookies; the account's name, where Instagram tells it.
     pub fn sign_in(&self, cookies: &str) -> Result<String> {
+        if !cookies.split(';').any(|p| p.trim().strip_prefix("sessionid=").is_some_and(|id| !id.is_empty())) {
+            return Err(Error::Refused("Instagram gave no session".into()));
+        }
         self.restore(cookies);
         match self.ask("accounts/current_user/?edit=true", None) {
             Ok(v) => Ok(v["user"]["username"].as_str().unwrap_or_default().to_owned()),
-            Err(e) => {
+            Err(Error::Refused(why)) => {
                 self.sign_out();
-                Err(e)
+                Err(Error::Refused(why))
             }
+            // The name is not what the session is for.
+            Err(_) => Ok(String::new()),
         }
     }
 
@@ -72,6 +79,7 @@ impl Account {
             ("X-CSRFToken", csrf),
             ("X-Requested-With", "XMLHttpRequest"),
             ("Referer", "https://www.instagram.com/"),
+            ("Origin", "https://www.instagram.com"),
         ];
         let sent = match form {
             Some(form) => {
@@ -91,9 +99,22 @@ impl Account {
                 ask.config().timeout_global(Some(TIMEOUT)).build().call()
             }
         };
+        let told = |body: &str| {
+            let v: Value = serde_json::from_str(body).unwrap_or_default();
+            v["message"].as_str().filter(|m| !m.is_empty()).map(str::to_owned)
+        };
         match read(sent)? {
-            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
-            (401 | 403, _) => Err(Error::Refused("Instagram no longer takes this sign-in. Sign in again".into())),
+            (200..=299, body) => {
+                let v: Value = serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?;
+                match v["status"].as_str() {
+                    Some("fail") => Err(Error::Refused(told(&body).unwrap_or_else(|| "Instagram refused".into()))),
+                    _ => Ok(v),
+                }
+            }
+            (401 | 403, body) => {
+                let why = told(&body).unwrap_or_default();
+                Err(Error::Refused(format!("Instagram no longer takes this sign-in. Sign in again ({why})")))
+            }
             (s, _) => Err(Error::Status(s)),
         }
     }

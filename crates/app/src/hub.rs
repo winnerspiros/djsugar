@@ -55,10 +55,11 @@ pub enum Service {
     Instagram,
     AmazonMusic,
     Audiomack,
+    Panik,
 }
 
 impl Service {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::YouTube,
         Self::SoundCloud,
         Self::Spotify,
@@ -70,6 +71,7 @@ impl Service {
         Self::Vk,
         Self::Instagram,
         Self::Audiomack,
+        Self::Panik,
         Self::Mixcloud,
         Self::Bandcamp,
         Self::Audius,
@@ -95,6 +97,7 @@ impl Service {
             Self::Instagram => "INSTAGRAM",
             Self::AmazonMusic => "AMAZON MUSIC",
             Self::Audiomack => "AUDIOMACK",
+            Self::Panik => "PANIK",
         }
     }
 
@@ -117,6 +120,7 @@ impl Service {
             Self::Instagram => "Instagram",
             Self::AmazonMusic => "Amazon Music",
             Self::Audiomack => "Audiomack",
+            Self::Panik => "Panik Records",
         }
     }
 
@@ -171,6 +175,7 @@ impl Service {
             Self::Instagram => 0xe1306c,
             Self::AmazonMusic => 0x25d1da,
             Self::Audiomack => 0xffa200,
+            Self::Panik => 0xe30613,
         }
     }
 }
@@ -219,6 +224,7 @@ struct Clients {
     amazon: sugar_net::amazon::Account,
     amazon_file: PathBuf,
     audiomack: sugar_net::audiomack::Audiomack,
+    panik: sugar_net::panik::Panik,
     /// Where a sign-in page leaves its answer.
     answer: PathBuf,
 }
@@ -246,6 +252,7 @@ impl Clients {
                 self.amazon.search(q).map(|hits| Page { hits, more: None })
             }
             Service::Audiomack => self.audiomack.search(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Panik => self.panik.search(q, more).map(|(hits, more)| Page { hits, more }),
             // Unsigned, VK shows what it shows anyone of what was asked for, then the catalogue's.
             Service::Vk => {
                 let mut page = catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })?;
@@ -301,6 +308,7 @@ impl Clients {
             Service::Bandcamp => self.bandcamp.fetch(id, dir, progress),
             Service::HearThis => self.hearthis.fetch(id, dir, progress),
             Service::Mixcloud => self.mixcloud.fetch(id, dir, progress),
+            Service::Panik => self.panik.fetch(id, dir, progress),
             // Their own sound where they give it, else the track's match.
             Service::Vk | Service::Instagram | Service::AmazonMusic | Service::Audiomack => {
                 let own = match sv {
@@ -346,17 +354,17 @@ impl Clients {
             return Some(name);
         }
         if sv == Service::Vk {
-            let name = self.vk.sign_in(cookies).ok()?;
+            let name = self.vk.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
             keep(&self.vk_file, cookies);
             return Some(name);
         }
         if sv == Service::Instagram {
-            let name = self.instagram.sign_in(cookies).ok()?;
+            let name = self.instagram.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
             keep(&self.instagram_file, cookies);
             return Some(name);
         }
         if sv == Service::AmazonMusic {
-            self.amazon.sign_in(cookies).ok()?;
+            self.amazon.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
             keep(&self.amazon_file, cookies);
             return Some(String::new());
         }
@@ -383,6 +391,11 @@ impl Clients {
     }
 }
 
+/// Notes why a service turned a sign-in down.
+fn refused(sv: Service, why: &sugar_net::Error) {
+    crate::log::note(&format!("{} turned the sign-in down: {why:?}", sv.title()));
+}
+
 /// Writes an account's file, for the user's eyes only.
 fn keep(file: &std::path::Path, text: &str) {
     if std::fs::write(file, text).is_ok() {
@@ -396,6 +409,7 @@ fn keep(file: &std::path::Path, text: &str) {
 
 /// Why a list did not come, for the DJ: Spotify's own reasons are not for reading.
 fn plain(sv: Service, e: &sugar_net::Error) -> String {
+    crate::log::note(&format!("{} did not answer a search: {e:?}", sv.title()));
     if sv == Service::Spotify { "Spotify did not answer. Try again".into() } else { e.to_string() }
 }
 
@@ -568,6 +582,7 @@ impl Hub {
                 amazon,
                 amazon_file,
                 audiomack: sugar_net::audiomack::Audiomack,
+                panik: sugar_net::panik::Panik,
                 answer: cache.with_file_name("signin_answer"),
             }),
             cache,
@@ -711,7 +726,13 @@ impl Hub {
         let stop = self.stop.clone();
         std::thread::spawn(move || {
             let r = match crate::signin::wait(&c.answer, &stop) {
-                Some(cookies) if !cookies.trim().is_empty() => c.signed(sv, &cookies).ok_or_else(String::new),
+                Some(cookies) if !cookies.trim().is_empty() => {
+                    // Which cookies came, never what they hold.
+                    let names: Vec<&str> =
+                        cookies.split(';').filter_map(|p| p.split('=').next()).map(str::trim).collect();
+                    crate::log::note(&format!("{} sign-in page left {}", sv.title(), names.join(" ")));
+                    c.signed(sv, &cookies).ok_or_else(String::new)
+                }
                 _ => Err("cancelled".to_owned()),
             };
             let _ = tx.send(Reply::Account(sv, r, signs));

@@ -244,6 +244,11 @@ impl Scroll {
         }
     }
 
+    /// Whether a finger or a glide has it, so its place is its own to say.
+    pub fn busy(&self) -> bool {
+        self.held || self.moving()
+    }
+
     pub fn moving(&self) -> bool {
         !self.held && (self.vel != 0.0 || self.at < 0.0 || self.at > self.max.max(0.0))
     }

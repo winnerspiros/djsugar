@@ -391,7 +391,13 @@ pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<E
             if e.metadata().is_ok_and(|m| m.len() < TRACK_MIN) {
                 continue;
             }
-            let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            // A name unpacked in the wrong alphabet is no name: what the file says of itself is.
+            if misread(&title)
+                && let Some(told) = djsugar_engine::tags::read(&p).filter(|t| !t.title.is_empty() && !misread(&t.title))
+            {
+                title = if told.artist.is_empty() { told.title } else { format!("{} - {}", told.artist, told.title) };
+            }
             let folder = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             out.push(Entry::new(Source::File(p.into()), &title, &folder));
         }
@@ -409,9 +415,36 @@ pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<E
     out
 }
 
+/// Whether a file's name reads as another alphabet's letters taken for Greek or Latin ones, as an archive from
+/// abroad leaves them: drawing marks, or Greek and Latin letters run together in one word.
+fn misread(name: &str) -> bool {
+    let greek = |c: char| ('\u{370}'..='\u{3ff}').contains(&c);
+    let marks = |c: char| {
+        ('\u{2500}'..='\u{259f}').contains(&c) || "\u{192}\u{201a}\u{201e}\u{2020}\u{2021}\u{2030}".contains(c)
+    };
+    let mixed = |word: &str| word.chars().any(greek) && word.chars().any(|c| c.is_ascii_alphabetic());
+    name.chars().any(marks) || name.split(|c: char| !c.is_alphabetic()).any(mixed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_in_the_wrong_alphabet_are_told_apart() {
+        for name in
+            ["\u{393}A\u{393}j\u{393}\u{3b1}", "\u{192}A\u{192}j\u{192}\u{81}", "\u{3b1}\u{2502}\u{3b2}\u{2592}"]
+        {
+            assert!(misread(name), "{name}");
+        }
+        for name in [
+            "Demy - \u{39c}\u{3cc}\u{3bd}\u{3bf} \u{39c}\u{3b9}\u{3b1} \u{39d}\u{3cd}\u{3c7}\u{3c4}\u{3b1}",
+            "Stan - Mix 2024",
+            "\u{3042}\u{6f22}",
+        ] {
+            assert!(!misread(name), "{name}");
+        }
+    }
 
     #[test]
     fn an_artist_is_found_by_credit_not_by_letters() {
