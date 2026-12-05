@@ -128,20 +128,11 @@ pub fn pane_with(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
     p.glass_with(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x05), fade(BLACK, 0x1a), k);
 }
 
-/// A button of glass, round all over: a lens that bends what is behind it, lit at its rim, with `strength` of
-/// white in it. It shares the look of the panes before it.
+/// A button of glass: a small flat pane with a fine rim and `strength` of white in it, laid with the panes
+/// before it so that it shares their look at what is behind.
 pub fn button(p: &mut Painter, (cx, cy): (f32, f32), r: f32, tint: u32, strength: u32) {
-    p.glass_with(
-        cx - r,
-        cy - r,
-        r * 2.0,
-        r * 2.0,
-        r,
-        fade(mix(tint, WHITE, 0.8), strength.min(0x60)),
-        fade(BLACK, 0x16),
-        1.0,
-    );
-    p.lens();
+    let tint = fade(mix(tint, WHITE, 0.8), strength.min(0x60));
+    p.glass_with(cx - r, cy - r, r * 2.0, r * 2.0, r, tint, fade(BLACK, 0x10), 1.0);
 }
 
 /// A bubble `z` deep (1 at the glass), out of round where its wobble has it.

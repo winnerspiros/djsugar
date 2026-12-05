@@ -148,7 +148,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     }
     if sheet {
         let y = r.y + 30.0;
-        round(p, s, (r.x + pad + 20.0, y), 20.0, 0x18, key(K_PRESS, 10), Target::ListenClose);
+        round(p, s, (r.x + pad + 20.0, y), 20.0, 0, key(K_PRESS, 10), Target::ListenClose);
         mark(p, Mark::Down, (r.x + pad + 20.0, y), 9.0, TEXT);
         centred(
             p,
@@ -156,7 +156,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             Style::new(11.0, Weight::Bold, SOFT),
             "NOW PLAYING",
         );
-        round(p, s, (r.x + r.w - pad - 20.0, y), 20.0, 0x18, key(K_PRESS, 11), Target::ListenQueue);
+        round(p, s, (r.x + r.w - pad - 20.0, y), 20.0, 0, key(K_PRESS, 11), Target::ListenQueue);
         mark(p, Mark::Queue, (r.x + r.w - pad - 20.0, y), 9.0, TEXT);
     }
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
@@ -244,8 +244,10 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let rad = if compact { 28.0 } else { 36.0 };
     let (cx, cy) = (x + w * 0.5, bar.y + if compact { 52.0 } else { 62.0 } + rad);
     let size = press(s, key(K_PRESS, 13), Target::ListenToggle);
-    // Play is a lens of glass with the song's colour in it, whiter under a finger.
-    glass::button(p, (cx, cy), rad * size, pal.lit, if s.pressed(Target::ListenToggle) { 0x30 } else { 0x14 });
+    // The marks stand bare on the page; glass shows under one only while a finger is on it.
+    if s.pressed(Target::ListenToggle) {
+        glass::button(p, (cx, cy), rad * size, WHITE, 0x1c);
+    }
     mark(
         p,
         if on { Mark::Pause } else { Mark::Play },
@@ -308,7 +310,6 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if !sheet {
         let c = (r.x + r.w - 30.0, r.y + 30.0);
         let b = Rect::new(c.0 - 22.0, c.1 - 22.0, 44.0, 44.0);
-        glass::button(p, c, 19.0, WHITE, 0x0c);
         mark(p, if s.listen_full { Mark::Shrink } else { Mark::Expand }, c, 8.0, TEXT);
         touch(s, b, Target::ListenFull);
     }

@@ -29,7 +29,7 @@ pub fn configure() {
 }
 
 /// Runs the calling thread at low priority: the utility QoS class on macOS (it may move to
-/// the efficiency cores), nice 10 on Linux, below normal on Windows. Threads it starts
+/// the efficiency cores), nice 10 on Linux and 19 on Android, below normal on Windows. Threads it starts
 /// afterwards should call it too (see [`is_low`]): macOS doesn't pass the class on to them.
 pub fn lower_priority() {
     LOW.with(|l| l.set(true));

@@ -206,7 +206,7 @@ pub fn matched(
     hit: &Hit,
     cache: &Path,
     service: &str,
-    other: &dyn Fn(&str) -> Vec<Hit>,
+    other: &(dyn Fn(&str) -> Vec<Hit> + Sync),
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
     // Matches remembered before cuts and other takes were refused are under another name, and are left behind.
@@ -226,8 +226,11 @@ pub fn matched(
                     Vec::new()
                 }
             };
-            let first = ask(&both);
-            let songs = other(&both);
+            // Both are asked at once: the match takes as long as the slower of them, not as both.
+            let (first, songs) = std::thread::scope(|scope| {
+                let songs = scope.spawn(|| other(&both));
+                (ask(&both), songs.join().unwrap_or_default())
+            });
             let best = closest(&first, hit)
                 .or_else(|| closest(&songs, hit))
                 .map(|h| h.id.clone())

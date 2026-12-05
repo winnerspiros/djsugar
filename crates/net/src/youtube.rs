@@ -3,7 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -186,13 +186,14 @@ struct Pacing {
 }
 
 /// A YouTube session: pacing, bot backoff and the visitor ID, shared by all calls.
-#[derive(Debug, Default)]
+/// A copy shares all of it, for a thread that asks on after the call that started it has what it came for.
+#[derive(Clone, Debug, Default)]
 pub struct YouTube {
-    state: Mutex<Pacing>,
+    state: Arc<Mutex<Pacing>>,
     /// The cookies of the account that asks for what nobody is given, when one is signed in.
-    account: Mutex<String>,
+    account: Arc<Mutex<String>>,
     /// Caption links from the player replies downloads were given, by video: asking again is often refused.
-    caption_links: Mutex<std::collections::HashMap<String, String>>,
+    caption_links: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -538,12 +539,16 @@ impl YouTube {
         // without the advert answers at once; still held when none does, they are taken once it would end.
         let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
         let cookies = cookies.as_str();
-        let got = std::thread::scope(|scope| {
+        // Each client is asked on a thread of its own that nobody waits for: once one's file has come, the
+        // answers still on their way are let fall.
+        let got = (|| {
             let (tx, rx) = std::sync::mpsc::channel();
             let ask = |i: usize| {
                 let (tx, (c, signed)) = (tx.clone(), asked[i]);
-                scope.spawn(move || {
-                    let _ = tx.send((i, self.answer(video, c, signed, tokens, cookies)));
+                let (me, video, tokens, cookies) =
+                    (self.clone(), video.to_owned(), tokens.cloned(), cookies.to_owned());
+                std::thread::spawn(move || {
+                    let _ = tx.send((i, me.answer(&video, c, signed, tokens.as_ref(), &cookies)));
                 });
             };
             // Two clients are asked at once, and three more each time an answer is no use: they are heard in
@@ -622,7 +627,7 @@ impl YouTube {
                 }
             }
             None
-        });
+        })();
         if let Some(r) = got {
             return r;
         }

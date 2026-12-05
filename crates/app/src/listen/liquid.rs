@@ -1,6 +1,6 @@
-//! Bubbles of glass adrift behind the player's pages, near and far. With music they rise as real ones do, big ones
-//! faster, each rocking at its own pace, and burst at the top to be blown again below. They wobble when knocked,
-//! join at the same depth, give way to a finger, split under a fast one, and answer to the phone's lean and shakes.
+//! Bubbles of glass adrift behind the player's pages, near and far, drifting nearer and further back. With music
+//! they rise, small ones faster, and burst at the top or when their time is up, a large one sooner. They join at
+//! the same depth, give way to a finger, split under a fast one, and answer to the phone's lean and shakes.
 
 use sugar_layout::Rect;
 
@@ -32,6 +32,17 @@ pub struct Bubble {
     pub squash: f32,
     /// A finger held on the page is blowing it up.
     fed: bool,
+    /// How long it has been there and how long it lasts, in seconds: a large one's skin gives sooner.
+    age: f32,
+    life: f32,
+    /// How fast it goes for its size, and how fast it drifts nearer (or, below nought, further back).
+    pace: f32,
+    sink: f32,
+}
+
+/// How large a bubble of a size is drawn `z` deep.
+fn seen_at(z: f32) -> f32 {
+    0.55 + 0.45 * z
 }
 
 /// A finger held where a bubble is to be blown: which, where it came down, for how long, and the size it bursts at.
@@ -139,7 +150,9 @@ impl Liquid {
 
     /// A bubble just blown at `at`, `z` deep: its size, and how it rocks, left to the dice.
     fn made(&mut self, at: (f32, f32), z: f32) -> Bubble {
-        let full = (12.0 + self.throw().powi(2) * 26.0) * (0.55 + 0.45 * z);
+        let full = (12.0 + self.throw().powi(2) * 26.0) * seen_at(z);
+        let life = (34.0 - full * 0.5).max(9.0) * (0.7 + self.throw() * 0.7);
+        let (speed, sink) = (0.7 + self.throw() * 0.6, (self.throw() - 0.5) * 0.09);
         let (turn, pace, reach) = (self.throw() * 6.3, 0.6 + self.throw() * 1.2, 6.0 + self.throw() * 16.0);
         Bubble {
             at,
@@ -150,8 +163,12 @@ impl Liquid {
             z,
             rock: (pace * 11.0 / full.sqrt(), reach),
             wob: turn,
-            squash: 0.12,
+            squash: 0.06,
             fed: false,
+            age: 0.0,
+            life,
+            pace: speed,
+            sink,
         }
     }
 
@@ -170,6 +187,8 @@ impl Liquid {
             // The first ones are there from the start.
             let mut first = self.made(at, z);
             (first.r, first.vel) = (first.full, (0.0, 0.0));
+            // Not all blown at once, they do not all burst at once.
+            first.age = self.throw() * first.life * 0.6;
             self.bubbles.push(first);
         }
         self.begun = true;
@@ -239,9 +258,22 @@ impl Liquid {
             }
             if kick > 0.0 {
                 let near = 0.5 + 0.5 * bub.z;
-                bub.squash = (bub.squash + kick * 0.11 * near).min(0.24);
-                bub.vel.0 += up.0 * kick * 16.0 * near;
-                bub.vel.1 += up.1 * kick * 16.0 * near;
+                bub.squash = (bub.squash + kick * 0.035 * near).min(0.1);
+                bub.vel.0 += up.0 * kick * 6.0 * near;
+                bub.vel.1 += up.1 * kick * 6.0 * near;
+            }
+            // It drifts nearer or further back, turning at the glass and at the far end, and is seen larger or
+            // smaller for it; its time up, its skin gives.
+            let was_at = seen_at(bub.z);
+            bub.z += bub.sink * dt;
+            if !(0.0..=1.0).contains(&bub.z) {
+                (bub.z, bub.sink) = (bub.z.clamp(0.0, 1.0), -bub.sink);
+            }
+            bub.full *= seen_at(bub.z) / was_at;
+            bub.age += dt;
+            if bub.age > bub.life {
+                burst.push(n);
+                continue;
             }
             bub.r += (bub.full - bub.r) * (1.0 - (-dt * 6.0).exp());
             bub.turn += dt * bub.rock.0;
@@ -252,15 +284,16 @@ impl Liquid {
             pull.0 += flow.0 * 6.0 * light;
             pull.1 += flow.1 * 6.0 * light;
             if lively {
-                // Rising, the drag holding it to a speed that grows with its size, and rocking across the way up.
-                let rise = (9.0 + bub.full * 0.8) * depth;
+                // Rising, each at a pace of its own, a large one slower than a small: it has more water to part.
+                // It rocks across the way up.
+                let rise = (46.0 - bub.full * 0.75).max(9.0) * depth * bub.pace;
                 let side = bub.turn.sin() * bub.rock.1 * bub.rock.0;
                 let want = (up.0 * rise - up.1 * side, up.1 * rise + up.0 * side);
                 pull.0 += (want.0 - bub.vel.0) * 1.5;
                 pull.1 += (want.1 - bub.vel.1) * 1.5;
                 // Slow currents in the water bear it off its line, each place and moment its own way.
-                pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 16.0 * depth;
-                pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 10.0 * depth;
+                pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 11.0 * depth;
+                pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 7.0 * depth;
                 let ahead = (bub.at.0 - b.x - b.w * 0.5) * up.0 + (bub.at.1 - b.y - b.h * 0.5) * up.1;
                 let half = (b.w * up.0).abs().max((b.h * up.1).abs()) * 0.5;
                 if ahead > half - bub.r * 0.95 {
@@ -290,8 +323,8 @@ impl Liquid {
             // A knock sets it wobbling, small ones quicker; a rising one keeps a little sway of its own.
             let knock = (bub.vel.0 - was.0).hypot(bub.vel.1 - was.1) / dt.max(1e-3);
             // Its skin is tight: a wobble rings down in a second or so, large ones a little longer.
-            let rest = if lively { 0.006 + self.music.0 * 0.03 } else { 0.0 };
-            bub.squash = (bub.squash + knock * 2.5e-5).min(0.16).max(rest) * (-dt * 110.0 / bub.full.max(20.0)).exp();
+            let rest = if lively { 0.004 + self.music.0 * 0.012 } else { 0.0 };
+            bub.squash = (bub.squash + knock * 1.2e-5).min(0.1).max(rest) * (-dt * 190.0 / bub.full.max(20.0)).exp();
             bub.wob += dt * 95.0 / bub.full.sqrt();
             bub.at.0 += bub.vel.0 * dt;
             bub.at.1 += bub.vel.1 * dt;
@@ -310,12 +343,12 @@ impl Liquid {
                     0.0
                 };
                 if into > 0.0 {
-                    *vel = -*vel * 0.62;
-                    bub.squash = (bub.squash + into * 8e-4).min(0.24);
+                    *vel = -*vel * 0.4;
+                    bub.squash = (bub.squash + into * 4e-4).min(0.14);
                 }
             }
         }
-        // Burst at the top, each is blown again at the foot somewhere along it, at another depth.
+        // Burst, each is blown again at the foot somewhere along it, at another depth.
         self.pops.retain_mut(|pop| {
             pop.2 += dt;
             pop.2 < POP
@@ -415,7 +448,7 @@ impl Liquid {
                 if same && far < reach * 0.9 && closing > 0.0 && (closing > 140.0 || p.full.hypot(q.full) > LARGE) {
                     let (n0, n1) = (dx / far, dy / far);
                     let (mp, mq) = (p.r * p.r, q.r * q.r);
-                    let give = closing * 1.7 / (mp + mq);
+                    let give = closing * 1.25 / (mp + mq);
                     self.bubbles[a].vel.0 -= n0 * give * mq;
                     self.bubbles[a].vel.1 -= n1 * give * mq;
                     self.bubbles[b].vel.0 += n0 * give * mp;
@@ -426,7 +459,7 @@ impl Liquid {
                     self.bubbles[b].at.0 += n0 * push;
                     self.bubbles[b].at.1 += n1 * push;
                     for n in [a, b] {
-                        self.bubbles[n].squash = (self.bubbles[n].squash + closing * 6e-4).min(0.24);
+                        self.bubbles[n].squash = (self.bubbles[n].squash + closing * 3e-4).min(0.14);
                     }
                     continue;
                 }
