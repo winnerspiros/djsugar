@@ -324,6 +324,8 @@ pub enum Target {
     ListenFollow,
     /// One of the records on the artist's page shown, to open its own.
     ListenAlbum(u16),
+    /// One of the albums played most, of a shelf of `listen::browse`'s numbering, to open its page.
+    ListenRecord(u8, u16),
     /// A signed-in service's liked songs, or its playlists (`true`), by its place in `Service::ALL`.
     ListenAccount(u8, bool),
     /// The bar at the side of one of the player's lists, dragged to go straight to a place in it.
@@ -5007,6 +5009,11 @@ impl State {
                 self.listen.online.open_album(usize::from(n), from);
                 self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             }
+            Some(Target::ListenRecord(shelf, n)) if !d.moved => {
+                let from = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
+                self.listen.online.open_record(shelf, usize::from(n), from);
+                self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
+            }
             Some(t @ (Target::Shelf(_) | Target::ListenAccount(..))) if !d.moved && self.view == View::Lib => {
                 self.press(t, d.start.0, d.start.1);
             }
@@ -5293,7 +5300,8 @@ impl State {
             | Target::ListenPick(_)
             | Target::ListenOnline(..)
             | Target::ListenWho(..)
-            | Target::ListenAlbum(_) => {
+            | Target::ListenAlbum(_)
+            | Target::ListenRecord(..) => {
                 let n = self.listen_list();
                 self.listen.scroll[n].drag(delta.1);
             }

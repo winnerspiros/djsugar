@@ -404,7 +404,7 @@ impl<'w> Renderer<'w> {
         for (n, [q, p, g]) in painter.spans().enumerate() {
             if let Some((panes, clear)) = painter.sheet(n) {
                 drop(pass);
-                self.glass.blur(encoder, clear);
+                self.glass.blur(encoder, &painter.panes()[panes.start as usize..panes.end as usize], clear);
                 pass = open(encoder, onto, wgpu::LoadOp::Load);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 self.glass.draw(&mut pass, panes, clear);

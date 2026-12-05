@@ -89,6 +89,20 @@ fn outline(p: vec2<f32>, i: Out) -> f32 {
 }
 
 
+// The light on a lens of half size `half` rounded by `r`: a spot toward the light, and a thin arc where it leaves
+// low on the far side. On a long lens both follow its length.
+fn glint(p: vec2<f32>, half: vec2<f32>, r: f32, light: vec2<f32>) -> f32 {
+    if r <= 0.0 {
+        return 0.0;
+    }
+    let along = max(half - vec2(r), vec2(0.0));
+    let q = (p - clamp(p, -along, along)) / r;
+    let spot = q - light * 0.5;
+    let far = max(dot(normalize(q + vec2(0.0001)), -light), 0.0);
+    let ring = length(q) - 0.76;
+    return exp(-dot(spot, spot) / 0.05) * 0.2 + exp(-ring * ring / 0.012) * far * far * far * 0.16;
+}
+
 fn seen(px: vec2<f32>, view: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(behind, samp, clamp(px / view, vec2(0.0), vec2(1.0)), 0.0).rgb;
 }
@@ -115,40 +129,37 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let u = 1.0 - depth;
     let bevel = 1.0 - sqrt(max(1.0 - u * u, 0.0));
     let here = i.pos.xy;
-    // Flat glass: what is behind is barely bent at the edge, and softened all over as through a frosted sheet.
-    let bend = -n * i.shape.z * bevel * 0.3;
-    var c = seen(here + bend, i.view) * 0.2;
-    for (var k = 0; k < 8; k++) {
-        let turn = f32(k) * 0.7854 + 0.39;
-        let far = select(4.0, 9.0, k % 2 == 1);
-        c += seen(here + bend + vec2(cos(turn), sin(turn)) * far, i.view) * 0.1;
-    }
+    // What is behind is bent toward the middle where the glass curves down to its rim, red a little less than
+    // blue, as a prism parts them.
+    let bend = -n * i.shape.z * bevel;
+    var c = vec3(seen(here + bend * 0.86, i.view).r, seen(here + bend, i.view).g, seen(here + bend * 1.14, i.view).b);
     // Glass deepens the colours it lets through, then takes its own.
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));
     c = mix(c, i.tint.rgb, i.tint.a);
-    // Clear glass: what is behind comes through a little brighter, with no milk of the glass's own.
-    c = c * 1.08 + 0.007;
+    c = c * 1.04 + 0.012;
     // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
-    let spill = exp(-depth * 3.0) * 0.05;
+    let spill = exp(-depth * 3.0) * 0.22;
     let out_there = seen(here + n * curve * 0.9, i.view);
     let og = dot(out_there, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, max(mix(vec3(og), out_there, 1.5), vec3(0.0)), spill);
     // The light: full along the rim that faces it, half where it leaves the glass on the far side. The rim is a
-    // fine bright line just inside the outline with next to no glow behind it, over a faint dark band that takes
-    // the colour of what is behind the body, so the edge reads as glass turning, not a drawn line.
+    // fine bright line just inside the outline with a soft falloff behind it, so the edge reads as glass turning,
+    // not a drawn line.
     let light = normalize(vec2(-0.55, -0.83));
     let facing = dot(n, light);
     let sd = -d;
-    let band = exp(-max(sd - 0.4, 0.0) * max(sd - 0.4, 0.0) / 0.5);
-    c = mix(c, seen(here - n * curve, i.view) * 0.55, band * 0.1 * (0.5 + 0.5 * facing));
-    let rim = 0.9 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.1 * exp(-sd / 1.6);
-    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.6 + pow(max(-facing, 0.0), 2.5) * 0.3 + 0.16);
+    let rim = 0.75 * exp(-(sd - 0.7) * (sd - 0.7) / 0.6) + 0.25 * exp(-sd / 2.6);
+    let lit = rim * (pow(max(facing, 0.0), 1.5) * 0.8 + pow(max(-facing, 0.0), 2.5) * 0.42 + 0.17);
     // Light focused through the body gathers inside the far edge.
-    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.012);
+    c += vec3(exp(-depth * 4.0) * pow(max(-facing, 0.0), 1.2) * 0.07);
     // A sheen across the curve, and the body a little darker where it turns away.
-    let sheen = bevel * (0.5 + 0.5 * facing) * 0.012;
-    c = c * (1.0 - bevel * 0.025 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
+    let sheen = bevel * (0.5 + 0.5 * facing) * 0.1;
+    c = c * (1.0 - bevel * 0.06 * (0.5 - 0.5 * facing)) + vec3(lit + sheen);
+    // Round all over, it is a lens: the light sits on it as a spot, and gathers again low on the far side.
+    if curve >= i.shape.x {
+        c += vec3(glint(i.local, i.half, i.shape.x, light));
+    }
     let a = cover * there;
     return vec4(c * a, a + dark * (1.0 - a));
 }

@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use sugar_net::Hit;
-use sugar_net::catalog::{self, Album, Artist, ArtistPage};
+use sugar_net::catalog::{self, Album, Artist, ArtistPage, Chart};
 
 use crate::hub::{Search, Service};
 use crate::state::Art;
@@ -24,8 +24,10 @@ const LONGEST: u32 = 20 * 60;
 
 #[derive(Debug)]
 enum Got {
-    Chart(Vec<Hit>, Vec<Artist>),
-    Local((String, Vec<Hit>, Vec<Hit>)),
+    Chart(Chart, Vec<Artist>),
+    Local((String, Chart, Vec<Hit>)),
+    /// Songs picked for one who plays the artists named.
+    Picks(Vec<String>, Vec<Hit>),
     Artists(String, Vec<Artist>),
     /// For the words, a page from each source asked: which, and the page or nothing when it failed.
     Songs(String, Vec<(usize, Option<crate::hub::Page>)>),
@@ -87,11 +89,13 @@ pub struct Online {
     wanted: Sender<String>,
     /// The pictures had, by address; nothing for one still on its way or not to be had.
     art: HashMap<String, Option<Art>>,
-    pub chart: (Vec<Hit>, Vec<Artist>),
+    pub chart: (Chart, Vec<Artist>),
     charted: bool,
     /// Where the phone is, what is played most there, and what of that came out lately.
-    pub local: (String, Vec<Hit>, Vec<Hit>),
+    pub local: (String, Chart, Vec<Hit>),
     local_asked: bool,
+    /// Songs picked for the listener from what is streamed, and the artists they were picked for.
+    pub picks: (Vec<String>, Vec<Hit>),
     pub found: Found,
     search: Option<Search>,
     /// The pages opened, the one shown last.
@@ -140,6 +144,7 @@ impl Default for Online {
             charted: false,
             local: Default::default(),
             local_asked: false,
+            picks: Default::default(),
             found: Found::default(),
             search: None,
             pages: Vec::new(),
@@ -151,6 +156,12 @@ impl Default for Online {
 }
 
 /// The artists followed, as their file keeps them: a line each of number, picture and name.
+/// A song by its title and who made it, as one name to tell it by.
+pub fn named(title: &str, artist: &str) -> String {
+    let first = crate::library::credits(artist).next().unwrap_or_default();
+    format!("{}\n{}", crate::library::fold(title), crate::library::fold(first))
+}
+
 fn read(text: &str) -> Vec<Artist> {
     text.lines()
         .filter_map(|l| {
@@ -184,13 +195,16 @@ impl Online {
             match got {
                 Got::Chart(songs, artists) => {
                     // Nothing came: asked again the next time the page is shown.
-                    self.charted = !songs.is_empty() || !artists.is_empty();
+                    self.charted = !songs.songs.is_empty() || !artists.is_empty();
                     self.chart = (songs, artists);
                 }
                 Got::Local(local) => {
-                    self.local_asked = !local.1.is_empty();
+                    self.local_asked = !local.1.songs.is_empty();
                     self.local = local;
                 }
+                // Nothing came: what was picked before stays.
+                Got::Picks(_, songs) if songs.is_empty() => {}
+                Got::Picks(seeds, songs) => self.picks = (seeds, songs),
                 Got::Artists(words, artists) if words == self.found.words => self.found.artists = artists,
                 Got::Songs(words, pages) if words == self.found.words => self.dealt(pages),
                 Got::Artists(..) | Got::Songs(..) => {}
@@ -251,6 +265,44 @@ impl Online {
         if !std::mem::replace(&mut self.local_asked, true) {
             self.ask(|| Got::Local(catalog::local_chart().unwrap_or_default()));
         }
+    }
+
+    /// Asks for songs picked for one who plays `artists`, unless those shown were picked for them; `owned` gives
+    /// the songs the library has, each as [`named`], which are not ones to pick.
+    pub fn pick(&mut self, artists: Vec<String>, owned: impl FnOnce() -> std::collections::HashSet<String>) {
+        if artists.is_empty() || self.picks.0 == artists {
+            return;
+        }
+        let owned = owned();
+        self.ask(move || {
+            let mut songs = catalog::picks(&artists, 36);
+            songs.retain(|h| !owned.contains(&named(&h.title, &h.artist)));
+            Got::Picks(artists, songs)
+        });
+    }
+
+    /// The albums of a shelf of [`super::browse`]'s numbering: those played most in the country, or anywhere.
+    pub fn records(&self, shelf: u8) -> &[Album] {
+        match shelf {
+            super::browse::LOCAL => &self.local.1.albums,
+            super::browse::CHART => &self.chart.0.albums,
+            _ => &[],
+        }
+    }
+
+    /// Opens the page of the album `n` of a shelf's.
+    pub fn open_record(&mut self, shelf: u8, n: usize, from: f32) {
+        let Some(album) = self.records(shelf).get(n).cloned() else { return };
+        let who = Artist { name: album.artist.clone(), ..Artist::default() };
+        let service = catalog::of_apple(&album.id).then_some(Service::AppleMusic);
+        let page = Page { who, album: Some(album), loading: true, service, ..Page::default() };
+        let key = page.key();
+        let (id, art) = page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())).unwrap_or_default();
+        self.over(page, from);
+        self.ask(move || {
+            let top = catalog::album_songs(&id, &art).ok();
+            Got::Page(key, top.map(|top| ArtistPage { top, ..ArtistPage::default() }))
+        });
     }
 
     /// Searches every service for `words`, unless they are what was last searched for.
@@ -372,8 +424,9 @@ impl Online {
     /// The songs of a shelf of [`super::browse`]'s numbering.
     pub fn songs(&self, shelf: u8) -> &[Hit] {
         match shelf {
-            super::browse::CHART => &self.chart.0,
-            super::browse::LOCAL => &self.local.1,
+            super::browse::CHART => &self.chart.0.songs,
+            super::browse::LOCAL => &self.local.1.songs,
+            super::browse::PICKS => &self.picks.1,
             super::browse::NEW => &self.local.2,
             super::browse::FOUND => &self.found.songs,
             super::browse::PAGE => self.page().map_or(&[], |p| &p.top),

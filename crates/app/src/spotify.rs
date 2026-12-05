@@ -80,13 +80,46 @@ fn named(h: &Hit, title: &str) -> bool {
     !title.is_empty() && bare(&h.title).contains(&title)
 }
 
+/// A name's words, in small letters.
+fn parts(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// Whether a hit's name has one of `marks` among its words and the track's has not.
+fn marked(h: &Hit, title: &str, marks: &[&str]) -> bool {
+    let (theirs, ours) = (parts(&h.title), parts(title));
+    marks.iter().any(|m| theirs.iter().any(|w| w == m) && !ours.iter().any(|w| w == m))
+}
+
 /// Whether a hit says it is another take of a song than the track is: a remix, a live one, a cover.
 fn another_take(h: &Hit, title: &str) -> bool {
-    const TAKES: [&str; 10] =
-        ["remix", "live", "cover", "karaoke", "instrumental", "spedup", "slowed", "nightcore", "8d", "unreleased"];
-    let (theirs, ours) = (bare(&h.title), bare(title));
-    TAKES.iter().any(|t| theirs.contains(t) && !ours.contains(t))
+    const TAKES: [&str; 11] =
+        ["remix", "live", "cover", "karaoke", "instrumental", "sped", "spedup", "slowed", "nightcore", "8d", "mashup"];
+    marked(h, title, &TAKES) || a_cut(h, title)
 }
+
+/// Whether a hit says it is a piece of a song shown before the song is out, which is never the song: a snippet,
+/// a preview, one not yet released.
+fn a_cut(h: &Hit, title: &str) -> bool {
+    const CUTS: [&str; 12] = [
+        "unreleased",
+        "snippet",
+        "preview",
+        "teaser",
+        "trailer",
+        "leak",
+        "leaked",
+        "shorts",
+        "ακυκλοφόρητο",
+        "ακυκλοφορητο",
+        "απόσπασμα",
+        "προσεχώς",
+    ];
+    marked(h, title, &CUTS)
+}
+
+/// A song shorter than this, with nothing to tell how long it should run, is taken for a cut of one.
+const SHORTEST: u32 = 60;
 
 /// Whether a name is written in letters other than Latin ones.
 fn foreign(name: &str) -> bool {
@@ -100,23 +133,28 @@ fn may_be(h: &Hit, title: &str) -> bool {
 }
 
 /// The YouTube hit that is the track: one that runs as long and may be it, by the track's name before any
-/// other and not another take of it if that can be helped. None when there is none such.
+/// other; never another take of it nor a cut of it, which are other sounds under its name. None when there is
+/// none such.
 fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
-    let same = || found.iter().filter(|h| same_length(h, track.seconds) && may_be(h, &track.title));
-    same()
-        .find(|h| named(h, &track.title) && !another_take(h, &track.title))
-        .or_else(|| same().find(|h| !another_take(h, &track.title)))
-        .or_else(|| same().next())
+    let same = || {
+        let fits = |h: &&Hit| same_length(h, track.seconds) && may_be(h, &track.title);
+        found.iter().filter(fits).filter(|h| !another_take(h, &track.title))
+    };
+    same().find(|h| named(h, &track.title)).or_else(|| same().next())
 }
 
-/// The hit to take when none runs as long as the track: of those with its name the nearest in length, another
-/// take passed over while there is anything else. None when none has its name or all are cuts of it.
+/// The hit to take when none runs as long as the track: of those with its name the nearest in length. None when
+/// none has its name, or all are other takes or cuts of it.
 fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
-    // One much shorter than the track is a cut of it, shown ahead of the song: never the song.
-    let whole = |h: &&Hit| track.seconds == 0 || h.seconds == 0 || h.seconds * 3 >= track.seconds * 2;
-    let own = || found.iter().filter(|h| named(h, &track.title)).filter(whole);
-    let near = |h: &&Hit| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 };
-    own().filter(|h| !another_take(h, &track.title)).min_by_key(near).or_else(|| own().min_by_key(near))
+    // One much shorter than the track is a cut of it, shown ahead of the song: never the song. With no length
+    // to go by, one under a minute is.
+    let whole = |h: &&Hit| match (track.seconds, h.seconds) {
+        (_, 0) => true,
+        (0, theirs) => theirs >= SHORTEST,
+        (ours, theirs) => theirs * 3 >= ours * 2,
+    };
+    let own = found.iter().filter(|h| named(h, &track.title) && !another_take(h, &track.title)).filter(whole);
+    own.min_by_key(|h| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 })
 }
 
 static ACCOUNT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -171,7 +209,8 @@ pub fn matched(
     other: &dyn Fn(&str) -> Vec<Hit>,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
-    let known = cache.join(format!("{}-{}.song.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
+    // Matches remembered before cuts and other takes were refused are under another name, and are left behind.
+    let known = cache.join(format!("{}-{}.match.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
     let video = match std::fs::read_to_string(&known) {
         Ok(video) => video,
         Err(_) => {
@@ -248,8 +287,33 @@ mod tests {
         assert_eq!(id(nearest(&found, &track(90))).as_deref(), Some("audio"), "by its name, the nearest in length");
         assert_eq!(id(nearest(&found, &track(0))).as_deref(), Some("audio"));
         assert!(nearest(&found[..1], &track(90)).is_none(), "another song is never taken");
-        assert_eq!(id(nearest(&found[1..2], &track(90))).as_deref(), Some("remix"));
+        assert!(nearest(&found[1..2], &track(90)).is_none(), "another's remix is not the song");
+        assert!(closest(&found[1..2], &track(201)).is_none());
         assert!(nearest(&[], &track(200)).is_none());
         assert!(nearest(&found[2..3], &track(400)).is_none(), "half as long, it is a cut of the song");
+    }
+
+    #[test]
+    fn a_piece_shown_before_a_song_is_out_is_not_the_song() {
+        let hit =
+            |id: &str, title: &str, seconds| Hit { id: id.into(), title: title.into(), seconds, ..Hit::default() };
+        // What YouTube had two days after the song came out: two pieces of it and another's remix.
+        let found = [
+            hit("a", "Ivan Greko x Light - kako duo (unreleased)", 26),
+            hit("b", "KAKO DUO - Ivan Greko X Light (Remix by Capimo)", 126),
+            hit("c", "Light X Ivan Greko - Kako Duo (Ακυκλοφόρητο)", 26),
+        ];
+        for seconds in [126, 0] {
+            let track = hit("", "KAKO DUO", seconds);
+            assert!(closest(&found, &track).is_none() && nearest(&found, &track).is_none(), "{seconds}");
+        }
+        // The song itself, once it is there, is taken; so is one named for what it is.
+        let whole = [hit("d", "Ivan Greko & Light - KAKO DUO (Official Audio)", 127)];
+        assert_eq!(closest(&whole, &hit("", "KAKO DUO", 126)).map(|h| &*h.id), Some("d"));
+        let live = [hit("e", "Believe (Live at the Lyceum)", 240), hit("f", "Alive and Delivered", 200)];
+        assert_eq!(closest(&live, &hit("", "Believe (Live at the Lyceum)", 240)).map(|h| &*h.id), Some("e"));
+        assert!(!another_take(&live[1], "Alive and Delivered"));
+        // With no length to go by, a piece under a minute is not taken either.
+        assert!(nearest(&[hit("g", "Kako Duo", 31)], &hit("", "KAKO DUO", 0)).is_none());
     }
 }

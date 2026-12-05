@@ -21,6 +21,8 @@ pub const FOLLOWED: u8 = 3;
 /// What is played most in the phone's country, and what of it is new.
 pub const LOCAL: u8 = 4;
 pub const NEW: u8 = 5;
+/// Songs picked for the listener from what is streamed.
+pub const PICKS: u8 = 6;
 
 /// A shelf to draw: which, how many of it at most, and between which heights it is seen and touched.
 #[derive(Clone, Copy)]
@@ -192,6 +194,33 @@ fn records(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, singles: bool)
         p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &a.title);
         let year = a.date.get(..4).unwrap_or_default();
         p.text_in(cell.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), year);
+        if shelf.reaches(cell) {
+            touch(s, cell, t);
+        }
+    }
+    r.y + all.len().div_ceil(across) as f32 * (tall + gap)
+}
+
+/// The albums played most, of the country's shelf or the world's, as covers over their names and makers in rows
+/// from `r`'s top. Returns where they end.
+pub fn albums(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
+    let gap = 12.0;
+    let (across, side) = cells(r.w, 150.0, gap, 6);
+    let tall = side + 44.0;
+    let most = (shelf.most / across).max(1) * across;
+    let all: Vec<Album> = s.listen.online.records(shelf.of).iter().take(most).cloned().collect();
+    for (n, a) in all.iter().enumerate() {
+        let cell =
+            Rect::new(r.x + (n % across) as f32 * (side + gap), r.y + (n / across) as f32 * (tall + gap), side, tall);
+        if !shelf.shows(cell) {
+            continue;
+        }
+        let t = Target::ListenRecord(shelf.of, n as u16);
+        let k = key(K_WHO, 1200 + u32::from(shelf.of) * 64 + n as u32);
+        let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
+        picture(p, s, &a.art, glass::scaled(Rect::new(cell.x, cell.y, side, side), size), 16.0, &a.title);
+        p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &a.title);
+        p.text_in(cell.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &a.artist);
         if shelf.reaches(cell) {
             touch(s, cell, t);
         }

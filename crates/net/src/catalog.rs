@@ -125,6 +125,8 @@ pub struct Album {
     pub date: String,
     /// Whether it is a single or an EP rather than an album.
     pub single: bool,
+    /// Who made it, where a list of records by many says; an artist's own page does not.
+    pub artist: String,
 }
 
 fn album(a: &Value) -> Option<Album> {
@@ -134,6 +136,7 @@ fn album(a: &Value) -> Option<Album> {
         art: a["cover_big"].as_str().unwrap_or_default().to_owned(),
         date: a["release_date"].as_str().unwrap_or_default().to_owned(),
         single: matches!(a["record_type"].as_str(), Some("single" | "ep")),
+        artist: a["artist"]["name"].as_str().unwrap_or_default().to_owned(),
     })
 }
 
@@ -151,40 +154,107 @@ fn listed<T>(v: &Value, one: fn(&Value) -> Option<T>) -> Vec<T> {
     v["data"].as_array().map(|all| all.iter().filter_map(one).collect()).unwrap_or_default()
 }
 
-/// What is played most right now: the songs, and those who are.
-pub fn chart() -> Result<(Vec<Hit>, Vec<Artist>)> {
-    let v = get("https://api.deezer.com/chart/0?limit=24")?;
-    Ok((listed(&v["tracks"], deezer), listed(&v["artists"], artist)))
+/// What is played most: songs, and the records most played. A record with several songs among them stands for
+/// those songs, so a new album takes one place and leaves the rest to other songs.
+#[derive(Clone, Debug, Default)]
+pub struct Chart {
+    pub songs: Vec<Hit>,
+    pub albums: Vec<Album>,
 }
 
-/// What is played most where the phone is, by Apple Music's count there: the country's name, its songs most
-/// played, and those of them out lately (the last 60 days), the newest first.
-pub fn local_chart() -> Result<(String, Vec<Hit>, Vec<Hit>)> {
+/// How many of a record's songs are played most before the record stands for them.
+const FOLD: usize = 3;
+/// How many songs and records a chart shows at most.
+const SHOWN: usize = 30;
+
+/// Leaves out the songs of records that have [`FOLD`] or more among `songs` (each with its record's ID) and are
+/// among `albums`; those records come first among the albums, in the order their songs were played.
+fn folded(songs: Vec<(String, Hit)>, mut albums: Vec<Album>) -> Chart {
+    let mut full: Vec<&str> = Vec::new();
+    for (id, _) in &songs {
+        let many = songs.iter().filter(|s| s.0 == *id).count() >= FOLD;
+        if many && !id.is_empty() && !full.contains(&id.as_str()) && albums.iter().any(|a| a.id == *id) {
+            full.push(id);
+        }
+    }
+    let place = |a: &Album| full.iter().position(|id| *id == a.id).unwrap_or(usize::MAX);
+    albums.sort_by_key(place);
+    let songs = songs.iter().filter(|s| !full.contains(&s.0.as_str())).map(|s| s.1.clone()).take(SHOWN).collect();
+    albums.truncate(SHOWN);
+    Chart { songs, albums }
+}
+
+/// What is played most right now: the songs and albums, and those who are.
+pub fn chart() -> Result<(Chart, Vec<Artist>)> {
+    let v = get("https://api.deezer.com/chart/0?limit=50")?;
+    let tracks = v["tracks"]["data"].as_array().cloned().unwrap_or_default();
+    let songs = tracks.iter().filter_map(|t| Some((t["album"]["id"].as_u64()?.to_string(), deezer(t)?))).collect();
+    let albums = listed(&v["albums"], album).into_iter().filter(|a| !a.single).collect();
+    let mut artists = listed(&v["artists"], artist);
+    artists.truncate(24);
+    Ok((folded(songs, albums), artists))
+}
+
+/// What Apple Music has under a record's or a song's number in a country: its name, length and the rest.
+fn looked_up(ids: &[&str], country: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    // A request names so many at most.
+    for some in ids.chunks(150) {
+        let url = format!("https://itunes.apple.com/lookup?id={}&country={country}&limit=200", some.join(","));
+        if let Ok(v) = get(&url) {
+            out.extend(v["results"].as_array().cloned().unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// What is played most where the phone is, by Apple Music's count there: the country's name, its songs and
+/// albums most played, and those of the songs out lately (the last 60 days), the newest first.
+pub fn local_chart() -> Result<(String, Chart, Vec<Hit>)> {
     // Deezer says where a request comes from.
     let here = get("https://api.deezer.com/infos")?;
     let code = here["country_iso"].as_str().unwrap_or("US").to_lowercase();
     let name = here["country"].as_str().unwrap_or_default().to_owned();
-    let v = get(&format!("https://rss.marketingtools.apple.com/api/v2/{code}/music/most-played/100/songs.json"))?;
-    let all = v["feed"]["results"].as_array().cloned().unwrap_or_default();
+    let feed = |what: &str| -> Result<Vec<Value>> {
+        let v = get(&format!("https://rss.marketingtools.apple.com/api/v2/{code}/music/most-played/{what}.json"))?;
+        Ok(v["feed"]["results"].as_array().cloned().unwrap_or_default())
+    };
+    let all = feed("100/songs")?;
+    // The feed says neither how long a song runs nor which record it is on; the catalogue does, for all at once.
+    let ids: Vec<&str> = all.iter().filter_map(|t| t["id"].as_str()).collect();
+    let known = looked_up(&ids, &code);
+    let of = |id: &str| known.iter().find(|k| k["trackId"].as_u64().is_some_and(|n| n.to_string() == id));
     let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
     let mut top = Vec::new();
     let mut new: Vec<(u64, Hit)> = Vec::new();
     for t in &all {
-        let Some(hit) = feed_song(t) else { continue };
+        let Some(mut hit) = feed_song(t) else { continue };
+        let more = of(&hit.id);
+        hit.seconds = more.map_or(0, |k| (k["trackTimeMillis"].as_u64().unwrap_or(0) / 1000) as u32);
+        // A single is a record of one song, or of a song and its other takes: never one to stand for its songs.
+        let record = more
+            .filter(|k| k["trackCount"].as_u64().unwrap_or(0) > FOLD as u64)
+            .and_then(|k| k["collectionId"].as_u64())
+            .map(|n| format!("{APPLE}{code}:{n}"))
+            .unwrap_or_default();
         if let Some(day) = t["releaseDate"].as_str().and_then(day_of)
             && today.saturating_sub(day) <= NEW_DAYS
         {
             new.push((day, hit.clone()));
         }
-        top.push(hit);
+        top.push((record, hit));
     }
     new.sort_by_key(|n| std::cmp::Reverse(n.0));
-    top.truncate(30);
-    Ok((name, top, new.into_iter().map(|(_, h)| h).take(30).collect()))
+    // The albums are a list of their own, and may fail to come without the songs failing.
+    let albums = feed("50/albums").unwrap_or_default().iter().filter_map(|a| feed_album(a, &code)).collect();
+    Ok((name, folded(top, albums), new.into_iter().map(|(_, h)| h).take(SHOWN).collect()))
 }
 
 /// How recent a song is to count as new.
 const NEW_DAYS: u64 = 60;
+/// What an Apple Music record's ID begins with, to tell it from one of Deezer's; the country whose shop has it
+/// and its number there follow, as `apple:gr:123`.
+const APPLE: &str = "apple:";
 
 fn feed_song(t: &Value) -> Option<Hit> {
     Some(Hit {
@@ -194,6 +264,57 @@ fn feed_song(t: &Value) -> Option<Hit> {
         seconds: 0,
         art: t["artworkUrl100"].as_str().unwrap_or_default().replace("100x100", "600x600"),
     })
+}
+
+fn feed_album(a: &Value, country: &str) -> Option<Album> {
+    let title = a["name"].as_str()?;
+    // Apple lists a single as a record of its own, named for it.
+    if title.ends_with(" - Single") {
+        return None;
+    }
+    Some(Album {
+        id: format!("{APPLE}{country}:{}", a["id"].as_str()?),
+        title: title.trim_end_matches(" - EP").to_owned(),
+        art: a["artworkUrl100"].as_str().unwrap_or_default().replace("100x100", "600x600"),
+        date: a["releaseDate"].as_str().unwrap_or_default().to_owned(),
+        single: false,
+        artist: a["artistName"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// Whether a record is one of Apple Music's, whose songs are got as that service's.
+pub fn of_apple(album: &str) -> bool {
+    album.starts_with(APPLE)
+}
+
+/// Songs for a listener who plays `artists` (the most played first): what Deezer plays after each of them, dealt
+/// out in turn, no more than two by anyone.
+pub fn picks(artists: &[String], want: usize) -> Vec<Hit> {
+    let mut each: Vec<std::vec::IntoIter<Hit>> = Vec::new();
+    for name in artists {
+        let found = get(&format!("https://api.deezer.com/search/artist?q={}&limit=3", encode(name)));
+        let all = found.map(|v| listed(&v, artist)).unwrap_or_default();
+        let who = all.iter().find(|a| a.name.eq_ignore_ascii_case(name)).or(all.first());
+        let Some(who) = who else { continue };
+        let radio = get(&format!("https://api.deezer.com/artist/{}/radio?limit=40", who.id));
+        each.push(radio.map(|v| listed(&v, deezer)).unwrap_or_default().into_iter());
+    }
+    let mut out: Vec<Hit> = Vec::new();
+    loop {
+        let before = out.len();
+        for hits in &mut each {
+            let fresh = hits.find(|h| {
+                let by = out.iter().filter(|o| o.artist.eq_ignore_ascii_case(&h.artist)).count();
+                by < 2 && !out.iter().any(|o| o.id == h.id || o.title.eq_ignore_ascii_case(&h.title))
+            });
+            out.extend(fresh);
+        }
+        if out.len() == before || out.len() >= want {
+            break;
+        }
+    }
+    out.truncate(want);
+    out
 }
 
 /// The days since 1970 of a `yyyy-mm-dd` date.
@@ -277,7 +398,15 @@ pub fn artist_page(id: &str) -> Result<ArtistPage> {
 
 /// The songs on an album, in order, each with the album's cover `art`.
 pub fn album_songs(id: &str, art: &str) -> Result<Vec<Hit>> {
-    let mut songs = listed(&get(&format!("https://api.deezer.com/album/{id}/tracks?limit=200"))?, deezer);
+    let mut songs = match id.strip_prefix(APPLE) {
+        Some(id) => {
+            let (country, id) = id.split_once(':').ok_or(Error::Parse("no country"))?;
+            let v = get(&format!("https://itunes.apple.com/lookup?id={id}&entity=song&country={country}&limit=200"))?;
+            let all = v["results"].as_array().cloned().unwrap_or_default();
+            all.iter().filter(|t| t["wrapperType"].as_str() == Some("track")).filter_map(apple).collect()
+        }
+        None => listed(&get(&format!("https://api.deezer.com/album/{id}/tracks?limit=200"))?, deezer),
+    };
     for s in &mut songs {
         if s.art.is_empty() {
             s.art = art.to_owned();
@@ -346,6 +475,28 @@ mod tests {
     }
 
     #[test]
+    fn a_record_with_many_songs_played_stands_for_them() {
+        let song = |id: &str, of: &str| (of.to_owned(), Hit { id: id.into(), ..Hit::default() });
+        let record = |id: &str| Album { id: id.into(), ..Album::default() };
+        let songs = vec![song("1", "a"), song("2", "b"), song("3", "a"), song("4", ""), song("5", "a"), song("6", "c")];
+        let songs = songs.into_iter().chain([song("7", "c"), song("8", "c")]).collect();
+        // "c" has three songs too, but is not among the albums: its songs stay.
+        let chart = folded(songs, vec![record("b"), record("a")]);
+        assert_eq!(chart.songs.iter().map(|h| &*h.id).collect::<Vec<_>>(), ["2", "4", "6", "7", "8"]);
+        assert_eq!(chart.albums.iter().map(|a| &*a.id).collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    #[test]
+    fn apple_names_singles_as_records() {
+        let a =
+            |name: &str| serde_json::json!({"id": "9", "name": name, "artistName": "Who", "releaseDate": "2026-12-03"});
+        assert!(feed_album(&a("KAKO DUO - Single"), "gr").is_none());
+        let ep = feed_album(&a("Nights - EP"), "gr").unwrap();
+        assert_eq!((ep.id.as_str(), ep.title.as_str(), ep.artist.as_str()), ("apple:gr:9", "Nights", "Who"));
+        assert!(of_apple(&ep.id) && !of_apple("1156649081"));
+    }
+
+    #[test]
     fn reads_tracks() {
         let d = json!({"id": 7, "title": "T", "duration": 200, "artist": {"name": "A"}, "album": {"cover_big": "u"}});
         assert_eq!(deezer(&d).map(|h| (h.id, h.seconds)), Some(("7".into(), 200)));
@@ -362,5 +513,22 @@ mod tests {
         for which in [Which::Deezer, Which::Apple] {
             assert!(!search(which, "mazonakis ores mikres", None).unwrap().hits.is_empty());
         }
+    }
+
+    #[test]
+    #[ignore = "network: talks to Deezer and Apple"]
+    fn live_charts_and_picks() {
+        let (world, artists) = chart().unwrap();
+        assert!(!world.songs.is_empty() && !world.albums.is_empty() && !artists.is_empty());
+        let (country, local, _) = local_chart().unwrap();
+        assert!(!country.is_empty() && !local.songs.is_empty() && !local.albums.is_empty());
+        assert!(local.songs.iter().any(|h| h.seconds > 0), "the catalogue tells how long the songs run");
+        for album in [&world.albums[0], &local.albums[0]] {
+            let songs = album_songs(&album.id, &album.art).unwrap();
+            assert!(!songs.is_empty() && !album.artist.is_empty(), "{album:?}");
+        }
+        let picked = picks(&["Daft Punk".into(), "Moloko".into()], 12);
+        assert_eq!(picked.len(), 12);
+        println!("{country}: {} songs, {} albums; picked {:?}", local.songs.len(), local.albums.len(), picked[0]);
     }
 }

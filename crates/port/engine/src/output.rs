@@ -331,6 +331,8 @@ struct Meter {
     hint: crate::hint::Hint,
     window: f64,
     overload_left: f64,
+    /// Whether the thread that calls back was put first in line yet.
+    first: bool,
 }
 
 impl Meter {
@@ -343,12 +345,17 @@ impl Meter {
             window: HEALTH_WINDOW,
             overload_left: 0.0,
             hint: crate::hint::Hint::default(),
+            first: false,
         }
     }
 
     /// After a callback that started at `start` and rendered `period`
     /// seconds of audio.
     fn measure(&mut self, start: Instant, period: f64) {
+        if !self.first {
+            self.first = true;
+            crate::background::raise_priority();
+        }
         let now = Instant::now();
         let took = now.duration_since(start);
         let used = took.as_secs_f64() / period;

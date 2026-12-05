@@ -101,6 +101,9 @@ pub struct Player {
     /// The songs picked for the listener, and what they were picked for: the library's size, the song last
     /// played, the day and how many.
     suggested: ((usize, u32, u64, usize), Vec<u32>),
+    /// What songs were last asked to be picked from what is streamed for, and when: the library's size, the song
+    /// last played and how many are followed.
+    picked_for: Option<((usize, u32, usize), std::time::Instant)>,
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
@@ -160,6 +163,7 @@ impl Default for Player {
             covers: Covers::default(),
             artists: (usize::MAX, Vec::new()),
             suggested: ((usize::MAX, 0, 0, 0), Vec::new()),
+            picked_for: None,
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
             bubble_tint: WHITE,
@@ -627,10 +631,11 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         glass::pane(p, over, 22.0, pal.glow, 1.0);
     }
     glass::pane(p, nav, nav.h * 0.5, pal.deep, 1.0);
-    bar(p, s, nav, tab, pal);
+    // The strip first: its buttons are glass laid with the panes, and the bar's lens is looked through by itself.
     if strip {
         mini(p, s, over, live, pal);
     }
+    bar(p, s, nav, tab, pal);
 }
 
 /// The bar at the side of list `n` that shows where in it the page is, while it moves and a little after; held,
@@ -653,7 +658,7 @@ fn bar_of(p: &mut Painter, s: &mut State, n: usize, foot: f32) {
     touch(s, Rect::new(area.x + area.w - 34.0, top, 34.0, h), t);
 }
 
-/// The bar of pages: glass, the open page under a drop of light that slides to wherever it is sent.
+/// The bar of pages: glass, the open page under a lens that slides to wherever it is sent.
 fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     const PAGES: [(&str, Mark, u8); 4] = [
         ("Home", Mark::Home, LISTEN_HOME),
@@ -663,8 +668,8 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     ];
     let w = (r.w - 12.0) / PAGES.len() as f32;
     let at = PAGES.iter().position(|pg| pg.2 == tab).unwrap_or(0);
-    // Held, the drop follows the finger and lifts off the bar into a clear lens, larger than the bar is high; let
-    // go, it sinks back into a tinted knob over its page.
+    // Held, the lens follows the finger and lifts off the bar, larger than the bar is high; let go, it settles
+    // over its page.
     let held = s.tab_held();
     let home = held.map_or(r.x + 6.0 + at as f32 * w, |f| (f - w * 0.5).clamp(r.x + 6.0, r.x + r.w - 6.0 - w));
     let x = s.listen.springs.px(key(K_NAV, 0), home, SETTLE);
@@ -679,9 +684,6 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let (cx, cy) = (x + w * 0.5, r.y + r.h * 0.5 - lift * 3.0);
     let (dw, dh) = (w * sw, (r.h - 8.0) * sh);
     let drop = Rect::new(cx - dw * 0.5, cy - dh * 0.5, dw, dh);
-    // At rest the open page lies under a slip of clear glass, told by its fine rim.
-    let knob = Rect::new(x + 2.0, r.y + 5.0, w - 4.0, r.h - 10.0);
-    glass::film(p, knob, knob.h * 0.5, 0x24, 1.0 - go);
     let lit = mix(pal.lit, WHITE, 0.45);
     for (n, (label, m, t)) in PAGES.into_iter().enumerate() {
         let b = Rect::new(r.x + 6.0 + n as f32 * w, r.y, w, r.h);
@@ -690,18 +692,16 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
         let near = ((1.0 - off) * 2.0).clamp(0.0, 1.0);
         let k = press(s, key(K_PRESS, 100 + n as u32), Target::ListenTab(t));
         let ink = mix(SOFT, lit, near);
-        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k, ink);
+        mark(p, m, (b.x + b.w * 0.5, b.y + 24.0), 10.5 * k * (1.0 + 0.1 * near), ink);
         let st = Style::new(11.5, if near > 0.5 { Weight::Bold } else { Weight::Semibold }, ink);
         crate::theme::centred(p, Rect::new(b.x, b.y + 39.0, b.w, 17.0), st, label);
         touch(s, b, Target::ListenTab(t));
     }
-    // Under way or lifted, the knob is a drop of clear glass over the pages, which are seen bent through it.
-    if go > 0.01 {
-        let shade = fade(glass::BLACK, (go * 44.0) as u32);
-        p.glass(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(WHITE, 0x08), shade, go);
-        p.clear(go);
-        glass::film(p, drop, drop.h * 0.5, (go * 28.0) as u32, go);
-    }
+    // The open page lies under a lens of clear glass, lit at its rim, that bends the page's mark and name; under
+    // way or lifted it swells and bends them more.
+    let shade = fade(glass::BLACK, 14 + (go * 34.0) as u32);
+    p.glass(drop.x, drop.y, drop.w, drop.h, drop.h * 0.5, fade(pal.lit, 0x10), shade, 1.0);
+    p.clear(0.55 + 0.45 * go);
 }
 
 /// The song playing in a strip of glass: its cover, its names, play and the next. Touched, its page opens.
@@ -755,14 +755,11 @@ fn press(s: &mut State, k: u64, t: Target) -> f32 {
     s.listen.springs.from(k, 1.0, to, SNAP, 0.001)
 }
 
-/// A round button of thin glass, `strength` of it there when not pressed, giving under a finger.
+/// A round button of glass, `strength` of white in it and more under a finger, giving when pressed.
 fn round(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), rad: f32, strength: u32, k: u64, t: Target) -> f32 {
     let size = press(s, k, t);
     let strength = if s.pressed(t) { strength + 0x1c } else { strength };
-    let rr = rad * size;
-    if strength > 0 {
-        glass::film(p, Rect::new(cx - rr, cy - rr, rr * 2.0, rr * 2.0), rr, strength, 1.0);
-    }
+    glass::button(p, (cx, cy), rad * size, WHITE, 0x06 + strength / 2);
     touch(s, Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0), t);
     size
 }

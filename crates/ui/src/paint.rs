@@ -197,12 +197,24 @@ impl Painter {
     /// another share one look at what is behind them. `tint`'s alpha is how much of its own colour the glass has.
     #[allow(clippy::too_many_arguments)]
     pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32, shade: u32, there: f32) {
+        let bare = self.layers.last() == Some(&self.counts());
+        self.pane(bare, [x, y, w, h], radius, tint, shade, there);
+    }
+
+    /// A pane of glass laid with the frosted ones last asked for, under what was drawn since: it shares their
+    /// look at what is behind them, so a page's buttons cost one look between them. For glass that nothing drawn
+    /// since lies behind; with no such panes to join it is a pane like any other.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_with(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32, shade: u32, there: f32) {
+        self.pane(true, [x, y, w, h], radius, tint, shade, there);
+    }
+
+    fn pane(&mut self, join: bool, [x, y, w, h]: [f32; 4], radius: f32, tint: u32, shade: u32, there: f32) {
         let s = self.scale;
         let n = self.panes.len() as u32;
-        let bare = self.layers.last() == Some(&self.counts());
         let layers = self.layers.len();
         match self.sheets.last_mut() {
-            Some((layer, panes, false)) if bare && *layer == layers => panes.end = n + 1,
+            Some((layer, panes, false)) if join && *layer == layers => panes.end = n + 1,
             _ => {
                 self.layer();
                 self.sheets.push((self.layers.len(), n..n + 1, false));
@@ -482,6 +494,22 @@ mod tests {
     #[test]
     fn quad_is_48_bytes() {
         assert_eq!(size_of::<Quad>(), 48);
+    }
+
+    #[test]
+    fn glass_laid_with_the_last_shares_its_sheet() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.begin(1.0);
+        p.glass(0.0, 0.0, 10.0, 10.0, 2.0, 0, 0, 1.0);
+        p.rect(0.0, 0.0, 4.0, 4.0, 0.0, 0);
+        p.glass_with(20.0, 0.0, 10.0, 10.0, 2.0, 0, 0, 1.0);
+        assert_eq!(p.sheet(1), Some((0..2, false)));
+        // A clear pane is looked through by itself, and what comes after it starts anew.
+        p.glass(0.0, 0.0, 10.0, 10.0, 2.0, 0, 0, 1.0);
+        p.clear(1.0);
+        p.glass_with(20.0, 0.0, 10.0, 10.0, 2.0, 0, 0, 1.0);
+        assert_eq!(p.sheet(2), Some((2..3, true)));
+        assert_eq!(p.sheet(3), Some((3..4, false)));
     }
 
     #[test]

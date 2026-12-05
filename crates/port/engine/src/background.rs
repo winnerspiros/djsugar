@@ -38,12 +38,12 @@ pub fn lower_priority() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    // SAFETY: as above; on Linux the nice value belongs to each thread.
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
-    }
+    #[cfg(target_os = "linux")]
+    nice(10);
+    // On a phone the cores are few and their clocks sink with heat: such work is let run only when the audio and
+    // the screen leave a core free.
+    #[cfg(target_os = "android")]
+    nice(19);
     #[cfg(windows)]
     // SAFETY: as above.
     unsafe {
@@ -52,6 +52,24 @@ pub fn lower_priority() {
         };
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
+}
+
+/// Sets the calling thread's nice value; on Linux it belongs to each thread.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn nice(value: libc::c_int) {
+    // SAFETY: only changes the calling thread's scheduling; refused, the thread stays as it was.
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, value);
+    }
+}
+
+/// Puts the calling thread first in line, for the thread that fills the sound card's buffer: the phone's own
+/// path calls back on a thread like any other, which other work would take the core from for buffers at a time.
+/// Elsewhere the system already runs that thread ahead of the rest.
+pub fn raise_priority() {
+    #[cfg(target_os = "android")]
+    nice(-19);
 }
 
 /// Whether the calling thread was put at low priority with

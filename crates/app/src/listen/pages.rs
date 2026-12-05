@@ -102,6 +102,54 @@ pub fn suggest(artists: &[&str], history: &[u32], seed: u64, want: usize) -> Vec
     out
 }
 
+/// Whom the listener plays: the artists of the songs last played, those heard most first, then those followed;
+/// with nothing played yet, the artists the library has most of. `want` of them at most.
+pub fn tastes(artists: &[&str], history: &[u32], followed: &[String], most: &[String], want: usize) -> Vec<String> {
+    let mut heard: Vec<(String, String, usize, usize)> = Vec::new();
+    for (at, a) in history.iter().take(40).filter_map(|&i| artists.get(i as usize)).enumerate() {
+        let Some(who) = crate::library::credits(a).next().filter(|w| !w.trim().is_empty()) else { continue };
+        let folded = crate::library::fold(who);
+        match heard.iter_mut().find(|h| h.0 == folded) {
+            Some(h) => h.2 += 1,
+            None => heard.push((folded, who.trim().to_owned(), 1, at)),
+        }
+    }
+    heard.sort_by_key(|h| (std::cmp::Reverse(h.2), h.3));
+    let mut out: Vec<String> = Vec::new();
+    for name in heard.into_iter().map(|h| h.1).chain(followed.iter().cloned()).chain(most.iter().cloned()) {
+        if out.len() == want {
+            break;
+        }
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Asks for songs picked for the listener from what is streamed, when whom they play has changed.
+fn pick_streamed(s: &mut State) {
+    let of = (s.entries.len(), s.history.first().copied().unwrap_or(u32::MAX), s.listen.online.follows.len());
+    // Asked again for the same only when nothing came, as with no network, and a while has passed.
+    let came = !s.listen.online.songs(browse::PICKS).is_empty();
+    if s.listen.picked_for.is_some_and(|(was, at)| was == of && (came || at.elapsed().as_secs() < 120)) {
+        return;
+    }
+    s.listen.picked_for = Some((of, std::time::Instant::now()));
+    let most: Vec<String> = artists(s)
+        .iter()
+        .filter_map(|&(i, k, _)| {
+            let e = s.entries.get(i as usize)?;
+            crate::library::credits(&e.artist).nth(usize::from(k)).map(str::to_owned)
+        })
+        .collect();
+    let all: Vec<&str> = s.entries.iter().map(|e| &*e.artist).collect();
+    let followed: Vec<String> = s.listen.online.follows.iter().map(|a| a.name.clone()).collect();
+    let seeds = tastes(&all, &s.history, &followed, &most, 5);
+    let entries = &s.entries;
+    s.listen.online.pick(seeds, || entries.iter().map(|e| super::online::named(&e.title, &e.artist)).collect());
+}
+
 /// What [`suggest`] picks today, picked again only when the library, the song last played or the day changes.
 fn suggested(s: &mut State, want: usize) -> Vec<u32> {
     let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
@@ -172,7 +220,10 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             dial.push(i);
         }
     }
-    let picks = suggested(s, cols * 2);
+    // Picked for the listener from what is streamed, by whom they play; the library's own only until those come.
+    pick_streamed(s);
+    let streamed = !s.listen.online.songs(browse::PICKS).is_empty();
+    let picks = if streamed { Vec::new() } else { suggested(s, cols * 2) };
     let side = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     let mut names = Vec::with_capacity(dial.len() + picks.len());
     for (from, name, tiles) in [(0, "Jump back in", &dial), (64, "Picked for you", &picks)] {
@@ -200,22 +251,44 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     s.listen.online.chart();
     s.hub.warm();
     let shelf = Shelf { of: FOLLOWED, most: 16, seen: (r.y, r.y + r.h), low: r.y + r.h - foot };
+    if streamed {
+        y = browse::head(p, x, y, "Picked for you");
+        y = browse::tiles(p, s, Rect::new(x, y, w, 0.0), Shelf { of: browse::PICKS, most: 14, ..shelf }) + 10.0;
+    }
     let country = &s.listen.online.local.0;
     let local = if country.is_empty() { "Trending near you".to_string() } else { format!("Trending in {country}") };
+    let near = if country.is_empty() { "near you".to_string() } else { format!("in {country}") };
+    // Each shelf: of which, its name, and whether it holds songs, albums or artists.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Holds {
+        Songs,
+        Albums,
+        Artists,
+    }
     let shelves = [
-        (FOLLOWED, "Following".to_string(), false),
-        (browse::LOCAL, local, true),
-        (browse::NEW, "New releases".to_string(), true),
-        (CHART, "Trending worldwide".to_string(), true),
-        (CHART, "Popular artists".to_string(), false),
+        (FOLLOWED, "Following".to_string(), Holds::Artists),
+        (browse::LOCAL, local, Holds::Songs),
+        (browse::LOCAL, format!("Top albums {near}"), Holds::Albums),
+        (browse::NEW, "New releases".to_string(), Holds::Songs),
+        (CHART, "Trending worldwide".to_string(), Holds::Songs),
+        (CHART, "Top albums worldwide".to_string(), Holds::Albums),
+        (CHART, "Popular artists".to_string(), Holds::Artists),
     ];
-    for (of, name, songs) in shelves {
-        let shelf = Shelf { of, most: if songs { 12 } else { shelf.most }, ..shelf };
-        let any = if songs { !s.listen.online.songs(of).is_empty() } else { !s.listen.online.artists(of).is_empty() };
+    for (of, name, holds) in shelves {
+        let online = &s.listen.online;
+        let any = match holds {
+            Holds::Songs => !online.songs(of).is_empty(),
+            Holds::Albums => !online.records(of).is_empty(),
+            Holds::Artists => !online.artists(of).is_empty(),
+        };
         if any {
             y = browse::head(p, x, y, &name);
             let at = Rect::new(x, y, w, 0.0);
-            y = if songs { browse::tiles(p, s, at, shelf) } else { browse::avatars(p, s, at, shelf) } + 10.0;
+            y = match holds {
+                Holds::Songs => browse::tiles(p, s, at, Shelf { of, most: 14, ..shelf }),
+                Holds::Albums => browse::albums(p, s, at, Shelf { of, most: 8, ..shelf }),
+                Holds::Artists => browse::avatars(p, s, at, Shelf { of, ..shelf }),
+            } + 10.0;
         }
     }
     if !artists(s).is_empty() {

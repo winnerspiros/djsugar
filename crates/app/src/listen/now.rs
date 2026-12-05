@@ -244,11 +244,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let rad = if compact { 28.0 } else { 36.0 };
     let (cx, cy) = (x + w * 0.5, bar.y + if compact { 52.0 } else { 62.0 } + rad);
     let size = press(s, key(K_PRESS, 13), Target::ListenToggle);
-    // The marks stand bare on the page; glass shows under one only while a finger is on it.
-    let rr = rad * size;
-    if s.pressed(Target::ListenToggle) {
-        glass::film(p, Rect::new(cx - rr, cy - rr, rr * 2.0, rr * 2.0), rr, 0x1c, 1.0);
-    }
+    // Play is a lens of glass with the song's colour in it, whiter under a finger.
+    glass::button(p, (cx, cy), rad * size, pal.lit, if s.pressed(Target::ListenToggle) { 0x30 } else { 0x14 });
     mark(
         p,
         if on { Mark::Pause } else { Mark::Play },
@@ -267,8 +264,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let ph = if compact { 44.0 } else { 52.0 };
     let pw = w.min(340.0);
     let pill = Rect::new(x + (w - pw) * 0.5, cy + rad + if compact { 12.0 } else { 22.0 }, pw, ph);
-    glass::pane(p, pill, ph * 0.5, pal.glow, 1.0);
-    glass::film(p, pill, ph * 0.5, 0x1a, 1.0);
+    glass::pane_with(p, pill, ph * 0.5, pal.glow, 1.0);
     let liked = s.listen_liked();
     let mut seg = vec![
         (Mark::Shuffle, s.listen.shuffle.is_some(), pal.lit, Target::ListenShuffle),
@@ -312,7 +308,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if !sheet {
         let c = (r.x + r.w - 30.0, r.y + 30.0);
         let b = Rect::new(c.0 - 22.0, c.1 - 22.0, 44.0, 44.0);
-        glass::film(p, Rect::new(c.0 - 19.0, c.1 - 19.0, 38.0, 38.0), 19.0, 0x14, 1.0);
+        glass::button(p, c, 19.0, WHITE, 0x0c);
         mark(p, if s.listen_full { Mark::Shrink } else { Mark::Expand }, c, 8.0, TEXT);
         touch(s, b, Target::ListenFull);
     }
@@ -759,7 +755,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         mark(p, m, c, 9.0 * size, if lit { pal.lit } else { SOFT });
     }
     let close = Rect::new(x0 + cap + 10.0, cy, ch, ch);
-    glass::pane(p, close, ch * 0.5, pal.glow, 1.0);
+    glass::pane_with(p, close, ch * 0.5, pal.glow, 1.0);
     let c = (close.x + ch * 0.5, close.y + ch * 0.5);
     let size = round(p, s, c, 22.0, 0, key(K_PRESS, 34), Target::ListenQueue);
     mark(p, Mark::Close, c, 8.5 * size, TEXT);

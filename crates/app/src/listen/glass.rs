@@ -123,6 +123,27 @@ pub fn pane(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
     p.glass(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x05), fade(BLACK, 0x1a), k);
 }
 
+/// A pane as [`pane`], laid with the panes before it under what was drawn since (see `Painter::glass_with`).
+pub fn pane_with(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
+    p.glass_with(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x05), fade(BLACK, 0x1a), k);
+}
+
+/// A button of glass, round all over: a lens that bends what is behind it, lit at its rim, with `strength` of
+/// white in it. It shares the look of the panes before it.
+pub fn button(p: &mut Painter, (cx, cy): (f32, f32), r: f32, tint: u32, strength: u32) {
+    p.glass_with(
+        cx - r,
+        cy - r,
+        r * 2.0,
+        r * 2.0,
+        r,
+        fade(mix(tint, WHITE, 0.8), strength.min(0x60)),
+        fade(BLACK, 0x16),
+        1.0,
+    );
+    p.lens();
+}
+
 /// A bubble `z` deep (1 at the glass), out of round where its wobble has it.
 #[derive(Clone, Copy, Debug)]
 pub struct Bead {

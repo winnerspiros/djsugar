@@ -30,6 +30,34 @@ struct Behind {
     halved: Vec<Sheet>,
 }
 
+/// How far beyond its edge a pane looks: its bend, and the width of the frost.
+const REACH: f32 = 40.0;
+
+/// The part of a window of `size` that `panes` look at, as x, y, width and height in whole pixels.
+fn looked_at(panes: &[Pane], (w, h): (u32, u32)) -> [u32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0.0f32, 0.0f32);
+    for p in panes {
+        let reach = REACH + p.bend;
+        // A pane's drops lie outside its own edge.
+        let drops = p.drops.iter().filter(|d| d[2] > 0.0);
+        let boxes = drops.map(|d| [d[0] - d[2], d[1] - d[2], d[2] * 2.0, d[2] * 2.0]).chain([p.rect]);
+        for [x, y, pw, ph] in boxes {
+            (x0, y0) = (x0.min(x - reach), y0.min(y - reach));
+            (x1, y1) = (x1.max(x + pw + reach), y1.max(y + ph + reach));
+        }
+    }
+    let (x0, y0) = ((x0.max(0.0) as u32).min(w), (y0.max(0.0) as u32).min(h));
+    let (x1, y1) = ((x1.max(0.0).ceil() as u32).min(w), (y1.max(0.0).ceil() as u32).min(h));
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+/// `part` of the window, in the pixels of a picture halved `times` and of `size`, a few more taken on each side.
+fn halved([x, y, w, h]: [u32; 4], times: u32, size: (u32, u32)) -> [u32; 4] {
+    let (x0, y0) = ((x >> times).saturating_sub(2), (y >> times).saturating_sub(2));
+    let (x1, y1) = ((((x + w) >> times) + 3).min(size.0), (((y + h) >> times) + 3).min(size.1));
+    [x0.min(size.0), y0.min(size.1), x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
 #[derive(Debug)]
 pub(crate) struct Glass {
     format: wgpu::TextureFormat,
@@ -178,7 +206,14 @@ impl Glass {
         self.behind = None;
     }
 
-    fn fill(encoder: &mut wgpu::CommandEncoder, to: &wgpu::TextureView, with: &wgpu::RenderPipeline, of: &Sheet) {
+    /// Fills the part `within` of `to` (all of it when none is given) with what `of` shows there.
+    fn fill(
+        encoder: &mut wgpu::CommandEncoder,
+        to: &wgpu::TextureView,
+        with: &wgpu::RenderPipeline,
+        of: &Sheet,
+        within: Option<[u32; 4]>,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -192,24 +227,33 @@ impl Glass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some([x, y, w, h]) = within {
+            if w == 0 || h == 0 {
+                return;
+            }
+            pass.set_scissor_rect(x, y, w, h);
+        }
         pass.set_pipeline(with);
         pass.set_bind_group(0, &of.seen, &[]);
         pass.draw(0..3, 0..1);
     }
 
-    /// Blurs the scene as drawn so far, between two passes over it; for clear panes it is only copied.
-    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder, clear: bool) {
+    /// Blurs the scene as drawn so far, between two passes over it; for clear panes it is only copied. Only the
+    /// part `panes` look at is worked on: a bar of glass at the foot of the page costs a bar's worth, not a page's.
+    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder, panes: &[Pane], clear: bool) {
         let Some(b) = &self.behind else { return };
+        let seen = looked_at(panes, b.size);
         if clear {
-            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene);
+            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, Some(seen));
         }
+        let part = |n: usize| Some(halved(seen, n as u32 + 1, (b.size.0 >> (n + 1), b.size.1 >> (n + 1))));
         let mut from = &b.scene;
-        for to in &b.halved {
-            Self::fill(encoder, &to.view, &self.down, from);
+        for (n, to) in b.halved.iter().enumerate() {
+            Self::fill(encoder, &to.view, &self.down, from, part(n));
             from = to;
         }
         for n in (SEEN..HALVES - 1).rev() {
-            Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1]);
+            Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1], part(n));
         }
     }
 
@@ -225,7 +269,32 @@ impl Glass {
     /// Copies the finished scene to the screen.
     pub(crate) fn show(&self, encoder: &mut wgpu::CommandEncoder, screen: &wgpu::TextureView) {
         if let Some(b) = &self.behind {
-            Self::fill(encoder, screen, &self.copy, &b.scene);
+            Self::fill(encoder, screen, &self.copy, &b.scene, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(rect: [f32; 4]) -> Pane {
+        Pane { rect, radius: 20.0, there: 1.0, bend: 16.0, curve: 10.0, tint: 0, shade: 0, drops: [[0.0; 4]; 2] }
+    }
+
+    #[test]
+    fn a_bar_of_glass_is_blurred_as_a_bar() {
+        let seen = looked_at(&[pane([100.0, 1800.0, 800.0, 120.0])], (1080, 2400));
+        assert_eq!(seen, [44, 1744, 912, 232]);
+        // Halved, it still covers what the pane looks at, and stays within the picture.
+        let [x, y, w, h] = halved(seen, 2, (270, 600));
+        assert!(x * 4 <= 44 && (x + w) * 4 >= 44 + 912 && y * 4 <= 1744 && (y + h) * 4 >= 1744 + 232);
+        assert!(x + w <= 270 && y + h <= 600);
+    }
+
+    #[test]
+    fn glass_at_the_edge_stays_on_the_page() {
+        assert_eq!(looked_at(&[pane([-30.0, 2300.0, 1200.0, 200.0])], (1080, 2400)), [0, 2244, 1080, 156]);
+        assert_eq!(looked_at(&[], (1080, 2400))[2..], [0, 0]);
     }
 }
