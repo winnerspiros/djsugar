@@ -2071,35 +2071,66 @@ PioneerDDJFLX4.SMART_FADER_MAX_LOW_CUT = 1.0; // 1.0 = full kill at the edge
 // Pure: EQ LOW gains (0..1, 1 = unity) for [Channel1] and [Channel2] for a
 // crossfader position xf in -1..1 (-1 = left deck full, 1 = right deck full).
 PioneerDDJFLX4.smartFaderLowGains = function(xf) {
+    // Manual: deck 1's LOW goes from its knob to minimum while the crossfader
+    // moves from 1/3 to 2/3 of the way right; deck 2's mirrors it.
     const x = Math.max(-1, Math.min(1, xf));
+    const t = Math.max(0, Math.min(1, (x + 1 / 3) * 1.5));
     const cut = PioneerDDJFLX4.SMART_FADER_MAX_LOW_CUT;
-    const left = 1 - cut * Math.max(0, x);   // leaving the left deck when x > 0
-    const right = 1 - cut * Math.max(0, -x); // leaving the right deck when x < 0
-    return {ch1: left, ch2: right};
+    return {ch1: 1 - cut * t, ch2: 1 - cut * (1 - t)};
 };
 
 PioneerDDJFLX4._smartFader = PioneerDDJFLX4._smartFader || {enabled: false};
 
+// A deck's tempo with its tempo fader at zero.
+PioneerDDJFLX4._baseBpm = function(group) {
+    const speed = 1 + engine.getValue(group, "rate") * engine.getValue(group, "rateRange") * engine.getValue(group, "rate_dir");
+    return speed > 0 ? engine.getValue(group, "bpm") / speed : 0;
+};
+
 PioneerDDJFLX4.smartFaderApply = function() {
-    if (!PioneerDDJFLX4._smartFader.enabled) { return; }
-    const xf = engine.getValue("[Master]", "crossfader");
+    const sf = PioneerDDJFLX4._smartFader;
+    if (!sf.enabled) { return; }
+    const xf = Math.max(-1, Math.min(1, engine.getValue("[Master]", "crossfader")));
     const g = PioneerDDJFLX4.smartFaderLowGains(xf);
-    engine.setParameter(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]"), "parameter1", g.ch1);
-    engine.setParameter(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]"), "parameter1", g.ch2);
+    const eq1 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]");
+    const eq2 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]");
+    // Gains, scaled from where the LOW knobs were when Smart Fader came on.
+    engine.setValue(eq1, "parameter1", sf.low[0] * g.ch1);
+    engine.setValue(eq2, "parameter1", sf.low[1] * g.ch2);
+    // Tempo: the audible deck's own BPM at each edge, blended between, set
+    // on the leading deck; sync keeps the other in time and phase.
+    const lead = xf <= 0 ? "[Channel1]" : "[Channel2]";
+    const other = lead === "[Channel1]" ? "[Channel2]" : "[Channel1]";
+    engine.setValue(lead, "sync_leader", 2);
+    const w = (xf + 1) / 2;
+    const target = sf.bpm[0] * (1 - w) + sf.bpm[1] * w;
+    const base = PioneerDDJFLX4._baseBpm(lead);
+    const range = engine.getValue(lead, "rateRange") * engine.getValue(lead, "rate_dir");
+    if (base > 0 && target > 0 && range !== 0) {
+        engine.setValue(lead, "rate", Math.max(-1, Math.min(1, (target / base - 1) / range)));
+    }
+    engine.setValue(other, "sync_enabled", 1);
 };
 
 PioneerDDJFLX4.smartFaderPress = function(_ch, _control, value, _status, _group) {
     if (value !== 0x7F) { return; } // only on press
-    const on = !PioneerDDJFLX4._smartFader.enabled;
-    PioneerDDJFLX4._smartFader.enabled = on;
+    const sf = PioneerDDJFLX4._smartFader;
+    const on = !sf.enabled;
+    const eq1 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]");
+    const eq2 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]");
     if (on) {
+        sf.low = [engine.getValue(eq1, "parameter1"), engine.getValue(eq2, "parameter1")];
+        sf.bpm = [PioneerDDJFLX4._baseBpm("[Channel1]"), PioneerDDJFLX4._baseBpm("[Channel2]")];
+        sf.rate = [engine.getValue("[Channel1]", "rate"), engine.getValue("[Channel2]", "rate")];
         engine.setValue("[Channel1]", "sync_enabled", 1);
         engine.setValue("[Channel2]", "sync_enabled", 1);
+        sf.enabled = true;
         PioneerDDJFLX4.smartFaderApply();
     } else {
-        // Restore full EQ LOW on both decks
-        engine.setParameter(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]"), "parameter1", 1.0);
-        engine.setParameter(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]"), "parameter1", 1.0);
+        sf.enabled = false;
+        // Back to the LOW knobs as they were; the decks keep the tempo they mixed at.
+        engine.setValue(eq1, "parameter1", sf.low[0]);
+        engine.setValue(eq2, "parameter1", sf.low[1]);
     }
     PioneerDDJFLX4.setLed(0x96, 0x01, on);
 };
@@ -3111,13 +3142,13 @@ PioneerDDJFLX4.padModeKeyPressed = function(_channel, _control, value, _status, 
     } else if (_control === 0x6D) {
         PioneerDDJFLX4.padMode[ch] = PioneerDDJFLX4.PADMODE.BEATLOOP;
     } else if (_control === 0x22) {
-        // SHIFT + SAMPLER: stems (Rekordbox uses this combo for Key Shift; this
-        // mapping keeps Key Shift on its own button, 0x6F)
-        PioneerDDJFLX4.padMode[ch] = PioneerDDJFLX4._deckShiftActive(ch)
-            ? PioneerDDJFLX4.PADMODE.STEMS
-            : PioneerDDJFLX4.PADMODE.SAMPLER;
+        PioneerDDJFLX4.padMode[ch] = PioneerDDJFLX4.PADMODE.SAMPLER;
     } else if (_control === 0x6F) {
-        PioneerDDJFLX4.padMode[ch] = PioneerDDJFLX4.PADMODE.KEYSHIFT;
+        // SHIFT + SAMPLER (the hardware sends 0x6F for it): stems; pressed
+        // again while in stems, Key Shift.
+        PioneerDDJFLX4.padMode[ch] = PioneerDDJFLX4.padMode[ch] === PioneerDDJFLX4.PADMODE.STEMS
+            ? PioneerDDJFLX4.PADMODE.KEYSHIFT
+            : PioneerDDJFLX4.PADMODE.STEMS;
     } else {
         return;
     }
@@ -3200,11 +3231,8 @@ PioneerDDJFLX4.samplerPadPressed = function(_channel, _control, value, _status, 
         }
 
         // short press Verhalten wie gehabt
-        if (engine.getValue(group, "track_loaded")) {
-            engine.setValue(group, "cue_gotoandplay", 1);
-        } else {
-            engine.setValue(group, "LoadSelectedTrack", 1);
-        }
+        // The app plays this pad's sound, as its pad on screen does.
+        engine.setValue(group, "LoadSelectedTrack", 1);
     }
 };
 

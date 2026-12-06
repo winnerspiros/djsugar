@@ -51,7 +51,15 @@ pub enum Ask {
     Move(isize),
     /// Load the selected track on this deck.
     Load(usize),
+    /// Move to the shelf this many down the library's side list.
+    Shelf(isize),
+    /// Play sampler pad `.1` of deck `.0`, as its pad on screen does.
+    Pad(usize, usize),
 }
+
+/// The library side list's and track list's numbers for `[Library],focused_widget`.
+const FOCUS_SHELVES: f64 = 2.0;
+const FOCUS_TRACKS: f64 = 3.0;
 
 /// Knobs that send steps, and which way each turns the selection.
 const KNOBS: [(&str, &str); 4] = [
@@ -75,6 +83,11 @@ pub struct Desk {
     knobs: Vec<ControlHandle>,
     buttons: Vec<(ControlHandle, isize)>,
     loads: Vec<ControlHandle>,
+    /// Where the library knob points: the side list or the tracks.
+    focus: ControlHandle,
+    focus_next: ControlHandle,
+    /// Sampler pads, which ask for their pad's sound.
+    pads: Vec<ControlHandle>,
 }
 
 impl std::fmt::Debug for Desk {
@@ -111,16 +124,47 @@ impl Desk {
         let knobs = KNOBS.iter().map(|(g, k)| reg.free(g, k)).collect();
         let buttons = BUTTONS.iter().map(|(g, k, by)| (reg.free(g, k), *by)).collect();
         let loads = (1..=decks).map(|d| reg.free(&format!("[Channel{d}]"), "LoadSelectedTrack")).collect();
-        Self { devices: None, knobs, buttons, loads }
+        let pads = (1..=16).map(|n| reg.free(&format!("[Sampler{n}]"), "LoadSelectedTrack")).collect();
+        let focus = reg.free("[Library]", "focused_widget");
+        focus.set(FOCUS_TRACKS);
+        Self {
+            devices: None,
+            knobs,
+            buttons,
+            loads,
+            focus,
+            focus_next: reg.free("[Library]", "MoveFocusForward"),
+            pads,
+        }
     }
 
     /// What the controllers asked for since the last call.
     pub fn poll(&self) -> Vec<Ask> {
         let turned: isize = self.knobs.iter().map(take).sum();
         let pressed: isize = self.buttons.iter().map(|(h, by)| take(h) * by).sum();
+        if take(&self.focus_next) > 0 {
+            self.focus.set(if self.focus.get() == FOCUS_SHELVES { FOCUS_TRACKS } else { FOCUS_SHELVES });
+        }
         let mut asks = Vec::new();
-        if turned + pressed != 0 {
+        if self.focus.get() == FOCUS_SHELVES {
+            if turned != 0 {
+                asks.push(Ask::Shelf(turned));
+            }
+            if pressed != 0 {
+                asks.push(Ask::Move(pressed));
+            }
+        } else if turned + pressed != 0 {
             asks.push(Ask::Move(turned + pressed));
+        }
+        // Samplers 1-4 and 9-12 are deck 1's pads 1-8, 5-8 and 13-16 deck 2's.
+        for (n, h) in self.pads.iter().enumerate() {
+            if take(h) > 0 {
+                asks.push(Ask::Pad((n / 4) % 2, (n % 4) + 4 * (n / 8)));
+            }
+        }
+        // A load also takes the focus back to the tracks.
+        if self.loads.iter().any(|h| h.get() > 0.0) {
+            self.focus.set(FOCUS_TRACKS);
         }
         asks.extend(self.loads.iter().enumerate().filter(|(_, h)| take(h) > 0).map(|(d, _)| Ask::Load(d)));
         asks

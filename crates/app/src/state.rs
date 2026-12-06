@@ -1865,6 +1865,8 @@ impl State {
             match ask {
                 crate::controllers::Ask::Move(by) => self.select_by(by),
                 crate::controllers::Ask::Load(d) => self.load_pick(d),
+                crate::controllers::Ask::Shelf(by) => self.shelf_by(by),
+                crate::controllers::Ask::Pad(d, p) => self.pad(d, p),
             }
         }
         self.jog_step();
@@ -3358,6 +3360,22 @@ impl State {
         } else if top + self.row_h > self.scroll + room {
             self.scroll = top + self.row_h - room;
         }
+    }
+
+    /// Steps through the library's side list: tracks, history, recordings, stages, playlists, tags, folders, genres.
+    fn shelf_by(&mut self, by: isize) {
+        let mut all = vec![Shelf::Tracks, Shelf::History, Shelf::Recordings];
+        all.extend((1..=STAGES.len() as u8).map(Shelf::Stage));
+        all.extend((0..self.playlists.len()).map(Shelf::Playlist));
+        all.extend((0..self.tags.len()).map(Shelf::Tag));
+        all.extend((0..self.folders().len()).map(Shelf::Folder));
+        all.extend((0..self.genres.len()).map(Shelf::Genre));
+        let at = all.iter().position(|s| *s == self.shelf).unwrap_or(0);
+        let next = all[at.saturating_add_signed(by).min(all.len() - 1)];
+        if self.view != View::Lib {
+            self.press(Target::View(View::Lib), 0.0, 0.0);
+        }
+        self.press(Target::Shelf(next), 0.0, 0.0);
     }
 
     /// Loads the selected track, or the first one shown.
