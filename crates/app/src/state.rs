@@ -1134,6 +1134,8 @@ pub struct State {
     pub lib_expanded: bool,
     /// The browser under the decks shows the streaming hub, not the collection.
     pub lib_hub: bool,
+    /// The streaming hit the controller's knob points at.
+    pub hub_pick: Option<usize>,
     /// The side panel right of the library.
     pub side_panel: bool,
     pub side_tab: u8,
@@ -1410,6 +1412,7 @@ impl State {
             show_waves: true,
             lib_expanded: false,
             lib_hub: false,
+            hub_pick: None,
             wave_zoom: 0,
             wave_height: 0,
             filters: 0,
@@ -1863,7 +1866,14 @@ impl State {
         }
         for ask in self.desk.as_ref().map(|d| d.poll()).unwrap_or_default() {
             match ask {
+                // On a streaming list the knob walks its hits: it has no side list of its own.
+                crate::controllers::Ask::Move(by) | crate::controllers::Ask::Shelf(by) if self.streaming() => {
+                    self.hit_by(by)
+                }
                 crate::controllers::Ask::Move(by) => self.select_by(by),
+                crate::controllers::Ask::Load(d) if self.streaming() => {
+                    self.hub.fetch(self.hub_pick.unwrap_or(0), d)
+                }
                 crate::controllers::Ask::Load(d) => self.load_pick(d),
                 crate::controllers::Ask::Shelf(by) => self.shelf_by(by),
                 crate::controllers::Ask::Pad(d, p) => self.pad(d, p),
@@ -3147,6 +3157,7 @@ impl State {
                 Key::Escape => self.hub.focus = false,
                 Key::Enter => {
                     self.hub.focus = false;
+                    self.hub_pick = None;
                     self.hub.search();
                 }
                 _ => {}
@@ -3372,10 +3383,30 @@ impl State {
         all.extend((0..self.genres.len()).map(Shelf::Genre));
         let at = all.iter().position(|s| *s == self.shelf).unwrap_or(0);
         let next = all[at.saturating_add_signed(by).min(all.len() - 1)];
-        if self.view != View::Lib {
-            self.press(Target::View(View::Lib), 0.0, 0.0);
-        }
+        // The shelf changes on the screen in use; the player page is only reached by hand.
         self.press(Target::Shelf(next), 0.0, 0.0);
+    }
+
+    /// Steps the picked hit of the streaming list, keeping it in sight.
+    fn hit_by(&mut self, by: isize) {
+        let n = self.hub.hits.len();
+        if n == 0 {
+            return;
+        }
+        let at = match self.hub_pick.filter(|&i| i < n) {
+            Some(i) => i.saturating_add_signed(by).min(n - 1),
+            None if by < 0 => n - 1,
+            None => 0,
+        };
+        self.hub_pick = Some(at);
+        let row = crate::sugar::HUB_ROW;
+        let top = at as f32 * row;
+        let room = (self.hub_area.h - 8.0).max(row);
+        if top < self.hub.scroll {
+            self.hub.scroll = top;
+        } else if top + row > self.hub.scroll + room {
+            self.hub.scroll = top + row - room;
+        }
     }
 
     /// Loads the selected track, or the first one shown.
@@ -4785,6 +4816,7 @@ impl State {
             }
             Target::HubSearch => {
                 self.hub.focus = false;
+                self.hub_pick = None;
                 self.hub.search();
             }
             Target::HubList => {}
@@ -5235,7 +5267,10 @@ impl State {
             self.refresh = Some(std::time::Instant::now());
             match d.target {
                 Some(Target::Library) => self.press(Target::Rescan, 0.0, 0.0),
-                Some(Target::HubList) => self.hub.search(),
+                Some(Target::HubList) => {
+                    self.hub_pick = None;
+                    self.hub.search()
+                }
                 _ => {}
             }
         }

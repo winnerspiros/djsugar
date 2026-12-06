@@ -2092,45 +2092,69 @@ PioneerDDJFLX4.smartFaderApply = function() {
     if (!sf.enabled) { return; }
     const xf = Math.max(-1, Math.min(1, engine.getValue("[Master]", "crossfader")));
     const g = PioneerDDJFLX4.smartFaderLowGains(xf);
-    const eq1 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]");
-    const eq2 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]");
     // Gains, scaled from where the LOW knobs were when Smart Fader came on.
-    engine.setValue(eq1, "parameter1", sf.low[0] * g.ch1);
-    engine.setValue(eq2, "parameter1", sf.low[1] * g.ch2);
-    // Tempo: the audible deck's own BPM at each edge, blended between, set
-    // on the leading deck; sync keeps the other in time and phase.
-    const lead = xf <= 0 ? "[Channel1]" : "[Channel2]";
-    const other = lead === "[Channel1]" ? "[Channel2]" : "[Channel1]";
-    engine.setValue(lead, "sync_leader", 2);
+    engine.setValue(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]"), "parameter1", sf.low[0] * g.ch1);
+    engine.setValue(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]"), "parameter1", sf.low[1] * g.ch2);
+    // Tempo: from the outgoing deck's own BPM at its edge to the incoming
+    // deck's at the other, set on the leader picked when Smart Fader came on;
+    // sync carries the other deck along. The leader never changes mid-mix.
+    const lead = sf.lead;
     const w = (xf + 1) / 2;
     const target = sf.bpm[0] * (1 - w) + sf.bpm[1] * w;
-    const base = PioneerDDJFLX4._baseBpm(lead);
+    const base = sf.bpm[lead === "[Channel1]" ? 0 : 1];
     const range = engine.getValue(lead, "rateRange") * engine.getValue(lead, "rate_dir");
     if (base > 0 && target > 0 && range !== 0) {
         engine.setValue(lead, "rate", Math.max(-1, Math.min(1, (target / base - 1) / range)));
     }
-    engine.setValue(other, "sync_enabled", 1);
 };
 
 PioneerDDJFLX4.smartFaderPress = function(_ch, _control, value, _status, _group) {
     if (value !== 0x7F) { return; } // only on press
     const sf = PioneerDDJFLX4._smartFader;
     const on = !sf.enabled;
-    const eq1 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]");
-    const eq2 = PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]");
+    const decks = ["[Channel1]", "[Channel2]"];
+    const eq = decks.map(PioneerDDJFLX4._eqGroupFromChannelGroup);
     if (on) {
-        sf.low = [engine.getValue(eq1, "parameter1"), engine.getValue(eq2, "parameter1")];
-        sf.bpm = [PioneerDDJFLX4._baseBpm("[Channel1]"), PioneerDDJFLX4._baseBpm("[Channel2]")];
-        sf.rate = [engine.getValue("[Channel1]", "rate"), engine.getValue("[Channel2]", "rate")];
-        engine.setValue("[Channel1]", "sync_enabled", 1);
-        engine.setValue("[Channel2]", "sync_enabled", 1);
+        sf.low = eq.map(function(g) { return engine.getValue(g, "parameter1"); });
+        sf.bpm = decks.map(PioneerDDJFLX4._baseBpm);
+        sf.rate = decks.map(function(d) { return engine.getValue(d, "rate"); });
+        sf.sync = decks.map(function(d) { return engine.getValue(d, "sync_enabled"); });
+        sf.leader = decks.map(function(d) { return engine.getValue(d, "sync_leader"); });
+        // The leader is the deck the crossfader favours now: the one being mixed out of.
+        sf.lead = engine.getValue("[Master]", "crossfader") <= 0 ? decks[0] : decks[1];
+        const other = sf.lead === decks[0] ? decks[1] : decks[0];
+        // The leader's tempo range is widened when the decks are further apart than it reaches.
+        sf.range = engine.getValue(sf.lead, "rateRange");
+        const li = sf.lead === decks[0] ? 0 : 1;
+        const need = sf.bpm[li] > 0 ? Math.abs(sf.bpm[1 - li] / sf.bpm[li] - 1) : 0;
+        if (need > sf.range) {
+            const wide = [0.16, 0.5, 0.9].find(function(r) { return r >= need; });
+            engine.setValue(sf.lead, "rateRange", wide || 0.9);
+        }
+        engine.setValue(sf.lead, "sync_enabled", 1);
+        engine.setValue(sf.lead, "sync_leader", 2);
+        engine.setValue(other, "sync_enabled", 1);
         sf.enabled = true;
         PioneerDDJFLX4.smartFaderApply();
     } else {
         sf.enabled = false;
-        // Back to the LOW knobs as they were; the decks keep the tempo they mixed at.
-        engine.setValue(eq1, "parameter1", sf.low[0]);
-        engine.setValue(eq2, "parameter1", sf.low[1]);
+        // Back to how the mixer was: LOW knobs, sync and leader as they were.
+        // The deck heard now keeps its tempo; the silent one gets its own back.
+        // The tempo faders pick up again once moved past their deck's tempo.
+        const xf = engine.getValue("[Master]", "crossfader");
+        const heard = xf <= 0 ? 0 : 1;
+        // The leader's own range back, its speed kept as near as that range allows.
+        const speed = engine.getValue(sf.lead, "rate") * engine.getValue(sf.lead, "rateRange");
+        engine.setValue(sf.lead, "rateRange", sf.range);
+        engine.setValue(sf.lead, "rate", Math.max(-1, Math.min(1, speed / sf.range)));
+        decks.forEach(function(d, i) {
+            engine.setValue(eq[i], "parameter1", sf.low[i]);
+            engine.setValue(d, "sync_leader", sf.leader[i]);
+            engine.setValue(d, "sync_enabled", sf.sync[i]);
+            if (i !== heard) {
+                engine.setValue(d, "rate", sf.rate[i]);
+            }
+        });
     }
     PioneerDDJFLX4.setLed(0x96, 0x01, on);
 };
@@ -3021,6 +3045,8 @@ PioneerDDJFLX4.tempoSliderMSB = function(channel, control, value, status, group)
 };
 
 PioneerDDJFLX4.tempoSliderLSB = function(channel, control, value, status, group) {
+    // Smart Fader sets the tempo while it is on, as rekordbox's does.
+    if (PioneerDDJFLX4._smartFader.enabled) { return; }
     const fullValue = (PioneerDDJFLX4.highResMSB[group].tempoSlider << 7) + value;
 
     engine.setValue(
@@ -3057,6 +3083,15 @@ PioneerDDJFLX4._setBeatloopPadsLit = function(status, on) {
 //
 
 // LED off if not loaded, solid if loaded+stopped, blink if playing
+// The pad note of a sampler: [status, data1].
+PioneerDDJFLX4._samplerPadNote = function(group) {
+    const m = group.match(script.samplerRegEx);
+    if (!m) { return null; }
+    const n = parseInt(m[1], 10) - 1;
+    return [0x97 + 2 * (Math.floor(n / 4) % 2), 0x30 + (n % 4) + 4 * Math.floor(n / 8)];
+};
+
+// A sampler pad is dark until pressed: lit while held, blinking while its sound plays.
 PioneerDDJFLX4.samplerLedUpdate = function(_value, group, _control) {
     const m = group.match(script.samplerRegEx);
     if (!m) { return; }
@@ -3082,24 +3117,13 @@ PioneerDDJFLX4.samplerLedUpdate = function(_value, group, _control) {
     const loaded = engine.getValue(group, "track_loaded") === 1;
     const playing = engine.getValue(group, "play") === 1;
 
-    if (!loaded) {
-        // AUS + Blink stoppen
-        PioneerDDJFLX4.stopSamplerBlink(midichan, midictrl);
-        midi.sendShortMsg(midichan, midictrl, 0x00);
-        midi.sendShortMsg(midichan + 1, midictrl, 0x00); // SHIFT layer
-        return;
-    }
-
-    if (playing) {
-        // BLINK
+    if (loaded && playing) {
         PioneerDDJFLX4.startSamplerBlink(midichan, midictrl, group);
         return;
     }
-
-    // loaded aber nicht playing -> SOLID ON
     PioneerDDJFLX4.stopSamplerBlink(midichan, midictrl);
-    midi.sendShortMsg(midichan, midictrl, 0x7F);
-    midi.sendShortMsg(midichan + 1, midictrl, 0x7F); // SHIFT layer
+    midi.sendShortMsg(midichan, midictrl, 0x00);
+    midi.sendShortMsg(midichan + 1, midictrl, 0x00); // SHIFT layer
 };
 
 //PioneerDDJFLX4.padMode = PioneerDDJFLX4.padMode || { "[Channel1]": PioneerDDJFLX4.PADMODE.HOTCUE, "[Channel2]": PioneerDDJFLX4.PADMODE.HOTCUE };
@@ -3187,8 +3211,12 @@ PioneerDDJFLX4._stemPadRoute = function(status, padIndex, shift, value) {
 
 PioneerDDJFLX4.samplerPadPressed = function(_channel, _control, value, _status, group) {
     if (PioneerDDJFLX4._stemPadRoute(_status, _control - 0x30, false, value)) { return; }
+    const note = PioneerDDJFLX4._samplerPadNote(group);
     // Press
     if (value === 0x7F) {
+        if (note) {
+            midi.sendShortMsg(note[0], note[1], 0x7F);
+        }
         // long-press nur sinnvoll, wenn überhaupt was geladen ist
         if (engine.getValue(group, "track_loaded")) {
             // alten Timer weg
@@ -3218,6 +3246,7 @@ PioneerDDJFLX4.samplerPadPressed = function(_channel, _control, value, _status, 
 
     // Release
     if (value === 0x00) {
+        PioneerDDJFLX4.samplerLedUpdate(0, group, 0);
         const t = PioneerDDJFLX4._samplerHold.timer[group];
         if (t) {
             engine.stopTimer(t);

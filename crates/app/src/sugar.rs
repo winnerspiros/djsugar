@@ -2953,7 +2953,9 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         if y < list.y - 1.0 || y + HUB_ROW > list.y + list.h + 1.0 {
             continue;
         }
-        if i % 2 == 1 {
+        if s.hub_pick == Some(i) {
+            p.rect(list.x, y, list.w, HUB_ROW, 0.0, rgb(0x2a2a3a));
+        } else if i % 2 == 1 {
             p.rect(list.x, y, list.w, HUB_ROW, 0.0, rgb(0x121216));
         }
         let h = &s.hub.hits[i];
