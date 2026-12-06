@@ -222,7 +222,17 @@ impl Samplers {
                     playing: false,
                     tail: None,
                     down: false,
-                    go: reg.push(g, "cue_gotoandplay"),
+                    go: {
+                        // The deck names mappings use for a sampler's play and stop.
+                        for (old, new) in [
+                            ("start_play", "cue_gotoandplay"),
+                            ("start_stop", "cue_gotoandstop"),
+                            ("stop", "cue_gotoandstop"),
+                        ] {
+                            crate::controls::alias(reg, g, old, g, new);
+                        }
+                        reg.push(g, "cue_gotoandplay")
+                    },
                     go_edge: Edge::default(),
                     stop: reg.push(g, "cue_gotoandstop"),
                     stop_edge: Edge::default(),

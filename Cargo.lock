@@ -1242,6 +1242,7 @@ name = "djsugar-controllers"
 version = "0.1.0"
 dependencies = [
  "djsugar-control",
+ "djsugar-engine",
  "djsugar-hid",
  "djsugar-js",
  "djsugar-script",

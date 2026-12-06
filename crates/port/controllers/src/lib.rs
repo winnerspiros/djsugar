@@ -5,6 +5,8 @@
 #[cfg(target_os = "android")]
 mod ble;
 mod stream;
+#[cfg(test)]
+mod sweep;
 
 /// Where what happens to controllers is told: the app's log, once it gives one, else the standard error.
 static LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();

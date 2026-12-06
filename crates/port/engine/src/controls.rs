@@ -175,6 +175,8 @@ pub(crate) struct DeckControls {
     /// beatloop_N_enabled lights, by loop size in beats.
     pub(crate) beatloop_lights: Vec<(f64, ControlHandle)>,
     pub(crate) pushes: Vec<Push>,
+    /// Held, these search through the track forward or back.
+    pub(crate) search: [ControlHandle; 2],
     /// `[Instrument1],keyboard_pads`: the KEYBOARD pads play the instrument
     /// rather than the deck.
     pub(crate) instrument_pads: ControlHandle,
@@ -329,6 +331,12 @@ impl DeckControls {
         // 1 slots 9-16.
         reg.create(g, "sampler_page", 0.0, 0.0, 1.0, Behavior::Free);
         alias(reg, g, "pitch_adjust", g, "pitch");
+        // The EQ's old names, which most older mappings use, and the sync leader's.
+        for (n, place) in ["Low", "Mid", "High"].into_iter().enumerate() {
+            alias(reg, g, &format!("filter{place}"), &eqg, &format!("parameter{}", n + 1));
+            alias(reg, g, &format!("filter{place}Kill"), &eqg, &format!("button_parameter{}", n + 1));
+        }
+        alias(reg, g, "sync_master", g, "sync_leader");
         // The old name for reloop_toggle, which many mappings still use.
         alias(reg, g, "reloop_exit", g, "reloop_toggle");
         // The chain presets are the Color FX (see `crate::effects::COLOR_FX`):
@@ -433,6 +441,7 @@ impl DeckControls {
                 .map(|&size| (size, reg.indicator(g, &format!("beatloop_{}_enabled", size_name(size)), 1.0)))
                 .collect(),
             pushes: deck_pushes(reg, g),
+            search: [reg.push(g, "fwd"), reg.push(g, "back")],
             instrument_pads: reg.toggle("[Instrument1]", "keyboard_pads"),
             eq: [1, 2, 3]
                 .map(|n| reg.create(&eqg, &format!("parameter{n}"), 1.0, 0.0, 4.0, Behavior::CenteredOnDefault)),
@@ -559,8 +568,16 @@ pub(crate) enum Action {
     /// Seeks to the start; `Some(play)` also starts or stops playback.
     Start(Option<bool>),
     End,
-    /// Seeks to the cue point, then plays or stops.
-    CueGoto(bool),
+    /// Seeks to the cue point, then plays or stops (`None`: as it was).
+    CueGoto(Option<bool>),
+    Stop,
+    /// Sets the cue point at the play position, or clears it.
+    CueSet,
+    CueClear,
+    /// Scales the beat jump size.
+    JumpSize(f64),
+    /// Sends the deck to the crossfader's left (0), middle (1) or right (2).
+    Orient(f64),
     ReloopAndStop,
     /// Changes the loaded track's beat grid at the play position.
     Grid(GridEdit),
@@ -598,8 +615,18 @@ pub(crate) fn deck_pushes(reg: &ControlRegistry, g: &str) -> Vec<Push> {
         ("start_play".into(), Action::Start(Some(true))),
         ("start_stop".into(), Action::Start(Some(false))),
         ("end".into(), Action::End),
-        ("cue_gotoandplay".into(), Action::CueGoto(true)),
-        ("cue_gotoandstop".into(), Action::CueGoto(false)),
+        ("cue_gotoandplay".into(), Action::CueGoto(Some(true))),
+        ("cue_gotoandstop".into(), Action::CueGoto(Some(false))),
+        ("cue_goto".into(), Action::CueGoto(None)),
+        ("play_stutter".into(), Action::CueGoto(Some(true))),
+        ("stop".into(), Action::Stop),
+        ("cue_set".into(), Action::CueSet),
+        ("cue_clear".into(), Action::CueClear),
+        ("beatjump_size_double".into(), Action::JumpSize(2.0)),
+        ("beatjump_size_halve".into(), Action::JumpSize(0.5)),
+        ("orientation_left".into(), Action::Orient(0.0)),
+        ("orientation_center".into(), Action::Orient(1.0)),
+        ("orientation_right".into(), Action::Orient(2.0)),
         ("reloop_andstop".into(), Action::ReloopAndStop),
         ("beats_translate_curpos".into(), Action::Grid(GridEdit::BeatHere)),
         ("beats_translate_earlier".into(), Action::Grid(GridEdit::Shift(-0.005))),
@@ -724,6 +751,9 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
             alias(reg, g, new, "[Master]", old);
         }
     }
+    // The main and headphone levels' old names.
+    alias(reg, "[Master]", "volume", "[Main]", "gain");
+    alias(reg, "[Master]", "headVolume", "[Master]", "headGain");
     // What the four knobs down each side of the mixer control: 0 EQ and
     // filter, 1 stem volumes, 2 sculpt. Controllers' EQ knobs follow it.
     reg.create("[Mixer]", "knob_mode", 0.0, 0.0, 2.0, Behavior::Free);

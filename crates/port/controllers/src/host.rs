@@ -80,6 +80,12 @@ const ACTIONS: [&str; 18] = [
     "ShowLinked",
 ];
 
+/// Whether the app, not the engine, makes `key`: library steps and one-shot actions.
+#[cfg(test)]
+pub(crate) fn app_made(key: &str) -> bool {
+    RELATIVE.contains(&key) || ACTIONS.contains(&key)
+}
+
 fn is_action(h: &ControlHandle) -> bool {
     h.behavior() == Behavior::Free && ACTIONS.contains(&h.key().item.as_str())
 }

@@ -20,3 +20,6 @@ jni = "0.21"
 jni-min-helper = "0.3"
 
 [lints]
+
+[dev-dependencies]
+djsugar-engine = { path = "../engine" }

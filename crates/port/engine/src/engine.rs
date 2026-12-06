@@ -377,6 +377,16 @@ impl Deck {
         self.audio.as_ref().map_or(44_100.0, |a| a.sample_rate as f64)
     }
 
+    /// While `fwd` or `back` is held, runs through the track four times as fast as it plays, either way.
+    fn search(&mut self, dt: f64) {
+        let by = match self.c.search.each_ref().map(|c| c.get_bool()) {
+            [true, false] => 4.0,
+            [false, true] => -4.0,
+            _ => return,
+        };
+        self.set_seconds(self.seconds() + by * dt);
+    }
+
     fn seconds(&self) -> f64 {
         self.pos / self.source_rate()
     }
@@ -843,8 +853,15 @@ impl Deck {
                 Action::CueGoto(play) => {
                     let cue = self.c.cue_point.get();
                     self.set_seconds(cue);
-                    self.c.play.set_bool(play);
+                    if let Some(play) = play {
+                        self.c.play.set_bool(play);
+                    }
                 }
+                Action::Stop => self.c.play.set_bool(false),
+                Action::CueSet => self.c.cue_point.set(snap(now, false)),
+                Action::CueClear => self.c.cue_point.set(0.0),
+                Action::JumpSize(by) => self.c.beatjump_size.set(self.c.beatjump_size.get() * by),
+                Action::Orient(side) => self.c.orientation.set(side),
                 Action::Grid(edit) => self.grid_edit = Some((edit, now)),
                 // Taps come at the playing speed; the grid is at the track's.
                 Action::BpmTap => {
@@ -3067,6 +3084,7 @@ impl Engine {
             d.clock = clock;
             d.reset_rate(dt);
             d.handle_controls();
+            d.search(dt);
             moved[deck] = if d.pos != before {
                 Move::Jump
             } else if !d.was_playing && d.c.play.get_bool() {
