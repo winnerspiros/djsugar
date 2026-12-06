@@ -85,6 +85,40 @@ fn xpad_kit(read: crate::state::Reader) -> [Option<PathBuf>; 4] {
     })
 }
 
+/// One deck's mixer controls as the engine has them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MixerDeck {
+    pub volume: f64,
+    pub pregain: f64,
+    /// Low, mid and high, as gains.
+    pub eq: [f64; 3],
+    pub kills: [bool; 3],
+    /// 0 to 1, the middle off.
+    pub filter: f64,
+    /// The speed change, as a fraction of normal speed.
+    pub rate: f64,
+    pub key_lock: bool,
+    pub pfl: bool,
+    pub quantize: bool,
+    pub slip: bool,
+    pub reverse: bool,
+    /// Key shift in semitones.
+    pub pitch: f64,
+    /// The hot cues' places in seconds.
+    pub cues: [Option<f64>; 8],
+    /// The loop's ends in frames, while it plays.
+    pub looping: Option<(f64, f64)>,
+    /// Counts the tracks loaded: hot cues change with a new one, not by a controller.
+    pub loads: f64,
+}
+
+/// The mixer as the engine has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mixer {
+    pub decks: [MixerDeck; DECKS],
+    pub crossfader: f64,
+}
+
 impl Bridge {
     pub fn start(read: crate::state::Reader) -> Self {
         let reg = ControlRegistry::new();
@@ -386,6 +420,47 @@ impl Bridge {
             }
         }
         true
+    }
+
+    /// The mixer's controls as the engine has them, which a controller may have moved.
+    pub fn mixer(&self) -> Mixer {
+        let mut m = Mixer { crossfader: self.get("[Master]", "crossfader"), decks: Default::default() };
+        for (d, s) in m.decks.iter_mut().enumerate() {
+            let (g, eq) = (deck_group(d), eq_group(d));
+            *s = MixerDeck {
+                volume: self.get(&g, "volume"),
+                pregain: self.get(&g, "pregain"),
+                eq: std::array::from_fn(|i| self.get(&eq, &format!("parameter{}", i + 1))),
+                kills: std::array::from_fn(|i| self.get(&eq, &format!("button_parameter{}", i + 1)) != 0.0),
+                filter: self.get(&quick_effect_group(d), "super1"),
+                rate: self.get(&g, "rate") * self.get(&g, "rateRange"),
+                key_lock: self.get(&g, "keylock") != 0.0,
+                pfl: self.get(&g, "pfl") != 0.0,
+                quantize: self.get(&g, "quantize") != 0.0,
+                slip: self.get(&g, "slip_enabled") != 0.0,
+                reverse: self.get(&g, "reverse") != 0.0,
+                pitch: self.get(&g, "pitch"),
+                cues: std::array::from_fn(|p| {
+                    let n = p + 1;
+                    (self.get(&g, &format!("hotcue_{n}_enabled")) != 0.0)
+                        .then(|| self.get(&g, &format!("hotcue_{n}_position")))
+                        .filter(|s| *s >= 0.0)
+                }),
+                looping: (self.get(&g, "loop_enabled") != 0.0)
+                    .then(|| (self.get(&g, "loop_start_position") / 2.0, self.get(&g, "loop_end_position") / 2.0)),
+                loads: self.get(&g, "loads"),
+            };
+        }
+        m
+    }
+
+    /// Sets hot cue `p` of deck `d` at `seconds`, or clears it, so a controller's pads and lights have it too.
+    pub fn set_hotcue(&self, d: usize, p: usize, seconds: Option<f64>) {
+        let (g, n) = (deck_group(d), p + 1);
+        self.set(&g, &format!("hotcue_{n}_position"), seconds.unwrap_or(-1.0));
+        self.set(&g, &format!("hotcue_{n}_endposition"), -1.0);
+        self.set(&g, &format!("hotcue_{n}_type"), if seconds.is_some() { 1.0 } else { 0.0 });
+        self.set(&g, &format!("hotcue_{n}_enabled"), f64::from(u8::from(seconds.is_some())));
     }
 
     pub fn poll(&mut self) -> Telemetry {

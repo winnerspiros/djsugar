@@ -177,6 +177,8 @@ pub(crate) struct DeckControls {
     pub(crate) pushes: Vec<Push>,
     /// Held, these search through the track forward or back.
     pub(crate) search: [ControlHandle; 2],
+    /// The loaded track's sample rate and its length in samples, both channels counted, as scripts measure loops.
+    pub(crate) size: [ControlHandle; 2],
     /// `[Instrument1],keyboard_pads`: the KEYBOARD pads play the instrument
     /// rather than the deck.
     pub(crate) instrument_pads: ControlHandle,
@@ -442,6 +444,7 @@ impl DeckControls {
                 .collect(),
             pushes: deck_pushes(reg, g),
             search: [reg.push(g, "fwd"), reg.push(g, "back")],
+            size: [reg.indicator(g, "track_samplerate", 384_000.0), reg.indicator(g, "track_samples", 1e12)],
             instrument_pads: reg.toggle("[Instrument1]", "keyboard_pads"),
             eq: [1, 2, 3]
                 .map(|n| reg.create(&eqg, &format!("parameter{n}"), 1.0, 0.0, 4.0, Behavior::CenteredOnDefault)),

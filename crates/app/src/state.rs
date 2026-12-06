@@ -1023,6 +1023,8 @@ pub struct State {
     told: [(f64, std::time::Instant); DECKS],
     pub decks: [DeckUi; DECKS],
     pub crossfader: f32,
+    /// The mixer as last read from the engine: what differs next time was moved there, by a controller.
+    seen_mixer: crate::bridge::Mixer,
     pub samples: Vec<Option<Arc<Track>>>,
     pub pads: [[usize; 8 * BANKS]; 2],
     /// The user's own sounds, which the pads count on from where the built-in samples end.
@@ -1332,6 +1334,7 @@ impl State {
             desk,
             control,
             telemetry: Telemetry::default(),
+            seen_mixer: Default::default(),
             told: [(0.0, std::time::Instant::now()); DECKS],
             decks: std::array::from_fn(|_| DeckUi::new()),
             crossfader: 0.0,
@@ -1851,6 +1854,9 @@ impl State {
             if let Some((d, slot)) = self.fx_edit {
                 self.fx_params = c.fx_params(d, slot);
             }
+        }
+        if let Some(mixer) = self.control.as_ref().map(Control::mixer) {
+            self.follow_mixer(mixer);
         }
         if let Some(at) = self.tour {
             self.tour = Some(crate::tour::advance(self, at));
@@ -3724,6 +3730,92 @@ impl State {
     }
 
     /// The crossfader as the mixer takes it: flipped when the DJ reversed it.
+    /// Shows on screen what moved in the engine since the last look: a controller's faders, knobs and switches.
+    fn follow_mixer(&mut self, now: crate::bridge::Mixer) {
+        let was = std::mem::replace(&mut self.seen_mixer, now);
+        let moved = |a: f64, b: f64| (a - b).abs() > 1e-6;
+        // The inverse of `knob_gain`: a knob's place for a gain.
+        let knob =
+            |g: f64| (if g < 1.0 { g.max(0.0).sqrt() / 2.0 } else { 0.5 + (g - 1.0) / 2.0 }).clamp(0.0, 1.0) as f32;
+        if moved(now.crossfader, was.crossfader) {
+            let x = now.crossfader as f32;
+            self.crossfader = if self.settings.on(crate::settings::Opt::ReverseFader) { -x } else { x };
+        }
+        let range = self.settings.rate_range();
+        for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
+            let ui = &mut self.decks[d];
+            if moved(n.volume, w.volume) {
+                ui.volume = n.volume.max(0.0).sqrt() as f32;
+            }
+            if moved(n.pregain, w.pregain) {
+                ui.gain = knob(n.pregain / f64::from(ui.auto_gain.max(1e-3)));
+            }
+            for b in 0..3 {
+                if moved(n.eq[b], w.eq[b]) {
+                    ui.knobs[2 - b] = knob(n.eq[b]);
+                }
+            }
+            if moved(n.filter, w.filter) {
+                ui.knobs[3] = n.filter.clamp(0.0, 1.0) as f32;
+            }
+            if n.kills != w.kills {
+                ui.kills = n.kills;
+            }
+            if moved(n.rate, w.rate) && range > 0.0 {
+                ui.rate = (n.rate / range).clamp(-1.0, 1.0) as f32;
+                self.glide[d] = None;
+            }
+            if moved(n.pitch, w.pitch) {
+                ui.semitones = n.pitch.round().clamp(-12.0, 12.0) as i8;
+            }
+            let switches = [
+                (&mut ui.key_lock, n.key_lock, w.key_lock),
+                (&mut ui.pfl, n.pfl, w.pfl),
+                (&mut ui.quantize, n.quantize, w.quantize),
+                (&mut ui.slip, n.slip, w.slip),
+                (&mut ui.reverse, n.reverse, w.reverse),
+            ];
+            for (shown, now, was) in switches {
+                if now != was {
+                    *shown = now;
+                }
+            }
+            if n.looping != w.looping {
+                ui.loop_range = n.looping;
+                if n.looping.is_none() || ui.looping.is_some() && n.looping.is_some() && w.looping.is_none() {
+                    ui.looping = None;
+                }
+            }
+        }
+        self.follow_hotcues(&now, &was);
+    }
+
+    /// Keeps the deck's hot cues and the engine's the same: one the controller set or cleared is shown, one set on
+    /// screen reaches the controller. A new track's own come from the screen.
+    fn follow_hotcues(&mut self, now: &crate::bridge::Mixer, was: &crate::bridge::Mixer) {
+        let Some(c) = &self.control else { return };
+        for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
+            let ui = &mut self.decks[d];
+            let Some(rate) = ui.loaded.as_ref().map(|l| f64::from(l.track.rate)) else { continue };
+            let fresh = n.loads != w.loads;
+            for p in 0..ui.cues.len() {
+                let engine = n.cues[p].map(|s| s * rate);
+                let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
+                    (Some(a), Some(b)) => (a - b).abs() < 1.0,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if same(engine, ui.cues[p]) {
+                    continue;
+                }
+                if !fresh && n.cues[p] != w.cues[p] {
+                    ui.cues[p] = engine;
+                } else {
+                    c.set_hotcue(d, p, ui.cues[p].map(|f| f / rate));
+                }
+            }
+        }
+    }
+
     fn crossfader_out(&self) -> f32 {
         if self.settings.on(crate::settings::Opt::ReverseFader) { -self.crossfader } else { self.crossfader }
     }
@@ -6280,6 +6372,35 @@ mod tests {
         std::thread::sleep(GLIDE / 2 + std::time::Duration::from_millis(50));
         s.glide_rates();
         assert!(s.at_home(0) && !s.animating());
+    }
+
+    #[test]
+    fn a_controllers_moves_show_on_screen() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let mut m = crate::bridge::Mixer::default();
+        s.follow_mixer(m);
+        let shown = (s.decks[1].volume, s.decks[1].knobs, s.crossfader);
+        // Nothing moved: what the screen shows stays.
+        s.follow_mixer(m);
+        assert_eq!((s.decks[1].volume, s.decks[1].knobs, s.crossfader), shown);
+        m.decks[1].volume = 0.25;
+        m.decks[1].eq = [0.25, 1.0, 2.0];
+        m.decks[1].filter = 0.8;
+        m.decks[1].kills = [true, false, false];
+        m.decks[1].key_lock = true;
+        m.decks[1].looping = Some((100.0, 200.0));
+        m.crossfader = -0.5;
+        s.follow_mixer(m);
+        let d = &s.decks[1];
+        assert!((d.volume - 0.5).abs() < 1e-6);
+        // Low, mid and high as the knobs show them, high first: each knob's gain is what the engine has.
+        for (b, g) in [0.25, 1.0, 2.0].into_iter().enumerate() {
+            assert!((knob_gain(d.knobs[2 - b]) - g).abs() < 1e-5, "{b}: {:?}", d.knobs);
+        }
+        assert!((d.knobs[3] - 0.8).abs() < 1e-6);
+        assert!(d.kills[0] && d.key_lock);
+        assert_eq!(d.loop_range, Some((100.0, 200.0)));
+        assert!((s.crossfader + 0.5).abs() < 1e-6 || (s.crossfader - 0.5).abs() < 1e-6);
     }
 
     use super::quit_asks;

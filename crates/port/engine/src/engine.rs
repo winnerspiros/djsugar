@@ -387,6 +387,16 @@ impl Deck {
         self.set_seconds(self.seconds() + by * dt);
     }
 
+    fn show_size(&mut self) {
+        let rate = self.source_rate();
+        let size = self.track.as_ref().map_or([0.0; 2], |t| [rate, t.duration * rate * 2.0]);
+        for (c, v) in self.c.size.iter().zip(size) {
+            if c.get() != v {
+                c.set(v);
+            }
+        }
+    }
+
     fn seconds(&self) -> f64 {
         self.pos / self.source_rate()
     }
@@ -3085,6 +3095,7 @@ impl Engine {
             d.reset_rate(dt);
             d.handle_controls();
             d.search(dt);
+            d.show_size();
             moved[deck] = if d.pos != before {
                 Move::Jump
             } else if !d.was_playing && d.c.play.get_bool() {
