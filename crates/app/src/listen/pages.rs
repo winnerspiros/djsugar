@@ -598,6 +598,19 @@ fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: boo
 
 /// The library: its name and the search over a list of songs, each with its cover, the one playing lit. A tap
 /// plays a song; held, its menu opens, as in the DJ's library.
+/// The name of the list the library shows, as the Lists page has it.
+fn shelf_name(s: &State) -> Option<String> {
+    use crate::state::Shelf;
+    match s.shelf {
+        Shelf::Playlist(n) => s.playlists.get(n).map(|l| l.0.clone()),
+        Shelf::Tag(n) => s.tags.get(n).map(|l| l.0.clone()),
+        Shelf::Genre(n) => s.genres.get(n).map(|l| l.0.to_string()),
+        Shelf::History => Some("History".into()),
+        Shelf::Recordings => Some("Recordings".into()),
+        Shelf::Tracks | Shelf::Folder(_) | Shelf::Stage(_) => None,
+    }
+}
+
 pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
     const ROW: f32 = 68.0;
     /// The strip the rows start under, as the DJ's library has its column heads: how many songs, and playing them.
@@ -666,8 +679,17 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         0,
     );
     let theirs = s.query.strip_prefix(crate::library::BY).and_then(|q| q.split_once('"')).map(|q| q.0.to_owned());
-    let name = theirs.as_deref().unwrap_or("Library");
-    p.text_in(r.x + pad, r.y + 46.0, r.w - pad * 2.0, Style::new(34.0, Weight::Bold, TEXT), name);
+    // A list opened from the Lists page is a page of its own: its name, and the way back to them.
+    let opened = s.listen_list.then(|| shelf_name(s)).flatten();
+    let name = theirs.as_deref().or(opened.as_deref()).unwrap_or("Library");
+    let mut tx = r.x + pad;
+    if s.listen_list {
+        let back = (tx + 20.0, r.y + 34.0);
+        round(p, s, back, 20.0, 0x26, key(K_PRESS, 91), Target::ListenListBack);
+        mark(p, Mark::Back, back, 8.0, TEXT);
+        tx += 52.0;
+    }
+    p.text_in(tx, r.y + 46.0, r.x + r.w - pad - tx, Style::new(34.0, Weight::Bold, TEXT), name);
     let (words, on) = (s.query.clone(), s.search_focus);
     let ask =
         Field { hint: "Find in your library", focus: Target::SearchFocus, wipe: Target::SearchClear, wipe_key: 58 };

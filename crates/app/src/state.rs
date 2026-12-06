@@ -254,6 +254,13 @@ pub enum Target {
     MenuStage(u8),
     /// The field a playlist's new name is typed in.
     NameField,
+    /// Ends typing a name: kept, or let go.
+    NameDone(bool),
+    /// The player's list opened from its Lists page, closed back to them.
+    ListenListBack,
+    /// The menu's song plays now, or goes on the player's queue.
+    MenuPlayNow,
+    MenuListenQueue,
     /// Puts the menu's track's tag on or takes it off.
     MenuTag(usize),
     /// A new tag on the menu's track, named next.
@@ -398,6 +405,8 @@ pub struct Picker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListOp {
     Load(usize),
+    /// Plays the list in the player, from its top or shuffled.
+    Play(bool),
     Up,
     Down,
     Clear,
@@ -1128,6 +1137,8 @@ pub struct State {
     pub chip_menu: Option<u8>,
     /// The playlist being renamed, and the name so far.
     pub naming: Option<Shelf>,
+    /// The player's Lists page has one of them open.
+    pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
     pub fx: [FxUnit; DECKS],
     /// With four decks, whether each side shows its second deck (C on the left, D on the right).
@@ -1439,6 +1450,7 @@ impl State {
             min_stars: 1,
             chip_menu: None,
             naming: None,
+            listen_list: false,
             tag_menu: None,
             name_buf: String::new(),
             prefs: None,
@@ -2576,6 +2588,15 @@ impl State {
                 });
                 return;
             }
+            ListOp::Play(shuffled) => {
+                self.shelf = Shelf::Playlist(n);
+                self.listen_tab = LISTEN_LISTS;
+                self.listen_list = true;
+                let q = std::mem::take(&mut self.query);
+                self.search(q);
+                self.press(if shuffled { Target::ListenShuffleAll } else { Target::ListenAll }, 0.0, 0.0);
+                return;
+            }
             ListOp::Up if n > 0 => self.playlists.swap(n, n - 1),
             ListOp::Down if n + 1 < self.playlists.len() => self.playlists.swap(n, n + 1),
             ListOp::Clear => self.playlists[n].1.clear(),
@@ -2583,6 +2604,8 @@ impl State {
                 self.name_buf.clone_from(&self.playlists[n].0);
                 self.naming = Some(Shelf::Playlist(n));
                 self.folded &= !(1 << 1);
+                // The player asks for the name in a window of its own, the keyboard up for it.
+                self.keys_asked |= self.view == View::Lib;
             }
             ListOp::Delete => {
                 self.playlists.remove(n);
@@ -3024,6 +3047,14 @@ impl State {
             self.carry = None;
             self.put_down(what, false, at);
         }
+    }
+
+    /// Closes the list open on the player's Lists page, back to all of them and the library whole.
+    fn close_listen_list(&mut self) {
+        self.listen_list = false;
+        self.shelf = Shelf::Tracks;
+        let q = std::mem::take(&mut self.query);
+        self.search(q);
     }
 
     /// Ends typing a playlist's name, keeping it unless cancelled or left empty.
@@ -4041,7 +4072,7 @@ impl State {
         let caught = self.view == View::Lib && self.listen.catch();
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: std::time::Instant::now() });
-        if self.naming.is_some() && !matches!(target, Some(Target::NameField)) {
+        if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
             self.end_naming(true);
         }
         let was = (self.typing(), self.field());
@@ -4285,10 +4316,32 @@ impl State {
             }
             Target::MixSkip => self.mix_skip(),
             Target::ListenTab(n) => {
+                // The library is all of it; a list left open on the Lists page closes as it is touched again.
+                if (n == LISTEN_LIBRARY || n == LISTEN_LISTS && self.listen_tab == LISTEN_LISTS) && self.listen_list {
+                    self.close_listen_list();
+                } else if n == LISTEN_LIBRARY && self.shelf != Shelf::Tracks {
+                    self.shelf = Shelf::Tracks;
+                    let q = std::mem::take(&mut self.query);
+                    self.search(q);
+                }
                 self.listen_tab = n;
                 self.listen.online.pages.clear();
             }
             Target::ListenBack => self.listen_back(),
+            Target::ListenListBack => self.close_listen_list(),
+            Target::NameDone(keep) => self.end_naming(keep),
+            Target::MenuPlayNow => {
+                if let Some(i) = self.track_menu.take() {
+                    self.listen_play(i as usize);
+                }
+                self.submenu = None;
+            }
+            Target::MenuListenQueue => {
+                if let Some(i) = self.track_menu.take() {
+                    self.listen_enqueue(Target::ListenSong(i));
+                }
+                self.submenu = None;
+            }
             Target::ListenFollow => self.listen.online.follow(),
             Target::ListenWipe => self.listen.type_words(String::clear),
             Target::ListenPrev => self.listen_prev(false),
@@ -4590,8 +4643,12 @@ impl State {
                 if self.view == View::Stream {
                     self.view = View::Lib;
                 }
+                // In the player a list opens on the Lists page as a page of its own, with the way back to them.
                 if self.view == View::Lib {
-                    self.listen_tab = LISTEN_LIBRARY;
+                    self.listen_list = sh != Shelf::Tracks;
+                    self.listen_tab = if self.listen_list { LISTEN_LISTS } else { LISTEN_LIBRARY };
+                    self.listen.scroll[crate::listen::SCROLL_LIBRARY] = Default::default();
+                    self.scroll = 0.0;
                 }
                 self.lib_hub = false;
                 self.shelf = sh;
@@ -4718,7 +4775,13 @@ impl State {
             Target::MenuArtist | Target::MenuFolder => {
                 if let Some(i) = self.track_menu.take() {
                     let e = &self.entries[i as usize];
-                    let q = if t == Target::MenuArtist { e.artist.to_string() } else { e.folder.to_string() };
+                    let mut q = if t == Target::MenuArtist { e.artist.to_string() } else { e.folder.to_string() };
+                    if self.view == View::Lib && t == Target::MenuArtist {
+                        // The player goes to the artist's songs on its library page, as a touch on their name does.
+                        q = library::credits(&e.artist).next().map_or(q, library::by);
+                        self.listen_tab = LISTEN_LIBRARY;
+                        self.listen_list = false;
+                    }
                     self.shelf = Shelf::Tracks;
                     self.view = View::Lib;
                     self.search(q);
@@ -5060,6 +5123,8 @@ impl State {
             Some(Target::ListenArtist(i, k)) if !d.moved => {
                 let name = self.entries.get(i as usize).and_then(|e| library::credits(&e.artist).nth(usize::from(k)));
                 if let Some(theirs) = name.map(library::by) {
+                    self.listen_list = false;
+                    self.shelf = Shelf::Tracks;
                     self.search(theirs);
                     self.listen_tab = LISTEN_LIBRARY;
                 }
@@ -6084,6 +6149,8 @@ impl State {
             (true, ..) => crate::listen::SCROLL_QUEUE,
             (_, true, _) => crate::listen::SCROLL_ARTIST,
             (.., LISTEN_SEARCH) => crate::listen::SCROLL_SEARCH,
+            // A list open there is the library's page, which moves on its own.
+            (.., LISTEN_LISTS) if self.listen_list => crate::listen::SCROLL_HOME,
             (.., LISTEN_LISTS) => crate::listen::SCROLL_LISTS,
             _ => crate::listen::SCROLL_HOME,
         }

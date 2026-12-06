@@ -3,7 +3,7 @@
 //! that opens into a page coloured by its cover. On its side, the song playing stays on the left.
 
 pub(crate) mod browse;
-mod glass;
+pub(crate) mod glass;
 mod liquid;
 mod motion;
 mod now;
@@ -616,6 +616,7 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         LISTEN_LIBRARY => pages::library(p, s, r, foot, pal),
         LISTEN_HOME => pages::home(p, s, r, foot, rise),
         LISTEN_SEARCH => pages::search(p, s, r, foot, pal),
+        _ if s.listen_list => pages::library(p, s, r, foot, pal),
         _ => pages::lists(p, s, r, foot, rise),
     }
     if let Some(n) = list {
@@ -793,6 +794,74 @@ fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32) {
 }
 
 /// Whether the player is shown, so the phone may be turned upright.
+/// The window a list's or tag's new name is typed in, over the player: a pane of its glass with the field, the
+/// way out and the way to keep it.
+pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    use crate::state::Shelf;
+    let Some(what) = s.naming.filter(|_| s.view == View::Lib) else { return };
+    p.layer();
+    p.rect(0.0, 0.0, w, h, 0.0, fade(glass::BLACK, 0x80));
+    // Under the screen the window takes the whole of, a touch is one on the field: only the buttons end it.
+    crate::sugar::hit(s, Rect::new(0.0, 0.0, w, h), Target::NameField);
+    let ww = (w - 40.0).min(360.0);
+    let r = Rect::new((w - ww) * 0.5, (h * 0.28).max(60.0), ww, 196.0);
+    p.glow(r.x, r.y + 12.0, r.w, r.h, 26.0, 30.0, fade(glass::BLACK, 0xa0));
+    glass::pane(p, r, 26.0, WHITE, 1.0);
+    p.rect(r.x, r.y, r.w, r.h, 26.0, fade(NIGHT, 0x9c));
+    glass::film(p, r, 26.0, 0x10, 1.0);
+    let pad = 22.0;
+    let title = match what {
+        Shelf::Tag(_) => "Rename tag",
+        _ => "Rename playlist",
+    };
+    p.text(r.x + pad, r.y + 40.0, Style::new(19.0, Weight::Bold, TEXT), title);
+    let field = Rect::new(r.x + pad, r.y + 60.0, r.w - pad * 2.0, 50.0);
+    glass::film(p, field, 16.0, 0x22, 1.0);
+    let ink = Style::new(16.0, Weight::Semibold, TEXT);
+    let room = field.w - 32.0;
+    let tw = p.text_width(ink, &s.name_buf).min(room);
+    if s.name_buf.is_empty() {
+        p.text(field.x + 16.0, field.y + 31.0, Style::new(16.0, Weight::Regular, SOFT), "Name");
+    } else {
+        p.text_in(field.x + 16.0, field.y + 31.0, room, ink, &s.name_buf);
+    }
+    // The caret breathes as the player's own fields' do.
+    let on = (s.listen.springs.clock * 1.6).fract() < 0.6;
+    if on {
+        p.rect(field.x + 17.0 + tw, field.y + 14.0, 2.0, 22.0, 1.0, WHITE);
+    }
+    let bw = (r.w - pad * 2.0 - 12.0) * 0.5;
+    let by = r.y + r.h - pad - 44.0;
+    for (n, (label, keep)) in [("Cancel", false), ("Rename", true)].into_iter().enumerate() {
+        let b = Rect::new(r.x + pad + n as f32 * (bw + 12.0), by, bw, 44.0);
+        let t = Target::NameDone(keep);
+        let held = s.pressed(t);
+        if keep {
+            let ok = !s.name_buf.trim().is_empty();
+            p.rect(
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                22.0,
+                if held {
+                    SOFT
+                } else if ok {
+                    WHITE
+                } else {
+                    fade(WHITE, 0x60)
+                },
+            );
+        } else {
+            glass::film(p, b, 22.0, if held { 0x3a } else { 0x1e }, 1.0);
+        }
+        let st = Style::new(15.0, Weight::Bold, if keep { INK } else { TEXT });
+        let lw = p.text_width(st, label);
+        p.text(b.x + (b.w - lw) * 0.5, b.y + 27.0, st, label);
+        crate::sugar::hit(s, b, t);
+    }
+}
+
 pub fn shown(s: &State) -> bool {
     s.view == View::Lib && !s.mini
 }

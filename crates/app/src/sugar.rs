@@ -268,6 +268,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     carried(p, s);
     track_menu(p, s, w, h);
     list_menu(p, s, w, h);
+    crate::listen::name_window(p, s, w, h);
     column_menu(p, s, w, h);
     order_menu(p, s, w, h);
     channel_menu(p, s, w, h);
@@ -2001,6 +2002,23 @@ fn list_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let screen = Rect::new(0.0, 0.0, w, h);
     hit(s, screen, Target::MenuClose);
     let last = s.playlists.len() - 1;
+    if s.view == View::Lib {
+        let lines = [
+            Line::item(name, Target::MenuBody).enabled(false).hint(tracks(count)),
+            Line::Rule,
+            Line::item("Play", Target::ListOp(n, L::Play(false))).enabled(count > 0),
+            Line::item("Shuffle", Target::ListOp(n, L::Play(true))).enabled(count > 0),
+            Line::Rule,
+            Line::item("Rename", Target::ListOp(n, L::Rename)),
+            Line::item("Move up", Target::ListOp(n, L::Up)).enabled(n > 0),
+            Line::item("Move down", Target::ListOp(n, L::Down)).enabled(n < last),
+            Line::Rule,
+            Line::item("Clear", Target::ListOp(n, L::Clear)).enabled(count > 0),
+            Line::item("Delete playlist", Target::ListOp(n, L::Delete)),
+        ];
+        theme::menu(p, s, s.menu_at, screen, &lines);
+        return;
+    }
     let lines = [
         Line::item(name, Target::MenuBody).enabled(false).hint(tracks(count)),
         Line::Rule,
@@ -2038,56 +2056,80 @@ fn track_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let mut colours = vec![(Pick::Clear(saved.colour == 0), Target::MenuColour(0))];
     colours
         .extend((1..=8u8).map(|n| (Pick::Swatch(CUES[usize::from(n) - 1], saved.colour == n), Target::MenuColour(n))));
-    let mut lines = vec![
-        Line::item(title, Target::MenuBody).enabled(false),
-        Line::Picks { label: "Rating", picks: stars },
-        Line::Picks { label: "Color", picks: colours },
-        Line::Picks {
-            label: "Stage",
-            picks: crate::state::STAGES
-                .iter()
-                .zip(1u8..)
-                .map(|(&(_, c), n)| (Pick::Swatch(rgb(c), saved.stage == n), Target::MenuStage(n)))
-                .collect(),
-        },
-        Line::Rule,
-        Line::Picks {
-            label: "Load on Deck",
-            picks: (0..decks).map(|d| (Pick::Deck(d as u8 + 1, free(d)), Target::MenuDeck(d))).collect(),
-        },
-        Line::Picks {
-            label: "Play on Deck",
-            picks: (0..decks).map(|d| (Pick::Deck(d as u8 + 1, free(d)), Target::MenuPlay(d))).collect(),
-        },
-        Line::item("Add to Automix", Target::MenuQueue),
-        Line::item("Add to Sidelist", Target::MenuSide),
-        match s.menu_linked() {
-            Some(true) => Line::item("Unlink from the Related tab's track", Target::MenuLink),
-            linked => Line::item("Link to the Related tab's track", Target::MenuLink).enabled(linked.is_some()),
-        },
-        Line::sub("Add to playlist", 0).hint(if held > 0 { format!("In {held}") } else { String::new() }),
-        Line::sub("Tags", 4).hint(if worn > 0 { worn.to_string() } else { String::new() }),
-    ];
-    if matches!(s.shelf, crate::state::Shelf::Playlist(_)) {
+    let player = s.view == View::Lib;
+    let mut lines = if player {
+        // The player's own: play it, line it up, keep it, and the way to who made it.
+        let mut v = vec![
+            Line::item(title, Target::MenuBody).enabled(false),
+            Line::Picks { label: "Rating", picks: stars },
+            Line::Rule,
+            Line::item("Play now", Target::MenuPlayNow),
+            Line::item("Add to queue", Target::MenuListenQueue),
+            Line::Rule,
+            Line::sub("Add to playlist", 0).hint(if held > 0 { format!("In {held}") } else { String::new() }),
+        ];
+        if matches!(s.shelf, crate::state::Shelf::Playlist(_)) {
+            v.push(Line::item("Remove from this list", Target::MenuRemove));
+        }
+        if !e.artist.is_empty() {
+            v.push(Line::item("Go to Artist", Target::MenuArtist));
+        }
+        v.push(Line::sub("Show Info", 3));
+        v
+    } else {
+        vec![
+            Line::item(title, Target::MenuBody).enabled(false),
+            Line::Picks { label: "Rating", picks: stars },
+            Line::Picks { label: "Color", picks: colours },
+            Line::Picks {
+                label: "Stage",
+                picks: crate::state::STAGES
+                    .iter()
+                    .zip(1u8..)
+                    .map(|(&(_, c), n)| (Pick::Swatch(rgb(c), saved.stage == n), Target::MenuStage(n)))
+                    .collect(),
+            },
+            Line::Rule,
+            Line::Picks {
+                label: "Load on Deck",
+                picks: (0..decks).map(|d| (Pick::Deck(d as u8 + 1, free(d)), Target::MenuDeck(d))).collect(),
+            },
+            Line::Picks {
+                label: "Play on Deck",
+                picks: (0..decks).map(|d| (Pick::Deck(d as u8 + 1, free(d)), Target::MenuPlay(d))).collect(),
+            },
+            Line::item("Add to Automix", Target::MenuQueue),
+            Line::item("Add to Sidelist", Target::MenuSide),
+            match s.menu_linked() {
+                Some(true) => Line::item("Unlink from the Related tab's track", Target::MenuLink),
+                linked => Line::item("Link to the Related tab's track", Target::MenuLink).enabled(linked.is_some()),
+            },
+            Line::sub("Add to playlist", 0).hint(if held > 0 { format!("In {held}") } else { String::new() }),
+            Line::sub("Tags", 4).hint(if worn > 0 { worn.to_string() } else { String::new() }),
+        ]
+    };
+    if !player && matches!(s.shelf, crate::state::Shelf::Playlist(_)) {
         lines.push(Line::item("Remove from this list", Target::MenuRemove));
     }
-    lines.push(Line::Rule);
-    if !e.artist.is_empty() {
-        lines.push(Line::item("Go to Artist", Target::MenuArtist));
+    if !player {
+        lines.push(Line::Rule);
+        if !e.artist.is_empty() {
+            lines.push(Line::item("Go to Artist", Target::MenuArtist));
+        }
+        if !e.folder.is_empty() {
+            lines.push(Line::item("Go to Folder", Target::MenuFolder));
+        }
+        if held > 0 {
+            lines.push(Line::sub("Show in playlist", 2));
+        }
+        lines.extend([
+            Line::sub("Show Info", 3),
+            Line::sub("Sort by", 1),
+            Line::Rule,
+            Line::item("Analyze Track", Target::MenuAnalyze),
+            Line::item("Look for New Tracks", Target::Rescan),
+        ]);
     }
-    if !e.folder.is_empty() {
-        lines.push(Line::item("Go to Folder", Target::MenuFolder));
-    }
-    if held > 0 {
-        lines.push(Line::sub("Show in playlist", 2));
-    }
-    lines.extend([
-        Line::sub("Show Info", 3),
-        Line::sub("Sort by", 1),
-        Line::Rule,
-        Line::item("Analyze Track", Target::MenuAnalyze),
-        Line::item("Look for New Tracks", Target::Rescan),
-    ]);
     let (open, r) = theme::menu(p, s, s.menu_at, screen, &lines);
     let Some(top) = open else { return };
     let sub: Vec<Line> = match s.submenu {

@@ -153,38 +153,56 @@ impl Line {
         Line::Sub { text: text.into(), hint: String::new(), id }
     }
 
-    fn height(&self) -> f32 {
-        if matches!(self, Line::Rule) { MENU_SEP } else { MENU_ROW }
+    /// Its height; `tall` in the player, where a finger picks it.
+    fn height(&self, tall: bool) -> f32 {
+        let k = if tall { 1.6 } else { 1.0 };
+        if matches!(self, Line::Rule) { MENU_SEP * k } else { MENU_ROW * k }
     }
 }
 
 /// The height a menu of these lines takes.
-pub fn menu_height(lines: &[Line]) -> f32 {
-    lines.iter().map(Line::height).sum::<f32>() + 2.0 * MENU_PAD
+pub fn menu_height(lines: &[Line], tall: bool) -> f32 {
+    lines.iter().map(|l| l.height(tall)).sum::<f32>() + 2.0 * MENU_PAD * if tall { 1.5 } else { 1.0 }
 }
 
 /// Draws a menu with its top left at `(x, y)`, kept inside `bounds`; returns where the
 /// open submenu's line is, for the submenu to open beside it, and the menu's rectangle.
 pub fn menu(p: &mut Painter, s: &mut State, (x, y): (f32, f32), bounds: Rect, lines: &[Line]) -> (Option<f32>, Rect) {
-    let h = menu_height(lines);
-    let w = MENU_W.min(bounds.w - 8.0);
+    // In the player a menu is a pane of its glass, its lines as tall as a finger wants.
+    let glassy = s.view == crate::state::View::Lib;
+    let pad = if glassy { MENU_PAD * 1.5 } else { MENU_PAD };
+    let h = menu_height(lines, glassy);
+    let w = if glassy { 270.0 } else { MENU_W }.min(bounds.w - 8.0);
     let r = Rect::new(
         x.clamp(bounds.x + 4.0, bounds.x + bounds.w - w - 4.0),
         y.clamp(bounds.y + 4.0, (bounds.y + bounds.h - h - 4.0).max(bounds.y + 4.0)),
         w,
         h,
     );
-    p.glow(r.x, r.y + 4.0, r.w, r.h, 6.0, 12.0, fade(rgb(0x000000), 0xa0));
-    p.outlined(r.x, r.y, r.w, r.h, 6.0, MENU, 1.0, MENU_BORDER);
+    if glassy {
+        use crate::listen::glass;
+        p.glow(r.x, r.y + 10.0, r.w, r.h, 20.0, 28.0, fade(rgb(0x000000), 0x90));
+        glass::pane(p, r, 20.0, glass::WHITE, 1.0);
+        p.rect(r.x, r.y, r.w, r.h, 20.0, fade(rgb(0x0c0c12), 0x9c));
+        glass::film(p, r, 20.0, 0x10, 1.0);
+    } else {
+        p.glow(r.x, r.y + 4.0, r.w, r.h, 6.0, 12.0, fade(rgb(0x000000), 0xa0));
+        p.outlined(r.x, r.y, r.w, r.h, 6.0, MENU, 1.0, MENU_BORDER);
+    }
     hit(s, r, Target::MenuBody);
-    let mut ly = r.y + MENU_PAD;
+    let mut ly = r.y + pad;
     let mut open_at = None;
-    let text = Style::new(13.0, Weight::Regular, TEXT);
-    let small = Style::new(12.0, Weight::Regular, DIM);
+    let (big, little) = if glassy { (15.5, 13.0) } else { (13.0, 12.0) };
+    let text = Style::new(big, if glassy { Weight::Semibold } else { Weight::Regular }, TEXT);
+    let small = Style::new(little, Weight::Regular, DIM);
     for line in lines {
-        let row = Rect::new(r.x + MENU_PAD, ly, r.w - 2.0 * MENU_PAD, line.height());
+        let row = Rect::new(r.x + pad, ly, r.w - 2.0 * pad, line.height(glassy));
         ly += row.h;
         let (label, hint, lit, enabled, mark, chevron) = match line {
+            Line::Rule if glassy => {
+                p.rect(row.x + 10.0, row.y + row.h * 0.5, row.w - 20.0, 1.0, 0.0, fade(rgb(0xffffff), 0x1c));
+                continue;
+            }
             Line::Rule => {
                 p.rect(row.x - MENU_PAD, row.y + 4.0, r.w, 1.0, 0.0, MENU_BORDER);
                 continue;
@@ -203,13 +221,15 @@ pub fn menu(p: &mut Painter, s: &mut State, (x, y): (f32, f32), bounds: Rect, li
             Line::Sub { text, hint, id } => {
                 let open = s.submenu == Some(*id);
                 if open {
-                    open_at = Some(row.y - MENU_PAD);
+                    open_at = Some(row.y - pad);
                 }
                 hit(s, row, Target::Submenu(*id));
                 (text, hint, open || s.pressed(Target::Submenu(*id)), true, Mark::None, true)
             }
         };
-        if lit {
+        if lit && glassy {
+            crate::listen::glass::film(p, row, 12.0, 0x30, 1.0);
+        } else if lit {
             p.rect(row.x, row.y, row.w, row.h, 4.0, MENU_HOVER);
         }
         let mut tx = row.x + 10.0;
