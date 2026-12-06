@@ -335,9 +335,16 @@ fn tokens(name: &str) -> Vec<String> {
 /// the mapping's name ("DDJ-FLX4" gives "Pioneer DDJ-FLX4", "XONE:K2" gives
 /// "Allen&Heath Xone K1/K2/K3"); among those, the most specific name wins.
 pub fn match_mapping<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Option<&'a Path> {
-    // Android names a port "<device> – <port> (#n)", the port's own name being whatever the device calls it, so
-    // the device's name alone is tried when the whole one matches nothing.
-    match_words(port, mappings).or_else(|| port.split_once(" – ").and_then(|(device, _)| match_words(device, mappings)))
+    // Android names a port "<device> – <port> (#n)" and may put the maker first: the device's name is tried
+    // alone, dropping leading words while a model number is left.
+    match_words(port, mappings).or_else(|| {
+        let device = port.split_once(" – ").map_or(port, |(device, _)| device);
+        let words: Vec<&str> = device.split_whitespace().collect();
+        (0..words.len())
+            .map(|i| words[i..].join(" "))
+            .take_while(|rest| rest.chars().any(|c| c.is_ascii_digit()))
+            .find_map(|rest| match_words(&rest, mappings))
+    })
 }
 
 fn match_words<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Option<&'a Path> {
@@ -1162,6 +1169,8 @@ mod tests {
             ("DDJ-FLX4 – Input (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
             ("DDJ-FLX4 – Puerto 1 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
             ("DDJ-400 – Port (#1)", "Pioneer-DDJ-400.midi.xml"),
+            ("AlphaTheta Corporation DDJ-FLX4 – DDJ-FLX4 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
+            ("AlphaTheta Corporation DDJ-FLX4   (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
         ] {
             assert_eq!(name(port).as_deref(), Some(file), "{port}");
         }
