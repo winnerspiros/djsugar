@@ -819,19 +819,24 @@ impl DjSugarMapping {
                         continue;
                     }
                     let want_lsb = o.has(Options::FOURTEEN_BIT_MSB);
-                    let other = m.inputs.iter().find_map(|(k, list)| {
-                        list.iter()
-                            .find(|i| {
-                                i.group == input.group
-                                    && i.key == input.key
-                                    && if want_lsb {
-                                        i.options.has(Options::FOURTEEN_BIT_LSB)
-                                    } else {
-                                        i.options.has(Options::FOURTEEN_BIT_MSB)
-                                    }
-                            })
-                            .map(|_| *k)
-                    });
+                    // The other half: the same control, not yet paired, on the same status and nearest number first.
+                    let other = m
+                        .inputs
+                        .iter()
+                        .filter(|(k, list)| {
+                            !paired.contains(&(**k, input.group.clone(), input.key.clone()))
+                                && list.iter().any(|i| {
+                                    i.group == input.group
+                                        && i.key == input.key
+                                        && i.options.has(if want_lsb {
+                                            Options::FOURTEEN_BIT_LSB
+                                        } else {
+                                            Options::FOURTEEN_BIT_MSB
+                                        })
+                                })
+                        })
+                        .map(|(k, _)| *k)
+                        .min_by_key(|k| (k.0 != key.0, k.1.abs_diff(key.1).abs_diff(0x20), *k));
                     if let Some(k) = other {
                         paired.push((k, input.group.clone(), input.key.clone()));
                         midi = if want_lsb {
@@ -1012,16 +1017,17 @@ impl DjSugarMapping {
                         None => push(&mut m, row.midi.key(), Input { options: Options::new(bits), ..input }),
                     }
                 }
-                Action::Js { function, group } => push(
-                    &mut m,
-                    row.midi.key(),
-                    Input {
-                        group: group.clone(),
-                        key: function.clone(),
-                        options: Options::new(Options::SCRIPT),
-                        ..base_input
-                    },
-                ),
+                Action::Js { function, group } => {
+                    let input = Input { group: group.clone(), key: function.clone(), ..base_input };
+                    let script = |half: u32| Input { options: Options::new(Options::SCRIPT | half), ..input.clone() };
+                    match row.midi.lsb {
+                        Some(lsb) => {
+                            push(&mut m, row.midi.key(), script(Options::FOURTEEN_BIT_MSB));
+                            push(&mut m, lsb, script(Options::FOURTEEN_BIT_LSB));
+                        }
+                        None => push(&mut m, row.midi.key(), script(0)),
+                    }
+                }
                 Action::Script(line) => {
                     let input = Input {
                         action: Some(line.clone()),
@@ -1218,11 +1224,19 @@ mod tests {
             let again = DjSugarMapping::from_json(&own.to_json()).unwrap();
             let built = again.build(None, &dir);
             let count = |m: &Mapping| m.inputs.values().map(Vec::len).sum::<usize>();
+            // A script gets the raw bytes either way: a 14-bit flag on half a pair says nothing to it.
+            let same = |a: Options, b: Options| {
+                let halves = Options::FOURTEEN_BIT_MSB | Options::FOURTEEN_BIT_LSB;
+                let plain = |o: Options| if o.has(Options::SCRIPT) { o.bits() & !halves } else { o.bits() };
+                plain(a) == plain(b)
+            };
             assert_eq!(count(&built), count(&stock), "{file}");
             for (k, list) in &stock.inputs {
                 for i in list {
                     assert!(
-                        built.inputs[k].iter().any(|b| b.group == i.group && b.key == i.key && b.options == i.options),
+                        built.inputs[k]
+                            .iter()
+                            .any(|b| b.group == i.group && b.key == i.key && same(b.options, i.options)),
                         "{file} {k:02X?} {}",
                         i.key
                     );
