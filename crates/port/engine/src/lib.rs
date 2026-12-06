@@ -16,6 +16,8 @@ mod controls;
 pub mod cover;
 pub mod decode;
 pub mod dsp;
+#[cfg(target_os = "android")]
+mod phone_aac;
 pub use dsp::set_air;
 mod effects;
 pub mod engine;

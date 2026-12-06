@@ -4,7 +4,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -24,6 +24,17 @@ pub fn codecs() -> &'static CodecRegistry {
         r
     });
     &CODECS
+}
+
+/// A decoder for `params`; AAC the decoder here cannot follow goes to the phone's own.
+pub fn make_decoder(params: &AudioCodecParameters) -> Result<Box<dyn AudioDecoder>, Error> {
+    match codecs().make_audio_decoder(params, &AudioDecoderOptions::default()) {
+        #[cfg(target_os = "android")]
+        Err(Error::Unsupported(_)) if params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_AAC => {
+            Ok(Box::new(crate::phone_aac::PhoneAac::new(params)?))
+        }
+        made => made,
+    }
 }
 
 /// File extensions the scanner offers and the decoder can read.
@@ -94,7 +105,7 @@ impl Decoder {
         let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
             return Err(format!("{}: unknown codec", path.display()));
         };
-        let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(err)?;
+        let decoder = make_decoder(&params).map_err(err)?;
         let sample_rate = params.sample_rate.unwrap_or(0);
         // Streamed files often give no length, or 0, or only their first part's.
         let n_frames = n_frames.filter(|&n| n > 0);

@@ -62,6 +62,13 @@ impl Account {
             }
             (s, _) => return Err(Error::Status(s)),
         };
+        let mut v = v;
+        // The player now keeps its pass in a cookie of its own rather than in the session's page.
+        if v["accessToken"].as_str().is_none_or(str::is_empty)
+            && let Some(token) = cookie_token(&cookies)
+        {
+            v["accessToken"] = Value::String(token);
+        }
         if v["accessToken"].as_str().is_none_or(str::is_empty) {
             // What the site did say of the session, without its words: for the log.
             let known = v["customerId"].as_str().is_some_and(|id| !id.is_empty());
@@ -124,6 +131,32 @@ impl Account {
 }
 
 /// What the site sends along with each ask, of the session `s`.
+/// The pass in the player's `am-token` cookie: the token itself, or a record holding it.
+fn cookie_token(cookies: &str) -> Option<String> {
+    let raw = cookies.split(';').find_map(|p| p.trim().strip_prefix("am-token="))?;
+    let raw = raw.trim_matches('"');
+    let mut text = Vec::with_capacity(raw.len());
+    let mut bytes = raw.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'%' => {
+                let hex: Vec<u8> = bytes.by_ref().take(2).collect();
+                let n = std::str::from_utf8(&hex).ok().and_then(|h| u8::from_str_radix(h, 16).ok())?;
+                text.push(n);
+            }
+            b => text.push(b),
+        }
+    }
+    let text = String::from_utf8(text).ok()?;
+    let token = match serde_json::from_str::<Value>(&text) {
+        Ok(v) if v.is_object() => {
+            ["accessToken", "access_token", "token"].iter().find_map(|k| v[*k].as_str().map(str::to_owned))?
+        }
+        _ => text,
+    };
+    (!token.is_empty()).then_some(token)
+}
+
 fn headers(s: &Value) -> Value {
     let text = |key: &str| s[key].as_str().unwrap_or_default().to_owned();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -202,6 +235,12 @@ fn tracks(v: &Value, out: &mut Vec<Hit>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pass_is_read_from_the_players_cookie() {
+        assert_eq!(super::cookie_token("a=1; am-token=Atna%7Cabc; b=2").as_deref(), Some("Atna|abc"));
+        assert_eq!(super::cookie_token("am-token=%7B%22accessToken%22%3A%22Atna%7Cx%22%7D").as_deref(), Some("Atna|x"));
+        assert_eq!(super::cookie_token("am-token=; x=1"), None);
+    }
     use super::*;
 
     #[test]

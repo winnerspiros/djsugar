@@ -1,8 +1,9 @@
-//! Audiomack, asked as its site asks it and with no account: a search, what is trending, each track's whole sound,
-//! its picture and the genre it is filed under.
+//! Audiomack, asked as its site asks it: a search, what is trending, each track's whole sound, its picture and the
+//! genre it is filed under; and with an account signed in on its own page inside the app, the songs it favourited.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -11,6 +12,8 @@ use sha1::{Digest, Sha1};
 use crate::http::{agent, net, read};
 use crate::{Error, Hit, Result};
 
+/// Signing in to Audiomack: its page, the site, and the cookie that is the session.
+pub const SIGN_IN: (&str, &str, &str) = ("https://audiomack.com/login", "audiomack.com", "otoken");
 const API: &str = "https://api.audiomack.com/v1";
 /// The site's own name and word, with which every ask is signed.
 const KEY: &str = "audiomack-web";
@@ -20,15 +23,66 @@ const PAGE: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Default)]
-pub struct Audiomack;
+pub struct Audiomack {
+    /// The signed-in account's token and its secret, the site's `otoken` and `osecret` cookies.
+    pass: Mutex<(String, String)>,
+}
 
 impl Audiomack {
+    fn pass(&self) -> (String, String) {
+        self.pass.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn signed_in(&self) -> bool {
+        !self.pass().0.is_empty()
+    }
+
+    pub fn sign_out(&self) {
+        *self.pass.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+    }
+
+    /// Takes the session from the sign-in page's cookies, kept or fresh.
+    pub fn restore(&self, cookies: &str) {
+        let take = |name: &str| {
+            cookies
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix(name)?.strip_prefix('='))
+                .map(|v| v.trim_matches('"').to_owned())
+                .unwrap_or_default()
+        };
+        let (token, secret) = (take("otoken"), take("osecret"));
+        *self.pass.lock().unwrap_or_else(PoisonError::into_inner) =
+            if token.is_empty() || secret.is_empty() { Default::default() } else { (token, secret) };
+    }
+
+    /// Signs in with the page's cookies; the account's name.
+    pub fn sign_in(&self, cookies: &str) -> Result<String> {
+        self.restore(cookies);
+        if !self.signed_in() {
+            return Err(Error::Refused("the sign-in page left no otoken and osecret".into()));
+        }
+        let v = self.get(&format!("{API}/user"), &[]).inspect_err(|_| self.sign_out())?;
+        let user = if v["results"].is_object() { &v["results"] } else { &v };
+        Ok(user["name"].as_str().or(user["screen_name"].as_str()).unwrap_or_default().to_owned())
+    }
+
+    /// The account's favourite songs, a page at a time; `more` is the next page's number.
+    pub fn list(&self, _list: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+        let page: usize = more.and_then(|m| m.parse().ok()).unwrap_or(1);
+        let (limit, at) = (PAGE.to_string(), page.to_string());
+        let with = [("show", "songs"), ("limit", &limit), ("page", &at)];
+        let v = self.get(&format!("{API}/user/favorites"), &with)?;
+        let all = v["results"].as_array().cloned().unwrap_or_default();
+        let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
+        Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
+    }
+
     /// `more` is the next page's number.
     pub fn search(&self, query: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
         let page: usize = more.and_then(|m| m.parse().ok()).unwrap_or(1);
         let (limit, at) = (PAGE.to_string(), page.to_string());
         let with = [("q", query), ("show", "songs"), ("sort", "popular"), ("limit", &limit), ("page", &at)];
-        let v = get(&format!("{API}/search"), &with)?;
+        let v = self.get(&format!("{API}/search"), &with)?;
         let all = v["results"].as_array().cloned().unwrap_or_default();
         let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
         Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
@@ -36,7 +90,7 @@ impl Audiomack {
 
     /// The songs trending now, each with the genre it is filed under.
     pub fn trending(&self) -> Result<Vec<(Hit, String)>> {
-        let v = get(&format!("{API}/music/trending/page/1"), &[])?;
+        let v = self.get(&format!("{API}/music/trending/page/1"), &[])?;
         Ok(v["results"].as_array().into_iter().flatten().filter_map(song).collect())
     }
 
@@ -44,7 +98,7 @@ impl Audiomack {
     pub fn genre(&self, artist: &str, title: &str) -> Result<Option<String>> {
         let words = format!("{artist} {title}");
         let with = [("q", words.trim()), ("show", "songs"), ("sort", "popular"), ("limit", "5"), ("page", "1")];
-        let v = get(&format!("{API}/search"), &with)?;
+        let v = self.get(&format!("{API}/search"), &with)?;
         let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
         let found = v["results"].as_array().into_iter().flatten().filter_map(song);
         Ok(found
@@ -64,34 +118,42 @@ impl Audiomack {
         }
         std::fs::create_dir_all(dir).map_err(net)?;
         let with = [("environment", "desktop-web"), ("hq", "true"), ("section", "/search")];
-        let v = get(&format!("{API}/music/play/{id}"), &with)?;
+        let v = self.get(&format!("{API}/music/play/{id}"), &with)?;
         let url = v["signedUrl"].as_str().filter(|u| u.starts_with("https://")).ok_or(Error::Parse("no stream"))?;
         crate::http::download(url, &[("User-Agent", AGENT)], &to, None, 4, progress).map(|_| to)
     }
-}
 
-fn get(url: &str, with: &[(&str, &str)]) -> Result<Value> {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let once = format!("{:x}{:x}", now.as_nanos(), COUNT.fetch_add(1, Ordering::Relaxed));
-    let asked = format!("{url}?{}", signed(url, with, &once, now.as_secs()));
-    let sent = agent()
-        .get(&asked)
-        .header("User-Agent", AGENT)
-        .header("Origin", "https://audiomack.com")
-        .header("Referer", "https://audiomack.com/")
-        .config()
-        .timeout_global(Some(TIMEOUT))
-        .build()
-        .call();
-    match read(sent)? {
-        (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
-        (s, _) => Err(Error::Status(s)),
+    fn get(&self, url: &str, with: &[(&str, &str)]) -> Result<Value> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let once = format!("{:x}{:x}", now.as_nanos(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let (token, secret) = self.pass();
+        let mut with = with.to_vec();
+        if !token.is_empty() {
+            with.push(("oauth_token", &token));
+        }
+        let asked = format!("{url}?{}", signed(url, &with, &once, now.as_secs(), &secret));
+        let sent = agent()
+            .get(&asked)
+            .header("User-Agent", AGENT)
+            .header("Origin", "https://audiomack.com")
+            .header("Referer", "https://audiomack.com/")
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .call();
+        match read(sent)? {
+            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
+            (s @ (401 | 403), _) if !token.is_empty() => {
+                Err(Error::Refused(format!("{s}: Audiomack turned the account's session down")))
+            }
+            (s, _) => Err(Error::Status(s)),
+        }
     }
 }
 
 /// The ask's words with the site's signature of them, as the address carries them.
-fn signed(url: &str, with: &[(&str, &str)], once: &str, seconds: u64) -> String {
+fn signed(url: &str, with: &[(&str, &str)], once: &str, seconds: u64, secret: &str) -> String {
     use crate::soundcloud::encode;
     let stamp = seconds.to_string();
     let mut all = vec![
@@ -106,7 +168,10 @@ fn signed(url: &str, with: &[(&str, &str)], once: &str, seconds: u64) -> String 
     let words: Vec<String> = all.iter().map(|(k, v)| format!("{}={}", encode(k), encode(v))).collect();
     let words = words.join("&");
     let base = format!("GET&{}&{}", encode(url), encode(&words));
-    format!("{words}&oauth_signature={}", encode(&base64(&hmac(SECRET, base.as_bytes()))))
+    format!(
+        "{words}&oauth_signature={}",
+        encode(&base64(&hmac(&[SECRET, secret.as_bytes()].concat(), base.as_bytes())))
+    )
 }
 
 /// HMAC-SHA1 of `text` under `key`, which is shorter than a block.
@@ -164,7 +229,7 @@ mod tests {
 
     #[test]
     fn signs_as_the_site_does() {
-        let got = signed(&format!("{API}/search"), &[("q", "last last & more")], "abc", 1_700_000_000);
+        let got = signed(&format!("{API}/search"), &[("q", "last last & more")], "abc", 1_700_000_000, "");
         assert!(got.ends_with(&format!("&oauth_signature={}", crate::soundcloud::encode(SIGNATURE))), "{got}");
         assert_eq!(base64(b"a"), "YQ==");
         assert_eq!(base64(b"ab"), "YWI=");
@@ -186,7 +251,7 @@ mod tests {
     #[test]
     #[ignore = "asks Audiomack itself"]
     fn live_search_genre_and_sound() {
-        let am = Audiomack;
+        let am = Audiomack::default();
         let (hits, more) = am.search("burna boy last last", None).unwrap();
         assert!(more.is_some() && hits.iter().any(|h| h.title == "Last Last"), "{hits:?}");
         assert_eq!(am.genre("Burna Boy", "Last Last").unwrap().as_deref(), Some("afrobeats"));

@@ -53,7 +53,7 @@ cpal = { version = "0.18", features = ["realtime"] }
 
 # The phone's own output path, with its sound effects (see `output.rs`).
 [target.'cfg(target_os = "android")'.dependencies]
-ndk = { version = "0.9", default-features = false, features = ["audio"] }
+ndk = { version = "0.9", default-features = false, features = ["audio", "media", "api-level-28"] }
 
 # Whisper on the Mac's GPU.
 [target.'cfg(target_os = "macos")'.dependencies]

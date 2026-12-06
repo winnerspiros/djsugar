@@ -103,7 +103,7 @@ pub fn find(artist: &str, title: &str) -> Option<Genre> {
         }
     }
     // Audiomack files each song under one genre, and knows many no other source does.
-    if let Ok(Some(genre)) = crate::audiomack::Audiomack.genre(artist, title) {
+    if let Ok(Some(genre)) = crate::audiomack::Audiomack::default().genre(artist, title) {
         said.add(&genre.replace('-', " "), 1.5);
     }
     // A remix names its style in brackets: "(Tech House Remix)"; the rest of a title says nothing of genre.

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -392,8 +392,7 @@ impl Input {
         let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
             unreachable!("filtered above");
         };
-        let decoder =
-            crate::decode::codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(err)?;
+        let decoder = crate::decode::make_decoder(&params).map_err(err)?;
         Ok(Input {
             track_id: track.id,
             rate: params.sample_rate.unwrap_or(0),

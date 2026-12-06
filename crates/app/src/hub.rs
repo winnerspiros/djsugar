@@ -151,6 +151,7 @@ impl Service {
             Self::Vk => (sugar_net::vk::SIGN_IN, false),
             Self::Instagram => (sugar_net::instagram::SIGN_IN, false),
             Self::AmazonMusic => (sugar_net::amazon::SIGN_IN, false),
+            Self::Audiomack => (sugar_net::audiomack::SIGN_IN, false),
             _ => return None,
         };
         Some(crate::signin::Form { url, host, cookie, wide })
@@ -224,6 +225,7 @@ struct Clients {
     amazon: sugar_net::amazon::Account,
     amazon_file: PathBuf,
     audiomack: sugar_net::audiomack::Audiomack,
+    audiomack_file: PathBuf,
     panik: sugar_net::panik::Panik,
     /// Where a sign-in page leaves its answer.
     answer: PathBuf,
@@ -245,6 +247,7 @@ impl Clients {
             Service::Tidal if listed => self.tidal.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Beatport if listed => self.beatport.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Vk if listed => self.vk.list(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Audiomack if listed => self.audiomack.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Instagram if listed => self.instagram.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Vk if self.vk.signed_in() => self.vk.search(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Instagram => self.instagram.search(q, more).map(|(hits, more)| Page { hits, more }),
@@ -356,6 +359,11 @@ impl Clients {
         if sv == Service::Vk {
             let name = self.vk.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
             keep(&self.vk_file, cookies);
+            return Some(name);
+        }
+        if sv == Service::Audiomack {
+            let name = self.audiomack.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
+            keep(&self.audiomack_file, cookies);
             return Some(name);
         }
         if sv == Service::Instagram {
@@ -517,6 +525,10 @@ impl Hub {
         let mut accounts = [const { None }; Service::ALL.len()];
         accounts[Service::Vk as usize] = vk.signed_in().then(String::new);
         accounts[Service::Instagram as usize] = instagram.signed_in().then(String::new);
+        let audiomack_file = cache.with_file_name("audiomack_account");
+        let audiomack = sugar_net::audiomack::Audiomack::default();
+        audiomack.restore(&std::fs::read_to_string(&audiomack_file).unwrap_or_default());
+        accounts[Service::Audiomack as usize] = audiomack.signed_in().then(String::new);
         accounts[Service::AmazonMusic as usize] = amazon.signed_in().then(String::new);
         accounts[Service::Tidal as usize] = tidal.signed_in().then(String::new);
         accounts[Service::Beatport as usize] = beatport.signed_in().then(String::new);
@@ -581,7 +593,8 @@ impl Hub {
                 instagram_file,
                 amazon,
                 amazon_file,
-                audiomack: sugar_net::audiomack::Audiomack,
+                audiomack,
+                audiomack_file,
                 panik: sugar_net::panik::Panik,
                 answer: cache.with_file_name("signin_answer"),
             }),
@@ -765,6 +778,10 @@ impl Hub {
             Service::Vk => {
                 self.clients.vk.sign_out();
                 let _ = std::fs::remove_file(&self.clients.vk_file);
+            }
+            Service::Audiomack => {
+                self.clients.audiomack.sign_out();
+                let _ = std::fs::remove_file(&self.clients.audiomack_file);
             }
             Service::Instagram => {
                 self.clients.instagram.sign_out();
