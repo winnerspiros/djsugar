@@ -14,7 +14,17 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Debug builds keep line numbers for backtraces but no full debug info: that info was most of a build's many
+# gigabytes. Dependencies carry none at all.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# The script interpreter runs every bundled mapping in a test; unoptimized it takes minutes.
+[profile.dev.package.djsugar-js]
 opt-level = 2
 
 # Optimized tests in CI without the slow whole-program link of release.

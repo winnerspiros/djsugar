@@ -169,11 +169,11 @@ function EKSOtusController() {
         this.controller.registerOutputPacket(packet);
 
         packet = new HIDPacket("set_trackpad_mode", 0x5, undefined, [0x3]);
-        packet.addControl("hid","mode",2,"B");
+        packet.addOutput("hid","mode",3,"B");
         this.controller.registerOutputPacket(packet);
 
         packet = new HIDPacket("set_ledcontrol_mode", 0x1d, undefined, [0x3]);
-        packet.addControl("hid","mode",2,"B");
+        packet.addOutput("hid","mode",3,"B");
         this.controller.registerOutputPacket(packet);
     }
 

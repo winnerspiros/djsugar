@@ -190,9 +190,8 @@ fn bundled_mappings() {
         .filter(|p| p.extension().is_some_and(|x| x == "xml"))
         .collect();
     xmls.sort();
-    let (mut ok, mut total, mut fails) = (0, 0, Vec::new());
-    let mut status = Vec::new();
-    for x in &xmls {
+    // Each mapping gets an engine of its own, so they are checked on every core at once.
+    let check = |x: &std::path::PathBuf| -> (String, Option<Option<String>>) {
         let xml = std::fs::read_to_string(x).unwrap();
         let file = x.file_name().unwrap().to_string_lossy().into_owned();
         let name = xml
@@ -215,10 +214,8 @@ fn bundled_mappings() {
             }
         }
         if files.len() == 1 {
-            status.push(format!("{name} ({file}): no script"));
-            continue;
+            return (format!("{name} ({file}): no script"), None);
         }
-        total += 1;
         let e = Engine::new();
         e.set_log(|_| {});
         let hid = xml.contains("<hid") || xml.contains("HIDController") || x.to_string_lossy().contains("hid");
@@ -250,17 +247,24 @@ fn bundled_mappings() {
                 .map(|e| format!("{p}.init: {e}"));
         }
         match err {
-            None => {
-                ok += 1;
-                status.push(format!("{name} ({file}): loads and starts"));
-            }
+            None => (format!("{name} ({file}): loads and starts"), Some(None)),
             Some(m) => {
                 let first = m.lines().next().unwrap_or("").to_string();
-                status.push(format!("{name} ({file}): fails: {first}"));
-                fails.push(format!("{file}: {m}"));
+                (format!("{name} ({file}): fails: {first}"), Some(Some(format!("{file}: {m}"))))
             }
         }
-    }
+    };
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let per = xmls.len().div_ceil(threads).max(1);
+    let results: Vec<(String, Option<Option<String>>)> = std::thread::scope(|scope| {
+        let jobs: Vec<_> =
+            xmls.chunks(per).map(|chunk| scope.spawn(move || chunk.iter().map(check).collect::<Vec<_>>())).collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+    });
+    let mut status: Vec<String> = results.iter().map(|(s, _)| s.clone()).collect();
+    let total = results.iter().filter(|(_, r)| r.is_some()).count();
+    let ok = results.iter().filter(|(_, r)| matches!(r, Some(None))).count();
+    let fails: Vec<String> = results.into_iter().filter_map(|(_, r)| r.flatten()).collect();
     status.sort_by_key(|s| s.to_lowercase());
     let list = format!(
         "# Bundled controller mappings and whether their scripts load and start.\n\
