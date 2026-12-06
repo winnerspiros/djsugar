@@ -133,23 +133,13 @@ impl Audiomack {
             with.push(("oauth_token", &token));
         }
         let words = signed(url, &with, &once, now.as_secs(), &secret);
-        // Signed in, the words go as the site's player sends them, in the header; else in the address.
-        let (asked, header) = if token.is_empty() {
-            (format!("{url}?{words}"), None)
-        } else {
-            let (oauth, rest): (Vec<&str>, Vec<&str>) = words.split('&').partition(|w| w.starts_with("oauth_"));
-            let oauth: Vec<String> =
-                oauth.iter().filter_map(|w| w.split_once('=')).map(|(k, v)| format!("{k}=\"{v}\"")).collect();
-            (format!("{url}?{}", rest.join("&")), Some(format!("OAuth {}", oauth.join(", "))))
-        };
-        let mut ask = agent()
+        // The words and their signature go in the address, as the site's player sends them, signed in or not.
+        let asked = format!("{url}?{words}");
+        let ask = agent()
             .get(&asked)
             .header("User-Agent", AGENT)
             .header("Origin", "https://audiomack.com")
             .header("Referer", "https://audiomack.com/");
-        if let Some(h) = &header {
-            ask = ask.header("Authorization", h);
-        }
         let sent = ask.config().timeout_global(Some(TIMEOUT)).build().call();
         match read(sent)? {
             (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
