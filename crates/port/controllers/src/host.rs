@@ -536,7 +536,7 @@ impl Host {
     }
 
     pub(crate) fn error(&mut self, message: &str) {
-        eprintln!("[{}] error: {message}", self.name);
+        crate::say!("{}: script error: {message}", self.name);
         if self.errors.len() < 100 {
             self.errors.push(message.to_string());
         }

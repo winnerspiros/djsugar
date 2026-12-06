@@ -101,6 +101,7 @@ impl Desk {
         let own = || crate::store::dir().map(|d| d.join("controllers"));
         let dir = told.filter(|d| d.is_dir()).or_else(|| own().filter(|d| d.is_dir()));
         let dir = dir.or_else(djsugar_controllers::default_mappings_dir);
+        djsugar_controllers::set_log(crate::log::note);
         let devices = dir.map(|dir| Controllers::start(reg.clone(), dir, read_choices(), Default::default()));
         Self { devices, ..Self::controls(reg, decks) }
     }

@@ -50,6 +50,7 @@ public final class Gear {
     private static ScanCallback callback;
     private static BluetoothLeScanner scanner;
     private static volatile boolean scanning;
+    private static boolean askedOnce;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     /** Scan states: started, Bluetooth off or missing, permission asked for, failed to start. */
@@ -69,7 +70,9 @@ public final class Gear {
             missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
         if (missing.isEmpty()) return true;
-        if (c instanceof Activity) {
+        // Asked once a run; a refusal is not asked about again behind the DJ's back.
+        if (c instanceof Activity && !askedOnce) {
+            askedOnce = true;
             final Activity a = (Activity) c;
             final String[] ask = missing.toArray(new String[0]);
             main.post(() -> a.requestPermissions(ask, ASK));
@@ -207,6 +210,7 @@ public final class Gear {
 
     /** Forgets which devices were asked for, so a Refresh asks again. */
     public static synchronized void forget() {
+        askedOnce = false;
         asked.clear();
     }
 

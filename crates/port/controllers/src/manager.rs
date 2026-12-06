@@ -325,7 +325,7 @@ fn tokens(name: &str) -> Vec<String> {
     joined
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
-        .filter(|t| !matches!(*t, "midi" | "port" | "in" | "out" | "usb" | "and"))
+        .filter(|t| !matches!(*t, "midi" | "port" | "in" | "out" | "input" | "output" | "usb" | "and"))
         .filter(|t| !t.chars().all(|c| c.is_ascii_digit()))
         .map(str::to_string)
         .collect()
@@ -335,6 +335,12 @@ fn tokens(name: &str) -> Vec<String> {
 /// the mapping's name ("DDJ-FLX4" gives "Pioneer DDJ-FLX4", "XONE:K2" gives
 /// "Allen&Heath Xone K1/K2/K3"); among those, the most specific name wins.
 pub fn match_mapping<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Option<&'a Path> {
+    // Android names a port "<device> – <port> (#n)", the port's own name being whatever the device calls it, so
+    // the device's name alone is tried when the whole one matches nothing.
+    match_words(port, mappings).or_else(|| port.split_once(" – ").and_then(|(device, _)| match_words(device, mappings)))
+}
+
+fn match_words<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Option<&'a Path> {
     let port_tokens = tokens(port);
     if port_tokens.is_empty() {
         return None;
@@ -483,13 +489,13 @@ fn watch_devices(
         match hid::Hid::new() {
             Ok(h) => Some(h),
             Err(e) => {
-                eprintln!("USB HID is unavailable ({e}); HID controllers are disabled");
+                crate::say!("USB HID is unavailable ({e}); HID controllers are disabled");
                 None
             }
         }
     };
     if input.is_none() && stand_ins.is_empty() && hid_api.is_none() {
-        eprintln!("MIDI is unavailable; controllers are disabled");
+        crate::say!("MIDI is unavailable; controllers are disabled");
         return;
     }
 
@@ -517,7 +523,7 @@ fn watch_devices(
         if rescan || last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
             last_scan = Some(Instant::now());
             #[cfg(target_os = "android")]
-            crate::ble::wake(rescan);
+            crate::ble::wake(rescan, !connected.lock().unwrap().is_empty());
             let mut ports: Vec<String> = input
                 .iter()
                 .flat_map(|input| input.ports().iter().filter_map(|p| input.port_name(p).ok()).collect::<Vec<_>>())
@@ -587,7 +593,7 @@ fn watch_devices(
                         Ok(d) => d,
                         Err(e) => {
                             let problem = hid_open_problem(&e);
-                            eprintln!("{port}: cannot open the HID device: {e}");
+                            crate::say!("{port}: cannot open the HID device: {e}");
                             shared.problems.lock().unwrap().insert(port.clone(), problem);
                             continue;
                         }
@@ -687,7 +693,7 @@ fn follow_keyboards(
         let thread = {
             let (port, stop, shared) = (port.clone(), stop.clone(), shared.clone());
             let watch = crate::routing::DeckWatch::new(registry);
-            eprintln!("{port}: plays instruments");
+            crate::say!("{port}: plays instruments");
             std::thread::Builder::new()
                 .name(format!("midi keys {port}"))
                 .spawn(move || run_keyboard(&port, &stop, &shared, watch))
@@ -833,7 +839,7 @@ fn run_device(
         Err(e) => {
             // Windows lets only one app at a time open a MIDI device.
             let hint = if cfg!(windows) { " (is another DJ app using it?)" } else { "" };
-            eprintln!("{port}: cannot open MIDI input: {e}{hint}");
+            crate::say!("{port}: cannot open MIDI input: {e}{hint}");
             #[cfg(target_os = "android")]
             crate::ble::calm();
             return;
@@ -879,7 +885,7 @@ fn run_controller(
         Ok(m) => m,
         Err(e) => {
             let file = own.unwrap_or(mapping_path);
-            eprintln!("{port}: cannot read {}: {e}", file.display());
+            crate::say!("{port}: cannot read {}: {e}", file.display());
             return;
         }
     };
@@ -887,13 +893,13 @@ fn run_controller(
     let mut controller = match Controller::new(port, mapping, registry) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{port}: mapping {mapping_name} failed to load: {e}");
+            crate::say!("{port}: mapping {mapping_name} failed to load: {e}");
             return;
         }
     };
     controller.publish_positions();
     controller.follow_deck_choice(port);
-    eprintln!("{port}: using mapping {mapping_name}");
+    crate::say!("{port}: using mapping {mapping_name}");
     connected.lock().unwrap().push(ConnectedController {
         port: port.to_string(),
         mapping: mapping_name,
@@ -978,7 +984,7 @@ fn run_hid(
     let mapping = match Mapping::load(mapping_path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("{port}: cannot read {}: {e}", mapping_path.display());
+            crate::say!("{port}: cannot read {}: {e}", mapping_path.display());
             return;
         }
     };
@@ -987,12 +993,12 @@ fn run_hid(
     let mut controller = match Controller::new_hid(port, mapping, registry, device.clone()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{port}: mapping {mapping_name} failed to load: {e}");
+            crate::say!("{port}: mapping {mapping_name} failed to load: {e}");
             return;
         }
     };
     controller.follow_deck_choice(port);
-    eprintln!("{port}: using HID mapping {mapping_name}");
+    crate::say!("{port}: using HID mapping {mapping_name}");
     connected.lock().unwrap().push(ConnectedController {
         port: port.to_string(),
         mapping: mapping_name,
@@ -1001,7 +1007,7 @@ fn run_hid(
     let flush = |c: &mut Controller| {
         for report in c.take_reports() {
             if let Err(e) = device.write(&report) {
-                eprintln!("{port}: HID write failed: {e}");
+                crate::say!("{port}: HID write failed: {e}");
                 c.report_failed(report[0]);
             }
         }
@@ -1019,7 +1025,7 @@ fn run_hid(
                 Ok(n) => controller.receive_report(&buf[..n]),
                 Err(e) => {
                     // Unplugged: the next scan notices it's gone.
-                    eprintln!("{port}: HID read failed: {e}");
+                    crate::say!("{port}: HID read failed: {e}");
                     break 'run;
                 }
             }
@@ -1151,6 +1157,11 @@ mod tests {
             ("DDJ-200", "Pioneer DDJ-200.midi.xml"),
             ("Midi Fighter Twister", "DJ TechTools MIDI Fighter Twister.midi.xml"),
             ("Midi Fighter Twister:Midi Fighter Twister MIDI 1 32:0", "DJ TechTools MIDI Fighter Twister.midi.xml"),
+            // As Android names them: the device, then whatever the device calls the port.
+            ("DDJ-FLX4 – DDJ-FLX4 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
+            ("DDJ-FLX4 – Input (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
+            ("DDJ-FLX4 – Puerto 1 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
+            ("DDJ-400 – Port (#1)", "Pioneer-DDJ-400.midi.xml"),
         ] {
             assert_eq!(name(port).as_deref(), Some(file), "{port}");
         }

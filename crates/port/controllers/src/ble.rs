@@ -58,7 +58,8 @@ pub(crate) fn set_auto(on: bool) {
 
 /// Opens the paired and the heard devices not asked for yet; with `again`, as on Refresh, also those that did not
 /// answer, and a scan starts. Runs with every look for ports; reads the list of paired devices only now and then.
-pub(crate) fn wake(again: bool) {
+/// While a controller of any kind is `busy`, scans start only on Refresh: one plugged in is the one played.
+pub(crate) fn wake(again: bool, busy: bool) {
     static LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
     let due = {
         let mut looked = LOOKED.lock().unwrap();
@@ -73,10 +74,10 @@ pub(crate) fn wake(again: bool) {
         let _ = env.exception_clear();
         done
     }) {
-        eprintln!("Bluetooth controllers: {e}");
+        crate::say!("Bluetooth controllers: {e}");
     }
     let none_open = !held().lock().unwrap().values().any(|h| h.device.is_some());
-    if again || (due && AUTO.load(Ordering::Relaxed) && none_open) {
+    if again || (due && AUTO.load(Ordering::Relaxed) && none_open && !busy) {
         scan();
     }
 }

@@ -4,6 +4,27 @@
 
 #[cfg(target_os = "android")]
 mod ble;
+
+/// Where what happens to controllers is told: the app's log, once it gives one, else the standard error.
+static LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Sends what happens to controllers (mapping picked, a script's errors, a device that will not open) to `log`.
+pub fn set_log(log: fn(&str)) {
+    let _ = LOG.set(log);
+}
+
+pub(crate) fn tell(text: &str) {
+    match LOG.get() {
+        Some(log) => log(text),
+        None => eprintln!("{text}"),
+    }
+}
+
+macro_rules! say {
+    ($($t:tt)*) => { $crate::tell(&format!($($t)*)) };
+}
+pub(crate) use say;
+
 mod controller;
 pub mod format;
 pub mod hid;
