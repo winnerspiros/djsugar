@@ -1,0 +1,347 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MixxxControllerPreset mixxxVersion="2.0" schemaVersion="1">
+    <info>
+        <name>Fri3d DJ Add-on</name>
+        <author>Fri3dCamp</author>
+        <description>
+            Mapping for the Fri3d DJ Add-on hardware controller over USB MIDI.
+            Two-deck mixer with 3-band EQ, scratch encoders, cue, two hot cues per
+            deck, crossfader, and full LED feedback via CC preset palette or SysEx RGB.
+            Connect the add-on via USB; device name must be "Fri3d Badge DJ Addon MIDI 1".
+        </description>
+        <wiki>https://fri3d.be</wiki>
+        <forums>https://github.com/Fri3dCamp/fri3d-scratcher</forums>
+    </info>
+
+    <!--
+        Physical layout of the controller:
+
+        LEFT DECK                          RIGHT DECK
+        ┌────────────────────────────────────────────────┐
+        │  [EQ Hi]  [EQ Mid]  [EQ Lo]    [EQ Hi]  [EQ Mid]  [EQ Lo]  │
+        │  [Fader L]        [Crossfader]       [Fader R]  │
+        │  [Encoder L]                              [Encoder R]  │
+        │  [Knop1:Play] [Knop2:Cue]    [Knop5:Play] [Knop6:Cue]  │
+        │  [Knop3:Hot1] [Knop4:Hot2]   [Knop7:Hot1] [Knop8:Hot2] │
+        └────────────────────────────────────────────────┘
+
+        Button CC mapping (non-sequential physical layout on hardware):
+          Knop 1 = CC 0x64   Knop 2 = CC 0x66
+          Knop 3 = CC 0x65   Knop 4 = CC 0x60
+          Knop 5 = CC 0x62   Knop 6 = CC 0x61
+          Knop 7 = CC 0x67   Knop 8 = CC 0x63
+
+        LED CC mapping (index matches button position, 0-based):
+          LED 1 = CC 0x20  …  LED 8 = CC 0x27
+
+        LED color palette (CC value):
+          0x00 off  0x01 orange-red  0x02 teal       0x03 yellow-green
+          0x04 warm-white  0x05 blue  0x06 cyan  0x07 white
+          0x08 bright-white  0x09 green
+    -->
+
+    <controller id="Fri3d Badge DJ Addon MIDI 1">
+
+        <scriptfiles>
+            <file filename="Fri3d-DJ-Addon.js" functionprefix="FriDJ"/>
+        </scriptfiles>
+
+        <controls>
+
+            <!-- ═══════════════════════════════════════════ -->
+            <!--           LEFT DECK  [Channel1]            -->
+            <!-- ═══════════════════════════════════════════ -->
+
+            <!-- EQ knobs: top = High (0x40), middle = Mid (0x41), bottom = Low (0x42) -->
+            <control>
+                <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+                <key>parameter3</key>
+                <status>0xB0</status>
+                <midino>0x40</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+                <key>parameter2</key>
+                <status>0xB0</status>
+                <midino>0x41</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+                <key>parameter1</key>
+                <status>0xB0</status>
+                <midino>0x42</midino>
+                <options><normal/></options>
+            </control>
+
+            <!-- Volume fader left (CC 0x43) -->
+            <control>
+                <group>[Channel1]</group>
+                <key>volume</key>
+                <status>0xB0</status>
+                <midino>0x43</midino>
+                <options><normal/></options>
+            </control>
+
+            <!-- Scratch encoder left (CC 0x44) — absolute 0–127, wraps; delta computed in script -->
+            <control>
+                <group>[Channel1]</group>
+                <key>FriDJ.encoderLeft</key>
+                <status>0xB0</status>
+                <midino>0x44</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- ═══════════════════════════════════════════ -->
+            <!--           RIGHT DECK  [Channel2]           -->
+            <!-- ═══════════════════════════════════════════ -->
+
+            <!-- EQ knobs: top = High (0x50), middle = Mid (0x51), bottom = Low (0x52) -->
+            <control>
+                <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+                <key>parameter3</key>
+                <status>0xB0</status>
+                <midino>0x50</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+                <key>parameter2</key>
+                <status>0xB0</status>
+                <midino>0x51</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+                <key>parameter1</key>
+                <status>0xB0</status>
+                <midino>0x52</midino>
+                <options><normal/></options>
+            </control>
+
+            <!-- Volume fader right (CC 0x53) -->
+            <control>
+                <group>[Channel2]</group>
+                <key>volume</key>
+                <status>0xB0</status>
+                <midino>0x53</midino>
+                <options><normal/></options>
+            </control>
+
+            <!-- Scratch encoder right (CC 0x54) -->
+            <control>
+                <group>[Channel2]</group>
+                <key>FriDJ.encoderRight</key>
+                <status>0xB0</status>
+                <midino>0x54</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- ═══════════════════════════════════════════ -->
+            <!--              GLOBAL CONTROLS               -->
+            <!-- ═══════════════════════════════════════════ -->
+
+            <!-- Crossfader — bottom fader (CC 0x59) -->
+            <control>
+                <group>[Master]</group>
+                <key>crossfader</key>
+                <status>0xB0</status>
+                <midino>0x59</midino>
+                <options><normal/></options>
+            </control>
+
+            <!-- ═══════════════════════════════════════════ -->
+            <!--        BUTTONS — LEFT DECK                 -->
+            <!--  [Knop1: Play]  [Knop2: Cue ]             -->
+            <!--  [Knop3: Hot1]  [Knop4: Hot2]             -->
+            <!-- ═══════════════════════════════════════════ -->
+
+            <!-- Knop 1 (CC 0x64): Play/Pause toggle Channel 1 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>FriDJ.playLeft</key>
+                <status>0xB0</status>
+                <midino>0x64</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- Knop 2 (CC 0x66): Cue Channel 1 (press = cue, release = resume) -->
+            <control>
+                <group>[Channel1]</group>
+                <key>FriDJ.cueLeft</key>
+                <status>0xB0</status>
+                <midino>0x66</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- Knop 3 (CC 0x65): Hot cue 1 Channel 1 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>FriDJ.hotcue1Left</key>
+                <status>0xB0</status>
+                <midino>0x65</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- Knop 4 (CC 0x60): Hot cue 2 Channel 1 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>FriDJ.hotcue2Left</key>
+                <status>0xB0</status>
+                <midino>0x60</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- ═══════════════════════════════════════════ -->
+            <!--        BUTTONS — RIGHT DECK                -->
+            <!--  [Knop5: Play]  [Knop6: Cue ]             -->
+            <!--  [Knop7: Hot1]  [Knop8: Hot2]             -->
+            <!-- ═══════════════════════════════════════════ -->
+
+            <!-- Knop 5 (CC 0x62): Play/Pause toggle Channel 2 -->
+            <control>
+                <group>[Channel2]</group>
+                <key>FriDJ.playRight</key>
+                <status>0xB0</status>
+                <midino>0x62</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- Knop 6 (CC 0x61): Cue Channel 2 -->
+            <control>
+                <group>[Channel2]</group>
+                <key>FriDJ.cueRight</key>
+                <status>0xB0</status>
+                <midino>0x61</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- Knop 7 (CC 0x67): Hot cue 1 Channel 2 -->
+            <control>
+                <group>[Channel2]</group>
+                <key>FriDJ.hotcue1Right</key>
+                <status>0xB0</status>
+                <midino>0x67</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+            <!-- Knop 8 (CC 0x63): Hot cue 2 Channel 2 -->
+            <control>
+                <group>[Channel2]</group>
+                <key>FriDJ.hotcue2Right</key>
+                <status>0xB0</status>
+                <midino>0x63</midino>
+                <options><Script-Binding/></options>
+            </control>
+
+        </controls>
+
+        <!-- ═══════════════════════════════════════════════ -->
+        <!--   LED OUTPUTS                                   -->
+        <!--   Mixxx sends: status=0xB0, midino=LED CC,     -->
+        <!--   value=<on> when condition true, <off> when   -->
+        <!--   condition false.                              -->
+        <!-- ═══════════════════════════════════════════════ -->
+        <outputs>
+
+            <!-- LED 1 (below Knop1 / Play left): green when Channel 1 is playing -->
+            <output>
+                <group>[Channel1]</group>
+                <key>play</key>
+                <status>0xB0</status>
+                <midino>0x20</midino>
+                <on>0x09</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 2 (below Knop2 / Cue left): orange-red when at cue point -->
+            <output>
+                <group>[Channel1]</group>
+                <key>cue_indicator</key>
+                <status>0xB0</status>
+                <midino>0x21</midino>
+                <on>0x01</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 3 (below Knop3 / Hot1 left): blue when hot cue 1 is set -->
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_1_enabled</key>
+                <status>0xB0</status>
+                <midino>0x22</midino>
+                <on>0x05</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 4 (below Knop4 / Hot2 left): teal when hot cue 2 is set -->
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_2_enabled</key>
+                <status>0xB0</status>
+                <midino>0x23</midino>
+                <on>0x02</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 5 (below Knop5 / Play right): green when Channel 2 is playing -->
+            <output>
+                <group>[Channel2]</group>
+                <key>play</key>
+                <status>0xB0</status>
+                <midino>0x24</midino>
+                <on>0x09</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 6 (below Knop6 / Cue right): orange-red when at cue point -->
+            <output>
+                <group>[Channel2]</group>
+                <key>cue_indicator</key>
+                <status>0xB0</status>
+                <midino>0x25</midino>
+                <on>0x01</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 7 (below Knop7 / Hot1 right): blue when hot cue 1 is set -->
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_1_enabled</key>
+                <status>0xB0</status>
+                <midino>0x26</midino>
+                <on>0x05</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+            <!-- LED 8 (below Knop8 / Hot2 right): teal when hot cue 2 is set -->
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_2_enabled</key>
+                <status>0xB0</status>
+                <midino>0x27</midino>
+                <on>0x02</on>
+                <off>0x00</off>
+                <minimum>0.5</minimum>
+                <maximum>1.0</maximum>
+            </output>
+
+        </outputs>
+
+    </controller>
+</MixxxControllerPreset>

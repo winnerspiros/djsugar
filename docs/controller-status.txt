@@ -5,13 +5,18 @@ Ableton - Push (Ableton-Push.midi.xml): loads and starts
 Ableton Push 2 (Ableton Push 2.midi.xml): loads and starts
 Akai APC Mini (Akai-APC-MINI.midi.xml): loads and starts
 Akai LPD8 (Akai-LPD8-RK.midi.xml): loads and starts
+Akai LPD8 - CTRL-A v0.2 (LPD8.midi.xml): no script
 Akai LPD8 - FX Station (Akai LPD8 - FX Station.midi.xml): loads and starts
 Akai MPD24 (Akai MPD24.midi.xml): no script
 Akai MPK mini - FX Station (Akai MPK mini - FX Station.midi.xml): loads and starts
 Akai MPK Mini mkII (AKAI-MPKmini2.midi.xml): loads and starts
 Allen&Heath Xone K1/K2/K3 (Allen and Heath Xone K2.midi.xml): loads and starts
+Allen&Heath Xone K3 oneK3 (xone-k3-onek3.midi.xml): loads and starts
+American Audio DV2 (American Audio DV2.midi.xml): loads and starts
+American Audio ELMC-1 (American-Audio-ELMC1-MIDI-1.midi.xml): loads and starts
 American Audio Radius 2000 CH1 (American Audio RADIUS 2000 CH1.midi.xml): loads and starts
 American Audio Radius 2000 CH2 (American Audio RADIUS 2000 CH2.midi.xml): loads and starts
+American Audio VersaDeck - Starter Mix (American-Audio-VersaDeck.midi.xml): no script
 American Audio VMS2 (American Audio VMS2.midi.xml): loads and starts
 American Audio VMS4/4.1 (American Audio VMS4.midi.xml): loads and starts
 Arturia KeyLab Mk 1 (ArturiaKeyLab.midi.xml): loads and starts
@@ -19,13 +24,18 @@ Behringer BCD2000 (Behringer BCD2000.midi.xml): loads and starts
 Behringer BCD3000 (Behringer BCD3000.midi.xml): loads and starts
 Behringer BCD3000 Advanced (Behringer BCD3000 Advanced.midi.xml): loads and starts
 Behringer BCR2000 (Behringer BCR2000.midi.xml): loads and starts
+Behringer CMD DV-1 (NPM 2023) (Behringer-CMD-DV1.midi.xml): loads and starts
 Behringer CMD Micro (Behringer CMD Micro.midi.xml): loads and starts
 Behringer CMD MM-1 (Behringer CMD MM1.midi.xml): loads and starts
+Behringer CMD STUDIO 2A (behringer-cmd-studio-2a.midi.xml): loads and starts
 Behringer CMD STUDIO 4a (Behringer CMDStudio4a.midi.xml): loads and starts
 Behringer DDM4000 (Behringer DDM4000.midi.xml): loads and starts
+ddj-rb-3 (ddj-rb-3.midi.xml): fails: ddj-rb-3.js: syntax error at 75:21: expected `:`
 Denon DN SC2000 (Denon DN SC2000.midi.xml): loads and starts
 Denon HC1000S mapping (Denon_DN_HC1000S.midi.xml): loads and starts
 Denon HS5500 (Denon DN HS5500.midi.xml): loads and starts
+Denon LC6000 Prime (Denon-LC6000-Prime.midi.xml): loads and starts
+Denon MC2000 v0.8 (MC2000_MIDI_1.midi.xml): loads and starts
 Denon MC3000 v0.995 (Denon MC3000.midi.xml): loads and starts
 Denon MC4000 (Denon MC4000.midi.xml): loads and starts
 Denon MC6000MK2 (Denon-MC6000MK2.midi.xml): loads and starts
@@ -44,14 +54,23 @@ DJ-Tech Kontrol One (DJ-Tech Kontrol One.midi.xml): loads and starts
 DJ-Tech MIX-101 (DJ-Tech Mix-101.midi.xml): no script
 DJ-Tech Mixer One (DJ-Tech Mixer One.midi.xml): loads and starts
 DJControl Air+ (DJControl_AirPlus.midi.xml): loads and starts
+Donner StarryCTRL (DJ) (Donner-StarryCTRL-DJ.midi.xml): loads and starts
+DragonRise Generic USB Joystick (HID-DragonRise-Joystick.hid.xml): loads and starts
 EKS Otus HID (EKS Otus.hid.xml): fails: EksOtus.init: uncaught RangeError: offset is outside the bounds of the DataView
 Electrix Tweaker (Electrix Tweaker.midi.xml): loads and starts
 Evolution X-Session (Evolution_Xsession.midi.xml): no script
+Evolution X-Session3 (VCM-600.midi.xml): loads and starts
 FaderFox DJ2 (FaderFoxDJ2.midi.xml): no script
+FaderFox DJ3 (FaderFox DJ3 Oli.midi.xml): no script
+Faderfox DX2 (Faderfox DX2.midi.xml): no script
+faderfox pc4 (faderfoxPC4.midi.xml): no script
+Fri3d DJ Add-on (Fri3d-DJ-Addon.midi.xml): loads and starts
 Gemini CDMP-7000 L (Gemini CDMP-7000 L audio.midi.xml): loads and starts
 Gemini CDMP-7000 R (Gemini CDMP-7000 R audio.midi.xml): loads and starts
 Gemini FirstMix (Gemini FirstMix.midi.xml): loads and starts
+Gemini G2V (Gemini-G2V.midi.xml): loads and starts
 Gemini G4V (Gemini G4V.midi.xml): loads and starts
+Gemini MDJ-900 (Gemini-MDJ-900.midi.xml): loads and starts
 Hercules DJ Console 4-Mx (Hercules DJ Console 4-Mx.midi.xml): loads and starts
 Hercules DJ Console Mac Edition (Hercules DJ Console Mac Edition.midi.xml): no script
 Hercules DJ Console MK1 (Hercules DJ Console Mk1.hid.xml): loads and starts
@@ -63,6 +82,7 @@ Hercules DJ Console RMX Advanced (Hercules DJ Console RMX Advanced.midi.xml): lo
 Hercules DJ Console RMX HID (Hercules DJ Console RMX.hid.xml): loads and starts
 Hercules DJ Console RMX2 (Hercules DJ Console RMX 2.midi.xml): loads and starts
 Hercules DJ Control AIR (Hercules DJ Control AIR.midi.xml): loads and starts
+Hercules DJ Control Air S (DJ_Control_Air_MIDI_1.midi.xml): loads and starts
 Hercules DJ Control Instinct (Hercules DJ Control Instinct.midi.xml): loads and starts
 Hercules DJ Control Instinct P8 (Hercules DJ Control Instinct P8.midi.xml): loads and starts
 Hercules DJ Control MP3 (Hercules DJ Control MP3.midi.xml): loads and starts
@@ -85,29 +105,41 @@ Ion Discover DJ (Ion Discover DJ.midi.xml): loads and starts
 Ion Discover DJ Pro (Ion-Discover-DJ-Pro.midi.xml): loads and starts
 Keith McMillen Instruments QuNeo (KANE_QuNeo.midi.xml): loads and starts
 Kontrol DJ KDJ500 (Kontrol Dj KDJ500.midi.xml): loads and starts
+Kontrol S8 Mixxx Windows v1.0 HID (Kontrol-S8-Mixxx-Windows-v1.0.hid.xml): loads and starts
 Korg KAOSS DJ (Korg-KAOSS-DJ.midi.xml): loads and starts
 Korg nanoKONTROL (Korg nanoKONTROL.midi.xml): no script
 Korg nanoKONTROL2 (Korg nanoKONTROL 2.midi.xml): loads and starts
 Korg nanoPAD2 (Korg nanoPAD2.midi.xml): loads and starts
 Krüger & Matz DJ-001 (KrugerMatz-DJ-001.midi.xml): loads and starts
+Launchkey-Mini (Launchkey-Mini.midi.xml): no script
+LaunchpadProMK3 (LaunchpadProMK3.midi.xml): loads and starts
 M-Audio X-Session Pro (M-Audio_Xsession_pro.midi.xml): no script
 M-Vave SMC-Mixer (MVave-SMC-Mixer.midi.xml): loads and starts
 M-Vave SMK-25 II (MVave-SMK-25-II.midi.xml): loads and starts
 MIDI for light (Midi_for_light.midi.xml): loads and starts
 MIDI Keyboard (Midi-Keyboard.midi.xml): no script
+MidiMix-DJ (MidiMix-DJ.midi.xml): loads and starts
 MidiTech MidiControl (MidiTech-MidiControl.midi.xml): no script
+MINILAB3techno1 (MINILAB3techno.midi.xml): loads and starts
+Mixars Primo (MixarsPrimo.midi.xml): loads and starts
 Mixman DM2 (Linux) (Mixman DM2 (Linux).midi.xml): loads and starts
 Mixman DM2 (OS X) (Mixman DM2 (OS X).midi.xml): loads and starts
 Mixman DM2 (Windows) (Mixman DM2 (Windows).midi.xml): no script
 MixVibes U-Mix Control 2 (MixVibes U-Mix Control 2.midi.xml): no script
 MixVibes U-Mix Control Pro 2 (MixVibes U-Mix Control Pro 2.midi.xml): loads and starts
+MobaDJ (MobaDJ.midi.xml): loads and starts
+nanoPad2 (nanoPad2.midi.xml): no script
+Native Instrument Traktor X1 MK3 midi mode (Native Instrument Traktor X1 MK3 MIDI MODE.midi.xml): loads and starts
 Native Instruments Maschine Mikro MK3 (Native Instruments Maschine Mikro MK3.hid.xml): loads and starts
 Native Instruments Traktor Kontrol F1 (Traktor Kontrol F1.hid.xml): loads and starts
+Native Instruments Traktor Kontrol F1 Deck 1 (Traktor_Kontrol_F1-1.hid.xml): loads and starts
 Native Instruments Traktor Kontrol S2 Mk1 (Traktor Kontrol S2 Mk1.hid.xml): loads and starts
 Native Instruments Traktor Kontrol S2 MK2 (Traktor Kontrol S2 Mk2.hid.xml): loads and starts
 Native Instruments Traktor Kontrol X1 (Traktor Kontrol X1.midi.xml): loads and starts
 Native Instruments Traktor Kontrol Z1 (Traktor Kontrol Z1.hid.xml): loads and starts
+Nintendo Switch (Nintendo-switch.hid.xml): loads and starts
 Nintendo Wii Remote (Nintendo Wiimote.hid.xml): loads and starts
+Novation  Launchpad mini mk2 (JC) (Launchpad mini JC.midi.xml): loads and starts
 Novation Dicer (Novation Dicer.midi.xml): loads and starts
 Novation Launchkey Mini MK4 25 (Novation_Launchkey_Mini_MK4_25.midi.xml): no script
 Novation Launchpad (Novation Launchpad.midi.xml): loads and starts
@@ -115,8 +147,10 @@ Novation Launchpad Mini (Novation-Launchpad-Mini.midi.xml): loads and starts
 Novation Launchpad Mini MK3 (Novation Launchpad Mini MK3.midi.xml): loads and starts
 Novation Launchpad MK2 (Novation Launchpad MK2.midi.xml): loads and starts
 Numark DJ2Go (Numark DJ2Go.midi.xml): loads and starts
+Numark DJ2GO2 (Numark-DJ2GO2.midi.xml): loads and starts
 Numark DJ2GO2 Touch (Numark_DJ2GO2_Touch.midi.xml): loads and starts
 Numark iDJ Live II (Numark iDJ Live II.midi.xml): loads and starts
+Numark Mixdeck Express (Numark-Mixdeck-Express.midi.xml): loads and starts
 Numark Mixstream Pro (Numark-Mixstream-Pro.midi.xml): loads and starts
 Numark MIXTRACK (Numark MIXTRACK.midi.xml): loads and starts
 Numark Mixtrack (Pro) 3 (Numark-Mixtrack-3.midi.xml): loads and starts
@@ -126,6 +160,7 @@ Numark Mixtrack Platinum (Numark Mixtrack Platinum.midi.xml): loads and starts
 Numark Mixtrack Platinum FX (Numark Mixtrack Platinum FX.midi.xml): loads and starts
 Numark MixTrack Pro (Numark Mixtrack Pro.midi.xml): loads and starts
 Numark Mixtrack Pro FX (Numark Mixtrack Pro FX.midi.xml): loads and starts
+Numark MixTrack Pro II 2016 (Numark MixTrack Pro II 2016.midi.xml): loads and starts
 Numark N4 (Numark N4.midi.xml): loads and starts
 Numark NDX900 (experimental) (Numark NDX900.midi.xml): loads and starts
 Numark NS4FX (Numark NS4FX.midi.xml): loads and starts
@@ -134,10 +169,14 @@ Numark NS6II (Numark NS6II.midi.xml): loads and starts
 Numark NS7 (Numark NS7.midi.xml): loads and starts
 Numark Omni Control (Numark Omni Control.midi.xml): loads and starts
 Numark Party Mix (Numark-Party-Mix.midi.xml): loads and starts
+Numark Party Mix II (Numark Party Mix ii.midi.xml): loads and starts
+Numark Party Mix III (NumarkPartyMixIII.midi.xml): loads and starts
 Numark Party Mix MKII (Numark-Party-Mix-MKII.midi.xml): loads and starts
 Numark Scratch (Numark-Scratch.midi.xml): loads and starts
 Numark Total Control (Numark Total Control.midi.xml): loads and starts
 Numark V7 (Numark V7.midi.xml): loads and starts
+oxygen25 (oxygen25.midi.xml): no script
+Phase Essential (HID vinyl control) (Phase-Essential.hid.xml): loads and starts
 Pioneer CDJ HID (Pioneer CDJ HID.hid.xml): loads and starts
 Pioneer CDJ-2000 (Pioneer CDJ-2000.midi.xml): loads and starts
 Pioneer CDJ-350 CH1 (Pioneer CDJ-350 Ch1.midi.xml): loads and starts
@@ -153,6 +192,7 @@ Pioneer DDJ-FLX2 (Pioneer-DDJ-FLX2.midi.xml): loads and starts
 Pioneer DDJ-FLX4 (Pioneer-DDJ-FLX4.midi.xml): loads and starts
 Pioneer DDJ-FLX6 (Pioneer-DDJ-FLX6.midi.xml): loads and starts
 Pioneer DDJ-GRV6 (Pioneer-DDJ-GRV6.midi.xml): loads and starts
+Pioneer DDJ-RB (Pioneer-DDJ-RB.midi.xml): loads and starts
 Pioneer DDJ-REV1 (Pioneer DDJ-REV1.midi.xml): loads and starts
 Pioneer DDJ-RX (Pioneer DDJ-RX.midi.xml): loads and starts
 Pioneer DDJ-SB (Pioneer-DDJ-SB.midi.xml): loads and starts
@@ -161,35 +201,52 @@ Pioneer DDJ-SB3 (Pioneer-DDJ-SB3.midi.xml): loads and starts
 Pioneer DDJ-SR2 (Pioneer-DDJ-SR2.midi.xml): loads and starts
 Pioneer DDJ-SX (Pioneer DDJ-SX.midi.xml): loads and starts
 Pioneer DDJ-SX2 (Pioneer DDJ-SX2.midi.xml): loads and starts
+Pioneer DDJ-SX3 (Pioneer-DDJ-SX3.midi.xml): loads and starts
+Pioneer DDJ-T1 (Pioneer DDJ-T1.midi.xml): loads and starts
 Pioneer DDJ-WeGO (Pioneer-DDJ-WeGO.midi.xml): loads and starts
+Pioneer DDJ-WeGO3 (Pioneer-DDJ-WeGO3.midi.xml): loads and starts
+Pioneer DDJ-WeGO4 (Pioneer DDJ-WeGO4.midi.xml): loads and starts
 Pioneer DDJ-XP2 (Pioneer DDJ-XP2.midi.xml): loads and starts
+Pioneer DJM-S11 (Pioneer-DJM-S11.midi.xml): loads and starts
+Pioneer DJM-T1 (Pioneer-DJM-T1.midi.xml): loads and starts
 Pioneer XDJ-700 / XDJ-1000 (Pioneer XDJ-700.midi.xml): loads and starts
 Pioneer XDJ-AZ (Pioneer-XDJ-AZ.midi.xml): loads and starts
 Pioneer XDJ-RX3 (Pioneer-XDJ-RX3.midi.xml): loads and starts
 PIONEER-DDJ-ERGO (Pioneer-DDJ-ERGO.midi.xml): loads and starts
+Power Dynamics PDC-10 (Power Dynamics PDC-10.midi.xml): loads and starts
+QUARK (QUARK_SC.midi.xml): loads and starts
+Rane One (MK1) (Rane-One.midi.xml): loads and starts
 Reloop Beatmix (Reloop-Beatmix.midi.xml): loads and starts
 Reloop Beatmix 2/4 MK2 (Reloop-Beatmix-2-4-MK2.midi.xml): loads and starts
 Reloop Beatpad (Reloop Beatpad.midi.xml): loads and starts
+Reloop Buddy (Reloop Buddy.midi.xml): loads and starts
 Reloop Digital Jockey 2 Controller (Reloop Digital Jockey 2 Controller Edition.midi.xml): loads and starts
 Reloop Digital Jockey 2 Interface Edition (Reloop-Digital-Jockey-2-IE.midi.xml): loads and starts
 Reloop Digital Jockey 2 Master Edition (Reloop-Digital-Jockey-2-ME.midi.xml): loads and starts
 Reloop Jockey 3 ME (Reloop Jockey 3 ME.midi.xml): loads and starts
 Reloop Mixage (Reloop-Mixage.midi.xml): loads and starts
+Reloop Mixon 4 (Reloop Mixon 4.midi.xml): loads and starts
 Reloop Mixtour (Reloop Mixtour.midi.xml): loads and starts
+Reloop MIXTOUR MIDI mapping (Reloop_MIXTOUR_MIDI.midi.xml): loads and starts
+Reloop Mixtour Pro (Reloop-Mixtour-Pro.midi.xml): loads and starts
 Reloop Ready (Reloop Ready.midi.xml): loads and starts
 Reloop Terminal Mix 2/4 (Reloop Terminal Mix 2-4.midi.xml): loads and starts
+Reloop Terminal Mix 8 (TM8.midi.xml): loads and starts
 Roland DJ-202 (Roland_DJ-202.midi.xml): loads and starts
 Roland DJ-505 (Roland_DJ-505.midi.xml): loads and starts
 Roland DJ-808 (Roland_DJ-808.midi.xml): loads and starts
 Sony SixxAxis (Sony SixxAxis.hid.xml): loads and starts
 Soundless joyMIDI (Soundless_joyMIDI.midi.xml): loads and starts
+Speedlink Dark Tornado Joystick (HID-Speedlink-Dark-Tornado-Joystick.hid.xml): loads and starts
 Stanton DJC.4 (Stanton-DJC-4.midi.xml): loads and starts
 Stanton SCS.1d (unfinished) (Stanton SCS.1d.midi.xml): loads and starts
 Stanton SCS.1m (Stanton SCS.1m.midi.xml): loads and starts
 Stanton SCS.3d (alternate) (Stanton SCS.3d Alternate.midi.xml): loads and starts
 Stanton SCS.3d (Stanton SCS.3d.midi.xml): loads and starts
 Stanton SCS.3m (Stanton SCS.3m.midi.xml): loads and starts
+Steam Deck (SteamDeck.hid.xml): loads and starts
 Tascam US-428 (us428.midi.xml): no script
+thenextbeat SX1 (thenextbeat SX1.midi.xml): loads and starts
 TrakProDJ iPad (TrakProDJ iPad.midi.xml): loads and starts
 Traktor Kontrol S2 MK3 (Traktor Kontrol S2 MK3.hid.xml): loads and starts
 Traktor Kontrol S3 (Traktor Kontrol S3.hid.xml): loads and starts
@@ -197,6 +254,7 @@ Traktor Kontrol S4 MK2 (Traktor Kontrol S4 MK2.hid.xml): loads and starts
 Traktor Kontrol S4 MK3 (Traktor Kontrol S4 MK3.hid.xml): loads and starts
 Traktor MX2 (Traktor MX2.hid.xml): loads and starts
 Vestax Spin (Vestax Spin.midi.xml): loads and starts
+Vestax TR-1 - 2026 Custom (Vestax-TR-1-2026.midi.xml): loads and starts
 Vestax Typhoon (Vestax Typhoon.midi.xml): loads and starts
 Vestax Typhoon Enhanced (Vestax Typhoon Enhanced.midi.xml): loads and starts
 Vestax VCI-100 (MixVibes 3DEX Editon) (Vestax VCI-100-3DEX.midi.xml): loads and starts
@@ -206,5 +264,7 @@ Vestax VCI-100MKII (Vestax VCI-100MKII.midi.xml): loads and starts
 Vestax VCI-300 (Vestax VCI-300.midi.xml): loads and starts
 Vestax VCI-380 (Vestax VCI-380.midi.xml): loads and starts
 Vestax VCI-400 (Vestax VCI-400.midi.xml): loads and starts
+Vestax VCI-400 Alternative (Vestax-VCI-400_alternative.midi.xml): loads and starts
 Wireless DJ App (Wireless DJ App.midi.xml): loads and starts
 Yaeltex MiniMixxx (Yaeltex MiniMixxx.midi.xml): loads and starts
+Zomo MC-1000 (Zomo MC-1000.midi.xml): loads and starts

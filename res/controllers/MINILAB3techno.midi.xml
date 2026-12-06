@@ -1,0 +1,680 @@
+<?xml version='1.0' encoding='utf-8'?>
+<MixxxControllerPreset mixxxVersion="" schemaVersion="1">
+    <info>
+        <name>MINILAB3techno1</name>
+    </info>
+    <controller id="">
+        <scriptfiles>
+            <file filename="MiniLab3-scripts.js" functionprefix="MiniLab3"/>
+        </scriptfiles>
+        <controls>
+            <!-- Pads: hotcues follow halves (notes 36-39 LEFT, 40-43 RIGHT).
+                 Pads always arrive on 0x99 (ch10). Shift-guard lives in script. -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>LEFT hotcue 1 (Note 36, script)</description>
+                <status>0x99</status>
+                <midino>0x24</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>LEFT hotcue 2 (Note 37, script)</description>
+                <status>0x99</status>
+                <midino>0x25</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>LEFT hotcue 3 (Note 38, script)</description>
+                <status>0x99</status>
+                <midino>0x26</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>LEFT hotcue 4 (Note 39, script)</description>
+                <status>0x99</status>
+                <midino>0x27</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>RIGHT hotcue 1 (Note 40, script)</description>
+                <status>0x99</status>
+                <midino>0x28</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>RIGHT hotcue 2 (Note 41, script)</description>
+                <status>0x99</status>
+                <midino>0x29</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>RIGHT hotcue 3 (Note 42, script)</description>
+                <status>0x99</status>
+                <midino>0x2A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.padHotcue</key>
+                <description>RIGHT hotcue 4 (Note 43, script)</description>
+                <status>0x99</status>
+                <midino>0x2B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- LEFT template (notes 48-59, ch1): loop/beatjump/transport of LEFT deck.
+                 Shift-guard lives in script (channel-select keys may leak notes). -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT loop move back (Note 48, script)</description>
+                <status>0x90</status>
+                <midino>0x30</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT loop halve (Note 49, script)</description>
+                <status>0x90</status>
+                <midino>0x31</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT loop toggle (Note 50, script)</description>
+                <status>0x90</status>
+                <midino>0x32</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT loop double (Note 51, script)</description>
+                <status>0x90</status>
+                <midino>0x33</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT loop move forward (Note 52, script)</description>
+                <status>0x90</status>
+                <midino>0x34</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT beatjump backward (Note 53, script)</description>
+                <status>0x90</status>
+                <midino>0x35</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT beatjump size halve (Note 54, script)</description>
+                <status>0x90</status>
+                <midino>0x36</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT sync (Note 55, script)</description>
+                <status>0x90</status>
+                <midino>0x37</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT play (Note 56, script)</description>
+                <status>0x90</status>
+                <midino>0x38</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT cue (Note 57, script)</description>
+                <status>0x90</status>
+                <midino>0x39</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT beatjump size double (Note 58, script)</description>
+                <status>0x90</status>
+                <midino>0x3A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>LEFT beatjump forward (Note 59, script)</description>
+                <status>0x90</status>
+                <midino>0x3B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- RIGHT template (notes 60-71, ch1): same layout for RIGHT deck. -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT loop move back (Note 60, script)</description>
+                <status>0x90</status>
+                <midino>0x3C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT loop halve (Note 61, script)</description>
+                <status>0x90</status>
+                <midino>0x3D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT loop toggle (Note 62, script)</description>
+                <status>0x90</status>
+                <midino>0x3E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT loop double (Note 63, script)</description>
+                <status>0x90</status>
+                <midino>0x3F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT loop move forward (Note 64, script)</description>
+                <status>0x90</status>
+                <midino>0x40</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT beatjump backward (Note 65, script)</description>
+                <status>0x90</status>
+                <midino>0x41</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT beatjump size halve (Note 66, script)</description>
+                <status>0x90</status>
+                <midino>0x42</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT sync (Note 67, script)</description>
+                <status>0x90</status>
+                <midino>0x43</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT play (Note 68, script)</description>
+                <status>0x90</status>
+                <midino>0x44</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT cue (Note 69, script)</description>
+                <status>0x90</status>
+                <midino>0x45</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT beatjump size double (Note 70, script)</description>
+                <status>0x90</status>
+                <midino>0x46</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.halfKey</key>
+                <description>RIGHT beatjump forward (Note 71, script)</description>
+                <status>0x90</status>
+                <midino>0x47</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- Shift+72 (Note 72) on ch 1/5/9/13 assigns D1/D2/D3/D4
+                 to the focus half. Channel read from status nibble in script. -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.assignHalfDeck</key>
+                <description>Assign D1 to focus half (Shift+Note 72 ch1, script)</description>
+                <status>0x90</status>
+                <midino>0x48</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.assignHalfDeck</key>
+                <description>Assign D2 to focus half (Shift+Note 72 ch5, script)</description>
+                <status>0x94</status>
+                <midino>0x48</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.assignHalfDeck</key>
+                <description>Assign D3 to focus half (Shift+Note 72 ch9, script)</description>
+                <status>0x98</status>
+                <midino>0x48</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.assignHalfDeck</key>
+                <description>Assign D4 to focus half (Shift+Note 72 ch13, script)</description>
+                <status>0x9C</status>
+                <midino>0x48</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- Library encoder -->
+            <control>
+                <group>[Library]</group>
+                <key>MiniLab3.libraryEncoder</key>
+                <description>Library encoder rotate (CC 0x1C, script)</description>
+                <status>0xB0</status>
+                <midino>0x1C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Library]</group>
+                <key>MiniLab3.libraryEncoderPush</key>
+                <description>Library encoder push, single=GoToItem double=MoveFocusForward (CC 0x76, script)</description>
+                <status>0xB0</status>
+                <midino>0x76</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- Shift modifier (CC 27 / 0x1B ch1). Always ch1, even when keys
+                 use another transmit channel. Transport row CC 105-109 only
+                 exists with Shift held. -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.shiftButton</key>
+                <description>Shift hold state (CC 0x1B, script)</description>
+                <status>0xB0</status>
+                <midino>0x1B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- Focus halves: Shift+Loop (CC 105) focuses LEFT, Shift+Stop (CC 106)
+                 focuses RIGHT. Shift+Play/Rec/Tap (CC 107-109) intentionally free. -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.setLoadHalf</key>
+                <description>Focus LEFT half (Shift+Loop CC 0x69, script)</description>
+                <status>0xB0</status>
+                <midino>0x69</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.setLoadHalf</key>
+                <description>Focus RIGHT half (Shift+Stop CC 0x6A, script)</description>
+                <status>0xB0</status>
+                <midino>0x6A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!-- Mixer / EQ (CC, ch1) follow halves via script dispatcher.
+                 NOTE: several params have two physical CC aliases;
+                 both are kept intentionally. Canonical (documented) CC is listed first. -->
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT volume, canonical (CC 0x52, script)</description>
+                <status>0xB0</status>
+                <midino>0x52</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT volume, alias (CC 0x0E, script)</description>
+                <status>0xB0</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT volume, canonical (CC 0x53, script)</description>
+                <status>0xB0</status>
+                <midino>0x53</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT volume, alias (CC 0x0F, script)</description>
+                <status>0xB0</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT rate/pitch, canonical (CC 0x55, script)</description>
+                <status>0xB0</status>
+                <midino>0x55</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT rate/pitch, alias (CC 0x1E, script)</description>
+                <status>0xB0</status>
+                <midino>0x1E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT rate/pitch, canonical (CC 0x11, script)</description>
+                <status>0xB0</status>
+                <midino>0x11</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT rate/pitch, alias (CC 0x1F, script)</description>
+                <status>0xB0</status>
+                <midino>0x1F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT pregain, canonical (CC 0x47, script)</description>
+                <status>0xB0</status>
+                <midino>0x47</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT pregain, alias (CC 0x57, script)</description>
+                <status>0xB0</status>
+                <midino>0x57</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT pregain, canonical (CC 0x4C, script)</description>
+                <status>0xB0</status>
+                <midino>0x4C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT pregain, alias (CC 0x59, script)</description>
+                <status>0xB0</status>
+                <midino>0x59</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT EQ Low, canonical (CC 0x12, script)</description>
+                <status>0xB0</status>
+                <midino>0x12</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT EQ Low, alias (CC 0x6F, script)</description>
+                <status>0xB0</status>
+                <midino>0x6F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT EQ Mid, canonical (CC 0x5D, script)</description>
+                <status>0xB0</status>
+                <midino>0x5D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT EQ Mid, alias (CC 0x6E, script)</description>
+                <status>0xB0</status>
+                <midino>0x6E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT EQ High, canonical (CC 0x4A, script)</description>
+                <status>0xB0</status>
+                <midino>0x4A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>LEFT EQ High, alias (CC 0x56, script)</description>
+                <status>0xB0</status>
+                <midino>0x56</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT EQ Low, canonical (CC 0x13, script)</description>
+                <status>0xB0</status>
+                <midino>0x13</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT EQ Low, alias (CC 0x74, script)</description>
+                <status>0xB0</status>
+                <midino>0x74</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT EQ Mid, canonical (CC 0x10, script)</description>
+                <status>0xB0</status>
+                <midino>0x10</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT EQ Mid, alias (CC 0x75, script)</description>
+                <status>0xB0</status>
+                <midino>0x75</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT EQ High, canonical (CC 0x4D, script)</description>
+                <status>0xB0</status>
+                <midino>0x4D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>MiniLab3.mixerCc</key>
+                <description>RIGHT EQ High, alias (CC 0x5A, script)</description>
+                <status>0xB0</status>
+                <midino>0x5A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+        </controls>
+        <outputs/>
+    </controller>
+</MixxxControllerPreset>

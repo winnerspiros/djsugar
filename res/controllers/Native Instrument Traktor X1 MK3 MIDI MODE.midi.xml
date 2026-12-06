@@ -1,0 +1,1028 @@
+<?xml version='1.0' encoding='utf-8'?>
+<MixxxControllerPreset mixxxVersion="2.5" schemaVersion="1">
+    <info>
+        <name>Native Instrument Traktor X1 MK3 midi mode</name>
+        <author>Jo♥</author>
+        <description>Midi mapping for Traktor Kontrol X1 MK3</description>
+    </info>
+    <controller id="TraktorX1MK3">
+        <scriptfiles>
+            <file filename="Native Instrument Traktor X1 MK3 MIDI MODE.script.js" functionprefix="TraktorX1MK3MIDI"/>
+        </scriptfiles>
+        <controls>
+        <!-- LEFT EFFECTS -->
+            <control>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>prev_chain_preset</key>
+                <description>LEFT ASSIGN LEFT : ChainpresetSelector previous</description>
+                <status>0x90</status>
+                <midino>0x00</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>next_chain_preset</key>
+                <description>LEFT ASSIGN RIGHT : ChainpresetSelector next</description>
+                <status>0x90</status>
+                <midino>0x01</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>enabled</key>
+                <description>LEFT FX1 button : kill switch Effect1</description>
+                <status>0x90</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>meta</key>
+                <description>LEFT FX1 knob : meta effect 1</description>
+                <status>0xB0</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>parameter1</key>
+                <description>SHIFT + LEFT FX1 knob : param 1 effect 1</description>
+                <status>0xB2</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect2]</group>
+                <key>enabled</key>
+                <description>LEFT FX2 button : kill switch Effect2</description>
+                <status>0x90</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect2]</group>
+                <key>meta</key>
+                <description>LEFT FX2 knob : meta effect 2</description>
+                <status>0xB0</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect2]</group>
+                <key>parameter1</key>
+                <description>SHIFT + LEFT FX2 knob : param 1 effect 2</description>
+                <status>0xB2</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect3]</group>
+                <key>enabled</key>
+                <description>LEFT FX3 button : kill switch Effect3</description>
+                <status>0x90</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect3]</group>
+                <key>meta</key>
+                <description>LEFT FX3 knob : meta</description>
+                <status>0xB0</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect3]</group>
+                <key>parameter1</key>
+                <description>SHIFT + LEFT FX3 knob : effet3</description>
+                <status>0xB2</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>mix</key>
+                <description>LEFT FX4 knob : FX1 mix</description>
+                <status>0xB0</status>
+                <midino>0x13</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <!-- RIGHT EFFECTS -->
+            <control>
+                <group>[EffectRack1_EffectUnit2]</group>
+                <key>prev_chain_preset</key>
+                <description>RIGHT ASSIGN LEFT : ChainpresetSelector previous</description>
+                <status>0x91</status>
+                <midino>0x00</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2]</group>
+                <key>next_chain_preset</key>
+                <description>RIGHT ASSIGN RIGHT : ChainpresetSelector next</description>
+                <status>0x91</status>
+                <midino>0x01</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>enabled</key>
+                <description>RIGHT FX1 button : kill switch Effect1</description>
+                <status>0x91</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>meta</key>
+                <description>RIGHT FX1 knob : meta effect 1</description>
+                <status>0xB1</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>parameter1</key>
+                <description>SHIFT + RIGHT FX1 knob : param 1 effect 1</description>
+                <status>0xB3</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect2]</group>
+                <key>enabled</key>
+                <description>RIGHT FX2 button : kill switch Effect2</description>
+                <status>0x91</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect2]</group>
+                <key>meta</key>
+                <description>RIGHT FX2 knob : meta effect 2</description>
+                <status>0xB1</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect2]</group>
+                <key>parameter1</key>
+                <description>SHIFT + RIGHT FX2 knob : param 1 effect 2</description>
+                <status>0xB3</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect3]</group>
+                <key>enabled</key>
+                <description>RIGHT FX3 button : kill switch Effect3</description>
+                <status>0x91</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect3]</group>
+                <key>meta</key>
+                <description>RIGHT FX3 knob : meta</description>
+                <status>0xB1</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect3]</group>
+                <key>parameter1</key>
+                <description>SHIFT + RIGHT FX3 knob : effet3</description>
+                <status>0xB3</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2]</group>
+                <key>mix</key>
+                <description>RIGHT FX4 knob : FX2 mix</description>
+                <status>0xB1</status>
+                <midino>0x13</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <!-- HOTCUES -->
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue1</key>
+                <description>LEFT HOTCUE 1 : Hotcue 1</description>
+                <status>0x90</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue2</key>
+                <description>LEFT HOTCUE 2 : Hotcue 2</description>
+                <status>0x90</status>
+                <midino>0x03</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue3</key>
+                <description>LEFT HOTCUE 3 : Hotcue 3</description>
+                <status>0x90</status>
+                <midino>0x04</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue4</key>
+                <description>LEFT HOTCUE 4 : Hotcue 4</description>
+                <status>0x90</status>
+                <midino>0x05</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue5</key>
+                <description>LEFT NUDGE LEFT : Hotcue 5</description>
+                <status>0x90</status>
+                <midino>0x06</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue6</key>
+                <description>LEFT NUDGE RIGHT : Hotcue 6</description>
+                <status>0x90</status>
+                <midino>0x07</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue7</key>
+                <description>LEFT CUE : Hotcue 7</description>
+                <status>0x90</status>
+                <midino>0x08</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.Hotcue8</key>
+                <description>LEFT REV : Hotcue 8</description>
+                <status>0x90</status>
+                <midino>0x09</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue1</key>
+                <description>RIGHT HOTCUE 1 : Hotcue 1</description>
+                <status>0x91</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue2</key>
+                <description>RIGHT HOTCUE 2 : Hotcue 2</description>
+                <status>0x91</status>
+                <midino>0x03</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue3</key>
+                <description>RIGHT HOTCUE 3 : Hotcue 3</description>
+                <status>0x91</status>
+                <midino>0x04</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue4</key>
+                <description>LEFT HOTCUE 4 : Hotcue 4</description>
+                <status>0x91</status>
+                <midino>0x05</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue5</key>
+                <description>RIGHT NUDGE LEFT : Hotcue 5</description>
+                <status>0x91</status>
+                <midino>0x06</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue6</key>
+                <description>RIGHT NUDGE RIGHT : Hotcue 6</description>
+                <status>0x91</status>
+                <midino>0x07</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue7</key>
+                <description>LEFT CUE : Hotcue 7</description>
+                <status>0x91</status>
+                <midino>0x08</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.Hotcue8</key>
+                <description>LEFT REV : Hotcue 8</description>
+                <status>0x91</status>
+                <midino>0x09</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>beatjump_4_forward</key>
+                <description>SHIFT + LEFT HOTCUE 1 : Beatjump 4 forward</description>
+                <status>0x92</status>
+                <midino>0x02</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>beatjump_1_forward</key>
+                <description>SHIFT + LEFT HOTCUE 3 : Beatjump 1 forward</description>
+                <status>0x92</status>
+                <midino>0x04</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>beatjump_1_backward</key>
+                <description>SHIFT + LEFT NUDGE LEFT : Beatjump 1 backward</description>
+                <status>0x92</status>
+                <midino>0x06</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>beatjump_4_backward</key>
+                <description>SHIFT + LEFT CUE : Beatjump 4 backward</description>
+                <status>0x92</status>
+                <midino>0x08</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>beatjump_4_forward</key>
+                <description>SHIFT + RIGHT HOTCUE 1 : Beatjump 4 forward</description>
+                <status>0x93</status>
+                <midino>0x02</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>beatjump_1_forward</key>
+                <description>SHIFT + RIGHT HOTCUE 3 : Beatjump 1 forward</description>
+                <status>0x93</status>
+                <midino>0x04</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>beatjump_1_backward</key>
+                <description>SHIFT + RIGHT NUDGE LEFT : Beatjump 1 backward</description>
+                <status>0x93</status>
+                <midino>0x06</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>beatjump_4_backward</key>
+                <description>SHIFT + RIGHT CUE : Beatjump 4 backward</description>
+                <status>0x93</status>
+                <midino>0x08</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rate_perm_down_small</key>
+                <description>SHIFT + LEFT NUDGE LEFT : Small tempo decrease</description>
+                <status>0x92</status>
+                <midino>0x07</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rate_perm_down</key>
+                <description>SHIFT + LEFT REV : Tempo decrease</description>
+                <status>0x92</status>
+                <midino>0x09</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rate_perm_up_small</key>
+                <description>SHIFT + LEFT HOTCUE 4 : Small tempo increase</description>
+                <status>0x92</status>
+                <midino>0x05</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rate_perm_up</key>
+                <description>SHIFT + LEFT HOTCUE 2 : Tempo increase</description>
+                <status>0x92</status>
+                <midino>0x03</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rate_perm_down_small</key>
+                <description>SHIFT + RIGHT NUDGE LEFT : Small tempo decrease</description>
+                <status>0x93</status>
+                <midino>0x07</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rate_perm_down</key>
+                <description>SHIFT + RIGHT REV : Tempo decrease</description>
+                <status>0x93</status>
+                <midino>0x09</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rate_perm_up_small</key>
+                <description>SHIFT + RIGHT HOTCUE 4 : Small tempo increase</description>
+                <status>0x93</status>
+                <midino>0x05</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rate_perm_up</key>
+                <description>SHIFT + RIGHT HOTCUE 2 : Tempo increase</description>
+                <status>0x93</status>
+                <midino>0x03</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>play</key>
+                <description>LEFT PLAY button</description>
+                <status>0x90</status>
+                <midino>0x0A</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>play</key>
+                <description>RIGHT PLAY button</description>
+                <status>0x91</status>
+                <midino>0x0A</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>beatsync</key>
+                <description>LEFT SYNC button</description>
+                <status>0x90</status>
+                <midino>0x0B</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>beatsync</key>
+                <description>RIGHT SYNC button : Sync</description>
+                <status>0x91</status>
+                <midino>0x0B</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rate_set_default</key>
+                <description>SHIFT + LEFT SYNC : reset rate</description>
+                <status>0x92</status>
+                <midino>0x0B</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rate_set_default</key>
+                <description>SHIFT + RIGHT SYNC : reset rate</description>
+                <status>0x93</status>
+                <midino>0x0B</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <!-- BROWSER KNOBS -->
+            <control>
+                <group>[Library]</group>
+                <key>MoveVertical</key>
+                <description>LEFT Browser button</description>
+                <status>0xB0</status>
+                <midino>0x14</midino>
+                <options>
+                    <spread64/>
+                </options>
+            </control>
+            <control>
+                <group>[Library]</group>
+                <key>MoveFocusForward</key>
+                <description>SHIFT + LEFT Browser button</description>
+                <status>0xB2</status>
+                <midino>0x14</midino>
+                <options>
+                    <spread64/>
+                </options>
+            </control>
+            <control>
+                <group>[Library]</group>
+                <key>GoToItem</key>
+                <description>SHIFT + LEFT CLICK BROWSE knob : GoToItem</description>
+                <status>0x92</status>
+                <midino>0x14</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>LoadSelectedTrack</key>
+                <description>LEFT CLICK BROWSE knob : load selected track</description>
+                <status>0x90</status>
+                <midino>0x14</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>LoadSelectedTrack</key>
+                <description>RIGHT CLICK BROWSE knob : load selected track</description>
+                <status>0x91</status>
+                <midino>0x14</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>quantize</key>
+                <description>SHIFT + LEFT CLICK LOOP knob : exit loop</description>
+                <status>0x92</status>
+                <midino>0x15</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>quantize</key>
+                <description>SHIFT + RIGHT CLICK LOOP knob : exit loop</description>
+                <status>0x93</status>
+                <midino>0x15</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>beatloop_activate</key>
+                <description>LEFT CLICK LOOP knob : enter loop</description>
+                <status>0x90</status>
+                <midino>0x15</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>beatloop_activate</key>
+                <description>RIGHT CLICK LOOP knob : enter loop</description>
+                <status>0x91</status>
+                <midino>0x15</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>TraktorX1MK3MIDI.LoopSize</key>
+                <description>LEFT LOOP knob : loop size</description>
+                <status>0xB0</status>
+                <midino>0x15</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>TraktorX1MK3MIDI.LoopSize</key>
+                <description>LEFT LOOP knob : loop size</description>
+                <status>0xB1</status>
+                <midino>0x15</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <!-- FOCUS EFFECTS -->
+            <!-- <control>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>show_focus</key>
+                <description>LEFT LOOP knob : loop size</description>
+                <status>0x90</status>
+                <midino>0x13</midino>
+                <options>
+                    <normal/>
+                </options>
+            </control> -->
+        </controls>
+        <outputs>
+        <!-- HOTCUES OUTPUTS -->
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_1_status</key>
+                <description>Full brightness if hotcue 1 is set</description>
+                <status>0x90</status>
+                <midino>0x02</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_2_status</key>
+                <description>Full brightness if hotcue 2 is set</description>
+                <status>0x90</status>
+                <midino>0x03</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_3_status</key>
+                <description>Full brightness if hotcue 3 is set</description>
+                <status>0x90</status>
+                <midino>0x04</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_4_status</key>
+                <description>Full brightness if hotcue 4 is set</description>
+                <status>0x90</status>
+                <midino>0x05</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_5_status</key>
+                <description>Full brightness if hotcue 5 is set</description>
+                <status>0x90</status>
+                <midino>0x06</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_6_status</key>
+                <description>Full brightness if hotcue 6 is set</description>
+                <status>0x90</status>
+                <midino>0x07</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_7_status</key>
+                <description>Full brightness if hotcue 7 is set</description>
+                <status>0x90</status>
+                <midino>0x08</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>hotcue_8_status</key>
+                <description>Full brightness if hotcue 8 is set</description>
+                <status>0x90</status>
+                <midino>0x09</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_1_status</key>
+                <description>Full brightness if hotcue 1 is set</description>
+                <status>0x91</status>
+                <midino>0x02</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_2_status</key>
+                <description>Full brightness if hotcue 2 is set</description>
+                <status>0x91</status>
+                <midino>0x03</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_3_status</key>
+                <description>Full brightness if hotcue 3 is set</description>
+                <status>0x91</status>
+                <midino>0x04</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_4_status</key>
+                <description>Full brightness if hotcue 4 is set</description>
+                <status>0x91</status>
+                <midino>0x05</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_5_status</key>
+                <description>Full brightness if hotcue 5 is set</description>
+                <status>0x91</status>
+                <midino>0x06</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_6_status</key>
+                <description>Full brightness if hotcue 6 is set</description>
+                <status>0x91</status>
+                <midino>0x07</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_7_status</key>
+                <description>Full brightness if hotcue 7 is set</description>
+                <status>0x91</status>
+                <midino>0x08</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>hotcue_8_status</key>
+                <description>Full brightness if hotcue 8 is set</description>
+                <status>0x91</status>
+                <midino>0x09</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <!-- EFFECTS KILLSWITCH OUTPUTS -->
+            <output>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>enabled</key>
+                <description>LEFT FX1 button : kill switch Effect1</description>
+                <status>0x90</status>
+                <midino>0x10</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit1_Effect2]</group>
+                <key>enabled</key>
+                <description>LEFT FX2 button : kill switch Effect1</description>
+                <status>0x90</status>
+                <midino>0x11</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit1_Effect3]</group>
+                <key>enabled</key>
+                <description>LEFT FX3 button : kill switch Effect1</description>
+                <status>0x90</status>
+                <midino>0x12</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>group_[Channel1]_enable</key>
+                <description>LEFT FX4 button : kill switch FX1</description>
+                <status>0x90</status>
+                <midino>0x13</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>enabled</key>
+                <description>RIGHT FX1 button : kill switch Effect1</description>
+                <status>0x91</status>
+                <midino>0x10</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit2_Effect2]</group>
+                <key>enabled</key>
+                <description>RIGHT FX2 button : kill switch Effect2</description>
+                <status>0x91</status>
+                <midino>0x11</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit2_Effect3]</group>
+                <key>enabled</key>
+                <description>RIGHT FX3 button : kill switch Effect3</description>
+                <status>0x91</status>
+                <midino>0x12</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[EffectRack1_EffectUnit2]</group>
+                <key>group_[Channel2]_enable</key>
+                <description>LEFT FX4 button : kill switch FX1</description>
+                <status>0x91</status>
+                <midino>0x13</midino>
+                <on>0x7E</on>
+                <off>0x46</off>
+                <maximum>2</maximum>
+                <minimum>0.5</minimum>
+            </output>
+        </outputs>
+    </controller>
+</MixxxControllerPreset>

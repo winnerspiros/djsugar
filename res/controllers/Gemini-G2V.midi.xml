@@ -1,0 +1,1081 @@
+<?xml version='1.0' encoding='utf-8'?>
+<MixxxControllerPreset mixxxVersion="2.30+" schemaVersion="1">
+    <info>
+        <name>Gemini G2V</name>
+        <author>Jannik Raskob, G4V baseline authors: Javier Vilarroig, Tilmann Glücks</author>
+        <description>Gemini G2V Controller</description>
+    </info>
+    <settings>
+        <group label="Button debouncing">
+            <option variable="debounceEnabled" type="boolean" default="false"
+                    label="Enable phantom-press filtering">
+                <description>
+                    Filters button chatter and pad crosstalk. Disable it for zero added latency
+                    if your unit does not produce phantom presses. Applies to all settings below.
+                </description>
+            </option>
+            <option variable="debounceMs" type="integer" min="0" max="500" step="5" default="100"
+                    label="Button debounce time (ms)">
+                <description>Ignore a press arriving sooner than this after the previous raw message of the same button. For pads it is also the time during which other pads of the same deck are ignored after a pad sent a message. Set to 0 to turn off pad crosstalk filtering (together with the pad lockout while tapping and the pad hold-back).</description>
+            </option>
+            <option variable="padBurstCrosstalkMs" type="integer" min="0" max="3000" step="50" default="1200"
+                    label="Pad crosstalk lockout while tapping (ms)">
+                <description>Longer lockout while one pad is tapped repeatedly, because ghosts keep arriving then.</description>
+            </option>
+            <option variable="padBurstMs" type="integer" min="0" max="3000" step="50" default="1500"
+                    label="Repeated-tap window (ms)">
+                <description>Taps on the same pad closer together than this count as repeated tapping and use the longer lockout.</description>
+            </option>
+            <option variable="padSettleMs" type="integer" min="0" max="200" step="5" default="70"
+                    label="Pad hold-back (ms)">
+                <description>Delay for pad presses (ghosts precede the real press by up to ~50 ms). Set to 0 for the lowest pad latency (no hold-back).</description>
+            </option>
+        </group>
+    </settings>
+    <controller id="g2v">
+        <scriptfiles>
+			<file filename="lodash.mixxx.js"/>
+			<file filename="midi-components-0.0.js"/>
+            <file functionprefix="g2v" filename="Gemini-G2V-scripts.js"/>
+        </scriptfiles>
+        <controls>
+        <!--Mixer strips-->
+        <!--Mixer strip 1-->
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.deck1Mixer.loadBtn.input</key>
+                <description>Deck 1 Load</description>
+                <status>0x93</status>
+                <midino>0x01</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.deck1Mixer.pregainPot.input</key>
+                <description>Deck 1 Gain</description>
+                <status>0xB3</status>
+                <midino>0x01</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+                <key>g2v.deck1Mixer.filterHighPot.input</key>
+                <description>Deck 1 High EQ</description>
+                <status>0xB3</status>
+                <midino>0x09</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+                <key>g2v.deck1Mixer.filterMidPot.input</key>
+                <description>Deck 1 Mid EQ</description>
+                <status>0xB3</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+                <key>g2v.deck1Mixer.filterLowPot.input</key>
+                <description>Deck 1 Low EQ</description>
+                <status>0xB3</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[QuickEffectRack1_[Channel1]]</group>
+                <key>g2v.deck1Mixer.filterPot.input</key>
+                <description>Deck 1 Filter</description>
+                <status>0xB3</status>
+                <midino>0x11</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.deck1Mixer.pflBtn.input</key>
+                <description>Deck 1 Headphone</description>
+                <status>0x93</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.deck1Mixer.volumePot.input</key>
+                <description>Deck 1 Volume</description>
+                <status>0xB3</status>
+                <midino>0x15</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+        <!--Mixer strip 2-->
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.deck2Mixer.loadBtn.input</key>
+                <description>Deck 2 Load</description>
+                <status>0x93</status>
+                <midino>0x02</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.deck2Mixer.pregainPot.input</key>
+                <description>Deck 2 Gain</description>
+                <status>0xB3</status>
+                <midino>0x02</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+                <key>g2v.deck2Mixer.filterHighPot.input</key>
+                <description>Deck 2 High EQ</description>
+                <status>0xB3</status>
+                <midino>0x0A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+                <key>g2v.deck2Mixer.filterMidPot.input</key>
+                <description>Deck 2 Mid EQ</description>
+                <status>0xB3</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+                <key>g2v.deck2Mixer.filterLowPot.input</key>
+                <description>Deck 2 Low EQ</description>
+                <status>0xB3</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[QuickEffectRack1_[Channel2]]</group>
+                <key>g2v.deck2Mixer.filterPot.input</key>
+                <description>Deck 2 Filter</description>
+                <status>0xB3</status>
+                <midino>0x12</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.deck2Mixer.pflBtn.input</key>
+                <description>Deck 2 Headphone</description>
+                <status>0x93</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.deck2Mixer.volumePot.input</key>
+                <description>Deck 2 Volume</description>
+                <status>0xB3</status>
+                <midino>0x16</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+        <!--Other controls-->
+            <control>
+                <group>[Playlist]</group>
+                <key>g2v.otherControls.shiftBtn.input</key>
+                <description>Left Shift Button</description>
+                <status>0x90</status>
+                <midino>0x28</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Playlist]</group>
+                <key>g2v.otherControls.shiftBtn.input</key>
+                <description>Right Shift Button</description>
+                <status>0x91</status>
+                <midino>0x28</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Library]</group>
+                <key>g2v.otherControls.libraryEnc.input</key>
+                <description>Library Encoder</description>
+                <status>0xB3</status>
+                <midino>0x1E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Library]</group>
+                <key>g2v.otherControls.libraryBtn.input</key>
+                <description>Library Knob button</description>
+                <status>0x93</status>
+                <midino>0x11</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Playlist]</group>
+                <key>g2v.otherControls.libraryBackBtn.input</key>
+                <description>Back button - switches between panels</description>
+                <status>0x93</status>
+                <midino>0x12</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>g2v.otherControls.masterVolumePot.input</key>
+                <description>Master volume control</description>
+                <status>0xB3</status>
+                <midino>0x1B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>g2v.otherControls.boothVolumePot.input</key>
+                <description>Booth volume control</description>
+                <status>0xB3</status>
+                <midino>0x1C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>g2v.otherControls.headMixPot.input</key>
+                <description>Cue Mix</description>
+                <status>0xB3</status>
+                <midino>0x1A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>g2v.otherControls.crossfaderPot.input</key>
+                <description>Master Crossfader</description>
+                <status>0xB3</status>
+                <midino>0x19</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!--Left Deck-->
+            <control>
+                <group>[Sampler1]</group>
+                <key>g2v.leftDeck.sampleVolPot.input</key>
+                <description>Left Sample Volume</description>
+                <status>0xB0</status>
+                <midino>0x03</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.fxPot1.input</key>
+                <description>Left Deck Par 1 knob</description>
+                <status>0xB0</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.fxPot2.input</key>
+                <description>Left Deck Par 2 knob</description>
+                <status>0xB0</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.keyLockBtn.input</key>
+                <description>Left Deck Keylock</description>
+                <status>0x90</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.quantizeBtn.input</key>
+                <description>Left Deck Quatize(printed bank up/down)</description>
+                <status>0x90</status>
+                <midino>0x07</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.slipBtn.input</key>
+                <description>Left Deck Slip</description>
+                <status>0x90</status>
+                <midino>0x19</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.fxOnOffBtn.input</key>
+                <description>Left FX on/off</description>
+                <status>0x90</status>
+                <midino>0x1A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.tempoPot.input</key>
+                <description>Left Deck Tempo Slider</description>
+                <status>0xB0</status>
+                <midino>0x01</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad1unshifted.input</key>
+                <description>Pad 1 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x09</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad1shifted.input</key>
+                <description>Pad 1 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x11</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad2unshifted.input</key>
+                <description>Pad 2 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x0A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad2shifted.input</key>
+                <description>Pad 2 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x12</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad3unshifted.input</key>
+                <description>Pad 3 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x0B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad3shifted.input</key>
+                <description>Pad 3 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x13</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad4unshifted.input</key>
+                <description>Pad 4 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x0C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad4shifted.input</key>
+                <description>Pad 4 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x14</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad5unshifted.input</key>
+                <description>Pad 5 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad5shifted.input</key>
+                <description>Pad 5 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x15</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad6unshifted.input</key>
+                <description>Pad 6 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad6shifted.input</key>
+                <description>Pad 6 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x16</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad7unshifted.input</key>
+                <description>Pad 7 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad7shifted.input</key>
+                <description>Pad 7 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x17</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad8unshifted.input</key>
+                <description>Pad 8 (unshifted)</description>
+                <status>0x90</status>
+                <midino>0x10</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.pads.pad8shifted.input</key>
+                <description>Pad 8 (shifted)</description>
+                <status>0x90</status>
+                <midino>0x18</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>Hot Cue Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x1B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>Autoloop Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x1C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>Sample Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x1D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>Loop Roll Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x1E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>unnamed Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x1F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>unnamed Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x20</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>unnamed Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x21</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.padModeBtn.input</key>
+                <description>manual loop Toggle Button</description>
+                <status>0x90</status>
+                <midino>0x22</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.wheelModeBtn.input</key>
+                <description>Left Deck Scratch Button</description>
+                <status>0x90</status>
+                <midino>0x23</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.jogWheel.inputTouch</key>
+                <description>Left Deck Wheel Button</description>
+                <status>0x90</status>
+                <midino>0x25</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.jogWheel.inputWheel</key>
+                <description>Left Deck Scratch/Search Wheel</description>
+                <status>0xB0</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.cueBtn.input</key>
+                <description>Left Deck Cue Button</description>
+                <status>0x90</status>
+                <midino>0x02</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.cupBtn.input</key>
+                <description>Left Deck CUP Button</description>
+                <status>0x90</status>
+                <midino>0x03</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.playBtn.input</key>
+                <description>Left Deck Play button</description>
+                <status>0x90</status>
+                <midino>0x01</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>g2v.leftDeck.syncBtn.input</key>
+                <description>Left Channel Sync button</description>
+                <status>0x90</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <!--Right Deck-->
+            <control>
+                <group>[Sampler2]</group>
+                <key>g2v.rightDeck.sampleVolPot.input</key>
+                <description>Left Sample Volume</description>
+                <status>0xB1</status>
+                <midino>0x03</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.fxPot1.input</key>
+                <description>Right Deck Par 1 knob</description>
+                <status>0xB1</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.fxPot2.input</key>
+                <description>Right Deck Par 2 knob</description>
+                <status>0xB1</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.keyLockBtn.input</key>
+                <description>Right Deck Keylock</description>
+                <status>0x91</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.quantizeBtn.input</key>
+                <description>Right Deck Quantize (printed bank up/down)</description>
+                <status>0x91</status>
+                <midino>0x07</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.slipBtn.input</key>
+                <description>Right Deck Slip</description>
+                <status>0x91</status>
+                <midino>0x19</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.fxOnOffBtn.input</key>
+                <description>right FX on/off</description>
+                <status>0x91</status>
+                <midino>0x1A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.tempoPot.input</key>
+                <description>Right Deck Tempo Slider</description>
+                <status>0xB1</status>
+                <midino>0x01</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad1unshifted.input</key>
+                <description>Pad 1 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x09</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad1shifted.input</key>
+                <description>Pad 1 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x11</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad2unshifted.input</key>
+                <description>Pad 2 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x0A</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad2shifted.input</key>
+                <description>Pad 2 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x12</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad3unshifted.input</key>
+                <description>Pad 3 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x0B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad3shifted.input</key>
+                <description>Pad 3 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x13</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad4unshifted.input</key>
+                <description>Pad 4 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x0C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad4shifted.input</key>
+                <description>Pad 4 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x14</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad5unshifted.input</key>
+                <description>Pad 5 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad5shifted.input</key>
+                <description>Pad 5 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x15</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad6unshifted.input</key>
+                <description>Pad 6 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad6shifted.input</key>
+                <description>Pad 6 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x16</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad7unshifted.input</key>
+                <description>Pad 7 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad7shifted.input</key>
+                <description>Pad 7 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x17</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad8unshifted.input</key>
+                <description>Pad 8 (unshifted)</description>
+                <status>0x91</status>
+                <midino>0x10</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.pads.pad8shifted.input</key>
+                <description>Pad 8 (shifted)</description>
+                <status>0x91</status>
+                <midino>0x18</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>Hot Cue Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x1B</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>Autoloop Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x1C</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>Sample Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x1D</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>Loop Roll Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x1E</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>unnamed Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x1F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>unnamed Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x20</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>unnamed Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x21</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.padModeBtn.input</key>
+                <description>manual loop Toggle Button</description>
+                <status>0x91</status>
+                <midino>0x22</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.wheelModeBtn.input</key>
+                <description>Left Deck Scratch Button</description>
+                <status>0x91</status>
+                <midino>0x23</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.jogWheel.inputTouch</key>
+                <description>Right Deck Wheel Button</description>
+                <status>0x91</status>
+                <midino>0x25</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.jogWheel.inputWheel</key>
+                <description>Right Deck Scratch/Search Wheel</description>
+                <status>0xB1</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.cueBtn.input</key>
+                <description>Right Deck Cue Button</description>
+                <status>0x91</status>
+                <midino>0x02</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.cupBtn.input</key>
+                <description>Right Deck CUP Button</description>
+                <status>0x91</status>
+                <midino>0x03</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.playBtn.input</key>
+                <description>Right Deck Play button</description>
+                <status>0x91</status>
+                <midino>0x01</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>g2v.rightDeck.syncBtn.input</key>
+                <description>Right Channel Sync button</description>
+                <status>0x91</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+        </controls>
+        <outputs/>
+    </controller>
+</MixxxControllerPreset>

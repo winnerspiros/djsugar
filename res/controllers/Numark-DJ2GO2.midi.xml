@@ -1,0 +1,689 @@
+<?xml version='1.0' encoding='utf-8'?>
+<MixxxControllerPreset schemaVersion="1" mixxxVersion="2.2.0">
+    <info>
+        <name>Numark DJ2GO2</name>
+        <author>jusko</author>
+        <description>Very basic controller mappings</description>
+    </info>
+    <controller id="Numark DJ2GO2">
+        <scriptfiles>
+            <file filename="lodash.mixxx.js"/>
+            <file filename="midi-components-0.0.js"/>
+            <file filename="Numark-DJ2GO2.script.js" functionprefix="NumarkDJ2GO2"/>
+        </scriptfiles>
+        <controls>
+            <!-- Master controls -->
+            <control>
+                <group>[Master]</group>
+                <key>NumarkDJ2GO2.leftDeck.knob1.input</key>
+                <description>Master Gain</description>
+                <status>0xBF</status>
+                <midino>0x0A</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>NumarkDJ2GO2.rightDeck.knob1.input</key>
+                <description>Master Headphone Gain</description>
+                <status>0xBF</status>
+                <midino>0x0C</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>crossfader</key>
+                <description>Crossfader</description>
+                <status>0xBF</status>
+                <midino>0x08</midino>
+                <options>
+                    <soft-takeover/>
+                </options>
+            </control>
+
+            <!-- Sync -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.syncButton.input</key>
+                <description>Sync pressed (Channel 1)</description>
+                <status>0x90</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.syncButton.input</key>
+                <description>Sync released (Channel 1)</description>
+                <status>0x80</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.syncButton.input</key>
+                <description>Sync pressed (Channel 2)</description>
+                <status>0x91</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.syncButton.input</key>
+                <description>Sync released (Channel 2)</description>
+                <status>0x81</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Cue -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.cueButton.input</key>
+                <description>Cue (Channel 1)</description>
+                <status>0x90</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.cueButton.input</key>
+                <description>Cue (Channel 1)</description>
+                <status>0x80</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.cueButton.input</key>
+                <description>Cue (Channel 2)</description>
+                <status>0x91</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.cueButton.input</key>
+                <description>Cue (Channel 2)</description>
+                <status>0x81</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Play/Pause -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.playButton.input</key>
+                <description>Play/pause (Channel 1)</description>
+                <status>0x90</status>
+                <midino>0x00</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.playButton.input</key>
+                <description>Play/pause (Channel 1)</description>
+                <status>0x80</status>
+                <midino>0x00</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.playButton.input</key>
+                <description>Play/pause (Channel 2)</description>
+                <status>0x91</status>
+                <midino>0x00</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.playButton.input</key>
+                <description>Play/pause (Channel 2)</description>
+                <status>0x81</status>
+                <midino>0x00</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- PFL -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.headphonesOn</key>
+                <description>Headphones On (Channel 1)</description>
+                <status>0x90</status>
+                <midino>0x1B</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.headphonesOff</key>
+                <description>Headphones Off (Channel 1)</description>
+                <status>0x80</status>
+                <midino>0x1B</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.headphonesOn</key>
+                <description>Headphones on (Channel 2)</description>
+                <status>0x91</status>
+                <midino>0x1B</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.headphonesOff</key>
+                <description>Headphones off (Channel 2)</description>
+                <status>0x81</status>
+                <midino>0x1B</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Jog Wheels -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.jogWheel.input</key>
+                <description>Jogwheel search (Deck 1)</description>
+                <status>0xB0</status>
+                <midino>0x06</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.jogWheel.input</key>
+                <description>Jogwheel search (Deck 2)</description>
+                <status>0xB1</status>
+                <midino>0x06</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Browser -->
+            <control>
+                <group>[Master]</group>
+                <key>NumarkDJ2GO2.browser.shiftButton.input</key>
+                <description>Enter shift mode</description>
+                <status>0x9F</status>
+                <midino>0x06</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Master]</group>
+                <key>NumarkDJ2GO2.browser.shiftButton.input</key>
+                <description>Exit shift mode</description>
+                <status>0x8F</status>
+                <midino>0x06</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Library]</group>
+                <key>NumarkDJ2GO2.browser.browseKnob.input</key>
+                <description>Browse up and down</description>
+                <status>0xBF</status>
+                <midino>0x00</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.browser.loadButton1.input</key>
+                <description>Load track to deck 1</description>
+                <status>0x9F</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.browser.loadButton2.input</key>
+                <description>Load track to deck 2</description>
+                <status>0x9F</status>
+                <midino>0x03</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Channel Gain Knobs -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.knob2.input</key>
+                <description>Gain (Channel 1)</description>
+                <status>0xB0</status>
+                <midino>0x16</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.knob2.input</key>
+                <description>Gain (Channel 2)</description>
+                <status>0xB1</status>
+                <midino>0x16</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Channel Pitch Faders -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.fader.input</key>
+                <description>Playback speed (Channel 1)</description>
+                <status>0xB0</status>
+                <midino>0x09</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.fader.input</key>
+                <description>Playback speed (Channel 2)</description>
+                <status>0xB1</status>
+                <midino>0x09</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Hotcue Button 1 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.hotcues.buttons[0].input</key>
+                <description>Hotcue Button 1</description>
+                <status>0x94</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.hotcues.buttons[0].input</key>
+                <description>Hotcue Button 1</description>
+                <status>0x95</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Hotcue Button 2 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.hotcues.buttons[1].input</key>
+                <description>Hotcue Button 2</description>
+                <status>0x94</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.hotcues.buttons[1].input</key>
+                <description>Hotcue Button 2</description>
+                <status>0x95</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Hotcue Button 3 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.hotcues.buttons[2].input</key>
+                <description>Hotcue Button 3</description>
+                <status>0x94</status>
+                <midino>0x03</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.hotcues.buttons[2].input</key>
+                <description>Hotcue Button 3</description>
+                <status>0x95</status>
+                <midino>0x03</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Hotcue Button 4 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.hotcues.buttons[3].input</key>
+                <description>Hotcue Button 4</description>
+                <status>0x94</status>
+                <midino>0x04</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.hotcues.buttons[3].input</key>
+                <description>Hotcue Button 4</description>
+                <status>0x95</status>
+                <midino>0x04</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Autoloop Button 1 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.autoloops.buttons[0].input</key>
+                <description>Autoloop Button 1</description>
+                <status>0x94</status>
+                <midino>0x11</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.autoloops.buttons[0].input</key>
+                <description>Autoloop Button 1</description>
+                <status>0x95</status>
+                <midino>0x11</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Autoloop Button 2 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.autoloops.buttons[1].input</key>
+                <description>Autoloop Button 2</description>
+                <status>0x94</status>
+                <midino>0x12</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.autoloops.buttons[1].input</key>
+                <description>Autoloop Button 2</description>
+                <status>0x95</status>
+                <midino>0x12</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Autoloop Button 3 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.autoloops.buttons[2].input</key>
+                <description>Autoloop Button 3</description>
+                <status>0x94</status>
+                <midino>0x13</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.autoloops.buttons[2].input</key>
+                <description>Autoloop Button 3</description>
+                <status>0x95</status>
+                <midino>0x13</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Autoloop Button 4 -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.autoloops.buttons[3].input</key>
+                <description>Autoloop Button 4</description>
+                <status>0x94</status>
+                <midino>0x14</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.autoloops.buttons[3].input</key>
+                <description>Autoloop Button 4</description>
+                <status>0x95</status>
+                <midino>0x14</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- Manual Loop Pads -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.loops.button1.input</key>
+                <description>Loop in</description>
+                <status>0x94</status>
+                <midino>0x21</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.loops.button2.input</key>
+                <description>Loop out</description>
+                <status>0x94</status>
+                <midino>0x22</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.loops.button3.input</key>
+                <description>Toggle loop</description>
+                <status>0x94</status>
+                <midino>0x23</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.loops.button4.input</key>
+                <description>Goto loop in</description>
+                <status>0x94</status>
+                <midino>0x24</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.loops.button1.input</key>
+                <description>Loop in</description>
+                <status>0x95</status>
+                <midino>0x21</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.loops.button2.input</key>
+                <description>Loop out</description>
+                <status>0x95</status>
+                <midino>0x22</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.loops.button3.input</key>
+                <description>Toggle loop</description>
+                <status>0x95</status>
+                <midino>0x23</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.loops.button4.input</key>
+                <description>Goto loop in</description>
+                <status>0x95</status>
+                <midino>0x24</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- FX Button 1 -->
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>NumarkDJ2GO2.leftDeck.fx.buttons[0].input</key>
+                <description>FX 1</description>
+                <status>0x94</status>
+                <midino>0x31</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>NumarkDJ2GO2.rightDeck.fx.buttons[0].input</key>
+                <description>FX 1</description>
+                <status>0x95</status>
+                <midino>0x31</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- FX Button 2 -->
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect2]</group>
+                <key>NumarkDJ2GO2.leftDeck.fx.buttons[1].input</key>
+                <description>FX 2</description>
+                <status>0x94</status>
+                <midino>0x32</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect2]</group>
+                <key>NumarkDJ2GO2.rightDeck.fx.buttons[1].input</key>
+                <description>FX 2</description>
+                <status>0x95</status>
+                <midino>0x32</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- FX Button 3 -->
+            <control>
+                <group>[EffectRack1_EffectUnit1_Effect3]</group>
+                <key>NumarkDJ2GO2.leftDeck.fx.buttons[2].input</key>
+                <description>FX 3</description>
+                <status>0x94</status>
+                <midino>0x33</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2_Effect3]</group>
+                <key>NumarkDJ2GO2.rightDeck.fx.buttons[2].input</key>
+                <description>FX 3</description>
+                <status>0x95</status>
+                <midino>0x33</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+
+            <!-- FX Button 4 (toggle quantize) -->
+            <control>
+                <group>[Channel1]</group>
+                <key>NumarkDJ2GO2.leftDeck.fx.buttons[3].input</key>
+                <description>Channel 1: Toggle quantize</description>
+                <status>0x94</status>
+                <midino>0x34</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>NumarkDJ2GO2.rightDeck.fx.buttons[3].input</key>
+                <description>Channel 2: Toggle quantize</description>
+                <status>0x95</status>
+                <midino>0x34</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+        </controls>
+        <outputs/>
+    </controller>
+</MixxxControllerPreset>

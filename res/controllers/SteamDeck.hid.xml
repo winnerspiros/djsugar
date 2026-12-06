@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MixxxControllerPreset schemaVersion="1" mixxxVersion="1.11+">
+    <info>
+        <name>Steam Deck</name>
+        <author>Marco Sirabella</author>
+        <description>HID mapping for the Steam Deck</description>
+        <devices> <!-- Optional section that Mixxx can use to auto-load presets on matching devices -->
+            <!-- Get the vendor and product IDs for the controller from your operating system -->
+            <!-- <product protocol="hid" vendor_id="0x1111" product_id="0x100" /> -->
+        </devices>
+    </info>
+    <controller id="SteamDeckHID">
+        <scriptfiles>
+	    <file filename="common-hid-packet-parser.js" functionprefix=""/>
+            <file filename="SteamDeck.js" functionprefix="SteamDeck"/>
+        </scriptfiles>
+    </controller>
+</MixxxControllerPreset>

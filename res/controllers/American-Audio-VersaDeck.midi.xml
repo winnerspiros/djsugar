@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MixxxControllerPreset mixxxVersion="2.5.0" schemaVersion="1">
+    <info>
+        <name>American Audio VersaDeck - Starter Mix</name>
+        <author>Personal mapping project</author>
+        <description>Initial test mapping: master, channel gain/EQ, crossfader, cue and play/pause. MIDI identifiers are based on the VersaDeck manual and must be verified on the physical unit.</description>
+    </info>
+
+    <controller id="American Audio VersaDeck">
+        <controls>
+            <!-- =========================================================
+                 PLAYER A / DECK 1
+                 MIDI channel 1
+                 ========================================================= -->
+
+            <!-- Channel 1: Gain -->
+            <control>
+                <group>[Channel1]</group>
+                <key>pregain</key>
+                <status>0xB0</status>
+                <midino>0x11</midino>
+            </control>
+
+            <!-- Channel 1: EQ High -->
+            <control>
+                <group>[Channel1]</group>
+                <key>filterHigh</key>
+                <status>0xB0</status>
+                <midino>0x12</midino>
+            </control>
+
+            <!-- Channel 1: EQ Mid -->
+            <control>
+                <group>[Channel1]</group>
+                <key>filterMid</key>
+                <status>0xB0</status>
+                <midino>0x13</midino>
+            </control>
+
+            <!-- Channel 1: EQ Low -->
+            <control>
+                <group>[Channel1]</group>
+                <key>filterLow</key>
+                <status>0xB0</status>
+                <midino>0x14</midino>
+            </control>
+
+            <!-- Channel 1: Cue button -->
+            <control>
+                <group>[Channel1]</group>
+                <key>cue_default</key>
+                <status>0x90</status>
+                <midino>0x1F</midino>
+            </control>
+
+            <!-- Channel 1: Play/Pause button -->
+            <control>
+                <group>[Channel1]</group>
+                <key>play</key>
+                <status>0x90</status>
+                <midino>0x20</midino>
+            </control>
+
+            <!-- Channel 1: Channel Volume Fader -->
+            <control>
+                <group>[Channel1]</group>
+                <key>volume</key>
+                <status>0xB0</status>
+                <midino>0x10</midino>
+            </control>
+
+            <!-- Channel 1: Cue Play (CUP) button -->
+            <control>
+                <group>[Channel1]</group>
+                <key>cue_play</key>
+                <status>0x90</status>
+                <midino>0x1E</midino>
+            </control>
+
+            <!-- Channel 1: EQ Kill High -->
+            <control>
+                <group>[Channel1]</group>
+                <key>filterHighKill</key>
+                <status>0x90</status>
+                <midino>0x24</midino>
+            </control>
+
+            <!-- Channel 1: EQ Kill Mid -->
+            <control>
+                <group>[Channel1]</group>
+                <key>filterMidKill</key>
+                <status>0x90</status>
+                <midino>0x25</midino>
+            </control>
+
+            <!-- Channel 1: EQ Kill Low -->
+            <control>
+                <group>[Channel1]</group>
+                <key>filterLowKill</key>
+                <status>0x90</status>
+                <midino>0x26</midino>
+            </control>
+
+            <!-- =========================================================
+                 PLAYER B / DECK 2
+                 MIDI channel 3
+                 ========================================================= -->
+
+            <!-- Channel 2: Gain -->
+            <control>
+                <group>[Channel2]</group>
+                <key>pregain</key>
+                <status>0xB2</status>
+                <midino>0x21</midino>
+            </control>
+
+            <!-- Channel 2: EQ High -->
+            <control>
+                <group>[Channel2]</group>
+                <key>filterHigh</key>
+                <status>0xB2</status>
+                <midino>0x22</midino>
+            </control>
+
+            <!-- Channel 2: EQ Mid -->
+            <control>
+                <group>[Channel2]</group>
+                <key>filterMid</key>
+                <status>0xB2</status>
+                <midino>0x23</midino>
+            </control>
+
+            <!-- Channel 2: EQ Low -->
+            <control>
+                <group>[Channel2]</group>
+                <key>filterLow</key>
+                <status>0xB2</status>
+                <midino>0x24</midino>
+            </control>
+
+            <!-- Channel 2: Cue button -->
+            <control>
+                <group>[Channel2]</group>
+                <key>cue_default</key>
+                <status>0x92</status>
+                <midino>0x1F</midino>
+            </control>
+
+            <!-- Channel 2: Play/Pause button -->
+            <control>
+                <group>[Channel2]</group>
+                <key>play</key>
+                <status>0x92</status>
+                <midino>0x20</midino>
+            </control>
+
+            <!-- Channel 2: Channel Volume Fader -->
+            <control>
+                <group>[Channel2]</group>
+                <key>volume</key>
+                <status>0xB2</status>
+                <midino>0x20</midino>
+            </control>
+
+            <!-- Channel 2: Cue Play (CUP) button -->
+            <control>
+                <group>[Channel2]</group>
+                <key>cue_play</key>
+                <status>0x92</status>
+                <midino>0x1E</midino>
+            </control>
+
+            <!-- Channel 2: EQ Kill High -->
+            <control>
+                <group>[Channel2]</group>
+                <key>filterHighKill</key>
+                <status>0x92</status>
+                <midino>0x24</midino>
+            </control>
+
+            <!-- Channel 2: EQ Kill Mid -->
+            <control>
+                <group>[Channel2]</group>
+                <key>filterMidKill</key>
+                <status>0x92</status>
+                <midino>0x25</midino>
+            </control>
+
+            <!-- Channel 2: EQ Kill Low -->
+            <control>
+                <group>[Channel2]</group>
+                <key>filterLowKill</key>
+                <status>0x92</status>
+                <midino>0x26</midino>
+            </control>
+
+            <!-- =========================================================
+                 CENTRAL MIXER
+                 MIDI channel 2
+                 ========================================================= -->
+
+            <!-- Master Volume: manual table CC 0x31 -->
+            <control>
+                <group>[Master]</group>
+                <key>gain</key>
+                <status>0xB1</status>
+                <midino>0x31</midino>
+            </control>
+
+            <!-- Crossfader: manual table CC 0x30 -->
+            <control>
+                <group>[Master]</group>
+                <key>crossfader</key>
+                <status>0xB1</status>
+                <midino>0x30</midino>
+            </control>
+
+            <!-- Volumen de audífonos -->
+            <control>
+                <group>[Master]</group>
+                <key>headGain</key>
+                <description>Headphone Volume</description>
+                <status>0xB1</status>
+                <midino>0x33</midino>
+                <options>
+                    <Normal/>
+                </options>
+            </control>
+
+            <!-- Mezcla/paneo entre Cue y Master en audífonos -->
+            <control>
+                <group>[Master]</group>
+                <key>headMix</key>
+                <description>Headphone Cue/Master Mix</description>
+                <status>0xB1</status>
+                <midino>0x34</midino>
+                <options>
+                    <Normal/>
+                </options>
+            </control>
+        </controls>
+
+        <outputs>
+            <!-- Channel 1: Kill LEDs -->
+            <output>
+                <group>[Channel1]</group>
+                <key>filterHighKill</key>
+                <status>0x90</status>
+                <midino>0x24</midino>
+                <minimum>0.5</minimum>
+            </output>
+
+            <output>
+                <group>[Channel1]</group>
+                <key>filterMidKill</key>
+                <status>0x90</status>
+                <midino>0x25</midino>
+                <minimum>0.5</minimum>
+            </output>
+
+            <output>
+                <group>[Channel1]</group>
+                <key>filterLowKill</key>
+                <status>0x90</status>
+                <midino>0x26</midino>
+                <minimum>0.5</minimum>
+            </output>
+
+            <!-- Channel 2: Kill LEDs -->
+            <output>
+                <group>[Channel2]</group>
+                <key>filterHighKill</key>
+                <status>0x92</status>
+                <midino>0x24</midino>
+                <minimum>0.5</minimum>
+            </output>
+
+            <output>
+                <group>[Channel2]</group>
+                <key>filterMidKill</key>
+                <status>0x92</status>
+                <midino>0x25</midino>
+                <minimum>0.5</minimum>
+            </output>
+
+            <output>
+                <group>[Channel2]</group>
+                <key>filterLowKill</key>
+                <status>0x92</status>
+                <midino>0x26</midino>
+                <minimum>0.5</minimum>
+            </output>
+
+
+            <!-- Channel 1: Cue LED -->
+            <output>
+                <group>[Channel1]</group>
+                <key>cue_default</key>
+                <status>0x90</status>
+                <midino>0x1F</midino>
+            </output>
+
+            <!-- Channel 1: Play/Pause LED -->
+            <output>
+                <group>[Channel1]</group>
+                <key>play</key>
+                <status>0x90</status>
+                <midino>0x20</midino>
+            </output>
+
+            <!-- Channel 2: Cue LED -->
+            <output>
+                <group>[Channel2]</group>
+                <key>cue_default</key>
+                <status>0x92</status>
+                <midino>0x1F</midino>
+            </output>
+
+            <!-- Channel 2: Play/Pause LED -->
+            <output>
+                <group>[Channel2]</group>
+                <key>play</key>
+                <status>0x92</status>
+                <midino>0x20</midino>
+            </output>
+        </outputs>
+        <scriptfiles>
+            <file
+                filename="American-Audio-VersaDeck-scripts.js"
+                functionprefix="VersaDeck"/>
+        </scriptfiles>
+    </controller>
+</MixxxControllerPreset>

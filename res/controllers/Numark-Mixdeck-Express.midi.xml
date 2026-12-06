@@ -1,0 +1,387 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MixxxControllerPreset schemaVersion="1" mixxxVersion="2.3.0+">
+    <info>
+        <name>Numark Mixdeck Express</name>
+        <author>Mark Donaldson, built on community testing by RedHate and others on the Mixxx forums</author>
+        <description>Transport, jog wheels, loops, pitch, library browse/load and LED feedback for the Numark Mixdeck Express. The onboard mixer (crossfader, channel faders, EQ, gain, headphone) is analog-only per Numark's manual and is not MIDI-mappable.</description>
+        <forums>https://mixxx.discourse.group/t/numark-mixdeck-express-update/18510</forums>
+    </info>
+    <controller id="Numark Mixdeck Express">
+        <scriptfiles>
+            <file filename="Numark-Mixdeck-Express-scripts.js" functionprefix="MixdeckExpress"/>
+        </scriptfiles>
+        <controls>
+            <!-- ================= DECK 1 ================= -->
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.play</key>
+                <description>Deck 1 Play/Pause</description>
+                <status>0x90</status>
+                <midino>0x3D</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>cue_default</key>
+                <description>Deck 1 Cue (press)</description>
+                <status>0x90</status>
+                <midino>0x3F</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>cue_default</key>
+                <description>Deck 1 Cue (release)</description>
+                <status>0x80</status>
+                <midino>0x3F</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>bpm_tap</key>
+                <description>Deck 1 Tap</description>
+                <status>0x90</status>
+                <midino>0x4F</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.rangeButton</key>
+                <description>Deck 1 Pitch range %</description>
+                <status>0x90</status>
+                <midino>0x3C</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>LoadSelectedTrack</key>
+                <description>Deck 1 Load selected track</description>
+                <status>0x90</status>
+                <midino>0x4E</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.loop_in</key>
+                <description>Deck 1 Loop In</description>
+                <status>0x90</status>
+                <midino>0x37</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.loop_out</key>
+                <description>Deck 1 Loop Out</description>
+                <status>0x90</status>
+                <midino>0x36</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.reloop_exit</key>
+                <description>Deck 1 Reloop/Exit</description>
+                <status>0x90</status>
+                <midino>0x35</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.reverse</key>
+                <description>Deck 1 Reverse (censor) toggle</description>
+                <status>0x90</status>
+                <midino>0x48</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.brake_button</key>
+                <description>Deck 1 Brake mode arm/disarm</description>
+                <status>0x90</status>
+                <midino>0x4D</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.scratch</key>
+                <description>Deck 1 Vinyl/Scratch mode toggle</description>
+                <status>0x90</status>
+                <midino>0x44</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.search</key>
+                <description>Deck 1 Search/scan mode toggle</description>
+                <status>0x90</status>
+                <midino>0x45</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.touch</key>
+                <description>Deck 1 Jog wheel touch</description>
+                <status>0x90</status>
+                <midino>0x50</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.untouch</key>
+                <description>Deck 1 Jog wheel release</description>
+                <status>0x80</status>
+                <midino>0x50</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.jogWheel</key>
+                <description>Deck 1 Jog wheel motion</description>
+                <status>0xB0</status>
+                <midino>0x22</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.pitchFader</key>
+                <description>Deck 1 Pitch fader</description>
+                <status>0xE0</status>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.pitchBendUp</key>
+                <description>Deck 1 Pitch bend + (latched)</description>
+                <status>0x90</status>
+                <midino>0x3A</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>MixdeckExpress.pitchBendDown</key>
+                <description>Deck 1 Pitch bend - (latched)</description>
+                <status>0x90</status>
+                <midino>0x3B</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Playlist]</group>
+                <key>MixdeckExpress.browse</key>
+                <description>Deck 1 side Browse/track-select knob</description>
+                <status>0xB0</status>
+                <midino>0x21</midino>
+                <options><script-binding/></options>
+            </control>
+
+            <!-- ================= DECK 2 ================= -->
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.play</key>
+                <description>Deck 2 Play/Pause</description>
+                <status>0x91</status>
+                <midino>0x3D</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>cue_default</key>
+                <description>Deck 2 Cue (press)</description>
+                <status>0x91</status>
+                <midino>0x3F</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>cue_default</key>
+                <description>Deck 2 Cue (release)</description>
+                <status>0x81</status>
+                <midino>0x3F</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>bpm_tap</key>
+                <description>Deck 2 Tap</description>
+                <status>0x91</status>
+                <midino>0x4F</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.rangeButton</key>
+                <description>Deck 2 Pitch range %</description>
+                <status>0x91</status>
+                <midino>0x3C</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>LoadSelectedTrack</key>
+                <description>Deck 2 Load selected track</description>
+                <status>0x91</status>
+                <midino>0x4E</midino>
+                <options><normal/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.loop_in</key>
+                <description>Deck 2 Loop In</description>
+                <status>0x91</status>
+                <midino>0x37</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.loop_out</key>
+                <description>Deck 2 Loop Out</description>
+                <status>0x91</status>
+                <midino>0x36</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.reloop_exit</key>
+                <description>Deck 2 Reloop/Exit</description>
+                <status>0x91</status>
+                <midino>0x35</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.reverse</key>
+                <description>Deck 2 Reverse (censor) toggle</description>
+                <status>0x91</status>
+                <midino>0x48</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.brake_button</key>
+                <description>Deck 2 Brake mode arm/disarm</description>
+                <status>0x91</status>
+                <midino>0x4D</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.scratch</key>
+                <description>Deck 2 Vinyl/Scratch mode toggle</description>
+                <status>0x91</status>
+                <midino>0x44</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.search</key>
+                <description>Deck 2 Search/scan mode toggle</description>
+                <status>0x91</status>
+                <midino>0x45</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.touch</key>
+                <description>Deck 2 Jog wheel touch</description>
+                <status>0x91</status>
+                <midino>0x50</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.untouch</key>
+                <description>Deck 2 Jog wheel release</description>
+                <status>0x81</status>
+                <midino>0x50</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.jogWheel</key>
+                <description>Deck 2 Jog wheel motion</description>
+                <status>0xB1</status>
+                <midino>0x22</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.pitchFader</key>
+                <description>Deck 2 Pitch fader</description>
+                <status>0xE1</status>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.pitchBendUp</key>
+                <description>Deck 2 Pitch bend + (latched)</description>
+                <status>0x91</status>
+                <midino>0x3A</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>MixdeckExpress.pitchBendDown</key>
+                <description>Deck 2 Pitch bend - (latched)</description>
+                <status>0x91</status>
+                <midino>0x3B</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Playlist]</group>
+                <key>MixdeckExpress.browse</key>
+                <description>Deck 2 side Browse/track-select knob</description>
+                <status>0xB1</status>
+                <midino>0x21</midino>
+                <options><script-binding/></options>
+            </control>
+        </controls>
+        <outputs>
+            <output>
+                <group>[Channel1]</group>
+                <key>play_indicator</key>
+                <description>Deck 1 Play LED</description>
+                <status>0x90</status>
+                <midino>0x33</midino>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>cue_indicator</key>
+                <description>Deck 1 Cue LED</description>
+                <status>0x90</status>
+                <midino>0x31</midino>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel1]</group>
+                <key>reverse</key>
+                <description>Deck 1 Reverse LED</description>
+                <status>0x90</status>
+                <midino>0x37</midino>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>play_indicator</key>
+                <description>Deck 2 Play LED</description>
+                <status>0x91</status>
+                <midino>0x33</midino>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>cue_indicator</key>
+                <description>Deck 2 Cue LED</description>
+                <status>0x91</status>
+                <midino>0x31</midino>
+                <minimum>0.5</minimum>
+            </output>
+            <output>
+                <group>[Channel2]</group>
+                <key>reverse</key>
+                <description>Deck 2 Reverse LED</description>
+                <status>0x91</status>
+                <midino>0x37</midino>
+                <minimum>0.5</minimum>
+            </output>
+        </outputs>
+    </controller>
+</MixxxControllerPreset>

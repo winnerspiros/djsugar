@@ -1,0 +1,2497 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MixxxControllerPreset schemaVersion="1" mixxxVersion="2.4+">
+  <info>
+    <name>Pioneer DDJ-T1</name>
+    <author>Built from the official Pioneer MIDI message list (DRB1539-A) and MIDI captured from the hardware</author>
+    <description>Full DDJ-T1 mapping: 4 decks, scratch jog with touch platter detection, 14-bit tempo faders, needle search, loops, 8 hot cues with delete, MOVE mode, 3-band EQ, filter, 2 effect units, browser and full LED feedback.</description>
+    <forums>https://mixxx.discourse.group/t/pioneer-ddj-t1-mapping-fixed-buttons-and-jog-wheel-fixed/23963</forums>
+  </info>
+  <controller id="PIONEER_DDJ-T1">
+    <scriptfiles>
+      <file filename="Pioneer-DDJ-T1-script.js" functionprefix="DDJT1"/>
+    </scriptfiles>
+    <controls>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.play</key>
+        <description>Deck A: PLAY/PAUSE</description>
+        <status>0x90</status>
+        <midino>0x0B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.reverseRoll</key>
+        <description>Deck A: SHIFT+PLAY = reverse roll (censor)</description>
+        <status>0x90</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.cue</key>
+        <description>Deck A: CUE</description>
+        <status>0x90</status>
+        <midino>0x0C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.gotoStart</key>
+        <description>Deck A: SHIFT+CUE = jump to track start</description>
+        <status>0x90</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck A: TEMPO fader MSB</description>
+        <status>0xB0</status>
+        <midino>0x00</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck A: TEMPO fader LSB</description>
+        <status>0xB0</status>
+        <midino>0x20</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck A: SHIFT+TEMPO fader MSB</description>
+        <status>0xB0</status>
+        <midino>0x05</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck A: SHIFT+TEMPO fader LSB</description>
+        <status>0xB0</status>
+        <midino>0x25</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.tempoRangeBtn</key>
+        <description>Deck A: TEMPO RANGE (6/10/16/100 %)</description>
+        <status>0x90</status>
+        <midino>0x19</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.tempoReset</key>
+        <description>Deck A: SHIFT+TEMPO RANGE = reset pitch to 0</description>
+        <status>0x90</status>
+        <midino>0x55</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.keylock</key>
+        <description>Deck A: KEY LOCK</description>
+        <status>0x90</status>
+        <midino>0x1A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>reset_key</key>
+        <description>Deck A: SHIFT+KEY LOCK = reset key</description>
+        <status>0x90</status>
+        <midino>0x56</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck A: jog rim MSB</description>
+        <status>0xB0</status>
+        <midino>0x01</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck A: jog rim LSB</description>
+        <status>0xB0</status>
+        <midino>0x21</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck A: jog platter MSB</description>
+        <status>0xB0</status>
+        <midino>0x02</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck A: jog platter LSB</description>
+        <status>0xB0</status>
+        <midino>0x22</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck A: SHIFT+jog seek MSB</description>
+        <status>0xB0</status>
+        <midino>0x06</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck A: SHIFT+jog seek LSB</description>
+        <status>0xB0</status>
+        <midino>0x26</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck A: SHIFT+jog platter seek MSB</description>
+        <status>0xB0</status>
+        <midino>0x07</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck A: SHIFT+jog platter seek LSB</description>
+        <status>0xB0</status>
+        <midino>0x27</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck A: jog platter touch (scratch)</description>
+        <status>0x90</status>
+        <midino>0x36</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck A: SHIFT+jog platter touch</description>
+        <status>0x90</status>
+        <midino>0x67</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.functionBtn</key>
+        <description>Deck A: FUNCTION = arm/disarm needle strip</description>
+        <status>0x90</status>
+        <midino>0x3A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>quantize</key>
+        <description>Deck A: SHIFT+FUNCTION = quantize</description>
+        <status>0x90</status>
+        <midino>0x6B</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.needleSearch</key>
+        <description>Deck A: NEEDLE SEARCH strip</description>
+        <status>0xB0</status>
+        <midino>0x03</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.needleSearchShift</key>
+        <description>Deck A: SHIFT+NEEDLE SEARCH (always live)</description>
+        <status>0xB0</status>
+        <midino>0x08</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[QuickEffectRack1_[Channel1]]</group>
+        <key>super1</key>
+        <description>Deck A: FILTER knob</description>
+        <status>0xB0</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>pitch</key>
+        <description>Deck A: SHIFT+FILTER knob = key adjust</description>
+        <status>0xB0</status>
+        <midino>0x09</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.filterBtn</key>
+        <description>Deck A: FILTER on/off</description>
+        <status>0x90</status>
+        <midino>0x45</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.filterReset</key>
+        <description>Deck A: SHIFT+FILTER = recentre filter</description>
+        <status>0x90</status>
+        <midino>0x74</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.loopIn</key>
+        <description>Deck A: LOOP IN</description>
+        <status>0x90</status>
+        <midino>0x10</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.loopInAdjust</key>
+        <description>Deck A: SHIFT+IN = IN ADJUST</description>
+        <status>0x90</status>
+        <midino>0x4C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.loopOut</key>
+        <description>Deck A: LOOP OUT</description>
+        <status>0x90</status>
+        <midino>0x11</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.loopOutAdjust</key>
+        <description>Deck A: SHIFT+OUT = OUT ADJUST</description>
+        <status>0x90</status>
+        <midino>0x4D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.loopActive</key>
+        <description>Deck A: ACTIVE = reloop/exit</description>
+        <status>0x90</status>
+        <midino>0x12</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.loopClear</key>
+        <description>Deck A: SHIFT+ACTIVE = clear loop</description>
+        <status>0x90</status>
+        <midino>0x4E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.autoLoopTurn</key>
+        <description>Deck A: AUTO LOOP encoder = loop size</description>
+        <status>0xB0</status>
+        <midino>0x13</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.moveGrid</key>
+        <description>Deck A: SHIFT+AUTO LOOP = MOVE GRID</description>
+        <status>0xB0</status>
+        <midino>0x4F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.autoLoopPress</key>
+        <description>Deck A: AUTO LOOP press = beatloop</description>
+        <status>0x90</status>
+        <midino>0x14</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>slip_enabled</key>
+        <description>Deck A: SHIFT+AUTO LOOP press = slip mode</description>
+        <status>0x90</status>
+        <midino>0x50</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck A: MOVE / HOT CUE selector</description>
+        <status>0x90</status>
+        <midino>0x2A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck A: SHIFT+MOVE/HOT CUE selector</description>
+        <status>0x90</status>
+        <midino>0x5B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck A: MODE DELETE (hold + pad = clear)</description>
+        <status>0x90</status>
+        <midino>0x2D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck A: SHIFT+MODE DELETE</description>
+        <status>0x90</status>
+        <midino>0x5E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad1</key>
+        <description>Deck A: pad 1</description>
+        <status>0x90</status>
+        <midino>0x2E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad2</key>
+        <description>Deck A: pad 2</description>
+        <status>0x90</status>
+        <midino>0x2F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad3</key>
+        <description>Deck A: pad 3</description>
+        <status>0x90</status>
+        <midino>0x30</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad4</key>
+        <description>Deck A: pad 4</description>
+        <status>0x90</status>
+        <midino>0x31</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad5</key>
+        <description>Deck A: SHIFT+pad = pad 5</description>
+        <status>0x90</status>
+        <midino>0x5F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad6</key>
+        <description>Deck A: SHIFT+pad = pad 6</description>
+        <status>0x90</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad7</key>
+        <description>Deck A: SHIFT+pad = pad 7</description>
+        <status>0x90</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pad8</key>
+        <description>Deck A: SHIFT+pad = pad 8</description>
+        <status>0x90</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.play</key>
+        <description>Deck B: PLAY/PAUSE</description>
+        <status>0x91</status>
+        <midino>0x0B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.reverseRoll</key>
+        <description>Deck B: SHIFT+PLAY = reverse roll (censor)</description>
+        <status>0x91</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.cue</key>
+        <description>Deck B: CUE</description>
+        <status>0x91</status>
+        <midino>0x0C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.gotoStart</key>
+        <description>Deck B: SHIFT+CUE = jump to track start</description>
+        <status>0x91</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck B: TEMPO fader MSB</description>
+        <status>0xB1</status>
+        <midino>0x00</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck B: TEMPO fader LSB</description>
+        <status>0xB1</status>
+        <midino>0x20</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck B: SHIFT+TEMPO fader MSB</description>
+        <status>0xB1</status>
+        <midino>0x05</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck B: SHIFT+TEMPO fader LSB</description>
+        <status>0xB1</status>
+        <midino>0x25</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.tempoRangeBtn</key>
+        <description>Deck B: TEMPO RANGE (6/10/16/100 %)</description>
+        <status>0x91</status>
+        <midino>0x19</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.tempoReset</key>
+        <description>Deck B: SHIFT+TEMPO RANGE = reset pitch to 0</description>
+        <status>0x91</status>
+        <midino>0x55</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.keylock</key>
+        <description>Deck B: KEY LOCK</description>
+        <status>0x91</status>
+        <midino>0x1A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>reset_key</key>
+        <description>Deck B: SHIFT+KEY LOCK = reset key</description>
+        <status>0x91</status>
+        <midino>0x56</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck B: jog rim MSB</description>
+        <status>0xB1</status>
+        <midino>0x01</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck B: jog rim LSB</description>
+        <status>0xB1</status>
+        <midino>0x21</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck B: jog platter MSB</description>
+        <status>0xB1</status>
+        <midino>0x02</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck B: jog platter LSB</description>
+        <status>0xB1</status>
+        <midino>0x22</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck B: SHIFT+jog seek MSB</description>
+        <status>0xB1</status>
+        <midino>0x06</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck B: SHIFT+jog seek LSB</description>
+        <status>0xB1</status>
+        <midino>0x26</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck B: SHIFT+jog platter seek MSB</description>
+        <status>0xB1</status>
+        <midino>0x07</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck B: SHIFT+jog platter seek LSB</description>
+        <status>0xB1</status>
+        <midino>0x27</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck B: jog platter touch (scratch)</description>
+        <status>0x91</status>
+        <midino>0x36</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck B: SHIFT+jog platter touch</description>
+        <status>0x91</status>
+        <midino>0x67</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.functionBtn</key>
+        <description>Deck B: FUNCTION = arm/disarm needle strip</description>
+        <status>0x91</status>
+        <midino>0x3A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>quantize</key>
+        <description>Deck B: SHIFT+FUNCTION = quantize</description>
+        <status>0x91</status>
+        <midino>0x6B</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.needleSearch</key>
+        <description>Deck B: NEEDLE SEARCH strip</description>
+        <status>0xB1</status>
+        <midino>0x03</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.needleSearchShift</key>
+        <description>Deck B: SHIFT+NEEDLE SEARCH (always live)</description>
+        <status>0xB1</status>
+        <midino>0x08</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[QuickEffectRack1_[Channel2]]</group>
+        <key>super1</key>
+        <description>Deck B: FILTER knob</description>
+        <status>0xB1</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>pitch</key>
+        <description>Deck B: SHIFT+FILTER knob = key adjust</description>
+        <status>0xB1</status>
+        <midino>0x09</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.filterBtn</key>
+        <description>Deck B: FILTER on/off</description>
+        <status>0x91</status>
+        <midino>0x45</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.filterReset</key>
+        <description>Deck B: SHIFT+FILTER = recentre filter</description>
+        <status>0x91</status>
+        <midino>0x74</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.loopIn</key>
+        <description>Deck B: LOOP IN</description>
+        <status>0x91</status>
+        <midino>0x10</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.loopInAdjust</key>
+        <description>Deck B: SHIFT+IN = IN ADJUST</description>
+        <status>0x91</status>
+        <midino>0x4C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.loopOut</key>
+        <description>Deck B: LOOP OUT</description>
+        <status>0x91</status>
+        <midino>0x11</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.loopOutAdjust</key>
+        <description>Deck B: SHIFT+OUT = OUT ADJUST</description>
+        <status>0x91</status>
+        <midino>0x4D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.loopActive</key>
+        <description>Deck B: ACTIVE = reloop/exit</description>
+        <status>0x91</status>
+        <midino>0x12</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.loopClear</key>
+        <description>Deck B: SHIFT+ACTIVE = clear loop</description>
+        <status>0x91</status>
+        <midino>0x4E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.autoLoopTurn</key>
+        <description>Deck B: AUTO LOOP encoder = loop size</description>
+        <status>0xB1</status>
+        <midino>0x13</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.moveGrid</key>
+        <description>Deck B: SHIFT+AUTO LOOP = MOVE GRID</description>
+        <status>0xB1</status>
+        <midino>0x4F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.autoLoopPress</key>
+        <description>Deck B: AUTO LOOP press = beatloop</description>
+        <status>0x91</status>
+        <midino>0x14</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>slip_enabled</key>
+        <description>Deck B: SHIFT+AUTO LOOP press = slip mode</description>
+        <status>0x91</status>
+        <midino>0x50</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck B: MOVE / HOT CUE selector</description>
+        <status>0x91</status>
+        <midino>0x2A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck B: SHIFT+MOVE/HOT CUE selector</description>
+        <status>0x91</status>
+        <midino>0x5B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck B: MODE DELETE (hold + pad = clear)</description>
+        <status>0x91</status>
+        <midino>0x2D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck B: SHIFT+MODE DELETE</description>
+        <status>0x91</status>
+        <midino>0x5E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad1</key>
+        <description>Deck B: pad 1</description>
+        <status>0x91</status>
+        <midino>0x2E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad2</key>
+        <description>Deck B: pad 2</description>
+        <status>0x91</status>
+        <midino>0x2F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad3</key>
+        <description>Deck B: pad 3</description>
+        <status>0x91</status>
+        <midino>0x30</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad4</key>
+        <description>Deck B: pad 4</description>
+        <status>0x91</status>
+        <midino>0x31</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad5</key>
+        <description>Deck B: SHIFT+pad = pad 5</description>
+        <status>0x91</status>
+        <midino>0x5F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad6</key>
+        <description>Deck B: SHIFT+pad = pad 6</description>
+        <status>0x91</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad7</key>
+        <description>Deck B: SHIFT+pad = pad 7</description>
+        <status>0x91</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pad8</key>
+        <description>Deck B: SHIFT+pad = pad 8</description>
+        <status>0x91</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.play</key>
+        <description>Deck C: PLAY/PAUSE</description>
+        <status>0x92</status>
+        <midino>0x0B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.reverseRoll</key>
+        <description>Deck C: SHIFT+PLAY = reverse roll (censor)</description>
+        <status>0x92</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.cue</key>
+        <description>Deck C: CUE</description>
+        <status>0x92</status>
+        <midino>0x0C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.gotoStart</key>
+        <description>Deck C: SHIFT+CUE = jump to track start</description>
+        <status>0x92</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck C: TEMPO fader MSB</description>
+        <status>0xB2</status>
+        <midino>0x00</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck C: TEMPO fader LSB</description>
+        <status>0xB2</status>
+        <midino>0x20</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck C: SHIFT+TEMPO fader MSB</description>
+        <status>0xB2</status>
+        <midino>0x05</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck C: SHIFT+TEMPO fader LSB</description>
+        <status>0xB2</status>
+        <midino>0x25</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.tempoRangeBtn</key>
+        <description>Deck C: TEMPO RANGE (6/10/16/100 %)</description>
+        <status>0x92</status>
+        <midino>0x19</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.tempoReset</key>
+        <description>Deck C: SHIFT+TEMPO RANGE = reset pitch to 0</description>
+        <status>0x92</status>
+        <midino>0x55</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.keylock</key>
+        <description>Deck C: KEY LOCK</description>
+        <status>0x92</status>
+        <midino>0x1A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>reset_key</key>
+        <description>Deck C: SHIFT+KEY LOCK = reset key</description>
+        <status>0x92</status>
+        <midino>0x56</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck C: jog rim MSB</description>
+        <status>0xB2</status>
+        <midino>0x01</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck C: jog rim LSB</description>
+        <status>0xB2</status>
+        <midino>0x21</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck C: jog platter MSB</description>
+        <status>0xB2</status>
+        <midino>0x02</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck C: jog platter LSB</description>
+        <status>0xB2</status>
+        <midino>0x22</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck C: SHIFT+jog seek MSB</description>
+        <status>0xB2</status>
+        <midino>0x06</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck C: SHIFT+jog seek LSB</description>
+        <status>0xB2</status>
+        <midino>0x26</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck C: SHIFT+jog platter seek MSB</description>
+        <status>0xB2</status>
+        <midino>0x07</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck C: SHIFT+jog platter seek LSB</description>
+        <status>0xB2</status>
+        <midino>0x27</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck C: jog platter touch (scratch)</description>
+        <status>0x92</status>
+        <midino>0x36</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck C: SHIFT+jog platter touch</description>
+        <status>0x92</status>
+        <midino>0x67</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.functionBtn</key>
+        <description>Deck C: FUNCTION = arm/disarm needle strip</description>
+        <status>0x92</status>
+        <midino>0x3A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>quantize</key>
+        <description>Deck C: SHIFT+FUNCTION = quantize</description>
+        <status>0x92</status>
+        <midino>0x6B</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.needleSearch</key>
+        <description>Deck C: NEEDLE SEARCH strip</description>
+        <status>0xB2</status>
+        <midino>0x03</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.needleSearchShift</key>
+        <description>Deck C: SHIFT+NEEDLE SEARCH (always live)</description>
+        <status>0xB2</status>
+        <midino>0x08</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[QuickEffectRack1_[Channel3]]</group>
+        <key>super1</key>
+        <description>Deck C: FILTER knob</description>
+        <status>0xB2</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>pitch</key>
+        <description>Deck C: SHIFT+FILTER knob = key adjust</description>
+        <status>0xB2</status>
+        <midino>0x09</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.filterBtn</key>
+        <description>Deck C: FILTER on/off</description>
+        <status>0x92</status>
+        <midino>0x45</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.filterReset</key>
+        <description>Deck C: SHIFT+FILTER = recentre filter</description>
+        <status>0x92</status>
+        <midino>0x74</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.loopIn</key>
+        <description>Deck C: LOOP IN</description>
+        <status>0x92</status>
+        <midino>0x10</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.loopInAdjust</key>
+        <description>Deck C: SHIFT+IN = IN ADJUST</description>
+        <status>0x92</status>
+        <midino>0x4C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.loopOut</key>
+        <description>Deck C: LOOP OUT</description>
+        <status>0x92</status>
+        <midino>0x11</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.loopOutAdjust</key>
+        <description>Deck C: SHIFT+OUT = OUT ADJUST</description>
+        <status>0x92</status>
+        <midino>0x4D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.loopActive</key>
+        <description>Deck C: ACTIVE = reloop/exit</description>
+        <status>0x92</status>
+        <midino>0x12</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.loopClear</key>
+        <description>Deck C: SHIFT+ACTIVE = clear loop</description>
+        <status>0x92</status>
+        <midino>0x4E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.autoLoopTurn</key>
+        <description>Deck C: AUTO LOOP encoder = loop size</description>
+        <status>0xB2</status>
+        <midino>0x13</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.moveGrid</key>
+        <description>Deck C: SHIFT+AUTO LOOP = MOVE GRID</description>
+        <status>0xB2</status>
+        <midino>0x4F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.autoLoopPress</key>
+        <description>Deck C: AUTO LOOP press = beatloop</description>
+        <status>0x92</status>
+        <midino>0x14</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>slip_enabled</key>
+        <description>Deck C: SHIFT+AUTO LOOP press = slip mode</description>
+        <status>0x92</status>
+        <midino>0x50</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck C: MOVE / HOT CUE selector</description>
+        <status>0x92</status>
+        <midino>0x2A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck C: SHIFT+MOVE/HOT CUE selector</description>
+        <status>0x92</status>
+        <midino>0x5B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck C: MODE DELETE (hold + pad = clear)</description>
+        <status>0x92</status>
+        <midino>0x2D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck C: SHIFT+MODE DELETE</description>
+        <status>0x92</status>
+        <midino>0x5E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad1</key>
+        <description>Deck C: pad 1</description>
+        <status>0x92</status>
+        <midino>0x2E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad2</key>
+        <description>Deck C: pad 2</description>
+        <status>0x92</status>
+        <midino>0x2F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad3</key>
+        <description>Deck C: pad 3</description>
+        <status>0x92</status>
+        <midino>0x30</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad4</key>
+        <description>Deck C: pad 4</description>
+        <status>0x92</status>
+        <midino>0x31</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad5</key>
+        <description>Deck C: SHIFT+pad = pad 5</description>
+        <status>0x92</status>
+        <midino>0x5F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad6</key>
+        <description>Deck C: SHIFT+pad = pad 6</description>
+        <status>0x92</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad7</key>
+        <description>Deck C: SHIFT+pad = pad 7</description>
+        <status>0x92</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pad8</key>
+        <description>Deck C: SHIFT+pad = pad 8</description>
+        <status>0x92</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.play</key>
+        <description>Deck D: PLAY/PAUSE</description>
+        <status>0x93</status>
+        <midino>0x0B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.reverseRoll</key>
+        <description>Deck D: SHIFT+PLAY = reverse roll (censor)</description>
+        <status>0x93</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.cue</key>
+        <description>Deck D: CUE</description>
+        <status>0x93</status>
+        <midino>0x0C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.gotoStart</key>
+        <description>Deck D: SHIFT+CUE = jump to track start</description>
+        <status>0x93</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck D: TEMPO fader MSB</description>
+        <status>0xB3</status>
+        <midino>0x00</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck D: TEMPO fader LSB</description>
+        <status>0xB3</status>
+        <midino>0x20</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.tempoMSBIn</key>
+        <description>Deck D: SHIFT+TEMPO fader MSB</description>
+        <status>0xB3</status>
+        <midino>0x05</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.tempoLSBIn</key>
+        <description>Deck D: SHIFT+TEMPO fader LSB</description>
+        <status>0xB3</status>
+        <midino>0x25</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.tempoRangeBtn</key>
+        <description>Deck D: TEMPO RANGE (6/10/16/100 %)</description>
+        <status>0x93</status>
+        <midino>0x19</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.tempoReset</key>
+        <description>Deck D: SHIFT+TEMPO RANGE = reset pitch to 0</description>
+        <status>0x93</status>
+        <midino>0x55</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.keylock</key>
+        <description>Deck D: KEY LOCK</description>
+        <status>0x93</status>
+        <midino>0x1A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>reset_key</key>
+        <description>Deck D: SHIFT+KEY LOCK = reset key</description>
+        <status>0x93</status>
+        <midino>0x56</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck D: jog rim MSB</description>
+        <status>0xB3</status>
+        <midino>0x01</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck D: jog rim LSB</description>
+        <status>0xB3</status>
+        <midino>0x21</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogMSBIn</key>
+        <description>Deck D: jog platter MSB</description>
+        <status>0xB3</status>
+        <midino>0x02</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogLSBIn</key>
+        <description>Deck D: jog platter LSB</description>
+        <status>0xB3</status>
+        <midino>0x22</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck D: SHIFT+jog seek MSB</description>
+        <status>0xB3</status>
+        <midino>0x06</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck D: SHIFT+jog seek LSB</description>
+        <status>0xB3</status>
+        <midino>0x26</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogSeekMSBIn</key>
+        <description>Deck D: SHIFT+jog platter seek MSB</description>
+        <status>0xB3</status>
+        <midino>0x07</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogSeekLSBIn</key>
+        <description>Deck D: SHIFT+jog platter seek LSB</description>
+        <status>0xB3</status>
+        <midino>0x27</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck D: jog platter touch (scratch)</description>
+        <status>0x93</status>
+        <midino>0x36</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.jogTouch</key>
+        <description>Deck D: SHIFT+jog platter touch</description>
+        <status>0x93</status>
+        <midino>0x67</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.functionBtn</key>
+        <description>Deck D: FUNCTION = arm/disarm needle strip</description>
+        <status>0x93</status>
+        <midino>0x3A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>quantize</key>
+        <description>Deck D: SHIFT+FUNCTION = quantize</description>
+        <status>0x93</status>
+        <midino>0x6B</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.needleSearch</key>
+        <description>Deck D: NEEDLE SEARCH strip</description>
+        <status>0xB3</status>
+        <midino>0x03</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.needleSearchShift</key>
+        <description>Deck D: SHIFT+NEEDLE SEARCH (always live)</description>
+        <status>0xB3</status>
+        <midino>0x08</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[QuickEffectRack1_[Channel4]]</group>
+        <key>super1</key>
+        <description>Deck D: FILTER knob</description>
+        <status>0xB3</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>pitch</key>
+        <description>Deck D: SHIFT+FILTER knob = key adjust</description>
+        <status>0xB3</status>
+        <midino>0x09</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.filterBtn</key>
+        <description>Deck D: FILTER on/off</description>
+        <status>0x93</status>
+        <midino>0x45</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.filterReset</key>
+        <description>Deck D: SHIFT+FILTER = recentre filter</description>
+        <status>0x93</status>
+        <midino>0x74</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.loopIn</key>
+        <description>Deck D: LOOP IN</description>
+        <status>0x93</status>
+        <midino>0x10</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.loopInAdjust</key>
+        <description>Deck D: SHIFT+IN = IN ADJUST</description>
+        <status>0x93</status>
+        <midino>0x4C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.loopOut</key>
+        <description>Deck D: LOOP OUT</description>
+        <status>0x93</status>
+        <midino>0x11</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.loopOutAdjust</key>
+        <description>Deck D: SHIFT+OUT = OUT ADJUST</description>
+        <status>0x93</status>
+        <midino>0x4D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.loopActive</key>
+        <description>Deck D: ACTIVE = reloop/exit</description>
+        <status>0x93</status>
+        <midino>0x12</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.loopClear</key>
+        <description>Deck D: SHIFT+ACTIVE = clear loop</description>
+        <status>0x93</status>
+        <midino>0x4E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.autoLoopTurn</key>
+        <description>Deck D: AUTO LOOP encoder = loop size</description>
+        <status>0xB3</status>
+        <midino>0x13</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.moveGrid</key>
+        <description>Deck D: SHIFT+AUTO LOOP = MOVE GRID</description>
+        <status>0xB3</status>
+        <midino>0x4F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.autoLoopPress</key>
+        <description>Deck D: AUTO LOOP press = beatloop</description>
+        <status>0x93</status>
+        <midino>0x14</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>slip_enabled</key>
+        <description>Deck D: SHIFT+AUTO LOOP press = slip mode</description>
+        <status>0x93</status>
+        <midino>0x50</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck D: MOVE / HOT CUE selector</description>
+        <status>0x93</status>
+        <midino>0x2A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.padModeBtn</key>
+        <description>Deck D: SHIFT+MOVE/HOT CUE selector</description>
+        <status>0x93</status>
+        <midino>0x5B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck D: MODE DELETE (hold + pad = clear)</description>
+        <status>0x93</status>
+        <midino>0x2D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.deleteBtn</key>
+        <description>Deck D: SHIFT+MODE DELETE</description>
+        <status>0x93</status>
+        <midino>0x5E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad1</key>
+        <description>Deck D: pad 1</description>
+        <status>0x93</status>
+        <midino>0x2E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad2</key>
+        <description>Deck D: pad 2</description>
+        <status>0x93</status>
+        <midino>0x2F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad3</key>
+        <description>Deck D: pad 3</description>
+        <status>0x93</status>
+        <midino>0x30</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad4</key>
+        <description>Deck D: pad 4</description>
+        <status>0x93</status>
+        <midino>0x31</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad5</key>
+        <description>Deck D: SHIFT+pad = pad 5</description>
+        <status>0x93</status>
+        <midino>0x5F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad6</key>
+        <description>Deck D: SHIFT+pad = pad 6</description>
+        <status>0x93</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad7</key>
+        <description>Deck D: SHIFT+pad = pad 7</description>
+        <status>0x93</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pad8</key>
+        <description>Deck D: SHIFT+pad = pad 8</description>
+        <status>0x93</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Master]</group>
+        <key>gain</key>
+        <description>MAIN VOLUME</description>
+        <status>0xB6</status>
+        <midino>0x00</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Master]</group>
+        <key>headMix</key>
+        <description>HEADPHONES MIX</description>
+        <status>0xB6</status>
+        <midino>0x01</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Master]</group>
+        <key>headGain</key>
+        <description>HEADPHONES VOLUME</description>
+        <status>0xB6</status>
+        <midino>0x02</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Master]</group>
+        <key>crossfader</key>
+        <description>Crossfader</description>
+        <status>0xB6</status>
+        <midino>0x1F</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>pregain</key>
+        <description>Deck A: GAIN (trim)</description>
+        <status>0xB6</status>
+        <midino>0x03</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+        <key>parameter3</key>
+        <description>Deck A: EQ HI</description>
+        <status>0xB6</status>
+        <midino>0x07</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+        <key>parameter2</key>
+        <description>Deck A: EQ MID</description>
+        <status>0xB6</status>
+        <midino>0x0B</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel1]_Effect1]</group>
+        <key>parameter1</key>
+        <description>Deck A: EQ LOW</description>
+        <status>0xB6</status>
+        <midino>0x0F</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>volume</key>
+        <description>Deck A: channel fader</description>
+        <status>0xB6</status>
+        <midino>0x13</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.fxAssign1</key>
+        <description>Deck A: FX assign 1</description>
+        <status>0x96</status>
+        <midino>0x4C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.fxAssign2</key>
+        <description>Deck A: FX assign 2</description>
+        <status>0x96</status>
+        <midino>0x50</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.pfl</key>
+        <description>Deck A: headphone CUE</description>
+        <status>0x96</status>
+        <midino>0x54</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.sync</key>
+        <description>Deck A: SYNC</description>
+        <status>0x96</status>
+        <midino>0x58</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.syncLeader</key>
+        <description>Deck A: MASTER (sync leader)</description>
+        <status>0x96</status>
+        <midino>0x5C</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.faderStart</key>
+        <description>Deck A: CH FADER START switch</description>
+        <status>0x96</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>pregain</key>
+        <description>Deck B: GAIN (trim)</description>
+        <status>0xB6</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+        <key>parameter3</key>
+        <description>Deck B: EQ HI</description>
+        <status>0xB6</status>
+        <midino>0x08</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+        <key>parameter2</key>
+        <description>Deck B: EQ MID</description>
+        <status>0xB6</status>
+        <midino>0x0C</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel2]_Effect1]</group>
+        <key>parameter1</key>
+        <description>Deck B: EQ LOW</description>
+        <status>0xB6</status>
+        <midino>0x10</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>volume</key>
+        <description>Deck B: channel fader</description>
+        <status>0xB6</status>
+        <midino>0x15</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.fxAssign1</key>
+        <description>Deck B: FX assign 1</description>
+        <status>0x96</status>
+        <midino>0x4D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.fxAssign2</key>
+        <description>Deck B: FX assign 2</description>
+        <status>0x96</status>
+        <midino>0x51</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.pfl</key>
+        <description>Deck B: headphone CUE</description>
+        <status>0x96</status>
+        <midino>0x55</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.sync</key>
+        <description>Deck B: SYNC</description>
+        <status>0x96</status>
+        <midino>0x59</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.syncLeader</key>
+        <description>Deck B: MASTER (sync leader)</description>
+        <status>0x96</status>
+        <midino>0x5D</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.faderStart</key>
+        <description>Deck B: CH FADER START switch</description>
+        <status>0x96</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>pregain</key>
+        <description>Deck C: GAIN (trim)</description>
+        <status>0xB6</status>
+        <midino>0x05</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel3]_Effect1]</group>
+        <key>parameter3</key>
+        <description>Deck C: EQ HI</description>
+        <status>0xB6</status>
+        <midino>0x09</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel3]_Effect1]</group>
+        <key>parameter2</key>
+        <description>Deck C: EQ MID</description>
+        <status>0xB6</status>
+        <midino>0x0D</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel3]_Effect1]</group>
+        <key>parameter1</key>
+        <description>Deck C: EQ LOW</description>
+        <status>0xB6</status>
+        <midino>0x11</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>volume</key>
+        <description>Deck C: channel fader</description>
+        <status>0xB6</status>
+        <midino>0x17</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.fxAssign1</key>
+        <description>Deck C: FX assign 1</description>
+        <status>0x96</status>
+        <midino>0x4E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.fxAssign2</key>
+        <description>Deck C: FX assign 2</description>
+        <status>0x96</status>
+        <midino>0x52</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.pfl</key>
+        <description>Deck C: headphone CUE</description>
+        <status>0x96</status>
+        <midino>0x56</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.sync</key>
+        <description>Deck C: SYNC</description>
+        <status>0x96</status>
+        <midino>0x5A</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.syncLeader</key>
+        <description>Deck C: MASTER (sync leader)</description>
+        <status>0x96</status>
+        <midino>0x5E</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.faderStart</key>
+        <description>Deck C: CH FADER START switch</description>
+        <status>0x96</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>pregain</key>
+        <description>Deck D: GAIN (trim)</description>
+        <status>0xB6</status>
+        <midino>0x06</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel4]_Effect1]</group>
+        <key>parameter3</key>
+        <description>Deck D: EQ HI</description>
+        <status>0xB6</status>
+        <midino>0x0A</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel4]_Effect1]</group>
+        <key>parameter2</key>
+        <description>Deck D: EQ MID</description>
+        <status>0xB6</status>
+        <midino>0x0E</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EqualizerRack1_[Channel4]_Effect1]</group>
+        <key>parameter1</key>
+        <description>Deck D: EQ LOW</description>
+        <status>0xB6</status>
+        <midino>0x12</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>volume</key>
+        <description>Deck D: channel fader</description>
+        <status>0xB6</status>
+        <midino>0x19</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.fxAssign1</key>
+        <description>Deck D: FX assign 1</description>
+        <status>0x96</status>
+        <midino>0x4F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.fxAssign2</key>
+        <description>Deck D: FX assign 2</description>
+        <status>0x96</status>
+        <midino>0x53</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.pfl</key>
+        <description>Deck D: headphone CUE</description>
+        <status>0x96</status>
+        <midino>0x57</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.sync</key>
+        <description>Deck D: SYNC</description>
+        <status>0x96</status>
+        <midino>0x5B</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.syncLeader</key>
+        <description>Deck D: MASTER (sync leader)</description>
+        <status>0x96</status>
+        <midino>0x5F</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.faderStart</key>
+        <description>Deck D: CH FADER START switch</description>
+        <status>0x96</status>
+        <midino>0x63</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Library]</group>
+        <key>DDJT1.tree</key>
+        <description>TREE (hold = sidebar navigation)</description>
+        <status>0x96</status>
+        <midino>0x42</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Library]</group>
+        <key>DDJT1.browse</key>
+        <description>Rotary selector turn</description>
+        <status>0xB6</status>
+        <midino>0x40</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Library]</group>
+        <key>DDJT1.browsePress</key>
+        <description>Rotary selector press</description>
+        <status>0x96</status>
+        <midino>0x41</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Library]</group>
+        <key>DDJT1.favorites</key>
+        <description>FAVORITES = move focus</description>
+        <status>0x96</status>
+        <midino>0x43</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel1]</group>
+        <key>DDJT1.load</key>
+        <description>LOAD A</description>
+        <status>0x96</status>
+        <midino>0x46</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel2]</group>
+        <key>DDJT1.load</key>
+        <description>LOAD B</description>
+        <status>0x96</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel3]</group>
+        <key>DDJT1.load</key>
+        <description>LOAD C</description>
+        <status>0x96</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[Channel4]</group>
+        <key>DDJT1.load</key>
+        <description>LOAD D</description>
+        <status>0x96</status>
+        <midino>0x49</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1]</group>
+        <key>DDJT1.fxChainMode</key>
+        <description>FX1: ADVANCED / CHAINED</description>
+        <status>0x94</status>
+        <midino>0x40</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1]</group>
+        <key>mix</key>
+        <description>FX1: DRY/WET</description>
+        <status>0xB4</status>
+        <midino>0x00</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1]</group>
+        <key>mix</key>
+        <description>FX1: SHIFT+DRY/WET</description>
+        <status>0xB4</status>
+        <midino>0x10</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1]</group>
+        <key>DDJT1.fxUnitEnable</key>
+        <description>FX1: effect unit on/off</description>
+        <status>0x94</status>
+        <midino>0x43</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1]</group>
+        <key>next_chain_preset</key>
+        <description>FX1: SHIFT+effect = next chain preset</description>
+        <status>0x94</status>
+        <midino>0x5F</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect1]</group>
+        <key>meta</key>
+        <description>FX1: effect 1 amount</description>
+        <status>0xB4</status>
+        <midino>0x02</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect1]</group>
+        <key>parameter1</key>
+        <description>FX1: SHIFT+effect 1 knob</description>
+        <status>0xB4</status>
+        <midino>0x12</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect1]</group>
+        <key>DDJT1.fxSelect</key>
+        <description>FX1: SELECT 1 = next effect</description>
+        <status>0x94</status>
+        <midino>0x44</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect1]</group>
+        <key>DDJT1.fxSelectBack</key>
+        <description>FX1: SHIFT+SELECT 1 = previous effect</description>
+        <status>0x94</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect1]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX1: effect 1 on/off</description>
+        <status>0x94</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect1]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX1: SHIFT+effect 1 on/off</description>
+        <status>0x94</status>
+        <midino>0x63</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect2]</group>
+        <key>meta</key>
+        <description>FX1: effect 2 amount</description>
+        <status>0xB4</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect2]</group>
+        <key>parameter1</key>
+        <description>FX1: SHIFT+effect 2 knob</description>
+        <status>0xB4</status>
+        <midino>0x14</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect2]</group>
+        <key>DDJT1.fxSelect</key>
+        <description>FX1: SELECT 2 = next effect</description>
+        <status>0x94</status>
+        <midino>0x45</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect2]</group>
+        <key>DDJT1.fxSelectBack</key>
+        <description>FX1: SHIFT+SELECT 2 = previous effect</description>
+        <status>0x94</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect2]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX1: effect 2 on/off</description>
+        <status>0x94</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect2]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX1: SHIFT+effect 2 on/off</description>
+        <status>0x94</status>
+        <midino>0x64</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect3]</group>
+        <key>meta</key>
+        <description>FX1: effect 3 amount</description>
+        <status>0xB4</status>
+        <midino>0x06</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect3]</group>
+        <key>parameter1</key>
+        <description>FX1: SHIFT+effect 3 knob</description>
+        <status>0xB4</status>
+        <midino>0x16</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect3]</group>
+        <key>DDJT1.fxSelect</key>
+        <description>FX1: SELECT 3 = next effect</description>
+        <status>0x94</status>
+        <midino>0x46</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect3]</group>
+        <key>DDJT1.fxSelectBack</key>
+        <description>FX1: SHIFT+SELECT 3 = previous effect</description>
+        <status>0x94</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect3]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX1: effect 3 on/off</description>
+        <status>0x94</status>
+        <midino>0x49</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit1_Effect3]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX1: SHIFT+effect 3 on/off</description>
+        <status>0x94</status>
+        <midino>0x65</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2]</group>
+        <key>DDJT1.fxChainMode</key>
+        <description>FX2: ADVANCED / CHAINED</description>
+        <status>0x95</status>
+        <midino>0x40</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2]</group>
+        <key>mix</key>
+        <description>FX2: DRY/WET</description>
+        <status>0xB5</status>
+        <midino>0x00</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2]</group>
+        <key>mix</key>
+        <description>FX2: SHIFT+DRY/WET</description>
+        <status>0xB5</status>
+        <midino>0x10</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2]</group>
+        <key>DDJT1.fxUnitEnable</key>
+        <description>FX2: effect unit on/off</description>
+        <status>0x95</status>
+        <midino>0x43</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2]</group>
+        <key>next_chain_preset</key>
+        <description>FX2: SHIFT+effect = next chain preset</description>
+        <status>0x95</status>
+        <midino>0x5F</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect1]</group>
+        <key>meta</key>
+        <description>FX2: effect 1 amount</description>
+        <status>0xB5</status>
+        <midino>0x02</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect1]</group>
+        <key>parameter1</key>
+        <description>FX2: SHIFT+effect 1 knob</description>
+        <status>0xB5</status>
+        <midino>0x12</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect1]</group>
+        <key>DDJT1.fxSelect</key>
+        <description>FX2: SELECT 1 = next effect</description>
+        <status>0x95</status>
+        <midino>0x44</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect1]</group>
+        <key>DDJT1.fxSelectBack</key>
+        <description>FX2: SHIFT+SELECT 1 = previous effect</description>
+        <status>0x95</status>
+        <midino>0x60</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect1]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX2: effect 1 on/off</description>
+        <status>0x95</status>
+        <midino>0x47</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect1]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX2: SHIFT+effect 1 on/off</description>
+        <status>0x95</status>
+        <midino>0x63</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect2]</group>
+        <key>meta</key>
+        <description>FX2: effect 2 amount</description>
+        <status>0xB5</status>
+        <midino>0x04</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect2]</group>
+        <key>parameter1</key>
+        <description>FX2: SHIFT+effect 2 knob</description>
+        <status>0xB5</status>
+        <midino>0x14</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect2]</group>
+        <key>DDJT1.fxSelect</key>
+        <description>FX2: SELECT 2 = next effect</description>
+        <status>0x95</status>
+        <midino>0x45</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect2]</group>
+        <key>DDJT1.fxSelectBack</key>
+        <description>FX2: SHIFT+SELECT 2 = previous effect</description>
+        <status>0x95</status>
+        <midino>0x61</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect2]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX2: effect 2 on/off</description>
+        <status>0x95</status>
+        <midino>0x48</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect2]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX2: SHIFT+effect 2 on/off</description>
+        <status>0x95</status>
+        <midino>0x64</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect3]</group>
+        <key>meta</key>
+        <description>FX2: effect 3 amount</description>
+        <status>0xB5</status>
+        <midino>0x06</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect3]</group>
+        <key>parameter1</key>
+        <description>FX2: SHIFT+effect 3 knob</description>
+        <status>0xB5</status>
+        <midino>0x16</midino>
+        <options><normal/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect3]</group>
+        <key>DDJT1.fxSelect</key>
+        <description>FX2: SELECT 3 = next effect</description>
+        <status>0x95</status>
+        <midino>0x46</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect3]</group>
+        <key>DDJT1.fxSelectBack</key>
+        <description>FX2: SHIFT+SELECT 3 = previous effect</description>
+        <status>0x95</status>
+        <midino>0x62</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect3]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX2: effect 3 on/off</description>
+        <status>0x95</status>
+        <midino>0x49</midino>
+        <options><script-binding/></options>
+      </control>
+      <control>
+        <group>[EffectRack1_EffectUnit2_Effect3]</group>
+        <key>DDJT1.fxEnable</key>
+        <description>FX2: SHIFT+effect 3 on/off</description>
+        <status>0x95</status>
+        <midino>0x65</midino>
+        <options><script-binding/></options>
+      </control>
+    </controls>
+    <outputs/>
+  </controller>
+</MixxxControllerPreset>
