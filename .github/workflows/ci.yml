@@ -153,8 +153,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Toolchain
         run: |
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
-          echo "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+          # The platform built against and its build tools, rather than whichever the runner happens to carry.
+          ndk=30.0.16248370
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;$ndk" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
       - run: cargo clippy --target aarch64-linux-android -p djsugar --locked -- -D clippy::all
       - name: Build
         env:

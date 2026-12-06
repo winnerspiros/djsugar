@@ -41,7 +41,8 @@ public class Stage extends NativeActivity {
 
     /** Asks for the screen's quickest refresh at its own size; frames are drawn only while something moves. */
     private void fastest() {
-        android.view.Display d = getWindowManager().getDefaultDisplay();
+        @SuppressWarnings("deprecation")
+        android.view.Display d = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
         android.view.Display.Mode now = d.getMode(), best = now;
         for (android.view.Display.Mode m : d.getSupportedModes()) {
             boolean same = m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight();
