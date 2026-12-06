@@ -174,10 +174,17 @@ fn signed(url: &str, with: &[(&str, &str)], once: &str, seconds: u64, secret: &s
     )
 }
 
-/// HMAC-SHA1 of `text` under `key`, which is shorter than a block.
+/// HMAC-SHA1 of `text` under `key`; a key longer than a block, as a signed-in one is, is hashed first.
 fn hmac(key: &[u8], text: &[u8]) -> [u8; 20] {
+    let hashed: [u8; 20];
+    let key = if key.len() > 64 {
+        hashed = Sha1::digest(key).into();
+        &hashed[..]
+    } else {
+        key
+    };
     let (mut inner, mut outer) = ([0x36u8; 64], [0x5cu8; 64]);
-    for (n, b) in key.iter().enumerate().take(64) {
+    for (n, b) in key.iter().enumerate() {
         inner[n] ^= b;
         outer[n] ^= b;
     }
@@ -223,6 +230,14 @@ fn song(t: &Value) -> Option<(Hit, String)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_long_key_is_hashed_as_hmac_has_it() {
+        // RFC 2202, case 6: a key of 80 bytes.
+        let got = hmac(&[0xaa; 80], b"Test Using Larger Than Block-Size Key - Hash Key First");
+        let hex: String = got.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "aa4ae5e15272d00e95705637ce8a3b55ed402112");
+    }
 
     /// What the site's own signing makes of the ask below.
     const SIGNATURE: &str = "itbx6hZp6OmPlu43x/hBI494uqk=";
