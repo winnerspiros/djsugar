@@ -737,31 +737,34 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
     let (name, shared_in) = (port.to_string(), shared.clone());
     let route = crate::routing::route(port);
     let device = crate::routing::device_hash(port);
+    let mut split = crate::stream::Splitter::default();
     let conn = input.connect(
         &in_port,
         "DJ Sugar keys",
-        move |_, msg, _| {
-            monitor(&name, msg);
-            if LEARNING.load(Ordering::Relaxed) {
-                return;
-            }
-            let Some(data) = channel_message(msg) else {
-                return;
-            };
-            let note_on = data[0] & 0xF0 == 0x90 && data[2] > 0;
-            // Pinned to a deck without the instrument: nothing reaches it,
-            // but note offs still do so no note is left hanging.
-            let choice = crate::routing::DeckChoice::from_u8(route.load(Ordering::Relaxed));
-            let note_off = data[0] & 0xF0 == 0x80 || data[0] & 0xF0 == 0x90 && data[2] == 0;
-            if !(watch.plays(choice) && crate::routing::from_source(device, data[0])) && !note_off {
-                return;
-            }
-            if let Some(sink) = shared_in.notes.lock().unwrap().as_ref() {
-                if note_on {
-                    crate::routing::heard(&name);
+        move |_, packet: &[u8], _| {
+            split.feed(packet, |msg| {
+                monitor(&name, msg);
+                if LEARNING.load(Ordering::Relaxed) {
+                    return;
                 }
-                sink(data);
-            }
+                let Some(data) = channel_message(msg) else {
+                    return;
+                };
+                let note_on = data[0] & 0xF0 == 0x90 && data[2] > 0;
+                // Pinned to a deck without the instrument: nothing reaches it,
+                // but note offs still do so no note is left hanging.
+                let choice = crate::routing::DeckChoice::from_u8(route.load(Ordering::Relaxed));
+                let note_off = data[0] & 0xF0 == 0x80 || data[0] & 0xF0 == 0x90 && data[2] == 0;
+                if !(watch.plays(choice) && crate::routing::from_source(device, data[0])) && !note_off {
+                    return;
+                }
+                if let Some(sink) = shared_in.notes.lock().unwrap().as_ref() {
+                    if note_on {
+                        crate::routing::heard(&name);
+                    }
+                    sink(data);
+                }
+            })
         },
         (),
     );
@@ -837,8 +840,9 @@ fn run_device(
     let _in_conn = match input.connect(
         &in_port,
         "DJ Sugar in",
-        move |_, msg, _| {
-            let _ = tx.send(msg.to_vec());
+        {
+            let mut split = crate::stream::Splitter::default();
+            move |_, packet: &[u8], _| split.feed(packet, |msg| drop(tx.send(msg.to_vec())))
         },
         (),
     ) {
