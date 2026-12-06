@@ -47,7 +47,7 @@ impl Audiomack {
             cookies
                 .split(';')
                 .find_map(|p| p.trim().strip_prefix(name)?.strip_prefix('='))
-                .map(|v| v.trim_matches('"').to_owned())
+                .map(|v| crate::tidal::decode(v.trim_matches('"')))
                 .unwrap_or_default()
         };
         let (token, secret) = (take("otoken"), take("osecret"));
@@ -132,20 +132,30 @@ impl Audiomack {
         if !token.is_empty() {
             with.push(("oauth_token", &token));
         }
-        let asked = format!("{url}?{}", signed(url, &with, &once, now.as_secs(), &secret));
-        let sent = agent()
+        let words = signed(url, &with, &once, now.as_secs(), &secret);
+        // Signed in, the words go as the site's player sends them, in the header; else in the address.
+        let (asked, header) = if token.is_empty() {
+            (format!("{url}?{words}"), None)
+        } else {
+            let (oauth, rest): (Vec<&str>, Vec<&str>) = words.split('&').partition(|w| w.starts_with("oauth_"));
+            let oauth: Vec<String> =
+                oauth.iter().filter_map(|w| w.split_once('=')).map(|(k, v)| format!("{k}=\"{v}\"")).collect();
+            (format!("{url}?{}", rest.join("&")), Some(format!("OAuth {}", oauth.join(", "))))
+        };
+        let mut ask = agent()
             .get(&asked)
             .header("User-Agent", AGENT)
             .header("Origin", "https://audiomack.com")
-            .header("Referer", "https://audiomack.com/")
-            .config()
-            .timeout_global(Some(TIMEOUT))
-            .build()
-            .call();
+            .header("Referer", "https://audiomack.com/");
+        if let Some(h) = &header {
+            ask = ask.header("Authorization", h);
+        }
+        let sent = ask.config().timeout_global(Some(TIMEOUT)).build().call();
         match read(sent)? {
             (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
-            (s @ (401 | 403), _) if !token.is_empty() => {
-                Err(Error::Refused(format!("{s}: Audiomack turned the account's session down")))
+            (s @ (401 | 403), body) if !token.is_empty() => {
+                let said: String = body.chars().take(160).collect();
+                Err(Error::Refused(format!("{s}: Audiomack turned the account's session down: {said}")))
             }
             (s, _) => Err(Error::Status(s)),
         }
@@ -170,7 +180,7 @@ fn signed(url: &str, with: &[(&str, &str)], once: &str, seconds: u64, secret: &s
     let base = format!("GET&{}&{}", encode(url), encode(&words));
     format!(
         "{words}&oauth_signature={}",
-        encode(&base64(&hmac(&[SECRET, secret.as_bytes()].concat(), base.as_bytes())))
+        encode(&base64(&hmac(&[SECRET, encode(secret).as_bytes()].concat(), base.as_bytes())))
     )
 }
 
