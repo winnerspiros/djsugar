@@ -4906,6 +4906,7 @@ version = "0.1.0"
 name = "sugar-decode"
 version = "0.1.0"
 dependencies = [
+ "ndk",
  "sugar-engine",
  "symphonia",
  "symphonia-opus",

@@ -11,5 +11,8 @@ sugar-engine = { path = "../engine" }
 symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "all-codecs", "all-formats", "id3v2"] }
 symphonia-opus = "0.1.3"
 
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["media", "api-level-28"] }
+
 [lints]
 workspace = true

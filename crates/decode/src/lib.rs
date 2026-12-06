@@ -68,7 +68,16 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
     let rate = params.sample_rate.ok_or(Error::NoAudio)?;
     let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
     let expect = track.num_frames.map_or(len as usize / 2, |n| n as usize);
-    let mut decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(fail)?;
+    let mut decoder = match codecs().make_audio_decoder(params, &AudioDecoderOptions::default()) {
+        Ok(d) => d,
+        // AAC the decoder here cannot follow, HE-AAC above all, is decoded by the phone's own.
+        #[cfg(target_os = "android")]
+        Err(SymError::Unsupported(_)) if params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_AAC => {
+            let asc = params.extra_data.clone().unwrap_or_default();
+            return phone::aac(&mut *format, id, rate, channels, &asc, expect).map_err(Error::Format);
+        }
+        Err(e) => return Err(fail(e)),
+    };
     let mut frames: Vec<[f32; 2]> = Vec::with_capacity(expect.min(1 << 28));
     let mut buf: Vec<f32> = Vec::new();
     loop {
@@ -95,6 +104,103 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
         }
     }
     Ok(Track::new(rate, frames.into_boxed_slice()))
+}
+
+#[cfg(target_os = "android")]
+mod phone {
+    use std::time::Duration;
+
+    use ndk::media::media_codec::{
+        DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
+    };
+    use ndk::media::media_format::MediaFormat;
+    use sugar_engine::Track;
+    use symphonia::core::formats::FormatReader;
+
+    const END: u32 = 4;
+    const WAIT: Duration = Duration::from_millis(10);
+
+    /// Decodes one AAC track with the phone's decoder, which knows every profile.
+    pub fn aac(
+        format: &mut dyn FormatReader,
+        id: u32,
+        rate: u32,
+        channels: usize,
+        asc: &[u8],
+        expect: usize,
+    ) -> Result<Track, String> {
+        let mime = "audio/mp4a-latm";
+        let codec = MediaCodec::from_decoder_type(mime).ok_or("the phone has no AAC decoder")?;
+        let mut f = MediaFormat::new();
+        f.set_str("mime", mime);
+        f.set_i32("sample-rate", rate as i32);
+        f.set_i32("channel-count", channels as i32);
+        if !asc.is_empty() {
+            f.set_buffer("csd-0", asc);
+        }
+        codec.configure(&f, None, MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
+        codec.start().map_err(|e| e.to_string())?;
+        let (mut rate, mut channels) = (rate, channels.max(1));
+        let mut frames: Vec<[f32; 2]> = Vec::with_capacity(expect.min(1 << 28));
+        let (mut fed, mut done, mut t) = (false, false, 0u64);
+        while !done {
+            if !fed
+                && let DequeuedInputBufferResult::Buffer(mut b) =
+                    codec.dequeue_input_buffer(WAIT).map_err(|e| e.to_string())?
+            {
+                let packet = loop {
+                    match format.next_packet() {
+                        Ok(Some(p)) if p.track_id != id => continue,
+                        Ok(p) => break p,
+                        Err(_) => break None,
+                    }
+                };
+                match packet {
+                    Some(p) => {
+                        let room = b.buffer_mut();
+                        let n = p.data.len().min(room.len());
+                        for (to, from) in room.iter_mut().zip(&p.data[..n]) {
+                            to.write(*from);
+                        }
+                        codec.queue_input_buffer(b, 0, n, t, 0).map_err(|e| e.to_string())?;
+                        t += 1;
+                    }
+                    None => {
+                        codec.queue_input_buffer(b, 0, 0, t, END).map_err(|e| e.to_string())?;
+                        fed = true;
+                    }
+                }
+            }
+            match codec.dequeue_output_buffer(WAIT).map_err(|e| e.to_string())? {
+                DequeuedOutputBufferInfoResult::Buffer(out) => {
+                    let info = *out.info();
+                    let bytes = out.buffer();
+                    let start = info.offset().max(0) as usize;
+                    let end = (start + info.size().max(0) as usize).min(bytes.len());
+                    let samples: Vec<f32> = bytes[start..end]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+                        .collect();
+                    match channels {
+                        1 => frames.extend(samples.iter().map(|&s| [s, s])),
+                        n => frames.extend(samples.chunks_exact(n).map(|c| [c[0], c[1]])),
+                    }
+                    done = info.flags() & END != 0;
+                    codec.release_output_buffer(out, false).map_err(|e| e.to_string())?;
+                }
+                DequeuedOutputBufferInfoResult::OutputFormatChanged => {
+                    let f = codec.output_format();
+                    rate = f.i32("sample-rate").map_or(rate, |r| r as u32);
+                    channels = f.i32("channel-count").map_or(channels, |c| c.max(1) as usize);
+                }
+                _ => {}
+            }
+        }
+        let _ = codec.stop();
+        Ok(Track::new(rate, frames.into_boxed_slice()))
+    }
 }
 
 #[cfg(test)]
