@@ -52,6 +52,11 @@ pub enum Opt {
     ListenPause,
     LockRotation,
     Oled,
+    BleAuto,
+    Vinyl,
+    VinylRecord,
+    VinylMode,
+    VinylSwap,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -101,7 +106,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 47] = [
+pub const OPTIONS: [Spec; 52] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -479,6 +484,59 @@ pub const OPTIONS: [Spec; 47] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::BleAuto,
+        key: "ble_auto",
+        title: "Find Bluetooth controllers by themselves",
+        detail: "While no Bluetooth controller is connected, DJ Sugar looks for one nearby now and then and connects to it.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::Vinyl,
+        key: "vinyl",
+        title: "Vinyl control",
+        detail: "Timecode records or CDs played into the sound card's inputs drive decks A and B (DVS).",
+        kind: Kind::Switch,
+        default: 0,
+    },
+    Spec {
+        opt: Opt::VinylRecord,
+        key: "vinyl_record",
+        title: "Timecode",
+        detail: "The control records or CDs on the turntables.",
+        kind: Kind::Menu(&RECORDS),
+        default: 0,
+    },
+    Spec {
+        opt: Opt::VinylMode,
+        key: "vinyl_mode",
+        title: "Needle",
+        detail: "Absolute: where the needle sits is where the track plays. Relative: only the record's speed counts.",
+        kind: Kind::Segmented(&["Absolute", "Relative"]),
+        default: 0,
+    },
+    Spec {
+        opt: Opt::VinylSwap,
+        key: "vinyl_swap",
+        title: "Inputs",
+        detail: "Which pair of the sound card's inputs each deck reads.",
+        kind: Kind::Segmented(&["A 1-2  B 3-4", "A 3-4  B 1-2"]),
+        default: 0,
+    },
+];
+
+/// The timecode records and CDs, as the decoder lists them.
+pub const RECORDS: [&str; 9] = [
+    "CV02 vinyl A",
+    "CV02 vinyl B",
+    "CV02 CD",
+    "MK1 scratch vinyl A",
+    "MK1 scratch vinyl B",
+    "MixVibes V2 vinyl",
+    "MixVibes 7-inch",
+    "Pioneer DVS vinyl A",
+    "Pioneer DVS vinyl B",
 ];
 
 /// The ways a track can stop when paused, as [`sugar_engine::Stop`] numbers them.
@@ -500,8 +558,17 @@ pub enum Row {
     Pads(u8, u8),
     /// One of a deck's effect slots.
     Fx(u8, u8),
-    /// A controller and what it runs.
-    Device(String, String),
+    /// A controller plugged in, by its place in the list, and what it runs; tapped, its mapping is picked.
+    Device(u8, String, String),
+    /// Looks for controllers again.
+    Look,
+    /// A Bluetooth controller and how it stands.
+    Bluetooth(String, String),
+    /// A mapping to pick for the device being set up: 0 Automatic, 1 none, then each mapping; and whether it is
+    /// the one picked.
+    Mapping(u16, String, bool),
+    /// Ends picking a mapping.
+    Picked,
     Rescan,
     /// A key that can be moved: the key it shipped on and what it does.
     Bind(char, &'static str),
@@ -551,15 +618,34 @@ pub fn health(h: crate::library::Health) -> Vec<Row> {
     ]
 }
 
-/// The controllers page: each device plugged in and the mapping it runs.
+/// The controllers page: each device plugged in and the mapping it runs, Bluetooth, and vinyl control.
 fn controllers(ports: &[(String, String)], known: usize) -> Vec<Row> {
     let mut rows = vec![Row::Heading("PLUGGED IN")];
     if ports.is_empty() {
         rows.push(Row::Info("No controller found", "Plug one in".into()));
     }
-    rows.extend(ports.iter().map(|(name, runs)| Row::Device(name.clone(), runs.clone())));
+    rows.extend(ports.iter().enumerate().map(|(i, (name, runs))| Row::Device(i as u8, name.clone(), runs.clone())));
+    rows.push(Row::Look);
+    rows.push(Row::Heading("BLUETOOTH"));
+    rows.push(Row::Opt(Opt::BleAuto));
+    rows.push(Row::Heading("VINYL CONTROL"));
+    rows.extend([Opt::Vinyl, Opt::VinylRecord, Opt::VinylMode, Opt::VinylSwap].map(Row::Opt));
     rows.push(Row::Heading("MAPPINGS"));
     rows.push(Row::Info("Known controllers", known.to_string()));
+    rows
+}
+
+/// Picking the mapping of the device `port`: Automatic, none, then every mapping by name.
+pub fn mapping_rows(port: &str, auto: Option<String>, mappings: &[(String, String)], picked: Option<&str>) -> Vec<Row> {
+    let mut rows =
+        vec![Row::Heading("MAPPING"), Row::Bluetooth(port.to_owned(), "Pick what it runs".into()), Row::Picked];
+    let auto = format!("Automatic ({})", auto.unwrap_or_else(|| "none matches".into()));
+    rows.push(Row::Mapping(0, auto, picked.is_none()));
+    rows.push(Row::Mapping(1, "None: not a controller".into(), picked == Some("")));
+    let listed = mappings.iter().enumerate().take(usize::from(u16::MAX) - 2);
+    rows.extend(
+        listed.map(|(i, (name, file))| Row::Mapping(i as u16 + 2, name.clone(), picked == Some(file.as_str()))),
+    );
     rows
 }
 
@@ -931,6 +1017,11 @@ pub fn set_output_device(name: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_timecode_is_offered() {
+        assert_eq!(super::RECORDS.len(), djsugar_engine::timecode::FORMATS.len());
+    }
+
     #[test]
     fn a_moved_key_swaps_with_the_action_it_lands_on_and_goes_back() {
         let mut binds = Vec::new();

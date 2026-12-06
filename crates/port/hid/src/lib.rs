@@ -1,5 +1,5 @@
 //! USB HID devices: finding them, reading their input reports, and sending output and feature reports, straight through
-//! each system's own HID layer (hidraw on Linux, the HID class driver on Windows, IOKit on macOS). Reports written
+//! each system's own HID layer (hidraw on Linux, the USB manager on Android, the HID class driver on Windows, IOKit on macOS). Reports written
 //! start with their report ID (0 for devices that don't number their reports).
 
 use std::ffi::CString;
@@ -19,9 +19,14 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{Device, Hid};
 
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(target_os = "android")]
+pub use android::{Device, Hid};
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
 mod none;
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
 pub use none::{Device, Hid};
 
 /// The largest report read or asked for.

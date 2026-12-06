@@ -179,6 +179,9 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if settings::PAGES.get(page) == Some(&"Collection") {
         rows.extend(settings::health(s.health));
     }
+    if settings::PAGES.get(page) == Some(&"Controllers") {
+        controller_rows(s, &mut rows);
+    }
     if page == 0 {
         let names =
             s.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
@@ -222,9 +225,56 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
     match row {
         Row::Opt(o) if narrow && !matches!(settings::spec(*o).kind, Kind::Switch) => STACKED,
         Row::Heading(_) => 34.0,
-        Row::Info(..) | Row::Device(..) | Row::Bind(..) | Row::Output(..) | Row::Fx(..) => 44.0,
+        Row::Info(..)
+        | Row::Device(..)
+        | Row::Bluetooth(..)
+        | Row::Mapping(..)
+        | Row::Bind(..)
+        | Row::Output(..)
+        | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
-        Row::Rescan | Row::Unbind | Row::Opt(_) => 52.0,
+        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Opt(_) => 52.0,
+    }
+}
+
+/// A button on a row of its own.
+fn button(p: &mut Painter, s: &mut State, r: Rect, t: Target, label: &str) -> f32 {
+    let b = Rect::new(r.x, r.y + 12.0, 170.0, 28.0);
+    let down = s.pressed(t);
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, if down { theme::PRESSED } else { theme::CONTROL }, 1.0, theme::BORDER);
+    theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), label);
+    hit(s, b, t);
+    52.0
+}
+
+/// The controllers page's rows that change as devices come and go: the mapping picker while one is being set up,
+/// else the Bluetooth devices under their switch and how each deck's timecode input stands.
+fn controller_rows(s: &mut State, rows: &mut Vec<Row>) {
+    let Some(desk) = s.desk.as_ref() else { return };
+    if let Some(port) = s.ctl_pick.clone() {
+        let picked = match desk.picked(&port) {
+            djsugar_controllers::MappingChoice::File(f) => Some(f),
+            djsugar_controllers::MappingChoice::Off => Some(String::new()),
+            _ => None,
+        };
+        *rows = settings::mapping_rows(&port, desk.auto_mapping(&port), &desk.mappings(), picked.as_deref());
+        return;
+    }
+    let (status, found) = desk.bluetooth();
+    let mut bt: Vec<Row> = found.into_iter().map(|(name, state)| Row::Bluetooth(name, state)).collect();
+    if !status.is_empty() {
+        bt.push(Row::Info("Looking", status));
+    } else if cfg!(not(target_os = "android")) {
+        bt.push(Row::Info("Bluetooth MIDI", "Pair it in the system's Bluetooth settings".into()));
+    }
+    if let Some(at) = rows.iter().position(|r| matches!(r, Row::Opt(settings::Opt::BleAuto))) {
+        rows.splice(at + 1..at + 1, bt);
+    }
+    if s.settings.on(settings::Opt::Vinyl)
+        && let Some(at) = rows.iter().position(|r| matches!(r, Row::Opt(settings::Opt::VinylSwap)))
+    {
+        let [a, b] = s.vinyl_status().map(|v| if v.is_empty() { "No input".to_owned() } else { v });
+        rows.splice(at + 1..at + 1, [Row::Info("Deck A reads", a), Row::Info("Deck B reads", b)]);
     }
 }
 
@@ -246,7 +296,17 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             p.text(r.x, r.y + 26.0, Style::new(11.0, Weight::Semibold, theme::DIM), t);
             34.0
         }
-        Row::Device(label, value) => info(p, r, title, small, label, value),
+        Row::Device(i, label, value) => {
+            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::CtlDevice(*i));
+            info(p, r, title, small, label, value)
+        }
+        Row::Bluetooth(label, value) => info(p, r, title, small, label, value),
+        Row::Mapping(i, name, picked) => {
+            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::CtlMapping(*i));
+            info(p, r, title, small, name, if *picked { "In use" } else { "" })
+        }
+        Row::Look => button(p, s, r, Target::CtlLook, "Look again"),
+        Row::Picked => button(p, s, r, Target::CtlPicked, "Done"),
         Row::Info(label, value) => info(p, r, title, small, label, value),
         Row::Pads(d, bank) => pads_row(p, s, r, small, usize::from(*d), usize::from(*bank)),
         Row::Fx(d, slot) => {
@@ -285,14 +345,7 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             hit(s, b, Target::BindReset);
             52.0
         }
-        Row::Rescan => {
-            let b = Rect::new(r.x, r.y + 12.0, 170.0, 28.0);
-            let down = s.pressed(Target::Rescan);
-            p.outlined(b.x, b.y, b.w, b.h, 6.0, if down { theme::PRESSED } else { theme::CONTROL }, 1.0, theme::BORDER);
-            theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), "Look for new tracks");
-            hit(s, b, Target::Rescan);
-            52.0
-        }
+        Row::Rescan => button(p, s, r, Target::Rescan, "Look for new tracks"),
         Row::Opt(o) => opt_row(p, s, r, *o, (title, small), narrow),
     }
 }

@@ -19,10 +19,19 @@ pub struct Format {
     pub taps: u32,
     /// Cycles on the record.
     pub length: u32,
+    /// How the record's channels and bits are laid out: [`PHASE`], [`PRIMARY`], [`POLARITY`].
+    pub flags: u8,
 }
 
+/// The channels are three quarters of a cycle apart, not one quarter: forwards reads as backwards otherwise.
+pub const PHASE: u8 = 1;
+/// The bits ride on the left channel, not the right.
+pub const PRIMARY: u8 = 2;
+/// The bits are read on the carrier's negative half, not its positive one.
+pub const POLARITY: u8 = 4;
+
 /// The records and CDs DJ Sugar reads.
-pub static FORMATS: [Format; 7] = [
+pub static FORMATS: [Format; 9] = [
     Format {
         name: "CV02 control vinyl, side A",
         carrier_hz: 1000.0,
@@ -30,6 +39,7 @@ pub static FORMATS: [Format; 7] = [
         seed: 0x59017,
         taps: 0x361e4,
         length: 712_000,
+        flags: 0,
     },
     Format {
         name: "CV02 control vinyl, side B",
@@ -38,8 +48,17 @@ pub static FORMATS: [Format; 7] = [
         seed: 0x8f3c6,
         taps: 0x4f0d8,
         length: 922_000,
+        flags: 0,
     },
-    Format { name: "CV02 control CD", carrier_hz: 1000.0, bits: 20, seed: 0xd8b40, taps: 0x34d54, length: 950_000 },
+    Format {
+        name: "CV02 control CD",
+        carrier_hz: 1000.0,
+        bits: 20,
+        seed: 0xd8b40,
+        taps: 0x34d54,
+        length: 950_000,
+        flags: 0,
+    },
     Format {
         name: "MK1 scratch vinyl, side A",
         carrier_hz: 2000.0,
@@ -47,6 +66,7 @@ pub static FORMATS: [Format; 7] = [
         seed: 0x134503,
         taps: 0x041040,
         length: 1_500_000,
+        flags: PRIMARY | POLARITY | PHASE,
     },
     Format {
         name: "MK1 scratch vinyl, side B",
@@ -55,8 +75,17 @@ pub static FORMATS: [Format; 7] = [
         seed: 0x32066c,
         taps: 0x041040,
         length: 2_110_000,
+        flags: PRIMARY | POLARITY | PHASE,
     },
-    Format { name: "MixVibes V2 vinyl", carrier_hz: 1300.0, bits: 20, seed: 0x22c90, taps: 0x00008, length: 950_000 },
+    Format {
+        name: "MixVibes V2 vinyl",
+        carrier_hz: 1300.0,
+        bits: 20,
+        seed: 0x22c90,
+        taps: 0x00008,
+        length: 950_000,
+        flags: PHASE,
+    },
     Format {
         name: "MixVibes 7-inch vinyl",
         carrier_hz: 1300.0,
@@ -64,10 +93,33 @@ pub static FORMATS: [Format; 7] = [
         seed: 0x22c90,
         taps: 0x00008,
         length: 312_000,
+        flags: PHASE,
+    },
+    Format {
+        name: "Pioneer DVS control vinyl, side A",
+        carrier_hz: 1000.0,
+        bits: 20,
+        seed: 0x78370,
+        taps: 0x7933a,
+        length: 635_000,
+        flags: POLARITY,
+    },
+    Format {
+        name: "Pioneer DVS control vinyl, side B",
+        carrier_hz: 1000.0,
+        bits: 20,
+        seed: 0xf7012,
+        taps: 0x2ef1c,
+        length: 918_500,
+        flags: POLARITY,
     },
 ];
 
 impl Format {
+    fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+
     fn mask(&self) -> u32 {
         (1 << self.bits) - 1
     }
@@ -105,18 +157,26 @@ impl Format {
         (0..(seconds * rate) as usize)
             .map(|n| {
                 let phase = start + speed * self.carrier_hz * n as f64 / rate;
-                // A cycle's loudness changes away from where it is read.
-                let cycle = (phase + 0.75).floor().max(0.0) as usize;
+                // Bits are read where the carrier peaks on the side the record uses; a cycle's loudness changes away
+                // from there.
+                let read = if self.has(PHASE) == self.has(POLARITY) { 0.0 } else { 0.5 };
+                let cycle = (phase + 0.75 - read).floor().max(0.0) as usize;
                 let one = codes.get(cycle).is_some_and(|c| c >> (self.bits - 1) == 1);
                 let amp = if one { 1.0 } else { 0.7 };
                 let t = std::f64::consts::TAU * phase;
-                [(amp * t.sin()) as f32 + hiss(), (amp * t.cos()) as f32 + hiss()]
+                let secondary = (amp * t.sin()) as f32 + hiss();
+                let primary = (amp * t.cos() * if self.has(PHASE) { -1.0 } else { 1.0 }) as f32 + hiss();
+                if self.has(PRIMARY) {
+                    [primary, secondary]
+                } else {
+                    [secondary, primary]
+                }
             })
             .collect()
     }
 
     fn table(&self) -> &'static OnceLock<Vec<u32>> {
-        static TABLES: [OnceLock<Vec<u32>>; 7] = [const { OnceLock::new() }; 7];
+        static TABLES: [OnceLock<Vec<u32>>; FORMATS.len()] = [const { OnceLock::new() }; FORMATS.len()];
         let i = FORMATS.iter().position(|f| std::ptr::eq(f, self)).expect("a listed format");
         &TABLES[i]
     }
@@ -192,23 +252,29 @@ impl Decoder {
         }
     }
 
-    /// Feeds left/right frames from the turntable's input.
+    /// Feeds left/right frames from the turntable's input. The secondary channel crossing zero marks each half
+    /// cycle and which way the record turns; at the crossing where the primary channel peaks on the record's side,
+    /// its loudness is one bit.
     pub fn process(&mut self, frames: &[[f32; 2]]) {
+        let f = self.format;
         for &[l, r] in frames {
+            let (s, p) = if f.has(PRIMARY) { (r, l) } else { (l, r) };
             self.since += 1.0;
-            let [pl, pr] = self.last;
-            self.last = [l, r];
-            if pl >= 0.0 || l < 0.0 {
+            let [ps, pp] = self.last;
+            self.last = [s, p];
+            if (ps >= 0.0) == (s >= 0.0) {
                 continue;
             }
-            // The left channel rose through zero: a new cycle.
-            let frac = f64::from(-pl / (l - pl));
-            let right = pr + (r - pr) * frac as f32;
+            let frac = f64::from(-ps / (s - ps));
+            let primary = pp + (p - pp) * frac as f32;
+            self.forward = ((primary > 0.0) == (s >= 0.0)) != f.has(PHASE);
+            if (primary > 0.0) == f.has(POLARITY) {
+                continue;
+            }
             let samples = self.since - 1.0 + frac;
             self.since = 1.0 - frac;
             self.period = if self.period == 0.0 { samples } else { self.period + (samples - self.period) * 0.25 };
-            self.forward = right > 0.0;
-            let loud = right.abs();
+            let loud = primary.abs();
             if self.level == 0.0 {
                 self.level = loud;
             }
@@ -311,15 +377,15 @@ mod tests {
 
     #[test]
     fn reads_speed_and_place_backwards_and_off_pitch() {
-        let f = &FORMATS[0];
-        for speed in [-1.0, -0.5, 0.92, 1.08] {
+        // One of each channel layout: plain, all three switched, phase alone, polarity alone.
+        for (f, speed) in [0, 3, 5, 7].iter().flat_map(|&i| [-1.0, -0.5, 0.92, 1.08].map(|s| (&FORMATS[i], s))) {
             let start = 300_000.0;
             let seconds = 0.6;
             let d = decode(f, &f.signal(start, speed, 44_100, seconds, 0.0));
-            assert!((d.pitch() - speed).abs() < 0.01, "speed {speed}: pitch {}", d.pitch());
+            assert!((d.pitch() - speed).abs() < 0.01, "{} at {speed}: pitch {}", f.name, d.pitch());
             let want = (start + speed * seconds * f.carrier_hz) / f.carrier_hz;
             let got = d.position().expect("a position");
-            assert!((got - want).abs() < 2.0 / f.carrier_hz, "speed {speed}: {got} vs {want}");
+            assert!((got - want).abs() < 2.0 / f.carrier_hz, "{} at {speed}: {got} vs {want}", f.name);
         }
     }
 

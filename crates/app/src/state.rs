@@ -132,6 +132,14 @@ pub enum Target {
     PrefPick(crate::settings::Opt, u8),
     /// An output device picked: 0 the system's default, else the nth listed, from 1.
     Output(u8),
+    /// The nth controller on the controllers page, tapped to pick its mapping.
+    CtlDevice(u8),
+    /// A mapping picked for that controller: 0 Automatic, 1 none, then the nth mapping by name, from 2.
+    CtlMapping(u16),
+    /// Done picking a mapping.
+    CtlPicked,
+    /// Looks for controllers again, Bluetooth ones nearby too.
+    CtlLook,
     /// A deck's pad, counted across the banks, picked from the settings.
     PrefPad(u8, u8),
     /// The dot beside a deck's tempo fader: glides the tempo back to the track's own.
@@ -1221,6 +1229,8 @@ pub struct State {
     pub app_menu: bool,
     /// How far the settings page is scrolled, and how far it can go.
     pub prefs_scroll: f32,
+    /// The controller whose mapping is being picked on the controllers page.
+    pub ctl_pick: Option<String>,
     /// The output devices to pick from, listed once the settings show them.
     pub outputs: Option<Vec<String>>,
     /// The settings page to show again once what it opened, a sample picker or an effect menu, closes.
@@ -1457,6 +1467,7 @@ impl State {
             pref_menu: None,
             app_menu: false,
             prefs_scroll: 0.0,
+            ctl_pick: None,
             outputs: None,
             back_to_prefs: None,
             prefs_max: 0.0,
@@ -1482,6 +1493,12 @@ impl State {
         s.side_panel = panel > 0;
         s.side_tab = panel.saturating_sub(1).min(crate::sugar::SIDE_TABS.len() as u8 - 1);
         s.send_curve();
+        if let Some(d) = &s.desk {
+            d.set_bluetooth_auto(s.settings.on(crate::settings::Opt::BleAuto));
+        }
+        if s.settings.on(crate::settings::Opt::Vinyl) {
+            s.send_vinyl();
+        }
         s.send_phones();
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
@@ -3574,6 +3591,26 @@ impl State {
         self.send(Command::Ducking(mode, depth));
     }
 
+    /// Vinyl control as the settings have it; on a phone the microphone permission covers the sound card's inputs.
+    fn send_vinyl(&mut self) {
+        use crate::settings::Opt;
+        let on = self.settings.on(Opt::Vinyl);
+        #[cfg(target_os = "android")]
+        if on && !crate::android::mic() {
+            self.status = Some("Allow the microphone for vinyl control, then turn it on again".into());
+        }
+        let record = usize::from(self.settings.get(Opt::VinylRecord));
+        let (relative, swap) = (self.settings.on(Opt::VinylMode), self.settings.on(Opt::VinylSwap));
+        if let Some(c) = &self.control {
+            c.vinyl(on, record, relative, swap);
+        }
+    }
+
+    /// What each deck's timecode input reads, for the settings.
+    pub fn vinyl_status(&self) -> [String; 2] {
+        self.control.as_ref().map(Control::vinyl_status).unwrap_or_default()
+    }
+
     fn send_curve(&mut self) {
         let c = self.settings.curve();
         self.send(Command::Curve(c));
@@ -3594,6 +3631,25 @@ impl State {
             Target::PrefPick(o, v) => {
                 self.pref_menu = None;
                 self.set_pref(o, v);
+            }
+            Target::CtlDevice(n) => {
+                self.ctl_pick = self.desk.as_ref().and_then(|d| d.port(usize::from(n)));
+                self.prefs_scroll = 0.0;
+            }
+            Target::CtlMapping(n) => {
+                use djsugar_controllers::MappingChoice;
+                if let (Some(port), Some(desk)) = (self.ctl_pick.take(), &self.desk) {
+                    let choice = match n {
+                        0 => MappingChoice::Auto,
+                        1 => MappingChoice::Off,
+                        n => match desk.mappings().get(usize::from(n) - 2) {
+                            Some((_, file)) => MappingChoice::File(file.clone()),
+                            None => MappingChoice::Auto,
+                        },
+                    };
+                    desk.pick(&port, choice);
+                    self.prefs_scroll = 0.0;
+                }
             }
             _ => {}
         }
@@ -3621,6 +3677,12 @@ impl State {
         match o {
             Opt::SampleRate | Opt::Buffer | Opt::LowLatency => self.restart_note(),
             Opt::Air => djsugar_engine::set_air(v != 0),
+            Opt::BleAuto => {
+                if let Some(d) = &self.desk {
+                    d.set_bluetooth_auto(v != 0);
+                }
+            }
+            Opt::Vinyl | Opt::VinylRecord | Opt::VinylMode | Opt::VinylSwap => self.send_vinyl(),
             Opt::RateRange => {
                 for d in 0..self.decks.len() {
                     let r = f64::from(self.decks[d].rate) * self.settings.rate_range();
@@ -4507,12 +4569,27 @@ impl State {
             }
             Target::PrefsClose => {
                 self.binding = None;
+                self.ctl_pick = None;
                 if self.pref_menu.take().is_none() {
                     self.prefs = None;
                 }
             }
             // Settings rows act on release, so a drag over them scrolls instead.
-            Target::Pref(_) | Target::PrefPick(..) | Target::PrefsScroll => {}
+            Target::Pref(_)
+            | Target::PrefPick(..)
+            | Target::PrefsScroll
+            | Target::CtlDevice(_)
+            | Target::CtlMapping(_) => {}
+            Target::CtlPicked => {
+                self.ctl_pick = None;
+                self.prefs_scroll = 0.0;
+            }
+            Target::CtlLook => {
+                if let Some(d) = &self.desk {
+                    d.refresh();
+                }
+                self.status = Some("Looking for controllers".into());
+            }
             Target::XyHold => {
                 self.station.hold = !self.station.hold;
                 if !self.station.hold {
@@ -5065,7 +5142,8 @@ impl State {
             self.queue.insert(to, row);
             crate::store::save_queue(&self.queue);
         }
-        if let Some(t @ (Target::Pref(_) | Target::PrefPick(..))) = d.target
+        if let Some(t @ (Target::Pref(_) | Target::PrefPick(..) | Target::CtlDevice(_) | Target::CtlMapping(_))) =
+            d.target
             && !d.moved
         {
             self.pref_tap(t);
@@ -5415,7 +5493,9 @@ impl State {
                 self.listen.scroll[crate::listen::SCROLL_LIBRARY].drag(delta.1);
             }
             Target::Library => self.scroll_by(-delta.1),
-            Target::Pref(_) | Target::PrefsScroll => self.prefs_scroll_by(-delta.1),
+            Target::Pref(_) | Target::PrefsScroll | Target::CtlDevice(_) | Target::CtlMapping(_) => {
+                self.prefs_scroll_by(-delta.1)
+            }
             Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll_by(-delta.1),
             Target::HubList if self.hub.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);

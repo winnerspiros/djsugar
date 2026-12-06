@@ -1,6 +1,6 @@
 [package]
 name = "djsugar-hid"
-description = "USB HID device access on Linux, Windows and macOS"
+description = "USB HID device access on Linux, Android, Windows and macOS"
 version.workspace = true
 edition = "2021"
 publish = false
@@ -8,6 +8,10 @@ license.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+jni-min-helper = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

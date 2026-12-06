@@ -238,7 +238,23 @@ impl Controllers {
     /// controller that was plugged in but is not showing, or stopped
     /// answering.
     pub fn refresh(&self) {
+        #[cfg(target_os = "android")]
+        djsugar_hid::android::forget();
         self.shared.reconnect.store(true, Ordering::Relaxed);
+    }
+
+    /// How looking for Bluetooth controllers stands, and each one known with how it stands. Empty where the system
+    /// itself pairs them and lists them as MIDI ports.
+    pub fn bluetooth(&self) -> (String, Vec<(String, String)>) {
+        bluetooth_now()
+    }
+
+    /// Lets Bluetooth scans start by themselves while no Bluetooth controller is connected.
+    pub fn set_bluetooth_auto(&self, on: bool) {
+        #[cfg(target_os = "android")]
+        crate::ble::set_auto(on);
+        #[cfg(not(target_os = "android"))]
+        let _ = on;
     }
 
     pub fn choices(&self) -> HashMap<String, MappingChoice> {
@@ -521,8 +537,8 @@ fn watch_devices(
                 picked.extend(found.iter().map(|(p, _, m)| (p.clone(), pick_hid_mapping(p, &m.1, &dir, &choices))));
             }
             *shared.hid_ports.lock().unwrap() = found.iter().map(|(p, _, m)| (p.clone(), m.0.clone())).collect();
-            // A device unplugged may open next time it's plugged in.
-            shared.problems.lock().unwrap().retain(|p, _| found.iter().any(|(f, _, _)| f == p));
+            // A device unplugged may open next time it's plugged in; one waiting for the user's leave is tried again.
+            shared.problems.lock().unwrap().retain(|p, why| found.iter().any(|(f, _, _)| f == p) && why != ALLOW);
             // HID devices found, by port name.
             let hid_found: HashMap<String, hid::DeviceInfo> = found.into_iter().map(|(p, d, _)| (p, d)).collect();
             let versions = shared.versions.lock().unwrap().clone();
@@ -918,9 +934,28 @@ fn run_controller(
     connected.lock().unwrap().retain(|c| c.port != port);
 }
 
+#[cfg(target_os = "android")]
+fn bluetooth_now() -> (String, Vec<(String, String)>) {
+    (crate::ble::status().to_owned(), crate::ble::devices())
+}
+
+#[cfg(not(target_os = "android"))]
+fn bluetooth_now() -> (String, Vec<(String, String)>) {
+    Default::default()
+}
+
+/// Told while Android asks the user to allow a USB controller.
+const ALLOW: &str = "Allow DJ Sugar to use it in the question on screen";
+
 /// What to tell the DJ when an HID device won't open.
 fn hid_open_problem(error: &str) -> String {
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "android") {
+        if error.starts_with("waiting") {
+            ALLOW.into()
+        } else {
+            format!("Android didn't let DJ Sugar open it ({error})")
+        }
+    } else if cfg!(target_os = "linux") {
         "Linux didn't let DJ Sugar open it. Add the udev rule from the controllers guide, \
          then plug it in again."
             .into()

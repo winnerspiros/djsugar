@@ -984,14 +984,18 @@ pub(crate) mod android {
             crate::store::set_dir(dir);
         }
         unpack_mappings(&app);
-        // The music, and from Android 12 the Bluetooth controllers paired with the phone.
+        // The music, and from Android 12 the Bluetooth controllers: those paired with the phone and those nearby.
         let _ = permit(&app, |sdk| {
             let music = if sdk >= 33 {
                 "android.permission.READ_MEDIA_AUDIO"
             } else {
                 "android.permission.READ_EXTERNAL_STORAGE"
             };
-            if sdk >= 31 { vec![music, "android.permission.BLUETOOTH_CONNECT"] } else { vec![music] }
+            if sdk >= 31 {
+                vec![music, "android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"]
+            } else {
+                vec![music]
+            }
         });
         sugar_net::youtube::set_po_token_source(crate::potoken::mint);
         crate::stage("permissions");

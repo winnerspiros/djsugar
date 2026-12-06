@@ -1,10 +1,48 @@
 //! Hardware controllers. Each MIDI or HID device with a mapping drives the engine's controls; what a mapping asks of the
 //! library (move the selection, load the selected track) is handed to the app here.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use djsugar_control::{ControlHandle, ControlRegistry};
-use djsugar_controllers::Controllers;
+use djsugar_controllers::{Controllers, MappingChoice};
+
+/// The mapping picked for each device, by its key: `auto` is never written, `off`, `keys` or a mapping file name.
+const CHOICES: &str = "controllers.tsv";
+
+fn read_choices() -> HashMap<String, MappingChoice> {
+    let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join(CHOICES)).ok()).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(key, what)| {
+            let choice = match what {
+                "off" => MappingChoice::Off,
+                "keys" => MappingChoice::Instrument,
+                file => MappingChoice::File(file.to_owned()),
+            };
+            (key.to_owned(), choice)
+        })
+        .collect()
+}
+
+fn write_choices(choices: &HashMap<String, MappingChoice>) {
+    let mut lines: Vec<String> = choices
+        .iter()
+        .filter_map(|(key, c)| {
+            let what = match c {
+                MappingChoice::Off => "off",
+                MappingChoice::Instrument => "keys",
+                MappingChoice::File(f) => f,
+                MappingChoice::Auto | MappingChoice::Own(_) => return None,
+            };
+            Some(format!("{key}\t{what}"))
+        })
+        .collect();
+    lines.sort();
+    if let Some(d) = crate::store::dir() {
+        let _ = std::fs::write(d.join(CHOICES), lines.join("\n"));
+    }
+}
 
 /// What a controller asked of the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +101,7 @@ impl Desk {
         let own = || crate::store::dir().map(|d| d.join("controllers"));
         let dir = told.filter(|d| d.is_dir()).or_else(|| own().filter(|d| d.is_dir()));
         let dir = dir.or_else(djsugar_controllers::default_mappings_dir);
-        let devices = dir.map(|dir| Controllers::start(reg.clone(), dir, Default::default(), Default::default()));
+        let devices = dir.map(|dir| Controllers::start(reg.clone(), dir, read_choices(), Default::default()));
         Self { devices, ..Self::controls(reg, decks) }
     }
 
@@ -102,6 +140,55 @@ impl Desk {
                 (p.name, runs)
             })
             .collect()
+    }
+
+    /// Looks for devices again: those that failed to open, Bluetooth ones nearby, USB ones to be allowed.
+    pub fn refresh(&self) {
+        if let Some(d) = &self.devices {
+            d.refresh();
+        }
+    }
+
+    /// How looking for Bluetooth controllers stands, and those known.
+    pub fn bluetooth(&self) -> (String, Vec<(String, String)>) {
+        self.devices.as_ref().map(Controllers::bluetooth).unwrap_or_default()
+    }
+
+    pub fn set_bluetooth_auto(&self, on: bool) {
+        if let Some(d) = &self.devices {
+            d.set_bluetooth_auto(on);
+        }
+    }
+
+    /// The nth device listed by [`Desk::ports`].
+    pub fn port(&self, n: usize) -> Option<String> {
+        let devices = self.devices.as_ref()?;
+        devices.ports().into_iter().map(|p| p.name).filter(|name| !djsugar_controllers::is_system_port(name)).nth(n)
+    }
+
+    /// Every mapping, by name, with its file, in name order.
+    pub fn mappings(&self) -> Vec<(String, String)> {
+        let mut all = self.devices.as_ref().map(Controllers::mappings).unwrap_or_default();
+        all.sort_by_key(|(name, _)| name.to_lowercase());
+        all
+    }
+
+    /// The name of the mapping Automatic picks for `port`.
+    pub fn auto_mapping(&self, port: &str) -> Option<String> {
+        self.devices.as_ref()?.auto_mapping(port)
+    }
+
+    /// The mapping file `port` was given, if one was.
+    pub fn picked(&self, port: &str) -> MappingChoice {
+        self.devices.as_ref().map_or(MappingChoice::Auto, |d| d.choice(port))
+    }
+
+    /// Gives `port` another mapping, kept for the next start.
+    pub fn pick(&self, port: &str, choice: MappingChoice) {
+        if let Some(d) = &self.devices {
+            d.set_choice(port, choice);
+            write_choices(&d.choices());
+        }
     }
 
     /// How many mappings the app knows.

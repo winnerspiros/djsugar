@@ -1292,6 +1292,8 @@ name = "djsugar-hid"
 version = "0.1.0"
 dependencies = [
  "core-foundation-sys",
+ "jni 0.21.1",
+ "jni-min-helper 0.3.4",
  "libc",
  "windows-sys 0.61.2",
 ]

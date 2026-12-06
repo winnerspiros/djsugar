@@ -105,6 +105,38 @@ impl Bridge {
         Self { engine, reg, rate: [44_100.0; DECKS], slots, next: 0, coming: [None; DECKS], last: Telemetry::default() }
     }
 
+    /// Vinyl control (DVS): timecode records or CDs played into the sound card drive decks A and B. Each deck reads
+    /// a stereo pair of the system's input: A the first pair and B the second, or the other way with `swap`. The
+    /// inputs stay out of the music; only their timecode is read.
+    pub fn vinyl(&self, on: bool, format: usize, relative: bool, swap: bool) {
+        use djsugar_engine::{InputRole, InputRoute};
+        const ROLES: [InputRole; 2] = [InputRole::Auxiliary7, InputRole::Auxiliary8];
+        let inputs = if on {
+            let pair = |deck: usize| u16::from((deck == 1) != swap) * 2;
+            (0..2)
+                .map(|d| InputRoute { role: ROLES[d], device: String::new(), channel: pair(d), mono: false })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.engine.set_inputs(&AudioSetup { inputs, ..AudioSetup::default() });
+        for (d, role) in ROLES.iter().enumerate() {
+            let g = deck_group(d);
+            self.set(&g, "vinylcontrol_enabled", f64::from(u8::from(on)));
+            self.set(&g, "vinylcontrol_input", if on { (role.index() + 1) as f64 } else { 0.0 });
+            self.set(&g, "vinylcontrol_format", format as f64);
+            self.set(&g, "vinylcontrol_mode", f64::from(u8::from(relative)));
+        }
+    }
+
+    /// How each deck's timecode input stands: what it reads, or what is wrong.
+    pub fn vinyl_status(&self) -> [String; 2] {
+        use djsugar_engine::InputRole;
+        let all = self.engine.input_status();
+        let of = |r: InputRole| all.get(r.index()).cloned().unwrap_or_default();
+        [of(InputRole::Auxiliary7), of(InputRole::Auxiliary8)]
+    }
+
     /// The controls a controller mapping drives, and the library's own.
     pub fn desk(&self) -> crate::controllers::Desk {
         crate::controllers::Desk::start(&self.reg, DECKS)
