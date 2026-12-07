@@ -33,7 +33,7 @@ struct Waiting {
 /// How long a row may be off screen before its ask is dropped: scrolled past, it is not wanted yet.
 const STALE: Duration = Duration::from_secs(2);
 /// Guessed at once: the network waits far more than the measuring, which is a few milliseconds.
-const WORKERS: usize = 3;
+const WORKERS: usize = 4;
 
 fn waiting() -> &'static Waiting {
     static W: OnceLock<Waiting> = OnceLock::new();
@@ -108,19 +108,50 @@ fn song_of(artist: &str, title: &str) -> (String, String) {
 }
 
 fn measure(artist: &str, title: &str) -> Option<Guess> {
+    let began = Instant::now();
     let (artist, title) = song_of(artist, title);
     let (artist, title) = (artist.as_str(), title.as_str());
-    let about = crate::spotify::about(artist, title);
-    let known = about.as_ref().map(|a| a.genres.clone()).unwrap_or_default();
-    let genre = sugar_net::genre::quick(artist, title, &known).map(|g| g.style);
-    if let Some(a) = about.filter(|a| a.bpm > 0.0) {
-        let key =
-            u8::try_from(a.key).ok().filter(|k| *k < 12).map(|tonic| sugar_analysis::Key { tonic, minor: a.minor });
-        return Some(Guess { bpm: a.bpm, key, genre });
-    }
-    let heard = sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok());
-    let bpm = heard.as_ref().and_then(|t| sugar_analysis::grid(t.rate, &t.frames)).map_or(0.0, |g| g.bpm as f32);
-    let key = heard.as_ref().and_then(|t| sugar_analysis::key(t.rate, &t.frames));
+    // The tempo and the genre are asked of different places, at once.
+    let (about, heard, genre) = std::thread::scope(|s| {
+        let tempo = s.spawn(|| {
+            let about = crate::spotify::about(artist, title);
+            let heard = if about.as_ref().is_some_and(|a| a.bpm > 0.0) {
+                None
+            } else {
+                sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok())
+            };
+            (about, heard)
+        });
+        let genre = sugar_net::genre::quick(artist, title, &[]).map(|g| g.style);
+        let (about, heard) = tempo.join().unwrap_or_default();
+        (about, heard, genre)
+    });
+    // Spotify's genres are its artist's, and finer: they are the genre when it has any.
+    let genre = about
+        .as_ref()
+        .filter(|a| !a.genres.is_empty())
+        .and_then(|a| sugar_net::genre::find_offline(artist, title, &a.genres))
+        .map(|g| g.style)
+        .or(genre);
+    let (bpm, key, from) = match (&about, &heard) {
+        (Some(a), _) if a.bpm > 0.0 => (
+            a.bpm,
+            u8::try_from(a.key).ok().filter(|k| *k < 12).map(|tonic| sugar_analysis::Key { tonic, minor: a.minor }),
+            "Spotify",
+        ),
+        (_, Some(t)) => (
+            sugar_analysis::grid(t.rate, &t.frames).map_or(0.0, |g| g.bpm as f32),
+            sugar_analysis::key(t.rate, &t.frames),
+            "its preview",
+        ),
+        _ => (0.0, None, "nowhere"),
+    };
+    crate::log::note(&format!(
+        "guessed \"{title}\" by \"{artist}\" from {from} in {} ms: {bpm:.0} bpm, key {}, genre {}",
+        began.elapsed().as_millis(),
+        key.map_or_else(|| "?".into(), sugar_analysis::Key::name),
+        genre.as_deref().unwrap_or("?"),
+    ));
     (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
 }
 

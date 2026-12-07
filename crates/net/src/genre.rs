@@ -78,6 +78,18 @@ pub fn quick(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
     weigh(artist, title, known, true)
 }
 
+/// The genre from words already known of the artist alone, asking no one.
+pub fn find_offline(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
+    let mut said = Said::default();
+    for g in known {
+        said.add(g, 3.0);
+    }
+    if greek(artist) || greek(title) {
+        said.add("greek", 2.0);
+    }
+    judge(&said)
+}
+
 fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Genre> {
     let mut said = Said::default();
     for g in known {
