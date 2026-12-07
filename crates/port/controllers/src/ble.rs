@@ -164,6 +164,11 @@ fn allowed(env: &mut JNIEnv<'_>) -> Result<bool, Error> {
 }
 
 fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), Error> {
+    // With no look at the paired ones due and none heard, the system is asked nothing.
+    let found = djsugar_hid::android::listed_plain("found");
+    if !paired_too && found.is_empty() {
+        return Ok(());
+    }
     if !allowed(env)? {
         return Ok(());
     }
@@ -201,7 +206,7 @@ fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), E
         }
     }
     // Those a scan heard: they offer MIDI, as the scan looks only for that.
-    for line in djsugar_hid::android::listed_plain("found") {
+    for line in found {
         let Some((address, name)) = line.split_once('\t') else { continue };
         names().lock().unwrap().insert(address.to_owned(), name.to_owned());
         let device = {

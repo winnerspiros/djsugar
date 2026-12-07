@@ -222,15 +222,15 @@ pub fn names(artist: &str, title: &str) -> Vec<(String, String)> {
 type Finder = fn(&str, &str, f64) -> sugar_net::Result<Option<String>>;
 
 /// Whether lyrics have a time ahead of each word.
-fn worded(text: &Option<String>) -> bool {
-    text.as_deref().is_some_and(|t| t.lines().filter(|l| l.contains("]<")).count() * 2 > t.lines().count())
+fn worded(text: Option<&str>) -> bool {
+    text.is_some_and(|t| t.lines().filter(|l| l.contains("]<")).count() * 2 > t.lines().count())
 }
 
 /// One site's page of plain words, by artist and title.
 type Page = fn(&str, &str) -> sugar_net::Result<Option<String>>;
 
-fn timed(text: &Option<String>) -> bool {
-    text.as_ref().is_some_and(|t| t.contains('['))
+fn timed(text: Option<&str>) -> bool {
+    text.is_some_and(|t| t.contains('['))
 }
 
 /// The YouTube video a downloaded file is of, from its name.
@@ -484,7 +484,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             who.len() + seen.iter().filter(|other| alike(text, other) >= SAME).count()
         };
         // The likelier name first; then words a person timed one by one over lines; then those more agree with.
-        let rank = |g: &&(usize, &str, String)| (std::cmp::Reverse(g.0), worded(&Some(g.2.clone())), agreed(&g.2));
+        let rank = |g: &&(usize, &str, String)| (std::cmp::Reverse(g.0), worded(Some(&g.2)), agreed(&g.2));
         // Found by a title alone, or by a loose service, with nobody agreeing: as likely another song's ("2100"
         // brought Spanish words). Not shown; no lyrics do better than another song's. Itself agrees once.
         let doubted = |g: &(usize, &str, String)| {
@@ -493,7 +493,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         if let Some((n, who, text)) = got.iter().filter(|g| g.2.contains('[') && !doubted(g)).max_by_key(rank) {
             let (a, t) = &round[*n];
             found.unsure = false;
-            let how = if worded(&Some(text.clone())) { "timed by word" } else { "timed" };
+            let how = if worded(Some(text)) { "timed by word" } else { "timed" };
             let doubt = if found.unsure { ", unsure" } else { "" };
             let took = began.elapsed().as_millis();
             crate::log::note(&format!(
@@ -507,7 +507,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     }
     if let (Some((a, t)), Some(spotify)) = (names.first(), spotify) {
         let got = taken(spotify, until).flatten().filter(|text| fits("spotify", text));
-        if timed(&got) {
+        if timed(got.as_deref()) {
             crate::log::note(&format!("lyrics timed from spotify as \"{a}\" \"{t}\""));
             found.text = got;
             return found;
@@ -515,7 +515,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         plain = plain.or(got);
     }
     let under = taken(under, until).flatten().filter(|text| fits("YouTube", text));
-    if timed(&under) {
+    if timed(under.as_deref()) {
         crate::log::note("lyrics timed from what is written under an upload of the song, or in its captions");
         found.text = under;
         return found;
@@ -564,7 +564,7 @@ pub fn find_named(
     let kept = std::fs::read_to_string(&lrc).ok();
     // Words this app wrote down by ear give way to a person's, once those are found with times.
     let ours = kept.as_deref().is_some_and(lrc::is_auto);
-    if !online || (timed(&kept) && !ours) {
+    if !online || (timed(kept.as_deref()) && !ours) {
         // Kept from a site, which may spell the song wrong: the video's own captions, written by a person, take
         // over once found. Asked once a video: the mark says it was.
         if let (true, Some(v), Some(text)) = (online, video(path), &kept)
@@ -711,7 +711,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
 /// or put there by hand. What this app heard itself, it need not check.
 pub fn unchecked(path: &std::path::Path) -> bool {
     std::fs::read_to_string(path.with_extension("lrc")).is_ok_and(|kept| {
-        timed(&Some(kept.clone())) && !lrc::is_auto(&kept) && !kept.lines().take(20).any(|l| l.trim() == CHECKED)
+        timed(Some(&kept)) && !lrc::is_auto(&kept) && !kept.lines().take(20).any(|l| l.trim() == CHECKED)
     })
 }
 

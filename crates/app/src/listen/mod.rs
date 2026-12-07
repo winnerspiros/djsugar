@@ -1029,7 +1029,6 @@ fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32) {
     }
 }
 
-/// Whether the player is shown, so the phone may be turned upright.
 /// The window a list's or tag's new name is typed in, over the player: a pane of its glass with the field, the
 /// way out and the way to keep it.
 pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
@@ -1098,6 +1097,7 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
 }
 
+/// Whether the player is shown, so the phone may be turned upright.
 pub fn shown(s: &State) -> bool {
     s.view == View::Lib && !s.mini
 }

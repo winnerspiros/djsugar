@@ -313,11 +313,10 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
         let b = Rect::new(r.x + (i % 4) as f32 * (pw + gap), r.y + (i / 4) as f32 * (ph + gap), pw, ph);
         let t = Target::Pad(d, i);
         let down = s.pressed(t);
-        let number = (i + 1).to_string();
         let (label, lit) = match mode {
             Mode::Cues => match s.decks[d].cues[i] {
                 Some(at) => (mmss(s.decks[d].seconds(at)), Some(cue_colour(s, d, i))),
-                None => (number, None),
+                None => ((i + 1).to_string(), None),
             },
             Mode::Loops => (beats_label(LOOP_BEATS[i]), (s.decks[d].looping == Some(i)).then_some(PINK)),
             Mode::Samples => (pad_name(s, d, i), None),

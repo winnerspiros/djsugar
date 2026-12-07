@@ -113,8 +113,8 @@ fn header(p: &mut Painter, s: &mut State, r: Rect, d: usize, mirrored: bool) {
     let mut row = Row::new(Rect::new(r.x + 6.0, r.y + 6.0, r.w - 12.0, r.h - 12.0), mirrored);
     let art = row.take(r.h - 12.0, 10.0);
     let loaded = s.decks[d].loaded.is_some();
-    match s.decks[d].loaded.as_ref().and_then(|l| l.art.clone()) {
-        Some(a) => artwork(p, art, &a),
+    match s.decks[d].loaded.as_ref().and_then(|l| l.art.as_ref()) {
+        Some(a) => artwork(p, art, a),
         None => cover(p, art, d, loaded),
     }
     if loaded {
@@ -646,7 +646,7 @@ fn spinny(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     if let Some(l) = &deck.loaded {
         let gone = deck.seconds(at);
         let left = (l.frames as f64 / f64::from(l.rate) - gone).max(0.0);
-        let clock = |t: f64| format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0);
+        let clock = crate::sugar::clock;
         centred(p, line(big.px * 0.62, sm.px * 1.3), Style { colour: WHITE, ..sm }, &clock(gone));
         centred(p, line(big.px * 0.62 + sm.px * 1.3, sm.px * 1.3), sm, &format!("-{}", clock(left)));
     }

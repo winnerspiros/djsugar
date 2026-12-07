@@ -315,7 +315,11 @@ fn put(o: &mut Map<String, Value>, key: &str, value: &str) {
 
 impl Row {
     fn from_json(v: &Value) -> Result<Self, String> {
-        let mut o = v.as_object().cloned().ok_or("a row isn't an object")?;
+        Self::from_value(v.clone())
+    }
+
+    fn from_value(v: Value) -> Result<Self, String> {
+        let Value::Object(mut o) = v else { return Err("a row isn't an object".into()) };
         let midi_text = take_str(&mut o, "midi");
         let midi = Midi::parse(&midi_text).ok_or_else(|| format!("bad midi '{midi_text}'"))?;
         let options: Vec<String> = match o.remove("options") {
@@ -415,7 +419,11 @@ impl Row {
 
 impl Light {
     fn from_json(v: &Value) -> Result<Self, String> {
-        let mut o = v.as_object().cloned().ok_or("a light isn't an object")?;
+        Self::from_value(v.clone())
+    }
+
+    fn from_value(v: Value) -> Result<Self, String> {
+        let Value::Object(mut o) = v else { return Err("a light isn't an object".into()) };
         let midi_text = take_str(&mut o, "midi");
         let midi = Midi::parse(&midi_text).ok_or_else(|| format!("bad midi '{midi_text}'"))?;
         let num = |o: &Map<String, Value>, k: &str, d: f64| o.get(k).and_then(Value::as_f64).unwrap_or(d);
@@ -630,7 +638,12 @@ impl DjSugarMapping {
     /// Reads a mapping, including the files DJ Sugar 0.4 wrote (`name`,
     /// `based_on`, `changes`, no `format`).
     pub fn from_json(v: &Value) -> Result<Self, String> {
-        let mut o = v.as_object().cloned().ok_or("not a JSON object")?;
+        Self::from_value(v.clone())
+    }
+
+    /// As [`Self::from_json`], of a value that is given up: nothing of it is copied.
+    pub fn from_value(v: Value) -> Result<Self, String> {
+        let Value::Object(mut o) = v else { return Err("not a JSON object".into()) };
         match o.remove("format") {
             Some(Value::String(f)) if f == FORMAT => {}
             None => {}
@@ -792,7 +805,7 @@ impl DjSugarMapping {
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let v: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        Self::from_json(&v)
+        Self::from_value(v)
     }
 
     pub fn write(&self, path: &Path) -> std::io::Result<()> {

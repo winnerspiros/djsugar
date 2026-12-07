@@ -182,12 +182,12 @@ fn mini(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     let (x, tw) = (c.x + c.w + 12.0, b.x + b.w - c.x - c.w - 22.0);
     let (title, artist, total) = match &s.decks[d].loaded {
-        Some(l) => (l.entry.title.to_string(), l.entry.artist.to_string(), l.frames as f64 / f64::from(l.rate)),
-        None => ("Nothing loaded".to_string(), String::new(), 0.0),
+        Some(l) => (&*l.entry.title, &*l.entry.artist, l.frames as f64 / f64::from(l.rate)),
+        None => ("Nothing loaded", "", 0.0),
     };
     let gone = s.decks[d].seconds(s.telemetry.decks[d].position).clamp(0.0, total);
-    p.text_in(x, c.y + 16.0, tw, Style::new(14.0, Weight::Bold, TEXT), &title);
-    p.text_in(x, c.y + 33.0, tw, Style { px: 11.0, ..ARTIST }, &artist);
+    p.text_in(x, c.y + 16.0, tw, Style::new(14.0, Weight::Bold, TEXT), title);
+    p.text_in(x, c.y + 33.0, tw, Style { px: 11.0, ..ARTIST }, artist);
     let bar = Rect::new(x, c.y + 44.0, tw, 4.0);
     p.rect(bar.x, bar.y, bar.w, bar.h, 2.0, theme::RAISED);
     if total > 0.0 {
@@ -481,8 +481,8 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let rows = (((r.y + r.h - y - 18.0) / QUEUE_ROW) as usize).min(s.sidelist.len());
     for n in 0..rows {
-        let names = s.sidelist[n].1.clone();
-        let names = (names.first().map_or("", String::as_str), names.get(1).map_or("", String::as_str));
+        let (one, two) = (s.sidelist[n].1.first().cloned(), s.sidelist[n].1.get(1).cloned());
+        let names = (one.as_deref().unwrap_or(""), two.as_deref().unwrap_or(""));
         let load = s.fore().map(|d| Target::SideLoad(n, d));
         side_row(p, s, Rect::new(x, y, w, 34.0), names, load, Some(Target::SideRemove(n)));
         y += QUEUE_ROW;
@@ -1483,7 +1483,7 @@ fn grid_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     theme::menu(p, s, at, screen, &lines);
 }
 
-fn clock(secs: f64) -> String {
+pub(crate) fn clock(secs: f64) -> String {
     let t = secs.max(0.0);
     format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }

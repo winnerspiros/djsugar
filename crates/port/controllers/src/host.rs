@@ -528,15 +528,17 @@ impl Host {
 
     fn switched<'a>(&self, group: &'a str) -> std::borrow::Cow<'a, str> {
         let mut out = std::borrow::Cow::Borrowed(group);
-        for (side, on) in self.layer_state().into_iter().enumerate() {
+        const SWAPS: [[(&str, &str); 2]; 2] = [
+            [("[Channel1]", "[Channel3]"), ("[Channel1_", "[Channel3_")],
+            [("[Channel2]", "[Channel4]"), ("[Channel2_", "[Channel4_")],
+        ];
+        for (swaps, on) in SWAPS.iter().zip(self.layer_state()) {
             if !on {
                 continue;
             }
-            let (from, to) = (side + 1, side + 3);
-            for end in ["]", "_"] {
-                let a = format!("[Channel{from}{end}");
-                if out.contains(&a) {
-                    out = std::borrow::Cow::Owned(out.replace(&a, &format!("[Channel{to}{end}")));
+            for (from, to) in swaps {
+                if out.contains(from) {
+                    out = std::borrow::Cow::Owned(out.replace(from, to));
                 }
             }
         }
