@@ -1505,6 +1505,7 @@ impl State {
         s.side_panel = panel > 0;
         s.side_tab = panel.saturating_sub(1).min(crate::sugar::SIDE_TABS.len() as u8 - 1);
         s.send_curve();
+        s.send(Command::RateRange(s.settings.rate_range()));
         if let Some(d) = &s.desk {
             d.set_bluetooth_auto(s.settings.on(crate::settings::Opt::BleAuto));
         }
@@ -3743,6 +3744,7 @@ impl State {
             }
             Opt::Vinyl | Opt::VinylRecord | Opt::VinylMode | Opt::VinylSwap => self.send_vinyl(),
             Opt::RateRange => {
+                self.send(Command::RateRange(self.settings.rate_range()));
                 for d in 0..self.decks.len() {
                     let r = f64::from(self.decks[d].rate) * self.settings.rate_range();
                     self.send(Command::Rate(d, r));

@@ -2280,6 +2280,29 @@ impl Engine {
                         let _ = self.returned.push(Returned::Done(track));
                         continue;
                     }
+                    // A leader whose tempo was unknown at load takes the tempo a
+                    // playing deck follows now, as a load with it known does,
+                    // so that deck doesn't jump to the new track's.
+                    let unknown = d.track.as_ref().is_some_and(|t| t.bpm <= 0.0) && track.bpm > 0.0;
+                    let leads = self.sync_leader == Some(deck) || self.sync_pinned == Some(deck);
+                    let held = (unknown && leads && self.decks[deck].c.sync_enabled.get_bool())
+                        .then(|| {
+                            (0..NUM_DECKS)
+                                .find(|&k| {
+                                    let o = &self.decks[k];
+                                    k != deck && o.c.sync_enabled.get_bool() && o.c.play.get_bool()
+                                })
+                                .map(|k| self.decks[k].effective_bpm())
+                        })
+                        .flatten()
+                        .filter(|&b| b > 0.0);
+                    let d = &mut self.decks[deck];
+                    if let Some(held) = held {
+                        let own = track.bpm_at(track.first_beat);
+                        let speed = held * sync_ratio(held, own) / own;
+                        let range = d.c.rate_range.get() * d.rate_dir();
+                        d.c.rate.set((speed - 1.0) / range);
+                    }
                     let old_first_beat = d.track.as_ref().map_or(0.0, |t| t.first_beat);
                     d.c.duration.set(track.duration);
                     // Move the cue point and play position if they are still
@@ -7917,6 +7940,34 @@ mod tests {
             // The MASTER badge is lit on the deck leading.
             assert!(engine.decks[leader].c.sync_leader.get() >= 1.0);
         }
+    }
+
+    #[test]
+    fn a_leader_analysed_after_loading_keeps_the_playing_deck_steady() {
+        // Deck 1 plays synced to deck 2, the pinned leader; deck 2 loads a
+        // track whose tempo is only known once analysed, as streams are.
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, long_tone_track(150.0, "", 30.0));
+        load(&mut input, 1, long_tone_track(150.0, "", 30.0));
+        run(&mut engine, 0.01);
+        let c1 = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let c2 = |k: &str| reg.get("[Channel2]", k).unwrap();
+        c2("sync_leader").set(2.0);
+        c2("sync_enabled").set_bool(true);
+        c1("sync_enabled").set_bool(true);
+        c1("play").set_bool(true);
+        run(&mut engine, 0.3);
+        let rate = c1("rate").get();
+        let mut unknown = (*long_tone_track(440.0, "", 30.0)).clone();
+        unknown.bpm = 0.0;
+        let unknown = Arc::new(unknown);
+        load(&mut input, 1, unknown.clone());
+        run(&mut engine, 0.1);
+        let mut analysed = (*unknown).clone();
+        analysed.bpm = 128.0;
+        input.send(Command::Analysed { deck: 1, track: Arc::new(analysed) }).ok().unwrap();
+        run(&mut engine, 0.3);
+        assert_eq!(c1("rate").get(), rate);
     }
 
     #[test]

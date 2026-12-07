@@ -45,6 +45,8 @@ pub enum Command {
     Play(usize, bool),
     Seek(usize, f64),
     Rate(usize, f64),
+    /// How far the tempo faders reach either way, the screen's and a controller's (0.16 is ±16%).
+    RateRange(f64),
     Nudge(usize, f64),
     KeyLock(usize, bool),
     Pfl(usize, bool),

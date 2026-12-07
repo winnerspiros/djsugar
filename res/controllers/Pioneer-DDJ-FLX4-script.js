@@ -427,7 +427,7 @@ PioneerDDJFLX4.pitchPadsModesStatus = {
 
 PioneerDDJFLX4.pitchPadsFirstControl = 0x70;
 
-PioneerDDJFLX4.tempoRanges = [0.08, 0.16, 0.32, 0.64, 1.0];
+PioneerDDJFLX4.tempoRanges = [0.08, 0.16, 0.25, 0.5, 0.9];
 
 //
 // Generic helpers
@@ -648,8 +648,9 @@ PioneerDDJFLX4.init = function() {
 
     // Smart Fader follows the crossfader while it is on
     engine.makeConnection("[Master]", "crossfader", PioneerDDJFLX4.smartFaderApply);
-    engine.makeConnection("[Channel1]", "track_loaded", PioneerDDJFLX4.smartFaderTrackLoaded);
-    engine.makeConnection("[Channel2]", "track_loaded", PioneerDDJFLX4.smartFaderTrackLoaded);
+    // "loads" counts every load; track_loaded stays 1 when a track replaces another.
+    engine.makeConnection("[Channel1]", "loads", PioneerDDJFLX4.smartFaderTrackLoaded);
+    engine.makeConnection("[Channel2]", "loads", PioneerDDJFLX4.smartFaderTrackLoaded);
 
     // Smart CFX LED sync
     engine.makeConnection(PioneerDDJFLX4._qfxGroup(1), "enabled", PioneerDDJFLX4.smartCfxLedFromEngine);
@@ -2150,7 +2151,7 @@ PioneerDDJFLX4._smartFaderLead = function(lead) {
 // crossfader's other edge goes.
 PioneerDDJFLX4.smartFaderTrackLoaded = function(value, group) {
     const sf = PioneerDDJFLX4._smartFader;
-    if (!sf.enabled || value !== 1) { return; }
+    if (!sf.enabled || !(value > 0)) { return; }
     const decks = ["[Channel1]", "[Channel2]"];
     const i = decks.indexOf(group);
     if (i < 0) { return; }

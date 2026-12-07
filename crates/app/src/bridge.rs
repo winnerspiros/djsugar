@@ -323,6 +323,15 @@ impl Bridge {
                 let range = self.get(&deck_group(d), "rateRange").max(0.01);
                 self.deck(d, "rate", (r / range).clamp(-1.0, 1.0));
             }
+            Command::RateRange(range) => {
+                // Each deck keeps its speed: the fader moves to where it now reads it.
+                for d in 0..DECKS {
+                    let g = deck_group(d);
+                    let speed = self.get(&g, "rate") * self.get(&g, "rateRange");
+                    self.set(&g, "rateRange", range);
+                    self.set(&g, "rate", (speed / range).clamp(-1.0, 1.0));
+                }
+            }
             Command::Nudge(d, n) => {
                 self.deck(d, "rate_temp_up", f64::from(u8::from(n > 0.0)));
                 self.deck(d, "rate_temp_down", f64::from(u8::from(n < 0.0)));

@@ -113,7 +113,7 @@ pub const OPTIONS: [Spec; 52] = [
         title: "Tempo fader range",
         detail: "How far the tempo fader changes the speed, either way.",
         kind: Kind::Menu(&RATE_NAMES),
-        default: 4,
+        default: 5,
     },
     Spec {
         opt: Opt::TempoUp,
