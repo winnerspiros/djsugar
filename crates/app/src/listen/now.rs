@@ -616,7 +616,7 @@ fn haze_now(size: f32) -> f32 {
 /// What plays next, as a sheet drawn up over `r`, `k` of the way there: the song playing, then the songs lined
 /// up after it; touched, a song plays now.
 pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, k: f32) {
-    const ROW: f32 = 58.0;
+    const ROW: f32 = crate::listen::QUEUE_ROW;
     const HEAD: f32 = 96.0;
     p.rect(r.x, r.y, r.w, r.h, 0.0, dim(fade(BLACK, 0x96), k));
     touch(s, r, Target::ListenQueue);
@@ -651,6 +651,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     };
     let mut lines: Vec<Line> = now.map(Line::Song).into_iter().collect();
     lines.extend(next.first().map(|&i| Line::Song(i)));
+    let queued = lines.len();
     for (m, u) in s.listen.up_next.iter().enumerate() {
         let (title, by) = match u {
             crate::listen::Up::Track(i) => s.entries.get(*i as usize).map_or_else(Default::default, |e| {
@@ -666,8 +667,30 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     }
     let at = s.listen.scroll[SCROLL_QUEUE].at;
     let clock = s.listen.springs.clock;
+    s.listen.queued_top = list.y + 4.0 + queued as f32 * ROW - at;
+    // A held song follows the finger; the others part where it would land.
+    let held = s.listen.held.filter(|h| h.0 < s.listen.up_next.len());
+    let slot = held.map(|(_, y)| s.listen.held_slot(y));
+    let mut lifted = None;
     for (n, line) in lines.iter().enumerate() {
-        let y = list.y + 4.0 + n as f32 * ROW - at;
+        let mut shift = 0.0;
+        if let (Some((from, _)), Some(to)) = (held, slot)
+            && let Some(m) = n.checked_sub(queued).filter(|&m| m < s.listen.up_next.len())
+        {
+            if m == from {
+                lifted = Some(n);
+                continue;
+            }
+            shift = if from < m && m <= to {
+                -ROW
+            } else if to <= m && m < from {
+                ROW
+            } else {
+                0.0
+            };
+        }
+        let shift = s.listen.springs.px(key(K_ROW, 20_000 + n as u32), shift, SNAP);
+        let y = list.y + 4.0 + n as f32 * ROW - at + shift;
         if y + ROW < list.y || y > r.y + r.h {
             continue;
         }
@@ -707,6 +730,21 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         } else if y + ROW * 0.5 > list.y && y + ROW < r.y + r.h - 84.0 {
             touch(s, row, t);
         }
+    }
+    if let (Some(n), Some((_, fy))) = (lifted, held)
+        && let Line::Other(title, by, _) = &lines[n]
+    {
+        // Lifted over the rest, a little larger, as a card picked up.
+        p.layer();
+        let row = glass::scaled(Rect::new(sheet.x + 10.0, fy - ROW * 0.5, sheet.w - 20.0, ROW - 4.0), 1.04);
+        p.rect(row.x, row.y, row.w, row.h, 14.0, mix(ground, WHITE, 0.08));
+        glass::film(p, row, 14.0, 0x30, 1.0);
+        let art = Rect::new(row.x + 8.0, row.y + 6.0, row.h - 12.0, row.h - 12.0);
+        blank(p, art, 9.0, title);
+        let tx = row.x + row.h + 6.0;
+        let tw = row.x + row.w - tx - 12.0;
+        p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, Weight::Semibold, TEXT), title);
+        p.text_in(tx, row.y + 41.0, tw, Style::new(12.0, Weight::Regular, SOFT), by);
     }
     let total = lines.len();
     s.listen.scroll[SCROLL_QUEUE].max = (total as f32 * ROW + 96.0 - list.h).max(0.0);

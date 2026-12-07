@@ -142,6 +142,10 @@ pub struct Player {
     pub up_next: Vec<Up>,
     /// A row being swiped along to put its song on [`Self::up_next`].
     pub row_swipe: Option<RowSwipe>,
+    /// A song of [`Self::up_next`] held to be moved: which, and where the finger is.
+    pub held: Option<(usize, f32)>,
+    /// Where the queue's rows were last drawn: the top of the first of [`Self::up_next`]'s, scrolled.
+    pub queued_top: f32,
 }
 
 impl Default for Player {
@@ -184,6 +188,8 @@ impl Default for Player {
             station: Vec::new(),
             station_from: None,
             up_next: Vec::new(),
+            held: None,
+            queued_top: 0.0,
             row_swipe: None,
         }
     }
@@ -207,6 +213,16 @@ pub struct RowSwipe {
 
 /// How far a row is swiped for its song to go on the queue.
 pub const QUEUE_SWIPE: f32 = 88.0;
+/// The height of a row of the queue.
+pub const QUEUE_ROW: f32 = 58.0;
+
+impl Player {
+    /// Where in [`Self::up_next`] a song held at `y` would go.
+    pub fn held_slot(&self, y: f32) -> usize {
+        let n = self.up_next.len();
+        (((y - self.queued_top) / QUEUE_ROW - 0.5).round().max(0.0) as usize).min(n.saturating_sub(1))
+    }
+}
 
 /// What a swiped row shows behind it, `dx` drawn aside in `r`: a lit strip with a plus, brighter once let go
 /// would queue the song.
@@ -868,6 +884,17 @@ pub fn shown(s: &State) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_song_lands_on_the_row_under_the_finger() {
+        let mut p = super::Player::default();
+        p.up_next = (0..3).map(super::Up::Track).collect();
+        p.queued_top = 100.0;
+        let mid = |n: f32| 100.0 + (n + 0.5) * super::QUEUE_ROW;
+        assert_eq!([mid(0.0), mid(1.0), mid(2.0)].map(|y| p.held_slot(y)), [0, 1, 2]);
+        // Above the first or past the last, it goes first or last.
+        assert_eq!((p.held_slot(0.0), p.held_slot(5000.0)), (0, 2));
+    }
+
     use super::*;
 
     #[test]

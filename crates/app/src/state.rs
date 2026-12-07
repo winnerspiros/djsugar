@@ -3563,6 +3563,16 @@ impl State {
             self.list_menu = Some(n);
             self.menu_at = g.start;
         }
+        // Held, a song asked for next is picked up, to be moved along the queue.
+        if self.listen.held.is_none()
+            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(Target::ListenQueued(n)) = g.target
+            && usize::from(n) < self.listen.up_next.len()
+        {
+            g.moved = true;
+            self.listen.held = Some((usize::from(n), g.last.1));
+            self.listen.row_swipe = None;
+        }
         if self.picker.is_none()
             && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Pad(d, p)) = g.target
@@ -5260,6 +5270,14 @@ impl State {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
         self.listen.liquid.lift(id);
+        if let Some((from, at)) = self.listen.held.take()
+            && from < self.listen.up_next.len()
+        {
+            let to = self.listen.held_slot(at);
+            let up = self.listen.up_next.remove(from);
+            self.listen.up_next.insert(to, up);
+            return;
+        }
         if let Some(w) = self.listen.row_swipe.take()
             && w.across == Some(true)
         {
@@ -5600,6 +5618,26 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
+            Target::ListenQueued(_) if self.listen.held.is_some() => {
+                if let Some(h) = &mut self.listen.held {
+                    h.1 = y;
+                }
+                // Near the list's ends it scrolls, to carry the song past what shows.
+                let a = self.listen.areas[crate::listen::SCROLL_QUEUE];
+                let edge = crate::listen::QUEUE_ROW;
+                let by = if y < a.y + edge {
+                    -6.0
+                } else if y > a.y + a.h - edge {
+                    6.0
+                } else {
+                    0.0
+                };
+                if by != 0.0 {
+                    let sc = &mut self.listen.scroll[crate::listen::SCROLL_QUEUE];
+                    sc.at = (sc.at + by).clamp(0.0, sc.max);
+                }
+            }
+            Target::ListenQueued(_) => self.listen.scroll[crate::listen::SCROLL_QUEUE].drag(delta.1),
             Target::ListenQueueGrip => {
                 self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
                 self.listen.queue_way = self.listen.queue_way * 0.6 + delta.1 * 0.4;
