@@ -103,7 +103,7 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
     {
         said.add(r["primaryGenreName"].as_str().unwrap_or_default(), 2.5);
     }
-    if let Ok(v) = get(&format!("https://api.deezer.com/search?q={q}&limit=5"))
+    if let Some(v) = crate::preview::search(artist, title)
         && let Some(hit) =
             v["data"].as_array().into_iter().flatten().find(|h| same(h["artist"]["name"].as_str(), artist))
         && let Some(album) = hit["album"]["id"].as_u64()

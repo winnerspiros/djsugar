@@ -201,8 +201,13 @@ fn tempo_of(
         ),
         (_, Some(t)) => {
             // Measured at half the rate: a tempo and key need nothing above 11 kHz, and it is half the work.
-            let f: Vec<[f32; 2]> =
-                t.frames.as_chunks::<2>().0.iter().map(|p| [(p[0][0] + p[1][0]) * 0.5, (p[0][1] + p[1][1]) * 0.5]).collect();
+            let f: Vec<[f32; 2]> = t
+                .frames
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| [(p[0][0] + p[1][0]) * 0.5, (p[0][1] + p[1][1]) * 0.5])
+                .collect();
             let rate = t.rate / 2;
             (sugar_analysis::grid(rate, &f).map_or(0.0, |g| g.bpm as f32), sugar_analysis::key(rate, &f), "its preview")
         }
