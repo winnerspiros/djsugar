@@ -204,6 +204,23 @@ impl TruePeak {
         Self { phases, history: [[0.0; 2 * TP_TAPS]; 2], at: 0 }
     }
 
+    /// Frames a sample stays among those a true peak is found from.
+    pub const SPAN: usize = TP_TAPS;
+
+    /// No true peak is more than this many times the loudest sample it is found from.
+    pub fn reach(&self) -> f32 {
+        self.phases.iter().map(|p| p.iter().map(|k| k.abs()).sum::<f32>()).fold(1.0, f32::max)
+    }
+
+    /// Takes the next frame as [`Self::push`] does, without finding a peak.
+    pub fn keep(&mut self, frame: [f32; 2]) {
+        self.at = (self.at + TP_TAPS - 1) % TP_TAPS;
+        for (h, x) in self.history.iter_mut().zip(frame) {
+            h[self.at] = x;
+            h[self.at + TP_TAPS] = x;
+        }
+    }
+
     /// Takes the next frame and returns the true peak (a linear level) of
     /// the frame [`Self::LATENCY`] back and the stretch up to the next one.
     pub fn push(&mut self, frame: [f32; 2]) -> f32 {

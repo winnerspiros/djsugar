@@ -1719,17 +1719,19 @@ impl State {
             crate::log::note(&msg);
             self.toast = Some((msg, std::time::Instant::now()));
         }
-        let now = [self.status.clone().unwrap_or_default(), self.hub.status.clone()];
-        for (n, (msg, last)) in now.into_iter().zip(&mut self.last_msgs).enumerate() {
-            if msg != *last {
-                // The player tells of what it gets itself, and has no decks to name.
-                let quiet = n == 1 && self.view == View::Lib && msg.contains(" deck ");
-                if !msg.is_empty() && !quiet {
-                    crate::diag(&msg);
-                    self.toast = Some((msg.clone(), std::time::Instant::now()));
-                }
-                *last = msg;
+        for n in 0..2 {
+            let msg = if n == 0 { self.status.as_deref().unwrap_or_default() } else { &self.hub.status };
+            if msg == self.last_msgs[n] {
+                continue;
             }
+            // The player tells of what it gets itself, and has no decks to name.
+            let quiet = n == 1 && self.view == View::Lib && msg.contains(" deck ");
+            let msg = msg.to_owned();
+            if !msg.is_empty() && !quiet {
+                crate::diag(&msg);
+                self.toast = Some((msg.clone(), std::time::Instant::now()));
+            }
+            self.last_msgs[n] = msg;
         }
         for (path, title, artist, deck, service) in self.hub.poll() {
             let key = path.to_string_lossy().into_owned();

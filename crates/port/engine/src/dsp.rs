@@ -538,6 +538,12 @@ pub struct Limiter {
     delay_at: usize,
     gain: f32,
     release: f32,
+    /// How many of `needed` ask for less than full gain.
+    asking: usize,
+    /// See [`crate::loudness::TruePeak::reach`], with a hair over for rounding.
+    reach: f32,
+    /// Frames until no sample a true peak is found from could reach the ceiling.
+    loud: usize,
 }
 
 impl Limiter {
@@ -550,9 +556,13 @@ impl Limiter {
 
     pub fn new(sample_rate: f64, ceiling: f32) -> Self {
         let look = ((Self::LOOK_AHEAD * sample_rate).round() as usize).max(2);
+        let true_peak = crate::loudness::TruePeak::new();
         Self {
             ceiling,
-            true_peak: crate::loudness::TruePeak::new(),
+            asking: 0,
+            reach: true_peak.reach() * 1.001,
+            loud: 0,
+            true_peak,
             needed: vec![1.0; look],
             released: vec![1.0; look],
             sum: look as f64,
@@ -572,6 +582,8 @@ impl Limiter {
     /// Changes the ceiling (a linear level); takes effect as peaks arrive.
     pub fn set_ceiling(&mut self, ceiling: f32) {
         self.ceiling = ceiling;
+        // What was quiet under the old ceiling may not be under this one.
+        self.loud = crate::loudness::TruePeak::SPAN;
     }
 
     pub fn ceiling(&self) -> f32 {
@@ -586,9 +598,26 @@ impl Limiter {
     pub fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
         // A little under the ceiling: the gain moving over a peak can lift
         // the wave between samples by a hair.
-        let peak = self.true_peak.push(x) / Self::MARGIN;
-        self.needed[self.at] = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
-        let held = self.needed.iter().copied().fold(1.0f32, f32::min);
+        let quiet = self.ceiling * Self::MARGIN;
+        if x[0].abs().max(x[1].abs()) * self.reach >= quiet {
+            self.loud = crate::loudness::TruePeak::SPAN;
+        }
+        // Samples that quiet cannot peak over the ceiling between them: the peak is not worked out.
+        let need = if self.loud == 0 {
+            self.true_peak.keep(x);
+            1.0
+        } else {
+            self.loud -= 1;
+            let peak = self.true_peak.push(x) / Self::MARGIN;
+            if peak > self.ceiling {
+                self.ceiling / peak
+            } else {
+                1.0
+            }
+        };
+        self.asking = self.asking + usize::from(need < 1.0) - usize::from(self.needed[self.at] < 1.0);
+        self.needed[self.at] = need;
+        let held = if self.asking == 0 { 1.0 } else { self.needed.iter().copied().fold(1.0f32, f32::min) };
         // Down at once, back up slowly.
         self.gain = if held < self.gain { held } else { self.gain + (held - self.gain) * self.release };
         self.sum += (self.gain - self.released[self.at]) as f64;
@@ -609,6 +638,80 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The limiter as it is without its short cuts: every peak worked out, every held gain searched for.
+    fn plain_limit(sr: f64, ceilings: &[(usize, f32)], input: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        let mut l = Limiter::new(sr, ceilings[0].1);
+        input
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                if let Some(c) = ceilings.iter().find(|c| c.0 == i) {
+                    l.ceiling = c.1;
+                }
+                let peak = l.true_peak.push(x) / Limiter::MARGIN;
+                l.needed[l.at] = if peak > l.ceiling { l.ceiling / peak } else { 1.0 };
+                let held = l.needed.iter().copied().fold(1.0f32, f32::min);
+                l.gain = if held < l.gain { held } else { l.gain + (held - l.gain) * l.release };
+                l.sum += (l.gain - l.released[l.at]) as f64;
+                l.released[l.at] = l.gain;
+                l.at = (l.at + 1) % l.needed.len();
+                if l.at == 0 {
+                    l.sum = l.released.iter().map(|&g| g as f64).sum();
+                }
+                let out = std::mem::replace(&mut l.delay[l.delay_at], x);
+                l.delay_at = (l.delay_at + 1) % l.delay.len();
+                let g = l.gain();
+                out.map(|v| (v * g).clamp(-l.ceiling, l.ceiling))
+            })
+            .collect()
+    }
+
+    /// Quiet, loud, silent and mixed sound, and a ceiling that moves, come out bit for bit as without the short cuts.
+    #[test]
+    fn limiter_short_cuts_change_no_sample() {
+        let mut seed = 0x2545_f491u32;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        let input: Vec<[f32; 2]> = (0..60_000)
+            .map(|i| {
+                let level = match i / 5_000 {
+                    0 | 6 => 0.05,
+                    1 | 7 => 1.6,
+                    2 => 0.0,
+                    3 | 9 => 0.55,
+                    4 => f32::NAN,
+                    5 => 0.9,
+                    _ => {
+                        if i % 700 < 3 {
+                            2.5
+                        } else {
+                            0.3
+                        }
+                    }
+                };
+                if level.is_nan() {
+                    [if i % 900 == 0 { 3.0 } else { 0.0 }, rnd() * 0.5]
+                } else {
+                    [rnd() * level, rnd() * level]
+                }
+            })
+            .collect();
+        let ceilings = [(0, 0.89f32), (17_000, 0.5), (26_000, 0.25), (41_000, 0.97), (55_500, 0.6)];
+        let mut l = Limiter::new(48_000.0, ceilings[0].1);
+        let plain = plain_limit(48_000.0, &ceilings, &input);
+        for (i, (&x, want)) in input.iter().zip(plain).enumerate() {
+            if let Some(c) = ceilings.iter().find(|c| c.0 == i) {
+                l.set_ceiling(c.1);
+            }
+            let got = l.process(x);
+            assert_eq!(got.map(f32::to_bits), want.map(f32::to_bits), "frame {i}");
+        }
+    }
 
     #[test]
     fn soft_clip_leaves_quiet_audio_alone_and_bends_peaks_under_the_ceiling() {
