@@ -101,7 +101,7 @@ impl Account {
             None => "/v1/me/library/songs".to_owned(),
         };
         let v = self.get(&format!("{path}?limit={PAGE}&offset={from}"))?;
-        let all = v["data"].as_array().cloned().unwrap_or_default();
+        let all = v["data"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = all.iter().filter_map(if list == LISTS { playlist } else { song }).collect();
         let more = v["next"].as_str().is_some().then(|| (from + all.len()).to_string());
         Ok((hits, more))

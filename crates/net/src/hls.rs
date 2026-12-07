@@ -203,24 +203,43 @@ pub fn fetch(manifest: &str, headers: &[(&str, &str)], stem: &Path, progress: cr
     if let Some(e) = failed.into_inner().ok().flatten() {
         return Err(e);
     }
-    let got: Vec<Vec<u8>> = got.into_iter().map(|m| m.into_inner().unwrap_or_default()).collect();
-    let packets = start.is_none() && got[0].first() == Some(&0x47);
-    let mut out = start.unwrap_or_default();
-    let mut sound = Sound::default();
-    for piece in &got {
-        if packets {
-            sound.take(piece, &mut out);
-        } else {
-            out.extend_from_slice(piece);
-        }
-    }
-    if out.is_empty() {
-        return Err(Error::Parse("no sound in the stream"));
-    }
+    let mut got = got.into_iter().map(|m| m.into_inner().unwrap_or_default()).peekable();
+    let packets = start.is_none() && got.peek().and_then(|p| p.first()) == Some(&0x47);
     let to = stem.with_extension(if packets { "aac" } else { "m4a" });
     let part = to.with_extension("part");
-    std::fs::write(&part, &out).and_then(|()| std::fs::rename(&part, &to)).map_err(net)?;
-    Ok(to)
+    // Written piece by piece, each let go once it is: the stream is never held twice over.
+    let written = (|| -> std::io::Result<usize> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&part)?;
+        let (mut count, mut sound, mut audio) = (0, Sound::default(), Vec::new());
+        if let Some(s) = &start {
+            file.write_all(s)?;
+            count += s.len();
+        }
+        for piece in got {
+            let piece: &[u8] = if packets {
+                audio.clear();
+                sound.take(&piece, &mut audio);
+                &audio
+            } else {
+                &piece
+            };
+            file.write_all(piece)?;
+            count += piece.len();
+        }
+        Ok(count)
+    })();
+    match written {
+        Ok(0) => {
+            let _ = std::fs::remove_file(&part);
+            Err(Error::Parse("no sound in the stream"))
+        }
+        Ok(_) => std::fs::rename(&part, &to).map(|()| to).map_err(net),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(net(e))
+        }
+    }
 }
 
 #[cfg(test)]

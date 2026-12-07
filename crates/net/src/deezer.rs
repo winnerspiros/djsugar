@@ -212,7 +212,7 @@ impl Account {
         } else if !list.starts_with(LIST) {
             part = &part["loved"];
         }
-        let all = part["data"].as_array().cloned().unwrap_or_default();
+        let all = part["data"].as_array().map_or(&[][..], Vec::as_slice);
         let hits: Vec<Hit> = all.iter().filter_map(if list == LISTS { playlist } else { track }).collect();
         let total = part["total"].as_u64().unwrap_or(0) as usize;
         let given = start + all.len();

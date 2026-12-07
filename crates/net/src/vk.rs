@@ -166,7 +166,7 @@ impl Account {
         let mut all = with.to_vec();
         all.extend([("count", count.as_str()), ("offset", offset.as_str())]);
         let v = self.call(method, &all, true)?;
-        let items = v["items"].as_array().cloned().unwrap_or_default();
+        let items = v["items"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = items.iter().filter_map(track).collect();
         Ok((hits, (items.len() >= PAGE).then(|| (start + PAGE).to_string())))
     }

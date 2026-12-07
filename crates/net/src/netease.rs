@@ -80,11 +80,11 @@ fn words(s: &str) -> Vec<String> {
             .fold(head, |h, (from, to)| h.replace(from, to));
     let mut out = String::new();
     for c in head.chars() {
-        out.push_str(&match c {
-            c if c.is_ascii_alphanumeric() => c.to_string(),
-            c if c.is_alphanumeric() => sound(c).to_owned(),
-            _ => " ".to_owned(),
-        });
+        match c {
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            c if c.is_alphanumeric() => out.push_str(sound(c)),
+            _ => out.push(' '),
+        }
     }
     // Spellings that sound alike: b and v, y and i, w and o, h (Greeklish η) and i, x and ks.
     let out = out.replace("ks", "x").replace("ch", "x").replace("th", "8");

@@ -72,7 +72,7 @@ impl Audiomack {
         let (limit, at) = (PAGE.to_string(), page.to_string());
         let with = [("show", "songs"), ("limit", &limit), ("page", &at)];
         let v = self.get(&format!("{API}/user/favorites"), &with)?;
-        let all = v["results"].as_array().cloned().unwrap_or_default();
+        let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
         Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
     }
@@ -83,7 +83,7 @@ impl Audiomack {
         let (limit, at) = (PAGE.to_string(), page.to_string());
         let with = [("q", query), ("show", "songs"), ("sort", "popular"), ("limit", &limit), ("page", &at)];
         let v = self.get(&format!("{API}/search"), &with)?;
-        let all = v["results"].as_array().cloned().unwrap_or_default();
+        let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
         Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
     }

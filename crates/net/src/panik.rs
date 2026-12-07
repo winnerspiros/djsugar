@@ -54,10 +54,13 @@ impl Panik {
                 "{LIBRARY}?media_type=audio&per_page={PAGE}&page={page}&_embed=wp:featuredmedia&_fields={fields}&search={}",
                 crate::soundcloud::encode(&asked)
             ))?;
-            let all = v.as_array().cloned().unwrap_or_default();
+            let all = v.as_array().map_or(&[][..], Vec::as_slice);
+            // With nothing to look for in the names, none is folded.
             let meant = |h: &Hit| {
-                let name = fold(&format!("{} {}", h.artist, h.title));
-                wanted.iter().all(|w: &String| name.contains(w.as_str()))
+                wanted.is_empty() || {
+                    let name = fold(&format!("{} {}", h.artist, h.title));
+                    wanted.iter().all(|w: &String| name.contains(w.as_str()))
+                }
             };
             let mut hits: Vec<Hit> = all.iter().filter_map(song).filter(meant).collect();
             if more.is_none() && page == 1 {

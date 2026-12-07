@@ -103,7 +103,7 @@ impl Account {
             None => "/my/downloads/".to_owned(),
         };
         let v = self.get(&format!("{API}{path}?page={page}&per_page={PAGE}"))?;
-        let all = v["results"].as_array().cloned().unwrap_or_default();
+        let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = all.iter().filter_map(if list == LISTS { playlist } else { track }).collect();
         Ok((hits, v["next"].as_str().is_some().then(|| (page + 1).to_string())))
     }

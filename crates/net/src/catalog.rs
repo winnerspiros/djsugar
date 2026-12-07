@@ -39,7 +39,7 @@ pub fn search(which: Which, query: &str, more: Option<&str>) -> Result<Page> {
     let (hits, got): (Vec<Hit>, usize) = match which {
         Which::Deezer => {
             let v = get(&format!("https://api.deezer.com/search?q={}&index={from}&limit={PAGE}", encode(query)))?;
-            let all = v["data"].as_array().cloned().unwrap_or_default();
+            let all = v["data"].as_array().map_or(&[][..], Vec::as_slice);
             (all.iter().filter_map(deezer).collect(), all.len())
         }
         Which::Apple => {
@@ -47,7 +47,7 @@ pub fn search(which: Which, query: &str, more: Option<&str>) -> Result<Page> {
                 "https://itunes.apple.com/search?term={}&media=music&entity=song&limit={PAGE}&offset={from}",
                 encode(query)
             ))?;
-            let all = v["results"].as_array().cloned().unwrap_or_default();
+            let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
             (all.iter().filter_map(apple).collect(), all.len())
         }
     };
@@ -187,7 +187,7 @@ fn folded(songs: Vec<(String, Hit)>, mut albums: Vec<Album>) -> Chart {
 /// What is played most right now: the songs and albums, and those who are.
 pub fn chart() -> Result<(Chart, Vec<Artist>)> {
     let v = get("https://api.deezer.com/chart/0?limit=50")?;
-    let tracks = v["tracks"]["data"].as_array().cloned().unwrap_or_default();
+    let tracks = v["tracks"]["data"].as_array().map_or(&[][..], Vec::as_slice);
     let songs = tracks.iter().filter_map(|t| Some((t["album"]["id"].as_u64()?.to_string(), deezer(t)?))).collect();
     let albums = listed(&v["albums"], album).into_iter().filter(|a| !a.single).collect();
     let mut artists = listed(&v["artists"], artist);
@@ -223,7 +223,10 @@ pub fn local_chart() -> Result<(String, Chart, Vec<Hit>)> {
     // The feed says neither how long a song runs nor which record it is on; the catalogue does, for all at once.
     let ids: Vec<&str> = all.iter().filter_map(|t| t["id"].as_str()).collect();
     let known = looked_up(&ids, &code);
-    let of = |id: &str| known.iter().find(|k| k["trackId"].as_u64().is_some_and(|n| n.to_string() == id));
+    let of = |id: &str| {
+        let id: u64 = id.parse().ok()?;
+        known.iter().find(|k| k["trackId"].as_u64() == Some(id))
+    };
     let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
     let mut top = Vec::new();
     let mut new: Vec<(u64, Hit)> = Vec::new();
@@ -402,7 +405,7 @@ pub fn album_songs(id: &str, art: &str) -> Result<Vec<Hit>> {
         Some(id) => {
             let (country, id) = id.split_once(':').ok_or(Error::Parse("no country"))?;
             let v = get(&format!("https://itunes.apple.com/lookup?id={id}&entity=song&country={country}&limit=200"))?;
-            let all = v["results"].as_array().cloned().unwrap_or_default();
+            let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
             all.iter().filter(|t| t["wrapperType"].as_str() == Some("track")).filter_map(apple).collect()
         }
         None => listed(&get(&format!("https://api.deezer.com/album/{id}/tracks?limit=200"))?, deezer),

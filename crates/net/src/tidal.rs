@@ -141,7 +141,7 @@ impl Account {
         };
         let v = self.get(&url)?;
         let next = v["links"]["next"].as_str().map(str::to_owned);
-        let data = v["data"].as_array().cloned().unwrap_or_default();
+        let data = v["data"].as_array().map_or(&[][..], Vec::as_slice);
         if list == LISTS {
             return Ok((data.iter().filter_map(playlist).collect(), next));
         }
@@ -281,7 +281,7 @@ fn playlist(p: &Value) -> Option<Hit> {
 
 /// The tracks of a `/tracks` answer, their artists' names from what it included.
 fn tracks(doc: &Value) -> Vec<Hit> {
-    let included = doc["included"].as_array().cloned().unwrap_or_default();
+    let included = doc["included"].as_array().map_or(&[][..], Vec::as_slice);
     let artist = |id: &str| {
         included.iter().find(|r| r["type"] == "artists" && r["id"] == id).and_then(|r| r["attributes"]["name"].as_str())
     };
