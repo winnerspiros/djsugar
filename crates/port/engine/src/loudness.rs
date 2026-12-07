@@ -137,22 +137,27 @@ fn integrated(blocks: &[f64]) -> Option<f64> {
         (n > 0).then_some(sum / n as f64)
     };
     let ungated = mean_above(-70.0)?;
-    Some(lufs(mean_above(lufs(ungated) - 10.0)?))
+    // Both gates hold at once: a very quiet stretch's own gate would fall under the first.
+    Some(lufs(mean_above((lufs(ungated) - 10.0).max(-70.0))?))
 }
 
 /// Loudness range in LU of short-term (3 s) powers, as EBU Tech 3342 measures it:
 /// the spread between the 10th and 95th percentile of the short-term loudness,
 /// leaving out values below -70 LUFS and more than 20 LU below the average.
 fn loudness_range(short_terms: &[f64]) -> Option<f64> {
-    let above: Vec<f64> = short_terms.iter().copied().filter(|&p| p > 0.0 && lufs(p) > -70.0).collect();
+    let above: Vec<(f64, f64)> =
+        short_terms.iter().filter(|&&p| p > 0.0).map(|&p| (p, lufs(p))).filter(|&(_, l)| l > -70.0).collect();
     if above.is_empty() {
         return None;
     }
-    let gate = lufs(above.iter().sum::<f64>() / above.len() as f64) - 20.0;
-    let mut values: Vec<f64> = above.into_iter().map(lufs).filter(|&l| l > gate).collect();
-    values.sort_by(f64::total_cmp);
-    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
-    Some(at(0.95) - at(0.10))
+    let gate = lufs(above.iter().map(|&(p, _)| p).sum::<f64>() / above.len() as f64) - 20.0;
+    let mut values: Vec<f64> = above.into_iter().map(|(_, l)| l).filter(|&l| l > gate).collect();
+    let at = |q: f64| ((values.len() - 1) as f64 * q).round() as usize;
+    let (lo, hi) = (at(0.10), at(0.95));
+    // The two values a full sort would leave at those places, without the sort.
+    let (left, &mut top, _) = values.select_nth_unstable_by(hi, f64::total_cmp);
+    let bottom = if lo < hi { *left.select_nth_unstable_by(lo, f64::total_cmp).1 } else { top };
+    Some(top - bottom)
 }
 
 /// Taps per phase of the true-peak interpolator.

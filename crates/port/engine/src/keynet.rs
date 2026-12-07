@@ -41,6 +41,8 @@ pub struct Spectrogram {
     pushed: usize,
     frames: Vec<[f32; BINS]>,
     scratch: Vec<Complex32>,
+    /// What the transform works in.
+    work: Vec<Complex32>,
 }
 
 impl Spectrogram {
@@ -54,6 +56,7 @@ impl Spectrogram {
         let length = |k: usize| q * sr / freq(k);
         let n_fft = (length(0).ceil() as usize).next_power_of_two();
         let fft = FftPlanner::new().plan_fft_forward(n_fft);
+        let mut work = vec![Complex32::default(); fft.get_inplace_scratch_len()];
         let filters = (0..BINS)
             .map(|k| {
                 let (f, len) = (freq(k), length(k));
@@ -74,7 +77,7 @@ impl Spectrogram {
                     let w = window(j) * gain;
                     *tap = Complex32::new((w * phase.cos()) as f32, (w * phase.sin()) as f32);
                 }
-                fft.process(&mut taps);
+                fft.process_with_scratch(&mut taps, &mut work);
                 taps.truncate(n_fft / 2 + 1);
                 // Only the bins around the filter's frequency matter.
                 let top = taps.iter().map(|t| t.norm()).fold(0.0, f32::max);
@@ -94,6 +97,7 @@ impl Spectrogram {
             pushed: 0,
             frames: Vec::new(),
             scratch: Vec::new(),
+            work,
         }
     }
 
@@ -113,7 +117,7 @@ impl Spectrogram {
         let at = (from - self.start) as usize;
         self.scratch.clear();
         self.scratch.extend(self.buf[at..at + self.n_fft].iter().map(|&x| Complex32::new(x, 0.0)));
-        self.fft.process(&mut self.scratch);
+        self.fft.process_with_scratch(&mut self.scratch, &mut self.work);
         let mut out = [0.0f32; BINS];
         for (o, f) in out.iter_mut().zip(&self.filters) {
             let spectrum = &self.scratch[f.first..f.first + f.taps.len()];

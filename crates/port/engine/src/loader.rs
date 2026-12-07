@@ -611,7 +611,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             }
             (Some(c), _) => c,
             (None, Some(a)) => {
-                let analysis = a.finish(analysis_hint(base));
+                let analysis = a.finish(&audio, analysis_hint(base));
                 if let Some(path) = path {
                     cache::store(path, &analysis);
                 }

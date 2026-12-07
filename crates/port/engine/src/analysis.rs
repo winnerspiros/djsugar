@@ -169,7 +169,7 @@ pub fn analyse(audio: &Audio, hint: impl Into<TempoHint>) -> Analysis {
     for chunk in audio.decoded_chunks() {
         a.feed(chunk);
     }
-    a.finish(hint)
+    a.finish(audio, hint)
 }
 
 /// The key of decoded `audio` by `detector`, for a track whose other
@@ -207,7 +207,6 @@ pub struct Analyser {
     /// The neural detector's input, when it is the one chosen.
     neural: Option<Spectrogram>,
     loudness: LoudnessMeter,
-    flux: SpectralFlux,
     slices: Vec<Slice>,
     energy: Vec<[f32; 2]>,
     /// Frames fed so far.
@@ -230,7 +229,6 @@ impl Analyser {
             key: KeyDetector::new(sr),
             neural: (key::detector() == Detector::Neural).then(|| Spectrogram::new(sr)),
             loudness: LoudnessMeter::new(sr),
-            flux: SpectralFlux::new(sr, bin_len, bins),
             slices: vec![Slice::default(); slices],
             energy: vec![[0.0; 2]; bins],
             frames: 0,
@@ -260,7 +258,6 @@ impl Analyser {
             let [lo, mid, hi] = self.eq.split(*f);
             self.key.push((lo[0] + lo[1] + mid[0] + mid[1]) * 0.5);
             let mono = (f[0] + f[1]) * 0.5;
-            self.flux.push(mono);
             if let Some(n) = self.neural.as_mut() {
                 n.push(mono);
             }
@@ -282,8 +279,8 @@ impl Analyser {
         summarise(&self.slices)
     }
 
-    /// Finishes the analysis: the final waveform, tempo and first beat.
-    pub fn finish(mut self, hint: impl Into<TempoHint>) -> Analysis {
+    /// Finishes the analysis of `audio`, the track that was fed: the final waveform, tempo and first beat.
+    pub fn finish(mut self, audio: &Audio, hint: impl Into<TempoHint>) -> Analysis {
         let hint = hint.into();
         let (bpm_hint, range, prior) = (hint.bpm, hint.range(), hint.prior());
         // Drop the part of an over-estimated length that never came.
@@ -314,7 +311,12 @@ impl Analyser {
         // beats then drift off any grid. Then the spectral flux, which also hears the soft attacks of pads, plucks and vocals, gets a say in the tempo;
         // its tempo is taken when its beats sit on one grid better. (On its own the flux follows hi-hats too readily, so it isn't the first opinion.)
         if tag_tempo(bpm_hint).is_none() && pick.bpm > 0.0 && pick.share < STEADY_SHARE {
-            let flux = std::mem::take(&mut self.flux).finish(onset.len());
+            // Worked out only now, for the few tracks that come here: a spectrum for every bin is the dearest part.
+            let mut flux = SpectralFlux::new(audio.sample_rate.max(1) as f64, bin_len, onset.len());
+            for f in audio.decoded_chunks().flatten().take(self.frames) {
+                flux.push((f[0] + f[1]) * 0.5);
+            }
+            let flux = flux.finish(onset.len());
             let (sd_level, sd_flux) = (std_dev(&onset), std_dev(&flux));
             let both: Vec<f32> = onset.iter().zip(&flux).map(|(o, f)| o / sd_level + f / sd_flux).collect();
             let bpm = detect_bpm(&both, range, prior);
@@ -392,9 +394,10 @@ const FLUX_MEAN_SECS: f64 = 0.5;
 /// Spectral flux, one value per onset bin: how much the log-magnitude spectrum rises from
 /// one bin to the next, summed over frequency (as the Queen Mary and librosa onset detectors
 /// do). Fed the mono signal a sample at a time; each spectrum is centred on its bin.
-#[derive(Default)]
 struct SpectralFlux {
-    fft: Option<Arc<dyn Fft<f32>>>,
+    fft: Arc<dyn Fft<f32>>,
+    /// What the transform works in, kept from one spectrum to the next.
+    scratch: Vec<Complex32>,
     window: Vec<f32>,
     /// The last [`FLUX_FFT`] samples.
     ring: Vec<f32>,
@@ -410,8 +413,10 @@ struct SpectralFlux {
 impl SpectralFlux {
     fn new(sample_rate: f64, bin_len: f64, bins: usize) -> Self {
         let top = ((FLUX_FFT as f64 * FLUX_TOP_HZ / sample_rate) as usize).clamp(2, FLUX_FFT / 2);
+        let fft = FftPlanner::new().plan_fft_forward(FLUX_FFT);
         SpectralFlux {
-            fft: Some(FftPlanner::new().plan_fft_forward(FLUX_FFT)),
+            scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
+            fft,
             window: (0..FLUX_FFT)
                 .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FLUX_FFT as f32).cos())
                 .collect(),
@@ -441,16 +446,13 @@ impl SpectralFlux {
     /// The next bin's flux, from the samples pushed so far (silence before
     /// the track and after the last sample).
     fn spectrum(&mut self) {
-        let Some(fft) = self.fft.clone() else {
-            return;
-        };
         let start = self.next_start();
         for (k, c) in self.buf.iter_mut().enumerate() {
             let j = start + k as isize;
             let x = if j >= 0 && (j as usize) < self.pos { self.ring[j as usize % FLUX_FFT] } else { 0.0 };
             *c = Complex32::new(x * self.window[k], 0.0);
         }
-        fft.process(&mut self.buf);
+        self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
         let mut rise = 0.0;
         for (last, c) in self.last.iter_mut().zip(&self.buf[1..]) {
             let l = (1.0 + 100.0 * c.norm()).ln();
@@ -462,9 +464,6 @@ impl SpectralFlux {
 
     /// The flux for `bins` onset bins, less its running mean.
     fn finish(mut self, bins: usize) -> Vec<f32> {
-        if self.fft.is_none() {
-            return vec![0.0; bins];
-        }
         while self.values.len() < bins {
             self.spectrum();
         }
@@ -594,6 +593,8 @@ fn track_beats(onset: &[f32], period: f64) -> Vec<(usize, bool)> {
     // How tightly beats keep to the period; Ellis's default.
     const TIGHTNESS: f64 = 100.0;
     let (lo, hi) = ((period * 0.5).round() as usize, (period * 2.0).round() as usize);
+    // What a gap between two beats costs: it hangs on the gap alone, so each is worked out once.
+    let penalty: Vec<f64> = (0..=hi).map(|d| TIGHTNESS * (d as f64 / period).ln().powi(2)).collect();
     let mut score = vec![0.0f64; n];
     let mut from = vec![usize::MAX; n];
     for i in 0..n {
@@ -601,8 +602,7 @@ fn track_beats(onset: &[f32], period: f64) -> Vec<(usize, bool)> {
         let first = i.saturating_sub(hi);
         let last = i.saturating_sub(lo).min(i);
         for (prev, &sp) in score[first..last].iter().enumerate().map(|(k, s)| (k + first, s)) {
-            let gap = (i - prev) as f64 / period;
-            let s = sp - TIGHTNESS * gap.ln().powi(2);
+            let s = sp - penalty[i - prev];
             if best.1 == usize::MAX || s > best.0 {
                 best = (s, prev);
             }
@@ -721,7 +721,7 @@ mod tests {
         for piece in frames[1000..].chunks(777) {
             a.feed(piece);
         }
-        let pieces = a.finish(None);
+        let pieces = a.finish(&audio, None);
         assert_eq!(pieces.bpm, whole.bpm);
         assert_eq!(pieces.first_beat, whole.first_beat);
         assert_eq!(pieces.waveform.levels, whole.waveform.levels);

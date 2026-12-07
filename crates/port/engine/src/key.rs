@@ -339,6 +339,9 @@ pub struct KeyDetector {
     buf: Vec<f32>,
     window: Vec<f32>,
     fft: Arc<dyn Fft<f32>>,
+    /// The spectrum and what the transform works in, kept from one frame to the next.
+    spectrum: Vec<Complex32>,
+    scratch: Vec<Complex32>,
     /// For each spectrum bin in range: the chroma bins it feeds and how much.
     bin_map: Vec<(usize, [(usize, f32); 2])>,
     chroma: [f64; BINS_PER_OCTAVE],
@@ -354,6 +357,7 @@ impl KeyDetector {
         let decimation = ((sample_rate / 11_025.0).round() as usize).max(1);
         let rate = sample_rate as f32 / decimation as f32;
         let window = (0..FRAME).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FRAME as f32).cos()).collect();
+        let fft = FftPlanner::new().plan_fft_forward(FRAME);
         let mut bin_map = Vec::new();
         for k in 1..FRAME / 2 {
             let f = k as f32 * rate / FRAME as f32;
@@ -375,7 +379,9 @@ impl KeyDetector {
             acc_n: 0,
             buf: Vec::with_capacity(FRAME),
             window,
-            fft: FftPlanner::new().plan_fft_forward(FRAME),
+            spectrum: Vec::with_capacity(FRAME),
+            scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
+            fft,
             bin_map,
             chroma: [0.0; BINS_PER_OCTAVE],
             frames: 0,
@@ -402,9 +408,10 @@ impl KeyDetector {
     }
 
     fn frame(&mut self) {
-        let mut spectrum: Vec<Complex32> =
-            self.buf.iter().zip(&self.window).map(|(x, w)| Complex32::new(x * w, 0.0)).collect();
-        self.fft.process(&mut spectrum);
+        self.spectrum.clear();
+        self.spectrum.extend(self.buf.iter().zip(&self.window).map(|(x, w)| Complex32::new(x * w, 0.0)));
+        self.fft.process_with_scratch(&mut self.spectrum, &mut self.scratch);
+        let spectrum = &self.spectrum;
         let mut chroma = [0.0f64; BINS_PER_OCTAVE];
         for (k, targets) in &self.bin_map {
             let m = spectrum[*k].norm() as f64;
