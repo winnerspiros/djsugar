@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use djsugar_js::value::Name;
 use djsugar_js::{Engine, Value};
 
 use crate::host::Host;
@@ -179,6 +180,12 @@ trait Arg: Sized {
     fn arg(e: &Engine, v: &Value) -> Result<Self, String>;
 }
 
+impl Arg for Name {
+    fn arg(e: &Engine, v: &Value) -> Result<Self, String> {
+        e.to_name(v).map_err(|x| x.to_string())
+    }
+}
+
 impl Arg for String {
     fn arg(e: &Engine, v: &Value) -> Result<Self, String> {
         e.to_string(v).map_err(|x| x.to_string())
@@ -281,24 +288,24 @@ fn natives(engine: &Engine, host: &Rc<RefCell<Host>>) -> Value {
             engine.set(&o, $name, f).expect("plain object");
         }};
     }
-    native!("get", |h, g: String, k: String| h.resolve(&g, &k).get());
-    native!("set", |h, g: String, k: String, v: f64| h.set_value(&g, &k, v));
-    native!("getParameter", |h, g: String, k: String| h.resolve(&g, &k).parameter());
-    native!("setParameter", |h, g: String, k: String, p: f64| h.set_parameter(&g, &k, p));
-    native!("parameterForValue", |h, g: String, k: String, v: f64| h.resolve(&g, &k).parameter_for_value(v));
-    native!("reset", |h, g: String, k: String| {
+    native!("get", |h, g: Name, k: Name| h.resolve(&g, &k).get());
+    native!("set", |h, g: Name, k: Name, v: f64| h.set_value(&g, &k, v));
+    native!("getParameter", |h, g: Name, k: Name| h.resolve(&g, &k).parameter());
+    native!("setParameter", |h, g: Name, k: Name, p: f64| h.set_parameter(&g, &k, p));
+    native!("parameterForValue", |h, g: Name, k: Name, v: f64| h.resolve(&g, &k).parameter_for_value(v));
+    native!("reset", |h, g: Name, k: Name| {
         let t = h.resolve(&g, &k);
         h.record(&k, &t, t.default_value());
         t.set(t.default_value());
     });
-    native!("defaultValue", |h, g: String, k: String| h.resolve(&g, &k).default_value());
-    native!("defaultParameter", |h, g: String, k: String| {
+    native!("defaultValue", |h, g: Name, k: Name| h.resolve(&g, &k).default_value());
+    native!("defaultParameter", |h, g: Name, k: Name| {
         let t = h.resolve(&g, &k);
         t.parameter_for_value(t.default_value())
     });
-    native!("watch", |h, g: String, k: String| h.watch(&g, &k));
+    native!("watch", |h, g: Name, k: Name| h.watch(&g, &k));
     native!("unwatch", |h, id: u32| h.unwatch(id));
-    native!("trigger", |h, g: String, k: String| h.trigger(&g, &k));
+    native!("trigger", |h, g: Name, k: Name| h.trigger(&g, &k));
     native!("inputHandlerAllowed", |h, status: u8, control: u8| { !h.script_bound.contains(&(status, control)) });
     native!("inputHandlers", |h, status: u8, control: u8, delta: i32| { h.add_input_handlers(status, control, delta) });
     native!("send", |h, bytes: Vec<f64>| {
@@ -344,16 +351,15 @@ fn natives(engine: &Engine, host: &Rc<RefCell<Host>>) -> Value {
     native!("log", |h, m: String| h.log(&m));
     native!("timerStart", |h, ms: f64, one_shot: bool| h.timer_start(ms, one_shot));
     native!("timerStop", |h, id: u32| h.timer_stop(id));
-    native!("softTakeover", |h, g: String, k: String, on: bool| h.soft_takeover(&g, &k, on));
-    native!("softTakeoverIgnoreNextValue", |h, g: String, k: String| h.soft_takeover_ignore_next(&g, &k));
-    native!("softTakeoverWillIgnore", |h, g: String, k: String, p: f64| h.soft_takeover_will_ignore(&g, &k, p));
+    native!("softTakeover", |h, g: Name, k: Name, on: bool| h.soft_takeover(&g, &k, on));
+    native!("softTakeoverIgnoreNextValue", |h, g: Name, k: Name| h.soft_takeover_ignore_next(&g, &k));
+    native!("softTakeoverWillIgnore", |h, g: Name, k: Name, p: f64| h.soft_takeover_will_ignore(&g, &k, p));
     native!("scratchEnable", |h, deck: f64, ipr: f64, rpm: f64, alpha: f64, beta: f64, ramp: bool| h
         .scratch_enable(deck, ipr, rpm, alpha, beta, ramp));
     native!("scratchTick", |h, deck: f64, n: f64| h.scratch_tick(deck, n));
     native!("scratchDisable", |h, deck: f64, ramp: bool| h.scratch_disable(deck, ramp));
     native!("isScratching", |h, deck: f64| h.is_scratching(deck));
-    native!("ramp", |h, deck: f64, kind: String, on: bool, factor: f64, rate: f64| h
-        .ramp(deck, &kind, on, factor, rate));
-    native!("rampActive", |h, deck: f64, kind: String| h.ramp_active(deck, &kind));
+    native!("ramp", |h, deck: f64, kind: Name, on: bool, factor: f64, rate: f64| h.ramp(deck, &kind, on, factor, rate));
+    native!("rampActive", |h, deck: f64, kind: Name| h.ramp_active(deck, &kind));
     o
 }

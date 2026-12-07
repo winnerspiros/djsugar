@@ -859,8 +859,14 @@ fn string(rt: &Rt, ctor: &Ctor) {
         }))
     });
     method(rt, &p, "indexOf", |rt, this, a| {
-        let s = utf16(&this_str(rt, this)?);
-        let n = utf16(&rt.to_str(&arg(a, 0))?);
+        let s = this_str(rt, this)?;
+        let n = rt.to_str(&arg(a, 0))?;
+        // In plain text a place counts the same in bytes: nothing is widened to be searched.
+        if s.is_ascii() {
+            let from = rel(rt, &arg(a, 1), s.len(), 0)?;
+            return Ok(Value::Num(s[from..].find(&*n).map_or(-1.0, |i| (i + from) as f64)));
+        }
+        let (s, n) = (utf16(&s), utf16(&n));
         let from = rel(rt, &arg(a, 1), s.len(), 0)?;
         Ok(Value::Num(find16(&s, &n, from).map_or(-1.0, |i| i as f64)))
     });
@@ -878,41 +884,62 @@ fn string(rt: &Rt, ctor: &Ctor) {
         Ok(Value::Bool(s.contains(&*rt.to_str(&arg(a, 0))?)))
     });
     method(rt, &p, "startsWith", |rt, this, a| {
-        let s = utf16(&this_str(rt, this)?);
+        let s = this_str(rt, this)?;
+        if s.is_ascii() {
+            let from = rel(rt, &arg(a, 1), s.len(), 0)?;
+            return Ok(Value::Bool(s[from..].starts_with(&*rt.to_str(&arg(a, 0))?)));
+        }
+        let s = utf16(&s);
         let from = rel(rt, &arg(a, 1), s.len(), 0)?;
         Ok(Value::Bool(s[from..].starts_with(&utf16(&rt.to_str(&arg(a, 0))?))))
     });
     method(rt, &p, "endsWith", |rt, this, a| {
-        let s = utf16(&this_str(rt, this)?);
+        let s = this_str(rt, this)?;
+        if s.is_ascii() {
+            let end = rel(rt, &arg(a, 1), s.len(), s.len())?;
+            return Ok(Value::Bool(s[..end].ends_with(&*rt.to_str(&arg(a, 0))?)));
+        }
+        let s = utf16(&s);
         let end = rel(rt, &arg(a, 1), s.len(), s.len())?;
         Ok(Value::Bool(s[..end].ends_with(&utf16(&rt.to_str(&arg(a, 0))?))))
     });
     method(rt, &p, "slice", |rt, this, a| {
-        let s = utf16(&this_str(rt, this)?);
+        let s = this_str(rt, this)?;
+        if s.is_ascii() {
+            let b = rel(rt, &arg(a, 0), s.len(), 0)?;
+            let e = rel(rt, &arg(a, 1), s.len(), s.len())?;
+            return Ok(Value::str(if b < e { &s[b..e] } else { "" }));
+        }
+        let s = utf16(&s);
         let b = rel(rt, &arg(a, 0), s.len(), 0)?;
         let e = rel(rt, &arg(a, 1), s.len(), s.len())?;
         Ok(from16(if b < e { &s[b..e] } else { &[] }))
     });
     method(rt, &p, "substring", |rt, this, a| {
-        let s = utf16(&this_str(rt, this)?);
+        let plain = this_str(rt, this)?;
+        let s = if plain.is_ascii() { Vec::new() } else { utf16(&plain) };
+        let len = if plain.is_ascii() { plain.len() } else { s.len() };
         let clamp = |v: &Value, d: usize| -> R<usize> {
             if matches!(v, Value::Undefined) {
                 return Ok(d);
             }
             let n = rt.to_num(v)?;
-            Ok(if n.is_nan() { 0 } else { n.max(0.0).min(s.len() as f64) as usize })
+            Ok(if n.is_nan() { 0 } else { n.max(0.0).min(len as f64) as usize })
         };
-        let (x, y) = (clamp(&arg(a, 0), 0)?, clamp(&arg(a, 1), s.len())?);
-        Ok(from16(&s[x.min(y)..x.max(y)]))
+        let (x, y) = (clamp(&arg(a, 0), 0)?, clamp(&arg(a, 1), len)?);
+        let (lo, hi) = (x.min(y), x.max(y));
+        Ok(if plain.is_ascii() { Value::str(&plain[lo..hi]) } else { from16(&s[lo..hi]) })
     });
     method(rt, &p, "substr", |rt, this, a| {
-        let s = utf16(&this_str(rt, this)?);
-        let b = rel(rt, &arg(a, 0), s.len(), 0)?;
+        let plain = this_str(rt, this)?;
+        let s = if plain.is_ascii() { Vec::new() } else { utf16(&plain) };
+        let len = if plain.is_ascii() { plain.len() } else { s.len() };
+        let b = rel(rt, &arg(a, 0), len, 0)?;
         let n = match arg(a, 1) {
-            Value::Undefined => s.len() - b,
-            v => rt.to_num(&v)?.max(0.0).min((s.len() - b) as f64) as usize,
+            Value::Undefined => len - b,
+            v => rt.to_num(&v)?.max(0.0).min((len - b) as f64) as usize,
         };
-        Ok(from16(&s[b..b + n]))
+        Ok(if plain.is_ascii() { Value::str(&plain[b..b + n]) } else { from16(&s[b..b + n]) })
     });
     method(rt, &p, "toUpperCase", |rt, this, _| Ok(Value::Str(this_str(rt, this)?.to_uppercase().into())));
     method(rt, &p, "toLowerCase", |rt, this, _| Ok(Value::Str(this_str(rt, this)?.to_lowercase().into())));

@@ -85,6 +85,11 @@ impl Engine {
         self.rt.set(v, &name.into(), x).map_err(|e| self.error(e))
     }
 
+    /// `v` as a string; one that is a string already is shared, not copied.
+    pub fn to_name(&self, v: &Value) -> Result<value::Name, Error> {
+        self.rt.to_str(v).map_err(|e| self.error(e))
+    }
+
     pub fn to_string(&self, v: &Value) -> Result<String, Error> {
         self.rt.to_str(v).map(|s| s.to_string()).map_err(|e| self.error(e))
     }

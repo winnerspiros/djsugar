@@ -552,3 +552,17 @@ fn templates_globals_and_member_updates_come_out_as_before() {
                `|${null}|${[1, `in${g}`]}|${s}`;";
     assert_eq!(out(src), "8|6|4.5|11|10|6|3|10|0|1.5e+21|0.1|null|1,in8|x");
 }
+
+#[test]
+fn string_methods_agree_on_plain_and_other_text() {
+    let src = "var p = '[Channel12]', g = 'd\u{e9}j\u{e0} \u{1f600} vu'; \
+               var out = [p.indexOf('l'), p.indexOf('l', 7), p.indexOf(''), p.indexOf('', 99), p.indexOf('\u{e9}'), \
+               p.indexOf('x'), p.slice(8, -1), p.slice(-3), p.slice(5, 2), p.substring(9, 1), p.substring(-4, NaN), \
+               p.substring(3), p.substr(-3, 2), p.substr(2), p.substr(4, 99), p.startsWith('Ch', 1), p.startsWith('Ch'), \
+               p.endsWith('12', 10), p.endsWith(']'), g.indexOf('vu'), g.slice(1, 4), g.substring(8), g.substr(-2, 1), \
+               g.startsWith('j', 2), g.endsWith('vu'), g.length].join();";
+    assert_eq!(
+        out(src),
+        "7,7,0,11,-1,-1,12,12],,Channel1,,annel12],12,hannel12],nnel12],true,false,true,true,8,\u{e9}j\u{e0},vu,v,true,true,10"
+    );
+}
