@@ -2802,6 +2802,9 @@ fn playing_now(s: &State) -> Now {
     Now { bpm, key: l.key, genre }
 }
 
+/// Rows past the bottom of the hub's list guessed ahead of being scrolled to.
+const AHEAD: usize = 4;
+
 pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let now = playing_now(s);
     use crate::hub::Service;
@@ -2968,6 +2971,10 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let first = (s.hub.scroll / HUB_ROW).floor().max(0.0) as usize;
     let rows = (list.h / HUB_ROW).ceil() as usize + 1;
     let bw = 52.0;
+    // The few rows just below are guessed too, after those shown: scrolled to, they are in already.
+    for h in s.hub.hits.iter().skip(first + rows).take(AHEAD) {
+        crate::estimate::ahead(&h.artist, &h.title);
+    }
     for i in first..(first + rows).min(s.hub.hits.len()) {
         let y = list.y + i as f32 * HUB_ROW - s.hub.scroll + s.gap;
         if y < list.y - 1.0 || y + HUB_ROW > list.y + list.h + 1.0 {

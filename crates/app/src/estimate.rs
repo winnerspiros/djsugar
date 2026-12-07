@@ -59,9 +59,12 @@ fn keep(name: &str, g: &Guess) {
     }
 }
 
+/// A song asked for: its name as known, artist, title, when last wanted, and whether only ahead of the screen.
+type Ask = (String, String, String, Instant, bool);
+
 /// Songs waiting to be guessed, the last asked last: the rows on screen now are the ones asked last.
 struct Waiting {
-    asks: Mutex<Vec<(String, String, String, Instant)>>,
+    asks: Mutex<Vec<Ask>>,
     wake: Condvar,
 }
 
@@ -96,7 +99,9 @@ fn work() {
                     keep
                 });
                 drop(k);
-                if let Some(a) = asks.pop() {
+                // Rows shown first, the newest of them; rows ahead only when none is waiting.
+                let next = asks.iter().rposition(|a| !a.4).or_else(|| asks.len().checked_sub(1));
+                if let Some(a) = next.map(|i| asks.remove(i)) {
                     break (a.0, a.1, a.2);
                 }
                 asks = w.wake.wait(asks).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -218,6 +223,15 @@ fn tempo_of(
 /// The guess for `title` by `artist`, asked for if not yet: None until it is in, or when none could be made.
 /// Asked again while shown, it stays wanted.
 pub fn guess(artist: &str, title: &str) -> Option<Guess> {
+    ask(artist, title, false)
+}
+
+/// Asks for a guess of a row not shown yet, after every row shown; costs nothing once it is in.
+pub fn ahead(artist: &str, title: &str) {
+    ask(artist, title, true);
+}
+
+fn ask(artist: &str, title: &str, ahead: bool) -> Option<Guess> {
     let n = name(artist, title);
     let mut k = known().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match k.get(&n) {
@@ -228,6 +242,7 @@ pub fn guess(artist: &str, title: &str) -> Option<Guess> {
             if let Some(i) = asks.iter().position(|a| a.0 == n) {
                 let mut a = asks.remove(i);
                 a.3 = Instant::now();
+                a.4 &= ahead;
                 asks.push(a);
             }
             None
@@ -241,6 +256,7 @@ pub fn guess(artist: &str, title: &str) -> Option<Guess> {
                 artist.into(),
                 title.into(),
                 Instant::now(),
+                ahead,
             ));
             w.wake.notify_one();
             None
