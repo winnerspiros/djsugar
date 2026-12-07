@@ -980,10 +980,16 @@ pub type Laid = Vec<Vec<(f32, String, sugar_ui::Style)>>;
 /// What lyrics were laid out for: the deck, the lines (where they are kept, how many), the width and the line sung.
 pub type LaidFor = (usize, usize, usize, u32, Option<usize>);
 
+/// The sampler slot of a deck's pad: the FLX4 mappings' `[SamplerN]`, 1-4 and 9-12 deck 1's pads, 5-8 and 13-16 deck 2's.
+fn pad_slot(deck: usize, pad: usize) -> usize {
+    pad % 4 + 4 * (deck % 2) + 8 * (pad / 4 % 2)
+}
+
 enum Job {
     /// A deck's track, with the deck's load number when it was asked for.
     Deck(usize, u64),
-    Sample(usize, bool),
+    /// A sampler sound, whether to play it once loaded, and on which slot.
+    Sample(usize, bool, Option<usize>),
     Scan(Vec<Entry>),
     /// A track's genre, found online or not, by its key.
     Genre(String, Option<sugar_net::genre::Genre>),
@@ -1527,11 +1533,11 @@ impl State {
         }
     }
 
-    fn play_sample(&mut self, i: usize) {
+    fn play_sample(&mut self, i: usize, slot: Option<usize>) {
         let Some(name) = SAMPLES.get(i) else { return };
         let Some(path) = self.on_disk(&Source::Sample(name)) else { return };
         if let Some(c) = &mut self.control {
-            c.sample(name, path, 0.9);
+            c.sample(name, path, 0.9, slot);
         }
     }
 
@@ -1762,9 +1768,9 @@ impl State {
                     self.decks[d].loading = false;
                     self.play_on_load = None;
                 }
-                (Job::Sample(i, play), Some(l)) => {
+                (Job::Sample(i, play, slot), Some(l)) => {
                     if play {
-                        self.play_sample(i);
+                        self.play_sample(i, slot);
                     }
                     self.samples[i] = Some(l.track);
                 }
@@ -4019,7 +4025,7 @@ impl State {
         if std::fs::write(&path, crate::sounds::wav(2, cut.rate, &cut.part())).is_ok()
             && let Some(c) = &mut self.control
         {
-            c.sample(&name, path, 0.9);
+            c.sample(&name, path, 0.9, None);
         }
     }
 
@@ -4038,26 +4044,27 @@ impl State {
     }
 
     fn pad(&mut self, deck: usize, pad: usize) {
-        self.sample(self.pads[deck % 2][self.bank[deck % 2] * 8 + pad]);
+        self.sample(self.pads[deck % 2][self.bank[deck % 2] * 8 + pad], Some(pad_slot(deck, pad)));
     }
 
-    fn sample(&mut self, i: usize) {
+    /// Plays sound `i`, on sampler slot `slot` when given.
+    fn sample(&mut self, i: usize, slot: Option<usize>) {
         if let Some((name, path)) = i.checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get(n)).cloned() {
             if let Some(c) = &mut self.control {
-                c.sample(&name, path, 0.9);
+                c.sample(&name, path, 0.9, slot);
             }
             return;
         }
         match self.samples.get(i).cloned().flatten() {
-            Some(_) => self.play_sample(i),
-            None => self.load(Job::Sample(i, true), i),
+            Some(_) => self.play_sample(i, slot),
+            None => self.load(Job::Sample(i, true, slot), i),
         }
     }
 
     /// Readies a sound to play from its pad without playing it, as a pick in the picker does.
     fn ready_sample(&mut self, i: usize) {
         if i < SAMPLES.len() && self.samples.get(i).is_some_and(Option::is_none) {
-            self.load(Job::Sample(i, false), i);
+            self.load(Job::Sample(i, false, None), i);
         }
     }
 
@@ -4756,7 +4763,7 @@ impl State {
             }
             Target::PickerPreview => {
                 if let Some((d, p)) = self.picker {
-                    self.sample(self.pads[d % 2][p]);
+                    self.sample(self.pads[d % 2][p], Some(pad_slot(d, p)));
                 }
             }
             Target::PickerTab(t) => {
@@ -5148,7 +5155,7 @@ impl State {
             }
             Target::WaveZoom(z) => self.wave_zoom = if z == 0 { 0 } else { (self.wave_zoom + z).clamp(-3, 3) },
             Target::WaveHeight(z) => self.wave_height = if z == 0 { 0 } else { (self.wave_height + z).clamp(-3, 3) },
-            Target::Sampler(i) => self.sample(i),
+            Target::Sampler(i) => self.sample(i, None),
             Target::Reverse(d) => {
                 let on = !self.decks[d].reverse;
                 self.decks[d].reverse = on;

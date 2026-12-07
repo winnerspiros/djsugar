@@ -2128,8 +2128,8 @@ PioneerDDJFLX4._smartFaderLead = function(lead) {
     engine.setValue(decks[1 - li], "sync_enabled", 1);
 };
 
-// A track loaded while Smart Fader is on: the other deck leads from here on
-// and keeps the tempo it plays at now; the new track's own tempo is where the
+// A track loaded while Smart Fader is on: the other deck, still playing,
+// leads from here on at its own tempo; the new track's own tempo is where the
 // crossfader's other edge goes.
 PioneerDDJFLX4.smartFaderTrackLoaded = function(value, group) {
     const sf = PioneerDDJFLX4._smartFader;
@@ -2140,9 +2140,9 @@ PioneerDDJFLX4.smartFaderTrackLoaded = function(value, group) {
     const other = decks[1 - i];
     sf.base[i] = PioneerDDJFLX4._baseBpm(group);
     sf.base[1 - i] = PioneerDDJFLX4._baseBpm(other);
-    // The playing deck's edge is the tempo it plays at now; the new track's, its own.
-    sf.bpm[i] = sf.base[i];
-    sf.bpm[1 - i] = engine.getValue(other, "bpm");
+    // Each edge of the crossfader is its deck's own tempo (0%): the playing
+    // deck goes home, the new track follows it until the crossfader moves.
+    sf.bpm = sf.base.slice();
     // The loaded deck gives up the lead: its own range back.
     if (sf.lead === group) {
         const speed = engine.getValue(group, "rate") * engine.getValue(group, "rateRange");
@@ -2151,6 +2151,7 @@ PioneerDDJFLX4.smartFaderTrackLoaded = function(value, group) {
         engine.setValue(group, "sync_leader", 0);
     }
     PioneerDDJFLX4._smartFaderLead(other);
+    PioneerDDJFLX4.smartFaderApply();
 };
 
 PioneerDDJFLX4.smartFaderPress = function(_ch, _control, value, _status, _group) {

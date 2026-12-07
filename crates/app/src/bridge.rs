@@ -270,13 +270,15 @@ impl Bridge {
         false
     }
 
-    /// Plays a sample file on the next free sampler slot, loading it first
-    /// when the slot holds something else.
-    pub fn sample(&mut self, name: &str, path: PathBuf, gain: f32) {
-        let at = self.slots.iter().position(|s| s.name == name).unwrap_or_else(|| {
-            let at = self.next;
-            self.next = (self.next + 1) % SLOTS;
-            at
+    /// Plays a sample file on the slot given (a pad's own, so its light follows only its sound), or else the one
+    /// holding it or the next in turn, loading it first when the slot holds something else.
+    pub fn sample(&mut self, name: &str, path: PathBuf, gain: f32, slot: Option<usize>) {
+        let at = slot.filter(|&s| s < SLOTS).unwrap_or_else(|| {
+            self.slots.iter().position(|s| s.name == name).unwrap_or_else(|| {
+                let at = self.next;
+                self.next = (self.next + 1) % SLOTS;
+                at
+            })
         });
         let group = djsugar_engine::sampler::sampler_group(at);
         self.set(&group, "pregain", f64::from(gain));
