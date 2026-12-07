@@ -41,6 +41,17 @@ pub(super) fn pill(
 
 /// The artists with the most songs, each by one of its songs; counted again only when the library changes.
 fn artists(s: &mut State) -> Vec<(u32, u8, u32)> {
+    artists_ready(s);
+    s.listen.artists.1.clone()
+}
+
+/// Whether the library has artists to show, counted again only when it changed.
+fn has_artists(s: &mut State) -> bool {
+    artists_ready(s);
+    !s.listen.artists.1.is_empty()
+}
+
+fn artists_ready(s: &mut State) {
     if s.listen.artists.0 != s.entries.len() {
         // Everyone a song credits counts it as theirs; a song of theirs alone is the one that shows them.
         let mut by: std::collections::HashMap<String, (bool, u32, u8, u32)> = std::collections::HashMap::new();
@@ -63,7 +74,6 @@ fn artists(s: &mut State) -> Vec<(u32, u8, u32)> {
         most.truncate(8);
         s.listen.artists = (s.entries.len(), most);
     }
-    s.listen.artists.1.clone()
 }
 
 /// Songs of the library to put before the listener: `want` of them not lately played, those by the artists
@@ -292,7 +302,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             } + 10.0;
         }
     }
-    if !artists(s).is_empty() {
+    if has_artists(s) {
         p.text(x, y + 18.0, head, "In your library");
         y = artist_cards(p, s, Rect::new(x, y + 34.0, w, r.y + r.h - foot), 0);
     }
@@ -461,7 +471,7 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         y += 18.0;
     }
     if !typed {
-        if !artists(s).is_empty() {
+        if has_artists(s) {
             p.text(x, y + 18.0, head, "Artists");
             y = artist_cards(p, s, Rect::new(x, y + 34.0, w, low), 100);
         }

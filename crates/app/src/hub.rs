@@ -969,10 +969,14 @@ impl Hub {
     /// Gets YouTube ready before a song is asked of it: the player's script and the page that makes its
     /// tokens, a second of the first song's wait otherwise.
     pub fn warm(&self) {
-        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(60)) {
-            *last = Some(std::time::Instant::now());
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Seconds since the first warming, plus one; nothing while never warmed. No lock on a call every frame.
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+        let last = LAST.load(Ordering::Relaxed);
+        let due = last == 0 || now > last + 60;
+        if due && LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             sugar_net::youtube::warm(&self.clients.youtube.visitor());
         }
     }

@@ -268,8 +268,9 @@ pub fn store(path: &Path, analysis: &Analysis) {
         crate::note(&format!("could not cache analysis of {}: {e}", path.display()));
         return;
     }
+    // A kept overview no longer matches the new analysis: the next ask makes it again.
     if let Some(file) = overview_file(&entry) {
-        store_overview(&file, &analysis.waveform.overview(OVERVIEW_SLICES));
+        let _ = fs::remove_file(file);
     }
 }
 
