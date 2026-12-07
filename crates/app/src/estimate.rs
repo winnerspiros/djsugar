@@ -21,7 +21,42 @@ type Known = Mutex<HashMap<String, Option<Option<Guess>>>>;
 
 fn known() -> &'static Known {
     static K: OnceLock<Known> = OnceLock::new();
-    K.get_or_init(Default::default)
+    K.get_or_init(|| Mutex::new(kept().into_iter().map(|(n, g)| (n, Some(Some(g)))).collect()))
+}
+
+/// Where guesses are kept between runs, one a line: the song's name, tempo, key (tonic and m), genre.
+fn kept_path() -> Option<std::path::PathBuf> {
+    crate::store::dir().map(|d| d.join("guesses.tsv"))
+}
+
+fn kept() -> Vec<(String, Guess)> {
+    let Some(text) = kept_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (n, bpm, key, genre) = (f.next()?, f.next()?, f.next()?, f.next().unwrap_or_default());
+            let key = key.strip_suffix('m').map_or((key, false), |k| (k, true));
+            let key =
+                key.0.parse::<u8>().ok().filter(|t| *t < 12).map(|tonic| sugar_analysis::Key { tonic, minor: key.1 });
+            let genre = (!genre.is_empty()).then(|| genre.to_owned());
+            Some((n.to_owned(), Guess { bpm: bpm.parse().ok()?, key, genre }))
+        })
+        .collect()
+}
+
+fn keep(name: &str, g: &Guess) {
+    use std::io::Write;
+    let Some(p) = kept_path() else { return };
+    let key = g.key.map_or_else(String::new, |k| format!("{}{}", k.tonic, if k.minor { "m" } else { "" }));
+    let line = format!(
+        "{}\t{:.1}\t{key}\t{}\n",
+        name.replace(['\t', '\n'], " "),
+        g.bpm,
+        g.genre.as_deref().unwrap_or_default()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = f.write_all(line.as_bytes());
+    }
 }
 
 /// Songs waiting to be guessed, the last asked last: the rows on screen now are the ones asked last.
@@ -68,6 +103,10 @@ fn work() {
             }
         };
         let g = measure(&artist, &title, &key);
+        // Remembered across runs: a song searched again shows at once, asking no one.
+        if let Some(g) = g.as_ref().filter(|g| g.bpm > 0.0) {
+            keep(&key, g);
+        }
         known().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Some(g));
     }
 }
@@ -160,11 +199,15 @@ fn tempo_of(
             u8::try_from(a.key).ok().filter(|k| *k < 12).map(|tonic| sugar_analysis::Key { tonic, minor: a.minor }),
             "Spotify",
         ),
-        (_, Some(t)) => (
-            sugar_analysis::grid(t.rate, &t.frames).map_or(0.0, |g| g.bpm as f32),
-            sugar_analysis::key(t.rate, &t.frames),
-            "its preview",
-        ),
+        (_, Some(t)) => {
+            // Twenty seconds tell a tempo and key as well as thirty, for two thirds of the work.
+            let f = &t.frames[..t.frames.len().min(t.rate as usize * 20)];
+            (
+                sugar_analysis::grid(t.rate, f).map_or(0.0, |g| g.bpm as f32),
+                sugar_analysis::key(t.rate, f),
+                "its preview",
+            )
+        }
         _ => (0.0, None, "nowhere"),
     }
 }
