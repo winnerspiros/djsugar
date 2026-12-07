@@ -146,8 +146,13 @@ pub struct Audio {
 impl Audio {
     /// Audio that is already fully decoded.
     pub fn from_frames(sample_rate: u32, frames: Vec<[f32; 2]>) -> Self {
+        Self::from_slice(sample_rate, &frames)
+    }
+
+    /// As [`Audio::from_frames`], from frames that stay with their owner.
+    pub fn from_slice(sample_rate: u32, frames: &[[f32; 2]]) -> Self {
         let (audio, mut writer) = Audio::writer(sample_rate, frames.len());
-        writer.extend(&frames);
+        writer.extend(frames);
         drop(writer.finish());
         Arc::try_unwrap(audio).unwrap_or_else(|_| unreachable!("the writer is gone"))
     }

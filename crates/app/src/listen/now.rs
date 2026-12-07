@@ -77,13 +77,13 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
     let (title, artist, gone, total, kind, line) = match loaded {
         Some((d, l)) => {
-            let total = l.track.frames.len() as f64 / f64::from(l.track.rate.max(1));
+            let total = l.frames as f64 / f64::from(l.rate.max(1));
             let gone = s.decks[d].seconds(s.telemetry.decks[d].position).clamp(0.0, total);
             let ext = match &l.entry.source {
                 Source::File(f) => f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
                 Source::Sample(_) => "Built in".into(),
             };
-            let kind = format!("{ext} \u{b7} {:.1} kHz", f64::from(l.track.rate) / 1000.0);
+            let kind = format!("{ext} \u{b7} {:.1} kHz", f64::from(l.rate) / 1000.0);
             let heard = s.heard(d);
             let line = l.lyrics.lines.iter().rev().find(|ln| ln.start.is_some_and(|t| t <= heard));
             let line = line.map(|ln| ln.text.clone()).unwrap_or_default();
@@ -912,7 +912,7 @@ pub(super) fn stir(s: &State, d: usize, pal: Palette) -> (f32, f32, u32) {
     let pos = s.telemetry.decks[d].position.max(0.0);
     let bass = l.detail.get(pos as usize / crate::state::DETAIL_FRAMES).map_or(0.0, |b| f32::from(b[1]) / 255.0);
     let beat = l.grid.map_or(bass, |g| {
-        let len = g.beat_frames(l.track.rate);
+        let len = g.beat_frames(l.rate);
         (1.0 - ((pos - g.first_beat) / len).rem_euclid(1.0) as f32).powi(4)
     });
     let (hard, soft, ..) = temper(s, l);
@@ -1013,10 +1013,10 @@ fn visual(p: &mut Painter, s: &State, (r, cy): (Rect, f32), d: usize, pal: Palet
     let middle = (cy - r.y) / r.h.max(1.0);
     let Some(l) = s.decks[d].loaded.as_ref() else { return };
     let pos = s.telemetry.decks[d].position.max(0.0);
-    let secs = (pos / f64::from(l.track.rate.max(1))) as f32;
+    let secs = (pos / f64::from(l.rate.max(1))) as f32;
     // Every sixty-four beats the song gets another picture, the one before giving way to it over four.
     let (part, into) = l.grid.map_or((secs / 32.0, 2.0 / 32.0), |g| {
-        (((pos - g.first_beat) / g.beat_frames(l.track.rate) / 64.0).max(0.0) as f32, 4.0 / 64.0)
+        (((pos - g.first_beat) / g.beat_frames(l.rate) / 64.0).max(0.0) as f32, 4.0 / 64.0)
     });
     let come = (part.fract() / into).clamp(0.0, 1.0);
     let come = come * come * (3.0 - 2.0 * come);
@@ -1032,13 +1032,13 @@ fn visual(p: &mut Painter, s: &State, (r, cy): (Rect, f32), d: usize, pal: Palet
         }
     }
     let beat = l.grid.map_or(lv[0], |g| {
-        let len = g.beat_frames(l.track.rate);
+        let len = g.beat_frames(l.rate);
         (1.0 - ((pos - g.first_beat) / len).rem_euclid(1.0) as f32).powi(4)
     });
     // The beat is felt, not jumped to: the pictures only lean on it.
     let beat = beat * 0.45;
     // The bass back after a second or two without it is the song's drop: the picture is struck by it whole.
-    let per = l.track.rate as usize / crate::state::DETAIL_FRAMES;
+    let per = l.rate as usize / crate::state::DETAIL_FRAMES;
     let before = l.detail.get(at.saturating_sub(per * 2)..at.saturating_sub(per / 2)).unwrap_or(&[]);
     let quiet = before.iter().map(|b| f32::from(b[1]) / 255.0).sum::<f32>() / before.len().max(1) as f32;
     let beat = beat.max(((lv[0] - quiet * 1.8 - 0.25) * 2.5).clamp(0.0, 0.8));

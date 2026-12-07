@@ -144,7 +144,7 @@ fn counter(p: &mut Painter, s: &State, r: Rect, d: usize, u: f32) -> f32 {
     let deck = &s.decks[d];
     let Some(l) = &deck.loaded else { return 0.0 };
     let at = s.telemetry.decks[d].position;
-    let Some(c) = l.grid.and_then(|g| crate::count::count(&g, l.track.rate, at, &l.phrases)) else { return 0.0 };
+    let Some(c) = l.grid.and_then(|g| crate::count::count(&g, l.rate, at, &l.phrases)) else { return 0.0 };
     let cell = (u * 0.9).round().max(7.0);
     let gap = (cell * 0.3).round().max(2.0);
     let squares = 4.0 * cell + 3.0 * gap;

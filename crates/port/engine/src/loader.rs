@@ -490,6 +490,8 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     let redetect = detected && cached.as_ref().is_some_and(|c| c.key_detector != detector);
     let mut decoder = None;
     let audio = match (&base.source, path) {
+        // Handed over already decoded: the file is not read again.
+        _ if base.audio.as_ref().is_some_and(|a| a.is_complete()) => base.audio.clone().unwrap(),
         (Source::Synth { seed }, _) => Arc::new(synth::render(base, *seed)),
         (_, Some(path)) => {
             let d = Decoder::open(path)?;
@@ -747,6 +749,34 @@ mod tests {
         // Not recorded, and the file has no key tag: analysis found it.
         t.info.key_detected = None;
         assert!(key_is_detected(&t));
+    }
+
+    /// A track handed over already decoded goes on the deck as given and is analysed; its file is never opened.
+    #[test]
+    fn sound_handed_over_decoded_is_played_as_given() {
+        let audio = Arc::new(synth::render_with(124.0, 0.25, 40.0, 5));
+        let track = Arc::new(Track {
+            bpm: 0.0,
+            first_beat: 0.0,
+            source: Source::File("/nowhere/given.wav".into()),
+            audio: Some(audio.clone()),
+            ..(*synth::sample_library()[0]).clone()
+        });
+        let reg = ControlRegistry::new();
+        let (mut engine, input) = Engine::new(&reg, 48_000.0);
+        let loaded: LoadedTracks = Default::default();
+        let (requests, rx) = mpsc::channel();
+        {
+            let loaded = loaded.clone();
+            std::thread::spawn(move || run(rx, input, loaded, Default::default()));
+        }
+        let deck = |l: &LoadedTracks| l.read().unwrap()[0].clone();
+        requests.send(LoadRequest { deck: 0, track }).unwrap();
+        run_until(&mut engine, || deck(&loaded).is_some());
+        assert!(Arc::ptr_eq(deck(&loaded).unwrap().audio.as_ref().unwrap(), &audio));
+        let bpm = reg.get("[Channel1]", "bpm").unwrap();
+        run_until(&mut engine, || (bpm.get() - 124.0).abs() < 0.05);
+        assert!(!deck(&loaded).unwrap().waveform.is_empty());
     }
 
     #[test]

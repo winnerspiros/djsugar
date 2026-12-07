@@ -578,38 +578,32 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
     result.unwrap_or_else(|_| Err("the listening model crashed".into()))
 }
 
-/// The track's vocals, mono, at the rate the model listens at.
-/// A track already decoded elsewhere: its frames and their rate.
-pub trait Decoded: Send + Sync {
-    fn frames(&self) -> &[[f32; 2]];
-    fn rate(&self) -> u32;
-}
-
 /// The last track a deck loaded, as it decoded it: listening to it then reads no file.
-static GIVEN: std::sync::Mutex<Option<(std::path::PathBuf, std::sync::Arc<dyn Decoded>)>> = std::sync::Mutex::new(None);
+static GIVEN: std::sync::Mutex<Option<(std::path::PathBuf, std::sync::Arc<crate::Audio>)>> =
+    std::sync::Mutex::new(None);
 
 /// Hands over the track at `path` as a deck has decoded it, for the listening that may follow.
-pub fn give(path: &Path, track: std::sync::Arc<dyn Decoded>) {
-    *GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.to_owned(), track));
+pub fn give(path: &Path, audio: std::sync::Arc<crate::Audio>) {
+    *GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.to_owned(), audio));
 }
 
+/// The track's vocals, mono, at the rate the model listens at.
 fn vocals(path: &Path) -> Result<Vec<f32>, String> {
     use crate::stems::StemSource;
-    let mono = |frames: &mut dyn Iterator<Item = [f32; 2]>| frames.map(|f| (f[0] + f[1]) * 0.5).collect::<Vec<f32>>();
-    let to_rate = |mono: Vec<f32>, rate| djsugar_separation::resample(&mono, rate, crate::whisper::RATE as u32);
-    let source = match crate::stems::find(path) {
-        Some(StemSource::Files(files)) if files.len() == 4 => files[3].clone(),
-        _ => {
-            let given = GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            if let Some((_, track)) = given.filter(|(p, _)| p == path) {
-                return to_rate(mono(&mut track.frames().iter().copied()), track.rate());
-            }
-            path.to_owned()
-        }
+    let stem = match crate::stems::find(path) {
+        Some(StemSource::Files(files)) if files.len() == 4 => Some(files[3].clone()),
+        _ => None,
     };
-    let audio = crate::decode::decode(&source)?;
-    let heard = mono(&mut audio.decoded_chunks().flatten().copied());
-    to_rate(heard, audio.sample_rate)
+    let given = match stem {
+        Some(_) => None,
+        None => GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().filter(|(p, _)| p == path),
+    };
+    let audio = match given {
+        Some((_, audio)) => audio,
+        None => std::sync::Arc::new(crate::decode::decode(stem.as_deref().unwrap_or(path))?),
+    };
+    let heard: Vec<f32> = audio.decoded_chunks().flatten().map(|f| (f[0] + f[1]) * 0.5).collect();
+    djsugar_separation::resample(&heard, audio.sample_rate, crate::whisper::RATE as u32)
 }
 
 fn plain(word: &str) -> String {
@@ -864,20 +858,7 @@ mod tests {
             for (late, slow) in [(1.5, 1.0), (0.8, 1.01)] {
                 let given: Vec<Line> =
                     right.iter().map(|l| Line { start: l.start.map(|s| s * slow + late), ..l.clone() }).collect();
-                struct Given(Vec<[f32; 2]>, u32);
-                impl Decoded for Given {
-                    fn frames(&self) -> &[[f32; 2]] {
-                        &self.0
-                    }
-                    fn rate(&self) -> u32 {
-                        self.1
-                    }
-                }
-                let audio = crate::decode::decode(track).unwrap();
-                give(
-                    track,
-                    std::sync::Arc::new(Given(audio.decoded_chunks().flatten().copied().collect(), audio.sample_rate)),
-                );
+                give(track, std::sync::Arc::new(crate::decode::decode(track).unwrap()));
                 let began = std::time::Instant::now();
                 let told: Report = std::sync::Arc::new(|_| ());
                 let checked = check_words(track, &given, None, told).unwrap();

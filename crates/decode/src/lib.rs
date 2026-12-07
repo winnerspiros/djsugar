@@ -65,7 +65,7 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
     let track = format.default_track(TrackType::Audio).ok_or(Error::NoAudio)?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(Error::NoAudio)?;
-    let rate = params.sample_rate.ok_or(Error::NoAudio)?;
+    let mut rate = params.sample_rate.ok_or(Error::NoAudio)?;
     let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
     let expect = track.num_frames.map_or(len as usize / 2, |n| n as usize);
     let mut decoder = match codecs().make_audio_decoder(params, &AudioDecoderOptions::default()) {
@@ -95,6 +95,10 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
             Err(SymError::DecodeError(_)) => continue,
             Err(e) => return Err(fail(e)),
         };
+        // What is decoded says its rate, should the headers name another.
+        if frames.is_empty() {
+            rate = audio.spec().rate();
+        }
         buf.resize(audio.samples_interleaved(), 0.0);
         audio.copy_to_slice_interleaved(&mut buf);
         match channels {

@@ -950,7 +950,7 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
     let (title, artist, gone) = match loaded {
         Some((d, l)) => {
-            let total = l.track.frames.len() as f64;
+            let total = l.frames as f64;
             let gone = if total > 0.0 { (s.telemetry.decks[d].position / total).clamp(0.0, 1.0) } else { 0.0 };
             (l.entry.title.to_string(), l.entry.artist.to_string(), gone as f32)
         }

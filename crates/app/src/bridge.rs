@@ -351,10 +351,11 @@ impl Bridge {
         self.set(&deck_group(d), item, v);
     }
 
-    /// Loads the file on a deck; the engine decodes and analyses it.
-    pub fn load(&mut self, d: usize, path: &Path, rate: u32) {
-        self.rate[d] = f64::from(rate.max(1));
-        let track = scan::read_track(d, path);
+    /// Loads the file on a deck with its sound as already decoded, which the engine plays and analyses.
+    pub fn load(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>) {
+        self.rate[d] = f64::from(audio.sample_rate.max(1));
+        let mut track = scan::read_track(d, path);
+        track.audio = Some(audio);
         let loads = self.get(&deck_group(d), "loads");
         // The engine opens the file on a thread of its own and stops the deck as it takes the track up: a
         // start asked for before then would play the last track a moment and be lost.

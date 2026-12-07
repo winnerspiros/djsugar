@@ -180,11 +180,7 @@ fn mini(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     let (x, tw) = (c.x + c.w + 12.0, b.x + b.w - c.x - c.w - 22.0);
     let (title, artist, total) = match &s.decks[d].loaded {
-        Some(l) => (
-            l.entry.title.to_string(),
-            l.entry.artist.to_string(),
-            l.track.frames.len() as f64 / f64::from(l.track.rate),
-        ),
+        Some(l) => (l.entry.title.to_string(), l.entry.artist.to_string(), l.frames as f64 / f64::from(l.rate)),
         None => ("Nothing loaded".to_string(), String::new(), 0.0),
     };
     let gone = s.decks[d].seconds(s.telemetry.decks[d].position).clamp(0.0, total);
@@ -1371,7 +1367,7 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             }
         }
         let warn = f64::from(s.settings.end_warning());
-        let left_s = (l.track.frames.len() as f64 - pos) / f64::from(l.track.rate) / f64::from(speed.max(0.01));
+        let left_s = (l.frames as f64 - pos) / f64::from(l.rate) / f64::from(speed.max(0.01));
         if warn > 0.0 && s.telemetry.decks[d].playing && left_s < warn && ((left_s * 2.0) as u64).is_multiple_of(2) {
             p.rect(r.x, r.y, r.w, r.h, 0.0, fade(rgb(0xff2d2d), 0x30));
             p.rect(r.x, r.y, r.w, 2.0, 0.0, rgb(0xff2d2d));
@@ -1399,7 +1395,7 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         }
         // What will be jumped past: dimmed, with a hatched edge above and below.
         if s.settings.on(crate::settings::Opt::SkipNonMusic) {
-            let rate = f64::from(l.track.rate.max(1));
+            let rate = f64::from(l.rate.max(1));
             for &(a, b) in &l.skips {
                 let x0 = (((a * rate - left) / per_px) as f32).max(0.0);
                 let x1 = (((b * rate - left) / per_px) as f32).min(r.w);

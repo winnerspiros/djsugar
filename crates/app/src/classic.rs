@@ -645,7 +645,7 @@ fn spinny(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     centred(p, line(-big.px * 0.6, big.px * 1.2), big, &bpm);
     if let Some(l) = &deck.loaded {
         let gone = deck.seconds(at);
-        let left = (l.track.frames.len() as f64 / f64::from(l.track.rate) - gone).max(0.0);
+        let left = (l.frames as f64 / f64::from(l.rate) - gone).max(0.0);
         let clock = |t: f64| format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0);
         centred(p, line(big.px * 0.62, sm.px * 1.3), Style { colour: WHITE, ..sm }, &clock(gone));
         centred(p, line(big.px * 0.62 + sm.px * 1.3, sm.px * 1.3), sm, &format!("-{}", clock(left)));

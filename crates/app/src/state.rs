@@ -658,22 +658,18 @@ struct Jog {
     speed: f64,
 }
 
-/// A deck's decoded track, as the listening for its words takes it.
-struct Heard(Arc<Track>);
-
-impl djsugar_engine::word_timing::Decoded for Heard {
-    fn frames(&self) -> &[[f32; 2]] {
-        &self.0.frames
-    }
-    fn rate(&self) -> u32 {
-        self.0.rate
-    }
-}
-
 #[derive(Debug)]
 pub struct Loaded {
     pub entry: Entry,
-    pub track: Arc<Track>,
+    /// How long it is, in frames at `rate`.
+    pub frames: usize,
+    pub rate: u32,
+    /// How loud it is, in dB; none for silence.
+    level: Option<f32>,
+    /// Where its sound begins and ends; see [`crate::skips::sounding`].
+    sounding: (usize, usize),
+    /// Its decoded sound, until the engine takes it.
+    sound: Option<Arc<djsugar_engine::Audio>>,
     pub overview: Box<[u8]>,
     pub detail: Box<[[u8; 4]]>,
     pub grid: Option<sugar_analysis::Grid>,
@@ -808,17 +804,17 @@ impl DeckUi {
     }
 
     pub fn seconds(&self, frames: f64) -> f64 {
-        self.loaded.as_ref().map_or(0.0, |l| frames / f64::from(l.track.rate))
+        self.loaded.as_ref().map_or(0.0, |l| frames / f64::from(l.rate))
     }
 
     pub fn length(&self) -> f64 {
-        self.loaded.as_ref().map_or(0.0, |l| l.track.frames.len() as f64)
+        self.loaded.as_ref().map_or(0.0, |l| l.frames as f64)
     }
 
     pub fn beat(&self) -> Option<(sugar_analysis::Grid, f64)> {
         let l = self.loaded.as_ref()?;
         let g = l.grid?;
-        Some((g, g.beat_frames(l.track.rate)))
+        Some((g, g.beat_frames(l.rate)))
     }
 
     pub fn snap(&self, pos: f64) -> f64 {
@@ -1037,7 +1033,7 @@ pub struct State {
     pub crossfader: f32,
     /// The mixer as last read from the engine: what differs next time was moved there, by a controller.
     seen_mixer: crate::bridge::Mixer,
-    pub samples: Vec<Option<Arc<Track>>>,
+    pub samples: Vec<bool>,
     pub pads: [[usize; 8 * BANKS]; 2],
     /// The user's own sounds, which the pads count on from where the built-in samples end.
     pub sounds: Vec<(String, std::path::PathBuf)>,
@@ -1354,7 +1350,7 @@ impl State {
             told: [(0.0, std::time::Instant::now()); DECKS],
             decks: std::array::from_fn(|_| DeckUi::new()),
             crossfader: 0.0,
-            samples: vec![None; SAMPLES.len()],
+            samples: vec![false; SAMPLES.len()],
             pads: crate::store::load_pads(SAMPLES.len(), &sounds).unwrap_or(pads),
             sounds,
             bank: [0; 2],
@@ -1753,10 +1749,12 @@ impl State {
             match (job, loaded) {
                 (Job::Deck(d, n), _) if n != self.decks[d].load_number => {}
                 (Job::Deck(d, _), Some(l)) => {
+                    let mut l = l;
                     if let Some(path) = self.on_disk(&l.entry.source)
                         && let Some(c) = &mut self.control
+                        && let Some(sound) = l.sound.take()
                     {
-                        c.load(d, &path, l.track.rate);
+                        c.load(d, &path, sound);
                     }
                     self.decks[d].loaded = Some(l);
                     self.decks[d].loading = false;
@@ -1779,11 +1777,11 @@ impl State {
                     self.decks[d].loading = false;
                     self.play_on_load = None;
                 }
-                (Job::Sample(i, play, slot), Some(l)) => {
+                (Job::Sample(i, play, slot), Some(_)) => {
                     if play {
                         self.play_sample(i, slot);
                     }
-                    self.samples[i] = Some(l.track);
+                    self.samples[i] = true;
                 }
                 (Job::Sample(..), None) => {}
                 (Job::Failed(why), _) => self.status = Some(why),
@@ -1793,7 +1791,7 @@ impl State {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
                     {
-                        l.skips = crate::skips::find(&path, &l.track);
+                        l.skips = crate::skips::find(&path, l.rate, l.frames, l.sounding);
                     }
                 }
                 (Job::Lyrics(d, path, ly), _) => {
@@ -2059,8 +2057,8 @@ impl State {
     fn mix_plan(&self, d: usize) -> Option<(f64, f64)> {
         use crate::settings::Opt;
         let l = self.decks[d].loaded.as_ref()?;
-        let (len, rate) = (l.track.frames.len() as f64, f64::from(l.track.rate));
-        let beat = l.grid.map_or(0.5 * rate, |g| g.beat_frames(l.track.rate));
+        let (len, rate) = (l.frames as f64, f64::from(l.rate));
+        let beat = l.grid.map_or(0.5 * rate, |g| g.beat_frames(l.rate));
         if self.player_mix() {
             let mix = (PLAYER_FADE * rate).min(len * 0.4);
             return Some((len - mix, mix));
@@ -2081,7 +2079,7 @@ impl State {
         let l = self.decks[d].loaded.as_ref()?;
         let at = self.decks[d].seconds(self.telemetry.decks[d].position);
         let change = l.phrases.iter().map(|p| p.start).find(|&s| s > at + 1e-3)?;
-        let bar = l.grid?.beat_frames(l.track.rate) * 4.0 / f64::from(l.track.rate);
+        let bar = l.grid?.beat_frames(l.rate) * 4.0 / f64::from(l.rate);
         Some((change - at) / bar)
     }
 
@@ -2230,7 +2228,7 @@ impl State {
         for d in 0..self.decks.len().min(self.telemetry.decks.len()) {
             let t = self.telemetry.decks[d];
             let Some(l) = &self.decks[d].loaded else { continue };
-            let rate = f64::from(l.track.rate);
+            let rate = f64::from(l.rate);
             if t.playing
                 && !self.scrubbing(d)
                 && let Some(to) = crate::skips::past(&l.skips, t.position / rate)
@@ -2261,10 +2259,7 @@ impl State {
                 return;
             }
             let fresh = |d: usize| {
-                self.decks[d]
-                    .loaded
-                    .as_ref()
-                    .is_some_and(|l| self.telemetry.decks[d].position + 1.0 < l.track.frames.len() as f64)
+                self.decks[d].loaded.as_ref().is_some_and(|l| self.telemetry.decks[d].position + 1.0 < l.frames as f64)
             };
             if let Some(d) = (0..2).find(|&d| fresh(d)) {
                 self.send(Command::Play(d, true));
@@ -2324,8 +2319,8 @@ impl State {
         else {
             return;
         };
-        let rate = f64::from(l.track.rate);
-        let left = l.track.frames.len() as f64 - self.telemetry.decks[live].position;
+        let rate = f64::from(l.rate);
+        let left = l.frames as f64 - self.telemetry.decks[live].position;
         // A mix of no length still has to start the next deck before this one runs out.
         let wait = self.telemetry.decks[live].position < from && left > rate * 0.05;
         if !a.now && wait {
@@ -2336,7 +2331,7 @@ impl State {
             mix = mix.min(QUICK_FADE * rate);
         }
         a.now = false;
-        let other_mix = (mix * f64::from(o.track.rate) / rate).min(o.track.frames.len() as f64 * 0.5);
+        let other_mix = (mix * f64::from(o.rate) / rate).min(o.frames as f64 * 0.5);
         // A player lets each song keep its own tempo.
         if !self.player_mix() {
             self.sync(other);
@@ -2409,19 +2404,39 @@ impl State {
                     }
                     _ => crate::lyrics::Lyrics::default(),
                 };
+                let sounding = crate::skips::sounding(&t.frames);
                 let skips = match &entry.source {
-                    Source::File(path) if !detail.is_empty() => crate::skips::find(path, &t),
+                    Source::File(path) if !detail.is_empty() => {
+                        crate::skips::find(path, t.rate, t.frames.len(), sounding)
+                    }
                     _ => Vec::new(),
                 };
                 let phrases =
                     grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
-                let track = Arc::new(t);
-                if let Source::File(p) = &entry.source
-                    && !detail.is_empty()
-                {
-                    djsugar_engine::word_timing::give(p, Arc::new(Heard(track.clone())));
+                // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
+                let sound =
+                    (!detail.is_empty()).then(|| Arc::new(djsugar_engine::Audio::from_slice(t.rate, &t.frames)));
+                if let (Source::File(p), Some(sound)) = (&entry.source, &sound) {
+                    djsugar_engine::word_timing::give(p, sound.clone());
                 }
-                Loaded { entry, track, overview, detail, grid, key, lyrics, art, big, skips, phrases }
+                let (frames, rate, level) = (t.frames.len(), t.rate, level(&t.frames));
+                Loaded {
+                    entry,
+                    frames,
+                    rate,
+                    level,
+                    sounding,
+                    sound,
+                    overview,
+                    detail,
+                    grid,
+                    key,
+                    lyrics,
+                    art,
+                    big,
+                    skips,
+                    phrases,
+                }
             });
             let _ = tx.send((job, loaded));
         });
@@ -3673,7 +3688,7 @@ impl State {
             self.decks[d].gain = 0.5;
         }
         self.decks[d].auto_gain = if s.on(Opt::AutoGain) || player {
-            self.decks[d].loaded.as_ref().map_or(1.0, |l| auto_gain(&l.track.frames, s.gain_target()))
+            self.decks[d].loaded.as_ref().map_or(1.0, |l| auto_gain(l.level, s.gain_target()))
         } else {
             1.0
         };
@@ -3852,7 +3867,7 @@ impl State {
                     let target = self.settings.gain_target();
                     let on = self.settings.on(Opt::AutoGain);
                     self.decks[d].auto_gain = match &self.decks[d].loaded {
-                        Some(l) if on => auto_gain(&l.track.frames, target),
+                        Some(l) if on => auto_gain(l.level, target),
                         _ => 1.0,
                     };
                     self.send_gain(d);
@@ -3929,7 +3944,7 @@ impl State {
         let Some(c) = &self.control else { return };
         for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
             let ui = &mut self.decks[d];
-            let Some(rate) = ui.loaded.as_ref().map(|l| f64::from(l.track.rate)) else { continue };
+            let Some(rate) = ui.loaded.as_ref().map(|l| f64::from(l.rate)) else { continue };
             let fresh = n.loads != w.loads;
             for p in 0..ui.cues.len() {
                 let engine = n.cues[p].map(|s| s * rate);
@@ -4135,15 +4150,15 @@ impl State {
             }
             return;
         }
-        match self.samples.get(i).cloned().flatten() {
-            Some(_) => self.play_sample(i, slot),
-            None => self.load(Job::Sample(i, true, slot), i),
+        match self.samples.get(i) {
+            Some(true) => self.play_sample(i, slot),
+            _ => self.load(Job::Sample(i, true, slot), i),
         }
     }
 
     /// Readies a sound to play from its pad without playing it, as a pick in the picker does.
     fn ready_sample(&mut self, i: usize) {
-        if i < SAMPLES.len() && self.samples.get(i).is_some_and(Option::is_none) {
+        if i < SAMPLES.len() && self.samples.get(i) == Some(&false) {
             self.load(Job::Sample(i, false, None), i);
         }
     }
@@ -4165,7 +4180,7 @@ impl State {
 
     fn hotcue(&mut self, d: usize, p: usize) {
         let Some(l) = &self.decks[d].loaded else { return };
-        let rate = l.track.rate;
+        let rate = l.rate;
         let grid = l.grid;
         match self.decks[d].cues[p] {
             Some(at) => {
@@ -4184,7 +4199,7 @@ impl State {
 
     fn fx(&mut self, d: usize, p: usize) {
         let Some(l) = &self.decks[d].loaded else { return };
-        let rate = l.track.rate;
+        let rate = l.rate;
         let speed = 1.0 + f64::from(self.decks[d].rate) * self.settings.rate_range();
         let beat = l.grid.map_or(0.5 * f64::from(rate), |g| g.beat_frames(rate)) / speed;
         let out_beat = beat * f64::from(self.out_rate) / f64::from(rate);
@@ -4237,7 +4252,7 @@ impl State {
         let o = d.min(DECKS - 1) ^ 1;
         let (Some(me), Some(other)) = (&self.decks[d].loaded, &self.decks[o].loaded) else { return };
         let (Some(g), Some(og)) = (me.grid, other.grid) else { return };
-        let (rate, orate) = (me.track.rate, other.track.rate);
+        let (rate, orate) = (me.rate, other.rate);
         if self.telemetry.decks[o].playing {
             let op = self.telemetry.decks[o].position;
             let phase = ((op - og.first_beat) / og.beat_frames(orate)).rem_euclid(1.0);
@@ -4264,7 +4279,7 @@ impl State {
     fn beat_loop(&mut self, d: usize, beats: f64, pad: Option<usize>) {
         let Some(l) = &self.decks[d].loaded else { return };
         let g = l.grid.unwrap_or(sugar_analysis::Grid { bpm: 120.0, first_beat: 0.0 });
-        let beat = g.beat_frames(l.track.rate);
+        let beat = g.beat_frames(l.rate);
         let pos = self.telemetry.decks[d].position;
         let start = (g.first_beat + ((pos - g.first_beat) / beat).floor() * beat).max(0.0);
         let range = (start, start + beat * beats);
@@ -4290,7 +4305,7 @@ impl State {
             _ => {}
         }
         let Some(l) = &mut deck.loaded else { return };
-        let rate = l.track.rate;
+        let rate = l.rate;
         let g = l.grid.unwrap_or(sugar_analysis::Grid { bpm: 120.0, first_beat: 0.0 });
         let beat = g.beat_frames(rate);
         let nudge = f64::from(rate) * 0.01;
@@ -5835,18 +5850,19 @@ impl State {
     }
 }
 
-/// The level change that brings a track's loudness to `target` dB, within 12 dB either way.
-fn auto_gain(frames: &[[f32; 2]], target: f32) -> f32 {
+/// A track's loudness in dB; none for silence.
+fn level(frames: &[[f32; 2]]) -> Option<f32> {
     // Every 16th frame is plenty to measure a whole track.
     let (sum, n) = frames.iter().step_by(16).fold((0.0f64, 0u32), |(s, n), f| {
         let m = f64::from(f[0] + f[1]) * 0.5;
         (s + m * m, n + 1)
     });
-    if n == 0 || sum == 0.0 {
-        return 1.0;
-    }
-    let db = 10.0 * (sum / f64::from(n)).log10() as f32;
-    10f32.powf((target - db) / 20.0).clamp(0.25, 4.0)
+    (n != 0 && sum != 0.0).then(|| 10.0 * (sum / f64::from(n)).log10() as f32)
+}
+
+/// The level change that brings a track as loud as `level` to `target` dB, within 12 dB either way.
+fn auto_gain(level: Option<f32>, target: f32) -> f32 {
+    level.map_or(1.0, |db| 10f32.powf((target - db) / 20.0).clamp(0.25, 4.0))
 }
 
 pub fn knob_gain(v: f32) -> f32 {
@@ -5930,7 +5946,7 @@ impl State {
                 Press::Prev => self.listen_prev(false),
                 Press::Seek(to) => {
                     if let Some(d) = self.listen_live() {
-                        let rate = self.decks[d].loaded.as_ref().map_or(0.0, |l| f64::from(l.track.rate));
+                        let rate = self.decks[d].loaded.as_ref().map_or(0.0, |l| f64::from(l.rate));
                         self.send(Command::Seek(d, (to.max(0.0) * rate).min(self.decks[d].length())));
                     }
                 }
@@ -5945,7 +5961,7 @@ impl State {
         let now = live.map(|(d, l)| crate::media::Now {
             title: l.entry.title.to_string(),
             artist: l.entry.artist.to_string(),
-            length: l.track.frames.len() as f64 / f64::from(l.track.rate.max(1)),
+            length: l.frames as f64 / f64::from(l.rate.max(1)),
             at: self.decks[d].seconds(self.telemetry.decks[d].position).max(0.0),
             playing: self.telemetry.decks[d].playing,
             art: None,
@@ -6350,7 +6366,7 @@ impl State {
         let fresh = self.decks[other]
             .loaded
             .as_ref()
-            .is_some_and(|l| self.telemetry.decks[other].position + 1.0 < l.track.frames.len() as f64);
+            .is_some_and(|l| self.telemetry.decks[other].position + 1.0 < l.frames as f64);
         if !fresh || self.decks[other].loading {
             let mut a = self.auto.take().unwrap_or_else(|| Auto::new(false));
             if !self.decks[other].loading
@@ -6923,11 +6939,14 @@ mod tests {
                 })
                 .collect();
         }
-        let t = Arc::new(t);
         for deck in &mut s.decks[..2] {
             deck.loaded = Some(Loaded {
                 entry: crate::library::file(track.clone(), "Give Me the Same", "HILA", ""),
-                track: t.clone(),
+                frames: t.frames.len(),
+                rate: t.rate,
+                level: None,
+                sounding: (0, t.frames.len()),
+                sound: None,
                 overview: peaks(&t, OVERVIEW, 0),
                 detail: bands(&t, DETAIL_FRAMES),
                 grid: sugar_analysis::grid(t.rate, &t.frames),

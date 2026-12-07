@@ -3,8 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sugar_engine::Track;
-
 /// Silence shorter than this at a track's end is left alone.
 const QUIET_SECONDS: f64 = 1.0;
 /// Below this a frame counts as silent, about 50 dB down.
@@ -77,17 +75,21 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-/// The parts of `track` to skip, in seconds and in order. Only tracks with marks kept beside them have any, so the DJ's
-/// own files are never skipped through.
-pub fn find(path: &Path, track: &Track) -> Vec<(f64, f64)> {
+/// Where a track's sound begins and ends, in frames: the first frame that is not quiet and the one after the last.
+pub fn sounding(frames: &[[f32; 2]]) -> (usize, usize) {
+    let loud = |f: &[f32; 2]| f[0].abs() > QUIET || f[1].abs() > QUIET;
+    let first = frames.iter().position(loud).unwrap_or(frames.len());
+    (first, frames.iter().rposition(loud).map_or(0, |n| n + 1))
+}
+
+/// The parts to skip of the track at `path`, of `len` frames that sound within `sounding`, in seconds and in order.
+/// Only tracks with marks kept beside them have any, so the DJ's own files are never skipped through.
+pub fn find(path: &Path, rate: u32, len: usize, (first, last): (usize, usize)) -> Vec<(f64, f64)> {
     if !file(path).is_file() {
         return Vec::new();
     }
     let mut parts = marked(path);
-    let (rate, len) = (f64::from(track.rate.max(1)), track.frames.len());
-    let loud = |f: &[f32; 2]| f[0].abs() > QUIET || f[1].abs() > QUIET;
-    let first = track.frames.iter().position(loud).unwrap_or(len);
-    let last = track.frames.iter().rposition(loud).map_or(0, |n| n + 1);
+    let rate = f64::from(rate.max(1));
     if first as f64 / rate >= QUIET_SECONDS {
         parts.push((0.0, first as f64 / rate));
     }
@@ -130,10 +132,10 @@ mod tests {
         let path = dir.join("track.m4a");
         let mut frames = vec![[0.0f32; 2]; 1000];
         frames[200..700].fill([0.5, 0.5]);
-        let track = Track::new(100, frames.into_boxed_slice());
-        assert!(find(&path, &track).is_empty(), "a track nobody marked is left whole");
+        let sound = sounding(&frames);
+        assert!(find(&path, 100, 1000, sound).is_empty(), "a track nobody marked is left whole");
         save(&path, &[(3.0, 4.0), (4.0, 5.5)]);
-        let parts = find(&path, &track);
+        let parts = find(&path, 100, 1000, sound);
         assert_eq!(parts, vec![(0.0, 2.0), (3.0, 4.0), (4.0, 5.5), (7.0, 10.0)]);
         assert_eq!(past(&parts, 0.5), Some(2.0));
         assert_eq!(past(&parts, 3.2), Some(5.5));
