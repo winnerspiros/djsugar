@@ -648,6 +648,8 @@ PioneerDDJFLX4.init = function() {
 
     // Smart Fader follows the crossfader while it is on
     engine.makeConnection("[Master]", "crossfader", PioneerDDJFLX4.smartFaderApply);
+    engine.makeConnection("[Channel1]", "track_loaded", PioneerDDJFLX4.smartFaderTrackLoaded);
+    engine.makeConnection("[Channel2]", "track_loaded", PioneerDDJFLX4.smartFaderTrackLoaded);
 
     // Smart CFX LED sync
     engine.makeConnection(PioneerDDJFLX4._qfxGroup(1), "enabled", PioneerDDJFLX4.smartCfxLedFromEngine);
@@ -2095,17 +2097,60 @@ PioneerDDJFLX4.smartFaderApply = function() {
     // Gains, scaled from where the LOW knobs were when Smart Fader came on.
     engine.setValue(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]"), "parameter1", sf.low[0] * g.ch1);
     engine.setValue(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]"), "parameter1", sf.low[1] * g.ch2);
-    // Tempo: from the outgoing deck's own BPM at its edge to the incoming
-    // deck's at the other, set on the leader picked when Smart Fader came on;
-    // sync carries the other deck along. The leader never changes mid-mix.
-    const lead = sf.lead;
+    // Tempo: from deck 1's tempo at the left edge to deck 2's at the right,
+    // set on the leader; sync carries the other deck along.
+    const li = sf.lead === "[Channel1]" ? 0 : 1;
     const w = (xf + 1) / 2;
     const target = sf.bpm[0] * (1 - w) + sf.bpm[1] * w;
-    const base = sf.bpm[lead === "[Channel1]" ? 0 : 1];
-    const range = engine.getValue(lead, "rateRange") * engine.getValue(lead, "rate_dir");
-    if (base > 0 && target > 0 && range !== 0) {
-        engine.setValue(lead, "rate", Math.max(-1, Math.min(1, (target / base - 1) / range)));
+    const range = engine.getValue(sf.lead, "rateRange") * engine.getValue(sf.lead, "rate_dir");
+    if (sf.base[li] > 0 && target > 0 && range !== 0) {
+        engine.setValue(sf.lead, "rate", Math.max(-1, Math.min(1, (target / sf.base[li] - 1) / range)));
     }
+};
+
+// Makes a deck the Smart Fader's tempo leader, its tempo range widened when
+// the two decks are further apart than it reaches.
+PioneerDDJFLX4._smartFaderLead = function(lead) {
+    const sf = PioneerDDJFLX4._smartFader;
+    const decks = ["[Channel1]", "[Channel2]"];
+    const li = decks.indexOf(lead);
+    sf.lead = lead;
+    const need = sf.base[li] > 0
+        ? Math.max(Math.abs(sf.bpm[0] / sf.base[li] - 1), Math.abs(sf.bpm[1] / sf.base[li] - 1))
+        : 0;
+    // Keep the leader's speed while its range changes.
+    const speed = engine.getValue(lead, "rate") * engine.getValue(lead, "rateRange");
+    const wide = need > sf.range[li] ? ([0.16, 0.5, 0.9].find(function(r) { return r >= need; }) || 0.9) : sf.range[li];
+    engine.setValue(lead, "rateRange", wide);
+    engine.setValue(lead, "rate", Math.max(-1, Math.min(1, speed / wide)));
+    engine.setValue(lead, "sync_enabled", 1);
+    engine.setValue(lead, "sync_leader", 2);
+    engine.setValue(decks[1 - li], "sync_enabled", 1);
+};
+
+// A track loaded while Smart Fader is on: the other deck leads from here on
+// and keeps the tempo it plays at now; the new track's own tempo is where the
+// crossfader's other edge goes.
+PioneerDDJFLX4.smartFaderTrackLoaded = function(value, group) {
+    const sf = PioneerDDJFLX4._smartFader;
+    if (!sf.enabled || value !== 1) { return; }
+    const decks = ["[Channel1]", "[Channel2]"];
+    const i = decks.indexOf(group);
+    if (i < 0) { return; }
+    const other = decks[1 - i];
+    sf.base[i] = PioneerDDJFLX4._baseBpm(group);
+    sf.base[1 - i] = PioneerDDJFLX4._baseBpm(other);
+    // The playing deck's edge is the tempo it plays at now; the new track's, its own.
+    sf.bpm[i] = sf.base[i];
+    sf.bpm[1 - i] = engine.getValue(other, "bpm");
+    // The loaded deck gives up the lead: its own range back.
+    if (sf.lead === group) {
+        const speed = engine.getValue(group, "rate") * engine.getValue(group, "rateRange");
+        engine.setValue(group, "rateRange", sf.range[i]);
+        engine.setValue(group, "rate", Math.max(-1, Math.min(1, speed / sf.range[i])));
+        engine.setValue(group, "sync_leader", 0);
+    }
+    PioneerDDJFLX4._smartFaderLead(other);
 };
 
 PioneerDDJFLX4.smartFaderPress = function(_ch, _control, value, _status, _group) {
@@ -2116,38 +2161,28 @@ PioneerDDJFLX4.smartFaderPress = function(_ch, _control, value, _status, _group)
     const eq = decks.map(PioneerDDJFLX4._eqGroupFromChannelGroup);
     if (on) {
         sf.low = eq.map(function(g) { return engine.getValue(g, "parameter1"); });
-        sf.bpm = decks.map(PioneerDDJFLX4._baseBpm);
+        // Each deck's own tempo (its fader at 0%): the crossfader goes from one to the other.
+        sf.base = decks.map(PioneerDDJFLX4._baseBpm);
+        sf.bpm = sf.base.slice();
         sf.rate = decks.map(function(d) { return engine.getValue(d, "rate"); });
+        sf.range = decks.map(function(d) { return engine.getValue(d, "rateRange"); });
         sf.sync = decks.map(function(d) { return engine.getValue(d, "sync_enabled"); });
         sf.leader = decks.map(function(d) { return engine.getValue(d, "sync_leader"); });
         // The leader is the deck the crossfader favours now: the one being mixed out of.
-        sf.lead = engine.getValue("[Master]", "crossfader") <= 0 ? decks[0] : decks[1];
-        const other = sf.lead === decks[0] ? decks[1] : decks[0];
-        // The leader's tempo range is widened when the decks are further apart than it reaches.
-        sf.range = engine.getValue(sf.lead, "rateRange");
-        const li = sf.lead === decks[0] ? 0 : 1;
-        const need = sf.bpm[li] > 0 ? Math.abs(sf.bpm[1 - li] / sf.bpm[li] - 1) : 0;
-        if (need > sf.range) {
-            const wide = [0.16, 0.5, 0.9].find(function(r) { return r >= need; });
-            engine.setValue(sf.lead, "rateRange", wide || 0.9);
-        }
-        engine.setValue(sf.lead, "sync_enabled", 1);
-        engine.setValue(sf.lead, "sync_leader", 2);
-        engine.setValue(other, "sync_enabled", 1);
+        PioneerDDJFLX4._smartFaderLead(engine.getValue("[Master]", "crossfader") <= 0 ? decks[0] : decks[1]);
         sf.enabled = true;
         PioneerDDJFLX4.smartFaderApply();
     } else {
         sf.enabled = false;
-        // Back to how the mixer was: LOW knobs, sync and leader as they were.
+        // Back to how the mixer was: LOW knobs, ranges, sync and leader as they were.
         // The deck heard now keeps its tempo; the silent one gets its own back.
         // The tempo faders pick up again once moved past their deck's tempo.
         const xf = engine.getValue("[Master]", "crossfader");
         const heard = xf <= 0 ? 0 : 1;
-        // The leader's own range back, its speed kept as near as that range allows.
-        const speed = engine.getValue(sf.lead, "rate") * engine.getValue(sf.lead, "rateRange");
-        engine.setValue(sf.lead, "rateRange", sf.range);
-        engine.setValue(sf.lead, "rate", Math.max(-1, Math.min(1, speed / sf.range)));
         decks.forEach(function(d, i) {
+            const speed = engine.getValue(d, "rate") * engine.getValue(d, "rateRange");
+            engine.setValue(d, "rateRange", sf.range[i]);
+            engine.setValue(d, "rate", Math.max(-1, Math.min(1, speed / sf.range[i])));
             engine.setValue(eq[i], "parameter1", sf.low[i]);
             engine.setValue(d, "sync_leader", sf.leader[i]);
             engine.setValue(d, "sync_enabled", sf.sync[i]);
@@ -3082,7 +3117,6 @@ PioneerDDJFLX4._setBeatloopPadsLit = function(status, on) {
 // Sampler mode
 //
 
-// LED off if not loaded, solid if loaded+stopped, blink if playing
 // The pad note of a sampler: [status, data1].
 PioneerDDJFLX4._samplerPadNote = function(group) {
     const m = group.match(script.samplerRegEx);
@@ -3291,12 +3325,10 @@ PioneerDDJFLX4.startSamplerBlink = function(channel, control, group) {
         const isPlaying = engine.getValue(group, "play") === 1;
 
         if (!isPlaying) {
-            // kill timer
+            // The sound ended: the pad goes dark again.
             PioneerDDJFLX4.stopSamplerBlink(channel, control);
-            // set the pad LED to ON
-            midi.sendShortMsg(channel, control, 0x7f);
-            // set the pad LED to ON while SHIFT is pressed
-            midi.sendShortMsg((channel+1), control, 0x7f);
+            midi.sendShortMsg(channel, control, 0x00);
+            midi.sendShortMsg((channel+1), control, 0x00);
         }
     });
 };
