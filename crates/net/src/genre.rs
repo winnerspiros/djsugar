@@ -97,20 +97,26 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
     }
     let artist = artist.trim();
     // Only answers about this artist count: a search gives near names when it has nothing better.
-    let q = encode(&format!("{artist} {title}"));
-    if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=5"))
-        && let Some(r) = v["results"].as_array().into_iter().flatten().find(|r| same(r["artistName"].as_str(), artist))
-    {
-        said.add(r["primaryGenreName"].as_str().unwrap_or_default(), 2.5);
-    }
+    // Deezer first: its search is shared with the preview, and an album's genres are remembered.
+    let mut deezer = false;
     if let Some(v) = crate::preview::search(artist, title)
         && let Some(hit) =
             v["data"].as_array().into_iter().flatten().find(|h| same(h["artist"]["name"].as_str(), artist))
         && let Some(album) = hit["album"]["id"].as_u64()
-        && let Ok(a) = get(&format!("https://api.deezer.com/album/{album}"))
     {
-        for g in a["genres"]["data"].as_array().into_iter().flatten() {
-            said.add(g["name"].as_str().unwrap_or_default(), 1.2);
+        for g in album_genres(album) {
+            said.add(&g, 1.2);
+            deezer = true;
+        }
+    }
+    // Apple Music only when needed: always for the library, for a list's quick guess when Deezer had nothing.
+    if !quick || !deezer {
+        let q = encode(&format!("{artist} {title}"));
+        if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=5"))
+            && let Some(r) =
+                v["results"].as_array().into_iter().flatten().find(|r| same(r["artistName"].as_str(), artist))
+        {
+            said.add(r["primaryGenreName"].as_str().unwrap_or_default(), 2.5);
         }
     }
     // Audiomack files each song under one genre, and knows many no other source does.
@@ -139,6 +145,25 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
         said.add("greek", 2.0);
     }
     judge(&said)
+}
+
+/// A Deezer album's genres, asked once per album: the songs of one album share them.
+fn album_genres(album: u64) -> Vec<String> {
+    use std::collections::HashMap;
+    static KNOWN: Mutex<Option<HashMap<u64, Vec<String>>>> = Mutex::new(None);
+    if let Some(g) = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&album)
+    {
+        return g.clone();
+    }
+    let Ok(a) = get(&format!("https://api.deezer.com/album/{album}")) else { return Vec::new() };
+    let g: Vec<String> = a["genres"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["name"].as_str().map(str::to_owned))
+        .collect();
+    KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(album, g.clone());
+    g
 }
 
 /// The family the words lean to most, when any names one.

@@ -166,6 +166,8 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         artist.split([',', '&']).next().unwrap_or(&artist).split(" x ").next().unwrap_or(&artist).trim().to_owned();
     let (artist, title) = (lead.as_str(), title.as_str());
     // The tempo and the genre are asked of different places, at once; the tempo is shown as soon as it is in.
+    // Both start from one Deezer search: asked once, before they part.
+    let _ = sugar_net::preview::search(artist, title);
     let (about, heard, genre) = std::thread::scope(|s| {
         let genre = s.spawn(|| sugar_net::genre::quick(artist, title, &[]).map(|g| g.style));
         let about = crate::spotify::about(artist, title);
