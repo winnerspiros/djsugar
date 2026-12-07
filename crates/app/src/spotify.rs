@@ -174,6 +174,13 @@ pub fn words(artist: &str, title: &str, seconds: f64) -> Option<String> {
     djsugar_spotify::lyrics(dir, &same.id).ok().flatten()
 }
 
+/// What Spotify knows of a song by name: its artist's genres, its tempo and key. None without an account or
+/// a match.
+pub fn about(artist: &str, title: &str) -> Option<djsugar_spotify::About> {
+    let dir = ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d))?;
+    djsugar_spotify::about(dir, artist, title).ok().flatten()
+}
+
 /// The track as a file in `cache`. Spotify gives the name and the lyrics; the sound is its match on YouTube,
 /// looked for once and remembered.
 pub fn fetch(

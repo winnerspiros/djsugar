@@ -2968,9 +2968,21 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         let left = pic.x + pic.w + 10.0;
         let tw = list.x + list.w - 2.0 * (bw + 6.0) - 90.0 - left;
         p.text_in(left, y + 18.0, tw, Style::new(12.5, Weight::Semibold, TEXT), &title);
-        p.text_in(left, y + 34.0, tw, ARTIST, &artist);
+        let (est, genre) = crate::estimate::label(&artist, &title);
+        let by = match genre {
+            Some(g) => format!("{artist} · {g}"),
+            None => artist.clone(),
+        };
+        p.text_in(left, y + 34.0, tw, ARTIST, &by);
         let t = if secs > 0 { mmss(secs as f32) } else { String::new() };
-        p.text(list.x + list.w - 2.0 * (bw + 6.0) - 12.0 - p.text_width(ARTIST, &t), y + 26.0, ARTIST, &t);
+        let right = list.x + list.w - 2.0 * (bw + 6.0) - 12.0;
+        // The tempo and key guessed before it is got, over its length.
+        if est.is_empty() {
+            p.text(right - p.text_width(ARTIST, &t), y + 26.0, ARTIST, &t);
+        } else {
+            p.text(right - p.text_width(ARTIST, &est), y + 18.0, ARTIST, &est);
+            p.text(right - p.text_width(ARTIST, &t), y + 34.0, ARTIST, &t);
+        }
         if s.hub.hits[i].id.starts_with(crate::spotify::LIST) {
             let b = Rect::new(list.x + list.w - (bw + 6.0), y + 7.0, bw, HUB_ROW - 14.0);
             button(p, s, b, "OPEN", false, green, Target::HubOpen(i));

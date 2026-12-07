@@ -1,0 +1,146 @@
+//! A song's tempo and key guessed before it is got: Spotify's own measure when an account is signed in, else
+//! the song's 30-second preview from Deezer measured as a loaded track is. Asked one at a time on a thread of
+//! its own and remembered; shown as "~128 · Am" until the song itself is analysed.
+
+use std::collections::HashMap;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// A guess: the tempo, and the key's name when one was heard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guess {
+    /// 0 when no tempo could be found.
+    pub bpm: f32,
+    pub key: Option<String>,
+    /// The style, as the library files songs under ("Greek Drill").
+    pub genre: Option<String>,
+}
+
+/// Each song asked: guessed (perhaps to nothing), or still waiting.
+type Known = Mutex<HashMap<String, Option<Option<Guess>>>>;
+
+fn known() -> &'static Known {
+    static K: OnceLock<Known> = OnceLock::new();
+    K.get_or_init(Default::default)
+}
+
+/// Songs waiting to be guessed, the last asked last: the rows on screen now are the ones asked last.
+struct Waiting {
+    asks: Mutex<Vec<(String, String, String, Instant)>>,
+    wake: Condvar,
+}
+
+/// How long a row may be off screen before its ask is dropped: scrolled past, it is not wanted yet.
+const STALE: Duration = Duration::from_secs(2);
+/// Guessed at once: the network waits far more than the measuring, which is a few milliseconds.
+const WORKERS: usize = 3;
+
+fn waiting() -> &'static Waiting {
+    static W: OnceLock<Waiting> = OnceLock::new();
+    W.get_or_init(|| {
+        for n in 0..WORKERS {
+            let _ = std::thread::Builder::new().name(format!("estimate-{n}")).spawn(work);
+        }
+        Waiting { asks: Mutex::new(Vec::new()), wake: Condvar::new() }
+    })
+}
+
+fn work() {
+    let w = waiting();
+    loop {
+        let (key, artist, title) = {
+            let mut asks = w.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                // Those scrolled past are forgotten, to be asked again if they come back.
+                let mut k = known().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                asks.retain(|a| {
+                    let keep = a.3.elapsed() < STALE;
+                    if !keep {
+                        k.remove(&a.0);
+                    }
+                    keep
+                });
+                drop(k);
+                if let Some(a) = asks.pop() {
+                    break (a.0, a.1, a.2);
+                }
+                asks = w.wake.wait(asks).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let g = measure(&artist, &title);
+        known().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Some(g));
+    }
+}
+
+fn name(artist: &str, title: &str) -> String {
+    format!("{}\u{1f}{}", artist.trim().to_lowercase(), title.trim().to_lowercase())
+}
+
+const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+fn measure(artist: &str, title: &str) -> Option<Guess> {
+    let about = crate::spotify::about(artist, title);
+    let known = about.as_ref().map(|a| a.genres.clone()).unwrap_or_default();
+    let genre = sugar_net::genre::quick(artist, title, &known).map(|g| g.style);
+    if let Some(a) = about.filter(|a| a.bpm > 0.0) {
+        let key = usize::try_from(a.key)
+            .ok()
+            .and_then(|k| NOTES.get(k))
+            .map(|n| format!("{n}{}", if a.minor { "m" } else { "" }));
+        return Some(Guess { bpm: a.bpm, key, genre });
+    }
+    let heard = sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok());
+    let bpm = heard.as_ref().and_then(|t| sugar_analysis::grid(t.rate, &t.frames)).map_or(0.0, |g| g.bpm as f32);
+    let key = heard.as_ref().and_then(|t| sugar_analysis::key(t.rate, &t.frames)).map(sugar_analysis::Key::name);
+    (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
+}
+
+/// The guess for `title` by `artist`, asked for if not yet: None until it is in, or when none could be made.
+/// Asked again while shown, it stays wanted.
+pub fn guess(artist: &str, title: &str) -> Option<Guess> {
+    let n = name(artist, title);
+    let mut k = known().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match k.get(&n) {
+        Some(Some(g)) => g.clone(),
+        Some(None) => {
+            drop(k);
+            let mut asks = waiting().asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(i) = asks.iter().position(|a| a.0 == n) {
+                let mut a = asks.remove(i);
+                a.3 = Instant::now();
+                asks.push(a);
+            }
+            None
+        }
+        None => {
+            k.insert(n.clone(), None);
+            drop(k);
+            let w = waiting();
+            w.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((
+                n,
+                artist.into(),
+                title.into(),
+                Instant::now(),
+            ));
+            w.wake.notify_one();
+            None
+        }
+    }
+}
+
+/// Whether any song asked for is still being guessed: the screen is drawn again when it is in.
+pub fn pending() -> bool {
+    known().lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(Option::is_none)
+}
+
+/// The guess as shown: "~128 · Am", or nothing; and the genre.
+pub fn label(artist: &str, title: &str) -> (String, Option<String>) {
+    let Some(g) = guess(artist, title) else { return (String::new(), None) };
+    let tempo = match (g.bpm > 0.0, g.key) {
+        (true, Some(k)) => format!("~{:.0} · {k}", g.bpm),
+        (true, None) => format!("~{:.0}", g.bpm),
+        (false, Some(k)) => format!("~{k}"),
+        (false, None) => String::new(),
+    };
+    (tempo, g.genre)
+}

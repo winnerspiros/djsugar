@@ -1593,6 +1593,7 @@ impl State {
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE)
             || self.toast.as_ref().is_some_and(|t| t.1.elapsed() < TOAST)
             || self.hub.busy()
+            || crate::estimate::pending()
             || self.hearing.is_some()
             || crate::models::getting().is_some()
             || self.settling()
@@ -6187,7 +6188,8 @@ impl State {
         let tx = self.jobs.0.clone();
         let _ = std::thread::Builder::new().name("genres".into()).spawn(move || {
             for (key, artist, title) in asks {
-                let g = sugar_net::genre::find(&artist, &title);
+                let known = crate::spotify::about(&artist, &title).map(|a| a.genres).unwrap_or_default();
+                let g = sugar_net::genre::find_with(&artist, &title, &known);
                 if tx.send((Job::Genre(key, g), None)).is_err() {
                     return;
                 }

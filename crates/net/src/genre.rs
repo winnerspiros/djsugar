@@ -63,9 +63,28 @@ impl Said {
 
 /// Finds the genre of `title` by `artist`; nothing when no source knows either.
 pub fn find(artist: &str, title: &str) -> Option<Genre> {
+    find_with(artist, title, &[])
+}
+
+/// As [`find`], with genres already known of the artist (Spotify's, fine-grained: "greek drill") weighed
+/// above the rest.
+pub fn find_with(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
+    weigh(artist, title, known, false)
+}
+
+/// As [`find_with`], quick enough for a list being scrolled: one ask of Deezer and one of Apple Music at once,
+/// not MusicBrainz's one a second nor Audiomack's.
+pub fn quick(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
+    weigh(artist, title, known, true)
+}
+
+fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Genre> {
     let mut said = Said::default();
+    for g in known {
+        said.add(g, 3.0);
+    }
     let artist = artist.trim();
-    if !artist.is_empty() {
+    if !artist.is_empty() && !quick {
         let q = format!("https://musicbrainz.org/ws/2/artist?query=artist:%22{}%22&fmt=json&limit=1", encode(artist));
         if let Ok(v) = musicbrainz(&q)
             && let Some(a) = v["artists"].get(0)
@@ -103,7 +122,7 @@ pub fn find(artist: &str, title: &str) -> Option<Genre> {
         }
     }
     // Audiomack files each song under one genre, and knows many no other source does.
-    if let Ok(Some(genre)) = crate::audiomack::Audiomack::default().genre(artist, title) {
+    if !quick && let Ok(Some(genre)) = crate::audiomack::Audiomack::default().genre(artist, title) {
         said.add(&genre.replace('-', " "), 1.5);
     }
     // A remix names its style in brackets: "(Tech House Remix)"; the rest of a title says nothing of genre.

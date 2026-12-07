@@ -453,6 +453,73 @@ pub fn lyrics(dir: &Path, track: &str) -> Result<Option<String>, String> {
     })
 }
 
+/// What Spotify knows of a song found by `artist` and `title`: its artist's genres, and the tempo and key it
+/// measured (`key` a pitch class from C, -1 unknown). Asked of the Web API with the session's own token.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub genres: Vec<String>,
+    pub bpm: f32,
+    pub key: i32,
+    pub minor: bool,
+}
+
+/// Looks `title` by `artist` up on Spotify: [`About`] it, or None when no song of that artist is found.
+/// Blocks until done.
+pub fn about(dir: &Path, artist: &str, title: &str) -> Result<Option<About>, String> {
+    let (dir, artist, title) = (dir.to_path_buf(), artist.to_owned(), title.to_owned());
+    guarded(move || async move {
+        let session = session(&dir).await?;
+        let token = session.login5().auth_token().await.map_err(|e| format!("Token: {e}"))?.access_token;
+        let get = |url: String| {
+            let (session, token) = (session.clone(), token.clone());
+            async move {
+                let req = http::Request::get(url)
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(bytes::Bytes::new())
+                    .map_err(|e| e.to_string())?;
+                let body = session.http_client().request_body(req).await.map_err(|e| e.to_string())?;
+                serde_json::from_slice::<serde_json::Value>(&body).map_err(|e| e.to_string())
+            }
+        };
+        let q: String = format!("artist:{artist} track:{title}")
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect();
+        let found = get(format!("https://api.spotify.com/v1/search?type=track&limit=5&q={q}")).await?;
+        let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let want = bare(&artist);
+        let Some(track) = found["tracks"]["items"].as_array().into_iter().flatten().find(|t| {
+            t["artists"].as_array().into_iter().flatten().any(|a| {
+                let n = bare(a["name"].as_str().unwrap_or_default());
+                !n.is_empty() && (want.contains(&n) || n.contains(&want))
+            })
+        }) else {
+            return Ok(None);
+        };
+        let mut about = About { key: -1, ..About::default() };
+        if let Some(id) = track["artists"][0]["id"].as_str() {
+            if let Ok(a) = get(format!("https://api.spotify.com/v1/artists/{id}")).await {
+                about.genres = a["genres"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|g| g.as_str().map(str::to_owned))
+                    .collect();
+            }
+        }
+        if let Some(id) = track["id"].as_str() {
+            if let Ok(f) = get(format!("https://api.spotify.com/v1/audio-features/{id}")).await {
+                if let Some(bpm) = f["tempo"].as_f64() {
+                    about.bpm = bpm as f32;
+                    about.key = f["key"].as_i64().unwrap_or(-1) as i32;
+                    about.minor = f["mode"].as_i64() == Some(0);
+                }
+            }
+        }
+        Ok(Some(about))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

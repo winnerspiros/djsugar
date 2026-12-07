@@ -26,6 +26,7 @@ pub mod mixcloud;
 pub mod netease;
 pub mod pages;
 pub mod panik;
+pub mod preview;
 pub mod qq;
 pub mod said;
 pub mod soundcloud;

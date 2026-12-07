@@ -4,6 +4,7 @@ mod classic;
 mod controllers;
 mod count;
 mod edit;
+mod estimate;
 mod hub;
 mod library;
 mod listen;
