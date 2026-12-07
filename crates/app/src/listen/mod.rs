@@ -948,22 +948,22 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     touch(s, r, Target::ListenOpen);
     let c = Rect::new(r.x + 8.0, r.y + 8.0, r.h - 16.0, r.h - 16.0);
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
-    let (title, artist, gone) = match loaded {
+    let (title, artist, gone): (&str, &str, f32) = match loaded {
         Some((d, l)) => {
             let total = l.frames as f64;
             let gone = if total > 0.0 { (s.telemetry.decks[d].position / total).clamp(0.0, 1.0) } else { 0.0 };
-            (l.entry.title.to_string(), l.entry.artist.to_string(), gone as f32)
+            (&l.entry.title, &l.entry.artist, gone as f32)
         }
-        None => ("Nothing playing".into(), "Pick a song to start".into(), 0.0),
+        None => ("Nothing playing", "Pick a song to start", 0.0),
     };
     match loaded.and_then(|(_, l)| l.art.as_ref()) {
         Some(a) => a.draw(p, c, 12.0),
-        None => blank(p, c, 12.0, &title),
+        None => blank(p, c, 12.0, title),
     }
     let tx = c.x + c.w + 13.0;
     let tw = r.x + r.w - tx - 112.0;
-    p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(15.5, Weight::Bold, TEXT), &title);
-    p.text_in(tx, r.y + r.h * 0.5 + 16.0, tw, Style::new(13.0, Weight::Regular, SOFT), &artist);
+    p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(15.5, Weight::Bold, TEXT), title);
+    p.text_in(tx, r.y + r.h * 0.5 + 16.0, tw, Style::new(13.0, Weight::Regular, SOFT), artist);
     // How far the song is, along the strip's foot.
     let line = Rect::new(r.x + 18.0, r.y + r.h - 3.5, r.w - 36.0, 2.0);
     p.rect(line.x, line.y, line.w, line.h, 1.0, fade(WHITE, 0x22));

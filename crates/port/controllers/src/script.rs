@@ -81,19 +81,20 @@ impl Script {
     /// Calls the function a `<key>` names, e.g. `XoneK2.decks[1].play.input`,
     /// with `this` bound as the expression implies.
     pub(crate) fn call_binding(&self, key: &str, args: (f64, f64, f64, f64, &str)) {
-        let mut cache = self.functions.borrow_mut();
-        let entry = cache.entry(key.to_string()).or_insert_with(|| {
+        let cached = self.functions.borrow().get(key).cloned();
+        let f = cached.unwrap_or_else(|| {
             let code = format!("(function (a1, a2, a3, a4, a5) {{ ({key})(a1, a2, a3, a4, a5); }})");
-            match self.engine.eval(&code) {
+            let made = match self.engine.eval(&code) {
                 Ok(f) => Some(f),
                 Err(e) => {
                     self.log(&format!("invalid script binding {key}: {e}"));
                     None
                 }
-            }
+            };
+            self.functions.borrow_mut().insert(key.to_string(), made.clone());
+            made
         });
-        let Some(f) = entry.clone() else { return };
-        drop(cache);
+        let Some(f) = f else { return };
         let a = [num(args.0), num(args.1), num(args.2), num(args.3), Value::Str(args.4.into())];
         if let Err(e) = self.engine.call(&f, Value::Undefined, &a) {
             self.log(&format!("{key}: {e}"));

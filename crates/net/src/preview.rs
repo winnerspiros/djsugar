@@ -6,7 +6,8 @@ use crate::soundcloud::encode;
 use std::time::Duration;
 
 /// Songs Deezer gave for what was last searched: a row among them needs no search of its own.
-static SEEDED: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+/// Each with its artist and title as [`crate::latin::bare`] reads them, worked out once.
+static SEEDED: std::sync::Mutex<Vec<(String, String, serde_json::Value)>> = std::sync::Mutex::new(Vec::new());
 
 /// Asks Deezer once for the words searched, its songs kept for the rows a search then shows.
 pub fn seed(words: &str) {
@@ -24,11 +25,17 @@ fn seed_now(words: &str) {
     else {
         return;
     };
-    let Some(v) = r.body_mut().read_to_string().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
+    let Some(mut v) =
+        r.body_mut().read_to_string().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
     else {
         return;
     };
-    let hits = v["data"].as_array().cloned().unwrap_or_default();
+    let hits = match v.get_mut("data").map(serde_json::Value::take) {
+        Some(serde_json::Value::Array(a)) => a,
+        _ => Vec::new(),
+    };
+    let bare = |v: &serde_json::Value| crate::latin::bare(v.as_str().unwrap_or_default());
+    let hits: Vec<_> = hits.into_iter().map(|h| (bare(&h["artist"]["name"]), bare(&h["title"]), h)).collect();
     let mut seeded = SEEDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if seeded.len() > 400 {
         seeded.clear();
@@ -43,14 +50,10 @@ fn seeded(artist: &str, title: &str) -> Option<serde_json::Value> {
         return None;
     }
     let seeded = SEEDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let hit = seeded.iter().find(|h| {
-        let (a, t) = (
-            crate::latin::bare(h["artist"]["name"].as_str().unwrap_or_default()),
-            crate::latin::bare(h["title"].as_str().unwrap_or_default()),
-        );
-        !a.is_empty() && !t.is_empty() && (who.contains(&a) || a.contains(&who)) && (t == song || t.starts_with(&song))
+    let hit = seeded.iter().find(|(a, t, _)| {
+        !a.is_empty() && !t.is_empty() && (who.contains(a) || a.contains(&who)) && (*t == song || t.starts_with(&song))
     })?;
-    Some(serde_json::json!({ "data": [hit] }))
+    Some(serde_json::json!({ "data": [hit.2] }))
 }
 
 /// Deezer's answer to a search for `title` by `artist`, asked once: the genre's guess and the preview's share it.

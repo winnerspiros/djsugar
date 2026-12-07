@@ -49,7 +49,8 @@ impl Pictures {
         self.frame += 1;
     }
 
-    pub fn has(&self, key: u64) -> bool {
+    #[cfg(test)]
+    fn has(&self, key: u64) -> bool {
         self.slots.iter().chain([&self.big]).any(|s| s.key == key && s.w > 0)
     }
 

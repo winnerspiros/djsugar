@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -2210,8 +2212,8 @@ fn info_lines(s: &State, i: usize) -> Vec<Line> {
         if let Some(ext) = p.extension() {
             rows.push(("Format", ext.to_string_lossy().to_uppercase()));
         }
-        if let Ok(md) = std::fs::metadata(p) {
-            rows.push(("Size", format!("{:.1} MB", md.len() as f64 / 1e6)));
+        if let Some(len) = s.file_size(i) {
+            rows.push(("Size", format!("{:.1} MB", len as f64 / 1e6)));
         }
     }
     rows.into_iter().map(|(k, v)| Line::item(v, Target::MenuBody).hint(k).enabled(false)).collect()
@@ -2349,6 +2351,8 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     let rows = ((list.h - 30.0) / row) as usize + 1;
     hit(s, Rect::new(list.x, list.y + 29.0, list.w, list.h - 29.0), Target::Library);
     let cell = Style::new(12.0, Weight::Regular, TEXT);
+    // Every number in the table is written into this one piece of text.
+    let mut num = String::new();
     for (n, &i) in s.shown.iter().skip(first).take(rows).enumerate() {
         let y = r.y + 30.0 + n as f32 * row - (s.scroll % row) + if s.streaming() { 0.0 } else { s.gap };
         if y < r.y + 29.0 || y + row > list.y + list.h {
@@ -2374,7 +2378,11 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
         for (&(col, _, f), &cx) in cols.iter().zip(&xs) {
             let w = inner * f - 8.0;
             match col {
-                C::Index => p.text(cx, base, SMALL, &(first + n + 1).to_string()),
+                C::Index => {
+                    num.clear();
+                    let _ = write!(num, "{}", first + n + 1);
+                    p.text(cx, base, SMALL, &num)
+                }
                 C::Title => p.text_in(cx, base, w, cell, &e.title),
                 C::Artist => p.text_in(
                     cx,
@@ -2383,19 +2391,26 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
                     Style { colour: GREY, ..cell },
                     if e.artist.is_empty() { &e.folder } else { &e.artist },
                 ),
-                C::Bpm => p.text(
-                    cx,
-                    base,
-                    Style { colour: if picked { TEXT } else { AMBER }, ..cell },
-                    &m.filter(|m| m.bpm > 0.0).map_or(String::new(), |m| format!("{:.1}", m.bpm)),
-                ),
+                C::Bpm => {
+                    num.clear();
+                    if let Some(m) = m.filter(|m| m.bpm > 0.0) {
+                        let _ = write!(num, "{:.1}", m.bpm);
+                    }
+                    p.text(cx, base, Style { colour: if picked { TEXT } else { AMBER }, ..cell }, &num)
+                }
                 C::Key => p.text(
                     cx,
                     base,
                     Style { colour: if picked { TEXT } else { GREEN }, ..cell },
                     &m.and_then(|m| m.key).map_or(String::new(), |k| s.settings.key(k)),
                 ),
-                C::Time => p.text(cx, base, Style { colour: GREY, ..cell }, &m.map_or(String::new(), |m| mmss(m.secs))),
+                C::Time => {
+                    num.clear();
+                    if let Some(t) = m.map(|m| m.secs.max(0.0) as u32) {
+                        let _ = write!(num, "{}:{:02}", t / 60, t % 60);
+                    }
+                    p.text(cx, base, Style { colour: GREY, ..cell }, &num)
+                }
                 C::Rating => {
                     let stars = s.store.get(&crate::state::key_of(e)).map_or(0, |v| v.rating);
                     for k in 0..5u8 {

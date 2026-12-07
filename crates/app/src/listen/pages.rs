@@ -357,9 +357,11 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
 
 /// The library's songs the words find, the best first: those whose name starts with them, then those with them
 /// in the name, then those by an artist they are in. Found again only when the words or the library change.
-fn local(s: &mut State) -> Vec<u32> {
-    let words = s.listen.words.trim().to_lowercase();
-    if s.listen.local.0 != words || s.listen.local.1 != s.entries.len() {
+fn local(s: &mut State) {
+    let typed = s.listen.words.trim();
+    // Asked by the words as typed: no copy of them is made in a frame where nothing changed.
+    if s.listen.local.0 != typed || s.listen.local.1 != s.entries.len() {
+        let (typed, words) = (typed.to_owned(), typed.to_lowercase());
         let mut found: Vec<(u8, u32)> = Vec::new();
         if !words.is_empty() {
             for (i, e) in s.entries.iter().enumerate().skip(crate::state::SAMPLES.len()) {
@@ -377,9 +379,8 @@ fn local(s: &mut State) -> Vec<u32> {
             }
         }
         found.sort();
-        s.listen.local = (words, s.entries.len(), found.into_iter().map(|f| f.1).collect());
+        s.listen.local = (typed, s.entries.len(), found.into_iter().map(|f| f.1).collect());
     }
-    s.listen.local.2.clone()
 }
 
 /// A song as a row of the search: what stands for its cover is drawn by the caller in the square returned.
@@ -425,10 +426,10 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let head = Style::new(21.0, Weight::Bold, TEXT);
     let seen = |y: f32| y + ROW > r.y + HEAD - 20.0 && y < r.y + r.h;
     let reach = |y: f32| y + ROW * 0.5 > r.y + HEAD && y + ROW * 0.5 < low;
-    let songs = local(s);
+    local(s);
     let typed = !s.listen.words.trim().is_empty();
     let mine: Vec<u32> = if typed {
-        songs.iter().copied().take(6).collect()
+        s.listen.local.2.iter().copied().take(6).collect()
     } else {
         let mut last: Vec<u32> = Vec::new();
         for &i in s.history.iter().filter(|&&i| (i as usize) < s.entries.len()) {
@@ -466,12 +467,14 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         }
     } else {
         // The artists of the songs found, each once, to see all of theirs.
-        let lead = |s: &State, i: u32| crate::library::credits(&s.entries[i as usize].artist).next().map(str::to_owned);
         let mut by: Vec<(u32, String)> = Vec::new();
-        for &i in &songs {
-            if let Some(artist) = lead(s, i).filter(|a| by.len() < 4 && !by.iter().any(|b| b.1.eq_ignore_ascii_case(a)))
-            {
-                by.push((i, artist));
+        for &i in &s.listen.local.2 {
+            if by.len() == 4 {
+                break;
+            }
+            let Some(artist) = crate::library::credits(&s.entries[i as usize].artist).next() else { continue };
+            if !by.iter().any(|b| b.1.eq_ignore_ascii_case(artist)) {
+                by.push((i, artist.to_owned()));
             }
         }
         if !by.is_empty() {
@@ -562,15 +565,17 @@ fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: boo
             s.field_from = 0;
         }
     } else {
-        let chars: Vec<char> = words.chars().collect();
-        let width = |p: &Painter, a: usize, b: usize| p.text_width(st, &chars[a..b].iter().collect::<String>());
+        // Where each letter starts in the words, and where they end: pieces are measured where they stand.
+        let offs: Vec<usize> = words.char_indices().map(|(b, _)| b).chain([words.len()]).collect();
+        let count = offs.len() - 1;
+        let width = |p: &Painter, a: usize, b: usize| p.text_width(st, &words[offs[a]..offs[b]]);
         // As much as fits, from far enough along that the caret is in sight.
-        let at = if on { s.caret.at.min(chars.len()) } else { chars.len() };
+        let at = if on { s.caret.at.min(count) } else { count };
         let mut from = 0;
         while from < at && width(p, from, at) > room {
             from += 1;
         }
-        let mut to = chars.len();
+        let mut to = count;
         while to > at && width(p, from, to) > room {
             to -= 1;
         }
@@ -584,7 +589,7 @@ fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: boo
                 p.rect(xs[at - from] - 1.0, field.y + r - 10.0, 2.0, 20.0, 1.0, pal.lit);
             }
         }
-        p.text(tx, base, st, &chars[from..to].iter().collect::<String>());
+        p.text(tx, base, st, &words[offs[from]..offs[to]]);
         if on {
             s.field_xs = xs;
             s.field_from = from;

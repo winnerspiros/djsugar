@@ -350,6 +350,8 @@ struct Scratch {
     /// How far apart the twins may drift (speed, multiples of normal)
     /// before the quick one leads: [`SCRATCH_TRUST`] times its wobble.
     trust: f64,
+    /// The deck's play, track_loaded and scratch2, and the switches and shift they were found under.
+    controls: Option<(RouteState, [ControlHandle; 3])>,
 }
 
 struct Watch {
@@ -1073,6 +1075,14 @@ impl Host {
             return;
         }
         self.scratch_tick += Duration::from_secs_f64(ticks as f64 * SCRATCH_DT);
+        // Found again only once a deck switch or the shift moved, not at every step.
+        let route = self.route_state();
+        for d in 1..=MAX_DECKS {
+            if self.scratch[d].active && self.scratch[d].controls.as_ref().is_none_or(|(r, _)| *r != route) {
+                let found = ["play", "track_loaded", "scratch2"].map(|k| self.control(d, k));
+                self.scratch[d].controls = Some((route, found));
+            }
+        }
         // After a stall, catch up a little but don't spin for long.
         for _ in 0..ticks.min(50) {
             for d in 1..=MAX_DECKS {
@@ -1084,8 +1094,9 @@ impl Host {
     }
 
     fn scratch_step(&mut self, d: usize, now: Instant) {
-        let playing = self.control(d, "play").get_bool();
-        let loaded = self.control(d, "track_loaded").get_bool();
+        let Some((_, [play, loaded, scratch2])) = self.scratch[d].controls.clone() else { return };
+        let playing = play.get_bool();
+        let loaded = loaded.get_bool();
         let s = &mut self.scratch[d];
         let idle = s.last_movement.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1));
         // Ramping after the wheel was let go, or a soft start: steer towards
@@ -1119,11 +1130,10 @@ impl Host {
             s.spinback = false;
             s.soft_start = false;
         }
-        let scratch2 = self.control(d, "scratch2");
         scratch2.set(rate);
         if stop {
             scratch2.set(0.0);
-            self.control(d, "play").set_bool(false);
+            play.set_bool(false);
         }
         if done {
             self.control(d, "scratch2_enable").set_bool(false);

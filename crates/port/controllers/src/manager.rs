@@ -73,7 +73,9 @@ pub struct Port {
 pub struct Controllers {
     connected: Arc<Mutex<Vec<ConnectedController>>>,
     shared: Arc<Shared>,
-    mappings: Vec<(String, PathBuf)>,
+    /// Every mapping there is, read once by whichever thread asks first: not while the app starts.
+    mappings: Arc<std::sync::OnceLock<Vec<(String, PathBuf)>>>,
+    dir: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -132,16 +134,20 @@ impl Controllers {
         let shared =
             Arc::new(Shared { choices: Mutex::new(choices), versions: Mutex::new(versions), ..Default::default() });
         let stop = Arc::new(AtomicBool::new(false));
-        let mappings = list_mappings(&mappings_dir);
+        let mappings: Arc<std::sync::OnceLock<Vec<(String, PathBuf)>>> = Arc::default();
         let thread = {
             let (connected, shared, stop) = (connected.clone(), shared.clone(), stop.clone());
-            let (dir, mappings) = (mappings_dir, mappings.clone());
+            let (dir, mappings) = (mappings_dir.clone(), mappings.clone());
             std::thread::Builder::new()
                 .name("midi-devices".into())
                 .spawn(move || watch_devices(registry, dir, mappings, connected, shared, stop))
                 .expect("spawn MIDI device thread")
         };
-        Self { connected, shared, mappings, stop, thread: Some(thread) }
+        Self { connected, shared, mappings, dir: mappings_dir, stop, thread: Some(thread) }
+    }
+
+    fn listed(&self) -> &[(String, PathBuf)] {
+        self.mappings.get_or_init(|| list_mappings(&self.dir))
     }
 
     pub fn connected(&self) -> Vec<ConnectedController> {
@@ -185,7 +191,7 @@ impl Controllers {
 
     /// Every mapping there is: its name and file name.
     pub fn mappings(&self) -> Vec<(String, String)> {
-        self.mappings
+        self.listed()
             .iter()
             .filter_map(|(name, path)| Some((name.clone(), path.file_name()?.to_string_lossy().into_owned())))
             .collect()
@@ -196,8 +202,8 @@ impl Controllers {
         if let Some(name) = self.shared.hid_ports.lock().unwrap().get(port) {
             return Some(name.clone());
         }
-        let path = match_mapping(port, &self.mappings)?;
-        self.mappings.iter().find(|(_, p)| p == path).map(|(n, _)| n.clone())
+        let path = match_mapping(port, self.listed())?;
+        self.listed().iter().find(|(_, p)| p == path).map(|(n, _)| n.clone())
     }
 
     pub fn choice(&self, port: &str) -> MappingChoice {
@@ -335,6 +341,15 @@ fn tokens(name: &str) -> Vec<String> {
 /// the mapping's name ("DDJ-FLX4" gives "Pioneer DDJ-FLX4", "XONE:K2" gives
 /// "Allen&Heath Xone K1/K2/K3"); among those, the most specific name wins.
 pub fn match_mapping<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Option<&'a Path> {
+    match_named(port, &named(mappings))
+}
+
+/// Mapping names cut into their words once (see [`tokens`]), beside their files: not again for every port looked at.
+fn named(mappings: &[(String, PathBuf)]) -> Vec<(Vec<String>, &Path)> {
+    mappings.iter().map(|(n, p)| (tokens(n), p.as_path())).collect()
+}
+
+fn match_named<'a>(port: &str, mappings: &[(Vec<String>, &'a Path)]) -> Option<&'a Path> {
     // Android names a port "<device> – <port> (#n)" and may put the maker first: the device's name is tried
     // alone, dropping leading words while a model number is left.
     match_words(port, mappings).or_else(|| {
@@ -347,19 +362,16 @@ pub fn match_mapping<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Optio
     })
 }
 
-fn match_words<'a>(port: &str, mappings: &'a [(String, PathBuf)]) -> Option<&'a Path> {
+fn match_words<'a>(port: &str, mappings: &[(Vec<String>, &'a Path)]) -> Option<&'a Path> {
     let port_tokens = tokens(port);
     if port_tokens.is_empty() {
         return None;
     }
     mappings
         .iter()
-        .filter_map(|(name, path)| {
-            let m = tokens(name);
-            port_tokens.iter().all(|t| m.contains(t)).then_some((m.len(), path))
-        })
-        .min_by_key(|(extra, _)| *extra)
-        .map(|(_, p)| p.as_path())
+        .filter(|(m, _)| port_tokens.iter().all(|t| m.contains(t)))
+        .min_by_key(|(m, _)| m.len())
+        .map(|(_, p)| *p)
 }
 
 /// Names of all MIDI mappings in `dir`.
@@ -460,25 +472,26 @@ pub(crate) fn load_mapping(path: &Path, own: Option<&Path>) -> Result<Mapping, S
 fn pick_mapping(
     port: &str,
     dir: &Path,
-    mappings: &[(String, PathBuf)],
+    mappings: &[(Vec<String>, &Path)],
     choices: &HashMap<String, MappingChoice>,
 ) -> Option<PathBuf> {
     match choices.get(&device_key(port)) {
         Some(MappingChoice::Off | MappingChoice::Instrument) => None,
         Some(MappingChoice::File(f)) if dir.join(f).is_file() => Some(dir.join(f)),
         Some(MappingChoice::Own(p)) if p.is_file() => Some(p.clone()),
-        _ => match_mapping(port, mappings).map(Path::to_path_buf),
+        _ => match_named(port, mappings).map(Path::to_path_buf),
     }
 }
 
 fn watch_devices(
     registry: Arc<ControlRegistry>,
     dir: PathBuf,
-    mappings: Vec<(String, PathBuf)>,
+    mappings: Arc<std::sync::OnceLock<Vec<(String, PathBuf)>>>,
     connected: Arc<Mutex<Vec<ConnectedController>>>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
 ) {
+    let mappings = named(mappings.get_or_init(|| list_mappings(&dir)));
     // Each look at the devices goes through Java there; attached for good, the thread is not made a Java thread anew
     // for every call (a new "Thread-N" and its garbage each time).
     #[cfg(target_os = "android")]
@@ -520,6 +533,7 @@ fn watch_devices(
             }
             for (_, k) in keyboards.drain() {
                 k.stop.store(true, Ordering::Relaxed);
+                k.thread.thread().unpark();
                 let _ = k.thread.join();
             }
             if let Ok(fresh) = MidiInput::new(CLIENT) {
@@ -541,14 +555,12 @@ fn watch_devices(
                 Some(h) => hid_ports(h.scan(&hid_vendors), &hid_mappings),
                 None => Vec::new(),
             };
-            let mut picked: Vec<(String, Option<PathBuf>)> = {
+            let picked: Vec<(String, Option<PathBuf>)> = {
                 let choices = shared.choices.lock().unwrap();
-                ports.iter().map(|p| (p.clone(), pick_mapping(p, &dir, &mappings, &choices))).collect()
+                let midi = ports.iter().map(|p| (p.clone(), pick_mapping(p, &dir, &mappings, &choices)));
+                let hid = found.iter().map(|(p, _, m)| (p.clone(), pick_hid_mapping(p, &m.1, &dir, &choices)));
+                midi.chain(hid).collect()
             };
-            {
-                let choices = shared.choices.lock().unwrap();
-                picked.extend(found.iter().map(|(p, _, m)| (p.clone(), pick_hid_mapping(p, &m.1, &dir, &choices))));
-            }
             *shared.hid_ports.lock().unwrap() = found.iter().map(|(p, _, m)| (p.clone(), m.0.clone())).collect();
             // A device unplugged may open next time it's plugged in; one waiting for the user's leave is tried again.
             shared.problems.lock().unwrap().retain(|p, why| found.iter().any(|(f, _, _)| f == p) && why != ALLOW);
@@ -651,6 +663,7 @@ fn watch_devices(
     }
     for (_, k) in keyboards.drain() {
         k.stop.store(true, Ordering::Relaxed);
+        k.thread.thread().unpark();
         let _ = k.thread.join();
     }
 }
@@ -689,6 +702,7 @@ fn follow_keyboards(
         let keep = wanted.contains(&port) && !k.thread.is_finished();
         if !keep {
             k.stop.store(true, Ordering::Relaxed);
+            k.thread.thread().unpark();
         }
         keep
     });
@@ -775,8 +789,9 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
     let Ok(_conn) = conn else {
         return;
     };
+    // Asleep until told to stop; the time limit only covers a wake that was missed.
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::park_timeout(Duration::from_secs(1));
     }
 }
 

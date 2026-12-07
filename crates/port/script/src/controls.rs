@@ -9,20 +9,31 @@ use crate::{Call, Error};
 /// `{n}` in a full name stands for the deck:
 /// `[EqualizerRack1_[Channel{n}]_Effect1],parameter3`.
 fn control(reg: &ControlRegistry, call: &Call, item: &str) -> Result<ControlHandle, Error> {
+    const DECKS: [&str; 4] = ["[Channel1]", "[Channel2]", "[Channel3]", "[Channel4]"];
+    let filled;
     let item = if item.contains("{n}") {
         let d = call.deck.ok_or_else(|| Error::new(format!("'{}' needs a deck", call.verb.name)))?;
-        item.replace("{n}", &d.to_string())
+        filled = item.replace("{n}", &d.to_string());
+        filled.as_str()
     } else {
-        item.to_string()
+        item
     };
+    let made;
     let (group, item) = match item.strip_prefix('[').and_then(|r| r.split_once("],")) {
-        Some((group, item)) => (format!("[{group}]"), item.to_string()),
+        // The group is the name up to its `]`, taken where it stands.
+        Some((group, key)) => (&item[..group.len() + 2], key),
         None => match call.deck {
-            Some(d) => (format!("[Channel{d}]"), item),
+            Some(d) => match DECKS.get((d as usize).wrapping_sub(1)) {
+                Some(g) => (*g, item),
+                None => {
+                    made = format!("[Channel{d}]");
+                    (made.as_str(), item)
+                }
+            },
             None => return Err(Error::new(format!("'{item}' needs a deck"))),
         },
     };
-    reg.get(&group, &item).ok_or_else(|| Error::new(format!("There's no control {group},{item}")))
+    reg.get(group, item).ok_or_else(|| Error::new(format!("There's no control {group},{item}")))
 }
 
 /// A level argument, or the controller's when none was written.

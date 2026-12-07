@@ -218,15 +218,18 @@ impl ScriptRows {
     }
 
     fn run(&mut self, registry: &ControlRegistry, line: &str, input: Option<f64>, steps: bool) {
-        let script = self.parsed.entry(line.to_string()).or_insert_with(|| djsugar_script::parse(line).ok()).clone();
-        let Some(script) = script else {
-            self.error(format!("can't read the row '{line}'"));
-            return;
-        };
+        if !self.parsed.contains_key(line) {
+            self.parsed.insert(line.to_string(), djsugar_script::parse(line).ok());
+        }
         let mut host =
             RowHost { registry, vars: &mut self.vars, input, steps, shown: None, colors: &[], shift: self.shift };
-        if let Err(e) = script.run(&mut host) {
-            self.error(format!("'{line}': {e}"));
+        // Run where it is kept: neither the line nor what was read of it is copied for a message.
+        let result = match &self.parsed[line] {
+            Some(script) => script.run(&mut host).map_err(|e| format!("'{line}': {e}")),
+            None => Err(format!("can't read the row '{line}'")),
+        };
+        if let Err(message) = result {
+            self.error(message);
         }
     }
 
@@ -247,7 +250,7 @@ impl ScriptRows {
         value: f64,
         now: Instant,
     ) {
-        let Some(line) = input.action.clone() else {
+        let Some(line) = input.action.as_deref() else {
             return;
         };
         let key = (status & 0x0F | 0x90, number);
@@ -256,7 +259,7 @@ impl ScriptRows {
         let continuous = !note && !input.options.has(Options::BUTTON) && input.when == When::Press;
         if continuous {
             let steps = input.options.has(Options::SELECT_KNOB);
-            self.run(registry, &line, Some(value), steps);
+            self.run(registry, line, Some(value), steps);
             return;
         }
         let pressed = opcode != 0x80 && value > 0.0;
@@ -266,10 +269,10 @@ impl ScriptRows {
                 self.held.insert(key, now);
             }
             match input.when {
-                When::Press => self.run(registry, &line, Some(value), false),
+                When::Press => self.run(registry, line, Some(value), false),
                 When::Double => {
                     if self.last_press.get(&key).is_some_and(|t| now.duration_since(*t) <= DOUBLE_PRESS) {
-                        self.run(registry, &line, Some(value), false);
+                        self.run(registry, line, Some(value), false);
                     }
                 }
                 When::Long => self.pending.push((now + LONG_PRESS, key, input.clone())),
@@ -278,8 +281,8 @@ impl ScriptRows {
         } else {
             let since = self.held.get(&key).map(|t| now.duration_since(*t));
             match input.when {
-                When::Release => self.run(registry, &line, Some(0.0), false),
-                When::Tap if since.is_some_and(|d| d < LONG_PRESS) => self.run(registry, &line, Some(0.0), false),
+                When::Release => self.run(registry, line, Some(0.0), false),
+                When::Tap if since.is_some_and(|d| d < LONG_PRESS) => self.run(registry, line, Some(0.0), false),
                 When::Long => self.pending.retain(|(_, k, i)| !(*k == key && i.action == input.action)),
                 _ => {}
             }

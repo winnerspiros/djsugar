@@ -741,10 +741,11 @@ impl Art {
 
     /// Draws it over the rectangle, handing it to the painter first if it has let go of it.
     pub fn draw(&self, p: &mut sugar_ui::Painter, r: sugar_layout::Rect, radius: f32) {
-        if !p.pictures.has(self.key) {
+        // Looked for once when the painter has it, which is nearly always.
+        if !p.picture(self.key, r.x, r.y, r.w, r.h, radius, sugar_ui::rgb(0xffffff)) {
             p.pictures.set(self.key, self.side, self.side, &self.rgba);
+            p.picture(self.key, r.x, r.y, r.w, r.h, radius, sugar_ui::rgb(0xffffff));
         }
-        p.picture(self.key, r.x, r.y, r.w, r.h, radius, sugar_ui::rgb(0xffffff));
     }
 }
 
@@ -1222,6 +1223,8 @@ pub struct State {
     lib_rev: u64,
     /// The stage counts and the folders, and the collection and marks they were made from.
     tallies: Option<Tallies>,
+    /// The size of the file last asked about: which track of which collection, and what the disk said.
+    sized: std::cell::Cell<Option<(usize, u64, Option<u64>)>>,
     pub history: Vec<u32>,
     /// Tracks put aside for later: each its key, then its title and artist.
     pub sidelist: Vec<(String, Vec<String>)>,
@@ -1465,6 +1468,7 @@ impl State {
             genres_found: 0,
             lib_rev: 0,
             tallies: None,
+            sized: std::cell::Cell::new(None),
             history: Vec::new(),
             sidelist: crate::store::load_sidelist(),
             links: crate::store::load_links(),
@@ -2878,6 +2882,21 @@ impl State {
         let from = SAMPLES.len().min(self.entries.len());
         let mix = |e: &library::Entry| matches!(&e.source, Source::File(p) if p.starts_with(&dir));
         (from..self.entries.len()).filter(|&i| mix(&self.entries[i])).map(|i| i as u32).collect()
+    }
+
+    /// How large track `i`'s file is: the disk is asked once for a track, not every frame its info is shown.
+    pub fn file_size(&self, i: usize) -> Option<u64> {
+        if let Some((at, rev, size)) = self.sized.get()
+            && (at, rev) == (i, self.lib_rev)
+        {
+            return size;
+        }
+        let size = match &self.entries.get(i)?.source {
+            Source::File(p) => std::fs::metadata(p).ok().map(|m| m.len()),
+            Source::Sample(_) => None,
+        };
+        self.sized.set(Some((i, self.lib_rev, size)));
+        size
     }
 
     /// How many tracks sit at each stage, and the folders: made again only once the collection or a mark changed.
