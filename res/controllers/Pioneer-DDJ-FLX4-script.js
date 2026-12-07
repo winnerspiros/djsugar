@@ -2091,9 +2091,18 @@ PioneerDDJFLX4._baseBpm = function(group) {
 };
 
 // Both decks' own tempos, one not known yet taking the other's.
+// The follower's is folded by octaves to the leader's, as sync plays it at
+// half or double when that is nearer: it then reaches its own tempo at its
+// edge instead of double it.
 PioneerDDJFLX4._smartFaderBases = function() {
     const b = ["[Channel1]", "[Channel2]"].map(PioneerDDJFLX4._baseBpm);
-    return [b[0] || b[1], b[1] || b[0]];
+    const base = [b[0] || b[1], b[1] || b[0]];
+    const li = PioneerDDJFLX4._smartFader.lead === "[Channel2]" ? 1 : 0;
+    if (base[li] > 0) {
+        while (base[1 - li] / base[li] > Math.SQRT2) { base[1 - li] /= 2; }
+        while (base[1 - li] / base[li] < Math.SQRT1_2) { base[1 - li] *= 2; }
+    }
+    return base;
 };
 
 PioneerDDJFLX4.smartFaderApply = function() {
