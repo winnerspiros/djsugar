@@ -648,9 +648,9 @@ PioneerDDJFLX4.init = function() {
 
     // Smart Fader follows the crossfader while it is on
     engine.makeConnection("[Master]", "crossfader", PioneerDDJFLX4.smartFaderApply);
-    // "loads" counts every load; track_loaded stays 1 when a track replaces another.
-    engine.makeConnection("[Channel1]", "loads", PioneerDDJFLX4.smartFaderTrackLoaded);
-    engine.makeConnection("[Channel2]", "loads", PioneerDDJFLX4.smartFaderTrackLoaded);
+    // A deck's own tempo changes with every load and once a stream is analysed.
+    engine.makeConnection("[Channel1]", "file_bpm", PioneerDDJFLX4.smartFaderTrackLoaded);
+    engine.makeConnection("[Channel2]", "file_bpm", PioneerDDJFLX4.smartFaderTrackLoaded);
 
     // Smart CFX LED sync
     engine.makeConnection(PioneerDDJFLX4._qfxGroup(1), "enabled", PioneerDDJFLX4.smartCfxLedFromEngine);
@@ -2084,97 +2084,61 @@ PioneerDDJFLX4.smartFaderLowGains = function(xf) {
 
 PioneerDDJFLX4._smartFader = PioneerDDJFLX4._smartFader || {enabled: false};
 
-// A deck's tempo with its tempo fader at zero.
 // A deck's own tempo, its tempo fader at 0%; 0 while not known yet.
 PioneerDDJFLX4._baseBpm = function(group) {
     return engine.getValue(group, "file_bpm");
 };
 
-// Both decks' own tempos, one not known yet taking the other's.
-// The follower's is folded by octaves to the leader's, as sync plays it at
-// half or double when that is nearer: it then reaches its own tempo at its
-// edge instead of double it.
-PioneerDDJFLX4._smartFaderBases = function() {
-    const b = ["[Channel1]", "[Channel2]"].map(PioneerDDJFLX4._baseBpm);
-    const base = [b[0] || b[1], b[1] || b[0]];
-    const li = PioneerDDJFLX4._smartFader.lead === "[Channel2]" ? 1 : 0;
-    if (base[li] > 0) {
-        while (base[1 - li] / base[li] > Math.SQRT2) { base[1 - li] /= 2; }
-        while (base[1 - li] / base[li] < Math.SQRT1_2) { base[1 - li] *= 2; }
+// Sets a deck to play at `bpm`, folded by octaves to its own tempo, its
+// range widened when the tempo is further than it reaches.
+PioneerDDJFLX4._smartFaderSet = function(group, bpm) {
+    const own = PioneerDDJFLX4._baseBpm(group);
+    if (!(own > 0) || !(bpm > 0)) { return; }
+    while (bpm / own > Math.SQRT2) { bpm /= 2; }
+    while (bpm / own < Math.SQRT1_2) { bpm *= 2; }
+    const speed = bpm / own - 1;
+    let range = engine.getValue(group, "rateRange");
+    if (Math.abs(speed) > range) {
+        range = [0.16, 0.25, 0.5, 0.9].find(function(r) { return r >= Math.abs(speed); }) || 0.9;
+        engine.setValue(group, "rateRange", range);
     }
-    return base;
+    const dir = engine.getValue(group, "rate_dir") || 1;
+    engine.setValue(group, "rate", Math.max(-1, Math.min(1, speed / (range * dir))));
 };
 
+// Smart Fader sets both decks' tempos itself, from the crossfader alone: at
+// either edge that side's deck plays at its own tempo (0%), in between both
+// play at a tempo blended from the two. Nothing else (loads, sync) moves them.
 PioneerDDJFLX4.smartFaderApply = function() {
     const sf = PioneerDDJFLX4._smartFader;
     if (!sf.enabled) { return; }
-    const xf = Math.max(-1, Math.min(1, engine.getValue("[Master]", "crossfader")));
+    let xf = Math.max(-1, Math.min(1, engine.getValue("[Master]", "crossfader")));
     const g = PioneerDDJFLX4.smartFaderLowGains(xf);
     // Gains, scaled from where the LOW knobs were when Smart Fader came on.
     engine.setValue(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel1]"), "parameter1", sf.low[0] * g.ch1);
     engine.setValue(PioneerDDJFLX4._eqGroupFromChannelGroup("[Channel2]"), "parameter1", sf.low[1] * g.ch2);
-    // Tempo: from deck 1's tempo at the left edge to deck 2's at the right,
-    // set on the leader; sync carries the other deck along.
-    // A deck whose tempo isn't known yet takes the other's.
-    const base = PioneerDDJFLX4._smartFaderBases();
-    const li = sf.lead === "[Channel1]" ? 0 : 1;
+    // The hardware's edges read a little short of the end: they count as it.
+    if (Math.abs(xf) > 0.97) { xf = Math.sign(xf); }
+    const decks = ["[Channel1]", "[Channel2]"];
+    const b = decks.map(PioneerDDJFLX4._baseBpm);
+    if (!(b[0] > 0) || !(b[1] > 0)) {
+        // One tempo not known yet: the other deck stays at its own.
+        decks.forEach(function(d, i) { if (b[i] > 0) { PioneerDDJFLX4._smartFaderSet(d, b[i]); } });
+        return;
+    }
+    // Deck 2's tempo folded to deck 1's octave, so the blend is between the
+    // tempos as heard together.
+    let b2 = b[1];
+    while (b2 / b[0] > Math.SQRT2) { b2 /= 2; }
+    while (b2 / b[0] < Math.SQRT1_2) { b2 *= 2; }
     const w = (xf + 1) / 2;
-    const target = base[0] * (1 - w) + base[1] * w;
-    PioneerDDJFLX4._smartFaderWiden();
-    const range = engine.getValue(sf.lead, "rateRange") * engine.getValue(sf.lead, "rate_dir");
-    if (base[li] > 0 && target > 0 && range !== 0) {
-        engine.setValue(sf.lead, "rate", Math.max(-1, Math.min(1, (target / base[li] - 1) / range)));
-    }
+    const target = b[0] * (1 - w) + b2 * w;
+    PioneerDDJFLX4._smartFaderSet(decks[0], target);
+    PioneerDDJFLX4._smartFaderSet(decks[1], target);
 };
 
-// Widens the leader's tempo range when the two decks' tempos are further
-// apart than it reaches, keeping its speed.
-PioneerDDJFLX4._smartFaderWiden = function() {
-    const sf = PioneerDDJFLX4._smartFader;
-    const li = sf.lead === "[Channel1]" ? 0 : 1;
-    const base = PioneerDDJFLX4._smartFaderBases();
-    if (!(base[li] > 0)) { return; }
-    const need = Math.abs(base[1 - li] / base[li] - 1);
-    const now = engine.getValue(sf.lead, "rateRange");
-    if (need <= now) { return; }
-    const wide = [0.16, 0.5, 0.9].find(function(r) { return r >= need; }) || 0.9;
-    const speed = engine.getValue(sf.lead, "rate") * now;
-    engine.setValue(sf.lead, "rateRange", wide);
-    engine.setValue(sf.lead, "rate", Math.max(-1, Math.min(1, speed / wide)));
-};
-
-// Makes a deck the Smart Fader's tempo leader.
-PioneerDDJFLX4._smartFaderLead = function(lead) {
-    const sf = PioneerDDJFLX4._smartFader;
-    const decks = ["[Channel1]", "[Channel2]"];
-    const li = decks.indexOf(lead);
-    sf.lead = lead;
-    PioneerDDJFLX4._smartFaderWiden();
-    engine.setValue(lead, "sync_enabled", 1);
-    engine.setValue(lead, "sync_leader", 2);
-    engine.setValue(decks[1 - li], "sync_enabled", 1);
-};
-
-// A track loaded while Smart Fader is on: the other deck, still playing,
-// leads from here on at its own tempo; the new track's own tempo is where the
-// crossfader's other edge goes.
-PioneerDDJFLX4.smartFaderTrackLoaded = function(value, group) {
-    const sf = PioneerDDJFLX4._smartFader;
-    if (!sf.enabled || !(value > 0)) { return; }
-    const decks = ["[Channel1]", "[Channel2]"];
-    const i = decks.indexOf(group);
-    if (i < 0) { return; }
-    const other = decks[1 - i];
-    // Smart Fader off puts the new track at its own tempo while it is silent.
-    sf.rate[i] = 0;
-    // The loaded deck gives up the lead: its own range back.
-    if (sf.lead === group) {
-        const speed = engine.getValue(group, "rate") * engine.getValue(group, "rateRange");
-        engine.setValue(group, "rateRange", sf.range[i]);
-        engine.setValue(group, "rate", Math.max(-1, Math.min(1, speed / sf.range[i])));
-        engine.setValue(group, "sync_leader", 0);
-    }
-    PioneerDDJFLX4._smartFaderLead(other);
+// A new track or its tempo coming in: tempos again from the crossfader.
+PioneerDDJFLX4.smartFaderTrackLoaded = function(_value, _group) {
     PioneerDDJFLX4.smartFaderApply();
 };
 
@@ -2189,28 +2153,21 @@ PioneerDDJFLX4.smartFaderPress = function(_ch, _control, value, _status, _group)
         sf.rate = decks.map(function(d) { return engine.getValue(d, "rate"); });
         sf.range = decks.map(function(d) { return engine.getValue(d, "rateRange"); });
         sf.sync = decks.map(function(d) { return engine.getValue(d, "sync_enabled"); });
-        sf.leader = decks.map(function(d) { return engine.getValue(d, "sync_leader"); });
-        // The leader is the deck the crossfader favours now: the one being mixed out of.
-        PioneerDDJFLX4._smartFaderLead(engine.getValue("[Master]", "crossfader") <= 0 ? decks[0] : decks[1]);
+        // Sync would fight the tempos Smart Fader sets: off while it is on.
+        decks.forEach(function(d) { engine.setValue(d, "sync_enabled", 0); });
         sf.enabled = true;
         PioneerDDJFLX4.smartFaderApply();
     } else {
         sf.enabled = false;
-        // Back to how the mixer was: LOW knobs, ranges, sync and leader as they were.
+        // Back to how the mixer was: LOW knobs, ranges and sync as they were.
         // The deck heard now keeps its tempo; the silent one gets its own back.
-        // The tempo faders pick up again once moved past their deck's tempo.
-        const xf = engine.getValue("[Master]", "crossfader");
-        const heard = xf <= 0 ? 0 : 1;
+        const heard = engine.getValue("[Master]", "crossfader") <= 0 ? 0 : 1;
         decks.forEach(function(d, i) {
             const speed = engine.getValue(d, "rate") * engine.getValue(d, "rateRange");
             engine.setValue(d, "rateRange", sf.range[i]);
-            engine.setValue(d, "rate", Math.max(-1, Math.min(1, speed / sf.range[i])));
+            engine.setValue(d, "rate", i === heard ? Math.max(-1, Math.min(1, speed / sf.range[i])) : 0);
             engine.setValue(eq[i], "parameter1", sf.low[i]);
-            engine.setValue(d, "sync_leader", sf.leader[i]);
             engine.setValue(d, "sync_enabled", sf.sync[i]);
-            if (i !== heard) {
-                engine.setValue(d, "rate", sf.rate[i]);
-            }
         });
     }
     PioneerDDJFLX4.setLed(0x96, 0x01, on);
@@ -3105,12 +3062,9 @@ PioneerDDJFLX4.tempoSliderLSB = function(channel, control, value, status, group)
     // Smart Fader sets the tempo while it is on, as rekordbox's does.
     if (PioneerDDJFLX4._smartFader.enabled) { return; }
     const fullValue = (PioneerDDJFLX4.highResMSB[group].tempoSlider << 7) + value;
-
-    engine.setValue(
-        group,
-        "rate",
-        1 - (fullValue / 0x2000)
-    );
+    const rate = 1 - (fullValue / 0x2000);
+    // The middle holds a little, as on screen, so 0% is easy to find and stays exact.
+    engine.setValue(group, "rate", Math.abs(rate) < 0.04 ? 0 : rate);
 };
 
 // ============================================================
