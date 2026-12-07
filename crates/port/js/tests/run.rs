@@ -503,3 +503,23 @@ fn return_through_finally() {
         "1"
     );
 }
+
+#[test]
+fn writing_to_an_unlisted_property_leaves_it_unlisted() {
+    let src = "var o = { a: 1 }; Object.defineProperty(o, 'x', { value: 1, writable: true, configurable: true }); \
+               o.x = 2; o.x = 3; var k = ''; for (var i in o) k += i; var out = k + Object.keys(o).join() + o.x;";
+    assert_eq!(out(src), "aa3");
+}
+
+#[test]
+fn typeof_names_and_bytes_made_from_the_host() {
+    let src = "var f = function () {}; var out = [typeof u, typeof null, typeof true, typeof 1, typeof 's', typeof f, \
+               typeof {}, typeof f === 'function'].join();";
+    assert_eq!(out(src), "undefined,object,boolean,number,string,function,object,true");
+    let e = Engine::new();
+    let b = e.bytes(&[0, 7, 255]).unwrap();
+    let f =
+        e.eval("(function (b) { return [b instanceof Uint8Array, b.length, b[0], b[2], b.slice(1).join()].join(); })");
+    let v = e.call(&f.unwrap(), Value::Undefined, &[b]).unwrap();
+    assert_eq!(e.to_string(&v).unwrap(), "true,3,0,255,7,255");
+}

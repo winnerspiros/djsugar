@@ -13,6 +13,7 @@ const PRELUDE: &str = include_str!("prelude.js");
 
 pub(crate) struct Script {
     functions: RefCell<HashMap<String, Option<Value>>>,
+    incoming: RefCell<HashMap<String, Option<(Value, Value)>>>,
     fire: Value,
     timer: Value,
     input: Value,
@@ -45,7 +46,15 @@ impl Script {
         let fire = engine.get(&hooks, "fire").map_err(err)?;
         let timer = engine.get(&hooks, "timer").map_err(err)?;
         let input = engine.get(&hooks, "input").map_err(err)?;
-        Ok(Self { functions: RefCell::new(HashMap::new()), fire, timer, input, engine, host })
+        Ok(Self {
+            functions: RefCell::new(HashMap::new()),
+            incoming: RefCell::new(HashMap::new()),
+            fire,
+            timer,
+            input,
+            engine,
+            host,
+        })
     }
 
     fn log(&self, message: &str) {
@@ -90,9 +99,34 @@ impl Script {
         }
     }
 
+    /// For a mapping's prefix, a function giving what `prefix.incomingData` is now and one giving `prefix` itself:
+    /// made once, so a report no longer has two scripts read and compiled for it.
+    fn incoming_fns(&self, prefix: &str) -> Option<(Value, Value)> {
+        if let Some(made) = self.incoming.borrow().get(prefix) {
+            return made.clone();
+        }
+        let kind = format!("(function () {{ return typeof ({prefix}.incomingData); }})");
+        let object = format!("(function () {{ return ({prefix}); }})");
+        let made = self.engine.eval(&kind).ok().zip(self.engine.eval(&object).ok());
+        self.incoming.borrow_mut().insert(prefix.to_string(), made.clone());
+        made
+    }
+
+    /// Whether `prefix.incomingData` is a function now.
+    pub(crate) fn has_incoming(&self, prefix: &str) -> bool {
+        self.incoming_fns(prefix).is_some_and(|(kind, _)| {
+            self.engine
+                .call(&kind, Value::Undefined, &[])
+                .is_ok_and(|v| matches!(v, Value::Str(s) if &*s == "function"))
+        })
+    }
+
     fn incoming(&self, prefix: &str, data: Value, len: usize) {
         let r = (|| {
-            let o = self.engine.eval(prefix)?;
+            let o = match self.incoming_fns(prefix) {
+                Some((_, object)) => self.engine.call(&object, Value::Undefined, &[])?,
+                None => self.engine.eval(prefix)?,
+            };
             let f = self.engine.get(&o, "incomingData")?;
             self.engine.call(&f, o, &[data, num(len as f64)])
         })();

@@ -60,11 +60,19 @@ pub fn set_scale(device: &str, on: bool) {
 pub(crate) fn note(key: &ConfigKey, parameter: f64, port: &str) {
     let mut p = POSITIONS.lock().unwrap();
     let p = p.get_or_insert_with(HashMap::new);
-    let changed = p.get(key).is_none_or(|old| old.parameter != parameter || old.port != port);
-    if changed {
-        p.insert(key.clone(), Position { parameter, port: port.to_string() });
-        VERSION.fetch_add(1, Ordering::Relaxed);
+    match p.get_mut(key) {
+        Some(old) if old.parameter == parameter && old.port == port => return,
+        Some(old) => {
+            old.parameter = parameter;
+            if old.port != port {
+                old.port = port.to_string();
+            }
+        }
+        None => {
+            p.insert(key.clone(), Position { parameter, port: port.to_string() });
+        }
     }
+    VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Forgets `key`'s position, if `port` noted it.

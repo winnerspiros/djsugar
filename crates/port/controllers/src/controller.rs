@@ -282,9 +282,9 @@ impl Controller {
             return;
         }
         if status == 0xF0 || msg.len() > 3 {
-            for p in self.prefixes.clone() {
-                if self.script.has_function(&format!("{p}.incomingData")) {
-                    self.script.call_incoming_data(&p, msg);
+            for p in &self.prefixes {
+                if self.script.has_incoming(p) {
+                    self.script.call_incoming_data(p, msg);
                 }
             }
             return;
@@ -292,9 +292,21 @@ impl Controller {
         let control = self.host.borrow().routed_input(status, msg.get(1).copied().unwrap_or(0));
         let value = msg.get(2).copied().unwrap_or(0);
         self.host.borrow_mut().input = Some((status, control));
-        if let Some(inputs) = self.mapping.inputs.get(&(status, control)).cloned() {
-            for input in self.rows.shown_through(&inputs) {
-                self.process(input, status, control, value);
+        let key = (status, control);
+        if let Some(slot) = self.mapping.inputs.get_mut(&key) {
+            // Lent out while they run, not copied for every message.
+            let inputs = std::mem::take(slot);
+            if inputs.iter().all(|i| i.layer.is_empty()) {
+                for input in &inputs {
+                    self.process(input, status, control, value);
+                }
+            } else {
+                for input in self.rows.shown_through(&inputs) {
+                    self.process(input, status, control, value);
+                }
+            }
+            if let Some(slot) = self.mapping.inputs.get_mut(&key) {
+                *slot = inputs;
             }
             self.rows.finish(status, control, value, Instant::now());
         }
@@ -313,9 +325,9 @@ impl Controller {
         if self.debug {
             eprintln!("{} -> {report:02X?}", self.name);
         }
-        for p in self.prefixes.clone() {
-            if self.script.has_function(&format!("{p}.incomingData")) {
-                self.script.call_incoming_report(&p, report);
+        for p in &self.prefixes {
+            if self.script.has_incoming(p) {
+                self.script.call_incoming_report(p, report);
             }
         }
     }

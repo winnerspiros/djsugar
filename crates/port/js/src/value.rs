@@ -315,11 +315,15 @@ impl Obj {
         }
         let mut props = self.props.borrow_mut();
         match props.find_atom_hinted(name, hint) {
-            Some(i) if !matches!(props.list[i].1, Prop::Accessor(..)) => {
-                props.list[i].1 = Prop::Data(value);
-                Ok(())
-            }
-            _ => Err(value),
+            Some(i) => match &mut props.list[i].1 {
+                // One that is not listed stays unlisted when written to.
+                Prop::Data(v) | Prop::Method(v) => {
+                    *v = value;
+                    Ok(())
+                }
+                Prop::Accessor(..) => Err(value),
+            },
+            None => Err(value),
         }
     }
 

@@ -1626,10 +1626,10 @@ impl<'s> Compiler<'s> {
                 Expr::Ident(n, _) => self.reader(n, true),
                 a => self.expr(a)?,
             };
+            let names = ["undefined", "object", "boolean", "number", "string", "function"].map(intern);
             return Ok(Box::new(move |rt, f| {
-                let v = a(rt, f)?;
-                let _ = rt;
-                Ok(Value::Str(v.type_of().into()))
+                let t = a(rt, f)?.type_of();
+                Ok(Value::Str(names.iter().find(|n| n.as_str() == t).map_or_else(|| t.into(), Clone::clone)))
             }));
         }
         if op == "delete" {

@@ -389,7 +389,10 @@ pub(crate) struct Host {
     input_handlers: HashMap<(u8, u8), u32>,
     timers: BTreeMap<u32, Timer>,
     next_timer: u32,
-    soft: HashMap<(String, String), Takeover>,
+    /// By group, then item: a control is looked for by its name as given.
+    soft: HashMap<String, HashMap<String, Takeover>>,
+    /// `name` as [`crate::device_key`] gives it, for Scale: worked out once.
+    device: String,
     /// The message being handled, while a controller's MIDI is: writes it
     /// makes are the hardware moving.
     pub(crate) input: Option<(u8, u8)>,
@@ -444,6 +447,7 @@ impl Host {
     pub(crate) fn new(registry: Arc<ControlRegistry>, name: String) -> Self {
         Self {
             registry,
+            device: crate::device_key(&name),
             name,
             errors: Vec::new(),
             sent: Vec::new(),
@@ -649,59 +653,59 @@ impl Host {
     }
 
     pub(crate) fn soft_has(&self, group: &str, key: &str) -> bool {
-        self.soft.contains_key(&(group.to_string(), key.to_string()))
+        self.soft.get(group).is_some_and(|g| g.contains_key(key))
     }
 
     /// Soft takeover of a write of parameter `p`: the parameter to set, or
     /// `None` when it is dropped or the control has no soft takeover.
     pub(crate) fn soft_take(&mut self, group: &str, key: &str, t: &Target, p: f64) -> Option<f64> {
         let input = self.input;
-        let publish = self.publish;
-        let scale = pickup::scale(&crate::device_key(&self.name));
         let followed = input.is_some_and(|i| self.followed.contains(&i));
-        let st = self.soft.get_mut(&(group.to_string(), key.to_string()))?;
-        let out = st.take(t.parameter(), p, scale);
+        let st = self.soft.get_mut(group)?.get_mut(key)?;
+        // Asked only of a control with pick-up: most of what a script writes has none.
+        let out = st.take(t.parameter(), p, pickup::scale(&self.device));
         if let (Some(i), Target::Control(h)) = (input, t) {
             st.source = Some(i);
-            let k = h.key().clone();
-            if publish && !followed {
-                if let Some(old) = st.moved.as_ref().filter(|old| **old != k) {
+            let k = h.key();
+            if self.publish && !followed {
+                if let Some(old) = st.moved.as_ref().filter(|old| *old != k) {
                     pickup::forget(old, &self.name);
                 }
-                pickup::note(&k, p, &self.name);
+                pickup::note(k, p, &self.name);
             }
-            st.moved = Some(k);
+            if st.moved.as_ref() != Some(k) {
+                st.moved = Some(k.clone());
+            }
         }
         out
     }
 
     pub(crate) fn soft_takeover(&mut self, group: &str, key: &str, enable: bool) {
-        let k = (group.to_string(), key.to_string());
         if !enable {
-            if let Some(old) = self.soft.remove(&k).and_then(|st| st.moved) {
+            if let Some(old) = self.soft.get_mut(group).and_then(|g| g.remove(key)).and_then(|st| st.moved) {
                 pickup::forget(&old, &self.name);
             }
             return;
         }
-        if self.soft.contains_key(&k) {
+        if self.soft_has(group, key) {
             return;
         }
         let t = self.resolve(group, key);
         if let Target::Control(h) = &t {
             if t.is_potmeter() && !pickup::always_jumps(h.key()) {
-                self.soft.insert(k, Takeover::new());
+                self.soft.entry(group.to_string()).or_default().insert(key.to_string(), Takeover::new());
             }
         }
     }
 
     pub(crate) fn soft_takeover_ignore_next(&mut self, group: &str, key: &str) {
-        if let Some(st) = self.soft.get_mut(&(group.to_string(), key.to_string())) {
+        if let Some(st) = self.soft.get_mut(group).and_then(|g| g.get_mut(key)) {
             st.ignore_next = true;
         }
     }
 
     pub(crate) fn soft_takeover_will_ignore(&self, group: &str, key: &str, p: f64) -> bool {
-        match self.soft.get(&(group.to_string(), key.to_string())) {
+        match self.soft.get(group).and_then(|g| g.get(key)) {
             Some(st) => st.will_ignore(self.resolve(group, key).parameter(), p, Instant::now()),
             None => false,
         }
@@ -718,6 +722,7 @@ impl Host {
         let moved: Vec<ConfigKey> = self
             .soft
             .values()
+            .flat_map(HashMap::values)
             .filter(|st| st.source == Some((status, control)))
             .filter_map(|st| st.moved.clone())
             .collect();
@@ -736,13 +741,14 @@ impl Host {
         if !self.publish {
             return;
         }
-        let names: Vec<(String, String)> = self.soft.keys().cloned().collect();
+        let names: Vec<(String, String)> =
+            self.soft.iter().flat_map(|(g, items)| items.keys().map(move |k| (g.clone(), k.clone()))).collect();
         for (group, key) in names {
             let Target::Control(h) = self.resolve(&group, &key) else {
                 continue;
             };
             let k = h.key().clone();
-            let st = self.soft.get_mut(&(group, key)).unwrap();
+            let st = self.soft.get_mut(&group).and_then(|g| g.get_mut(&key)).unwrap();
             let (Some(source), Some(old), Some(p)) = (st.source, st.moved.clone(), st.hardware()) else {
                 continue;
             };

@@ -384,7 +384,7 @@ fn resolve(verb: &Verb, deck: Option<Deck>, host: &dyn Host) -> Option<u8> {
     };
     match verb.deck {
         TakesDeck::No => None,
-        TakesDeck::Yes => Some(deck.map_or(host.master_deck(), number)),
+        TakesDeck::Yes => Some(deck.map_or_else(|| host.master_deck(), number)),
         TakesDeck::Optional => deck.map(number),
     }
 }
