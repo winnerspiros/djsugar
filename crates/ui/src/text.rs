@@ -48,6 +48,8 @@ pub struct Fonts {
     spare: Option<(ScalerFont, f32)>,
     find_spare: Option<Spare>,
     cache: HashMap<u64, Option<Slot>, BuildHasherDefault<IdHasher>>,
+    /// Each letter's glyph, whether the spare font's, and its advance, by weight: looked up in the font once.
+    found: std::cell::RefCell<HashMap<u64, Found, BuildHasherDefault<IdHasher>>>,
     raster: Raster,
     pub(crate) pixels: Vec<u8>,
     shelf: (u16, u16, u16),
@@ -103,6 +105,9 @@ impl PathSink for Outline<'_> {
     }
 }
 
+/// A letter's glyph, whether it is the spare font's, and how far it moves the pen at one unit of size.
+type Found = Option<(GlyphId, bool, f32)>;
+
 pub(crate) struct Run {
     pub uv: [u16; 4],
     pub x: f32,
@@ -121,6 +126,7 @@ impl Fonts {
             spare: None,
             find_spare: None,
             cache: HashMap::default(),
+            found: std::cell::RefCell::default(),
             raster: Raster::new(),
             pixels: vec![0; ATLAS * ATLAS],
             shelf: (1, 1, 0),
@@ -137,6 +143,16 @@ impl Fonts {
 
     /// The glyph for `c`, whether it is the spare font's, and how far it moves the pen at one unit of size.
     fn find(&self, c: char, weight: Weight) -> Option<(GlyphId, bool, f32)> {
+        let key = u64::from(u32::from(c)) | (weight as u64) << 32;
+        if let Some(&known) = self.found.borrow().get(&key) {
+            return known;
+        }
+        let looked = self.look_up(c, weight);
+        self.found.borrow_mut().insert(key, looked);
+        looked
+    }
+
+    fn look_up(&self, c: char, weight: Weight) -> Option<(GlyphId, bool, f32)> {
         let f = &self.faces[weight as usize];
         if let Some(g) = f.font().charmap().map_unicode(c) {
             return Some((g, false, f.linear_glyph_metrics().h_advance(g) * self.scale_unit));
@@ -160,6 +176,8 @@ impl Fonts {
             let unit = f32::from(font.units_per_em()).recip();
             (ScalerFont::unhinted(font.instance_builder().build(), None), unit)
         });
+        // A letter that was missing may be in the spare font.
+        self.found.get_mut().clear();
     }
 
     pub fn width(&self, text: &str, px: f32, weight: Weight) -> f32 {
@@ -178,9 +196,12 @@ impl Fonts {
         mut emit: impl FnMut(Run),
     ) -> f32 {
         self.spare_for(text);
-        let full = self.width(text, px, weight);
-        let (limit, ellipsis) =
-            if full <= max { (f32::INFINITY, false) } else { (max - self.width("\u{2026}", px, weight), true) };
+        // With no limit there is nothing to measure before drawing.
+        let (limit, ellipsis) = if max == f32::INFINITY || self.width(text, px, weight) <= max {
+            (f32::INFINITY, false)
+        } else {
+            (max - self.width("\u{2026}", px, weight), true)
+        };
         let s = px * self.scale_unit;
         let mut pen = x;
         for c in text.chars() {

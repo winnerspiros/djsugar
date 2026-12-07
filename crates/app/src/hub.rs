@@ -985,10 +985,11 @@ impl Hub {
     /// itself is left out.
     pub fn suggest(&mut self, artist: &str, title: &str) {
         let sv = SUGGESTER;
-        let key = format!("{artist}\n{title}");
-        if self.suggesting || (self.suggested_for.0 == key && self.suggested_for.1 == sv) {
+        let had = self.suggested_for.0.strip_prefix(artist).and_then(|r| r.strip_prefix('\n')) == Some(title);
+        if self.suggesting || (had && self.suggested_for.1 == sv) {
             return;
         }
+        let key = format!("{artist}\n{title}");
         self.suggested_for = (key.clone(), sv);
         self.suggested.clear();
         let names = crate::lyrics::names(artist, title);

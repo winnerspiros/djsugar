@@ -199,10 +199,43 @@ pub fn by(artist: &str) -> String {
     format!("{BY}{}\"", artist.replace('"', ""))
 }
 
-/// Whether `name` is one of those `credit` names: "Stan" is in "Stan, Light & Skive", not in "Alexandra Stan".
-pub fn credited(credit: &str, name: &str) -> bool {
-    let name = fold(name);
+/// Whether `name`, folded, is one of those `credit` names: "Stan" is in "Stan, Light & Skive", not in "Alexandra Stan".
+fn credited(credit: &str, name: &str) -> bool {
     !name.trim().is_empty() && (fold(credit) == name || credits(credit).any(|c| fold(c) == name))
+}
+
+/// A search made ready once, to be held against every track.
+#[derive(Debug)]
+pub struct Query {
+    /// The artist a `by:` search is for, folded.
+    by: Option<String>,
+    /// Each word: whether it must be missing, the word folded, and the same without its h's.
+    words: Vec<(bool, String, String)>,
+}
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        let named = query.strip_prefix(BY).and_then(|q| q.split_once('"'));
+        let (by, rest) = named.map_or((None, query), |(name, rest)| (Some(fold(name)), rest));
+        let words = rest
+            .split_whitespace()
+            .map(|w| {
+                let (negate, w) = w.strip_prefix('-').map_or((false, w), |r| (true, r));
+                let w = fold(w).trim().to_owned();
+                let loose = w.replace('h', "");
+                (negate, w, loose)
+            })
+            .collect();
+        Self { by, words }
+    }
+
+    pub fn matches(&self, entry: &Entry) -> bool {
+        self.by.as_ref().is_none_or(|name| credited(&entry.artist, name))
+            && self.words.iter().all(|(negate, w, loose)| {
+                let hit = w.is_empty() || entry.key.contains(&**w) || entry.loose.contains(&**loose);
+                hit != *negate || w.is_empty()
+            })
+    }
 }
 
 /// Each of those a credit names, as it writes them: "Stan, Light & Skive" is three.
@@ -213,9 +246,10 @@ pub fn credits(credit: &str) -> impl Iterator<Item = &str> {
         if rest.is_empty() {
             return None;
         }
-        let low = rest.to_ascii_lowercase();
-        let sign = low.find([',', '&', ';']).map(|at| (at, 1));
-        let word = WORDS.iter().filter_map(|w| low.find(w).map(|at| (at, w.len()))).min();
+        // Looked for where they are, whatever their case: no lower-case copy is made.
+        let sign = rest.find([',', '&', ';']).map(|at| (at, 1));
+        let has = |w: &str| rest.as_bytes().windows(w.len()).position(|p| p.eq_ignore_ascii_case(w.as_bytes()));
+        let word = WORDS.iter().filter_map(|w| has(w).map(|at| (at, w.len()))).min();
         let (at, len) = sign.into_iter().chain(word).min().unwrap_or((rest.len(), 0));
         let one = &rest[..at];
         rest = &rest[at + len..];
@@ -224,20 +258,9 @@ pub fn credits(credit: &str) -> impl Iterator<Item = &str> {
     .filter(|c| !c.is_empty())
 }
 
-pub fn matches(entry: &Entry, query: &str) -> bool {
-    let named = query.strip_prefix(BY).and_then(|q| q.split_once('"'));
-    let query = match named {
-        Some((name, _)) if !credited(&entry.artist, name) => return false,
-        Some((_, rest)) => rest,
-        None => query,
-    };
-    query.split_whitespace().all(|w| {
-        let (negate, w) = w.strip_prefix('-').map_or((false, w), |r| (true, r));
-        let w = fold(w);
-        let w = w.trim();
-        let hit = w.is_empty() || entry.key.contains(w) || entry.loose.contains(&w.replace('h', ""));
-        hit != negate || w.is_empty()
-    })
+#[cfg(test)]
+fn matches(entry: &Entry, query: &str) -> bool {
+    Query::new(query).matches(entry)
 }
 
 pub fn samples() -> Vec<Entry> {

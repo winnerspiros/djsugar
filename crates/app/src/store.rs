@@ -79,6 +79,8 @@ impl Saved {
 #[derive(Debug, Default)]
 pub struct Store {
     tracks: HashMap<String, Saved>,
+    /// Goes up each time a track's saved marks change, so what is counted from them is counted again.
+    pub rev: u64,
 }
 
 impl Store {
@@ -88,7 +90,7 @@ impl Store {
     }
 
     fn parse(text: &str) -> Self {
-        Self { tracks: text.lines().filter_map(Saved::parse).collect() }
+        Self { tracks: text.lines().filter_map(Saved::parse).collect(), rev: 0 }
     }
 
     pub fn get(&self, key: &str) -> Option<Saved> {
@@ -100,9 +102,18 @@ impl Store {
             return;
         }
         self.tracks.insert(key.to_string(), s);
+        self.rev += 1;
         let text = self.text();
         if let Some(d) = dir() {
+            // One write at a time, and only the newest asked for: two at once tore the file or kept the older.
+            static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let mine = ASKED.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
             std::thread::spawn(move || {
+                let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if ASKED.load(std::sync::atomic::Ordering::Acquire) != mine {
+                    return;
+                }
                 let _ = std::fs::create_dir_all(&d);
                 let tmp = d.join("tracks.tsv.new");
                 if std::fs::write(&tmp, text).is_ok() {

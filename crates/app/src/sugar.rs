@@ -1679,7 +1679,7 @@ pub(crate) fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
         }
     }
     if head(p, s, &mut y, "PREPARATION", 4) {
-        let counts = s.stage_counts();
+        let counts = s.tallies().0;
         for (&(name, c), n) in crate::state::STAGES.iter().zip(1u8..) {
             let sh = Shelf::Stage(n);
             let count = counts[usize::from(n) - 1];
@@ -1725,7 +1725,7 @@ pub(crate) fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
             row(p, s, &mut y, (name, Some(*len)), Target::Shelf(sh), lib && s.shelf == sh, None);
         }
     }
-    let folders: Vec<String> = s.folders().into_iter().map(str::to_string).collect();
+    let folders = s.tallies().1;
     if !folders.is_empty() && head(p, s, &mut y, "FOLDERS", 3) {
         for (n, f) in folders.iter().enumerate() {
             let sh = Shelf::Folder(n);
@@ -2356,7 +2356,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
         }
         let e = &s.entries[i as usize];
         let deck = s.decks.iter().position(|d| d.loaded.as_ref().is_some_and(|l| l.entry.source == e.source));
-        let colour = s.store.get(&crate::state::entry_key(e)).map_or(0, |v| v.colour);
+        let colour = s.store.get(&crate::state::key_of(e)).map_or(0, |v| v.colour);
         if colour > 0 {
             p.rect(r.x + 1.0, y + 2.0, 3.0, row - 4.0, 1.5, CUES[usize::from(colour) - 1]);
         }
@@ -2397,7 +2397,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
                 ),
                 C::Time => p.text(cx, base, Style { colour: GREY, ..cell }, &m.map_or(String::new(), |m| mmss(m.secs))),
                 C::Rating => {
-                    let stars = s.store.get(&crate::state::entry_key(e)).map_or(0, |v| v.rating);
+                    let stars = s.store.get(&crate::state::key_of(e)).map_or(0, |v| v.rating);
                     for k in 0..5u8 {
                         let c = if k < stars {
                             rgb(0xffd60a)
@@ -2788,7 +2788,7 @@ fn playing_now(s: &State) -> Now {
     let deck = &s.decks[d];
     let Some(l) = deck.loaded.as_ref() else { return Now::default() };
     let bpm = l.grid.map_or(0.0, |g| (g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range())) as f32);
-    let genre = s.genre_of(&crate::state::entry_key(&l.entry)).map(str::to_owned);
+    let genre = s.genre_of(&crate::state::key_of(&l.entry)).map(str::to_owned);
     Now { bpm, key: l.key, genre }
 }
 

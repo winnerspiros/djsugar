@@ -474,9 +474,14 @@ fn streamed(saved: &[(String, Vec<String>)]) -> impl Iterator<Item = Entry> + '_
 }
 
 pub fn entry_key(e: &Entry) -> String {
+    key_of(e).into_owned()
+}
+
+/// A track's key, lent where its path can be: nothing is copied to look a track up.
+pub fn key_of(e: &Entry) -> std::borrow::Cow<'_, str> {
     match &e.source {
-        Source::File(p) => p.to_string_lossy().into_owned(),
-        Source::Sample(n) => format!("sample:{n}"),
+        Source::File(p) => p.to_string_lossy(),
+        Source::Sample(n) => format!("sample:{n}").into(),
     }
 }
 
@@ -1019,6 +1024,13 @@ struct Drag {
     at: std::time::Instant,
 }
 
+/// What is counted from the whole collection, and what it was counted from.
+struct Tallies {
+    at: (u64, u64),
+    stages: [usize; 3],
+    folders: Arc<[String]>,
+}
+
 pub struct State {
     control: Option<Control>,
     /// Whether the screen is held on, as it is while a deck plays.
@@ -1206,6 +1218,10 @@ pub struct State {
     field_tap: Option<std::time::Instant>,
     genres_asking: bool,
     genres_found: u32,
+    /// Goes up each time the collection changes, so what is worked out from all of it is worked out again.
+    lib_rev: u64,
+    /// The stage counts and the folders, and the collection and marks they were made from.
+    tallies: Option<Tallies>,
     pub history: Vec<u32>,
     /// Tracks put aside for later: each its key, then its title and artist.
     pub sidelist: Vec<(String, Vec<String>)>,
@@ -1447,6 +1463,8 @@ impl State {
             field_tap: None,
             genres_asking: false,
             genres_found: 0,
+            lib_rev: 0,
+            tallies: None,
             history: Vec::new(),
             sidelist: crate::store::load_sidelist(),
             links: crate::store::load_links(),
@@ -1743,6 +1761,7 @@ impl State {
                 self.entries.iter().position(|e| matches!(&e.source, Source::File(p) if **p == *path)).unwrap_or_else(
                     || {
                         self.entries.push(library::file(path, &title, &artist, service));
+                        self.lib_rev += 1;
                         self.entries.len() - 1
                     },
                 );
@@ -1816,6 +1835,7 @@ impl State {
                     self.scanned = Some(std::time::Instant::now());
                     self.scans = self.scans.saturating_sub(1);
                     self.entries.truncate(SAMPLES.len());
+                    self.lib_rev += 1;
                     self.found = found.len();
                     self.entries.extend(found);
                     // Streamed tracks live outside the music folders, so a scan never finds them.
@@ -2090,16 +2110,19 @@ impl State {
     /// tempo and key. Those already listed as `known` are left out.
     pub fn alike(&self, known: &[u32]) -> Vec<u32> {
         let Some(at) = self.about().map(|i| i as usize) else { return Vec::new() };
-        let facts = |i: usize| {
-            let m = self.meta.get(i).copied().flatten().unwrap_or_default();
-            (self.entries[i].artist.to_lowercase(), m.bpm, m.key)
+        let meta = |i: usize| self.meta.get(i).copied().flatten().unwrap_or_default();
+        let (artist, of) = (self.entries[at].artist.to_lowercase(), meta(at));
+        // As their lower-case copies would compare, with no copy made of a plain name.
+        let same = |a: &str| {
+            if a.is_ascii() && artist.is_ascii() { a.eq_ignore_ascii_case(&artist) } else { a.to_lowercase() == artist }
         };
-        let of = facts(at);
         let mut found: Vec<(f32, u32)> = (0..self.entries.len())
             .filter(|&i| i != at && !known.contains(&(i as u32)))
             .filter_map(|i| {
-                let f = facts(i);
-                Some((crate::related::alike((&of.0, of.1, of.2), (&f.0, f.1, f.2))?, i as u32))
+                let m = meta(i);
+                // Only whether the two artists are one is asked of the names.
+                let other = if !artist.is_empty() && same(&self.entries[i].artist) { artist.as_str() } else { "" };
+                Some((crate::related::alike((&artist, of.bpm, of.key), (other, m.bpm, m.key))?, i as u32))
             })
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -2151,7 +2174,7 @@ impl State {
         let Some(e) = self.about().and_then(|i| self.entries.get(i as usize)) else { return Default::default() };
         let key = entry_key(e);
         let find = |keys: &[String]| -> Vec<u32> {
-            keys.iter().filter_map(|k| self.entries.iter().position(|e| entry_key(e) == *k)).map(|i| i as u32).collect()
+            keys.iter().filter_map(|k| self.entries.iter().position(|e| key_of(e) == *k)).map(|i| i as u32).collect()
         };
         let linked = find(crate::related::partners(&self.links, &key));
         let mut played = find(crate::related::partners(&self.played, &key));
@@ -2726,7 +2749,7 @@ impl State {
             C::Time => m(i).map_or(f32::MAX, |m| m.secs),
             C::Key => m(i).and_then(|m| m.key).map_or(f32::MAX, |k| k.camelot_order() as f32),
             // Best first when going down, as the arrow reads.
-            C::Rating => -f32::from(store.get(&entry_key(&entries[i as usize])).map_or(0, |v| v.rating)),
+            C::Rating => -f32::from(store.get(&key_of(&entries[i as usize])).map_or(0, |v| v.rating)),
             _ => 0.0,
         };
         self.shown.sort_by(|&a, &b| {
@@ -2743,7 +2766,7 @@ impl State {
     pub fn stage_counts(&self) -> [usize; 3] {
         let mut c = [0; 3];
         for e in &self.entries[SAMPLES.len().min(self.entries.len())..] {
-            if let Some(v) = self.store.get(&entry_key(e))
+            if let Some(v) = self.store.get(&key_of(e))
                 && (1..=3).contains(&v.stage)
             {
                 c[usize::from(v.stage) - 1] += 1;
@@ -2763,14 +2786,14 @@ impl State {
             Shelf::Recordings => self.recorded(),
             Shelf::Genre(g) => {
                 let keys = self.genres.get(g).map(|(_, k)| k.as_slice()).unwrap_or_default();
-                (s..n).filter(|&i| keys.contains(&entry_key(&self.entries[i as usize]))).collect()
+                (s..n).filter(|&i| keys.iter().any(|k| *k == key_of(&self.entries[i as usize]))).collect()
             }
             Shelf::Tag(t) => {
                 let keys = self.tags.get(t).map(|(_, k)| k.as_slice()).unwrap_or_default();
-                (s..n).filter(|&i| keys.contains(&entry_key(&self.entries[i as usize]))).collect()
+                (s..n).filter(|&i| keys.iter().any(|k| *k == key_of(&self.entries[i as usize]))).collect()
             }
             Shelf::Stage(st) => (s..n)
-                .filter(|&i| self.store.get(&entry_key(&self.entries[i as usize])).is_some_and(|v| v.stage == st))
+                .filter(|&i| self.store.get(&key_of(&self.entries[i as usize])).is_some_and(|v| v.stage == st))
                 .collect(),
             Shelf::Playlist(p) => {
                 let keys = self.playlists.get(p).map(|(_, k)| k.as_slice()).unwrap_or_default();
@@ -2791,7 +2814,7 @@ impl State {
         let (meta, store, entries) = (&self.meta, &self.store, &self.entries);
         let keep = |i: u32| {
             let m = meta.get(i as usize).copied().flatten();
-            let saved = || store.get(&entry_key(&entries[i as usize])).unwrap_or_default();
+            let saved = || store.get(&key_of(&entries[i as usize])).unwrap_or_default();
             (f & 1 == 0 || lead.0.zip(m.map(|m| m.bpm)).is_some_and(|(b, t)| t > 0.0 && (t / b - 1.0).abs() <= near))
                 && (f & 2 == 0 || lead.1.zip(m.and_then(|m| m.key)).is_some_and(|(a, b)| a.mixes(b)))
                 && (f & 4 == 0 || saved().rating >= min_stars)
@@ -2809,11 +2832,12 @@ impl State {
             Default::default()
         };
         let entries = &self.entries;
+        let query = library::Query::new(q);
         self.shown = order
             .into_iter()
             .filter(|&i| {
                 let e = &entries[i as usize];
-                keep(i) && (library::matches(e, q) || by_genre.contains(entry_key(e).as_str()))
+                keep(i) && (query.matches(e) || by_genre.contains(&*key_of(e)))
             })
             .collect();
         if !matches!(self.shelf, Shelf::History | Shelf::Playlist(_)) || self.sort.0 != library::Column::Index {
@@ -2854,6 +2878,20 @@ impl State {
         let from = SAMPLES.len().min(self.entries.len());
         let mix = |e: &library::Entry| matches!(&e.source, Source::File(p) if p.starts_with(&dir));
         (from..self.entries.len()).filter(|&i| mix(&self.entries[i])).map(|i| i as u32).collect()
+    }
+
+    /// How many tracks sit at each stage, and the folders: made again only once the collection or a mark changed.
+    pub fn tallies(&mut self) -> ([usize; 3], Arc<[String]>) {
+        let at = (self.lib_rev, self.store.rev);
+        match &self.tallies {
+            Some(t) if t.at == at => (t.stages, t.folders.clone()),
+            _ => {
+                let folders: Arc<[String]> = self.folders().into_iter().map(str::to_string).collect();
+                let stages = self.stage_counts();
+                self.tallies = Some(Tallies { at, stages, folders: folders.clone() });
+                (stages, folders)
+            }
+        }
     }
 
     pub fn folders(&self) -> Vec<&str> {
@@ -3478,6 +3516,7 @@ impl State {
         (*title, *artist) = (t, a);
         crate::store::save_streamed(&self.streamed);
         let same = |e: &Entry| matches!(&e.source, Source::File(p) if **p == *path);
+        self.lib_rev += 1;
         for e in self.entries.iter_mut().filter(|e| same(e)) {
             *e = named.clone();
         }

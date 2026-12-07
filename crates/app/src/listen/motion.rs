@@ -25,6 +25,10 @@ pub struct Spring {
 impl Spring {
     /// Moves toward `to` for `dt` seconds; within `near` of it and slow, it is there.
     pub fn step(&mut self, to: f32, dt: f32, feel: Feel, near: f32) -> bool {
+        // At rest where it is wanted: nothing pulls it.
+        if self.at == to && self.vel == 0.0 && near > 0.0 {
+            return false;
+        }
         let steps = (dt / 0.004).ceil().clamp(1.0, 32.0);
         let h = dt / steps;
         let drag = 2.0 * feel.1 * feel.0.sqrt();
@@ -42,7 +46,6 @@ impl Spring {
 
 #[derive(Debug)]
 struct Kept {
-    key: u64,
     spring: Spring,
     seen: u64,
     live: bool,
@@ -51,7 +54,7 @@ struct Kept {
 /// The springs of everything on screen, each kept by a key of its owner's choosing.
 #[derive(Debug)]
 pub struct Springs {
-    kept: Vec<Kept>,
+    kept: std::collections::HashMap<u64, Kept>,
     frame: u64,
     last: Instant,
     /// Seconds since the frame before, never long enough to throw a spring.
@@ -62,7 +65,7 @@ pub struct Springs {
 
 impl Default for Springs {
     fn default() -> Self {
-        Self { kept: Vec::new(), frame: 0, last: Instant::now(), dt: 0.0, clock: 0.0 }
+        Self { kept: std::collections::HashMap::new(), frame: 0, last: Instant::now(), dt: 0.0, clock: 0.0 }
     }
 }
 
@@ -80,18 +83,15 @@ impl Springs {
         self.clock += self.dt;
         self.frame += 1;
         let frame = self.frame;
-        self.kept.retain(|k| frame - k.seen < 90);
+        self.kept.retain(|_, k| frame - k.seen < 90);
     }
 
     /// The spring `key` a frame nearer `to`, starting from `from` when it was not drawn of late. `near` is the distance that
     /// counts as arrived: a thousandth for a share of one, a third for pixels.
     pub fn from(&mut self, key: u64, from: f32, to: f32, feel: Feel, near: f32) -> f32 {
         let (dt, frame) = (self.dt, self.frame);
-        let at = self.kept.iter().position(|k| k.key == key).unwrap_or_else(|| {
-            self.kept.push(Kept { key, spring: Spring { at: from, vel: 0.0 }, seen: frame, live: false });
-            self.kept.len() - 1
-        });
-        let k = &mut self.kept[at];
+        let fresh = Kept { spring: Spring { at: from, vel: 0.0 }, seen: frame, live: false };
+        let k = self.kept.entry(key).or_insert(fresh);
         // One not drawn for a while starts over.
         if frame - k.seen > 2 {
             k.spring = Spring { at: from, vel: 0.0 };
@@ -104,13 +104,9 @@ impl Springs {
     /// Puts the spring `key` at `at` from here, to go on from there to wherever it is next asked to go.
     pub fn set(&mut self, key: u64, at: f32) {
         let frame = self.frame;
-        match self.kept.iter_mut().find(|k| k.key == key) {
-            Some(k) => {
-                k.spring = Spring { at, vel: 0.0 };
-                k.seen = frame;
-            }
-            None => self.kept.push(Kept { key, spring: Spring { at, vel: 0.0 }, seen: frame, live: true }),
-        }
+        let k = self.kept.entry(key).or_insert(Kept { spring: Spring { at, vel: 0.0 }, seen: frame, live: true });
+        k.spring = Spring { at, vel: 0.0 };
+        k.seen = frame;
     }
 
     /// A share of one, on its way to `to`.
@@ -125,7 +121,7 @@ impl Springs {
 
     /// Whether anything drawn this frame is still on its way.
     pub fn moving(&self) -> bool {
-        self.kept.iter().any(|k| k.live && k.seen == self.frame)
+        self.kept.values().any(|k| k.live && k.seen == self.frame)
     }
 }
 

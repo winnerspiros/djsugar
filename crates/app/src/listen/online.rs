@@ -88,7 +88,9 @@ pub struct Online {
     /// The pictures wanted, for the threads that fetch them.
     wanted: Sender<String>,
     /// The pictures had, by address; nothing for one still on its way or not to be had.
-    art: HashMap<String, Option<Art>>,
+    /// Each picture, none while on its way, and the frame it was last asked for.
+    art: HashMap<String, (Option<Art>, u64)>,
+    frame: u64,
     pub chart: (Chart, Vec<Artist>),
     charted: bool,
     /// Where the phone is, what is played most there, and what of that came out lately.
@@ -140,6 +142,7 @@ impl Default for Online {
             rx,
             wanted,
             art: HashMap::new(),
+            frame: 0,
             chart: Default::default(),
             charted: false,
             local: Default::default(),
@@ -190,6 +193,7 @@ impl Online {
 
     /// Takes in what has come since last asked.
     pub fn poll(&mut self) {
+        self.frame += 1;
         while let Ok(got) = self.rx.try_recv() {
             self.waiting = self.waiting.saturating_sub(1);
             match got {
@@ -220,7 +224,7 @@ impl Online {
                     }
                 }
                 Got::Picture(url, art) => {
-                    self.art.insert(url, art);
+                    self.art.insert(url, (art, self.frame));
                 }
             }
         }
@@ -474,10 +478,17 @@ impl Online {
         if url.is_empty() {
             return None;
         }
-        if let Some(had) = self.art.get(url) {
-            return had.clone();
+        if let Some(had) = self.art.get_mut(url) {
+            had.1 = self.frame;
+            return had.0.clone();
         }
-        self.art.insert(url.to_owned(), None);
+        // More than a few screens of pictures are not kept: those out of sight go, to be fetched again if seen.
+        const KEPT: usize = 128;
+        if self.art.len() >= KEPT {
+            let frame = self.frame;
+            self.art.retain(|_, (a, seen)| a.is_none() || frame - *seen < 2);
+        }
+        self.art.insert(url.to_owned(), (None, self.frame));
         self.waiting += usize::from(self.wanted.send(url.to_owned()).is_ok());
         None
     }

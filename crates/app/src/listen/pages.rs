@@ -655,7 +655,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         let ink = if lit { mix(pal.lit, WHITE, 0.3) } else { TEXT };
         p.text_in(x, y + 30.0, w, Style::new(16.0, Weight::Semibold, ink), &e.title);
         let by = if e.artist.is_empty() { &e.folder } else { &e.artist };
-        let by = match s.genre_of(&crate::state::entry_key(e)) {
+        let by = match s.genre_of(&crate::state::key_of(e)) {
             Some(g) => format!("{by} \u{b7} {g}"),
             None => by.to_string(),
         };
@@ -808,10 +808,11 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         groups.push(("Genres", genres));
     }
     let folders: Vec<_> = s
-        .folders()
-        .into_iter()
+        .tallies()
+        .1
+        .iter()
         .enumerate()
-        .map(|(n, f)| (f.to_string(), String::new(), Mark::Folder, Target::Shelf(Shelf::Folder(n))))
+        .map(|(n, f)| (f.clone(), String::new(), Mark::Folder, Target::Shelf(Shelf::Folder(n))))
         .collect();
     if !folders.is_empty() {
         groups.push(("Folders", folders));

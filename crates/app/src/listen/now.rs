@@ -878,9 +878,9 @@ const RIDGES: u32 = 18;
 /// A song's temper: whether its genre is a hard one or a soft one, its pace, and how loud it is throughout.
 fn temper(s: &State, l: &crate::state::Loaded) -> (bool, bool, f32, f32) {
     // The genre and the style the song itself is filed under, not a guess from its artist's name.
-    let key = crate::state::entry_key(&l.entry);
+    let key = crate::state::key_of(&l.entry);
     let own: Vec<String> =
-        s.genres.iter().filter(|(_, keys)| keys.contains(&key)).map(|(g, _)| g.to_lowercase()).collect();
+        s.genres.iter().filter(|(_, keys)| keys.iter().any(|k| *k == key)).map(|(g, _)| g.to_lowercase()).collect();
     let has = |gs: &[&str]| gs.iter().any(|g| own.iter().any(|o| o.contains(g)));
     let hard = has(&["trap", "drill", "rap", "hip", "techno", "house", "edm", "dance", "dnb", "bass", "rock", "metal"]);
     let soft = has(&[
