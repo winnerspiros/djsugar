@@ -184,7 +184,7 @@ pub fn download_any(
     // finer, to keep every thread busy.
     let piece = (total / workers.max(1)).clamp(SMALLEST, PIECE);
     let pieces = total.div_ceil(piece);
-    let fetch = |from: u64, end: u64| -> Result<()> {
+    let fetch = |from: u64, end: u64, buf: &mut [u8]| -> Result<()> {
         let mut at = from;
         let mut tries = 0;
         loop {
@@ -227,7 +227,6 @@ pub fn download_any(
                 // A clone would share one position with the other threads.
                 let mut out = std::fs::OpenOptions::new().write(true).open(&part).map_err(net)?;
                 out.seek(SeekFrom::Start(*at)).map_err(net)?;
-                let mut buf = vec![0u8; 1 << 16];
                 while *at <= end {
                     let want = buf.len().min((end + 1 - *at) as usize);
                     let n = body.read(&mut buf[..want]).map_err(net)?;
@@ -282,12 +281,14 @@ pub fn download_any(
         let jobs: Vec<_> = (0..workers.clamp(1, pieces))
             .map(|_| {
                 s.spawn(|| {
+                    // One for the thread, whatever the pieces and tries it goes through.
+                    let mut buf = vec![0u8; 1 << 16];
                     loop {
                         let i = next.fetch_add(1, Relaxed);
                         if i >= pieces {
                             return Ok(());
                         }
-                        fetch(i * piece, ((i + 1) * piece).min(total) - 1)?;
+                        fetch(i * piece, ((i + 1) * piece).min(total) - 1, &mut buf)?;
                     }
                 })
             })

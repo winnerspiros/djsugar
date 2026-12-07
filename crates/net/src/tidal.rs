@@ -61,7 +61,7 @@ impl Account {
         let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| Error::Network(e.to_string()))?;
         let verifier = random(48);
         let state = random(12);
-        let challenge = b64(&sha2::Sha256::digest(verifier.as_bytes())[..]);
+        let challenge = crate::botguard::b64_url(&sha2::Sha256::digest(verifier.as_bytes())[..]);
         let q = [
             ("client_id", CLIENT),
             ("response_type", "code"),
@@ -200,16 +200,7 @@ fn wait_for_code(listener: &std::net::TcpListener, state: &str) -> Result<String
 }
 
 fn form(q: &[(&str, &str)]) -> String {
-    q.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect::<Vec<_>>().join("&")
-}
-
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(b).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+    q.iter().map(|(k, v)| format!("{k}={}", crate::soundcloud::encode(v))).collect::<Vec<_>>().join("&")
 }
 
 pub(crate) fn decode(s: &str) -> String {
@@ -236,18 +227,6 @@ pub(crate) fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn b64(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for c in bytes.chunks(3) {
-        let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-        for i in 0..=c.len() {
-            out.push(char::from(A[(n >> (18 - 6 * i) & 63) as usize]));
-        }
-    }
-    out
-}
-
 /// `n` unguessable characters: the system's hashing keys, the time and a counter, through SHA-256.
 fn random(n: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -259,9 +238,9 @@ fn random(n: usize) -> String {
     }
     h.update(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
     let seed = h.finalize();
-    let mut out = b64(&seed[..]);
+    let mut out = crate::botguard::b64_url(&seed[..]);
     while out.len() < n {
-        out.push_str(&b64(&sha2::Sha256::digest(out.as_bytes())[..]));
+        out.push_str(&crate::botguard::b64_url(&sha2::Sha256::digest(out.as_bytes())[..]));
     }
     out.truncate(n);
     out
@@ -338,7 +317,7 @@ mod tests {
     fn reads_answers() {
         assert_eq!(iso_seconds("PT3M5S"), 185);
         assert_eq!(iso_seconds("PT1H2M3.5S"), 3723);
-        assert_eq!(b64(b"hello"), "aGVsbG8");
+        assert_eq!(crate::botguard::b64_url(b"hello"), "aGVsbG8");
         assert_eq!(decode("a%20b+c"), "a b c");
         assert_eq!(decode("%A\u{e9}"), "?\u{fffd}");
         assert_eq!(random(43).len(), 43);

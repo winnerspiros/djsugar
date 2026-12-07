@@ -21,8 +21,9 @@ pub(crate) enum Kind {
     Yrc,
 }
 
-fn stamp(ms: u64) -> String {
-    format!("{:02}:{:02}.{:02}", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10)
+/// Writes a time as lyrics give it, between `open` and `close`.
+pub(crate) fn stamp(out: &mut String, open: char, ms: u64, close: char) {
+    let _ = write!(out, "{open}{:02}:{:02}.{:02}{close}", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10);
 }
 
 /// One line as enhanced LRC; None for what is no line of words.
@@ -33,7 +34,8 @@ fn line(raw: &str, kind: Kind) -> Option<String> {
     };
     let (head, body) = raw.trim().strip_prefix('[')?.split_once(']')?;
     let start: u64 = head.split_once(',')?.0.parse().ok()?;
-    let (mut out, mut said, mut end) = (format!("[{}]", stamp(start)), String::new(), None);
+    let (mut out, mut said, mut end) = (String::new(), String::new(), None);
+    stamp(&mut out, '[', start, ']');
     for piece in body.split(open).skip(1) {
         let times = piece.split_once(close).and_then(|(times, text)| {
             let mut n = times.split(',').map(str::parse::<u64>);
@@ -42,7 +44,8 @@ fn line(raw: &str, kind: Kind) -> Option<String> {
         match times {
             Some((at, long, text)) => {
                 let at = if matches!(kind, Kind::Krc) { start + at } else { at };
-                let _ = write!(out, "<{}>{text}", stamp(at));
+                stamp(&mut out, '<', at, '>');
+                out.push_str(text);
                 said.push_str(text);
                 end = Some(at + long);
             }
@@ -54,7 +57,7 @@ fn line(raw: &str, kind: Kind) -> Option<String> {
             None => {}
         }
     }
-    let _ = write!(out, "<{}>", stamp(end?));
+    stamp(&mut out, '<', end?, '>');
     (!said.trim().is_empty() && !crate::netease::credit(&said)).then_some(out)
 }
 

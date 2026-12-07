@@ -149,6 +149,12 @@ impl Account {
         if let Some(p) = self.player.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return p;
         }
+        // A page that lately came without its version is not fetched again for every request.
+        static FAILED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        let lately = |at: &std::time::Instant| at.elapsed() < Duration::from_secs(300);
+        if FAILED.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(lately) {
+            return Player { version: VERSION.to_string(), visitor: String::new() };
+        }
         let req = agent().get(format!("{ORIGIN}/")).header("User-Agent", AGENT).header("Cookie", "SOCS=CAI");
         let html = read(req.config().timeout_global(Some(TIMEOUT)).build().call()).map(|(_, b)| b).unwrap_or_default();
         let quoted = |key: &str| {
@@ -162,6 +168,8 @@ impl Account {
         };
         if found.is_some() {
             *self.player.lock().unwrap_or_else(PoisonError::into_inner) = Some(p.clone());
+        } else {
+            *FAILED.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::time::Instant::now());
         }
         p
     }

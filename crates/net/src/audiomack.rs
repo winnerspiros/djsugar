@@ -94,19 +94,6 @@ impl Audiomack {
         Ok(v["results"].as_array().into_iter().flatten().filter_map(song).collect())
     }
 
-    /// The genre Audiomack files the song under, by its name there; none when it has no such song.
-    pub fn genre(&self, artist: &str, title: &str) -> Result<Option<String>> {
-        let words = format!("{artist} {title}");
-        let with = [("q", words.trim()), ("show", "songs"), ("sort", "popular"), ("limit", "5"), ("page", "1")];
-        let v = self.get(&format!("{API}/search"), &with)?;
-        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-        let found = v["results"].as_array().into_iter().flatten().filter_map(song);
-        Ok(found
-            .filter(|(h, g)| !g.is_empty() && same(&h.title, title) && same(&h.artist, artist))
-            .map(|(_, g)| g)
-            .next())
-    }
-
     /// Downloads the track's sound; refused for the songs Audiomack gives only to its own players.
     pub fn fetch(&self, id: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -269,7 +256,6 @@ mod tests {
         let am = Audiomack::default();
         let (hits, more) = am.search("burna boy last last", None).unwrap();
         assert!(more.is_some() && hits.iter().any(|h| h.title == "Last Last"), "{hits:?}");
-        assert_eq!(am.genre("Burna Boy", "Last Last").unwrap().as_deref(), Some("afrobeats"));
         assert!(am.trending().unwrap().len() > 10);
         // Some songs it gives only to its own players; one of those trending comes whole.
         let dir = std::env::temp_dir().join("am-live");

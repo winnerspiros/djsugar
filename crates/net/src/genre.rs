@@ -61,21 +61,11 @@ impl Said {
     }
 }
 
-/// Finds the genre of `title` by `artist`; nothing when no source knows either.
-pub fn find(artist: &str, title: &str) -> Option<Genre> {
-    find_with(artist, title, &[])
-}
-
-/// As [`find`], with genres already known of the artist (Spotify's, fine-grained: "greek drill") weighed
-/// above the rest.
-pub fn find_with(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
-    weigh(artist, title, known, false)
-}
-
-/// As [`find_with`], quick enough for a list being scrolled: Deezer and Apple Music asked per song, and what is
-/// said of the artist (MusicBrainz, Wikidata) asked once per artist; Audiomack's slow search is left out.
+/// Finds the genre of `title` by `artist`, quick enough for a list being scrolled: Deezer and Apple Music asked per
+/// song, what is said of the artist (MusicBrainz, Wikidata) once per artist. Genres already `known` of the artist
+/// (Spotify's, fine-grained: "greek drill") weigh above the rest. Nothing when no source knows either.
 pub fn quick(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
-    weigh(artist, title, known, true)
+    weigh(artist, title, known)
 }
 
 /// The genre from words already known of the artist alone, asking no one.
@@ -90,7 +80,7 @@ pub fn find_offline(artist: &str, title: &str, known: &[String]) -> Option<Genre
     judge(&said)
 }
 
-fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Genre> {
+fn weigh(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
     let mut said = Said::default();
     for g in known {
         said.add(g, 3.0);
@@ -109,8 +99,8 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
             deezer = true;
         }
     }
-    // Apple Music only when needed: always for the library, for a list's quick guess when Deezer had nothing.
-    if !quick || !deezer {
+    // Apple Music only when needed: when Deezer had nothing.
+    if !deezer {
         let q = encode(&crate::latin::latin(&format!("{artist} {title}")));
         if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=5"))
             && let Some(r) =
@@ -118,10 +108,6 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
         {
             said.add(r["primaryGenreName"].as_str().unwrap_or_default(), 2.5);
         }
-    }
-    // Audiomack files each song under one genre, and knows many no other source does.
-    if !quick && let Ok(Some(genre)) = crate::audiomack::Audiomack::default().genre(artist, title) {
-        said.add(&genre.replace('-', " "), 1.5);
     }
     // A remix names its style in brackets: "(Tech House Remix)"; the rest of a title says nothing of genre.
     for part in title.split(['(', '[']).skip(1) {

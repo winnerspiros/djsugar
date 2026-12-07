@@ -1,6 +1,7 @@
 //! Deezer: lyrics without an account. A search by artist and title, the hit of the track's length, then that song's
 //! lyrics: timed word by word where Deezer has them so, else by line, else the plain words.
 
+use crate::worded::stamp;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -30,10 +31,6 @@ fn get(url: &str) -> Result<Value> {
     json_of(agent().get(url).config().timeout_global(Some(TIMEOUT)).build().call())
 }
 
-fn stamp(ms: u64) -> String {
-    format!("{:02}:{:02}.{:02}", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10)
-}
-
 /// What Deezer has of a song's lyrics, the finest timing first.
 fn lrc(lyrics: &Value) -> Option<String> {
     let mut out = String::new();
@@ -45,16 +42,21 @@ fn lrc(lyrics: &Value) -> Option<String> {
             .filter_map(|w| Some((w["start"].as_u64()?, w["end"].as_u64()?, w["word"].as_str()?)))
             .collect();
         let (Some(first), Some(last)) = (words.first(), words.last()) else { continue };
-        let _ = write!(out, "[{}]", stamp(first.0));
+        stamp(&mut out, '[', first.0, ']');
         for (at, _, word) in &words {
-            let _ = write!(out, "<{}>{word} ", stamp(*at));
+            stamp(&mut out, '<', *at, '>');
+            out.push_str(word);
+            out.push(' ');
         }
-        let _ = writeln!(out, "<{}>", stamp(last.1));
+        stamp(&mut out, '<', last.1, '>');
+        out.push('\n');
     }
     if out.is_empty() {
         for l in lyrics["synchronizedLines"].as_array().into_iter().flatten() {
             if let (Some(at), Some(line)) = (l["milliseconds"].as_u64(), l["line"].as_str()) {
-                let _ = writeln!(out, "[{}]{}", stamp(at), line.trim());
+                stamp(&mut out, '[', at, ']');
+                out.push_str(line.trim());
+                out.push('\n');
             }
         }
     }

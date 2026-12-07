@@ -84,18 +84,19 @@ impl Account {
         let csrf = cookies.split(';').find_map(|p| p.trim().strip_prefix("csrftoken=")).unwrap_or_default();
         let url = format!("{API}/{path}");
         let mid = cookies.split(';').find_map(|p| p.trim().strip_prefix("mid=")).unwrap_or_default();
-        let android = format!("android-{}", &device().replace('-', "")[..16]);
+        // What only the app's own requests carry is made only for them.
+        let own = app == OWN_APP;
+        let android = if own { format!("android-{}", &device().replace('-', "")[..16]) } else { String::new() };
         let user = cookies.split(';').find_map(|p| p.trim().strip_prefix("ds_user_id=")).unwrap_or_default();
         let session = cookies.split(';').find_map(|p| p.trim().strip_prefix("sessionid=")).unwrap_or_default();
         // The app carries its session as a token rather than cookies; the site's session makes one.
-        let bearer = format!(
-            "Bearer IGT:2:{}",
-            crate::audiomack::base64(
-                serde_json::json!({"ds_user_id": user, "sessionid": session, "should_use_header_over_cookies": true})
-                    .to_string()
-                    .as_bytes()
-            )
-        );
+        let bearer = if own {
+            let token =
+                serde_json::json!({"ds_user_id": user, "sessionid": session, "should_use_header_over_cookies": true});
+            format!("Bearer IGT:2:{}", crate::audiomack::base64(token.to_string().as_bytes()))
+        } else {
+            String::new()
+        };
         let mut headers = vec![("User-Agent", agent_name), ("X-IG-App-ID", app), ("X-CSRFToken", csrf)];
         if app == OWN_APP {
             headers.extend([
