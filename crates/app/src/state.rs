@@ -1871,9 +1871,7 @@ impl State {
                     self.hit_by(by)
                 }
                 crate::controllers::Ask::Move(by) => self.select_by(by),
-                crate::controllers::Ask::Load(d) if self.streaming() => {
-                    self.hub.fetch(self.hub_pick.unwrap_or(0), d)
-                }
+                crate::controllers::Ask::Load(d) if self.streaming() => self.hub.fetch(self.hub_pick.unwrap_or(0), d),
                 crate::controllers::Ask::Load(d) => self.load_pick(d),
                 crate::controllers::Ask::Shelf(by) => self.shelf_by(by),
                 crate::controllers::Ask::Pad(d, p) => self.pad(d, p),
