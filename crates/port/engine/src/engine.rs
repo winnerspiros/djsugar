@@ -113,6 +113,12 @@ const BEND_SMOOTH: f64 = 0.15;
 const NEEDLE_FADE: f64 = 0.02;
 /// How long a deck paused with vinyl stop on takes to wind down.
 const WIND_SECONDS: f64 = 0.25;
+/// The shape of the wind-down: speed falls as the time left to the power of this, so most of it goes at
+/// once, as a platter braked by hand, and the last of it slowly, with no edge where it stops.
+const WIND_CURVE: f64 = 1.5;
+/// The speed below which a winding deck fades out, as a stylus is heard less the slower the groove passes;
+/// the end then lands in silence rather than on a held sample or a rumble.
+const WIND_FADE_BELOW: f64 = 0.4;
 /// How long a deck paused with fade stop on takes to fall silent, playing on at its speed meanwhile; and how long
 /// it takes to come back in when played again.
 const FADE_OUT_SECONDS: f64 = 0.12;
@@ -1163,9 +1169,21 @@ impl Deck {
             self.swell = self.wind * self.wind * (3.0 - 2.0 * self.wind);
             return if self.wind > 0.0 { self.wind_speed } else { 0.0 };
         }
-        self.swell = (self.swell + dt / FADE_IN_SECONDS).min(1.0);
+        let winding = self.wind > 0.0;
         self.wind = (self.wind - dt / WIND_SECONDS).max(0.0);
-        self.wind_speed * self.wind
+        let speed = self.wind.powf(WIND_CURVE);
+        if winding {
+            // Eased, so the level leaves as smoothly as the speed does.
+            // The buffer it stops in still moves the last bit: silent too, or the end is heard as a blip.
+            let t = (speed / WIND_FADE_BELOW).min(1.0);
+            self.swell = t * t * (3.0 - 2.0 * t);
+        } else if !fade {
+            // Stopped, a hand on the record or a play after it is heard at once.
+            self.swell = 1.0;
+        } else {
+            self.swell = (self.swell + dt / FADE_IN_SECONDS).min(1.0);
+        }
+        self.wind_speed * speed
     }
 
     /// The speed to reach by the end of this buffer of `dt` seconds.
@@ -5465,11 +5483,16 @@ mod tests {
         run(&mut engine, 1.0);
         let paused = engine.decks[0].seconds();
         c("play").set_bool(false);
-        assert!(run(&mut engine, 0.1) > 0.01, "still heard as it slows");
-        run(&mut engine, 0.3);
+        let heard = run(&mut engine, 0.1);
+        assert!(heard > 0.01, "still heard as it slows");
+        run(&mut engine, 0.1);
+        // The tail fades as it slows, so the stop lands in silence.
+        let tail = run(&mut engine, 0.05);
+        assert!(tail < heard / 4.0, "tail {tail} against {heard}");
+        run(&mut engine, 0.15);
         let coast = engine.decks[0].seconds() - paused;
-        // Slowing evenly to a stop covers half of what full speed would.
-        assert!((0.09..0.16).contains(&coast), "coasted {coast}");
+        // Most of the speed goes at once: a stop covers 1 / (1 + WIND_CURVE) of what full speed would.
+        assert!((0.08..0.12).contains(&coast), "coasted {coast}");
         let stopped = engine.decks[0].seconds();
         run(&mut engine, 0.2);
         assert_eq!(engine.decks[0].seconds(), stopped);
