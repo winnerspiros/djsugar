@@ -212,6 +212,8 @@ pub enum Mark {
     Library,
     Clock,
     Close,
+    /// A tick: chosen, on.
+    Check,
     Wave,
     Note,
     Plus,
@@ -422,6 +424,10 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Close => {
             stroke(p, at(-0.6, -0.6), at(0.6, 0.6), w, c);
             stroke(p, at(0.6, -0.6), at(-0.6, 0.6), w, c);
+        }
+        Mark::Check => {
+            stroke(p, at(-0.75, 0.05), at(-0.25, 0.6), w, c);
+            stroke(p, at(-0.25, 0.6), at(0.8, -0.6), w, c);
         }
         Mark::Wave => {
             for (n, h) in [0.35, 0.8, 0.5, 0.95, 0.4].into_iter().enumerate() {

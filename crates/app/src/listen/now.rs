@@ -114,7 +114,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             if s.listen_vis && live.is_some() {
                 // The music's light lies on the page itself, about where the cover stood, as far as the page
                 // goes on every side, so that no edge of it is seen however wide the page.
-                visual(p, s, (r, shown.y + shown.h * 0.5), live.unwrap_or(0), pal, (&line, 1.0 - open));
+                let line = if s.listen_vis_bare { "" } else { line.as_str() };
+                visual(p, s, (r, shown.y + shown.h * 0.5), live.unwrap_or(0), pal, (line, 1.0 - open));
                 shade(p, r, shown.y + shown.h);
             } else {
                 p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
@@ -298,6 +299,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         mark(p, m, c, 9.5 * size, if lit { colour } else { SOFT });
         touch(s, b, t);
     }
+    vis_pick(p, s, pal);
     if !compact {
         let left = s.listen.sleep.map(|(at, _)| at.saturating_duration_since(std::time::Instant::now()).as_secs());
         let note = match left {
@@ -957,6 +959,51 @@ fn look_for(s: &State, l: &crate::state::Loaded, part: u32) -> ((u32, u32), f32,
 /// A shade deepening down the page from `y`, for the player's marks to be read over the pictures.
 fn shade(p: &mut Painter, r: Rect, y: f32) {
     p.gradient(r.x, y, r.w, r.y + r.h - y, 0.0, fade(BLACK, 0), fade(BLACK, 0x58), 0.0, 0);
+}
+
+/// The visualizer's two ways, risen out of its button while it is held: with the line sung over it or bare. A
+/// finger slid onto one and lifted, or a tap, chooses it; a tap off them folds them away. They take no room
+/// of their own, floating over what is there.
+fn vis_pick(p: &mut Painter, s: &mut State, pal: Palette) {
+    let open = s.listen.springs.unit(key(K_PRESS, 90), if s.listen.vis_pick.is_some() { 1.0 } else { 0.0 }, SNAP);
+    if open < 0.01 {
+        return;
+    }
+    let Some(at) = s.listen.vis_pick.or(s.listen.vis_was) else { return };
+    s.listen.vis_was = Some(at);
+    p.layer();
+    if s.listen.vis_pick.is_some() {
+        let b = s.listen.bounds;
+        crate::sugar::hit(s, b, Target::ListenVisOff);
+    }
+    // The finger, if still down on the button, lights the way under it.
+    let finger = s.finger_on(Target::ListenVis);
+    let ways = [("With lyrics", 0u8), ("Visualizer only", 1)];
+    let (w, h) = (176.0, 44.0);
+    let b = s.listen.bounds;
+    let x = (at.0 - w * 0.5).clamp(b.x + 10.0, b.x + b.w - 10.0 - w);
+    for (n, (words, mode)) in ways.into_iter().enumerate() {
+        // Each rises from the button in turn, the nearer first.
+        let k = ((open - n as f32 * 0.15) / 0.85).clamp(0.0, 1.0);
+        let y = at.1 - 10.0 - (n as f32 + 1.0) * (h + 8.0) * k;
+        let r = Rect::new(x, y, w, h);
+        let under = finger.is_some_and(|(fx, fy)| r.hit(fx, fy));
+        let chosen = s.listen_vis && s.listen_vis_bare == (mode == 1);
+        glass::pane(p, r, h * 0.5, pal.glow, k);
+        p.rect(r.x, r.y, r.w, r.h, h * 0.5, dim(fade(BLACK, if under { 0x50 } else { 0x88 }), k));
+        glass::film(p, r, h * 0.5, if under || s.pressed(Target::ListenVisMode(mode)) { 0x30 } else { 0x14 }, k);
+        let c = dim(if chosen { pal.lit } else { TEXT }, k);
+        if chosen {
+            mark(p, Mark::Check, (r.x + 22.0, r.y + h * 0.5), 7.0, c);
+        }
+        p.text_in(r.x + 40.0, r.y + h * 0.5 + 5.0, w - 50.0, Style::new(14.0, Weight::Semibold, c), words);
+        if s.listen.vis_pick.is_some() {
+            crate::sugar::hit(s, r, Target::ListenVisMode(mode));
+        }
+    }
+    if s.listen.vis_pick.is_none() && open < 0.05 {
+        s.listen.vis_was = None;
+    }
 }
 
 /// The music drawn in place of the cover by the GPU, in this run's look for the song, tinted from its cover, the

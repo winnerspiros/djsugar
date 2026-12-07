@@ -334,6 +334,9 @@ pub enum Target {
     /// A line of the menu held open over a song (see [`crate::listen::SongMenu`]), and anywhere off it.
     ListenMenu(u8),
     ListenMenuOff,
+    /// Held, the visualizer's button offers it with the song's words over it or bare: which, and anywhere off.
+    ListenVisMode(u8),
+    ListenVisOff,
     /// The artist of a song of the library, to show that artist's songs.
     ListenArtist(u32, u8),
     /// A song of the library picked by itself: played now, songs like it after.
@@ -1128,6 +1131,8 @@ pub struct State {
     pub listen_words: bool,
     /// The cover given over to pictures the music draws.
     pub listen_vis: bool,
+    /// The visualizer shown bare, without the line being sung over it.
+    pub listen_vis_bare: bool,
     /// On its side, the player given the whole screen.
     pub listen_full: bool,
     /// What the player's pages keep between frames.
@@ -1408,6 +1413,7 @@ impl State {
             listen_played: Vec::new(),
             listen_words: false,
             listen_vis: false,
+            listen_vis_bare: false,
             listen_full: false,
             listen: crate::listen::Player::default(),
             view: View::last(),
@@ -3597,7 +3603,16 @@ impl State {
             self.list_menu = Some(n);
             self.menu_at = g.start;
         }
-        // Held, a song of the player's pages opens its menu.
+        // Held, the visualizer's button offers its two ways, at the button.
+        if self.listen.vis_pick.is_none()
+            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && g.target == Some(Target::ListenVis)
+        {
+            g.moved = true;
+            let at = g.start;
+            let r = self.hits.iter().rev().find(|h| h.target == Target::ListenVis).map(|h| h.rect);
+            self.listen.vis_pick = Some(r.map_or(at, |r| (r.x + r.w * 0.5, r.y)));
+        }
         // Held, a song of Next up is picked up, to be moved along it.
         if self.listen.queue
             && self.listen.held.is_none()
@@ -4326,6 +4341,11 @@ impl State {
         self.drags.iter().any(|d| d.target == Some(t))
     }
 
+    /// Where the finger that came down on `t` is now, while it is down.
+    pub fn finger_on(&self, t: Target) -> Option<(f32, f32)> {
+        self.drags.iter().find(|d| d.target == Some(t)).map(|d| d.last)
+    }
+
     /// Where a finger that came down on the bar of pages is now, along it, once it has moved.
     pub fn tab_held(&self) -> Option<f32> {
         self.drags.iter().find(|d| matches!(d.target, Some(Target::ListenTab(_))) && d.moved).map(|d| d.last.0)
@@ -4661,6 +4681,8 @@ impl State {
             Target::ListenLike => self.listen_like(),
             Target::ListenSleep => self.listen_sleep(),
             Target::ListenMenuOff => self.listen.menu = None,
+            Target::ListenVisOff => self.listen.vis_pick = None,
+            Target::ListenVisMode(n) => self.listen_vis_mode(n),
             Target::ListenMenu(n) => self.listen_menu(usize::from(n)),
             Target::OrderMenu => {
                 self.order_menu = true;
@@ -5317,6 +5339,14 @@ impl State {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
         self.listen.liquid.lift(id);
+        // Held on the visualizer's button and slid onto one of its ways, it is chosen as the finger lifts.
+        if d.target == Some(Target::ListenVis)
+            && self.listen.vis_pick.is_some()
+            && let Some(Target::ListenVisMode(n)) = self.hit(d.last.0, d.last.1)
+        {
+            self.listen_vis_mode(n);
+            return;
+        }
         if let Some((from, at)) = self.listen.held.take() {
             let to = self.listen.held_slot(at, self.listen_movable().len());
             self.listen_queue_move(from, to);
@@ -6066,7 +6096,9 @@ impl State {
             _ => self.listen.row_swipe.insert(crate::listen::RowSwipe { what, dx: 0.0, across: None }),
         };
         if w.across.is_none() && went.0.hypot(went.1) > 12.0 {
-            w.across = Some(went.0 > went.1.abs() * 1.3);
+            // In Next up it is to the left, to take a song off; elsewhere to the right, to put one on.
+            let along = if self.listen.queue { -went.0 } else { went.0 };
+            w.across = Some(along > went.1.abs() * 1.3);
         }
         if w.across == Some(true) {
             // In Next up a row goes left, to come off it; elsewhere right, to go on it.
@@ -6546,6 +6578,13 @@ impl State {
         }
     }
 
+    /// Turns the visualizer on, with the line sung over it (`0`) or bare (`1`), and folds the choice away.
+    fn listen_vis_mode(&mut self, n: u8) {
+        self.listen_vis = true;
+        self.listen_vis_bare = n == 1;
+        self.listen.vis_pick = None;
+    }
+
     /// Whether song `i` of the library has its heart.
     pub fn song_liked(&self, i: u32) -> bool {
         let Some(key) = self.entries.get(i as usize).map(entry_key) else { return false };
@@ -6598,31 +6637,24 @@ impl State {
                     self.toast = Some((if liked { "Added to Liked" } else { "Removed from Liked" }.into(), now));
                 }
             }
-            MenuLine::List(at) => {
-                if let (Some(key), Some(name)) = (
-                    song.and_then(|i| self.entries.get(i as usize)).map(entry_key),
-                    self.playlists.get(at).map(|l| l.0.clone()),
-                ) {
-                    let list = &mut self.playlists[at].1;
-                    if list.contains(&key) {
-                        self.toast = Some((format!("Already on {name}"), now));
-                    } else {
-                        list.push(key);
-                        crate::store::save_playlists(&self.playlists);
-                        self.toast = Some((format!("Added to {name}"), now));
-                    }
+            MenuLine::List(at) | MenuLine::Unlist(at) => {
+                if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key)
+                    && let Some(name) = self.playlists.get(at).map(|l| l.0.clone())
+                {
+                    let on = self.toggle_in_list(&name, key);
+                    let said = if on { format!("Added to {name}") } else { format!("Removed from {name}") };
+                    self.toast = Some((said, now));
                 }
             }
             MenuLine::NewList => {
                 if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key) {
-                    let mut n = 1;
-                    while self.playlists.iter().any(|l| l.0 == format!("My playlist {n}")) {
-                        n += 1;
-                    }
-                    let name = format!("My playlist {n}");
-                    self.playlists.push((name.clone(), vec![key]));
+                    // Made with the song on it, then named in the player's window for it.
+                    let name = format!("Playlist {}", self.playlists.len() + 1);
+                    self.playlists.push((name, vec![key]));
                     crate::store::save_playlists(&self.playlists);
-                    self.toast = Some((format!("Added to {name}"), now));
+                    self.listen.menu = None;
+                    self.list_op(self.playlists.len() - 1, ListOp::Rename);
+                    return;
                 }
             }
         }
@@ -6776,6 +6808,65 @@ mod tests {
     }
 
     use super::quit_asks;
+
+    /// A phone's player with its queue open and three songs asked for next, painted once.
+    fn queue_open() -> (super::State, sugar_ui::Painter) {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        s.listen.queue = true;
+        s.listen.up_next = (0..3).map(crate::listen::Up::Track).collect();
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        for _ in 0..90 {
+            paint(&mut s, &mut p);
+        }
+        (s, p)
+    }
+
+    fn paint(s: &mut super::State, p: &mut sugar_ui::Painter) {
+        s.tick();
+        p.begin(2.6);
+        crate::sugar::paint(p, s, 1080.0 / 2.6, 2340.0 / 2.6);
+    }
+
+    fn middle(s: &super::State, t: super::Target) -> (f32, f32) {
+        let r = s.hits.iter().rev().find(|h| h.target == t).unwrap_or_else(|| panic!("no {t:?}")).rect;
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    #[test]
+    fn a_song_of_next_up_held_and_dragged_moves_down() {
+        use super::*;
+        let (mut s, mut p) = queue_open();
+        let (x, y) = middle(&s, Target::ListenQueued(0));
+        s.pointer_down(1, x, y);
+        std::thread::sleep(std::time::Duration::from_millis(LONG_PRESS_MS as u64 + 30));
+        paint(&mut s, &mut p);
+        assert!(s.listen.held.is_some(), "picked up");
+        for k in 1..=20 {
+            s.pointer_move(1, x, y + k as f32 * crate::listen::QUEUE_ROW * 2.0 / 20.0);
+            paint(&mut s, &mut p);
+        }
+        s.pointer_up(1, y + crate::listen::QUEUE_ROW * 2.0);
+        let order: Vec<_> =
+            s.listen.up_next.iter().map(|u| matches!(u, crate::listen::Up::Track(i) if *i == 0)).collect();
+        assert_eq!(order.iter().position(|&b| b), Some(2), "moved to the end");
+    }
+
+    #[test]
+    fn a_song_of_next_up_swiped_left_comes_off() {
+        use super::*;
+        let (mut s, mut p) = queue_open();
+        let (x, y) = middle(&s, Target::ListenQueued(1));
+        s.pointer_down(1, x, y);
+        for k in 1..=10 {
+            s.pointer_move(1, x - k as f32 * 15.0, y);
+            paint(&mut s, &mut p);
+        }
+        s.pointer_up(1, y);
+        assert_eq!(s.listen.up_next.len(), 2);
+    }
 
     /// Paints a deck playing a marked track with its lyrics showing, as a phone's screen, and says what a frame
     /// takes. `DJSUGAR_MARKED` names the folder of tracks.

@@ -147,6 +147,10 @@ pub struct Player {
     pub held: Option<(usize, f32)>,
     /// The menu held open over a song, and how far it has come open or gone.
     pub menu: Option<SongMenu>,
+    /// The visualizer's two ways, offered over its button: the top of the button's middle.
+    pub vis_pick: Option<(f32, f32)>,
+    /// Where they were last offered, drawn while they fold away.
+    pub vis_was: Option<(f32, f32)>,
     /// The menu last open, drawn while it goes.
     pub menu_was: Option<SongMenu>,
     /// How many rows of Next up come before those that can be moved, as last drawn.
@@ -203,6 +207,8 @@ impl Default for Player {
             passed: Vec::new(),
             queued_lines: 0,
             menu: None,
+            vis_pick: None,
+            vis_was: None,
             menu_was: None,
             leaving: None,
             queued_top: 0.0,
@@ -228,9 +234,11 @@ pub enum MenuLine {
     Queue,
     Like,
     Lists,
-    /// One of the playlists, by place among them, or a new one.
+    /// One of the playlists, by place among them: on it the song comes off, else it goes on. Or a new one.
     List(usize),
     NewList,
+    /// Off the playlist shown, by place among them.
+    Unlist(usize),
 }
 
 /// A row of Next up that can be moved: a song asked for next (its place in [`Player::up_next`]), one of the
@@ -584,13 +592,16 @@ pub fn menu_lines(s: &State, m: &SongMenu) -> Vec<(MenuLine, Mark, String)> {
         Target::ListenSong(i) | Target::ListenPick(i) => Some(i),
         _ => None,
     };
+    let key = library.and_then(|i| s.entries.get(i as usize)).map(crate::state::entry_key);
+    let on = |l: &(String, Vec<String>)| key.as_ref().is_some_and(|k| l.1.contains(k));
     if m.lists {
+        // The lists it is on have a tick; touched, it comes off them.
         let mut v: Vec<_> = s
             .playlists
             .iter()
             .enumerate()
             .filter(|(_, l)| l.0 != LIKED)
-            .map(|(n, l)| (MenuLine::List(n), Mark::Library, l.0.clone()))
+            .map(|(n, l)| (MenuLine::List(n), if on(l) { Mark::Check } else { Mark::Library }, l.0.clone()))
             .collect();
         v.push((MenuLine::NewList, Mark::Plus, "New playlist".into()));
         return v;
@@ -608,6 +619,12 @@ pub fn menu_lines(s: &State, m: &SongMenu) -> Vec<(MenuLine, Mark, String)> {
             if liked { "Remove from Liked" } else { "Add to Liked" }.into(),
         ));
         v.push((MenuLine::Lists, Mark::Plus, "Add to playlist".into()));
+        // Shown a playlist it is on, it can come off it.
+        if let crate::state::Shelf::Playlist(n) = s.shelf
+            && let Some(l) = s.playlists.get(n).filter(|l| l.0 != LIKED && on(l))
+        {
+            v.push((MenuLine::Unlist(n), Mark::Close, format!("Remove from {}", l.0)));
+        }
     }
     v
 }
@@ -671,7 +688,10 @@ fn song_menu(p: &mut Painter, s: &mut State, r: Rect) {
         if held {
             glass::film(p, row, 14.0, 0x24, open);
         }
-        let c = dim(if *line == MenuLine::Like && words.starts_with("Remove") { pal_red() } else { TEXT }, open);
+        let red = matches!(line, MenuLine::Unlist(_)) || (*line == MenuLine::Like && words.starts_with("Remove"));
+        let ticked = *sign == Mark::Check;
+        let c = dim(if red { pal_red() } else { TEXT }, open);
+        let c = if ticked { dim(sugar_ui::rgb(0x6fe3a2), open) } else { c };
         mark(p, *sign, (row.x + 22.0 + slide, row.y + row.h * 0.5), 8.0, c);
         p.text_in(
             row.x + 46.0 + slide,
