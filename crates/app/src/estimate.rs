@@ -193,7 +193,16 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         });
         let mp3 = sugar_net::preview::mp3(artist, title);
         let fetched = began.elapsed();
-        let heard = mp3.and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok()).map(|t| measured(&t));
+        let heard = mp3.and_then(|mp3| {
+            // One measured at a time, and none while a deck loads: a track being got and analysed comes first.
+            let _turn = MEASURING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let waited = Instant::now();
+            while DECK_LOADING.load(std::sync::atomic::Ordering::Relaxed) && waited.elapsed() < Duration::from_secs(20)
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            sugar_decode::bytes(mp3, "mp3").ok().map(|t| measured(&t))
+        });
         if let Some((bpm, key)) = heard.filter(|h| h.0 > 0.0)
             && !genre.is_finished()
         {
@@ -214,6 +223,16 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         genre.as_deref().unwrap_or("?"),
     ));
     (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
+}
+
+/// Turns at measuring: the network runs many at once, the measuring one, so it never crowds the phone.
+static MEASURING: Mutex<()> = Mutex::new(());
+/// Whether a deck is loading, set each frame: guesses wait to be measured until it is done.
+static DECK_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the guesses whether a deck is loading.
+pub fn deck_loading(loading: bool) {
+    DECK_LOADING.store(loading, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A preview's tempo and key, measured at half its rate: neither needs anything above 11 kHz.
