@@ -6188,6 +6188,8 @@ impl State {
         let tx = self.jobs.0.clone();
         let _ = std::thread::Builder::new().name("genres".into()).spawn(move || {
             for (key, artist, title) in asks {
+                // A video is looked for by the song it is: "RACK, FLY LO - MIA (Official Audio)" is MIA by RACK.
+                let (artist, title) = crate::estimate::song_of(&artist, &title);
                 let known = crate::spotify::about(&artist, &title).map(|a| a.genres).unwrap_or_default();
                 let g = sugar_net::genre::find_with(&artist, &title, &known);
                 if tx.send((Job::Genre(key, g), None)).is_err() {

@@ -122,7 +122,14 @@ fn name(artist: &str, title: &str) -> String {
 
 /// A video's name as a song's: "RACK - Kathikon (Official Music Video) (prod. by Oge)" by the channel "RACK
 /// Official" is "Kathikon" by "RACK". Brackets, what follows a bar, and a channel's own words go.
-fn song_of(artist: &str, title: &str) -> (String, String) {
+pub fn song_of(artist: &str, title: &str) -> (String, String) {
+    let (who, song) = named(artist, title);
+    // "TOQUEL, RACK", "Rack x DJ.Silence": the first named is the one the sources know.
+    let lead = who.split([',', '&']).next().unwrap_or(&who).split(" x ").next().unwrap_or(&who).trim().to_owned();
+    (if lead.is_empty() { who } else { lead }, song)
+}
+
+fn named(artist: &str, title: &str) -> (String, String) {
     let mut bare = String::with_capacity(title.len());
     let mut depth = 0u32;
     for c in title.chars() {

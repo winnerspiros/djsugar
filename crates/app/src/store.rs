@@ -235,11 +235,11 @@ pub fn load_tags() -> Vec<(String, Vec<String>)> {
 }
 
 pub fn save_genres(genres: &[(String, Vec<String>)]) {
-    save_lists("genres-2.tsv", genres);
+    save_lists("genres-3.tsv", genres);
 }
 
 pub fn load_genres() -> Vec<(String, Vec<String>)> {
-    load_lists("genres-2.tsv")
+    load_lists("genres-3.tsv")
 }
 
 /// The keys moved from where they shipped: each the shipped key and the key its action is on now.
