@@ -2208,9 +2208,10 @@ fn for_in_keys(rt: &Rt, v: &Value) -> Vec<Name> {
         Value::Str(s) => return (0..str_len(s)).map(|i| Name::from(i.to_string())).collect(),
         _ => None,
     };
+    let mut seen: std::collections::HashSet<Name, std::hash::BuildHasherDefault<FastHash>> = Default::default();
     while let Some(x) = o {
         for k in rt.own_keys(&x) {
-            if !out.contains(&k) {
+            if seen.insert(k.clone()) {
                 out.push(k);
             }
         }

@@ -631,12 +631,28 @@ fn array(rt: &Rt, ctor: &Ctor) {
         Ok(Value::Num(v.iter().skip(from).position(|y| y.strict_eq(&x)).map_or(-1.0, |i| (i + from) as f64)))
     });
     method(rt, &p, "lastIndexOf", |rt, this, a| {
-        let v = rt.list(this)?;
         let x = arg(a, 0);
+        // An array is searched where it is: comparing runs no script. An empty place counts as undefined.
+        if let Some(Kind::Array(items)) = this.as_obj().map(|o| &o.kind) {
+            let at = items
+                .borrow()
+                .iter()
+                .rposition(|y| (if matches!(y, Value::Hole) { &Value::Undefined } else { y }).strict_eq(&x));
+            return Ok(Value::Num(at.map_or(-1.0, |i| i as f64)));
+        }
+        let v = rt.list(this)?;
         Ok(Value::Num(v.iter().rposition(|y| y.strict_eq(&x)).map_or(-1.0, |i| i as f64)))
     });
     method(rt, &p, "includes", |rt, this, a| {
         let x = arg(a, 0);
+        if let Some(Kind::Array(items)) = this.as_obj().map(|o| &o.kind) {
+            return Ok(Value::Bool(
+                items
+                    .borrow()
+                    .iter()
+                    .any(|y| (if matches!(y, Value::Hole) { &Value::Undefined } else { y }).same_value_zero(&x)),
+            ));
+        }
         Ok(Value::Bool(rt.list(this)?.iter().any(|y| y.same_value_zero(&x))))
     });
     method(rt, &p, "fill", |rt, this, a| {

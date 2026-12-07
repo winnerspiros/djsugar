@@ -523,3 +523,13 @@ fn typeof_names_and_bytes_made_from_the_host() {
     let v = e.call(&f.unwrap(), Value::Undefined, &[b]).unwrap();
     assert_eq!(e.to_string(&v).unwrap(), "true,3,0,255,7,255");
 }
+
+#[test]
+fn arrays_are_searched_and_keys_listed_as_before() {
+    let src =
+        "var a = [1, , 'x', NaN, 1]; function P() { this.b = 1; this.a = 2; } P.prototype.a = 0; P.prototype.c = 3; \
+               var k = ''; for (var i in new P()) k += i; \
+               var out = [a.lastIndexOf(1), a.lastIndexOf(undefined), a.lastIndexOf(NaN), a.includes(NaN), \
+               a.includes(undefined), a.includes('y'), k].join();";
+    assert_eq!(out(src), "4,1,-1,true,true,false,bac");
+}
