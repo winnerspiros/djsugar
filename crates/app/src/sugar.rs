@@ -2783,7 +2783,27 @@ fn under_decks(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// Streaming hub: service tabs, search, results with a load button per deck.
+/// The song playing now, as the rows of the hub are matched against: its tempo as played, key and genre.
+#[derive(Default)]
+struct Now {
+    bpm: f32,
+    key: Option<sugar_analysis::Key>,
+    genre: Option<String>,
+}
+
+fn playing_now(s: &State) -> Now {
+    let Some(d) = (0..s.decks.len()).find(|&d| s.telemetry.decks[d].playing && s.decks[d].loaded.is_some()) else {
+        return Now::default();
+    };
+    let deck = &s.decks[d];
+    let Some(l) = deck.loaded.as_ref() else { return Now::default() };
+    let bpm = l.grid.map_or(0.0, |g| (g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range())) as f32);
+    let genre = s.genre_of(&crate::state::entry_key(&l.entry)).map(str::to_owned);
+    Now { bpm, key: l.key, genre }
+}
+
 pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
+    let now = playing_now(s);
     use crate::hub::Service;
     // The browser's rail stays put, so the collection is one tap away.
     let rw = rail_width(r.w);
@@ -2968,19 +2988,29 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         let left = pic.x + pic.w + 10.0;
         let tw = list.x + list.w - 2.0 * (bw + 6.0) - 90.0 - left;
         p.text_in(left, y + 18.0, tw, Style::new(12.5, Weight::Semibold, TEXT), &title);
-        let (est, genre) = crate::estimate::label(&artist, &title);
-        let by = match genre {
-            Some(g) => format!("{artist} · {g}"),
-            None => artist.clone(),
-        };
-        p.text_in(left, y + 34.0, tw, ARTIST, &by);
+        let guess = crate::estimate::guess(&artist, &title).unwrap_or_default();
+        // Each part coloured by how well it would mix after the song playing now, when one plays.
+        let tint = |m: Option<f32>| m.map_or(ARTIST, |m| Style { colour: crate::estimate::match_colour(m), ..ARTIST });
+        let aw = p.text_width(ARTIST, &artist).min(tw);
+        p.text_in(left, y + 34.0, tw, ARTIST, &artist);
+        if let Some(g) = &guess.genre {
+            let m = now.genre.as_deref().map(|n| crate::estimate::genre_match(n, g));
+            p.text_in(left + aw, y + 34.0, (tw - aw).max(0.0), tint(m), &format!(" · {g}"));
+        }
         let t = if secs > 0 { mmss(secs as f32) } else { String::new() };
         let right = list.x + list.w - 2.0 * (bw + 6.0) - 12.0;
         // The tempo and key guessed before it is got, over its length.
-        if est.is_empty() {
+        let key = guess.key.map(|k| k.name()).unwrap_or_default();
+        let bpm = if guess.bpm > 0.0 { format!("~{:.0}", guess.bpm) } else { String::new() };
+        if bpm.is_empty() && key.is_empty() {
             p.text(right - p.text_width(ARTIST, &t), y + 26.0, ARTIST, &t);
         } else {
-            p.text(right - p.text_width(ARTIST, &est), y + 18.0, ARTIST, &est);
+            let km = now.key.zip(guess.key).map(|(n, k)| crate::estimate::key_match(n, k));
+            let bm = (now.bpm > 0.0 && guess.bpm > 0.0).then(|| crate::estimate::tempo_match(now.bpm, guess.bpm));
+            let kx = right - p.text_width(ARTIST, &key);
+            p.text(kx, y + 18.0, tint(km), &key);
+            let gap = if key.is_empty() { 0.0 } else { 8.0 };
+            p.text(kx - gap - p.text_width(ARTIST, &bpm), y + 18.0, tint(bm), &bpm);
             p.text(right - p.text_width(ARTIST, &t), y + 34.0, ARTIST, &t);
         }
         if s.hub.hits[i].id.starts_with(crate::spotify::LIST) {

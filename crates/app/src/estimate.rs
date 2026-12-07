@@ -7,11 +7,11 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A guess: the tempo, and the key's name when one was heard.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Guess {
     /// 0 when no tempo could be found.
     pub bpm: f32,
-    pub key: Option<String>,
+    pub key: Option<sugar_analysis::Key>,
     /// The style, as the library files songs under ("Greek Drill").
     pub genre: Option<String>,
 }
@@ -76,8 +76,6 @@ fn name(artist: &str, title: &str) -> String {
     format!("{}\u{1f}{}", artist.trim().to_lowercase(), title.trim().to_lowercase())
 }
 
-const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
 /// A video's name as a song's: "RACK - Kathikon (Official Music Video) (prod. by Oge)" by the channel "RACK
 /// Official" is "Kathikon" by "RACK". Brackets, what follows a bar, and a channel's own words go.
 fn song_of(artist: &str, title: &str) -> (String, String) {
@@ -116,15 +114,13 @@ fn measure(artist: &str, title: &str) -> Option<Guess> {
     let known = about.as_ref().map(|a| a.genres.clone()).unwrap_or_default();
     let genre = sugar_net::genre::quick(artist, title, &known).map(|g| g.style);
     if let Some(a) = about.filter(|a| a.bpm > 0.0) {
-        let key = usize::try_from(a.key)
-            .ok()
-            .and_then(|k| NOTES.get(k))
-            .map(|n| format!("{n}{}", if a.minor { "m" } else { "" }));
+        let key =
+            u8::try_from(a.key).ok().filter(|k| *k < 12).map(|tonic| sugar_analysis::Key { tonic, minor: a.minor });
         return Some(Guess { bpm: a.bpm, key, genre });
     }
     let heard = sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok());
     let bpm = heard.as_ref().and_then(|t| sugar_analysis::grid(t.rate, &t.frames)).map_or(0.0, |g| g.bpm as f32);
-    let key = heard.as_ref().and_then(|t| sugar_analysis::key(t.rate, &t.frames)).map(sugar_analysis::Key::name);
+    let key = heard.as_ref().and_then(|t| sugar_analysis::key(t.rate, &t.frames));
     (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
 }
 
@@ -166,16 +162,51 @@ pub fn pending() -> bool {
     known().lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(Option::is_none)
 }
 
-/// The guess as shown: "~128 · Am", or nothing; and the genre.
-pub fn label(artist: &str, title: &str) -> (String, Option<String>) {
-    let Some(g) = guess(artist, title) else { return (String::new(), None) };
-    let tempo = match (g.bpm > 0.0, g.key) {
-        (true, Some(k)) => format!("~{:.0} · {k}", g.bpm),
-        (true, None) => format!("~{:.0}", g.bpm),
-        (false, Some(k)) => format!("~{k}"),
-        (false, None) => String::new(),
+// How alike two songs are for mixing one into the other, each part from 0 (clashing) to 1 (the same).
+
+/// Tempos alike up to doubling or halving: 1 within 2 %, none past 10 %.
+pub fn tempo_match(now: f32, other: f32) -> f32 {
+    if now <= 0.0 || other <= 0.0 {
+        return 0.0;
+    }
+    let off = [0.25, 0.5, 1.0, 2.0, 4.0].iter().map(|k| (other * k - now).abs() / now).fold(f32::MAX, f32::min);
+    // Half or double time mixes, but less readily than the same tempo.
+    let folded = (other - now).abs() / now > 0.1;
+    let m = ((0.10 - off) / 0.08).clamp(0.0, 1.0);
+    if folded { m * 0.85 } else { m }
+}
+
+/// Keys by the Camelot wheel: the same 1; a step round or its relative 0.8; an energy boost (two steps) 0.5.
+pub fn key_match(now: sugar_analysis::Key, other: sugar_analysis::Key) -> f32 {
+    let (a, b) = (i32::from(now.camelot_number()), i32::from(other.camelot_number()));
+    let steps = (a - b).rem_euclid(12).min((b - a).rem_euclid(12));
+    match (steps, now.minor == other.minor) {
+        (0, true) => 1.0,
+        (0, false) | (1, true) => 0.8,
+        (2, true) | (1, false) => 0.5,
+        _ => 0.0,
+    }
+}
+
+/// Genres: the same style 1, the same family or a shared word ("Greek Trap", "Greek Drill") 0.7.
+pub fn genre_match(now: &str, other: &str) -> f32 {
+    let (a, b) = (now.to_lowercase(), other.to_lowercase());
+    if a == b {
+        return 1.0;
+    }
+    let family = sugar_net::genre::family;
+    let shared = a.split_whitespace().any(|w| w.len() > 2 && b.split_whitespace().any(|x| x == w));
+    if family(&a).is_some() && family(&a) == family(&b) || shared { 0.7 } else { 0.1 }
+}
+
+/// A match as a colour: red, through amber, to green.
+pub fn match_colour(m: f32) -> u32 {
+    let lerp = |a: u32, b: u32, t: f32| {
+        let c = |s: u32| ((a >> s & 0xff) as f32 + ((b >> s & 0xff) as f32 - (a >> s & 0xff) as f32) * t) as u32;
+        c(16) << 16 | c(8) << 8 | c(0)
     };
-    (tempo, g.genre)
+    let m = m.clamp(0.0, 1.0);
+    if m < 0.5 { lerp(0xff5d73, 0xffc04d, m * 2.0) } else { lerp(0xffc04d, 0x5ddc8a, m * 2.0 - 1.0) }
 }
 
 #[cfg(test)]
@@ -189,5 +220,16 @@ mod tests {
         );
         assert_eq!(s("Light - Topic", "Arga"), ("Light".into(), "Arga".into()));
         assert_eq!(s("x", "Snik - Dirty ft. Someone | 4K"), ("Snik".into(), "Dirty".into()));
+    }
+
+    #[test]
+    fn songs_alike_match_green() {
+        use super::*;
+        let k = |tonic, minor| sugar_analysis::Key { tonic, minor };
+        assert!((tempo_match(140.0, 70.0) - 0.85).abs() < 0.01);
+        assert_eq!(tempo_match(128.0, 100.0), 0.0);
+        assert_eq!(key_match(k(9, true), k(0, false)), 0.8);
+        assert_eq!(key_match(k(9, true), k(9, true)), 1.0);
+        assert_eq!(genre_match("Greek Drill", "Greek Trap"), 0.7);
     }
 }

@@ -45,7 +45,7 @@ fn musicbrainz(url: &str) -> Result<Value> {
 }
 
 /// What the sources say of a song: the words they call it by, and what tells where it is from.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Said {
     /// Each word or phrase with how much it is believed.
     words: Vec<(String, f32)>,
@@ -72,8 +72,8 @@ pub fn find_with(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
     weigh(artist, title, known, false)
 }
 
-/// As [`find_with`], quick enough for a list being scrolled: one ask of Deezer and one of Apple Music at once,
-/// not MusicBrainz's one a second nor Audiomack's.
+/// As [`find_with`], quick enough for a list being scrolled: Deezer and Apple Music asked per song, and what is
+/// said of the artist (MusicBrainz, Wikidata) asked once per artist; Audiomack's slow search is left out.
 pub fn quick(artist: &str, title: &str, known: &[String]) -> Option<Genre> {
     weigh(artist, title, known, true)
 }
@@ -84,25 +84,12 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
         said.add(g, 3.0);
     }
     let artist = artist.trim();
-    if !artist.is_empty() && !quick {
-        let q = format!("https://musicbrainz.org/ws/2/artist?query=artist:%22{}%22&fmt=json&limit=1", encode(artist));
-        if let Ok(v) = musicbrainz(&q)
-            && let Some(a) = v["artists"].get(0)
-            && a["score"].as_u64().unwrap_or(0) >= 95
-            && same(a["name"].as_str(), artist)
-        {
-            said.country = a["country"].as_str().unwrap_or_default().to_owned();
-            if let Some(area) = a["area"]["name"].as_str()
-                && said.country.is_empty()
-            {
-                said.country = area.to_owned();
-            }
-            said.add(a["disambiguation"].as_str().unwrap_or_default(), 2.0);
-            for t in a["tags"].as_array().into_iter().flatten() {
-                let n = t["count"].as_f64().unwrap_or(1.0).clamp(1.0, 10.0) as f32;
-                said.add(t["name"].as_str().unwrap_or_default(), 1.0 + n * 0.3);
-            }
-        }
+    // What the artist is known for leans the guess; what this song's own sources say weighs more, an artist
+    // having songs of more than one genre.
+    let of = artist_said(artist);
+    said.country = of.country;
+    for (w, n) in &of.words {
+        said.add(w, *n);
     }
     // Only answers about this artist count: a search gives near names when it has nothing better.
     let q = encode(&format!("{artist} {title}"));
@@ -136,6 +123,92 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
         said.add("greek", 2.0);
     }
     judge(&said)
+}
+
+/// What is said of an artist alone (MusicBrainz's tags and country, Wikidata's genres and description),
+/// asked once per artist and remembered: the songs of one artist share it, and a list scrolled asks again.
+fn artist_said(artist: &str) -> Said {
+    use std::collections::HashMap;
+    static KNOWN: Mutex<Option<HashMap<String, Said>>> = Mutex::new(None);
+    if artist.is_empty() {
+        return Said::default();
+    }
+    let key = artist.to_lowercase();
+    if let Some(said) =
+        KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&key)
+    {
+        return said.clone();
+    }
+    let mut said = Said::default();
+    let q = format!("https://musicbrainz.org/ws/2/artist?query=artist:%22{}%22&fmt=json&limit=1", encode(artist));
+    if let Ok(v) = musicbrainz(&q)
+        && let Some(a) = v["artists"].get(0)
+        && a["score"].as_u64().unwrap_or(0) >= 95
+        && same(a["name"].as_str(), artist)
+    {
+        said.country = a["country"].as_str().unwrap_or_default().to_owned();
+        if let Some(area) = a["area"]["name"].as_str()
+            && said.country.is_empty()
+        {
+            said.country = area.to_owned();
+        }
+        said.add(a["disambiguation"].as_str().unwrap_or_default(), 2.0);
+        for t in a["tags"].as_array().into_iter().flatten() {
+            let n = t["count"].as_f64().unwrap_or(1.0).clamp(1.0, 10.0) as f32;
+            said.add(t["name"].as_str().unwrap_or_default(), 1.0 + n * 0.3);
+        }
+    }
+    wikidata(artist, &mut said);
+    KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(key, said.clone());
+    said
+}
+
+/// Wikidata's word on an artist: its one-line description ("Greek rapper and songwriter") and the genres it
+/// files them under. Only a musician's entry is taken, its name the one asked.
+fn wikidata(artist: &str, said: &mut Said) {
+    let api = "https://www.wikidata.org/w/api.php?format=json";
+    let Ok(v) = get(&format!("{api}&action=wbsearchentities&type=item&language=en&limit=5&search={}", encode(artist)))
+    else {
+        return;
+    };
+    const MUSICAL: [&str; 9] = ["rapper", "singer", "musician", "band", "dj", "producer", "composer", "duo", "group"];
+    let Some(hit) = v["search"].as_array().into_iter().flatten().find(|h| {
+        let d = h["description"].as_str().unwrap_or_default().to_lowercase();
+        same(h["label"].as_str(), artist) && MUSICAL.iter().any(|m| d.contains(m))
+    }) else {
+        return;
+    };
+    let description = hit["description"].as_str().unwrap_or_default().to_lowercase();
+    said.add(&description, 1.0);
+    if description.contains("greek") || description.contains("cypriot") {
+        said.add("greek", 2.0);
+        if said.country.is_empty() {
+            said.country = "GR".into();
+        }
+    }
+    let Some(id) = hit["id"].as_str() else { return };
+    let Ok(e) = get(&format!("{api}&action=wbgetentities&props=claims&ids={id}")) else { return };
+    let genres: Vec<&str> = e["entities"][id]["claims"]["P136"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["mainsnak"]["datavalue"]["value"]["id"].as_str())
+        .take(8)
+        .collect();
+    if genres.is_empty() {
+        return;
+    }
+    if let Ok(l) = get(&format!("{api}&action=wbgetentities&props=labels&languages=en&ids={}", genres.join("|"))) {
+        for g in &genres {
+            said.add(l["entities"][*g]["labels"]["en"]["value"].as_str().unwrap_or_default(), 1.5);
+        }
+    }
+}
+
+/// The broad family a style belongs to ("Greek Drill" is Hip-Hop), when its words name one.
+pub fn family(style: &str) -> Option<&'static str> {
+    let s = style.to_lowercase();
+    FAMILIES.iter().find(|(_, words)| words.iter().any(|w| s.contains(w))).map(|(f, _)| *f)
 }
 
 /// Whether a source's artist is the one asked about, its name read without case or accents.
