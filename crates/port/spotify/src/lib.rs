@@ -453,14 +453,11 @@ pub fn lyrics(dir: &Path, track: &str) -> Result<Option<String>, String> {
     })
 }
 
-/// What Spotify knows of a song found by `artist` and `title`: its artist's genres, and the tempo and key it
-/// measured (`key` a pitch class from C, -1 unknown). Asked of the Web API with the session's own token.
+/// What Spotify knows of a song found by `artist` and `title`: its artist's genres (its tempo and key are
+/// closed to apps since 2024). Asked of the Web API with the session's own token.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
     pub genres: Vec<String>,
-    pub bpm: f32,
-    pub key: i32,
-    pub minor: bool,
 }
 
 /// Looks `title` by `artist` up on Spotify: [`About`] it, or None when no song of that artist is found.
@@ -481,10 +478,11 @@ pub fn about(dir: &Path, artist: &str, title: &str) -> Result<Option<About>, Str
                 serde_json::from_slice::<serde_json::Value>(&body).map_err(|e| e.to_string())
             }
         };
-        let q: String = format!("artist:{artist} track:{title}")
-            .bytes()
-            .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
-            .collect();
+        let q: String =
+            if title.is_empty() { format!("artist:{artist}") } else { format!("artist:{artist} track:{title}") }
+                .bytes()
+                .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+                .collect();
         let found = get(format!("https://api.spotify.com/v1/search?type=track&limit=5&q={q}")).await?;
         let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
         let want = bare(&artist);
@@ -496,7 +494,7 @@ pub fn about(dir: &Path, artist: &str, title: &str) -> Result<Option<About>, Str
         }) else {
             return Ok(None);
         };
-        let mut about = About { key: -1, ..About::default() };
+        let mut about = About::default();
         if let Some(id) = track["artists"][0]["id"].as_str() {
             if let Ok(a) = get(format!("https://api.spotify.com/v1/artists/{id}")).await {
                 about.genres = a["genres"]
@@ -505,15 +503,6 @@ pub fn about(dir: &Path, artist: &str, title: &str) -> Result<Option<About>, Str
                     .flatten()
                     .filter_map(|g| g.as_str().map(str::to_owned))
                     .collect();
-            }
-        }
-        if let Some(id) = track["id"].as_str() {
-            if let Ok(f) = get(format!("https://api.spotify.com/v1/audio-features/{id}")).await {
-                if let Some(bpm) = f["tempo"].as_f64() {
-                    about.bpm = bpm as f32;
-                    about.key = f["key"].as_i64().unwrap_or(-1) as i32;
-                    about.minor = f["mode"].as_i64() == Some(0);
-                }
             }
         }
         Ok(Some(about))

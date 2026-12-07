@@ -1,5 +1,4 @@
-//! A song's tempo, key and genre guessed before it is got: Spotify's own measure when an account is signed in,
-//! else the first seconds of its Deezer preview measured as a loaded track is. Asked on a few threads, the rows
+//! A song's tempo, key and genre guessed before it is got: the first seconds of its Deezer preview measured as a loaded track is. Asked on a few threads, the rows
 //! shown first, and kept between runs; shown as "~128 · Am" until the song itself is analysed.
 
 use std::collections::HashMap;
@@ -178,68 +177,58 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
     let lead =
         artist.split([',', '&']).next().unwrap_or(&artist).split(" x ").next().unwrap_or(&artist).trim().to_owned();
     let (artist, title) = (lead.as_str(), title.as_str());
-    // The tempo and the genre are asked of different places, at once; the tempo is shown as soon as it is in.
-    // Both start from one Deezer search: asked once, before they part.
-    let _ = sugar_net::preview::search(artist, title);
-    let (about, heard, genre) = std::thread::scope(|s| {
-        let genre = s.spawn(|| sugar_net::genre::quick(artist, title, &[]).map(|g| g.style));
-        let about = crate::spotify::about(artist, title);
-        let heard = if about.as_ref().is_some_and(|a| a.bpm > 0.0) {
-            None
-        } else {
-            sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok())
-        };
-        let early = tempo_of(about.as_ref(), heard.as_ref());
-        if early.0 > 0.0 && !genre.is_finished() {
+    // The genre is asked on the side while the preview is fetched and measured; the tempo shows once in.
+    let (heard, genre, fetched) = std::thread::scope(|s| {
+        let genre = s.spawn(|| {
+            let known = artist_genres(artist);
+            match sugar_net::genre::find_offline(artist, title, &known) {
+                Some(g) if !known.is_empty() => Some(g.style),
+                _ => sugar_net::genre::quick(artist, title, &[]).map(|g| g.style),
+            }
+        });
+        let mp3 = sugar_net::preview::mp3(artist, title);
+        let fetched = began.elapsed();
+        let heard = mp3.and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok()).map(|t| measured(&t));
+        if let Some((bpm, key)) = heard.filter(|h| h.0 > 0.0)
+            && !genre.is_finished()
+        {
             known()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(name.to_owned(), Some(Some(Guess { bpm: early.0, key: early.1, genre: None })));
+                .insert(name.to_owned(), Some(Some(Guess { bpm, key, genre: None })));
         }
-        (about, heard, genre.join().unwrap_or_default())
+        (heard, genre.join().unwrap_or_default(), fetched)
     });
-    // Spotify's genres are its artist's, and finer: they are the genre when it has any.
-    let genre = about
-        .as_ref()
-        .filter(|a| !a.genres.is_empty())
-        .and_then(|a| sugar_net::genre::find_offline(artist, title, &a.genres))
-        .map(|g| g.style)
-        .or(genre);
-    let (bpm, key, from) = tempo_of(about.as_ref(), heard.as_ref());
+    let (bpm, key) = heard.unwrap_or((0.0, None));
+    let from = if heard.is_some() { "its preview" } else { "nowhere" };
     crate::log::note(&format!(
-        "guessed \"{title}\" by \"{artist}\" from {from} in {} ms: {bpm:.0} bpm, key {}, genre {}",
+        "guessed \"{title}\" by \"{artist}\" from {from} in {} ms ({} fetching): {bpm:.0} bpm, key {}, genre {}",
         began.elapsed().as_millis(),
+        fetched.as_millis(),
         key.map_or_else(|| "?".into(), sugar_analysis::Key::name),
         genre.as_deref().unwrap_or("?"),
     ));
     (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
 }
 
-/// The tempo and key from Spotify's measure, else measured from the preview; and where they came from.
-fn tempo_of(
-    about: Option<&djsugar_spotify::About>,
-    heard: Option<&sugar_engine::Track>,
-) -> (f32, Option<sugar_analysis::Key>, &'static str) {
-    match (about, heard) {
-        (Some(a), _) if a.bpm > 0.0 => (
-            a.bpm,
-            u8::try_from(a.key).ok().filter(|k| *k < 12).map(|tonic| sugar_analysis::Key { tonic, minor: a.minor }),
-            "Spotify",
-        ),
-        (_, Some(t)) => {
-            // Measured at half the rate: a tempo and key need nothing above 11 kHz, and it is half the work.
-            let f: Vec<[f32; 2]> = t
-                .frames
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| [(p[0][0] + p[1][0]) * 0.5, (p[0][1] + p[1][1]) * 0.5])
-                .collect();
-            let rate = t.rate / 2;
-            (sugar_analysis::grid(rate, &f).map_or(0.0, |g| g.bpm as f32), sugar_analysis::key(rate, &f), "its preview")
-        }
-        _ => (0.0, None, "nowhere"),
+/// A preview's tempo and key, measured at half its rate: neither needs anything above 11 kHz.
+fn measured(t: &sugar_engine::Track) -> (f32, Option<sugar_analysis::Key>) {
+    let f: Vec<[f32; 2]> =
+        t.frames.as_chunks::<2>().0.iter().map(|p| [(p[0][0] + p[1][0]) * 0.5, (p[0][1] + p[1][1]) * 0.5]).collect();
+    let rate = t.rate / 2;
+    (sugar_analysis::grid(rate, &f).map_or(0.0, |g| g.bpm as f32), sugar_analysis::key(rate, &f))
+}
+
+/// Spotify's genres of an artist, asked once per artist: none without an account.
+pub fn artist_genres(artist: &str) -> Vec<String> {
+    static KNOWN: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+    let key = artist.to_lowercase();
+    if let Some(g) = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&key) {
+        return g.clone();
     }
+    let g = crate::spotify::about(artist, "").map(|a| a.genres).unwrap_or_default();
+    KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(key, g.clone());
+    g
 }
 
 /// The guess for `title` by `artist`, asked for if not yet: None until it is in, or when none could be made.
