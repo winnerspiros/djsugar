@@ -145,6 +145,10 @@ pub struct Player {
     /// A row of Next up held to be moved: which of [`crate::state::State::listen_movable`], and where the
     /// finger is.
     pub held: Option<(usize, f32)>,
+    /// How many rows of Next up come before those that can be moved, as last drawn.
+    pub queued_lines: usize,
+    /// A row swiped off Next up, sliding away: its title and artist, where it was and how far it had gone.
+    pub leaving: Option<(String, String, f32, f32)>,
     /// Songs of the list moved up into [`Self::up_next`]: passed over once when the list comes to them.
     pub passed: Vec<u32>,
     /// Where the queue's rows were last drawn: the top of the first that can be moved, scrolled.
@@ -193,6 +197,8 @@ impl Default for Player {
             up_next: Vec::new(),
             held: None,
             passed: Vec::new(),
+            queued_lines: 0,
+            leaving: None,
             queued_top: 0.0,
             row_swipe: None,
         }
@@ -230,6 +236,20 @@ pub const QUEUE_SWIPE: f32 = 88.0;
 pub const QUEUE_ROW: f32 = 58.0;
 
 impl Player {
+    /// Row `m` of those that can be moved, swiped `dx` along, has come off Next up: it slides on out, named
+    /// `names`, and the rows below start where they were and rise into the gap.
+    pub fn row_gone(&mut self, m: usize, dx: f32, names: Option<(String, String)>) {
+        let n = self.queued_lines + m;
+        if let Some((title, by)) = names {
+            self.leaving = Some((title, by, self.queued_top + m as f32 * QUEUE_ROW, dx));
+            self.springs.set(key(K_ROW, 40_000), dx);
+        }
+        for b in n..n + 60 {
+            self.springs.set(key(K_ROW, 20_000 + b as u32), QUEUE_ROW);
+            self.springs.set(key(K_ROW, 30_000 + b as u32), 0.0);
+        }
+    }
+
     /// Where among the `n` rows that can be moved a song held at `y` would go.
     pub fn held_slot(&self, y: f32, n: usize) -> usize {
         (((y - self.queued_top) / QUEUE_ROW - 0.5).round().max(0.0) as usize).min(n.saturating_sub(1))
@@ -248,6 +268,23 @@ pub fn swiped_under(p: &mut Painter, r: Rect, dx: f32, lit: u32) {
     let c = if armed { glass::mix(lit, glass::WHITE, 0.35) } else { glass::SOFT };
     let size = (dx / QUEUE_SWIPE).min(1.0);
     glass::mark(p, glass::Mark::Plus, (strip.x + 26.0, r.y + r.h * 0.5), 7.0 * size, c);
+}
+
+/// What a row of Next up swiped to the left shows behind it, `dx` (negative) drawn aside in `r`: a red strip
+/// with a cross, brighter once let go would take the song off.
+pub fn swiped_off(p: &mut Painter, r: Rect, dx: f32) {
+    let w = (-dx).min(r.w - 8.0);
+    if w <= 0.5 {
+        return;
+    }
+    let armed = -dx >= QUEUE_SWIPE;
+    let strip = Rect::new(r.x + r.w - 4.0 - w, r.y + 3.0, w, r.h - 6.0);
+    let red = sugar_ui::rgb(0xff4d5e);
+    p.rect(strip.x, strip.y, strip.w, strip.h, 14.0, crate::sugar::fade(red, if armed { 0xb0 } else { 0x40 }));
+    glass::film(p, strip, 14.0, if armed { 0x30 } else { 0x18 }, 1.0);
+    let c = if armed { glass::WHITE } else { glass::SOFT };
+    let size = (-dx / QUEUE_SWIPE).min(1.0);
+    glass::mark(p, glass::Mark::Close, (strip.x + strip.w - 26.0, r.y + r.h * 0.5), 6.0 * size, c);
 }
 
 /// A song's name as said, for telling one upload of it from another: lower case, without what is in brackets

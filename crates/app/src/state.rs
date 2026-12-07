@@ -5294,7 +5294,11 @@ impl State {
         if let Some(w) = self.listen.row_swipe.take()
             && w.across == Some(true)
         {
-            if w.dx >= crate::listen::QUEUE_SWIPE {
+            if self.listen.queue {
+                if -w.dx >= crate::listen::QUEUE_SWIPE {
+                    self.listen_queue_remove(w.what, w.dx);
+                }
+            } else if w.dx >= crate::listen::QUEUE_SWIPE {
                 self.listen_enqueue(w.what);
             }
             return;
@@ -5631,6 +5635,8 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
+            Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
+                if self.listen.queue && self.listen.held.is_none() && self.listen_row_swipe(t, (x, y)) => {}
             Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
                 if self.listen.held.is_some() =>
             {
@@ -6032,7 +6038,8 @@ impl State {
             w.across = Some(went.0 > went.1.abs() * 1.3);
         }
         if w.across == Some(true) {
-            w.dx = went.0.max(0.0);
+            // In Next up a row goes left, to come off it; elsewhere right, to go on it.
+            w.dx = if self.listen.queue { went.0.min(0.0) } else { went.0.max(0.0) };
             true
         } else {
             false
@@ -6394,6 +6401,45 @@ impl State {
             rows.extend((0..shown).map(QueueRow::Station));
         }
         rows
+    }
+
+    /// Takes the row of Next up touched as `what` off it, swiped `dx` along: it slides on out and the rows
+    /// below close up after it.
+    fn listen_queue_remove(&mut self, what: Target, dx: f32) {
+        use crate::listen::QueueRow;
+        let want = match what {
+            Target::ListenQueued(n) => QueueRow::Up(usize::from(n)),
+            Target::ListenSong(i) => QueueRow::List(i),
+            Target::ListenStation(n) => QueueRow::Station(usize::from(n)),
+            _ => return,
+        };
+        let Some(m) = self.listen_movable().iter().position(|r| *r == want) else { return };
+        let name =
+            |e: &Entry| (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
+        let names = match want {
+            QueueRow::Up(k) => match self.listen.up_next.remove(k) {
+                crate::listen::Up::Track(i) => self.entries.get(i as usize).map(name),
+                crate::listen::Up::Hit(h, _) => Some((h.title, h.artist)),
+            },
+            QueueRow::List(i) => {
+                let named = self.entries.get(i as usize).map(name);
+                if self.auto.is_some_and(|a| a.listed) {
+                    let key = self.entries.get(i as usize).map(entry_key);
+                    if let Some(at) = self.queue.iter().position(|t| Some(&t.0) == key.as_ref()) {
+                        self.queue.remove(at);
+                        crate::store::save_queue(&self.queue);
+                    }
+                } else {
+                    self.listen.passed.push(i);
+                }
+                named
+            }
+            QueueRow::Station(k) => {
+                let h = self.listen.station.remove(k);
+                Some((h.title, h.artist))
+            }
+        };
+        self.listen.row_gone(m, dx, names);
     }
 
     /// Moves row `from` of Next up to `to`. With Automix's own list each kind keeps to its own; else the

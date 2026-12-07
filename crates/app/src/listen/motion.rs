@@ -101,6 +101,18 @@ impl Springs {
         k.spring.at
     }
 
+    /// Puts the spring `key` at `at` from here, to go on from there to wherever it is next asked to go.
+    pub fn set(&mut self, key: u64, at: f32) {
+        let frame = self.frame;
+        match self.kept.iter_mut().find(|k| k.key == key) {
+            Some(k) => {
+                k.spring = Spring { at, vel: 0.0 };
+                k.seen = frame;
+            }
+            None => self.kept.push(Kept { key, spring: Spring { at, vel: 0.0 }, seen: frame, live: true }),
+        }
+    }
+
     /// A share of one, on its way to `to`.
     pub fn unit(&mut self, key: u64, to: f32, feel: Feel) -> f32 {
         self.from(key, to, to, feel, 0.001)

@@ -668,6 +668,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let at = s.listen.scroll[SCROLL_QUEUE].at;
     let clock = s.listen.springs.clock;
     s.listen.queued_top = list.y + 4.0 + queued as f32 * ROW - at;
+    s.listen.queued_lines = queued;
     // A held song follows the finger; the others part where it would land.
     let movable = lines.len() - queued;
     let held = s.listen.held.filter(|h| h.0 < movable);
@@ -706,8 +707,15 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
             s.listen.springs.from(key(K_ROW, n as u32), 1.0, if s.pressed(t) { 0.97 } else { 1.0 }, SNAP, 0.001)
         };
         let row = glass::scaled(Rect::new(sheet.x + 10.0, y, sheet.w - 20.0, ROW - 4.0), size);
+        // Swiped to the left, the row slides over what taking it off shows; let go short, it springs back.
+        let swiped = s.listen.row_swipe.filter(|w| n >= queued && w.what == t && w.across == Some(true));
+        let dx = s.listen.springs.px(key(K_ROW, 30_000 + n as u32), swiped.map_or(0.0, |w| w.dx), SNAP);
+        crate::listen::swiped_off(p, row, dx);
+        let row = Rect::new(row.x + dx, row.y, row.w, row.h);
         if first {
             glass::film(p, row, 14.0, 0x1c, 1.0);
+        } else if dx < -0.5 {
+            p.rect(row.x, row.y, row.w, row.h, 14.0, ground);
         }
         let art = Rect::new(row.x + 8.0, row.y + 6.0, row.h - 12.0, row.h - 12.0);
         let (title, by) = match line {
@@ -730,6 +738,23 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
             glass::bars(p, (row.x + row.w - 24.0, row.y + row.h * 0.5), clock, on, pal.lit);
         } else if y + ROW * 0.5 > list.y && y + ROW < r.y + r.h - 84.0 {
             touch(s, row, t);
+        }
+    }
+    // A row swiped off slides on out of the sheet, fading as it goes.
+    if let Some((title, by, y, dx)) = s.listen.leaving.clone() {
+        let gone = s.listen.springs.from(key(K_ROW, 40_000), dx, -sheet.w, SNAP, 0.3);
+        let k = 1.0 - (gone / -sheet.w).clamp(0.0, 1.0);
+        if k <= 0.02 {
+            s.listen.leaving = None;
+        } else {
+            let row = Rect::new(sheet.x + 10.0 + gone, y, sheet.w - 20.0, ROW - 4.0);
+            p.rect(row.x, row.y, row.w, row.h, 14.0, dim(mix(ground, WHITE, 0.05), k));
+            let art = Rect::new(row.x + 8.0, row.y + 6.0, row.h - 12.0, row.h - 12.0);
+            blank(p, art, 9.0, &title);
+            let tx = row.x + row.h + 6.0;
+            let tw = row.x + row.w - tx - 12.0;
+            p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, Weight::Semibold, dim(TEXT, k)), &title);
+            p.text_in(tx, row.y + 41.0, tw, Style::new(12.0, Weight::Regular, dim(SOFT, k)), &by);
         }
     }
     if let (Some(n), Some((_, fy))) = (lifted, held) {
