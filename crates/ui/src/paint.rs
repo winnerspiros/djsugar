@@ -136,25 +136,6 @@ impl Painter {
         self.text_in(x, baseline, f32::INFINITY, style, text)
     }
 
-    /// `text` set along a path: `along` takes how far along the text a glyph sits and gives the point on the path
-    /// there and the path's angle in radians; each glyph stands on the path, turned with it. Its width comes back.
-    pub fn text_along(&mut self, style: Style, text: &str, along: impl Fn(f32) -> ((f32, f32), f32)) -> f32 {
-        let s = self.scale;
-        let mut laid = Vec::new();
-        let w = self.fonts.layout(text, 0.0, 0.0, style.px * s, style.weight, f32::INFINITY, |r| laid.push(r));
-        for r in laid {
-            let half = f32::from(r.uv[2]) * 0.5;
-            let ((px, py), a) = along((r.x + half) / s);
-            let (c, si) = (a.cos(), a.sin());
-            // From the glyph's middle on the baseline back to its corner, turned.
-            let (lx, ly) = (-half, r.y);
-            let pos = [px * s + lx * c - ly * si, py * s + lx * si + ly * c];
-            let turn = [(c * 32767.0) as i16, (si * 32767.0) as i16];
-            self.glyphs.push(Glyph { pos, uv: r.uv, colour: style.colour, turn });
-        }
-        w / s
-    }
-
     pub fn text_in(&mut self, x: f32, baseline: f32, max: f32, style: Style, text: &str) -> f32 {
         self.text_soft(x, baseline, max, style, text, 0.0)
     }
@@ -231,19 +212,6 @@ impl Painter {
             shade,
             drops: [[0.0; 4]; 2],
         });
-    }
-
-    /// A bead of glass, round all over, that bends everything behind it as a lens does.
-    pub fn bead(&mut self, x: f32, y: f32, radius: f32, tint: u32, shade: u32) {
-        self.glass(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, tint, shade, 1.0);
-        self.lens();
-    }
-
-    /// Makes the glass last asked for bend what is behind it as a lens does, round all over.
-    pub fn lens(&mut self) {
-        if let Some(p) = self.panes.last_mut() {
-            (p.curve, p.bend) = (p.radius, p.radius * 0.8);
-        }
     }
 
     /// Makes the glass last asked for clear, with no frost in it, and a share `k` of the way to a lens. What is
@@ -387,15 +355,6 @@ impl Painter {
             return;
         }
         self.outlined(cx - r, cy - r, r * 2.0, r * 2.0, r, 0, thick, colour);
-        self.last().arc = turns(start) | ((sweep.min(1.0) * 65535.0).round() as u32) << 16;
-    }
-
-    /// Filled pie wedge, as `arc` but solid.
-    pub fn pie(&mut self, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, colour: u32) {
-        if sweep <= 0.0 {
-            return;
-        }
-        self.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, colour);
         self.last().arc = turns(start) | ((sweep.min(1.0) * 65535.0).round() as u32) << 16;
     }
 

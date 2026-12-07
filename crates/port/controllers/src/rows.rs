@@ -77,8 +77,7 @@ fn shifted<'c>(call: &Call<'c>, shift: usize) -> Call<'c> {
 impl RowHost<'_> {
     /// The byte `color 'name'` sends on this light, if it knows the colour.
     fn color(&self, name: &str) -> Option<u8> {
-        let want = name.to_ascii_lowercase();
-        self.colors.iter().find(|(c, _)| c.to_ascii_lowercase() == want).map(|(_, b)| *b)
+        self.colors.iter().find(|(c, _)| c.eq_ignore_ascii_case(name)).map(|(_, b)| *b)
     }
 }
 

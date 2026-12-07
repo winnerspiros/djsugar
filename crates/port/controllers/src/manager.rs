@@ -270,7 +270,9 @@ impl Controllers {
     /// Starts or stops keeping a copy of every message the controllers
     /// send, for the Controller Editor's "press a control to find it".
     pub fn set_monitor(&self, on: bool) {
-        *MONITOR.lock().unwrap() = on.then(Vec::new);
+        let mut kept = MONITOR.lock().unwrap();
+        *kept = on.then(Vec::new);
+        MONITORING.store(on, Ordering::Relaxed);
     }
 
     /// While on, messages from the controllers are only watched (see
@@ -296,7 +298,13 @@ static MONITOR: Mutex<Option<Vec<Monitored>>> = Mutex::new(None);
 /// See [`Controllers::set_learning`].
 static LEARNING: AtomicBool = AtomicBool::new(false);
 
+/// Whether [`MONITOR`] is on, to be read without its lock by every message.
+static MONITORING: AtomicBool = AtomicBool::new(false);
+
 fn monitor(port: &str, msg: &[u8]) {
+    if !MONITORING.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(seen) = MONITOR.lock().unwrap().as_mut() {
         // Nobody is reading: don't grow without end.
         if seen.len() < 4096 {

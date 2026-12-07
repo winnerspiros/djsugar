@@ -646,11 +646,6 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
     // What plays now, the song lined up on the other deck, the songs asked for next in the order asked, then
     // the list's own and the station's.
-    let station: Vec<(String, String)> = if s.listen.radio {
-        s.listen.station.iter().take(STATION_SHOWN).map(|h| (h.title.clone(), h.artist.clone())).collect()
-    } else {
-        Vec::new()
-    };
     let mut lines: Vec<Line> = now.map(Line::Song).into_iter().collect();
     lines.extend(next.first().map(|&i| Line::Song(i)));
     let queued = lines.len();
@@ -664,8 +659,9 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         lines.push(Line::Other(title, by, Target::ListenQueued(m as u16)));
     }
     lines.extend(next.iter().skip(1).map(|&i| Line::Song(i)));
-    for (m, (title, by)) in station.iter().enumerate() {
-        lines.push(Line::Other(title.clone(), by.clone(), Target::ListenStation(m as u16)));
+    let shown = if s.listen.radio { STATION_SHOWN } else { 0 };
+    for (m, h) in s.listen.station.iter().take(shown).enumerate() {
+        lines.push(Line::Other(h.title.clone(), h.artist.clone(), Target::ListenStation(m as u16)));
     }
     let at = s.listen.scroll[SCROLL_QUEUE].at;
     let clock = s.listen.springs.clock;
@@ -800,7 +796,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     p.text(sheet.x + 20.0, sheet.y + 76.0, Style::new(12.5, Weight::Regular, SOFT), &lined);
     let from = if s.auto.is_some_and(|a| a.listed) {
         "Automix"
-    } else if !station.is_empty() {
+    } else if shown > 0 && !s.listen.station.is_empty() {
         "Radio"
     } else {
         "Library"

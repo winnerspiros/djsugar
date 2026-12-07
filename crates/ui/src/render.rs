@@ -293,12 +293,11 @@ impl<'w> Renderer<'w> {
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(f) => Some(f),
-                wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
-                    drop(f);
-                    surface.configure(&self.device, config);
-                    return self.render(painter, clear);
-                }
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                // Set up again once, then drawn on as given: a screen that stays suboptimal is not asked for ever.
+                other @ (wgpu::CurrentSurfaceTexture::Suboptimal(_)
+                | wgpu::CurrentSurfaceTexture::Outdated
+                | wgpu::CurrentSurfaceTexture::Lost) => {
+                    drop(other);
                     surface.configure(&self.device, config);
                     match surface.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
