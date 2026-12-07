@@ -161,7 +161,11 @@ impl fmt::Display for Str {
 
 impl Default for Str {
     fn default() -> Str {
-        Str::new("")
+        thread_local! {
+            /// The empty string every default shares.
+            static EMPTY: Str = Str::new("");
+        }
+        EMPTY.with(Str::clone)
     }
 }
 

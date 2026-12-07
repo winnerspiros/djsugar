@@ -77,46 +77,6 @@ const RESERVED: [&str; 36] = [
     "enum",
 ];
 
-fn intern(s: &str) -> &'static str {
-    for op in ASSIGN_OPS {
-        if op == s {
-            return op;
-        }
-    }
-    for op in [
-        "??",
-        "||",
-        "&&",
-        "|",
-        "^",
-        "&",
-        "==",
-        "!=",
-        "===",
-        "!==",
-        "<",
-        ">",
-        "<=",
-        ">=",
-        "instanceof",
-        "in",
-        "<<",
-        ">>",
-        ">>>",
-        "+",
-        "-",
-        "*",
-        "/",
-        "%",
-        "**",
-    ] {
-        if op == s {
-            return op;
-        }
-    }
-    unreachable!("operator {s}")
-}
-
 pub fn parse(src: &str) -> Result<Program> {
     let mut p = Parser::new(src)?;
     let strict = p.directives()?;
@@ -678,7 +638,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
             }
-            let (kind, key, value) = self.method_or_key(start, true)?;
+            let (kind, key, value) = self.method_or_key(start)?;
             let value = match kind {
                 PropKind::Init => {
                     let v = if self.eat("=")? {
@@ -705,7 +665,7 @@ impl<'a> Parser<'a> {
 
     /// A property key, then (for methods and accessors) the function after
     /// it. In a class, a plain key is a field; in an object it needs `:`.
-    fn method_or_key(&mut self, start: usize, class: bool) -> Result<(PropKind, PropKey, Option<Expr>)> {
+    fn method_or_key(&mut self, start: usize) -> Result<(PropKind, PropKey, Option<Expr>)> {
         let mut is_async = false;
         let mut generator = false;
         let mut accessor = None;
@@ -749,10 +709,7 @@ impl<'a> Parser<'a> {
         if is_async || generator || accessor.is_some() {
             return self.err("expected `(`");
         }
-        if !class && !self.is(":") {
-            // Shorthand, handled by the caller.
-            return Ok((PropKind::Init, key, None));
-        }
+        // A plain key, or a shorthand the caller handles.
         Ok((PropKind::Init, key, None))
     }
 
@@ -828,7 +785,7 @@ impl<'a> Parser<'a> {
                 };
                 self.bump()?;
                 let value = self.assignment(allow_in)?;
-                return Ok(Expr::Assign(intern(op), Box::new(target), Box::new(value)));
+                return Ok(Expr::Assign(op, Box::new(target), Box::new(value)));
             }
         }
         Ok(left)
@@ -901,6 +858,13 @@ impl<'a> Parser<'a> {
     /// Scans to the `)` matching the current `(`; whether `=>` follows it.
     fn arrow_follows(&self) -> Result<bool> {
         let mut probe = self.lex.clone();
+        // Only these can open an arrow's parameters: anything else is not read to its closing bracket twice.
+        match probe.clone().token() {
+            Ok(t)
+                if matches!(&t.tok, Tok::Punct(")" | "[" | "{" | "...") | Tok::EscapedIdent(_))
+                    || matches!(&t.tok, Tok::Ident(n) if !RESERVED.contains(&&**n)) => {}
+            _ => return Ok(false),
+        }
         // true where the open bracket is a template substitution.
         let mut stack = vec![false];
         let mut prev = self.tok.tok.clone();
@@ -990,13 +954,13 @@ impl<'a> Parser<'a> {
     }
 
     fn binary_op(&self, allow_in: bool) -> Option<(&'static str, u8)> {
-        let op: &str = match &self.tok.tok {
+        let op: &'static str = match &self.tok.tok {
             Tok::Punct(p) => p,
             Tok::Ident(w) if &**w == "instanceof" => "instanceof",
             Tok::Ident(w) if &**w == "in" && allow_in => "in",
             _ => return None,
         };
-        binary_prec(op).map(|p| (intern(op), p))
+        binary_prec(op).map(|p| (op, p))
     }
 
     fn binary(&mut self, min: u8, allow_in: bool) -> Result<Expr> {
@@ -1338,7 +1302,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => None,
                 };
-                let (kind, key, value) = self.method_or_key(start, false)?;
+                let (kind, key, value) = self.method_or_key(start)?;
                 let prop = if let Some(value) = value {
                     Property { kind, key, value, shorthand: false }
                 } else if self.eat(":")? {

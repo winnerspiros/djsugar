@@ -195,6 +195,13 @@ impl<'a> Lexer<'a> {
 
     fn ident(&mut self) -> Result<(Name, bool)> {
         let start = self.pos;
+        // A plain name, as nearly all are, is taken from the source where it stands.
+        let plain = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$';
+        let end = self.bytes[start..].iter().position(|b| !plain(b)).map_or(self.bytes.len(), |n| start + n);
+        if end > start && !self.bytes[start].is_ascii_digit() && self.at(end) != b'\\' && self.at(end) < 0x80 {
+            self.pos = end;
+            return Ok((crate::value::intern(&self.src[start..end]), false));
+        }
         let mut out = String::new();
         let mut escaped = false;
         let mut first = true;
