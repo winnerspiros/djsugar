@@ -826,7 +826,11 @@ pub fn bot_check(status: u16, v: &Value, raw: &str) -> Option<String> {
         return Some(format!("YouTube bot detection: {reason}"));
     }
     if v.is_null() && raw.len() > 100 {
-        let head = raw[..raw.len().min(4096)].to_lowercase();
+        let mut end = raw.len().min(4096);
+        while !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        let head = raw[..end].to_lowercase();
         if ["consent.youtube", "captcha", "before you continue", "confirm your identity", "unusual traffic"]
             .iter()
             .any(|w| head.contains(w))
@@ -1260,6 +1264,8 @@ mod tests {
         assert!(bot_check(200, &json!({"playabilityStatus": {"status": "LOGIN_REQUIRED"}}), "").is_some());
         let page = format!("<html>{}Before you continue to YouTube</html>", " ".repeat(100));
         assert!(bot_check(200, &Value::Null, &page).is_some());
+        let greek = format!("{}x{}", page, "\u{3ac}".repeat(3000));
+        assert!(bot_check(200, &Value::Null, &greek).is_some());
         assert!(bot_check(200, &json!({"playabilityStatus": {"status": "OK"}}), "").is_none());
     }
 

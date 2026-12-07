@@ -219,7 +219,8 @@ pub(crate) fn decode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 3 <= b.len() => {
-                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap_or(b'?'));
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                out.push(hex.unwrap_or(b'?'));
                 i += 3;
             }
             b'+' => {
@@ -339,6 +340,7 @@ mod tests {
         assert_eq!(iso_seconds("PT1H2M3.5S"), 3723);
         assert_eq!(b64(b"hello"), "aGVsbG8");
         assert_eq!(decode("a%20b+c"), "a b c");
+        assert_eq!(decode("%A\u{e9}"), "?\u{fffd}");
         assert_eq!(random(43).len(), 43);
         let doc = json!({"data": [{"type": "tracks", "id": "1", "attributes": {"title": "T", "version": "Edit",
             "duration": "PT2M"}, "relationships": {"artists": {"data": [{"id": "9"}]}}}],

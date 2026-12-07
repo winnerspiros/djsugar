@@ -188,7 +188,7 @@ fn artist_said(artist: &str) -> Said {
     }
     let key = artist.to_lowercase();
     if let Some(said) =
-        KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&key)
+        KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(kept_artists).get(&key)
     {
         return said.clone();
     }
@@ -215,9 +215,11 @@ fn artist_said(artist: &str) -> Said {
     KNOWN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(kept_artists)
+        .get_or_insert_default()
         .insert(key.clone(), said.clone());
-    keep_artist(&key, &said);
+    if !said.words.is_empty() || !said.country.is_empty() {
+        keep_artist(&key, &said);
+    }
     said
 }
 
@@ -241,6 +243,8 @@ fn kept_artists() -> std::collections::HashMap<String, Said> {
                 f.filter_map(|w| w.rsplit_once('=').and_then(|(w, k)| Some((w.to_owned(), k.parse().ok()?)))).collect();
             Some((name.to_owned(), Said { words, country: country.to_owned() }))
         })
+        // One nothing was learned of may only have been asked for while offline: it is asked for again.
+        .filter(|(_, said)| !said.words.is_empty() || !said.country.is_empty())
         .collect()
 }
 
