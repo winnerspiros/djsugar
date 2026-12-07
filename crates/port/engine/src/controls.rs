@@ -155,6 +155,8 @@ pub(crate) struct DeckControls {
     /// How many tracks the deck has taken up, so one asked for can be told from the one before it.
     pub(crate) loads: ControlHandle,
     pub(crate) bpm: ControlHandle,
+    /// The track's own tempo where it plays, whatever the tempo fader says (`file_bpm`).
+    pub(crate) file_bpm: ControlHandle,
     pub(crate) duration: ControlHandle,
     pub(crate) beat_active: ControlHandle,
     /// How far into the current beat the deck is, 0 to 1.
@@ -422,6 +424,7 @@ impl DeckControls {
             track_loaded: reg.indicator(g, "track_loaded", 1.0),
             loads: reg.indicator(g, "loads", 1e15),
             bpm: reg.indicator(g, "bpm", 300.0),
+            file_bpm: reg.indicator(g, "file_bpm", 300.0),
             duration: reg.indicator(g, "duration", 3600.0),
             beat_active: reg.indicator(g, "beat_active", 1.0),
             beat_distance: reg.indicator(g, "beat_distance", 1.0),

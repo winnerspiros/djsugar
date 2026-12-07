@@ -539,6 +539,7 @@ impl Deck {
         self.c.track_loaded.set_bool(false);
         self.c.duration.set(0.0);
         self.c.bpm.set(0.0);
+        self.c.file_bpm.set(0.0);
         self.c.playposition.set(0.0);
         self.last_written_position = 0.0;
         self.c.cue_point.set(0.0);
@@ -973,6 +974,7 @@ impl Deck {
         }
         self.c.loop_start.set(self.loop_start);
         self.c.loop_end.set(self.loop_end);
+        self.c.file_bpm.set(track.bpm_at(self.seconds()));
         self.c.bpm.set(track.bpm_at(self.seconds()) * self.speed());
         self.file_key = Key::parse(&track.key);
         let key = self.file_key.map(|k| k.playing(self.c.pitch.get(), self.speed(), self.c.keylock.get_bool()));
