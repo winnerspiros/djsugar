@@ -212,8 +212,9 @@ fn parameter_to_value(behavior: Behavior, p: f64, default: f64, min: f64, max: f
 /// names once (at startup or when a skin/mapping loads) and keep the handles.
 #[derive(Default)]
 pub struct ControlRegistry {
-    controls: RwLock<HashMap<ConfigKey, ControlHandle>>,
-    aliases: RwLock<HashMap<ConfigKey, ConfigKey>>,
+    /// By group, then item: a name is looked up as it is given, with nothing copied.
+    controls: RwLock<HashMap<String, HashMap<String, ControlHandle>>>,
+    aliases: RwLock<HashMap<String, HashMap<String, ConfigKey>>>,
 }
 
 impl ControlRegistry {
@@ -231,11 +232,13 @@ impl ControlRegistry {
         max: f64,
         behavior: Behavior,
     ) -> ControlHandle {
-        let key = ConfigKey::new(group, item);
         let mut map = self.controls.write().unwrap();
-        map.entry(key.clone())
-            .or_insert_with(|| ControlHandle(Arc::new(Control::new(key, default, min, max, behavior))))
-            .clone()
+        if let Some(c) = map.get(group).and_then(|g| g.get(item)) {
+            return c.clone();
+        }
+        let c = ControlHandle(Arc::new(Control::new(ConfigKey::new(group, item), default, min, max, behavior)));
+        map.entry(group.to_owned()).or_default().insert(item.to_owned(), c.clone());
+        c
     }
 
     pub fn toggle(&self, group: &str, item: &str) -> ControlHandle {
@@ -257,19 +260,20 @@ impl ControlRegistry {
 
     /// Makes `alias` resolve to `target`, like `[Master]` -> `[Main]` rename.
     pub fn insert_alias(&self, alias: ConfigKey, target: ConfigKey) {
-        self.aliases.write().unwrap().insert(alias, target);
+        self.aliases.write().unwrap().entry(alias.group).or_default().insert(alias.item, target);
     }
 
     pub fn get(&self, group: &str, item: &str) -> Option<ControlHandle> {
-        let mut key = ConfigKey::new(group, item);
-        if let Some(target) = self.aliases.read().unwrap().get(&key) {
-            key = target.clone();
-        }
-        self.controls.read().unwrap().get(&key).cloned()
+        let aliases = self.aliases.read().unwrap();
+        let (group, item) = match aliases.get(group).and_then(|g| g.get(item)) {
+            Some(target) => (target.group.as_str(), target.item.as_str()),
+            None => (group, item),
+        };
+        self.controls.read().unwrap().get(group)?.get(item).cloned()
     }
 
     pub fn len(&self) -> usize {
-        self.controls.read().unwrap().len()
+        self.controls.read().unwrap().values().map(HashMap::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -277,14 +281,19 @@ impl ControlRegistry {
     }
 
     pub fn keys(&self) -> Vec<ConfigKey> {
-        let mut keys: Vec<_> = self.controls.read().unwrap().keys().cloned().collect();
+        let mut keys: Vec<_> =
+            self.controls.read().unwrap().values().flat_map(HashMap::values).map(|c| c.key().clone()).collect();
         keys.sort();
         keys
     }
 
     /// The names that resolve to another control, sorted; see [`Self::insert_alias`].
     pub fn alias_keys(&self) -> Vec<ConfigKey> {
-        let mut keys: Vec<_> = self.aliases.read().unwrap().keys().cloned().collect();
+        let aliases = self.aliases.read().unwrap();
+        let mut keys: Vec<_> = aliases
+            .iter()
+            .flat_map(|(group, items)| items.keys().map(move |item| ConfigKey::new(group.as_str(), item.as_str())))
+            .collect();
         keys.sort();
         keys
     }

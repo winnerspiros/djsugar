@@ -49,9 +49,106 @@ fn fx(reg: &ControlRegistry, d: usize, set: FxSet) {
     }
 }
 
+/// A control read on every frame, found by name once and kept.
+#[derive(Debug)]
+struct Seen {
+    group: String,
+    item: String,
+    found: std::sync::OnceLock<djsugar_control::ControlHandle>,
+}
+
+impl Seen {
+    fn new(group: &str, item: impl Into<String>) -> Self {
+        Self { group: group.to_owned(), item: item.into(), found: std::sync::OnceLock::new() }
+    }
+
+    /// The control's value, or zero while the engine has no such control.
+    fn get(&self, reg: &ControlRegistry) -> f64 {
+        if let Some(c) = self.found.get() {
+            return c.get();
+        }
+        reg.get(&self.group, &self.item).map_or(0.0, |c| self.found.get_or_init(|| c).get())
+    }
+
+    fn on(&self, reg: &ControlRegistry) -> bool {
+        self.get(reg) != 0.0
+    }
+}
+
+/// One deck's controls that the screen follows frame by frame.
+#[derive(Debug)]
+struct DeckSeen {
+    play: Seen,
+    position: Seen,
+    duration: Seen,
+    peak: Seen,
+    sync_lock: Seen,
+    sync_leader: Seen,
+    stems: Seen,
+    loads: Seen,
+    volume: Seen,
+    pregain: Seen,
+    eq: [Seen; 3],
+    kills: [Seen; 3],
+    filter: Seen,
+    rate: Seen,
+    rate_range: Seen,
+    key_lock: Seen,
+    pfl: Seen,
+    quantize: Seen,
+    slip: Seen,
+    reverse: Seen,
+    pitch: Seen,
+    /// Each hot cue's switch and place.
+    cues: [(Seen, Seen); 8],
+    looping: Seen,
+    loop_start: Seen,
+    loop_end: Seen,
+}
+
+impl DeckSeen {
+    fn new(d: usize) -> Self {
+        let (g, eq) = (deck_group(d), eq_group(d));
+        let deck = |item: &str| Seen::new(&g, item);
+        Self {
+            play: deck("play"),
+            position: deck("playposition"),
+            duration: deck("duration"),
+            peak: deck("VuMeter"),
+            sync_lock: deck("sync_enabled"),
+            sync_leader: deck("sync_leader"),
+            stems: deck("stem_count"),
+            loads: deck("loads"),
+            volume: deck("volume"),
+            pregain: deck("pregain"),
+            eq: std::array::from_fn(|i| Seen::new(&eq, format!("parameter{}", i + 1))),
+            kills: std::array::from_fn(|i| Seen::new(&eq, format!("button_parameter{}", i + 1))),
+            filter: Seen::new(&quick_effect_group(d), "super1"),
+            rate: deck("rate"),
+            rate_range: deck("rateRange"),
+            key_lock: deck("keylock"),
+            pfl: deck("pfl"),
+            quantize: deck("quantize"),
+            slip: deck("slip_enabled"),
+            reverse: deck("reverse"),
+            pitch: deck("pitch"),
+            cues: std::array::from_fn(|p| {
+                let n = p + 1;
+                (Seen::new(&g, format!("hotcue_{n}_enabled")), Seen::new(&g, format!("hotcue_{n}_position")))
+            }),
+            looping: deck("loop_enabled"),
+            loop_start: deck("loop_start_position"),
+            loop_end: deck("loop_end_position"),
+        }
+    }
+}
+
 pub struct Bridge {
     engine: AudioEngine,
     reg: Arc<ControlRegistry>,
+    seen: [DeckSeen; DECKS],
+    /// The crossfader, then the main meter's left and right.
+    main_seen: [Seen; 3],
     /// Frames per second of the track on each deck, to turn the screen's
     /// frame positions into the engine's fractions.
     rate: [f64; DECKS],
@@ -136,7 +233,17 @@ impl Bridge {
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
-        Self { engine, reg, rate: [44_100.0; DECKS], slots, next: 0, coming: [None; DECKS], last: Telemetry::default() }
+        Self {
+            engine,
+            reg,
+            seen: std::array::from_fn(DeckSeen::new),
+            main_seen: ["crossfader", "VuMeterL", "VuMeterR"].map(|item| Seen::new("[Master]", item)),
+            rate: [44_100.0; DECKS],
+            slots,
+            next: 0,
+            coming: [None; DECKS],
+            last: Telemetry::default(),
+        }
     }
 
     /// Vinyl control (DVS): timecode records or CDs played into the sound card drive decks A and B. Each deck reads
@@ -260,7 +367,7 @@ impl Bridge {
     fn awaited(&mut self, d: usize) -> bool {
         const GIVEN_UP: std::time::Duration = std::time::Duration::from_secs(30);
         let Some((loads, since, play)) = self.coming[d] else { return false };
-        if self.get(&deck_group(d), "loads") == loads && since.elapsed() < GIVEN_UP {
+        if self.seen[d].loads.get(&self.reg) == loads && since.elapsed() < GIVEN_UP {
             return true;
         }
         self.coming[d] = None;
@@ -435,34 +542,33 @@ impl Bridge {
 
     /// The mixer's controls as the engine has them, which a controller may have moved.
     pub fn mixer(&self) -> Mixer {
-        let mut m = Mixer { crossfader: self.get("[Master]", "crossfader"), decks: Default::default() };
-        for (d, s) in m.decks.iter_mut().enumerate() {
-            let (g, eq) = (deck_group(d), eq_group(d));
-            *s = MixerDeck {
-                volume: self.get(&g, "volume"),
-                pregain: self.get(&g, "pregain"),
-                eq: std::array::from_fn(|i| self.get(&eq, &format!("parameter{}", i + 1))),
-                kills: std::array::from_fn(|i| self.get(&eq, &format!("button_parameter{}", i + 1)) != 0.0),
-                filter: self.get(&quick_effect_group(d), "super1"),
-                rate: self.get(&g, "rate") * self.get(&g, "rateRange"),
-                key_lock: self.get(&g, "keylock") != 0.0,
-                pfl: self.get(&g, "pfl") != 0.0,
-                quantize: self.get(&g, "quantize") != 0.0,
-                slip: self.get(&g, "slip_enabled") != 0.0,
-                reverse: self.get(&g, "reverse") != 0.0,
-                pitch: self.get(&g, "pitch"),
-                cues: std::array::from_fn(|p| {
-                    let n = p + 1;
-                    (self.get(&g, &format!("hotcue_{n}_enabled")) != 0.0)
-                        .then(|| self.get(&g, &format!("hotcue_{n}_position")))
-                        .filter(|s| *s >= 0.0)
-                }),
-                looping: (self.get(&g, "loop_enabled") != 0.0)
-                    .then(|| (self.get(&g, "loop_start_position") / 2.0, self.get(&g, "loop_end_position") / 2.0)),
-                loads: self.get(&g, "loads"),
-            };
+        let reg = &*self.reg;
+        Mixer {
+            crossfader: self.main_seen[0].get(reg),
+            decks: std::array::from_fn(|d| {
+                let c = &self.seen[d];
+                MixerDeck {
+                    volume: c.volume.get(reg),
+                    pregain: c.pregain.get(reg),
+                    eq: std::array::from_fn(|i| c.eq[i].get(reg)),
+                    kills: std::array::from_fn(|i| c.kills[i].on(reg)),
+                    filter: c.filter.get(reg),
+                    rate: c.rate.get(reg) * c.rate_range.get(reg),
+                    key_lock: c.key_lock.on(reg),
+                    pfl: c.pfl.on(reg),
+                    quantize: c.quantize.on(reg),
+                    slip: c.slip.on(reg),
+                    reverse: c.reverse.on(reg),
+                    pitch: c.pitch.get(reg),
+                    cues: std::array::from_fn(|p| {
+                        let (on, at) = &c.cues[p];
+                        on.on(reg).then(|| at.get(reg)).filter(|s| *s >= 0.0)
+                    }),
+                    looping: c.looping.on(reg).then(|| (c.loop_start.get(reg) / 2.0, c.loop_end.get(reg) / 2.0)),
+                    loads: c.loads.get(reg),
+                }
+            }),
         }
-        m
     }
 
     /// Sets hot cue `p` of deck `d` at `seconds`, or clears it, so a controller's pads and lights have it too.
@@ -477,20 +583,20 @@ impl Bridge {
     pub fn poll(&mut self) -> Telemetry {
         let mut t = Telemetry::default();
         for (d, s) in t.decks.iter_mut().enumerate() {
-            let g = deck_group(d);
             // A deck waiting for its track is at that track's start, and plays if it has been asked to.
             let wait = if self.awaited(d) { self.coming[d].map(|c| c.2) } else { None };
-            let at = if wait.is_some() { 0.0 } else { self.get(&g, "playposition").max(0.0) };
+            let (c, reg) = (&self.seen[d], &*self.reg);
+            let at = if wait.is_some() { 0.0 } else { c.position.get(reg).max(0.0) };
             *s = DeckState {
-                position: at * self.get(&g, "duration") * self.rate[d],
-                playing: wait.unwrap_or_else(|| self.get(&g, "play") != 0.0),
-                peak: self.get(&g, "VuMeter") as f32,
-                sync_lock: self.get(&g, "sync_enabled") != 0.0,
-                sync_leader: self.get(&g, "sync_leader").round() as u8,
-                stems: self.get(&g, "stem_count") as u8,
+                position: at * c.duration.get(reg) * self.rate[d],
+                playing: wait.unwrap_or_else(|| c.play.on(reg)),
+                peak: c.peak.get(reg) as f32,
+                sync_lock: c.sync_lock.on(reg),
+                sync_leader: c.sync_leader.get(reg).round() as u8,
+                stems: c.stems.get(reg) as u8,
             };
         }
-        t.main_peak = [self.get("[Master]", "VuMeterL") as f32, self.get("[Master]", "VuMeterR") as f32];
+        t.main_peak = [self.main_seen[1].get(&self.reg) as f32, self.main_seen[2].get(&self.reg) as f32];
         self.last = t;
         t
     }
@@ -504,6 +610,19 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A control looked for before the engine made it reads zero, then follows it once it is there.
+    #[test]
+    fn a_kept_control_follows_one_made_later() {
+        let reg = ControlRegistry::new();
+        let seen = Seen::new("[Channel1]", "volume");
+        assert_eq!(seen.get(&reg), 0.0);
+        let volume = reg.create("[Channel1]", "volume", 1.0, 0.0, 1.0, djsugar_control::Behavior::Linear);
+        assert_eq!(seen.get(&reg), 1.0);
+        volume.set(0.25);
+        assert_eq!(seen.get(&reg), 0.25);
+        assert!(seen.on(&reg));
+    }
 
     /// Every control the screen's effect changes name exists in the engine, and takes the value.
     #[test]
