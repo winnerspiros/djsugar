@@ -4341,6 +4341,24 @@ impl State {
         self.drags.iter().any(|d| d.target == Some(t))
     }
 
+    /// Carries the song lifted off Next up to `y`; near the list's ends it scrolls, to carry it past what shows.
+    fn carry_held(&mut self, y: f32) {
+        if let Some(h) = &mut self.listen.held {
+            h.1 = y;
+        }
+        let a = self.listen.areas[crate::listen::SCROLL_QUEUE];
+        let edge = crate::listen::QUEUE_ROW;
+        let by = if y < a.y + edge {
+            -6.0
+        } else if y > a.y + a.h - edge {
+            6.0
+        } else {
+            0.0
+        };
+        let sc = &mut self.listen.scroll[crate::listen::SCROLL_QUEUE];
+        sc.at = (sc.at + by).clamp(0.0, sc.max);
+    }
+
     /// Where the finger that came down on `t` is now, while it is down.
     pub fn finger_on(&self, t: Target) -> Option<(f32, f32)> {
         self.drags.iter().find(|d| d.target == Some(t)).map(|d| d.last)
@@ -5613,6 +5631,10 @@ impl State {
     }
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
+        // A song lifted off Next up has no row of its own to touch while it is carried.
+        if self.listen.held.is_some() {
+            return self.carry_held(y);
+        }
         let Some(r) = self.rect_of(t) else { return };
         let vertical = |r: Rect| (1.0 - (y - r.y) / r.h).clamp(0.0, 1.0);
         match t {
@@ -5698,27 +5720,6 @@ impl State {
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
             Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
                 if self.listen.queue && self.listen.held.is_none() && self.listen_row_swipe(t, (x, y)) => {}
-            Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
-                if self.listen.held.is_some() =>
-            {
-                if let Some(h) = &mut self.listen.held {
-                    h.1 = y;
-                }
-                // Near the list's ends it scrolls, to carry the song past what shows.
-                let a = self.listen.areas[crate::listen::SCROLL_QUEUE];
-                let edge = crate::listen::QUEUE_ROW;
-                let by = if y < a.y + edge {
-                    -6.0
-                } else if y > a.y + a.h - edge {
-                    6.0
-                } else {
-                    0.0
-                };
-                if by != 0.0 {
-                    let sc = &mut self.listen.scroll[crate::listen::SCROLL_QUEUE];
-                    sc.at = (sc.at + by).clamp(0.0, sc.max);
-                }
-            }
             Target::ListenQueued(_) => self.listen.scroll[crate::listen::SCROLL_QUEUE].drag(delta.1),
             Target::ListenQueueGrip => {
                 self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
