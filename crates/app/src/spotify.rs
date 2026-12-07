@@ -236,8 +236,13 @@ pub fn matched(
                 .map(|h| h.id.clone())
                 .or_else(|| closest(&ask(&hit.title), hit).map(|h| h.id.clone()))
                 .or_else(|| nearest(&songs, hit).or_else(|| nearest(&first, hit)).map(|h| h.id.clone()));
-            crate::log::note(&format!("{service} {}: matched in {} ms", hit.id, began.elapsed().as_millis()));
-            let best = best.ok_or(failed)?;
+            let took = began.elapsed().as_millis();
+            let Some(best) = best else {
+                // Named, so that a song no search finds can be looked into.
+                crate::log::note(&format!("{service} {}: no video found for \"{both}\" in {took} ms", hit.id));
+                return Err(failed);
+            };
+            crate::log::note(&format!("{service} {}: matched in {took} ms", hit.id));
             let _ = std::fs::create_dir_all(cache);
             let _ = std::fs::write(&known, &best);
             best
