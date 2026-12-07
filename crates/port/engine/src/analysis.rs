@@ -495,8 +495,9 @@ fn fold(onset: &[f32], period: f64) -> (f64, f32) {
     // bins than others, and plain sums would make those tempos look strong.
     let mut hist = [0.0f32; PHASE_BINS];
     let mut count = [0u32; PHASE_BINS];
+    let each = 1.0 / period;
     for (i, &o) in onset.iter().enumerate() {
-        let ph = (i as f64 / period).fract();
+        let ph = (i as f64 * each).fract();
         let k = (ph * PHASE_BINS as f64) as usize % PHASE_BINS;
         hist[k] += o.max(0.0);
         count[k] += 1;

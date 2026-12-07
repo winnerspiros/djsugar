@@ -33,7 +33,7 @@ pub struct Spectrogram {
     hop: usize,
     n_fft: usize,
     fft: Arc<dyn Fft<f32>>,
-    filters: Vec<Filter>,
+    filters: Arc<[Filter]>,
     /// Samples from absolute index `start` on; it begins with the half frame
     /// of silence librosa pads with.
     buf: Vec<f32>,
@@ -55,9 +55,18 @@ impl Spectrogram {
         let freq = |k: usize| FMIN * 2f64.powf(k as f64 / BINS_PER_OCTAVE);
         let length = |k: usize| q * sr / freq(k);
         let n_fft = (length(0).ceil() as usize).next_power_of_two();
+        // The transform and the filters depend on the rate alone: made once for a rate, shared by every track at it.
+        type Made = (u64, Arc<dyn Fft<f32>>, Arc<[Filter]>);
+        static KEPT: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
+        let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, fft, filters)) = kept.iter().find(|k| k.0 == sr.to_bits()) {
+            let (fft, filters) = (fft.clone(), filters.clone());
+            let work = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+            return Self::with(sr, n_fft, fft, filters, work);
+        }
         let fft = FftPlanner::new().plan_fft_forward(n_fft);
         let mut work = vec![Complex32::default(); fft.get_inplace_scratch_len()];
-        let filters = (0..BINS)
+        let filters: Arc<[Filter]> = (0..BINS)
             .map(|k| {
                 let (f, len) = (freq(k), length(k));
                 // Taps at whole samples from floor(-len/2) up to floor(len/2),
@@ -87,6 +96,15 @@ impl Spectrogram {
                 Filter { first, taps: taps[first..=last].to_vec() }
             })
             .collect();
+        if kept.len() >= 4 {
+            kept.remove(0);
+        }
+        kept.push((sr.to_bits(), fft.clone(), filters.clone()));
+        drop(kept);
+        Self::with(sr, n_fft, fft, filters, work)
+    }
+
+    fn with(sr: f64, n_fft: usize, fft: Arc<dyn Fft<f32>>, filters: Arc<[Filter]>, work: Vec<Complex32>) -> Self {
         Spectrogram {
             hop: (sr * FRAME_SECONDS).round() as usize,
             n_fft,
@@ -119,7 +137,7 @@ impl Spectrogram {
         self.scratch.extend(self.buf[at..at + self.n_fft].iter().map(|&x| Complex32::new(x, 0.0)));
         self.fft.process_with_scratch(&mut self.scratch, &mut self.work);
         let mut out = [0.0f32; BINS];
-        for (o, f) in out.iter_mut().zip(&self.filters) {
+        for (o, f) in out.iter_mut().zip(self.filters.iter()) {
             let spectrum = &self.scratch[f.first..f.first + f.taps.len()];
             let sum: Complex32 = f.taps.iter().zip(spectrum).map(|(a, b)| a * b).sum();
             *o = sum.norm().ln_1p();

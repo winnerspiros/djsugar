@@ -1092,18 +1092,25 @@ impl Outputs {
                 let frames = data.len() / channels;
                 // Keep at most two buffers queued: drop the oldest beyond that.
                 let excess = rx.slots().saturating_sub(frames * width * 2) / width * width;
-                for _ in 0..excess {
-                    let _ = rx.pop();
+                if let Ok(old) = rx.read_chunk(excess) {
+                    old.commit_all();
                 }
-                for out in data.chunks_exact_mut(channels) {
-                    if rx.slots() >= width {
+                // What is waiting is taken in one piece; what the buffer lacks is silence.
+                let have = (rx.slots() / width).min(frames);
+                let mut outs = data.chunks_exact_mut(channels);
+                if let Ok(chunk) = rx.read_chunk(have * width) {
+                    let (a, b) = chunk.as_slices();
+                    let mut waiting = a.iter().chain(b).copied();
+                    for out in outs.by_ref().take(have) {
                         for v in &mut frame[..width] {
-                            *v = rx.pop().unwrap_or(0.0);
+                            *v = waiting.next().unwrap_or(0.0);
                         }
                         write_pairs(out, &frame, &pairs);
-                    } else {
-                        out.fill(0.0);
                     }
+                    chunk.commit_all();
+                }
+                for out in outs {
+                    out.fill(0.0);
                 }
             }) {
                 Ok(s) => {
@@ -1156,13 +1163,16 @@ impl Outputs {
             }
             for (out, m) in data.chunks_exact_mut(channels).zip(mix.chunks_exact(width)) {
                 write_pairs(out, m, &pairs);
-                for (tx, sources) in &mut feeds {
-                    if tx.slots() >= sources.len() * 2 {
-                        for &s in sources.iter() {
-                            let _ = tx.push(m[2 * s]);
-                            let _ = tx.push(m[2 * s + 1]);
-                        }
-                    }
+            }
+            // Each other device is handed the whole buffer in one piece, as many frames as it has room for.
+            for (tx, sources) in &mut feeds {
+                let per = sources.len() * 2;
+                let fit = tx.slots().checked_div(per).map_or(0, |room| frames.min(room));
+                if let Ok(chunk) = tx.write_chunk_uninit(fit * per) {
+                    let frames = mix.chunks_exact(width).take(fit);
+                    chunk.fill_from_iter(
+                        frames.flat_map(|m| sources.iter().flat_map(move |&s| [m[2 * s], m[2 * s + 1]])),
+                    );
                 }
             }
             if frames > 0 {
@@ -1364,7 +1374,15 @@ pub(crate) fn input_stream(
             _ => crate::note(&format!("audio input error: {err}")),
         };
         match config.sample_format() {
-            SampleFormat::F32 => build_input::<f32>(device, config, size, take, error),
+            // Sound that comes as it is wanted is handed on where it lies.
+            SampleFormat::F32 => device
+                .build_input_stream::<f32, _, _>(
+                    cpal::StreamConfig { buffer_size: size, ..config.config() },
+                    move |data: &[f32], _| take(data),
+                    error,
+                    None,
+                )
+                .map_err(|e| e.to_string()),
             SampleFormat::I16 => build_input::<i16>(device, config, size, take, error),
             SampleFormat::I32 => build_input::<i32>(device, config, size, take, error),
             SampleFormat::U16 => build_input::<u16>(device, config, size, take, error),
