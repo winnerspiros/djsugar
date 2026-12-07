@@ -949,10 +949,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         r
     };
     let h = r.h - 8.0;
-    let rec = s.recorder.as_ref().map(|r| {
-        let t = r.frames / u64::from(s.out_rate.max(1));
-        format!("REC {}:{:02}", t / 60, t % 60)
-    });
+    let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
     let rec_label = rec.as_deref().unwrap_or("REC");
     let [left, right] = s.fore();
     let items: [(&str, bool, Target); 6] = [
@@ -1101,10 +1098,7 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
         hit(s, m, Target::Prefs(2));
         right -= 8.0;
     }
-    let rec = s.recorder.as_ref().map(|r| {
-        let t = r.frames / u64::from(s.out_rate.max(1));
-        format!("REC {}:{:02}", t / 60, t % 60)
-    });
+    let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
     let items: [(&str, bool, u32, Target); 5] = [
         (rec.as_deref().unwrap_or("REC"), s.recorder.is_some(), RED, Target::Record),
         ("Automix", s.auto.is_some(), ACCENT, Target::AutoDj),

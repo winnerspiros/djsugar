@@ -602,9 +602,19 @@ impl Bridge {
         t
     }
 
-    /// The engine writes recordings itself.
-    pub fn drain_recording(&mut self, _out: &mut Vec<f32>) -> usize {
-        0
+    /// Has the next recording written into `dir`.
+    pub fn record_into(&self, dir: PathBuf) {
+        let r = self.engine.recorder();
+        r.configure(djsugar_engine::RecordSettings { dir, ..r.settings() });
+    }
+
+    /// The file being recorded to and the seconds in it so far; none when nothing is recorded, with why if it failed.
+    pub fn recording(&self) -> Result<(PathBuf, f64), Option<String>> {
+        let r = self.engine.recorder();
+        match r.file() {
+            Some(file) if r.is_recording() => Ok((file, r.elapsed())),
+            _ => Err(r.last_error()),
+        }
     }
 }
 

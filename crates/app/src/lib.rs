@@ -14,7 +14,6 @@ mod media;
 mod models;
 mod open;
 mod prefs;
-mod record;
 mod related;
 mod settings;
 mod signin;

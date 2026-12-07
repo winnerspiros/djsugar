@@ -1274,7 +1274,8 @@ pub struct State {
     pub selected: Option<u32>,
     analysis: Arc<std::sync::atomic::AtomicU32>,
     pub store: crate::store::Store,
-    pub recorder: Option<crate::record::Recorder>,
+    /// The file the mix is being recorded to.
+    pub recorder: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1525,6 +1526,12 @@ impl State {
 
     /// A file the engine can open: library files as they are, built-in
     /// samples written once to the cache.
+    /// The whole seconds recorded so far, while the mix is being recorded.
+    pub fn recorded_secs(&self) -> Option<u64> {
+        self.recorder.as_ref()?;
+        Some(self.control.as_ref().and_then(|c| c.recording().ok()).map_or(0, |r| r.1 as u64))
+    }
+
     fn on_disk(&self, source: &Source) -> Option<std::path::PathBuf> {
         match source {
             Source::File(p) => Some(p.to_path_buf()),
@@ -1850,12 +1857,6 @@ impl State {
             }
         }
         if let Some(c) = &mut self.control {
-            if let Some(rec) = &mut self.recorder {
-                let mut block = Vec::new();
-                if c.drain_recording(&mut block) > 0 {
-                    rec.push(block);
-                }
-            }
             self.telemetry = c.poll();
             for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {
                 if told.0 != now.position {
@@ -5179,19 +5180,22 @@ impl State {
                 self.send(Command::Station(Set::Release(self.station.release)));
             }
             Target::Record => {
-                if let Some(rec) = self.recorder.take() {
-                    self.status = Some(format!("Recording saved: {}", rec.path.display()));
+                if let Some(file) = self.recorder.take() {
+                    self.status = Some(format!("Recording saved: {}", file.display()));
                     self.send(Command::Record(false));
                     self.scan();
-                    if let Some(c) = &mut self.control {
-                        let mut rest = Vec::new();
-                        c.drain_recording(&mut rest);
+                } else if let Some(dir) = library::recordings_dir() {
+                    if let Some(c) = &self.control {
+                        c.record_into(dir);
                     }
-                } else if let Some(dir) = library::recordings_dir()
-                    && let Ok(rec) = crate::record::Recorder::start(dir, self.out_rate)
-                {
-                    self.recorder = Some(rec);
                     self.send(Command::Record(true));
+                    match self.control.as_ref().map(Control::recording) {
+                        Some(Ok((file, _))) => self.recorder = Some(file),
+                        Some(Err(why)) => {
+                            self.status = Some(format!("Could not record: {}", why.as_deref().unwrap_or("no file")));
+                        }
+                        None => {}
+                    }
                 }
             }
             Target::XfadeStep(by) if !self.crossfader_held() => {
