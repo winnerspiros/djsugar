@@ -78,7 +78,40 @@ fn name(artist: &str, title: &str) -> String {
 
 const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
+/// A video's name as a song's: "RACK - Kathikon (Official Music Video) (prod. by Oge)" by the channel "RACK
+/// Official" is "Kathikon" by "RACK". Brackets, what follows a bar, and a channel's own words go.
+fn song_of(artist: &str, title: &str) -> (String, String) {
+    let mut bare = String::with_capacity(title.len());
+    let mut depth = 0u32;
+    for c in title.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => break,
+            _ if depth == 0 => bare.push(c),
+            _ => {}
+        }
+    }
+    let lower = bare.to_lowercase();
+    let cut = [" ft.", " feat.", " ft ", " feat ", " prod.", " prod "].iter().filter_map(|w| lower.find(w)).min();
+    let bare = cut.map_or(bare.as_str(), |n| &bare[..n]);
+    let (who, song) = match bare.split_once(" - ").or_else(|| bare.split_once(" – ")) {
+        Some((who, song)) => (who.trim().to_owned(), song.trim().to_owned()),
+        None => {
+            let mut who = artist.to_owned();
+            for w in [" - Topic", "VEVO", " Official", " official", " Music"] {
+                who = who.replace(w, "");
+            }
+            (who.trim().to_owned(), bare.trim().to_owned())
+        }
+    };
+    let song = song.trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_owned();
+    (who, if song.is_empty() { title.to_owned() } else { song })
+}
+
 fn measure(artist: &str, title: &str) -> Option<Guess> {
+    let (artist, title) = song_of(artist, title);
+    let (artist, title) = (artist.as_str(), title.as_str());
     let about = crate::spotify::about(artist, title);
     let known = about.as_ref().map(|a| a.genres.clone()).unwrap_or_default();
     let genre = sugar_net::genre::quick(artist, title, &known).map(|g| g.style);
@@ -143,4 +176,18 @@ pub fn label(artist: &str, title: &str) -> (String, Option<String>) {
         (false, None) => String::new(),
     };
     (tempo, g.genre)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_video_is_named_as_its_song() {
+        let s = |a: &str, t: &str| super::song_of(a, t);
+        assert_eq!(
+            s("RACK", "RACK - Kathikon (Official Music Video) (prod. by Oge & Beyond)"),
+            ("RACK".into(), "Kathikon".into())
+        );
+        assert_eq!(s("Light - Topic", "Arga"), ("Light".into(), "Arga".into()));
+        assert_eq!(s("x", "Snik - Dirty ft. Someone | 4K"), ("Snik".into(), "Dirty".into()));
+    }
 }
