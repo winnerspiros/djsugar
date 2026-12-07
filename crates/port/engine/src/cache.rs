@@ -67,38 +67,7 @@ pub fn analysis_dir() -> Option<PathBuf> {
     cache_dir().map(|d| d.join("analysis"))
 }
 
-/// How many stored analyses there are and the bytes they take.
-pub fn analysis_usage() -> (usize, u64) {
-    let Some(entries) = analysis_dir().and_then(|d| fs::read_dir(d).ok()) else {
-        return (0, 0);
-    };
-    entries
-        .flatten()
-        .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.is_file())
-        .fold((0, 0), |(n, bytes), m| (n + 1, bytes + m.len()))
-}
-
-/// Deletes every stored analysis; tracks are analysed again when next
-/// loaded. Separated stems are kept. Returns how many were deleted.
-pub fn clear_analysis() -> usize {
-    // Their overviews go too, so the library shows them as not analysed.
-    if let Some(dir) = cache_dir() {
-        let _ = fs::remove_dir_all(dir.join("overviews"));
-    }
-    let Some(entries) = analysis_dir().and_then(|d| fs::read_dir(d).ok()) else {
-        return 0;
-    };
-    entries.flatten().filter(|e| fs::remove_file(e.path()).is_ok()).count()
-}
-
-/// Where `path`'s analysis is kept, or None if the file can't be read.
-/// Where the analysis of `path` is kept, named for the file as it is now.
-pub(crate) fn entry_path(path: &Path) -> Option<PathBuf> {
-    entry(path)
-}
-
-fn entry(path: &Path) -> Option<PathBuf> {
+pub(crate) fn entry(path: &Path) -> Option<PathBuf> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     // FNV-1a: stable across Rust versions, unlike the standard hasher.
@@ -110,15 +79,9 @@ fn entry(path: &Path) -> Option<PathBuf> {
     Some(analysis_dir()?.join(format!("{h:016x}")))
 }
 
-/// Where `path`'s analysis is kept now, to hand to [`tags_rewritten`]
-/// after rewriting its tags.
-pub(crate) fn before_retag(path: &Path) -> Option<PathBuf> {
-    entry(path)
-}
-
 /// Moves the analysis and separated stems of `path` to where they belong
 /// now that its tags were rewritten (which changes its size and time), so
-/// neither is worked out again. `old` is what [`before_retag`] gave.
+/// neither is worked out again. `old` is what [`entry`] gave before.
 pub(crate) fn tags_rewritten(path: &Path, old: Option<PathBuf>) {
     let (Some(old), Some(new)) = (old, entry(path)) else {
         return;
@@ -136,19 +99,6 @@ pub(crate) fn tags_rewritten(path: &Path, old: Option<PathBuf>) {
             }
         }
     }
-}
-
-/// Where `path`'s analysis is kept now, to hand to [`file_moved`] once the
-/// file has moved.
-pub fn before_move(path: &Path) -> Option<PathBuf> {
-    entry(path)
-}
-
-/// Moves the analysis and stems of a file that moved to `path` (the cache
-/// is keyed by path), so neither is worked out again. `old` is what
-/// [`before_move`] gave for its old path.
-pub fn file_moved(path: &Path, old: Option<PathBuf>) {
-    tags_rewritten(path, old)
 }
 
 /// Where the stems separated from `path` are kept.
@@ -201,18 +151,6 @@ fn stems_entries(root: &Path) -> Vec<StemsEntry> {
             StemsEntry { path, bytes, used }
         })
         .collect()
-}
-
-/// How many tracks have high-quality stems kept and the bytes they take.
-pub fn stems_usage() -> (usize, u64) {
-    let entries = stems_root().map(|r| stems_entries(&r)).unwrap_or_default();
-    (entries.len(), entries.iter().map(|e| e.bytes).sum())
-}
-
-/// Deletes every kept stem folder; returns how many.
-pub fn clear_stems() -> usize {
-    let entries = stems_root().map(|r| stems_entries(&r)).unwrap_or_default();
-    entries.iter().filter(|e| fs::remove_dir_all(&e.path).is_ok()).count()
 }
 
 /// Deletes the stems used longest ago until the rest take at most

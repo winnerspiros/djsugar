@@ -124,7 +124,7 @@ fn edit(path: &Path, change: impl FnOnce(&mut Tag)) -> Result<(), String> {
     }
     let tag = file.tag_mut(tag_type).ok_or("the file can't hold tags")?;
     change(tag);
-    let cached = crate::cache::before_retag(path);
+    let cached = crate::cache::entry(path);
     let saved = file.save_to_path(path, WriteOptions::default()).map_err(|e| e.to_string());
     crate::cache::tags_rewritten(path, cached);
     saved

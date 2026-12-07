@@ -80,7 +80,7 @@ fn shares_to_levels(shares: &[u8]) -> Levels {
 
 /// Where the vocal levels of `path` are kept, beside its analysis.
 fn file(path: &Path) -> Option<PathBuf> {
-    let entry = crate::cache::entry_path(path)?;
+    let entry = crate::cache::entry(path)?;
     Some(entry.parent()?.parent()?.join("vocals").join(entry.file_name()?))
 }
 

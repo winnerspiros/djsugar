@@ -424,23 +424,6 @@ pub struct OutputDevice {
     pub channels: u16,
 }
 
-/// The audio systems devices are listed from, each with what its devices'
-/// names start with: only the system's own (ASIO needs a C SDK).
-fn hosts() -> Vec<(&'static str, cpal::Host)> {
-    vec![("", cpal::default_host())]
-}
-
-/// The audio system a listed device name belongs to, and the device's own
-/// name there.
-fn host_of(name: &str) -> (cpal::Host, &str) {
-    for (prefix, host) in hosts() {
-        if let Some(rest) = name.strip_prefix(prefix).filter(|_| !prefix.is_empty()) {
-            return (host, rest);
-        }
-    }
-    (cpal::default_host(), name)
-}
-
 /// Words in the sound card names of DJ controllers with audio built in.
 /// Nearly all of them play the master on outputs 1-2 and the headphones on
 /// 3-4.
@@ -480,12 +463,12 @@ pub fn output_devices() -> Vec<OutputDevice> {
     if no_audio() {
         return Vec::new();
     }
-    let mut list: Vec<OutputDevice> = hosts()
+    let mut list: Vec<OutputDevice> = cpal::default_host()
+        .output_devices()
         .into_iter()
-        .filter_map(|(prefix, host)| Some((prefix, host.output_devices().ok()?)))
-        .flat_map(|(prefix, devices)| devices.map(move |d| (prefix, d)))
-        .map(|(prefix, d)| OutputDevice {
-            name: format!("{prefix}{}", device_name(&d)),
+        .flatten()
+        .map(|d| OutputDevice {
+            name: device_name(&d),
             channels: d.supported_output_configs().map(|c| c.map(|r| r.channels()).max().unwrap_or(2)).unwrap_or(2),
         })
         .collect();
@@ -498,12 +481,12 @@ pub fn input_devices() -> Vec<OutputDevice> {
     if no_audio() {
         return Vec::new();
     }
-    let mut list: Vec<OutputDevice> = hosts()
+    let mut list: Vec<OutputDevice> = cpal::default_host()
+        .input_devices()
         .into_iter()
-        .filter_map(|(prefix, host)| Some((prefix, host.input_devices().ok()?)))
-        .flat_map(|(prefix, devices)| devices.map(move |d| (prefix, d)))
-        .map(|(prefix, d)| OutputDevice {
-            name: format!("{prefix}{}", device_name(&d)),
+        .flatten()
+        .map(|d| OutputDevice {
+            name: device_name(&d),
             channels: d.supported_input_configs().map(|c| c.map(|r| r.channels()).max().unwrap_or(1)).unwrap_or(1),
         })
         .collect();
@@ -516,8 +499,7 @@ pub(crate) fn find_input(name: &str) -> Option<cpal::Device> {
     if name.is_empty() {
         return cpal::default_host().default_input_device();
     }
-    let (host, name) = host_of(name);
-    host.input_devices().ok()?.find(|d| device_name(d) == name)
+    cpal::default_host().input_devices().ok()?.find(|d| device_name(d) == name)
 }
 
 /// The system's default output device, by name.
@@ -541,8 +523,7 @@ fn find(name: &str) -> Option<cpal::Device> {
     if name.is_empty() {
         return cpal::default_host().default_output_device();
     }
-    let (host, name) = host_of(name);
-    host.output_devices().ok()?.find(|d| device_name(d) == name)
+    cpal::default_host().output_devices().ok()?.find(|d| device_name(d) == name)
 }
 
 /// The device whose callback runs the engine: the first master route's,
@@ -1495,15 +1476,22 @@ fn stream(
     let open = |size: BufferSize| {
         let fill = fill.clone();
         // Only this stream's callback locks it, so it never waits.
-        let fill = move |data: &mut [f32]| {
-            if let Ok(mut f) = fill.try_lock() {
-                f(data)
-            }
+        let fill = move |data: &mut [f32]| match fill.try_lock() {
+            Ok(mut f) => f(data),
+            Err(_) => data.fill(0.0),
         };
         let health = health.clone();
         let error = move |err: cpal::Error| health.stream_error(&err);
         match config.sample_format() {
-            SampleFormat::F32 => build::<f32>(device, config, size, fill, error),
+            // Sound the device takes as it is made is made where the device reads it.
+            SampleFormat::F32 => device
+                .build_output_stream::<f32, _, _>(
+                    cpal::StreamConfig { buffer_size: size, ..config.config() },
+                    move |data: &mut [f32], _| fill(data),
+                    error,
+                    None,
+                )
+                .map_err(|e| e.to_string()),
             SampleFormat::I16 => build::<i16>(device, config, size, fill, error),
             SampleFormat::I32 => build::<i32>(device, config, size, fill, error),
             SampleFormat::U16 => build::<u16>(device, config, size, fill, error),

@@ -225,7 +225,10 @@ impl Line {
         }
         let mut slopes: Vec<f64> = beats.iter().zip(&beats[half..]).map(|(a, b)| (b.1 - a.1) / (b.0 - a.0)).collect();
         let period = median(&mut slopes);
-        let mut offsets: Vec<f64> = beats.iter().map(|&(n, t)| t - n * period).collect();
+        // The offsets are worked out where the slopes were.
+        let mut offsets = slopes;
+        offsets.clear();
+        offsets.extend(beats.iter().map(|&(n, t)| t - n * period));
         let guess = Line { offset: median(&mut offsets), period };
         let mut s = Sums::default();
         for &b in beats.iter().filter(|&&(n, t)| (t - guess.at(n)).abs() < 2.0 * TOLERANCE) {
