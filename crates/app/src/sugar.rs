@@ -2972,7 +2972,9 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let rows = (list.h / HUB_ROW).ceil() as usize + 1;
     let bw = 52.0;
     // The few rows just below are guessed too, after those shown: scrolled to, they are in already.
-    for h in s.hub.hits.iter().skip(first + rows).take(AHEAD) {
+    // Not while a deck loads: the phone is busy measuring it, and those rows can wait.
+    let ahead = if s.decks.iter().any(|d| d.loading) { 0 } else { AHEAD };
+    for h in s.hub.hits.iter().skip(first + rows).take(ahead) {
         crate::estimate::ahead(&h.artist, &h.title);
     }
     for i in first..(first + rows).min(s.hub.hits.len()) {

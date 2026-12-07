@@ -1,6 +1,6 @@
-//! A song's tempo and key guessed before it is got: Spotify's own measure when an account is signed in, else
-//! the song's 30-second preview from Deezer measured as a loaded track is. Asked one at a time on a thread of
-//! its own and remembered; shown as "~128 · Am" until the song itself is analysed.
+//! A song's tempo, key and genre guessed before it is got: Spotify's own measure when an account is signed in,
+//! else the first seconds of its Deezer preview measured as a loaded track is. Asked on a few threads, the rows
+//! shown first, and kept between runs; shown as "~128 · Am" until the song itself is analysed.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -59,8 +59,17 @@ fn keep(name: &str, g: &Guess) {
     }
 }
 
-/// A song asked for: its name as known, artist, title, when last wanted, and whether only ahead of the screen.
-type Ask = (String, String, String, Instant, bool);
+/// A song asked for.
+struct Ask {
+    /// As [`name`] gives it, the key it is known by.
+    name: String,
+    artist: String,
+    title: String,
+    /// When a row last wanted it.
+    wanted: Instant,
+    /// Wanted only ahead of the screen, not by a row shown.
+    ahead: bool,
+}
 
 /// Songs waiting to be guessed, the last asked last: the rows on screen now are the ones asked last.
 struct Waiting {
@@ -92,17 +101,17 @@ fn work() {
                 // Those scrolled past are forgotten, to be asked again if they come back.
                 let mut k = known().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 asks.retain(|a| {
-                    let keep = a.3.elapsed() < STALE;
+                    let keep = a.wanted.elapsed() < STALE;
                     if !keep {
-                        k.remove(&a.0);
+                        k.remove(&a.name);
                     }
                     keep
                 });
                 drop(k);
                 // Rows shown first, the newest of them; rows ahead only when none is waiting.
-                let next = asks.iter().rposition(|a| !a.4).or_else(|| asks.len().checked_sub(1));
+                let next = asks.iter().rposition(|a| !a.ahead).or_else(|| asks.len().checked_sub(1));
                 if let Some(a) = next.map(|i| asks.remove(i)) {
-                    break (a.0, a.1, a.2);
+                    break (a.name, a.artist, a.title);
                 }
                 asks = w.wake.wait(asks).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
@@ -248,10 +257,10 @@ fn ask(artist: &str, title: &str, ahead: bool) -> Option<Guess> {
         Some(None) => {
             drop(k);
             let mut asks = waiting().asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(i) = asks.iter().position(|a| a.0 == n) {
+            if let Some(i) = asks.iter().position(|a| a.name == n) {
                 let mut a = asks.remove(i);
-                a.3 = Instant::now();
-                a.4 &= ahead;
+                a.wanted = Instant::now();
+                a.ahead &= ahead;
                 asks.push(a);
             }
             None
@@ -260,13 +269,13 @@ fn ask(artist: &str, title: &str, ahead: bool) -> Option<Guess> {
             k.insert(n.clone(), None);
             drop(k);
             let w = waiting();
-            w.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((
-                n,
-                artist.into(),
-                title.into(),
-                Instant::now(),
+            w.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Ask {
+                name: n,
+                artist: artist.into(),
+                title: title.into(),
+                wanted: Instant::now(),
                 ahead,
-            ));
+            });
             w.wake.notify_one();
             None
         }
