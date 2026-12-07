@@ -6191,7 +6191,8 @@ impl State {
                 // A video is looked for by the song it is: "RACK, FLY LO - MIA (Official Audio)" is MIA by RACK.
                 let (artist, title) = crate::estimate::song_of(&artist, &title);
                 let known = crate::spotify::about(&artist, &title).map(|a| a.genres).unwrap_or_default();
-                let g = sugar_net::genre::find_with(&artist, &title, &known);
+                // As quick as a list's guess: the artist's sources are remembered, the slow search left out.
+                let g = sugar_net::genre::quick(&artist, &title, &known);
                 if tx.send((Job::Genre(key, g), None)).is_err() {
                     return;
                 }

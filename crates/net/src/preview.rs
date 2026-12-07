@@ -10,7 +10,7 @@ pub fn search(artist: &str, title: &str) -> Option<serde_json::Value> {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashMap<String, serde_json::Value>>> = Mutex::new(None);
-    let q = format!("{artist} {title}");
+    let q = crate::latin::latin(&format!("{artist} {title}"));
     if let Some(v) = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&q) {
         return Some(v.clone());
     }
@@ -30,7 +30,7 @@ pub fn search(artist: &str, title: &str) -> Option<serde_json::Value> {
 pub fn mp3(artist: &str, title: &str) -> Option<Vec<u8>> {
     // Deezer's own "artist:" and "track:" fields miss more than they find: the words alone, then the artist's.
     let v = search(artist, title)?;
-    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let bare = crate::latin::bare;
     let (who, song) = (bare(artist), bare(title));
     let hits = v["data"].as_array()?;
     let named = |h: &&serde_json::Value| {

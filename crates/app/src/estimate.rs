@@ -151,7 +151,11 @@ fn named(artist: &str, title: &str) -> (String, String) {
         }
     }
     let lower = bare.to_lowercase();
-    let cut = [" ft.", " feat.", " ft ", " feat ", " prod.", " prod "].iter().filter_map(|w| lower.find(w)).min();
+    // What the uploader added after the song: "- Official Music Video", "- Official Audio Release", "/ DNA".
+    let cut = [" ft.", " feat.", " ft ", " feat ", " prod.", " prod ", " - official", " – official", " - lyric", " / "]
+        .iter()
+        .filter_map(|w| lower.find(w))
+        .min();
     let bare = cut.map_or(bare.as_str(), |n| &bare[..n]);
     let (who, song) = match bare.split_once(" - ").or_else(|| bare.split_once(" – ")) {
         Some((who, song)) => (who.trim().to_owned(), song.trim().to_owned()),
@@ -349,6 +353,7 @@ mod tests {
         );
         assert_eq!(s("Light - Topic", "Arga"), ("Light".into(), "Arga".into()));
         assert_eq!(s("x", "Snik - Dirty ft. Someone | 4K"), ("Snik".into(), "Dirty".into()));
+        assert_eq!(s("Κατερίνα Λιόλιου", "2100 - Official Audio Release"), ("Κατερίνα Λιόλιου".into(), "2100".into()));
     }
 
     #[test]

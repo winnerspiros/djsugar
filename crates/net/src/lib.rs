@@ -19,6 +19,7 @@ pub mod hls;
 pub mod http;
 pub mod instagram;
 pub mod kugou;
+pub mod latin;
 pub mod lrclib;
 pub mod lrcred;
 pub mod lyricsovh;

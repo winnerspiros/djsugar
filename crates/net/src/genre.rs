@@ -111,7 +111,7 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
     }
     // Apple Music only when needed: always for the library, for a list's quick guess when Deezer had nothing.
     if !quick || !deezer {
-        let q = encode(&format!("{artist} {title}"));
+        let q = encode(&crate::latin::latin(&format!("{artist} {title}")));
         if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=5"))
             && let Some(r) =
                 v["results"].as_array().into_iter().flatten().find(|r| same(r["artistName"].as_str(), artist))
@@ -266,7 +266,7 @@ pub fn family(style: &str) -> Option<&'static str> {
 
 /// Whether a source's artist is the one asked about, its name read without case or accents.
 fn same(found: Option<&str>, artist: &str) -> bool {
-    let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let plain = crate::latin::bare;
     let (found, artist) = (plain(found.unwrap_or_default()), plain(artist));
     !artist.is_empty() && (found.contains(&artist) || (found.len() >= 3 && artist.contains(&found)))
 }
