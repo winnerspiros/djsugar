@@ -2657,6 +2657,8 @@ impl State {
             ListOp::Clear => self.playlists[n].1.clear(),
             ListOp::Rename => {
                 self.name_buf.clone_from(&self.playlists[n].0);
+                // The whole name chosen, so typing replaces it and deleting clears it.
+                self.caret = crate::edit::Caret { anchor: 0, at: self.name_buf.len() };
                 self.naming = Some(Shelf::Playlist(n));
                 self.folded &= !(1 << 1);
                 // The player asks for the name in a window of its own, the keyboard up for it.
@@ -6655,6 +6657,9 @@ impl State {
                     crate::store::save_playlists(&self.playlists);
                     self.listen.menu = None;
                     self.list_op(self.playlists.len() - 1, ListOp::Rename);
+                    // A new one is named from nothing; left empty it keeps the name it was given.
+                    self.name_buf.clear();
+                    self.caret = crate::edit::Caret::default();
                     return;
                 }
             }
@@ -6680,6 +6685,9 @@ impl State {
             }
         };
         crate::store::save_playlists(&self.playlists);
+        // The list shown may be the one changed: it shows the change at once.
+        let q = std::mem::take(&mut self.query);
+        self.search(q);
         on
     }
 

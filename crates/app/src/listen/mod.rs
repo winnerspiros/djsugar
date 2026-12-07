@@ -306,21 +306,23 @@ pub fn swiped_under(p: &mut Painter, r: Rect, dx: f32, lit: u32) {
     glass::mark(p, glass::Mark::Plus, (strip.x + 26.0, r.y + r.h * 0.5), 7.0 * size, c);
 }
 
-/// What a row of Next up swiped to the left shows behind it, `dx` (negative) drawn aside in `r`: a red strip
-/// with a cross, brighter once let go would take the song off.
+/// What a row of Next up swiped to the left shows in the room it leaves, `dx` (negative) aside in `r`: a small
+/// round of glass with a fine cross, growing in as the row goes, and blushing red once let go would take it off.
 pub fn swiped_off(p: &mut Painter, r: Rect, dx: f32) {
-    let w = (-dx).min(r.w - 8.0);
-    if w <= 0.5 {
+    let k = (-dx / QUEUE_SWIPE).clamp(0.0, 1.0);
+    if k <= 0.02 {
         return;
     }
     let armed = -dx >= QUEUE_SWIPE;
-    let strip = Rect::new(r.x + r.w - 4.0 - w, r.y + 3.0, w, r.h - 6.0);
-    let red = sugar_ui::rgb(0xff4d5e);
-    p.rect(strip.x, strip.y, strip.w, strip.h, 14.0, crate::sugar::fade(red, if armed { 0xb0 } else { 0x40 }));
-    glass::film(p, strip, 14.0, if armed { 0x30 } else { 0x18 }, 1.0);
-    let c = if armed { glass::WHITE } else { glass::SOFT };
-    let size = (-dx / QUEUE_SWIPE).min(1.0);
-    glass::mark(p, glass::Mark::Close, (strip.x + strip.w - 26.0, r.y + r.h * 0.5), 6.0 * size, c);
+    // Centred in the room the row has left, until there is room enough to rest at the edge.
+    let room = (-dx).min(r.w);
+    let cx = r.x + r.w - (room * 0.5).min(30.0);
+    let cy = r.y + r.h * 0.5;
+    let rad = 15.0 * (0.6 + 0.4 * k);
+    let tint = if armed { sugar_ui::rgb(0xff5d73) } else { WHITE };
+    glass::button(p, (cx, cy), rad, tint, if armed { 0x50 } else { (0x20 as f32 * k) as u32 });
+    let c = glass::dim(if armed { WHITE } else { SOFT }, k);
+    mark(p, Mark::Close, (cx, cy), 4.5 + 1.0 * k, c);
 }
 
 /// A song's name as said, for telling one upload of it from another: lower case, without what is in brackets
