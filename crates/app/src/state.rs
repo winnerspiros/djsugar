@@ -4422,7 +4422,10 @@ impl State {
                 self.reset(t);
             }
             // The player's lists scroll under a finger: what it lands on opens only when it lifts without moving.
-            if !(self.view == View::Lib && matches!(t, Target::Shelf(_) | Target::ListenAccount(..))) {
+            // The visualizer's button likewise, as held it offers its ways instead.
+            if !(self.view == View::Lib
+                && matches!(t, Target::Shelf(_) | Target::ListenAccount(..) | Target::ListenVis))
+            {
                 self.press(t, x, y);
             }
         }
@@ -5466,7 +5469,9 @@ impl State {
                 self.listen.online.open_record(shelf, usize::from(n), from);
                 self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             }
-            Some(t @ (Target::Shelf(_) | Target::ListenAccount(..))) if !d.moved && self.view == View::Lib => {
+            Some(t @ (Target::Shelf(_) | Target::ListenAccount(..) | Target::ListenVis))
+                if !d.moved && self.view == View::Lib =>
+            {
                 self.press(t, d.start.0, d.start.1);
             }
             // A tap on the bare page leaves a bubble there.
