@@ -67,7 +67,7 @@ fn work() {
                 asks = w.wake.wait(asks).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let g = measure(&artist, &title);
+        let g = measure(&artist, &title, &key);
         known().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Some(g));
     }
 }
@@ -107,24 +107,30 @@ fn song_of(artist: &str, title: &str) -> (String, String) {
     (who, if song.is_empty() { title.to_owned() } else { song })
 }
 
-fn measure(artist: &str, title: &str) -> Option<Guess> {
+fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
     let began = Instant::now();
     let (artist, title) = song_of(artist, title);
-    let (artist, title) = (artist.as_str(), title.as_str());
-    // The tempo and the genre are asked of different places, at once.
+    // "TOQUEL, RACK", "Rack x DJ.Silence": the first named is the one the sources know.
+    let lead =
+        artist.split([',', '&']).next().unwrap_or(&artist).split(" x ").next().unwrap_or(&artist).trim().to_owned();
+    let (artist, title) = (lead.as_str(), title.as_str());
+    // The tempo and the genre are asked of different places, at once; the tempo is shown as soon as it is in.
     let (about, heard, genre) = std::thread::scope(|s| {
-        let tempo = s.spawn(|| {
-            let about = crate::spotify::about(artist, title);
-            let heard = if about.as_ref().is_some_and(|a| a.bpm > 0.0) {
-                None
-            } else {
-                sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok())
-            };
-            (about, heard)
-        });
-        let genre = sugar_net::genre::quick(artist, title, &[]).map(|g| g.style);
-        let (about, heard) = tempo.join().unwrap_or_default();
-        (about, heard, genre)
+        let genre = s.spawn(|| sugar_net::genre::quick(artist, title, &[]).map(|g| g.style));
+        let about = crate::spotify::about(artist, title);
+        let heard = if about.as_ref().is_some_and(|a| a.bpm > 0.0) {
+            None
+        } else {
+            sugar_net::preview::mp3(artist, title).and_then(|mp3| sugar_decode::bytes(mp3, "mp3").ok())
+        };
+        let early = tempo_of(about.as_ref(), heard.as_ref());
+        if early.0 > 0.0 && !genre.is_finished() {
+            known()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(name.to_owned(), Some(Some(Guess { bpm: early.0, key: early.1, genre: None })));
+        }
+        (about, heard, genre.join().unwrap_or_default())
     });
     // Spotify's genres are its artist's, and finer: they are the genre when it has any.
     let genre = about
@@ -133,7 +139,22 @@ fn measure(artist: &str, title: &str) -> Option<Guess> {
         .and_then(|a| sugar_net::genre::find_offline(artist, title, &a.genres))
         .map(|g| g.style)
         .or(genre);
-    let (bpm, key, from) = match (&about, &heard) {
+    let (bpm, key, from) = tempo_of(about.as_ref(), heard.as_ref());
+    crate::log::note(&format!(
+        "guessed \"{title}\" by \"{artist}\" from {from} in {} ms: {bpm:.0} bpm, key {}, genre {}",
+        began.elapsed().as_millis(),
+        key.map_or_else(|| "?".into(), sugar_analysis::Key::name),
+        genre.as_deref().unwrap_or("?"),
+    ));
+    (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
+}
+
+/// The tempo and key from Spotify's measure, else measured from the preview; and where they came from.
+fn tempo_of(
+    about: Option<&djsugar_spotify::About>,
+    heard: Option<&sugar_engine::Track>,
+) -> (f32, Option<sugar_analysis::Key>, &'static str) {
+    match (about, heard) {
         (Some(a), _) if a.bpm > 0.0 => (
             a.bpm,
             u8::try_from(a.key).ok().filter(|k| *k < 12).map(|tonic| sugar_analysis::Key { tonic, minor: a.minor }),
@@ -145,14 +166,7 @@ fn measure(artist: &str, title: &str) -> Option<Guess> {
             "its preview",
         ),
         _ => (0.0, None, "nowhere"),
-    };
-    crate::log::note(&format!(
-        "guessed \"{title}\" by \"{artist}\" from {from} in {} ms: {bpm:.0} bpm, key {}, genre {}",
-        began.elapsed().as_millis(),
-        key.map_or_else(|| "?".into(), sugar_analysis::Key::name),
-        genre.as_deref().unwrap_or("?"),
-    ));
-    (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
+    }
 }
 
 /// The guess for `title` by `artist`, asked for if not yet: None until it is in, or when none could be made.
@@ -232,6 +246,10 @@ pub fn genre_match(now: &str, other: &str) -> f32 {
 
 /// A match as a colour: red, through amber, to green.
 pub fn match_colour(m: f32) -> u32 {
+    sugar_ui::rgb(match_rgb(m))
+}
+
+fn match_rgb(m: f32) -> u32 {
     let lerp = |a: u32, b: u32, t: f32| {
         let c = |s: u32| ((a >> s & 0xff) as f32 + ((b >> s & 0xff) as f32 - (a >> s & 0xff) as f32) * t) as u32;
         c(16) << 16 | c(8) << 8 | c(0)
