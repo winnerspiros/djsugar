@@ -78,8 +78,8 @@ struct Waiting {
 
 /// How long a row may be off screen before its ask is dropped: scrolled past, it is not wanted yet.
 const STALE: Duration = Duration::from_secs(2);
-/// Guessed at once: the network waits far more than the measuring, which is a few milliseconds.
-const WORKERS: usize = 4;
+/// Guessed at once: the network waits far more than the measuring, some 70 ms a song.
+const WORKERS: usize = 6;
 
 fn waiting() -> &'static Waiting {
     static W: OnceLock<Waiting> = OnceLock::new();

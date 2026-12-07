@@ -5,11 +5,66 @@ use crate::http::agent;
 use crate::soundcloud::encode;
 use std::time::Duration;
 
+/// Songs Deezer gave for what was last searched: a row among them needs no search of its own.
+static SEEDED: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+/// Asks Deezer once for the words searched, its songs kept for the rows a search then shows.
+pub fn seed(words: &str) {
+    SEEDING.store(true, std::sync::atomic::Ordering::Release);
+    seed_now(words);
+    SEEDING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether a seeding search is under way: a row's own search waits a moment for it rather than ask twice.
+static SEEDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn seed_now(words: &str) {
+    let url = format!("https://api.deezer.com/search?q={}&limit=100", encode(&crate::latin::latin(words)));
+    let Some(mut r) = agent().get(&url).config().timeout_global(Some(Duration::from_secs(10))).build().call().ok()
+    else {
+        return;
+    };
+    let Some(v) = r.body_mut().read_to_string().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
+    else {
+        return;
+    };
+    let hits = v["data"].as_array().cloned().unwrap_or_default();
+    let mut seeded = SEEDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seeded.len() > 400 {
+        seeded.clear();
+    }
+    seeded.extend(hits);
+}
+
+/// The seeded song by `artist` named `title`, as a search's answer.
+fn seeded(artist: &str, title: &str) -> Option<serde_json::Value> {
+    let (who, song) = (crate::latin::bare(artist), crate::latin::bare(title));
+    if who.is_empty() || song.is_empty() {
+        return None;
+    }
+    let seeded = SEEDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let hit = seeded.iter().find(|h| {
+        let (a, t) = (
+            crate::latin::bare(h["artist"]["name"].as_str().unwrap_or_default()),
+            crate::latin::bare(h["title"].as_str().unwrap_or_default()),
+        );
+        !a.is_empty() && !t.is_empty() && (who.contains(&a) || a.contains(&who)) && (t == song || t.starts_with(&song))
+    })?;
+    Some(serde_json::json!({ "data": [hit] }))
+}
+
 /// Deezer's answer to a search for `title` by `artist`, asked once: the genre's guess and the preview's share it.
 pub fn search(artist: &str, title: &str) -> Option<serde_json::Value> {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashMap<String, serde_json::Value>>> = Mutex::new(None);
+    let waited = std::time::Instant::now();
+    while SEEDING.load(std::sync::atomic::Ordering::Acquire) && waited.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if let Some(v) = seeded(artist, title) {
+        return Some(v);
+    }
     let q = crate::latin::latin(&format!("{artist} {title}"));
     if let Some(v) = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&q) {
         return Some(v.clone());

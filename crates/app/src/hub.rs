@@ -922,6 +922,11 @@ impl Hub {
             format!("Searching {} for \"{}\"", self.service.title(), self.query.trim())
         };
         self.scroll = 0.0;
+        // Deezer is asked for the same words alongside: one search names the previews of most rows to come.
+        if !typed.is_empty() {
+            let words = typed.to_owned();
+            let _ = std::thread::Builder::new().name("seed".into()).spawn(move || sugar_net::preview::seed(&words));
+        }
         let (c, tx, sv, era, signs) = (self.clients.clone(), self.tx.clone(), self.service, self.era, self.signs);
         let nameless = sv == Service::Spotify && self.account() == Some("");
         if nameless {
