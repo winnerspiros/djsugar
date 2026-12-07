@@ -22,7 +22,7 @@ use sugar_ui::{Painter, Style, Weight};
 use crate::library::{Entry, Source};
 use crate::state::{Art, LISTEN_HOME, LISTEN_LIBRARY, LISTEN_LISTS, LISTEN_SEARCH, State, Target, View};
 use crate::sugar::fade;
-use glass::{Mark, NIGHT, Palette, SOFT, TEXT, WHITE, mark, mix};
+use glass::{BLACK, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mark, mix};
 use motion::{GLIDE, SETTLE, SNAP, Scroll, Springs, key};
 pub use pages::LIKED;
 
@@ -145,6 +145,10 @@ pub struct Player {
     /// A row of Next up held to be moved: which of [`crate::state::State::listen_movable`], and where the
     /// finger is.
     pub held: Option<(usize, f32)>,
+    /// The menu held open over a song, and how far it has come open or gone.
+    pub menu: Option<SongMenu>,
+    /// The menu last open, drawn while it goes.
+    pub menu_was: Option<SongMenu>,
     /// How many rows of Next up come before those that can be moved, as last drawn.
     pub queued_lines: usize,
     /// A row swiped off Next up, sliding away: its title and artist, where it was and how far it had gone.
@@ -198,11 +202,35 @@ impl Default for Player {
             held: None,
             passed: Vec::new(),
             queued_lines: 0,
+            menu: None,
+            menu_was: None,
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
         }
     }
+}
+
+/// The menu held open over a song of the player's pages: the song as it was touched, and where.
+#[derive(Clone, Copy, Debug)]
+pub struct SongMenu {
+    pub what: Target,
+    pub at: (f32, f32),
+    /// Showing the playlists to put it on, rather than what can be done with it.
+    pub lists: bool,
+}
+
+/// What the lines of a [`SongMenu`] do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuLine {
+    Play,
+    PlayNext,
+    Queue,
+    Like,
+    Lists,
+    /// One of the playlists, by place among them, or a new one.
+    List(usize),
+    NewList,
 }
 
 /// A row of Next up that can be moved: a song asked for next (its place in [`Player::up_next`]), one of the
@@ -523,6 +551,7 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         let right = Rect::new(r.x + left, r.y, r.w - half, r.h);
         if under {
             pages(p, s, right, live, pal, false);
+            song_menu(p, s, r);
         }
         let k = s.listen.springs.unit(key(K_QUEUE, 0), if s.listen.queue { 1.0 } else { 0.0 }, GLIDE);
         if k > 0.001 {
@@ -535,6 +564,7 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     }
     if under {
         pages(p, s, r, live, pal, true);
+        song_menu(p, s, r);
     }
     if song {
         p.layer();
@@ -546,6 +576,118 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
             now::queue(p, s, r, live, pal, q);
         }
     }
+}
+
+/// The lines of the menu held open over a song, each with its mark and words.
+pub fn menu_lines(s: &State, m: &SongMenu) -> Vec<(MenuLine, Mark, String)> {
+    let library = match m.what {
+        Target::ListenSong(i) | Target::ListenPick(i) => Some(i),
+        _ => None,
+    };
+    if m.lists {
+        let mut v: Vec<_> = s
+            .playlists
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.0 != LIKED)
+            .map(|(n, l)| (MenuLine::List(n), Mark::Library, l.0.clone()))
+            .collect();
+        v.push((MenuLine::NewList, Mark::Plus, "New playlist".into()));
+        return v;
+    }
+    let mut v = vec![
+        (MenuLine::Play, Mark::Play, "Play".into()),
+        (MenuLine::PlayNext, Mark::Next, "Play next".into()),
+        (MenuLine::Queue, Mark::Queue, "Add to queue".into()),
+    ];
+    if let Some(i) = library {
+        let liked = s.song_liked(i);
+        v.push((
+            MenuLine::Like,
+            if liked { Mark::HeartFull } else { Mark::Heart },
+            if liked { "Remove from Liked" } else { "Add to Liked" }.into(),
+        ));
+        v.push((MenuLine::Lists, Mark::Plus, "Add to playlist".into()));
+    }
+    v
+}
+
+/// The menu held open over a song: the player dimmed under it and a pane of glass at the finger, rising into
+/// place; a touch anywhere off it closes it.
+fn song_menu(p: &mut Painter, s: &mut State, r: Rect) {
+    const LINE: f32 = 48.0;
+    let open = s.listen.springs.unit(key(K_ROW, 50_000), if s.listen.menu.is_some() { 1.0 } else { 0.0 }, SNAP);
+    let Some(m) = s.listen.menu.or(s.listen.menu_was) else { return };
+    if open < 0.01 {
+        s.listen.menu_was = None;
+        return;
+    }
+    let lines = menu_lines(s, &m);
+    let lists = s.listen.springs.unit(key(K_ROW, 50_001), if m.lists { 1.0 } else { 0.0 }, SNAP);
+    p.layer();
+    p.rect(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, (open * 110.0) as u32));
+    if s.listen.menu.is_some() {
+        crate::sugar::hit(s, r, Target::ListenMenuOff);
+    }
+    let (name, by) = match m.what {
+        Target::ListenSong(i) | Target::ListenPick(i) => s.entries.get(i as usize).map_or_else(Default::default, |e| {
+            (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
+        }),
+        Target::ListenOnline(shelf, n) => s
+            .listen
+            .online
+            .songs(shelf)
+            .get(usize::from(n))
+            .map_or_else(Default::default, |h| (h.title.clone(), h.artist.clone())),
+        _ => Default::default(),
+    };
+    let w = (r.w - 32.0).min(300.0);
+    let head = 64.0;
+    let h = head + lines.len() as f32 * LINE + 10.0;
+    let x = (m.at.0 - w * 0.5).clamp(r.x + 16.0, r.x + r.w - 16.0 - w);
+    let y = (m.at.1 - 24.0).clamp(r.y + 16.0, (r.y + r.h - 16.0 - h).max(r.y + 16.0));
+    // It grows from the finger and rises a little as it comes.
+    let k = 0.9 + 0.1 * open;
+    let pane = Rect::new(m.at.0 + (x - m.at.0) * k, m.at.1 + (y - m.at.1) * k + (1.0 - open) * 14.0, w * k, h * k);
+    glass::pane(p, pane, 22.0, WHITE, open);
+    p.rect(pane.x, pane.y, pane.w, pane.h, 22.0, dim(fade(BLACK, 0x90), open));
+    glass::film(p, pane, 22.0, 0x18, open);
+    let art = Rect::new(pane.x + 12.0, pane.y + 10.0, 44.0, 44.0);
+    match m.what {
+        Target::ListenSong(i) | Target::ListenPick(i) => cover(p, s, i, art, 9.0),
+        _ => blank(p, art, 9.0, &name),
+    }
+    let tx = art.x + art.w + 12.0;
+    let tw = pane.x + pane.w - tx - 12.0;
+    p.text_in(tx, pane.y + 30.0, tw, Style::new(15.0, Weight::Semibold, dim(TEXT, open)), &name);
+    p.text_in(tx, pane.y + 48.0, tw, Style::new(12.5, Weight::Regular, dim(SOFT, open)), &by);
+    p.rect(pane.x + 12.0, pane.y + head - 0.5, pane.w - 24.0, 1.0, 0.0, dim(fade(WHITE, 0x20), open));
+    // Turning to the playlists, the lines slide in from the right.
+    let slide = if m.lists { (1.0 - lists) * 30.0 } else { 0.0 };
+    for (n, (line, sign, words)) in lines.iter().enumerate() {
+        let row = Rect::new(pane.x + 6.0, pane.y + head + 4.0 + n as f32 * LINE, pane.w - 12.0, LINE - 2.0);
+        let t = Target::ListenMenu(n as u8);
+        let held = s.pressed(t);
+        if held {
+            glass::film(p, row, 14.0, 0x24, open);
+        }
+        let c = dim(if *line == MenuLine::Like && words.starts_with("Remove") { pal_red() } else { TEXT }, open);
+        mark(p, *sign, (row.x + 22.0 + slide, row.y + row.h * 0.5), 8.0, c);
+        p.text_in(
+            row.x + 46.0 + slide,
+            row.y + row.h * 0.5 + 5.0,
+            row.w - 56.0,
+            Style::new(15.0, Weight::Regular, c),
+            words,
+        );
+        if s.listen.menu.is_some() {
+            crate::sugar::hit(s, row, t);
+        }
+    }
+}
+
+fn pal_red() -> u32 {
+    sugar_ui::rgb(0xff5d73)
 }
 
 /// `a` as a haze: a few dozen pixels a side, blurred until no shape of the cover is left, only where its colours

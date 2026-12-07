@@ -331,6 +331,9 @@ pub enum Target {
     ListenStation(u16),
     /// A song asked for next by a swipe, by place in the queue.
     ListenQueued(u16),
+    /// A line of the menu held open over a song (see [`crate::listen::SongMenu`]), and anywhere off it.
+    ListenMenu(u8),
+    ListenMenuOff,
     /// The artist of a song of the library, to show that artist's songs.
     ListenArtist(u32, u8),
     /// A song of the library picked by itself: played now, songs like it after.
@@ -3510,8 +3513,33 @@ impl State {
             let c = if t.sync_lock { Command::SyncLeader(d, t.sync_leader < 2) } else { Command::SyncLock(d, true) };
             self.send(c);
         }
+        // The player's library is one list of rows, under the DJ's library's own hold when it is the decks'.
+        let library_row = |s: &Self, y: f32| {
+            let row = ((y - s.library.y - 30.0 + s.scroll) / s.row_h).floor();
+            (row >= 0.0 && y > s.library.y + 30.0).then(|| s.shown.get(row as usize).copied()).flatten()
+        };
+        if self.listen.menu.is_none()
+            && !self.listen.queue
+            && self.view == View::Lib
+            && let Some(at) = self.drags.iter().position(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(t) = match self.drags[at].target {
+                Some(Target::Library) => library_row(self, self.drags[at].start.1).map(Target::ListenSong),
+                Some(Target::ListenOnline(shelf, n)) => {
+                    self.listen.online.songs(shelf).get(usize::from(n)).map(|_| Target::ListenOnline(shelf, n))
+                }
+                Some(t @ (Target::ListenSong(_) | Target::ListenPick(_))) => Some(t),
+                _ => None,
+            }
+        {
+            let g = &mut self.drags[at];
+            g.moved = true;
+            self.listen.row_swipe = None;
+            self.listen.menu = Some(crate::listen::SongMenu { what: t, at: g.last, lists: false });
+            self.listen.menu_was = self.listen.menu;
+        }
         if self.carry.is_none()
             && self.track_menu.is_none()
+            && self.listen.menu.is_none()
             && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
         {
             let what = match g.target {
@@ -3569,6 +3597,7 @@ impl State {
             self.list_menu = Some(n);
             self.menu_at = g.start;
         }
+        // Held, a song of the player's pages opens its menu.
         // Held, a song of Next up is picked up, to be moved along it.
         if self.listen.queue
             && self.listen.held.is_none()
@@ -4631,6 +4660,8 @@ impl State {
             }
             Target::ListenLike => self.listen_like(),
             Target::ListenSleep => self.listen_sleep(),
+            Target::ListenMenuOff => self.listen.menu = None,
+            Target::ListenMenu(n) => self.listen_menu(usize::from(n)),
             Target::OrderMenu => {
                 self.order_menu = true;
                 // The menu hangs under its button, clear of the row it belongs to.
@@ -6515,6 +6546,110 @@ impl State {
         }
     }
 
+    /// Whether song `i` of the library has its heart.
+    pub fn song_liked(&self, i: u32) -> bool {
+        let Some(key) = self.entries.get(i as usize).map(entry_key) else { return false };
+        self.playlists.iter().any(|l| l.0 == crate::listen::LIKED && l.1.contains(&key))
+    }
+
+    /// Does line `n` of the menu held open over a song.
+    fn listen_menu(&mut self, n: usize) {
+        use crate::listen::{MenuLine, Up};
+        let Some(m) = self.listen.menu else { return };
+        let Some(&(line, ..)) = crate::listen::menu_lines(self, &m).get(n) else { return };
+        let up = || match m.what {
+            Target::ListenSong(i) | Target::ListenPick(i) => Some(Up::Track(i)),
+            Target::ListenOnline(shelf, n) => {
+                let n = usize::from(n);
+                self.listen.online.songs(shelf).get(n).cloned().map(|h| Up::Hit(h, self.listen.online.from(shelf, n)))
+            }
+            _ => None,
+        };
+        let song = match m.what {
+            Target::ListenSong(i) | Target::ListenPick(i) => Some(i),
+            _ => None,
+        };
+        let now = std::time::Instant::now();
+        match line {
+            MenuLine::Lists => {
+                self.listen.menu = Some(crate::listen::SongMenu { lists: true, ..m });
+                self.listen.menu_was = self.listen.menu;
+                return;
+            }
+            MenuLine::Play => match m.what {
+                Target::ListenSong(i) | Target::ListenPick(i) => self.listen_play(i as usize),
+                Target::ListenOnline(shelf, n) => self.listen_online(shelf, usize::from(n)),
+                _ => {}
+            },
+            MenuLine::PlayNext => {
+                if let Some(up) = up() {
+                    if self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing) {
+                        self.listen.up_next.insert(0, up);
+                        self.toast = Some(("Plays next".into(), now));
+                    } else {
+                        self.listen_up(up, None);
+                    }
+                }
+            }
+            MenuLine::Queue => self.listen_enqueue(m.what),
+            MenuLine::Like => {
+                if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key) {
+                    let liked = self.toggle_in_list(crate::listen::LIKED, key);
+                    self.toast = Some((if liked { "Added to Liked" } else { "Removed from Liked" }.into(), now));
+                }
+            }
+            MenuLine::List(at) => {
+                if let (Some(key), Some(name)) = (
+                    song.and_then(|i| self.entries.get(i as usize)).map(entry_key),
+                    self.playlists.get(at).map(|l| l.0.clone()),
+                ) {
+                    let list = &mut self.playlists[at].1;
+                    if list.contains(&key) {
+                        self.toast = Some((format!("Already on {name}"), now));
+                    } else {
+                        list.push(key);
+                        crate::store::save_playlists(&self.playlists);
+                        self.toast = Some((format!("Added to {name}"), now));
+                    }
+                }
+            }
+            MenuLine::NewList => {
+                if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key) {
+                    let mut n = 1;
+                    while self.playlists.iter().any(|l| l.0 == format!("My playlist {n}")) {
+                        n += 1;
+                    }
+                    let name = format!("My playlist {n}");
+                    self.playlists.push((name.clone(), vec![key]));
+                    crate::store::save_playlists(&self.playlists);
+                    self.toast = Some((format!("Added to {name}"), now));
+                }
+            }
+        }
+        self.listen.menu = None;
+    }
+
+    /// Puts `key` on the list `name`, made if it is not there, or takes it off: whether it is on it now.
+    fn toggle_in_list(&mut self, name: &str, key: String) -> bool {
+        let at = self.playlists.iter().position(|l| l.0 == name).unwrap_or_else(|| {
+            self.playlists.push((name.into(), Vec::new()));
+            self.playlists.len() - 1
+        });
+        let list = &mut self.playlists[at].1;
+        let on = match list.iter().position(|k| *k == key) {
+            Some(n) => {
+                list.remove(n);
+                false
+            }
+            None => {
+                list.push(key);
+                true
+            }
+        };
+        crate::store::save_playlists(&self.playlists);
+        on
+    }
+
     /// Whether the song playing has its heart: it is on the list of liked songs.
     pub fn listen_liked(&self) -> bool {
         let Some(key) = self.listen_live().and_then(|d| self.loaded_key(d)) else { return false };
@@ -6524,16 +6659,7 @@ impl State {
     /// Gives the song playing its heart, or takes it back.
     fn listen_like(&mut self) {
         let Some(key) = self.listen_live().and_then(|d| self.loaded_key(d)) else { return };
-        let at = self.playlists.iter().position(|l| l.0 == crate::listen::LIKED).unwrap_or_else(|| {
-            self.playlists.push((crate::listen::LIKED.into(), Vec::new()));
-            self.playlists.len() - 1
-        });
-        let liked = &mut self.playlists[at].1;
-        match liked.iter().position(|k| *k == key) {
-            Some(n) => drop(liked.remove(n)),
-            None => liked.push(key),
-        }
-        crate::store::save_playlists(&self.playlists);
+        self.toggle_in_list(crate::listen::LIKED, key);
     }
 
     /// The timer that stops the music: each press a longer one, then none.

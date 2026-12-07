@@ -597,7 +597,7 @@ fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: boo
 }
 
 /// The library: its name and the search over a list of songs, each with its cover, the one playing lit. A tap
-/// plays a song; held, its menu opens, as in the DJ's library.
+/// plays a song; held, the player's menu for it opens.
 /// The name of the list the library shows, as the Lists page has it.
 fn shelf_name(s: &State) -> Option<String> {
     use crate::state::Shelf;
