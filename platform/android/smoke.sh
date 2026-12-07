@@ -70,6 +70,12 @@ drawn launch 30
 adb logcat -d -s djsugar | tee "$OUT/startup.txt"
 alive launch
 shot 01-portrait
+# The token's web view loads on the main thread, which on a slow emulator answers no touch meanwhile:
+# the taps wait for it.
+for _ in $(seq 1 60); do
+  adb logcat -d -s djsugar | grep -q "token mint" && break
+  sleep 1
+done
 read -r W _ <<< "$(adb shell wm size | tail -1 | grep -o '[0-9]*x[0-9]*' | tr x ' ')"
 WD=$(awk "BEGIN{print $W*160/$D}")
 for i in 0 1 2 3 4 5; do
