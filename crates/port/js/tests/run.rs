@@ -533,3 +533,22 @@ fn arrays_are_searched_and_keys_listed_as_before() {
                a.includes(undefined), a.includes('y'), k].join();";
     assert_eq!(out(src), "4,1,-1,true,true,false,bac");
 }
+
+#[test]
+fn a_regex_literal_is_a_new_object_each_time_and_test_keeps_its_place() {
+    let src = "function f() { return /a/g; } var x = f(), y = f(); var r = /a/g, s = 'aba', seen = []; \
+               while (r.test(s)) seen.push(r.lastIndex); var m = /(\\d+)/.exec('ch12'); \
+               var out = [x === y, x.test('a'), x.lastIndex, y.lastIndex, seen.join('|'), r.lastIndex, /b/.test(s), \
+               /^c$/.test(s), m[1], m.index].join();";
+    assert_eq!(out(src), "false,true,1,0,1|3,0,true,false,12,2");
+}
+
+#[test]
+fn templates_globals_and_member_updates_come_out_as_before() {
+    let src = "var g = 1; g = 5; g += 2; g++; h = 3; h *= 2; function C() { this.n = 1; } C.prototype.p = 10; \
+               var c = new C(); c.n++; c.n += 2.5; c.p += 1; c.q = c.q || 7; c.q--; var a = [1, 2]; a.length += 1; \
+               var s = 'x'; var o = { get v() { return this.w || 4; }, set v(x) { this.w = x * 2; } }; o.v += 1; \
+               var out = `${g}|${h}|${c.n}|${c.p}|${C.prototype.p}|${c.q}|${a.length}|${o.v}|${-0}|${1.5e21}|${0.1}` + \
+               `|${null}|${[1, `in${g}`]}|${s}`;";
+    assert_eq!(out(src), "8|6|4.5|11|10|6|3|10|0|1.5e+21|0.1|null|1,in8|x");
+}

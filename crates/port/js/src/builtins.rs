@@ -1789,7 +1789,17 @@ fn regexp(rt: &Rt, ctor: &Ctor) {
             return rt.type_error("test on a non-RegExp");
         }
         let s = rt.to_str(&arg(a, 0))?;
-        Ok(Value::Bool(!matches!(exec(rt, this, &s)?, Value::Null)))
+        // As `exec` goes, without the list of what matched being made.
+        let Some(r) = re_of(this) else { return Ok(Value::Bool(false)) };
+        let u = utf16(&s);
+        let sticky = r.global || r.sticky;
+        let start = if sticky { last_index(rt, this)? } else { 0 };
+        let found = if start > u.len() { None } else { r.exec(&u, start) };
+        if sticky {
+            let at = found.as_ref().map_or(0.0, |c| c[0].unwrap().1 as f64);
+            rt.set(this, &"lastIndex".into(), Value::Num(at))?;
+        }
+        Ok(Value::Bool(found.is_some()))
     });
     method(rt, &p, "toString", |rt, this, _| {
         let src = rt.to_str(&rt.get(this, "source")?)?;
@@ -1920,6 +1930,11 @@ impl Rt {
                 };
             }
         };
+        Ok(self.regexp_of(Rc::new(r), src, flags))
+    }
+
+    /// A new RegExp object for one already read from `src` and `flags`.
+    pub fn regexp_of(&self, r: Rc<crate::regex::Regex>, src: &str, flags: &str) -> Value {
         let flags_sorted: String = "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect();
         let props = [
             ("source", Value::str(if src.is_empty() { "(?:)" } else { src })),
@@ -1931,12 +1946,12 @@ impl Rt {
             ("unicode", Value::Bool(r.unicode)),
             ("dotAll", Value::Bool(r.dot_all)),
         ];
-        let o = Obj::new(Some(self.regexp_proto.clone()), Kind::Regex(Box::new(r)));
+        let o = Obj::new(Some(self.regexp_proto.clone()), Kind::Regex(r));
         o.props.borrow_mut().set(&"lastIndex".into(), Prop::Method(Value::Num(0.0)));
         for (k, v) in props {
             o.props.borrow_mut().set(&k.into(), Prop::Method(v));
         }
-        Ok(Value::Obj(o))
+        Value::Obj(o)
     }
 }
 

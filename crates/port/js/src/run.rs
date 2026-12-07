@@ -362,7 +362,13 @@ impl<'s> Compiler<'s> {
                 slot_env(&f.env, d).slots.borrow_mut()[i] = v;
                 Ok(())
             }),
-            Loc::Global(n) => Box::new(move |rt, _, v| rt.set(&Value::Obj(rt.global.clone()), &n, v)),
+            Loc::Global(n) => {
+                let hint = Cell::new(0);
+                Box::new(move |rt, _, v| match rt.global.put_atom(&n, &hint, v) {
+                    Ok(()) => Ok(()),
+                    Err(v) => rt.set(&Value::Obj(rt.global.clone()), &n, v),
+                })
+            }
         }
     }
 
@@ -971,11 +977,10 @@ impl<'s> Compiler<'s> {
             Expr::Undefined => Box::new(|_, _| Ok(Value::Undefined)),
             Expr::BigInt(_) => return unsupported("BigInt"),
             Expr::Regex(body, flags) => {
-                if let Err(e) = crate::regex::Regex::new(body, flags) {
-                    return Err(CompileError(e));
-                }
+                // Read once: each time it is come to, a new object shares what was made of it.
+                let re = Rc::new(crate::regex::Regex::new(body, flags).map_err(CompileError)?);
                 let (body, flags) = (body.clone(), flags.clone());
-                Box::new(move |rt, _| rt.regexp(&body, &flags))
+                Box::new(move |rt, _| Ok(rt.regexp_of(re.clone(), &body, &flags)))
             }
             Expr::Await(_) => return unsupported("async functions"),
             Expr::Yield(arg, delegate) => {
@@ -1239,20 +1244,22 @@ impl<'s> Compiler<'s> {
             })
             .collect::<CR<_>>()?;
         Ok(Box::new(move |rt, f| {
-            let mut s = String::new();
+            // Put together in the buffer joins use; one inside another finds it empty and takes its own.
+            let mut s = SCRATCH.take();
+            s.clear();
             for p in &parts {
                 match p {
                     Part::S(t) => s += t,
-                    Part::E(e) => {
-                        let v = e(rt, f)?;
-                        match &v {
-                            Value::Str(x) => s += x,
-                            _ => s += &rt.to_str(&v)?,
-                        }
-                    }
+                    Part::E(e) => match e(rt, f)? {
+                        Value::Str(x) => s += &x,
+                        Value::Num(n) => crate::push_number(&mut s, n),
+                        v => s += &rt.to_str(&v)?,
+                    },
                 }
             }
-            Ok(Value::Str(s.into()))
+            let out = Value::Str(Name::from(s.as_str()));
+            SCRATCH.set(s);
+            Ok(out)
         }))
     }
 
@@ -1692,10 +1699,24 @@ impl<'s> Compiler<'s> {
             Expr::Member(o, name, false) | Expr::PrivateMember(o, name) => {
                 let name = if matches!(target, Expr::PrivateMember(..)) { private(name) } else { name.clone() };
                 let o = self.expr(o)?;
+                let (read, write) = (Cell::new(0), Cell::new(0));
+                let len = &*name == "length";
                 Box::new(move |rt, f, op| {
                     let ov = o(rt, f)?;
-                    let (store, out) = op(rt, rt.get(&ov, &name)?)?;
-                    rt.set(&ov, &name, store)?;
+                    // Read and written as a plain `o.x` and `o.x = v` are: by the place last found at.
+                    let Value::Obj(ob) = &ov else {
+                        let (store, out) = op(rt, rt.get(&ov, &name)?)?;
+                        rt.set(&ov, &name, store)?;
+                        return Ok(out);
+                    };
+                    let cur = match ob.get_atom(&name, &read, len) {
+                        Some(v) => v,
+                        None => rt.get(&ov, &name)?,
+                    };
+                    let (store, out) = op(rt, cur)?;
+                    if let Err(store) = ob.put_atom(&name, &write, store) {
+                        rt.set(&ov, &name, store)?;
+                    }
                     Ok(out)
                 })
             }

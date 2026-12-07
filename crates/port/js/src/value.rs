@@ -258,7 +258,7 @@ pub enum Kind {
     Closure(Closure),
     Native(Name, Rc<NativeFn>),
     Bound(Value, Value, Vec<Value>),
-    Regex(Box<crate::regex::Regex>),
+    Regex(Rc<crate::regex::Regex>),
     Map(RefCell<crate::coll::Coll>),
     Set(RefCell<crate::coll::Coll>),
     Buffer(crate::coll::Bytes),
