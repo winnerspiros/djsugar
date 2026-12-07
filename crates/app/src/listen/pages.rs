@@ -639,6 +639,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let top = list.y + STRIP;
     let first = (s.scroll / ROW).floor().max(0.0) as usize;
     let clock = s.listen.springs.clock;
+    s.genres_ready();
     for n in first..s.shown.len() {
         let y = top + n as f32 * ROW - s.scroll;
         if y > r.y + r.h {

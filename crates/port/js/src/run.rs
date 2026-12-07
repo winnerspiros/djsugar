@@ -2226,7 +2226,7 @@ fn for_in_keys(rt: &Rt, v: &Value) -> Vec<Name> {
     let mut out: Vec<Name> = Vec::new();
     let mut o = match v {
         Value::Obj(o) => Some(o.clone()),
-        Value::Str(s) => return (0..str_len(s)).map(|i| Name::from(i.to_string())).collect(),
+        Value::Str(s) => return (0..str_len(s)).map(crate::value::index_name).collect(),
         _ => None,
     };
     let mut seen: std::collections::HashSet<Name, std::hash::BuildHasherDefault<FastHash>> = Default::default();

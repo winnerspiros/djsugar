@@ -610,8 +610,11 @@ fn array(rt: &Rt, ctor: &Ctor) {
             if i > 0 {
                 out += &sep;
             }
-            if !x.is_nullish() {
-                out += &rt.to_str(x)?;
+            match x {
+                Value::Str(s) => out.push_str(s),
+                Value::Num(n) => crate::push_number(&mut out, *n),
+                x if !x.is_nullish() => out += &rt.to_str(x)?,
+                _ => {}
             }
         }
         Ok(Value::Str(out.into()))

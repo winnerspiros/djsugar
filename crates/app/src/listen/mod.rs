@@ -341,7 +341,14 @@ pub fn plain_title(title: &str) -> String {
     }
     // "Artist - Song": the song.
     let out = out.rsplit_once(" - ").map_or(out.as_str(), |(_, song)| song);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut plain = String::with_capacity(out.len());
+    for word in out.split_whitespace() {
+        if !plain.is_empty() {
+            plain.push(' ');
+        }
+        plain.push_str(word);
+    }
+    plain
 }
 
 /// Uploads a radio offers that are not one song to mix: hours of a mix, a whole album, a live set.
@@ -478,7 +485,7 @@ struct Covers {
 
 impl Covers {
     /// The most covers kept: more than a screen shows, fewer than the painter holds.
-    const KEPT: usize = 48;
+    const KEPT: usize = 96;
     const SIDE: usize = 128;
 
     fn take_in(&mut self) {

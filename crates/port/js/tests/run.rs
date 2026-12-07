@@ -566,3 +566,12 @@ fn string_methods_agree_on_plain_and_other_text() {
         "7,7,0,11,-1,-1,12,12],,Channel1,,annel12],12,hannel12],nnel12],true,false,true,true,8,\u{e9}j\u{e0},vu,v,true,true,10"
     );
 }
+
+#[test]
+fn deleting_keys_joining_numbers_and_index_keys_come_out_as_before() {
+    let src = "var o = {}; for (var i = 0; i < 12; i++) o['k' + i] = i; delete o.k3; delete o.k0; delete o.k11; \
+               o.k3 = 'back'; var ks = Object.keys(o).join(''); var a = [1.5, null, 'x', undefined, -0, 1e21, [2, 3]]; \
+               var idx = ''; for (var k in [7, 8, 9]) idx += k; for (var c in 'ab') idx += c; \
+               var big = []; big[10] = 1; var out = [ks, o.k5, o.k10, o.k0, o.k3, a.join('|'), idx, Object.keys(big)].join();";
+    assert_eq!(out(src), "k1k2k4k5k6k7k8k9k10k3,5,10,,back,1.5||x||0|1e+21|2,3,01201,10");
+}

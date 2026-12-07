@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -1223,6 +1224,9 @@ pub struct State {
     lib_rev: u64,
     /// The stage counts and the folders, and the collection and marks they were made from.
     tallies: Option<Tallies>,
+    /// Which genre each track's row names, and the genres that was read from (see [`Self::genres_ready`]).
+    genre_by: ((usize, usize, u64), HashMap<String, usize>),
+    genres_rev: u64,
     /// The size of the file last asked about: which track of which collection, and what the disk said.
     sized: std::cell::Cell<Option<(usize, u64, Option<u64>)>>,
     pub history: Vec<u32>,
@@ -1468,6 +1472,8 @@ impl State {
             genres_found: 0,
             lib_rev: 0,
             tallies: None,
+            genre_by: ((usize::MAX, 0, 0), HashMap::new()),
+            genres_rev: 0,
             sized: std::cell::Cell::new(None),
             history: Vec::new(),
             sidelist: crate::store::load_sidelist(),
@@ -6131,11 +6137,14 @@ impl State {
             } else {
                 self.listen.station_from = Some(asked);
                 let more = std::mem::take(&mut self.hub.suggested);
+                // The station's names as said, worked out once: not again for every song offered.
+                let mut known: std::collections::HashSet<String> =
+                    self.listen.station.iter().map(|s| crate::listen::plain_title(&s.title)).collect();
                 for h in more {
                     let n = crate::listen::plain_title(&h.title);
                     let fits = (90..=540).contains(&h.seconds) || h.seconds == 0;
-                    let known = self.listen.station.iter().any(|s| crate::listen::plain_title(&s.title) == n);
-                    if fits && !known && !n.is_empty() && !crate::listen::not_a_song(&h.title) {
+                    if fits && !n.is_empty() && !known.contains(&n) && !crate::listen::not_a_song(&h.title) {
+                        known.insert(n);
                         self.listen.station.push(h);
                     }
                 }
@@ -6287,6 +6296,7 @@ impl State {
 
     /// Files a track under its genre and style, kept on disk now and then as they come.
     fn genre_found(&mut self, key: String, g: Option<sugar_net::genre::Genre>) {
+        self.genres_rev += 1;
         if key.is_empty() {
             self.genres_asking = false;
             self.genres.sort_by_key(|g| std::cmp::Reverse(g.1.len()));
@@ -6310,8 +6320,36 @@ impl State {
         }
     }
 
+    /// What the genres are now: how many, how many tracks are filed, and how often they were filed or put in order.
+    fn genres_stamp(&self) -> (usize, usize, u64) {
+        (self.genres.len(), self.genres.iter().map(|g| g.1.len()).sum(), self.genres_rev)
+    }
+
+    /// Makes [`Self::genre_of`] a lookup until the genres change: for a screen that asks it of every row.
+    pub fn genres_ready(&mut self) {
+        let stamp = self.genres_stamp();
+        if self.genre_by.0 == stamp {
+            return;
+        }
+        let mut by: HashMap<String, usize> = HashMap::new();
+        for (n, (name, keys)) in self.genres.iter().enumerate().filter(|g| !g.1.0.is_empty()) {
+            for k in keys {
+                // The longest name wins, the later of two as long.
+                match by.get_mut(k.as_str()) {
+                    Some(had) if self.genres[*had].0.len() > name.len() => {}
+                    Some(had) => *had = n,
+                    None => drop(by.insert(k.clone(), n)),
+                }
+            }
+        }
+        self.genre_by = (stamp, by);
+    }
+
     /// The genre a track was filed under, its style when it has one.
     pub fn genre_of(&self, key: &str) -> Option<&str> {
+        if self.genre_by.0 == self.genres_stamp() {
+            return self.genre_by.1.get(key).map(|&n| self.genres[n].0.as_str());
+        }
         self.genres
             .iter()
             .filter(|(n, k)| !n.is_empty() && k.iter().any(|x| x == key))

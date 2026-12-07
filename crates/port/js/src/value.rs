@@ -236,9 +236,13 @@ impl Props {
         let Some(i) = self.find(name) else {
             return false;
         };
-        self.list.remove(i);
-        if self.index.is_some() {
-            self.index = Some(self.list.iter().enumerate().map(|(i, (n, _))| (addr(n), i)).collect());
+        let gone = self.list.remove(i);
+        // The index is put right where it stands: those after the one gone move up a place.
+        if let Some(index) = &mut self.index {
+            index.remove(&addr(&gone.0));
+            for at in index.values_mut().filter(|at| **at > i) {
+                *at -= 1;
+            }
         }
         true
     }
@@ -805,9 +809,9 @@ impl Rt {
                     .iter()
                     .enumerate()
                     .filter(|(_, v)| !matches!(v, Value::Hole))
-                    .map(|(i, _)| Name::from(i.to_string())),
+                    .map(|(i, _)| index_name(i)),
             ),
-            Kind::Typed(t) => out.extend((0..t.len).map(|i| Name::from(i.to_string()))),
+            Kind::Typed(t) => out.extend((0..t.len).map(index_name)),
             _ => {}
         }
         out.extend(o.props.borrow().keys().cloned());
@@ -949,4 +953,19 @@ pub fn char_at(s: &str, i: usize) -> Option<Name> {
     }
     let u = s.encode_utf16().nth(i)?;
     Some(String::from_utf16_lossy(&[u]).into())
+}
+
+/// The key of place `i` in an array, written without a text made on the way.
+pub fn index_name(i: usize) -> Name {
+    let mut digits = [0u8; 20];
+    let (mut left, mut at) = (i, digits.len());
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    Name::from(std::str::from_utf8(&digits[at..]).unwrap_or_default())
 }
