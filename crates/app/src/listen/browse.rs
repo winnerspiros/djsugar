@@ -8,7 +8,6 @@ use super::glass::{self, Mark, Palette, SOFT, TEXT, mark};
 use super::motion::{BOUNCE, key};
 use super::pages::{pill, row};
 use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, backdrop, blank, round, touch};
-use sugar_net::catalog::Album;
 
 use crate::state::{State, Target};
 
@@ -75,13 +74,14 @@ pub fn avatars(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
     let gap = 14.0;
     let (across, side) = cells(r.w, 100.0, gap, 8);
     let tall = side + 30.0;
-    let all: Vec<_> = s.listen.online.artists(shelf.of).iter().take(shelf.most).cloned().collect();
-    for (n, a) in all.iter().enumerate() {
+    let count = s.listen.online.artists(shelf.of).len().min(shelf.most);
+    for n in 0..count {
         let cell =
             Rect::new(r.x + (n % across) as f32 * (side + gap), r.y + (n / across) as f32 * (tall + gap), side, tall);
         if !shelf.shows(cell) {
             continue;
         }
+        let a = s.listen.online.artists(shelf.of)[n].clone();
         let t = Target::ListenWho(shelf.of, n as u16);
         let k = key(K_WHO, u32::from(shelf.of) * 64 + n as u32);
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
@@ -92,7 +92,7 @@ pub fn avatars(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
             touch(s, cell, t);
         }
     }
-    r.y + all.len().div_ceil(across) as f32 * (tall + gap)
+    r.y + count.div_ceil(across) as f32 * (tall + gap)
 }
 
 /// Songs as covers over their names, in rows from `r`'s top. Returns where they end.
@@ -100,13 +100,14 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
     let gap = 12.0;
     let (across, side) = cells(r.w, 112.0, gap, 7);
     let tall = side + 44.0;
-    let all: Vec<_> = s.listen.online.songs(shelf.of).iter().take(shelf.most / across * across).cloned().collect();
-    for (n, h) in all.iter().enumerate() {
+    let count = s.listen.online.songs(shelf.of).len().min(shelf.most / across * across);
+    for n in 0..count {
         let cell =
             Rect::new(r.x + (n % across) as f32 * (side + gap), r.y + (n / across) as f32 * (tall + gap), side, tall);
         if !shelf.shows(cell) {
             continue;
         }
+        let h = s.listen.online.songs(shelf.of)[n].clone();
         let t = Target::ListenOnline(shelf.of, n as u16);
         let k = key(K_FOUND, u32::from(shelf.of) * 64 + n as u32);
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
@@ -117,7 +118,7 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
             touch(s, cell, t);
         }
     }
-    r.y + all.len().div_ceil(across) as f32 * (tall + gap)
+    r.y + count.div_ceil(across) as f32 * (tall + gap)
 }
 
 /// Songs as rows from `r`'s top, each with how long it is, or how much of it has been got. Returns where they end.
@@ -170,21 +171,25 @@ fn records(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, singles: bool)
     let gap = 12.0;
     let (across, side) = cells(r.w, 130.0, gap, 7);
     let tall = side + 44.0;
-    let all: Vec<(usize, Album)> = s
+    let all: Vec<usize> = s
         .listen
         .online
         .page()
-        .map(|p| p.albums.iter().cloned().enumerate().filter(|(_, a)| a.single == singles).take(shelf.most).collect())
+        .map(|p| {
+            let of_kind = p.albums.iter().enumerate().filter(|(_, a)| a.single == singles);
+            of_kind.map(|(n, _)| n).take(shelf.most).collect()
+        })
         .unwrap_or_default();
-    for (k, (n, a)) in all.iter().enumerate() {
+    for (k, &n) in all.iter().enumerate() {
         let cell =
             Rect::new(r.x + (k % across) as f32 * (side + gap), r.y + (k / across) as f32 * (tall + gap), side, tall);
         if !shelf.shows(cell) {
             continue;
         }
-        let t = Target::ListenAlbum(*n as u16);
+        let Some(a) = s.listen.online.page().and_then(|p| p.albums.get(n)).cloned() else { continue };
+        let t = Target::ListenAlbum(n as u16);
         let size = s.listen.springs.from(
-            key(K_WHO, 900 + *n as u32),
+            key(K_WHO, 900 + n as u32),
             1.0,
             if s.pressed(t) { 0.93 } else { 1.0 },
             BOUNCE,
@@ -208,13 +213,14 @@ pub fn albums(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
     let (across, side) = cells(r.w, 150.0, gap, 6);
     let tall = side + 44.0;
     let most = (shelf.most / across).max(1) * across;
-    let all: Vec<Album> = s.listen.online.records(shelf.of).iter().take(most).cloned().collect();
-    for (n, a) in all.iter().enumerate() {
+    let count = s.listen.online.records(shelf.of).len().min(most);
+    for n in 0..count {
         let cell =
             Rect::new(r.x + (n % across) as f32 * (side + gap), r.y + (n / across) as f32 * (tall + gap), side, tall);
         if !shelf.shows(cell) {
             continue;
         }
+        let a = s.listen.online.records(shelf.of)[n].clone();
         let t = Target::ListenRecord(shelf.of, n as u16);
         let k = key(K_WHO, 1200 + u32::from(shelf.of) * 64 + n as u32);
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
@@ -225,7 +231,7 @@ pub fn albums(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
             touch(s, cell, t);
         }
     }
-    r.y + all.len().div_ceil(across) as f32 * (tall + gap)
+    r.y + count.div_ceil(across) as f32 * (tall + gap)
 }
 
 /// An artist's page, or an album's: who made it, to follow or to play; the songs; what they put out, albums and
