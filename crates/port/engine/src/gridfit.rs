@@ -183,11 +183,9 @@ fn sections(numbered: &mut [(f64, f64)]) -> Vec<(usize, usize)> {
         // have begun to leave a little before or after.
         let end = i + RUN;
         let cut = (i.saturating_sub(2 * RUN).max(start + MIN_SECTION)..end - 1)
-            .min_by(|&a, &b| {
-                let err = |c: usize| squared_error(&numbered[start..c]) + squared_error(&numbered[c..end]);
-                err(a).total_cmp(&err(b))
-            })
-            .unwrap_or(i);
+            .map(|c| (c, squared_error(&numbered[start..c]) + squared_error(&numbered[c..end])))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(i, |(c, _)| c);
         out.push((start, cut));
         start = cut;
         i = cut;
@@ -275,8 +273,8 @@ impl Line {
 
 /// The median of `v` (which it reorders).
 fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(f64::total_cmp);
-    v[v.len() / 2]
+    let middle = v.len() / 2;
+    *v.select_nth_unstable_by(middle, f64::total_cmp).1
 }
 
 /// Running sums for a least-squares line.

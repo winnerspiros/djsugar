@@ -14,7 +14,7 @@ use crate::gridfit::{self, Fitted};
 use crate::key::{self, Detector, Key, KeyDetector};
 use crate::keynet::Spectrogram;
 use crate::loudness::{Loudness, LoudnessMeter};
-use crate::track::{Audio, Waveform, WAVEFORM_RATE};
+use crate::track::{Audio, Waveform, WaveformBin, WAVEFORM_RATE};
 
 /// Onset envelope rate used for tempo and phase detection.
 const ONSET_RATE: f64 = 200.0;
@@ -276,7 +276,7 @@ impl Analyser {
 
     /// The waveform so far, scaled to the loudest peak so far.
     pub fn waveform(&self) -> Waveform {
-        summarise(&self.slices)
+        summarise(&self.slices, (self.frames as f64 / self.slice_len).ceil() as usize)
     }
 
     /// Finishes the analysis of `audio`, the track that was fed: the final waveform, tempo and first beat.
@@ -294,12 +294,14 @@ impl Analyser {
         // Onset envelope: positive changes in log energy, bass weighted.
         let level = |e: f32| (1.0 + 1000.0 * (e / bin_len as f32).sqrt()).ln();
         let mut onset = vec![0.0f32; energy.len()];
+        // Each bin's two levels are worked out once and kept for the bin after it.
+        let mut before = energy.first().map_or([0.0; 2], |e| [level(e[0]), level(e[1])]);
         for i in 1..energy.len() {
-            let d_lo = level(energy[i][0]) - level(energy[i - 1][0]);
-            let d_all = level(energy[i][1]) - level(energy[i - 1][1]);
-            onset[i] = d_lo.max(0.0) + 0.5 * d_all.max(0.0);
+            let now = [level(energy[i][0]), level(energy[i][1])];
+            onset[i] = (now[0] - before[0]).max(0.0) + 0.5 * (now[1] - before[1]).max(0.0);
+            before = now;
         }
-        let mut waveform = summarise(&self.slices);
+        let mut waveform = summarise(&self.slices, self.slices.len());
         waveform.chroma = self.key.timeline();
         let seconds = self.frames as f64 / bin_len / ONSET_RATE;
         let mut pick = match tag_tempo(bpm_hint) {
@@ -358,20 +360,21 @@ impl Analyser {
     }
 }
 
-/// Quantises the slices; the coarser levels are built from the result.
-fn summarise(slices: &[Slice]) -> Waveform {
-    let top = slices.iter().map(|s| s.peak[3]).fold(1e-6f32, f32::max);
+/// Quantises the slices; the coarser levels are built from the result. Only the first `heard` have had sound yet:
+/// the rest are silence, written as such without being worked out.
+fn summarise(slices: &[Slice], heard: usize) -> Waveform {
+    let heard = &slices[..heard.min(slices.len())];
+    let top = heard.iter().map(|s| s.peak[3]).fold(1e-6f32, f32::max);
     // The bands carry less energy than the whole signal; lift them so the
     // colours read clearly.
     const BAND_GAIN: [f32; 4] = [1.0, 1.4, 2.0, 1.0];
     let q = |v: f32, k: usize| ((v * BAND_GAIN[k] / top).clamp(0.0, 1.0).sqrt() * 255.0).round() as u8;
-    let finest = slices
-        .iter()
-        .map(|s| {
-            let rms = s.rms();
-            std::array::from_fn(|i| if i < 4 { q(s.peak[i], i) } else { q(rms[i - 4], i - 4) })
-        })
-        .collect();
+    let mut finest: Vec<WaveformBin> = Vec::with_capacity(slices.len());
+    finest.extend(heard.iter().map(|s| {
+        let rms = s.rms();
+        std::array::from_fn(|i| if i < 4 { q(s.peak[i], i) } else { q(rms[i - 4], i - 4) })
+    }));
+    finest.resize(slices.len(), [0; 8]);
     Waveform::from_finest(WAVEFORM_RATE, finest)
 }
 
