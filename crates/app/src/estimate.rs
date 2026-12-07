@@ -200,13 +200,11 @@ fn tempo_of(
             "Spotify",
         ),
         (_, Some(t)) => {
-            // Twenty seconds tell a tempo and key as well as thirty, for two thirds of the work.
-            let f = &t.frames[..t.frames.len().min(t.rate as usize * 20)];
-            (
-                sugar_analysis::grid(t.rate, f).map_or(0.0, |g| g.bpm as f32),
-                sugar_analysis::key(t.rate, f),
-                "its preview",
-            )
+            // Measured at half the rate: a tempo and key need nothing above 11 kHz, and it is half the work.
+            let f: Vec<[f32; 2]> =
+                t.frames.as_chunks::<2>().0.iter().map(|p| [(p[0][0] + p[1][0]) * 0.5, (p[0][1] + p[1][1]) * 0.5]).collect();
+            let rate = t.rate / 2;
+            (sugar_analysis::grid(rate, &f).map_or(0.0, |g| g.bpm as f32), sugar_analysis::key(rate, &f), "its preview")
         }
         _ => (0.0, None, "nowhere"),
     }

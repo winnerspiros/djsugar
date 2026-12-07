@@ -24,6 +24,14 @@ pub fn mp3(artist: &str, title: &str) -> Option<Vec<u8>> {
     };
     let hit = hits.iter().find(|h| named(h) && by(h)).or_else(|| hits.iter().find(named))?;
     let url = hit["preview"].as_str().filter(|u| !u.is_empty())?;
-    let mut r = get(url)?;
-    r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()
+    // Only the first twelve seconds or so (128 kbit/s): a third of the download and of the decoding.
+    let mut r = agent()
+        .get(url)
+        .header("Range", "bytes=0-199999")
+        .config()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .call()
+        .ok()?;
+    r.body_mut().with_config().limit(1 << 20).read_to_vec().ok()
 }

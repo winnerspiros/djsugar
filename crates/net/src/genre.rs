@@ -96,13 +96,6 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
         said.add(g, 3.0);
     }
     let artist = artist.trim();
-    // What the artist is known for leans the guess; what this song's own sources say weighs more, an artist
-    // having songs of more than one genre.
-    let of = artist_said(artist);
-    said.country = of.country;
-    for (w, n) in &of.words {
-        said.add(w, *n);
-    }
     // Only answers about this artist count: a search gives near names when it has nothing better.
     let q = encode(&format!("{artist} {title}"));
     if let Ok(v) = get(&format!("https://itunes.apple.com/search?term={q}&entity=song&limit=5"))
@@ -131,10 +124,33 @@ fn weigh(artist: &str, title: &str, known: &[String], quick: bool) -> Option<Gen
             said.add(&part, 1.0);
         }
     }
+    // What is said of the artist leans the guess, but only an artist of that name who makes this kind of
+    // music: "Light" the Greek rapper is not "Light" the rock band, and an artist has songs of more than one
+    // genre, the song's own sources saying which.
+    let of = artist_said(artist);
+    let song = top_family(&said.words);
+    if song.is_none() || song == top_family(&of.words) {
+        said.country = of.country;
+        for (w, n) in &of.words {
+            said.add(w, *n * if song.is_some() { 0.5 } else { 1.0 });
+        }
+    }
     if greek(artist) || greek(title) {
         said.add("greek", 2.0);
     }
     judge(&said)
+}
+
+/// The family the words lean to most, when any names one.
+fn top_family(words: &[(String, f32)]) -> Option<&'static str> {
+    FAMILIES
+        .iter()
+        .map(|&(family, names)| {
+            (family, words.iter().map(|(w, k)| if names.iter().any(|x| has(w, x)) { *k } else { 0.0 }).sum::<f32>())
+        })
+        .filter(|f| f.1 > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|f| f.0)
 }
 
 /// What is said of an artist alone (MusicBrainz's tags and country, Wikidata's genres and description),
