@@ -20,7 +20,12 @@ type Known = Mutex<HashMap<String, Option<Option<Guess>>>>;
 
 fn known() -> &'static Known {
     static K: OnceLock<Known> = OnceLock::new();
-    K.get_or_init(|| Mutex::new(kept().into_iter().map(|(n, g)| (n, Some(Some(g)))).collect()))
+    K.get_or_init(|| {
+        if let Some(d) = crate::store::dir() {
+            sugar_net::genre::keep_in(d.join("artists.tsv"));
+        }
+        Mutex::new(kept().into_iter().map(|(n, g)| (n, Some(Some(g)))).collect())
+    })
 }
 
 /// Where guesses are kept between runs, one a line: the song's name, tempo, key (tonic and m), genre.

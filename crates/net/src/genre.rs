@@ -212,8 +212,50 @@ fn artist_said(artist: &str) -> Said {
         }
     }
     wikidata(artist, &mut said);
-    KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(key, said.clone());
+    KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(kept_artists)
+        .insert(key.clone(), said.clone());
+    keep_artist(&key, &said);
     said
+}
+
+/// Where what is said of artists is kept between runs, set by the app: MusicBrainz and Wikidata are asked
+/// of an artist once, ever.
+static KEPT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Keeps what is learnt of artists in `file`.
+pub fn keep_in(file: std::path::PathBuf) {
+    let _ = KEPT.set(file);
+}
+
+/// One artist a line: name, country, then each word and its weight.
+fn kept_artists() -> std::collections::HashMap<String, Said> {
+    let Some(text) = KEPT.get().and_then(|p| std::fs::read_to_string(p).ok()) else { return Default::default() };
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (name, country) = (f.next()?, f.next()?);
+            let words =
+                f.filter_map(|w| w.rsplit_once('=').and_then(|(w, k)| Some((w.to_owned(), k.parse().ok()?)))).collect();
+            Some((name.to_owned(), Said { words, country: country.to_owned() }))
+        })
+        .collect()
+}
+
+fn keep_artist(name: &str, said: &Said) {
+    use std::io::Write;
+    let Some(p) = KEPT.get() else { return };
+    let clean = |s: &str| s.replace(['\t', '\n', '='], " ");
+    let mut line = format!("{}\t{}", clean(name), clean(&said.country));
+    for (w, k) in &said.words {
+        line += &format!("\t{}={k}", clean(w));
+    }
+    line.push('\n');
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = f.write_all(line.as_bytes());
+    }
 }
 
 /// Wikidata's word on an artist: its one-line description ("Greek rapper and songwriter") and the genres it

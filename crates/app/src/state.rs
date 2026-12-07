@@ -6190,6 +6190,9 @@ impl State {
             for (key, artist, title) in asks {
                 // A video is looked for by the song it is: "RACK, FLY LO - MIA (Official Audio)" is MIA by RACK.
                 let (artist, title) = crate::estimate::song_of(&artist, &title);
+                if let Some(d) = crate::store::dir() {
+                    sugar_net::genre::keep_in(d.join("artists.tsv"));
+                }
                 let known = crate::estimate::artist_genres(&artist);
                 // As quick as a list's guess: the artist's sources are remembered, the slow search left out.
                 let g = sugar_net::genre::quick(&artist, &title, &known);
