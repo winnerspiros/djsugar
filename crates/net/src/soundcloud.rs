@@ -221,20 +221,33 @@ fn playlist(src: &str, to: &Path, progress: crate::Progress<'_>) -> Result<u64> 
     let result = (|| {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(net)?);
         let mut bytes = 0;
-        for (n, url) in parts.iter().enumerate() {
+        // Several parts are asked for at once and written in their order; no more are held than are in flight.
+        const AT_ONCE: usize = 6;
+        let fetch = |url: &str| {
             let mut tries = 0;
-            let body = loop {
+            loop {
                 match read_bytes(url) {
-                    Ok(b) => break b,
+                    Ok(b) => return Ok(b),
                     Err(Error::Status(s)) if s < 500 => return Err(Error::Status(s)),
                     Err(e) if tries >= 4 => return Err(e),
                     Err(_) => tries += 1,
                 }
-            };
-            out.write_all(&body).map_err(net)?;
-            bytes += body.len() as u64;
-            if !progress(n as u64 + 1, parts.len() as u64) {
-                return Err(Error::Stopped);
+            }
+        };
+        let mut done = 0u64;
+        for group in parts.chunks(AT_ONCE) {
+            let got: Vec<Result<Vec<u8>>> = std::thread::scope(|s| {
+                let asked: Vec<_> = group.iter().map(|url| s.spawn(|| fetch(url))).collect();
+                asked.into_iter().map(|h| h.join().unwrap_or(Err(Error::Parse("a part was lost")))).collect()
+            });
+            for body in got {
+                let body = body?;
+                out.write_all(&body).map_err(net)?;
+                bytes += body.len() as u64;
+                done += 1;
+                if !progress(done, parts.len() as u64) {
+                    return Err(Error::Stopped);
+                }
             }
         }
         out.flush().map_err(net)?;
