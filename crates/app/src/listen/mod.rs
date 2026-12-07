@@ -6,7 +6,7 @@ pub(crate) mod browse;
 pub(crate) mod glass;
 mod liquid;
 mod motion;
-mod now;
+pub(crate) mod now;
 mod online;
 mod pages;
 
@@ -142,9 +142,12 @@ pub struct Player {
     pub up_next: Vec<Up>,
     /// A row being swiped along to put its song on [`Self::up_next`].
     pub row_swipe: Option<RowSwipe>,
-    /// A song of [`Self::up_next`] held to be moved: which, and where the finger is.
+    /// A row of Next up held to be moved: which of [`crate::state::State::listen_movable`], and where the
+    /// finger is.
     pub held: Option<(usize, f32)>,
-    /// Where the queue's rows were last drawn: the top of the first of [`Self::up_next`]'s, scrolled.
+    /// Songs of the list moved up into [`Self::up_next`]: passed over once when the list comes to them.
+    pub passed: Vec<u32>,
+    /// Where the queue's rows were last drawn: the top of the first that can be moved, scrolled.
     pub queued_top: f32,
 }
 
@@ -189,10 +192,20 @@ impl Default for Player {
             station_from: None,
             up_next: Vec::new(),
             held: None,
+            passed: Vec::new(),
             queued_top: 0.0,
             row_swipe: None,
         }
     }
+}
+
+/// A row of Next up that can be moved: a song asked for next (its place in [`Player::up_next`]), one of the
+/// list's or Automix's (the library's song), or one of the station's (its place in [`Player::station`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueRow {
+    Up(usize),
+    List(u32),
+    Station(usize),
 }
 
 /// A song asked for next: one of the library's, or one found online with the service it came from.
@@ -217,9 +230,8 @@ pub const QUEUE_SWIPE: f32 = 88.0;
 pub const QUEUE_ROW: f32 = 58.0;
 
 impl Player {
-    /// Where in [`Self::up_next`] a song held at `y` would go.
-    pub fn held_slot(&self, y: f32) -> usize {
-        let n = self.up_next.len();
+    /// Where among the `n` rows that can be moved a song held at `y` would go.
+    pub fn held_slot(&self, y: f32, n: usize) -> usize {
         (((y - self.queued_top) / QUEUE_ROW - 0.5).round().max(0.0) as usize).min(n.saturating_sub(1))
     }
 }
@@ -886,13 +898,11 @@ pub fn shown(s: &State) -> bool {
 mod tests {
     #[test]
     fn a_held_song_lands_on_the_row_under_the_finger() {
-        let mut p = super::Player::default();
-        p.up_next = (0..3).map(super::Up::Track).collect();
-        p.queued_top = 100.0;
+        let p = super::Player { queued_top: 100.0, ..Default::default() };
         let mid = |n: f32| 100.0 + (n + 0.5) * super::QUEUE_ROW;
-        assert_eq!([mid(0.0), mid(1.0), mid(2.0)].map(|y| p.held_slot(y)), [0, 1, 2]);
+        assert_eq!([mid(0.0), mid(1.0), mid(2.0)].map(|y| p.held_slot(y, 3)), [0, 1, 2]);
         // Above the first or past the last, it goes first or last.
-        assert_eq!((p.held_slot(0.0), p.held_slot(5000.0)), (0, 2));
+        assert_eq!((p.held_slot(0.0, 3), p.held_slot(5000.0, 3)), (0, 2));
     }
 
     use super::*;

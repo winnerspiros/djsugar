@@ -1966,9 +1966,15 @@ impl State {
             if self.view == View::Lib && self.listen.radio {
                 return None;
             }
-            let i = self.listen_at(a.next)?;
-            a.next += 1;
-            return Some(i);
+            // Songs moved up into Next up have played from there.
+            loop {
+                let i = self.listen_at(a.next)?;
+                a.next += 1;
+                match self.listen.passed.iter().position(|&p| p as usize == i) {
+                    Some(k) => drop(self.listen.passed.swap_remove(k)),
+                    None => return Some(i),
+                }
+            }
         }
         self.mix_held[deck] = None;
         // The other deck's track is still on the list, so it is passed over once.
@@ -3563,15 +3569,25 @@ impl State {
             self.list_menu = Some(n);
             self.menu_at = g.start;
         }
-        // Held, a song asked for next is picked up, to be moved along the queue.
-        if self.listen.held.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
-            && let Some(Target::ListenQueued(n)) = g.target
-            && usize::from(n) < self.listen.up_next.len()
+        // Held, a song of Next up is picked up, to be moved along it.
+        if self.listen.queue
+            && self.listen.held.is_none()
+            && let Some(at) = self.drags.iter().position(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(t) = self.drags[at].target
         {
-            g.moved = true;
-            self.listen.held = Some((usize::from(n), g.last.1));
-            self.listen.row_swipe = None;
+            use crate::listen::QueueRow;
+            let want = match t {
+                Target::ListenQueued(n) => Some(QueueRow::Up(usize::from(n))),
+                Target::ListenSong(i) => Some(QueueRow::List(i)),
+                Target::ListenStation(n) => Some(QueueRow::Station(usize::from(n))),
+                _ => None,
+            };
+            if let Some(row) = want.and_then(|w| self.listen_movable().iter().position(|r| *r == w)) {
+                let g = &mut self.drags[at];
+                g.moved = true;
+                self.listen.held = Some((row, g.last.1));
+                self.listen.row_swipe = None;
+            }
         }
         if self.picker.is_none()
             && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
@@ -5270,12 +5286,9 @@ impl State {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
         self.listen.liquid.lift(id);
-        if let Some((from, at)) = self.listen.held.take()
-            && from < self.listen.up_next.len()
-        {
-            let to = self.listen.held_slot(at);
-            let up = self.listen.up_next.remove(from);
-            self.listen.up_next.insert(to, up);
+        if let Some((from, at)) = self.listen.held.take() {
+            let to = self.listen.held_slot(at, self.listen_movable().len());
+            self.listen_queue_move(from, to);
             return;
         }
         if let Some(w) = self.listen.row_swipe.take()
@@ -5618,7 +5631,9 @@ impl State {
                 self.send_gain(d);
             }
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
-            Target::ListenQueued(_) if self.listen.held.is_some() => {
+            Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
+                if self.listen.held.is_some() =>
+            {
                 if let Some(h) = &mut self.listen.held {
                     h.1 = y;
                 }
@@ -6313,6 +6328,7 @@ impl State {
     /// Which song of the list comes after the library's song `index`, as [`Auto::next`] counts; shuffled, the
     /// order starts over from that song.
     fn listen_from(&mut self, index: usize) -> usize {
+        self.listen.passed.clear();
         let pos = self.shown.iter().position(|&i| i as usize == index);
         match (&mut self.listen.shuffle, pos) {
             (Some(order), Some(pos)) => {
@@ -6350,9 +6366,90 @@ impl State {
             }
         } else if self.listen.repeat != crate::listen::REPEAT_ONE && !self.listen.radio {
             let more = limit.min(self.shown.len().saturating_sub(1));
-            next.extend((0..more).map_while(|n| self.listen_at(a.next + n)).map(|i| i as u32));
+            let (mut passed, mut taken) = (self.listen.passed.clone(), 0);
+            for i in (0..more + passed.len()).map_while(|n| self.listen_at(a.next + n)).map(|i| i as u32) {
+                if taken == more {
+                    break;
+                }
+                match passed.iter().position(|&p| p == i) {
+                    Some(k) => drop(passed.swap_remove(k)),
+                    None => {
+                        next.push(i);
+                        taken += 1;
+                    }
+                }
+            }
         }
         next
+    }
+
+    /// The rows of Next up that can be moved, in the order shown: the songs asked for next, the list's or
+    /// Automix's after the one lined up, then the station's.
+    pub fn listen_movable(&self) -> Vec<crate::listen::QueueRow> {
+        use crate::listen::QueueRow;
+        let mut rows: Vec<_> = (0..self.listen.up_next.len()).map(QueueRow::Up).collect();
+        rows.extend(self.listen_upcoming(40).into_iter().skip(1).map(QueueRow::List));
+        if self.listen.radio {
+            let shown = self.listen.station.len().min(crate::listen::now::STATION_SHOWN);
+            rows.extend((0..shown).map(QueueRow::Station));
+        }
+        rows
+    }
+
+    /// Moves row `from` of Next up to `to`. With Automix's own list each kind keeps to its own; else the
+    /// rows down to the further of the two become songs asked for next, in the order now shown, the list's
+    /// passed over when it comes to them and the station's taken off it.
+    fn listen_queue_move(&mut self, from: usize, to: usize) {
+        use crate::listen::{QueueRow, Up};
+        let rows = self.listen_movable();
+        if from >= rows.len() || from == to {
+            return;
+        }
+        let mut order = rows.clone();
+        let row = order.remove(from);
+        order.insert(to.min(order.len()), row);
+        let up = |s: &Self, r: &QueueRow| match *r {
+            QueueRow::Up(m) => s.listen.up_next.get(m).cloned(),
+            QueueRow::List(i) => Some(Up::Track(i)),
+            QueueRow::Station(m) => s.listen.station.get(m).map(|h| Up::Hit(h.clone(), crate::hub::SUGGESTER)),
+        };
+        if self.auto.is_some_and(|a| a.listed) {
+            let ups: Vec<Up> =
+                order.iter().filter(|r| matches!(r, QueueRow::Up(_))).filter_map(|r| up(self, r)).collect();
+            self.listen.up_next = ups;
+            // Automix's list: its songs in their new order, in the places they had.
+            let key = |i: u32| self.entries.get(i as usize).map(entry_key);
+            let keys: Vec<String> =
+                order.iter().filter_map(|r| if let QueueRow::List(i) = *r { key(i) } else { None }).collect();
+            let places: Vec<usize> =
+                self.queue.iter().enumerate().filter(|(_, t)| keys.contains(&t.0)).map(|(n, _)| n).collect();
+            if places.len() == keys.len() {
+                let mut moved: Vec<_> =
+                    keys.iter().filter_map(|k| self.queue.iter().find(|t| t.0 == *k).cloned()).collect();
+                for (n, t) in places.into_iter().zip(moved.drain(..)) {
+                    self.queue[n] = t;
+                }
+                crate::store::save_queue(&self.queue);
+            }
+            return;
+        }
+        let k = from.max(to) + 1;
+        let mut ups: Vec<Up> = Vec::new();
+        let mut gone = Vec::new();
+        for r in &order[..k] {
+            ups.extend(up(self, r));
+            match *r {
+                QueueRow::List(i) => self.listen.passed.push(i),
+                QueueRow::Station(m) => gone.push(m),
+                QueueRow::Up(_) => {}
+            }
+        }
+        ups.extend(order[k..].iter().filter(|r| matches!(r, QueueRow::Up(_))).filter_map(|r| up(self, r)));
+        gone.sort_unstable();
+        for m in gone.into_iter().rev() {
+            self.listen.station.remove(m);
+        }
+        self.listen.up_next = ups;
     }
 
     /// Songs in a shuffled order from the one playing, or back in the list's own.

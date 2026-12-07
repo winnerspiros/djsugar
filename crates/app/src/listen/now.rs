@@ -25,7 +25,7 @@ enum Line {
 }
 
 /// How many of the station's songs the queue shows.
-const STATION_SHOWN: usize = 30;
+pub(crate) const STATION_SHOWN: usize = 30;
 
 /// The song on `live` over `r`. As a `sheet` it is a page pulled up over the rest, to be sent back down; else it
 /// is a pane that stays.
@@ -669,13 +669,14 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let clock = s.listen.springs.clock;
     s.listen.queued_top = list.y + 4.0 + queued as f32 * ROW - at;
     // A held song follows the finger; the others part where it would land.
-    let held = s.listen.held.filter(|h| h.0 < s.listen.up_next.len());
-    let slot = held.map(|(_, y)| s.listen.held_slot(y));
+    let movable = lines.len() - queued;
+    let held = s.listen.held.filter(|h| h.0 < movable);
+    let slot = held.map(|(_, y)| s.listen.held_slot(y, movable));
     let mut lifted = None;
     for (n, line) in lines.iter().enumerate() {
         let mut shift = 0.0;
         if let (Some((from, _)), Some(to)) = (held, slot)
-            && let Some(m) = n.checked_sub(queued).filter(|&m| m < s.listen.up_next.len())
+            && let Some(m) = n.checked_sub(queued)
         {
             if m == from {
                 lifted = Some(n);
@@ -731,16 +732,26 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
             touch(s, row, t);
         }
     }
-    if let (Some(n), Some((_, fy))) = (lifted, held)
-        && let Line::Other(title, by, _) = &lines[n]
-    {
+    if let (Some(n), Some((_, fy))) = (lifted, held) {
         // Lifted over the rest, a little larger, as a card picked up.
         p.layer();
         let row = glass::scaled(Rect::new(sheet.x + 10.0, fy - ROW * 0.5, sheet.w - 20.0, ROW - 4.0), 1.04);
         p.rect(row.x, row.y, row.w, row.h, 14.0, mix(ground, WHITE, 0.08));
         glass::film(p, row, 14.0, 0x30, 1.0);
         let art = Rect::new(row.x + 8.0, row.y + 6.0, row.h - 12.0, row.h - 12.0);
-        blank(p, art, 9.0, title);
+        let (title, by) = match &lines[n] {
+            Line::Song(i) => {
+                cover(p, s, *i, art, 9.0);
+                s.entries.get(*i as usize).map_or_else(Default::default, |e| {
+                    (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
+                })
+            }
+            Line::Other(title, by, _) => {
+                blank(p, art, 9.0, title);
+                (title.clone(), by.clone())
+            }
+        };
+        let (title, by) = (&title, &by);
         let tx = row.x + row.h + 6.0;
         let tw = row.x + row.w - tx - 12.0;
         p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, Weight::Semibold, TEXT), title);
