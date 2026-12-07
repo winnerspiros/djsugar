@@ -3583,7 +3583,12 @@ impl State {
         self.decks[d].quantize = q;
         self.send(Command::Quantize(d, q));
         let player = self.player_mix();
-        if s.on(Opt::ResetTempo) || player {
+        // A deck synced to one playing gets its tempo from sync; setting it here
+        // would move the playing deck while this one still leads.
+        let o = d.min(DECKS - 1) ^ 1;
+        let synced =
+            self.telemetry.decks[d].sync_lock && self.telemetry.decks[o].sync_lock && self.telemetry.decks[o].playing;
+        if (s.on(Opt::ResetTempo) || player) && !synced {
             self.decks[d].rate = 0.0;
             self.send(Command::Rate(d, 0.0));
         }
@@ -3600,7 +3605,7 @@ impl State {
             1.0
         };
         self.send_gain(d);
-        if s.on(Opt::TempoMatch) && !player && self.telemetry.decks[d.min(DECKS - 1) ^ 1].playing {
+        if s.on(Opt::TempoMatch) && !player && !synced && self.telemetry.decks[o].playing {
             self.match_tempo(d);
         }
         if s.on(Opt::KeyMatch) {
