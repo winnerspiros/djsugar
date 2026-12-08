@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DJ Sugar</title>
-<meta name="description" content="DJ software for Android, Linux, Windows and macOS. Four decks, stems, synced lyrics.">
+<meta name="description" content="DJ software and music player for Android, Linux, Windows and macOS. Four decks, stems, synced lyrics.">
 <meta name="theme-color" content="#121016">
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <style>
@@ -106,6 +106,20 @@ h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.025em; margin: 0 0 1
 .card .foot { margin-top: auto; padding-top: 18px; font-size: 13px; color: var(--muted); }
 .card .foot a { color: var(--ink); }
 
+
+/* listen: the player face */
+.listen { display: grid; grid-template-columns: 1fr 1.1fr; gap: 56px; align-items: center; }
+.listen ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+.listen li { padding-left: 22px; position: relative; color: var(--muted); }
+.listen li b { color: var(--ink); }
+.listen li::before { content: ""; position: absolute; left: 0; top: .55em; width: 9px; height: 9px; border-radius: 50%; background: linear-gradient(135deg, var(--pink), #4a3cff); }
+.stage { position: relative; aspect-ratio: 16 / 11; }
+.stage img { position: absolute; border-radius: var(--r); border: 1px solid var(--line); box-shadow: 0 30px 80px -30px #000; }
+.stage .wide { width: 88%; left: 0; top: 0; }
+.stage .tall { width: 30%; right: 0; bottom: 0; border-radius: 22px; border: 6px solid #0b0a0d; }
+.listen-bg { background: radial-gradient(60% 80% at 80% 40%, #6d2bd433, transparent 70%), radial-gradient(40% 60% at 20% 80%, #ff2e9322, transparent 70%); }
+@media (prefers-reduced-motion: no-preference) { .stage .tall { animation: float 6s ease-in-out infinite; } @keyframes float { 50% { transform: translateY(-14px) rotate(-1.5deg); } } }
+@media (max-width: 900px) { .listen { grid-template-columns: 1fr; } }
 footer { border-top: 1px solid var(--line); padding: 36px 0 48px; color: var(--muted); font-size: 14px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
 footer a { text-decoration: none; }
@@ -131,6 +145,7 @@ footer a:hover { color: var(--ink); }
     <a class="brand" href="#"><img src="img/logo.svg" alt="">DJ Sugar</a>
     <nav>
       <a href="#features">Features</a>
+      <a href="#listen">Listen</a>
       <a href="#download" class="cta">Download</a>
     </nav>
   </div>
@@ -169,6 +184,25 @@ footer a:hover { color: var(--ink); }
         <div class="feat"><h3>Up to four decks</h3><p>Hot cues, loops, slicer, sampler, key lock and sync.</p><div class="jog" aria-hidden="true"></div></div>
         <div class="feat"><h3>Your controller</h3><p>MIDI and HID controllers, mapped and ready to play.</p></div>
         <div class="feat"><h3>Music from anywhere</h3><p>Your own files plus YouTube, SoundCloud and more, in one library.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="listen" class="listen-bg">
+    <div class="wrap listen">
+      <div class="reveal">
+        <span class="label">Listen mode</span>
+        <h2>Also a music player.</h2>
+        <p class="sub">Not mixing? Switch to Listen for a calm player face over the same engine.</p>
+        <ul>
+          <li><b>Cover art, lyrics and Up next</b>, with simple play, skip, shuffle and repeat.</li>
+          <li><b>Tracks blend like a DJ would,</b> with a real crossfade instead of a gap.</li>
+          <li><b>Take over any time.</b> Jump to the decks mid-song without the music stopping.</li>
+        </ul>
+      </div>
+      <div class="stage reveal">
+        <img class="wide" src="img/listen-1920x1080.webp" width="1920" height="1080" alt="Listen mode on a laptop: cover art, player controls and the library" loading="lazy">
+        <img class="tall" src="img/listen-phone-portrait.webp" width="1080" height="2400" alt="Listen mode on a phone, now playing" loading="lazy">
       </div>
     </div>
   </section>

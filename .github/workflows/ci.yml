@@ -76,8 +76,8 @@ jobs:
           s=$(stat -c %s $f)
           echo "Linux binary: $((s / 1024)) KiB" >> $GITHUB_STEP_SUMMARY
           [ $s -lt 67108864 ] || { echo "::error::Linux binary over 64 MiB: $s"; exit 1; }
-      - name: Put the samples and controller mappings beside the binary
-        run: mkdir dist && cp -r target/release/djsugar res/samples res/controllers dist/
+      - name: AppImage
+        run: bash platform/package.sh linux dist
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-linux
@@ -104,9 +104,9 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            bin: target/release/djsugar.exe
+            pkg: windows
           - os: macos-15-intel
-            bin: target/release/djsugar
+            pkg: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -118,12 +118,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
       - run: cargo test --workspace --profile ci --locked
       - run: cargo build --release -p djsugar --locked
-      - name: Put the samples and controller mappings beside the binary
+      - name: Installer
         shell: bash
-        run: mkdir dist && cp -r ${{ matrix.bin }} res/samples res/controllers dist/
+        run: bash platform/package.sh ${{ matrix.pkg }} dist
       - uses: actions/upload-artifact@v7
         with:
-          name: djsugar-${{ runner.os }}
+          name: djsugar-${{ matrix.pkg }}
           path: dist
 
   ios:
@@ -368,13 +368,7 @@ jobs:
         with:
           pattern: djsugar-*
           path: out
-      - name: Package each platform
-        run: |
-          cp out/djsugar-android/djsugar.apk djsugar-android.apk
-          chmod +x out/djsugar-linux/djsugar out/djsugar-macOS/djsugar
-          tar -C out/djsugar-linux -czf djsugar-linux-x86_64.tar.gz .
-          tar -C out/djsugar-macOS -czf djsugar-macos-x86_64.tar.gz .
-          (cd out/djsugar-Windows && zip -qr ../../djsugar-windows-x86_64.zip .)
+      - run: cp out/djsugar-android/djsugar.apk djsugar-android.apk && find out \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' \) -exec mv {} . \;
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -382,4 +376,4 @@ jobs:
           gh release delete nightly -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
           gh release create nightly -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             -t "Nightly ${GITHUB_SHA::7}" -n "Built from ${GITHUB_SHA::7} on the rust branch." \
-            djsugar-android.apk djsugar-linux-x86_64.tar.gz djsugar-macos-x86_64.tar.gz djsugar-windows-x86_64.zip
+            djsugar-android.apk *.AppImage *.dmg *.exe
