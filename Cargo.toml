@@ -69,9 +69,6 @@ tungstenite.opt-level = "s"
 rustls.opt-level = "s"
 rustls-webpki.opt-level = "s"
 webpki-roots.opt-level = "s"
-boa_parser.opt-level = "s"
-boa_ast.opt-level = "s"
-boa_interner.opt-level = "s"
 
 # librespot-core 0.8.0 with changes marked "DJ Sugar": TLS in pure Rust, Android reports as Linux, audio key refusals
 # keep their code, an account without Premium no longer ends the app, and the build reads no git or clock.

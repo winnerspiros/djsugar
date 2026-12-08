@@ -575,3 +575,19 @@ fn deleting_keys_joining_numbers_and_index_keys_come_out_as_before() {
                var big = []; big[10] = 1; var out = [ks, o.k5, o.k10, o.k0, o.k3, a.join('|'), idx, Object.keys(big)].join();";
     assert_eq!(out(src), "k1k2k4k5k6k7k8k9k10k3,5,10,,back,1.5||x||0|1e+21|2,3,01201,10");
 }
+
+#[test]
+fn uri_functions_encode_and_decode_as_browsers_do() {
+    assert_eq!(
+        out("var out = [encodeURIComponent('a b&c/d?é€'), encodeURI('http://x.y/a b?q=1&r=é#f'), decodeURIComponent('%E2%82%AC%20x%2F'), decodeURI('%2F%20%23')].join('|');"),
+        "a%20b%26c%2Fd%3F%C3%A9%E2%82%AC|http://x.y/a%20b?q=1&r=%C3%A9#f|€ x/|%2F %23"
+    );
+    assert_eq!(
+        out("var out; try { decodeURIComponent('%E2%82'); out = 'no'; } catch (e) { out = e instanceof TypeError; }"),
+        "true"
+    );
+    assert_eq!(
+        out("var out = encodeURIComponent(\"-_.!~*'()\") + decodeURIComponent(encodeURIComponent('Zx9_-Qw ErT'));"),
+        "-_.!~*'()Zx9_-Qw ErT"
+    );
+}

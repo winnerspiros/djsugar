@@ -470,7 +470,67 @@ pub fn realm() -> Rt {
     );
     put("isNaN", rt.native("isNaN", |rt, _, a| Ok(Value::Bool(rt.to_num(&arg(a, 0))?.is_nan()))));
     put("isFinite", rt.native("isFinite", |rt, _, a| Ok(Value::Bool(rt.to_num(&arg(a, 0))?.is_finite()))));
+    // The URI functions: what each leaves as it is besides letters and digits.
+    const UNRESERVED: &[u8] = b"-_.!~*'()";
+    const RESERVED: &[u8] = b";/?:@&=+$,#";
+    const KEPT_BY_URI: &[u8] = b"-_.!~*'();/?:@&=+$,#";
+    for (name, keep) in [("encodeURIComponent", UNRESERVED), ("encodeURI", KEPT_BY_URI)] {
+        put(
+            name,
+            rt.native(name, move |rt, _, a| {
+                let s = rt.to_str(&arg(a, 0))?;
+                Ok(Value::Str(encode_uri(&s, keep).into()))
+            }),
+        );
+    }
+    for (name, kept) in [("decodeURIComponent", b"" as &[u8]), ("decodeURI", RESERVED)] {
+        put(
+            name,
+            rt.native(name, move |rt, _, a| {
+                let s = rt.to_str(&arg(a, 0))?;
+                decode_uri(&s, kept).map_or_else(|| rt.type_error("URI malformed"), |out| Ok(Value::Str(out.into())))
+            }),
+        );
+    }
     rt
+}
+
+/// `s` with every byte of its UTF-8 written `%XX` but ASCII letters, digits and `keep`.
+fn encode_uri(s: &str, keep: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || keep.contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// `s` with each `%XX` run read back as UTF-8, leaving as written any that stands for a byte of `kept`; nothing
+/// when an escape is cut short or the bytes are not UTF-8.
+fn decode_uri(s: &str, kept: &[u8]) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'%' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let hex = |at: usize| b.get(at).and_then(|c| char::from(*c).to_digit(16));
+        let byte = (hex(i + 1)? * 16 + hex(i + 2)?) as u8;
+        if byte < 0x80 && kept.contains(&byte) {
+            out.extend_from_slice(&b[i..i + 3]);
+        } else {
+            out.push(byte);
+        }
+        i += 3;
+    }
+    String::from_utf8(out).ok()
 }
 
 fn define_properties(rt: &Rt, o: &Rc<Obj>, props: &Rc<Obj>) -> R<()> {

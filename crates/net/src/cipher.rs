@@ -1,12 +1,12 @@
 //! Unlocks YouTube links with a scrambled signature or throttling `n` value: the player
-//! script runs as it is in a Rust JavaScript engine, and its own URL builder (the function
-//! that marks a link `alr=yes`) rewrites both.
+//! script runs as it is in the app's own JavaScript engine, and its own URL builder (the
+//! function that marks a link `alr=yes`) rewrites both.
 
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use boa_engine::{Context, JsValue, Source, js_string};
+use djsugar_js::{Engine, Value};
 
 use crate::http::{agent, read};
 use crate::{Error, Result};
@@ -48,7 +48,7 @@ fn worker() -> &'static Mutex<Sender<Ask>> {
             .name("cipher".into())
             .stack_size(64 << 20)
             .spawn(move || {
-                let mut loaded: Option<(Player, Context)> = None;
+                let mut loaded: Option<(Player, Engine)> = None;
                 for ask in rx {
                     match ask {
                         Ask::Load(id, back) => {
@@ -57,14 +57,14 @@ fn worker() -> &'static Mutex<Sender<Ask>> {
                                 continue;
                             }
                             let out = fetch(&id).and_then(|code| prepare(&id, &code));
-                            let _ = back.send(out.map(|(p, ctx)| {
-                                loaded = Some((p.clone(), ctx));
+                            let _ = back.send(out.map(|(p, js)| {
+                                loaded = Some((p.clone(), js));
                                 p
                             }));
                         }
                         Ask::Solve(sig, n, back) => {
-                            let out = match loaded.as_mut() {
-                                Some((_, ctx)) => unlock(ctx, sig.as_deref(), &n),
+                            let out = match loaded.as_ref() {
+                                Some((_, js)) => unlock(js, sig.as_deref(), &n),
                                 None => Err(Error::Refused("No player loaded".into())),
                             };
                             let _ = back.send(out);
@@ -162,7 +162,7 @@ pub fn builder(code: &str) -> Option<&str> {
 }
 
 /// Runs the player with the unlock function handed out of its scope.
-fn prepare(id: &str, code: &str) -> Result<(Player, Context)> {
+fn prepare(id: &str, code: &str) -> Result<(Player, Engine)> {
     let name = builder(code).ok_or(Error::Parse("no URL builder in the player"))?;
     let sts = sts(code).ok_or(Error::Parse("no signature timestamp in the player"))?;
     let end = code.rfind("})").ok_or(Error::Parse("player is not one function"))?;
@@ -180,24 +180,21 @@ fn prepare(id: &str, code: &str) -> Result<(Player, Context)> {
 }};"#
     );
     let script = format!("{PRELUDE}{}{hand_out}{}", &code[..end], &code[end..]);
-    let mut ctx = Context::default();
-    ctx.eval(Source::from_bytes(script.as_bytes())).map_err(|e| Error::Refused(format!("player script: {e}")))?;
-    Ok((Player { id: id.to_string(), sts }, ctx))
+    let js = Engine::new();
+    js.eval(&script).map_err(|e| Error::Refused(format!("player script: {e}")))?;
+    Ok((Player { id: id.to_string(), sts }, js))
 }
 
-fn unlock(ctx: &mut Context, sig: Option<&str>, n: &str) -> Result<(String, String)> {
-    let f = ctx.global_object().get(js_string!("__unlock"), ctx).map_err(|e| Error::Refused(e.to_string()))?;
-    let f = f.as_callable().ok_or(Error::Parse("no unlock function"))?.clone();
-    let sig = sig.map_or(JsValue::undefined(), |s| JsValue::from(js_string!(s)));
-    let out = f
-        .call(&JsValue::undefined(), &[sig, JsValue::from(js_string!(n))], ctx)
-        .map_err(|e| Error::Refused(format!("unlock: {e}")))?;
-    let field = |i: u32, ctx: &mut Context| -> Result<String> {
-        let o = out.as_object().ok_or(Error::Parse("unlock gave no pair"))?;
-        let v = o.get(i, ctx).map_err(|e| Error::Refused(e.to_string()))?;
-        Ok(v.as_string().map(|s| s.to_std_string_escaped()).unwrap_or_default())
+fn unlock(js: &Engine, sig: Option<&str>, n: &str) -> Result<(String, String)> {
+    let refused = |e: djsugar_js::Error| Error::Refused(format!("unlock: {e}"));
+    let f = js.get(&Value::Obj(js.global().clone()), "__unlock").map_err(refused)?;
+    let sig = sig.map_or(Value::Undefined, Value::str);
+    let out = js.call(&f, Value::Undefined, &[sig, Value::str(n)]).map_err(refused)?;
+    let field = |i: &str| -> Result<String> {
+        let v = js.get(&out, i).map_err(refused)?;
+        Ok(if matches!(v, Value::Str(_)) { js.to_string(&v).map_err(refused)? } else { String::new() })
     };
-    Ok((field(0, ctx)?, field(1, ctx)?))
+    Ok((field("0")?, field("1")?))
 }
 
 #[cfg(test)]
@@ -221,18 +218,18 @@ mod tests {
     fn unlocks_like_the_reference() {
         let code = fetch("b485e332").unwrap();
         let t = std::time::Instant::now();
-        let (p, mut ctx) = prepare("b485e332", &code).unwrap();
+        let (p, js) = prepare("b485e332", &code).unwrap();
         eprintln!("prepared in {:?}", t.elapsed());
         assert_eq!(p.sts, 20779);
         let t = std::time::Instant::now();
-        assert_eq!(unlock(&mut ctx, None, "abcdEFGHijklMN12").unwrap().1, "BOclaP_AI5tVz");
-        assert_eq!(unlock(&mut ctx, None, "Zx9_-QwErTyUiOp0").unwrap().1, "GLrwDyCyqmVoA");
+        assert_eq!(unlock(&js, None, "abcdEFGHijklMN12").unwrap().1, "BOclaP_AI5tVz");
+        assert_eq!(unlock(&js, None, "Zx9_-QwErTyUiOp0").unwrap().1, "GLrwDyCyqmVoA");
         let sig =
             "AAAAAAAAAAabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_abcdefghijklmnopqrstuvwxyzAB";
         let want =
             "AAAAAAAAtabcdefghijklmnopqrsWuvwxyzABCDAFGHIJKLMNOPQRSTUVEXYZ0123456789-_abcdefghijklmnopqrstuvwxyzAB";
         assert_eq!(
-            unlock(&mut ctx, Some(sig), "abcdEFGHijklMN12").unwrap(),
+            unlock(&js, Some(sig), "abcdEFGHijklMN12").unwrap(),
             (want.to_string(), "BOclaP_AI5tVz".to_string())
         );
         eprintln!("solved in {:?}", t.elapsed());
