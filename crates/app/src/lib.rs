@@ -68,6 +68,9 @@ pub struct Ui {
 /// The time a frame is asked to be laid out and handed to the GPU in, told to the scheduler.
 const FRAME_TARGET: std::time::Duration = std::time::Duration::from_millis(2);
 
+/// A frame taking this long is noted on its own: it is seen as the screen stopping.
+const SLOW_FRAME: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The mini player's window, in points.
 const MINI: (f32, f32) = (400.0, 150.0);
 
@@ -178,6 +181,7 @@ impl Ui {
         self.count_frame();
         let began = std::time::Instant::now();
         self.state.tick();
+        let ticked = std::time::Instant::now();
         self.fit();
         self.painter.begin(self.scale);
         // The player keeps its own colours; the DJ's screens go black behind their panels.
@@ -189,6 +193,18 @@ impl Ui {
         self.frame_work[0] += painted - began;
         self.frame_work[1] += painted.elapsed().saturating_sub(waited);
         self.frame_work[2] += waited;
+        // A frame long enough to be seen as a freeze is told at once, with the part that took the time.
+        let took = began.elapsed();
+        if took >= SLOW_FRAME && log::on() {
+            log::note(&format!(
+                "slow frame: {} ms ({} ms ticking, {} ms laid out, {} ms handed to the GPU, {} ms waiting for the screen)",
+                took.as_millis(),
+                (ticked - began).as_millis(),
+                (painted - ticked).as_millis(),
+                painted.elapsed().saturating_sub(waited).as_millis(),
+                waited.as_millis()
+            ));
+        }
         // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
         // phone let the clock sink to its slowest while a deck played, and each frame took three times as long.
         self.hint.told(FRAME_TARGET.min(self.frame_gap() / 3), began.elapsed());

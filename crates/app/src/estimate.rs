@@ -18,9 +18,13 @@ pub struct Guess {
 /// Each song asked: guessed (perhaps to nothing), or still waiting.
 type Known = Mutex<HashMap<String, Option<Option<Guess>>>>;
 
+static KNOWN: OnceLock<Known> = OnceLock::new();
+/// Started once the first row asks, to read [`KNOWN`] behind the screen.
+static READING: std::sync::Once = std::sync::Once::new();
+
+/// The guesses, read from the last run's file on first use.
 fn known() -> &'static Known {
-    static K: OnceLock<Known> = OnceLock::new();
-    K.get_or_init(|| {
+    KNOWN.get_or_init(|| {
         if let Some(d) = crate::store::dir() {
             sugar_net::genre::keep_in(d.join("artists.tsv"));
         }
@@ -267,8 +271,17 @@ pub fn ahead(artist: &str, title: &str) {
 }
 
 fn ask(artist: &str, title: &str, ahead: bool) -> Option<Guess> {
+    // The kept guesses are read on a thread of their own: read here, the screen stopped for as long on the first search.
+    let Some(known) = KNOWN.get() else {
+        READING.call_once(|| {
+            let _ = std::thread::Builder::new().name("guesses".into()).spawn(|| {
+                known();
+            });
+        });
+        return None;
+    };
     let n = name(artist, title);
-    let mut k = known().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut k = known.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match k.get(&n) {
         Some(Some(g)) => g.clone(),
         Some(None) => {
@@ -301,7 +314,10 @@ fn ask(artist: &str, title: &str, ahead: bool) -> Option<Guess> {
 
 /// Whether any song asked for is still being guessed: the screen is drawn again when it is in.
 pub fn pending() -> bool {
-    known().lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(Option::is_none)
+    // Still being read once asked for: the rows wait on it as on a guess.
+    KNOWN.get().map_or(READING.is_completed(), |k| {
+        k.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(Option::is_none)
+    })
 }
 
 // How alike two songs are for mixing one into the other, each part from 0 (clashing) to 1 (the same).
