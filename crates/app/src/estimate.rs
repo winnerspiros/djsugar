@@ -1,4 +1,4 @@
-//! A song's tempo, key and genre guessed before it is got: the first seconds of its Deezer preview measured as a loaded track is. Asked on a few threads, the rows
+//! A song's tempo, key and genre guessed before it is got: the first seconds of its Deezer preview, else Apple Music's own, measured as a loaded track is. Asked on a few threads, the rows
 //! shown first, and kept between runs; shown as "~128 · Am" until the song itself is analysed.
 
 use std::collections::HashMap;
@@ -195,9 +195,12 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
                 _ => sugar_net::genre::quick(artist, title, &[]).map(|g| g.style),
             }
         });
-        let mp3 = sugar_net::preview::mp3(artist, title);
+        // Deezer's preview, else Apple Music's own: whichever shop has the song measures it.
+        let found = sugar_net::preview::mp3(artist, title)
+            .map(|b| (b, "mp3"))
+            .or_else(|| sugar_net::apple::preview(artist, title).map(|b| (b, "m4a")));
         let fetched = began.elapsed();
-        let heard = mp3.and_then(|mp3| {
+        let heard = found.and_then(|(bytes, ext)| {
             // One measured at a time, and none while a deck loads: a track being got and analysed comes first.
             let _turn = MEASURING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let waited = Instant::now();
@@ -205,7 +208,7 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
             {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            sugar_decode::bytes(mp3, "mp3").ok().map(|t| measured(&t))
+            sugar_decode::bytes(bytes, ext).ok().map(|t| measured(&t))
         });
         if let Some((bpm, key)) = heard.filter(|h| h.0 > 0.0)
             && !genre.is_finished()

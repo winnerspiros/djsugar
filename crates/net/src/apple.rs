@@ -1,6 +1,6 @@
-//! An Apple Music account, signed in by the `media-user-token` cookie music.apple.com leaves: the songs of its
-//! library and its playlists. The pass the web player itself shows is read from its script; the sound of a track
-//! is its match elsewhere.
+//! An Apple Music account, signed in by the `media-user-token` cookie music.apple.com leaves: its library's songs
+//! and playlists, public playlists by their links and a song's own half minute, all through the web player's pass;
+//! the sound of a track is its match elsewhere.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -21,28 +21,107 @@ const API: &str = "https://amp-api.music.apple.com";
 const PAGE: usize = 100;
 const TIMEOUT: Duration = Duration::from_secs(12);
 
+/// The web player's pass, read from its script once and kept for every ask after.
+static PASS: Mutex<String> = Mutex::new(String::new());
+
+/// The pass the web player itself shows, from its script; asked once, the rest wait for the answer.
+fn web_pass() -> Result<String> {
+    let mut pass = PASS.lock().unwrap_or_else(PoisonError::into_inner);
+    if !pass.is_empty() {
+        return Ok(pass.clone());
+    }
+    let page = text(&format!("{SITE}/us/browse"))?;
+    let script = page
+        .split('"')
+        .find(|s| s.starts_with("/assets/index") && s.ends_with(".js"))
+        .ok_or(Error::Parse("no player script"))?;
+    let found = jwt(&text(&format!("{SITE}{script}"))?).ok_or(Error::Parse("no pass in the player script"))?;
+    *pass = found.clone();
+    Ok(found)
+}
+
+/// An ask of the player's API at `url`, as `pass` says, with the account's `user` cookie where there is one.
+fn ask(url: &str, pass: &str, user: &str) -> Result<Value> {
+    let req = agent().get(url).header("Authorization", &format!("Bearer {pass}")).header("Origin", SITE);
+    let req = if user.is_empty() { req } else { req.header("Media-User-Token", user) };
+    let sent = req.config().timeout_global(Some(TIMEOUT)).build().call();
+    match read(sent)? {
+        (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
+        (401 | 403, _) => {
+            Err(Error::Refused("Apple Music did not accept the sign-in. Sign out, then sign in again".into()))
+        }
+        (s, _) => Err(Error::Status(s)),
+    }
+}
+
+/// The songs of a public playlist, no account: `country` is the shop its link names, `id` its `pl.` number,
+/// and `more` the path the last page's answer gave for the next.
+pub fn public_playlist(country: &str, id: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+    let url = match more {
+        Some(p) if p.starts_with('/') => format!("{API}{p}"),
+        Some(p) if p.starts_with("http") => p.to_owned(),
+        _ => format!("{API}/v1/catalog/{country}/playlists/{id}?include=tracks"),
+    };
+    Ok(songs_of(&ask(&url, &web_pass()?, "")?))
+}
+
+/// The songs in a playlist's answer, and the path of the next page where there is one.
+fn songs_of(v: &Value) -> (Vec<Hit>, Option<String>) {
+    let tracks = &v["data"][0]["relationships"]["tracks"];
+    let hits = tracks["data"].as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(song).collect();
+    (hits, tracks["next"].as_str().map(str::to_owned))
+}
+
+/// The likeliest of `hits` for `title` by `artist`: named and by them, else any named.
+fn pick<'a>(hits: &'a [Value], artist: &str, title: &str) -> Option<&'a Value> {
+    let bare = crate::latin::bare;
+    let (who, song) = (bare(artist), bare(title));
+    let named = |h: &Value| {
+        let n = bare(h["attributes"]["name"].as_str().unwrap_or_default());
+        !n.is_empty() && (song.contains(&n) || n.contains(&song))
+    };
+    let by = |h: &Value| {
+        let n = bare(h["attributes"]["artistName"].as_str().unwrap_or_default());
+        !n.is_empty() && (who.contains(&n) || n.contains(&who))
+    };
+    hits.iter().find(|h| named(h) && by(h)).or_else(|| hits.iter().find(|h| named(h)))
+}
+
+/// A song's own half minute as its catalogue gives one, no account: an M4A for the songs Deezer has no
+/// preview of, to measure a tempo and key from before the song itself is got.
+pub fn preview(artist: &str, title: &str) -> Option<Vec<u8>> {
+    let q = crate::latin::latin(&format!("{artist} {title}"));
+    let url = format!("{API}/v1/catalog/us/search?term={}&types=songs&limit=8", crate::soundcloud::encode(&q));
+    let v = ask(&url, &web_pass().ok()?, "").ok()?;
+    let hits = v["results"]["songs"]["data"].as_array()?;
+    let url = pick(hits, artist, title)?["attributes"]["previews"][0]["url"].as_str().filter(|u| !u.is_empty())?;
+    // A preview runs thirty seconds and is small whole; no part of it is left out.
+    let mut r = agent().get(url).config().timeout_global(Some(TIMEOUT)).build().call().ok()?;
+    r.body_mut().with_config().limit(1 << 23).read_to_vec().ok()
+}
+
 #[derive(Debug, Default)]
 pub struct Account {
-    /// The account's cookie, and the web player's pass, read when first needed.
-    pass: Mutex<(String, String)>,
+    /// The account's cookie.
+    pass: Mutex<String>,
 }
 
 impl Account {
-    fn lock(&self) -> std::sync::MutexGuard<'_, (String, String)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, String> {
         self.pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn signed_in(&self) -> bool {
-        !self.lock().0.is_empty()
+        !self.lock().is_empty()
     }
 
     pub fn sign_out(&self) {
-        self.lock().0.clear();
+        self.lock().clear();
     }
 
     /// Takes a cookie kept from an earlier sign-in, unchecked: the first list asked checks it.
     pub fn restore(&self, token: &str) {
-        self.lock().0 = token.trim().to_owned();
+        *self.lock() = token.trim().to_owned();
     }
 
     /// Takes the account's cookie, if Apple accepts it.
@@ -55,41 +134,8 @@ impl Account {
         r
     }
 
-    /// The web player's pass, from its script; read once.
-    fn player_pass(&self) -> Result<String> {
-        let kept = self.lock().1.clone();
-        if !kept.is_empty() {
-            return Ok(kept);
-        }
-        let page = text(&format!("{SITE}/us/browse"))?;
-        let script = page
-            .split('"')
-            .find(|s| s.starts_with("/assets/index") && s.ends_with(".js"))
-            .ok_or(Error::Parse("no player script"))?;
-        let pass = jwt(&text(&format!("{SITE}{script}"))?).ok_or(Error::Parse("no pass in the player script"))?;
-        self.lock().1.clone_from(&pass);
-        Ok(pass)
-    }
-
     fn get(&self, path: &str) -> Result<Value> {
-        let pass = self.player_pass()?;
-        let user = self.lock().0.clone();
-        let sent = agent()
-            .get(&format!("{API}{path}"))
-            .header("Authorization", &format!("Bearer {pass}"))
-            .header("Media-User-Token", &user)
-            .header("Origin", SITE)
-            .config()
-            .timeout_global(Some(TIMEOUT))
-            .build()
-            .call();
-        match read(sent)? {
-            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
-            (401 | 403, _) => {
-                Err(Error::Refused("Apple Music did not accept the sign-in. Sign out, then sign in again".into()))
-            }
-            (s, _) => Err(Error::Status(s)),
-        }
+        ask(&format!("{API}{path}"), &web_pass()?, &self.lock().clone())
     }
 
     /// A page of the library's songs, its playlists, or one playlist; `more` is how many were given already.
@@ -166,5 +212,44 @@ mod tests {
         let pass = format!("x = \"eyJ{}.{}.{}\";", "a".repeat(40), "b".repeat(40), "c".repeat(40));
         assert!(jwt(&pass).is_some_and(|t| t.starts_with("eyJ") && t.ends_with('c')));
         assert_eq!(jwt("eyJshort.a.b"), None);
+    }
+
+    #[test]
+    fn reads_a_public_playlist() {
+        let v = json!({"data": [{"relationships": {"tracks": {
+            "data": [{"id": "697195462", "attributes": {"name": "S", "artistName": "W", "durationInMillis": 9000,
+                "artwork": {"url": "https://x/{w}x{h}bb.jpg"}, "previews": [{"url": "u"}]}}],
+            "next": "/v1/catalog/us/playlists/pl.x?include=tracks&offset=100"}}}]});
+        let (hits, more) = songs_of(&v);
+        assert_eq!((hits.len(), hits[0].title.as_str(), hits[0].seconds), (1, "S", 9));
+        assert_eq!(more.as_deref(), Some("/v1/catalog/us/playlists/pl.x?include=tracks&offset=100"));
+        // An answer with no list in it reads as an empty page, not a panic.
+        let (none, more) = songs_of(&json!({}));
+        assert!(none.is_empty() && more.is_none());
+    }
+
+    #[test]
+    fn picks_the_song_named_by_the_artist() {
+        let s = |name: &str, who: &str| json!({"attributes": {"name": name, "artistName": who}});
+        let hits = vec![s("One More Time", "Someone Else"), s("One More Time", "Daft Punk")];
+        assert_eq!(pick(&hits, "daft punk", "one more time").unwrap()["attributes"]["artistName"], "Daft Punk");
+        // With nobody by that name, the song named still goes.
+        assert_eq!(pick(&hits, "unknown", "one more time").unwrap()["attributes"]["artistName"], "Someone Else");
+        assert!(pick(&hits, "daft punk", "harder better").is_none());
+        assert!(pick(&[], "daft punk", "one more time").is_none());
+    }
+
+    #[test]
+    #[ignore = "network: talks to Apple Music"]
+    fn live_preview() {
+        let bytes = preview("Daft Punk", "One More Time").unwrap();
+        assert!(bytes.len() > 10_000);
+    }
+
+    #[test]
+    #[ignore = "network: talks to Apple Music"]
+    fn live_public_playlist() {
+        let (hits, _) = public_playlist("us", "pl.b0e04e25887741ea845e1d5c88397fd4", None).unwrap();
+        assert!(hits.len() > 10 && hits.iter().all(|h| !h.title.is_empty() && h.seconds > 0));
     }
 }

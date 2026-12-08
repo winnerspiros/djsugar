@@ -1,5 +1,6 @@
 //! The catalogues of Deezer and Apple Music, no account needed: they name tracks, their makers, lengths and
-//! covers. Neither gives a DJ the sound, so a track is played from its match elsewhere.
+//! covers, and a playlist's link searched opens the list it names. Neither gives a DJ the sound, so a track is
+//! played from its match elsewhere.
 
 use std::time::Duration;
 
@@ -33,16 +34,43 @@ fn get(url: &str) -> Result<Value> {
     serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))
 }
 
-/// A page of tracks matching `query`; `more` is how many were already given.
+/// The number of the public playlist a searched Deezer link names, when the words are one.
+fn deezer_playlist(query: &str) -> Option<String> {
+    let rest = &query[query.find("deezer.com")? + "deezer.com".len()..];
+    let rest = &rest[rest.find("/playlist/")? + "/playlist/".len()..];
+    let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The shop and number of the public playlist a searched Apple Music link names, when the words are one.
+fn apple_playlist(query: &str) -> Option<(String, String)> {
+    let rest = &query[query.find("music.apple.com/")? + "music.apple.com/".len()..];
+    let id = rest.split(['/', '?', '#']).find(|p| p.starts_with("pl."))?.to_owned();
+    // A link that names no two-letter shop: the American one has every list.
+    let first = rest.split('/').next().unwrap_or_default();
+    let country = if first.len() == 2 && first.bytes().all(|b| b.is_ascii_alphabetic()) { first } else { "us" };
+    Some((country.to_owned(), id))
+}
+
+/// A page of tracks matching `query`, or the playlist its words link to; `more` is how many were already given,
+/// or for an Apple list the path of the next page.
 pub fn search(which: Which, query: &str, more: Option<&str>) -> Result<Page> {
     let from: usize = more.and_then(|m| m.parse().ok()).unwrap_or(0);
     let (hits, got): (Vec<Hit>, usize) = match which {
         Which::Deezer => {
-            let v = get(&format!("https://api.deezer.com/search?q={}&index={from}&limit={PAGE}", encode(query)))?;
+            let url = match deezer_playlist(query) {
+                Some(id) => format!("https://api.deezer.com/playlist/{id}/tracks?index={from}&limit={PAGE}"),
+                None => format!("https://api.deezer.com/search?q={}&index={from}&limit={PAGE}", encode(query)),
+            };
+            let v = get(&url)?;
             let all = v["data"].as_array().map_or(&[][..], Vec::as_slice);
             (all.iter().filter_map(deezer).collect(), all.len())
         }
         Which::Apple => {
+            if let Some((country, id)) = apple_playlist(query) {
+                let (hits, more) = crate::apple::public_playlist(&country, &id, more)?;
+                return Ok(Page { hits, more });
+            }
             let v = get(&format!(
                 "https://itunes.apple.com/search?term={}&media=music&entity=song&limit={PAGE}&offset={from}",
                 encode(query)
@@ -508,6 +536,36 @@ mod tests {
         let h = apple(&a).unwrap();
         assert_eq!((h.seconds, h.art.as_str()), (201, "https://x/600x600bb.jpg"));
         assert_eq!(apple(&json!({})), None);
+    }
+
+    #[test]
+    fn a_searched_link_names_a_playlist() {
+        assert_eq!(
+            deezer_playlist("https://www.deezer.com/us/playlist/1313621735?utm_source=x"),
+            Some("1313621735".into())
+        );
+        assert_eq!(deezer_playlist("deezer.com/playlist/908622995"), Some("908622995".into()));
+        assert_eq!(deezer_playlist("deezer.com/track/62710442"), None);
+        // A song named like a number stays a search.
+        assert_eq!(deezer_playlist("2002"), None);
+        let long = "https://music.apple.com/us/playlist/essential-christmas/pl.b0e04e25887741ea845e1d5c88397fd4";
+        assert_eq!(apple_playlist(long), Some(("us".into(), "pl.b0e04e25887741ea845e1d5c88397fd4".into())));
+        assert_eq!(
+            apple_playlist("music.apple.com/gr/playlist/pl.abc123?l=en"),
+            Some(("gr".into(), "pl.abc123".into()))
+        );
+        assert_eq!(apple_playlist("https://music.apple.com/playlist/pl.abc123").unwrap().0, "us");
+        assert_eq!(apple_playlist("one more time"), None);
+    }
+
+    #[test]
+    #[ignore = "network: talks to Deezer and Apple Music"]
+    fn live_playlist_links() {
+        let dz = search(Which::Deezer, "https://www.deezer.com/playlist/1313621735", None).unwrap();
+        assert!(!dz.hits.is_empty() && dz.hits.iter().all(|h| h.seconds > 0));
+        let link = "https://music.apple.com/us/playlist/essential-christmas/pl.b0e04e25887741ea845e1d5c88397fd4";
+        let ap = search(Which::Apple, link, None).unwrap();
+        assert!(!ap.hits.is_empty() && ap.hits.iter().all(|h| !h.artist.is_empty()));
     }
 
     #[test]
