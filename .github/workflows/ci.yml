@@ -359,20 +359,27 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    needs: [android, linux, emulator]
+    needs: [android, linux, desktop, emulator]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: djsugar-android
+          pattern: djsugar-*
           path: out
+      - name: Package each platform
+        run: |
+          cp out/djsugar-android/djsugar.apk djsugar-android.apk
+          chmod +x out/djsugar-linux/djsugar out/djsugar-macOS/djsugar
+          tar -C out/djsugar-linux -czf djsugar-linux-x86_64.tar.gz .
+          tar -C out/djsugar-macOS -czf djsugar-macos-x86_64.tar.gz .
+          (cd out/djsugar-Windows && zip -qr ../../djsugar-windows-x86_64.zip .)
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp out/djsugar.apk djsugar-android.apk
           gh release delete nightly -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
           gh release create nightly -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            -t "Nightly ${GITHUB_SHA::7}" -n "Built from ${GITHUB_SHA::7} on the rust branch." djsugar-android.apk
+            -t "Nightly ${GITHUB_SHA::7}" -n "Built from ${GITHUB_SHA::7} on the rust branch." \
+            djsugar-android.apk djsugar-linux-x86_64.tar.gz djsugar-macos-x86_64.tar.gz djsugar-windows-x86_64.zip
