@@ -157,7 +157,7 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
   <section class="hero">
     <div class="art" aria-hidden="true"></div>
     <div class="wrap">
-      <h1><span class="w">Play&nbsp;it.</span><br><em class="w">Mix&nbsp;it.</em></h1>
+      <h1><span class="w">Play&nbsp;it.</span><br><em class="w" id="mix" role="button" tabindex="0" style="cursor:pointer">Mix&nbsp;it.</em></h1>
       <div class="row">
         <p class="sub">A music player that turns into a DJ app. Hold your phone upright to listen, turn it sideways to mix.</p>
         <a class="btn" id="hero-dl" href="#download">Download</a>
@@ -328,7 +328,10 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
   document.querySelectorAll("h1 .w").forEach((w, i) => w.style.animationDelay = i * 140 + "ms");
   const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && (e.target.classList.add("in"), io.unobserve(e.target))), { threshold: .12 });
   document.querySelectorAll(".reveal").forEach(e => io.observe(e));
-  const head = $("top");
+  const head = $("top"), mix = $("mix");
+  const sniff = () => mix.textContent = mix.textContent.startsWith("Mix") ? "Sniff\u00a0it." : "Mix\u00a0it.";
+  mix.addEventListener("click", sniff);
+  mix.addEventListener("keydown", e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), sniff()));
 
   // the tour: the phone turns from player to decks, then the camera visits each part
   const STOPS = [
