@@ -15,8 +15,10 @@ pub fn jolt() -> (f32, f32) {
     (0.0, 0.0)
 }
 
+#[cfg(target_os = "android")]
+pub use phone::stirred;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub use phone::{jolt, lean, stirred};
+pub use phone::{jolt, lean};
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod phone {
@@ -52,6 +54,7 @@ mod phone {
     }
 
     /// Whether a jolt hard enough to stir the bubbles waits, for a still screen to wake to.
+    #[cfg(target_os = "android")]
     pub fn stirred() -> bool {
         JOLT.iter().any(|j| f32::from_bits(j.load(Ordering::Relaxed)).abs() > 0.12)
     }

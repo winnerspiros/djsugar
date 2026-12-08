@@ -46,9 +46,9 @@ objc2-media-player = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2-core-motion = { version = "0.3", default-features = false, features = ["std", "CMAccelerometer", "CMMotionManager"] }
+objc2-core-motion = { version = "0.3", default-features = false, features = ["std", "CMAccelerometer", "CMLogItem", "CMMotionManager"] }
 wry = { version = "0.58", default-features = false }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIPasteboard", "UIResponder"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIApplication", "UIPasteboard", "UIResponder"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }

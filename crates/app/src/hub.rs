@@ -1376,22 +1376,6 @@ fn image_side(bytes: &[u8]) -> u32 {
     djsugar_engine::cover::side(bytes).unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{RECENT, remembered};
-
-    #[test]
-    fn a_search_moves_to_the_front_once_and_the_oldest_falls_off() {
-        let kept = remembered(&["house".into(), "Techno".into()], "techno");
-        assert_eq!(kept, ["techno", "house"]);
-        let many: Vec<String> = (0..RECENT).map(|n| n.to_string()).collect();
-        let kept = remembered(&many, "new");
-        assert_eq!(kept.len(), RECENT);
-        assert_eq!(kept[0], "new");
-        assert!(!kept.contains(&(RECENT - 1).to_string()));
-    }
-}
-
 /// Spotify's sign-in page. On a phone it is shown over the app, which reads the way back to the app from it:
 /// in the browser the app may be closed by the system before the page sends it back, and the sign-in is lost.
 #[cfg(target_os = "android")]
@@ -1427,4 +1411,20 @@ fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path)
         sv.name().to_ascii_lowercase().replace(' ', ""),
         hit.id
     )));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RECENT, remembered};
+
+    #[test]
+    fn a_search_moves_to_the_front_once_and_the_oldest_falls_off() {
+        let kept = remembered(&["house".into(), "Techno".into()], "techno");
+        assert_eq!(kept, ["techno", "house"]);
+        let many: Vec<String> = (0..RECENT).map(|n| n.to_string()).collect();
+        let kept = remembered(&many, "new");
+        assert_eq!(kept.len(), RECENT);
+        assert_eq!(kept[0], "new");
+        assert!(!kept.contains(&(RECENT - 1).to_string()));
+    }
 }
