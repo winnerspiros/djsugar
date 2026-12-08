@@ -493,7 +493,7 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
   // the beat: the same song, split into four stems by the kind of model the app uses
   let ac, master, duck, stems, srcs = [], SB, playing = false;
   const cols = ["#b18cff", "#ffd23f", "#3ad4f0", "#ff2e93"];
-  const SONG = ["baby", "anonymous"][Math.random() * 2 | 0];
+  const SONG = ["baby", "anonymous", "xana"][Math.random() * 3 | 0];
   const load = url => fetch(url).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b));
 
   const init = () => {
