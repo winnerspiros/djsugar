@@ -41,8 +41,8 @@ pub struct Stretch {
     fresh: bool,
     transpose: f32,
     mag: Vec<f32>,
-    freq: Vec<f32>,
-    src_phase: Vec<f32>,
+    /// The output phases the block before left, as turns.
+    src: Vec<Complex32>,
     out_mag: Vec<f32>,
     peaks: Vec<usize>,
     job: Option<Job>,
@@ -54,10 +54,10 @@ pub struct Stretch {
 }
 
 struct Channel {
-    /// Phases of the last analysed frame.
-    phase: Vec<f32>,
-    /// Phases of the last synthesised frame.
-    out_phase: Vec<f32>,
+    /// The last analysed frame: its phases are its turns.
+    prev: Vec<Complex32>,
+    /// The phases of the last synthesised frame, as turns: a bin's angle is what counts, not its size.
+    out: Vec<Complex32>,
     /// Magnitudes of the last analysed frame.
     mag: Vec<f32>,
     /// The block in hand, as a spectrum and then resynthesised.
@@ -111,8 +111,8 @@ impl Stretch {
             taken: 0,
             state: (0..channels)
                 .map(|_| Channel {
-                    phase: vec![0.0; bins],
-                    out_phase: vec![0.0; bins],
+                    prev: vec![Complex32::default(); bins],
+                    out: vec![Complex32::new(1.0, 0.0); bins],
                     mag: vec![0.0; bins],
                     spec: vec![Complex32::default(); bins],
                     pending: vec![0.0; block],
@@ -122,8 +122,7 @@ impl Stretch {
             fresh: true,
             transpose: 1.0,
             mag: vec![0.0; bins],
-            freq: vec![0.0; bins],
-            src_phase: vec![0.0; bins],
+            src: vec![Complex32::default(); bins],
             out_mag: vec![0.0; bins],
             peaks: Vec::with_capacity(bins),
             job: None,
@@ -348,21 +347,13 @@ impl Stretch {
         let bin_step = TAU / block as f32;
         if !reuse {
             self.analyse(c, end - hop);
-            for (p, x) in self.state[c].phase.iter_mut().zip(&self.spectrum) {
-                *p = x.arg();
-            }
+            self.state[c].prev.copy_from_slice(&self.spectrum);
         }
         self.analyse(c, end);
         let st = &mut self.state[c];
         self.analysed.copy_from_slice(&self.spectrum);
-        for k in 0..bins {
-            let x = self.spectrum[k];
-            let phase = x.arg();
-            self.mag[k] = x.norm();
-            let expected = k as f32 * bin_step * hop as f32;
-            let dev = wrap(phase - st.phase[k] - expected);
-            self.freq[k] = k as f32 * bin_step + dev / hop as f32;
-            st.phase[k] = phase;
+        for (m, x) in self.mag.iter_mut().zip(&self.analysed) {
+            *m = (x.re * x.re + x.im * x.im).sqrt();
         }
 
         // A sharp rise in level is an onset: phases restart from the
@@ -374,45 +365,12 @@ impl Stretch {
             *prev = *m;
         }
         let onset = self.fresh || rise > ONSET_RISE * total;
-
-        self.peaks.clear();
-        let m = &self.mag;
-        for k in 2..bins.saturating_sub(2) {
-            if m[k] > m[k - 1] && m[k] >= m[k + 1] && m[k] > m[k - 2] && m[k] >= m[k + 2] {
-                self.peaks.push(k);
-            }
-        }
-
-        // Each peak moves to its new frequency with the bins around it
-        // (out to halfway to the next peak) moving rigidly alongside,
-        // their phases kept relative to the peak's.
-        self.src_phase.copy_from_slice(&st.out_phase);
-        self.out_mag.fill(0.0);
-        let out = &mut st.out_phase;
-        for (n, &p) in self.peaks.iter().enumerate() {
-            let q = (p as f32 * t).round() as usize;
-            if q >= bins {
-                break;
-            }
-            let lo = if n == 0 { 0 } else { (self.peaks[n - 1] + p).div_ceil(2) };
-            let hi = self.peaks.get(n + 1).map_or(bins, |&next| (p + next).div_ceil(2));
-            let peak_phase = if onset { st.phase[p] } else { wrap(self.src_phase[q] + self.freq[p] * t * hop as f32) };
-            for k in lo..hi {
-                let Some(j) = (k + q).checked_sub(p).filter(|&j| j < bins) else {
-                    continue;
-                };
-                if self.mag[k] > self.out_mag[j] {
-                    self.out_mag[j] = self.mag[k];
-                    out[j] = peak_phase + st.phase[k] - st.phase[p];
-                }
-            }
-        }
+        let x = &self.analysed;
 
         if onset && t != 1.0 {
             // At an onset the frame is resampled whole about its centre
             // instead, which keeps the attack tight rather than spread
             // over the block. Odd bins carry the half-block shift.
-            let x = &self.analysed;
             let centred = |k: usize| if k.is_multiple_of(2) { x[k] } else { -x[k] };
             for j in 0..bins {
                 let src = j as f32 / t;
@@ -425,14 +383,52 @@ impl Stretch {
                 };
                 let y = if j.is_multiple_of(2) { y } else { -y };
                 self.spectrum[j] = y;
-                out[j] = y.arg();
+                st.out[j] = y;
             }
         } else {
-            for j in 0..bins {
-                self.spectrum[j] = Complex32::from_polar(self.out_mag[j], out[j]);
+            self.peaks.clear();
+            let m = &self.mag;
+            for k in 2..bins.saturating_sub(2) {
+                if m[k] > m[k - 1] && m[k] >= m[k + 1] && m[k] > m[k - 2] && m[k] >= m[k + 2] {
+                    self.peaks.push(k);
+                }
+            }
+            // Each peak moves to its new frequency with the bins out to halfway to the next peak moving rigidly
+            // alongside, their phases kept relative to the peak's: each is turned by the peak's own turn.
+            self.src.copy_from_slice(&st.out);
+            self.out_mag.fill(0.0);
+            self.spectrum.fill(Complex32::default());
+            for (n, &p) in self.peaks.iter().enumerate() {
+                let q = (p as f32 * t).round() as usize;
+                if q >= bins {
+                    break;
+                }
+                let lo = if n == 0 { 0 } else { (self.peaks[n - 1] + p).div_ceil(2) };
+                let hi = self.peaks.get(n + 1).map_or(bins, |&next| (p + next).div_ceil(2));
+                let turn = if onset {
+                    Complex32::new(1.0, 0.0)
+                } else {
+                    let expected = p as f32 * bin_step * hop as f32;
+                    let dev = wrap((x[p] * st.prev[p].conj()).arg() - expected);
+                    let freq = p as f32 * bin_step + dev / hop as f32;
+                    let to = self.src[q].arg() + freq * t * hop as f32;
+                    Complex32::from_polar(1.0 / m[p], to) * x[p].conj()
+                };
+                for k in lo..hi {
+                    let Some(j) = (k + q).checked_sub(p).filter(|&j| j < bins) else {
+                        continue;
+                    };
+                    if m[k] > self.out_mag[j] {
+                        self.out_mag[j] = m[k];
+                        let y = x[k] * turn;
+                        self.spectrum[j] = y;
+                        st.out[j] = y;
+                    }
+                }
             }
         }
-        self.state[c].spec.copy_from_slice(&self.spectrum);
+        st.prev.copy_from_slice(x);
+        st.spec.copy_from_slice(&self.spectrum);
     }
 
     fn synth_channel(&mut self, c: usize) {
