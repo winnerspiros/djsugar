@@ -122,6 +122,48 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 14px 26px; }
 footer a { text-decoration: none; }
 footer a:hover { color: var(--ink); }
 
+/* hero record: drag it to scratch */
+.vinyl { position: absolute; right: max(20px, calc(50% - 580px)); top: 50%; width: min(42vw, 540px); aspect-ratio: 1; translate: 0 -54%; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; z-index: 1; }
+.vinyl:active { cursor: grabbing; }
+.disc, .sheen { position: absolute; inset: 0; border-radius: 50%; }
+.disc { background: radial-gradient(circle, #0000 0 33%, #0b0b0d 33% 35%, #0000 35%), repeating-radial-gradient(circle, #101012 0 1.5px, #19181c 1.5px 3px); box-shadow: 0 40px 100px -30px #000, 0 0 0 1px #2a2730; }
+.disc img { position: absolute; inset: 32%; width: 36%; height: 36%; border-radius: 50%; object-fit: cover; }
+.disc::after { content: ""; position: absolute; left: 50%; top: 50%; width: 3%; height: 3%; translate: -50% -50%; border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 2px #2a2730; }
+.sheen { background: conic-gradient(from 30deg, #0000, #ffffff12 8%, #0000 18%, #0000 50%, #ffffff0d 58%, #0000 68%); pointer-events: none; }
+.vinyl .hint { position: absolute; left: 50%; bottom: -34px; translate: -50% 0; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); white-space: nowrap; transition: opacity .4s; }
+.vinyl.used .hint { opacity: 0; }
+
+/* Sniff it. arrives on its own: outlined letters fall in, then a light sweeps through */
+.sniff { display: inline-block; padding-bottom: .08em; animation: hue 8s 3.4s linear infinite; }
+.sniff span { color: transparent; background: linear-gradient(90deg, var(--yellow), var(--pink), #b18cff, #3ad4f0) calc(var(--i) * 12.5%) 0 / 900% 100%; -webkit-background-clip: text; background-clip: text; }
+@keyframes hue { to { filter: hue-rotate(360deg); } }
+.sniff span { display: inline-block; opacity: 0; animation: fall .8s calc(2.4s + var(--i) * 70ms) cubic-bezier(.3,1.5,.5,1) forwards; }
+@keyframes fall { from { opacity: 0; transform: translateY(-.9em) rotate(calc(var(--i) * 7deg - 30deg)); filter: blur(10px); } to { opacity: 1; transform: none; filter: none; } }
+@media (prefers-reduced-motion: reduce) { .sniff span { animation: none; opacity: 1; } .sniff { animation: none; } }
+
+/* scroll playhead */
+.playhead { position: fixed; left: 0; top: 0; z-index: 11; height: 2px; width: 100%; background: var(--pink); transform-origin: left; transform: scaleX(var(--p, 0)); pointer-events: none; }
+
+/* stems you can play */
+.stems { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
+.stems .grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: clamp(30px, 5vw, 70px); align-items: center; }
+.play { margin-top: 28px; }
+.rack { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: clamp(14px, 2.4vw, 22px); }
+.rack canvas { width: 100%; height: 220px; display: block; }
+.pads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+.pads button { all: unset; box-sizing: border-box; cursor: pointer; text-align: center; padding: 18px 4px; border-radius: 12px; font-size: 12px; font-weight: 850; letter-spacing: .1em; color: #111; background: var(--c); transition: transform .12s, filter .25s, box-shadow .25s; box-shadow: 0 0 0 0 var(--c); }
+.pads button:active { transform: scale(.95); }
+.pads button[aria-pressed="false"] { filter: grayscale(1) brightness(.4); }
+.pads button.hit { box-shadow: 0 0 26px -2px var(--c); }
+.pads button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+@media (max-width: 860px) {
+  .stems .grid { grid-template-columns: 1fr; }
+  .vinyl { left: 50%; right: auto; top: 84px; width: min(62vw, 32svh); translate: -50% 0; }
+  .vinyl .hint { bottom: -26px; }
+  h1 { font-size: min(19vw, 9svh); }
+  .rack canvas { height: 170px; }
+}
+
 .reveal { opacity: 0; transform: translateY(30px); transition: opacity .8s, transform .9s var(--ease); }
 .reveal.in { opacity: 1; transform: none; }
 body.go h1 .w { animation: word .9s var(--ease) both; }
@@ -142,12 +184,14 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
 </style>
 </head>
 <body>
+<div class="playhead" id="ph"></div>
 <header id="top">
   <div class="wrap">
     <a class="brand" href="#"><img src="img/logo.svg" alt="">DJ Sugar</a>
     <nav>
       <a href="#turn">Tour</a>
       <a href="#listen">Listen</a>
+      <a href="#stems">Stems</a>
       <a href="#download" class="cta">Download</a>
     </nav>
   </div>
@@ -156,8 +200,13 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
 <main>
   <section class="hero">
     <div class="art" aria-hidden="true"></div>
+    <div class="vinyl" id="vinyl" aria-label="A record you can drag to scratch">
+      <div class="disc" id="disc"><img src="img/baby-label.webp" width="420" height="420" alt="" draggable="false"></div>
+      <div class="sheen"></div>
+      <span class="hint">Drag to scratch</span>
+    </div>
     <div class="wrap">
-      <h1><span class="w">Play&nbsp;it.</span><br><em class="w" id="mix" role="button" tabindex="0" style="cursor:pointer">Mix&nbsp;it.</em></h1>
+      <h1><span class="w">Play&nbsp;it.</span><br><em class="w">Mix&nbsp;it.</em><br><span class="sniff" aria-label="Sniff it."><span style="--i:0">S</span><span style="--i:1">n</span><span style="--i:2">i</span><span style="--i:3">f</span><span style="--i:4">f</span><span style="--i:5">&nbsp;</span><span style="--i:6">i</span><span style="--i:7">t</span><span style="--i:8">.</span></span></h1>
       <div class="row">
         <p class="sub">A music player that turns into a DJ app. Hold your phone upright to listen, turn it sideways to mix.</p>
         <a class="btn" id="hero-dl" href="#download">Download</a>
@@ -194,6 +243,26 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
         <img class="on" src="img/baby.webp" width="900" height="1930" alt="Now playing: Baby by Manos" loading="lazy">
         <img src="img/xana.webp" width="900" height="1930" alt="Synced lyrics: XANA by ZiZZi and Arab" loading="lazy">
         <img class="wide" src="img/huncho.webp" width="1800" height="839" alt="M Huncho's artist page beside ANONYMOUS playing" loading="lazy">
+      </div>
+    </div>
+  </section>
+
+  <section class="stems" id="stems">
+    <div class="wrap grid">
+      <div class="reveal">
+        <span class="label">Try it</span>
+        <h2>Pull a beat apart.</h2>
+        <p class="sub">This beat plays in four stems, like any track on a deck in DJ Sugar. Tap a pad to drop that part out, tap again to bring it back.</p>
+        <button class="btn play" id="play">Play the beat</button>
+      </div>
+      <div class="rack reveal">
+        <canvas id="lanes" aria-hidden="true"></canvas>
+        <div class="pads" id="pads">
+          <button aria-pressed="true" style="--c:#b18cff">DRUMS</button>
+          <button aria-pressed="true" style="--c:#ffd23f">BASS</button>
+          <button aria-pressed="true" style="--c:#3ad4f0">MELODY</button>
+          <button aria-pressed="true" style="--c:#ff2e93">VOCAL</button>
+        </div>
       </div>
     </div>
   </section>
@@ -328,10 +397,10 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
   document.querySelectorAll("h1 .w").forEach((w, i) => w.style.animationDelay = i * 140 + "ms");
   const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && (e.target.classList.add("in"), io.unobserve(e.target))), { threshold: .12 });
   document.querySelectorAll(".reveal").forEach(e => io.observe(e));
-  const head = $("top"), mix = $("mix");
-  const sniff = () => mix.textContent = mix.textContent.startsWith("Mix") ? "Sniff\u00a0it." : "Mix\u00a0it.";
-  mix.addEventListener("click", sniff);
-  mix.addEventListener("keydown", e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), sniff()));
+  const head = $("top");
+
+  const ph = $("ph");
+  addEventListener("scroll", () => ph.style.setProperty("--p", (scrollY / (document.documentElement.scrollHeight - innerHeight)).toFixed(4)), { passive: true });
 
   // the tour: the phone turns from player to decks, then the camera visits each part
   const STOPS = [
@@ -390,6 +459,114 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
   };
   btns.forEach((b, n) => b.addEventListener("click", () => pick(n)));
   new IntersectionObserver(([e]) => e.isIntersecting ? pick(on) : clearTimeout(timer)).observe(room);
+})();
+</script>
+
+<script>
+(() => {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches, $ = id => document.getElementById(id);
+
+  // one small synth: a 140 BPM trap beat in four stems (drums, 808, bells, vocal chop), made live in the browser
+  let ac, master, duck, stems, scratch, timer, next = 0, step = 0, playing = false;
+  const STEP = 60 / 140 / 4, cols = ["#b18cff", "#ffd23f", "#3ad4f0", "#ff2e93"];
+  const noise = () => { const b = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; };
+  let NOISE;
+  const env = (g, t, a, peak, dec) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + dec); };
+  const voice = (type, f, out, t, a, peak, dec) => { const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(f, t); o.connect(g).connect(out); env(g, t, a, peak, dec); o.start(t); o.stop(t + a + dec + .05); return o; };
+  const hiss = (out, t, hp, peak, dec, bp) => { const n = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); n.buffer = NOISE; f.type = bp ? "bandpass" : "highpass"; f.frequency.value = hp; n.connect(f).connect(g).connect(out); env(g, t, .002, peak, dec); n.start(t, Math.random()); n.stop(t + dec + .05); };
+  const init = () => {
+    if (ac) return;
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    NOISE = noise();
+    const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
+    master = ac.createGain(); master.gain.value = .8; duck = ac.createGain();
+    duck.connect(master).connect(comp).connect(ac.destination);
+    stems = cols.map(() => { const g = ac.createGain(), an = ac.createAnalyser(); an.fftSize = 512; g.connect(an); g.connect(duck); return { g, an, buf: new Float32Array(512), hist: [] }; });
+    const n = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    n.buffer = NOISE; n.loop = true; f.type = "bandpass"; f.Q.value = 3; g.gain.value = 0;
+    n.connect(f).connect(g).connect(master); n.start();
+    scratch = { f, g };
+  };
+  const A = [55, 55, 55, 43.65], MEL = [[440, 523.25, 659.25, 783.99], [349.23, 440, 523.25, 659.25]];
+  const play = (s, t) => {
+    const bar = (s >> 4) & 1, i = s & 15, [D, B, M, V] = stems.map(x => x.g);
+    if ((bar ? [0, 7, 10] : [0, 10]).includes(i)) { const o = voice("sine", 160, D, t, .002, 1, .32); o.frequency.exponentialRampToValueAtTime(42, t + .11); }
+    if (i === 8) { hiss(D, t, 1800, .55, .17); voice("triangle", 190, D, t, .001, .35, .09); }
+    if (i % 2 === 0 || (bar && i >= 12)) hiss(D, t, 8000, i % 4 ? .12 : .2, .035);
+    if ((bar ? [0, 7, 10] : [0, 10]).includes(i)) { const o = voice("sine", A[bar * 2 + (i > 6)], B, t, .005, .9, bar && i === 10 ? .5 : .85); if (bar && i === 10) o.frequency.exponentialRampToValueAtTime(41.2, t + .3); }
+    if (i % 2 === 0) { const f = MEL[bar][(i / 2) % 4]; voice("sine", f, M, t, .004, .16, .55); voice("sine", f * 2.005, M, t, .002, .05, .25); }
+    if (!bar && [4, 6, 12].includes(i) || bar && [3, 4].includes(i)) {
+      const o = ac.createOscillator(), g = ac.createGain(), f1 = ac.createBiquadFilter(), f2 = ac.createBiquadFilter();
+      o.type = "sawtooth"; o.frequency.setValueAtTime(i === 12 ? 587.33 : 659.25, t); o.frequency.exponentialRampToValueAtTime(i === 12 ? 523.25 : 622.25, t + .2);
+      f1.type = f2.type = "bandpass"; f1.frequency.value = 800; f2.frequency.value = 1150; f1.Q.value = f2.Q.value = 9;
+      o.connect(f1).connect(g); o.connect(f2).connect(g); g.connect(V); env(g, t, .02, .55, .24); o.start(t); o.stop(t + .3);
+    }
+  };
+  const tick = () => { while (next < ac.currentTime + .12) { play(step, next); hit(step, next); step = (step + 1) % 32; next += STEP; } };
+  const pads = [...$("pads").children], btn = $("play");
+  const hit = (s, t) => { const i = s & 15, bar = (s >> 4) & 1, on = [i % 2 === 0 || i === 8, (bar ? [0, 7, 10] : [0, 10]).includes(i), i % 2 === 0, !bar && [4, 6, 12].includes(i) || bar && [3, 4].includes(i)];
+    setTimeout(() => on.forEach((x, k) => x && pads[k].getAttribute("aria-pressed") === "true" && (pads[k].classList.add("hit"), setTimeout(() => pads[k].classList.remove("hit"), 90))), Math.max(0, (t - ac.currentTime) * 1000)); };
+  btn.addEventListener("click", () => {
+    init(); ac.resume();
+    playing = !playing;
+    if (playing) { next = ac.currentTime + .05; step = 0; timer = setInterval(tick, 25); tick(); }
+    else clearInterval(timer);
+    btn.textContent = playing ? "Stop" : "Play the beat";
+  });
+  pads.forEach((p, k) => p.addEventListener("click", () => {
+    const on = p.getAttribute("aria-pressed") !== "true";
+    p.setAttribute("aria-pressed", on);
+    if (ac) stems[k].g.gain.setTargetAtTime(on ? 1 : 0, ac.currentTime, .015);
+  }));
+  new IntersectionObserver(([e]) => { if (!e.isIntersecting && playing) btn.click(); }).observe($("stems"));
+
+  // four stem lanes, scrolling like waveforms on a deck
+  const cv = $("lanes"), cx = cv.getContext("2d");
+  let W, H, dpr;
+  const fit = () => { dpr = Math.min(2, devicePixelRatio || 1); W = cv.clientWidth; H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr; };
+  fit(); addEventListener("resize", fit);
+  const N = 90, idle = cols.map(() => []);
+  const lanes = () => {
+    cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
+    const lh = H / 4, bw = W / N;
+    cols.forEach((c, k) => {
+      let lvl = 0;
+      if (stems && playing) { const s = stems[k]; s.an.getFloatTimeDomainData(s.buf); for (const v of s.buf) lvl = Math.max(lvl, Math.abs(v)); }
+      const h = stems ? stems[k].hist : idle[k];
+      h.push(Math.min(1, lvl * 1.6)); if (h.length > N) h.shift();
+      const y = lh * k + lh / 2;
+      cx.fillStyle = "#ffffff10"; cx.fillRect(0, y, W, 1);
+      cx.fillStyle = c;
+      h.forEach((v, i) => { const a = Math.max(.5, v * lh * .42); cx.globalAlpha = .35 + .65 * (i / N); cx.fillRect(i * bw, y - a, Math.max(1, bw - 1.5), a * 2); });
+      cx.globalAlpha = 1;
+    });
+    cx.fillStyle = "#fff"; cx.fillRect(W - 2, 0, 2, H);
+    requestAnimationFrame(lanes);
+  };
+  requestAnimationFrame(lanes);
+
+  // the record: spins at 33, follows your hand, and scratches when the beat is on
+  const vin = $("vinyl"), disc = $("disc");
+  let ang = 0, vel = 0, drag = null, last = performance.now();
+  const target = still ? 0 : 200;
+  const angleOf = e => { const r = vin.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) * 57.2958; };
+  vin.addEventListener("pointerdown", e => { vin.setPointerCapture(e.pointerId); drag = { a: angleOf(e), t: performance.now() }; vin.classList.add("used"); if (playing) duck.gain.setTargetAtTime(.25, ac.currentTime, .02); });
+  vin.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const a = angleOf(e), now = performance.now(), dt = Math.max(8, now - drag.t);
+    let d = a - drag.a; d -= Math.round(d / 360) * 360;
+    ang += d; vel = vel * .5 + (d / dt * 1000) * .5; drag.a = a; drag.t = now;
+    if (ac) { const sp = Math.min(1, Math.abs(vel) / 1400); scratch.f.frequency.setTargetAtTime(250 + sp * 2600, ac.currentTime, .01); scratch.g.gain.setTargetAtTime(playing ? sp * .5 : 0, ac.currentTime, .01); }
+  });
+  const up = () => { if (!drag) return; drag = null; if (ac) { scratch.g.gain.setTargetAtTime(0, ac.currentTime, .03); duck.gain.setTargetAtTime(1, ac.currentTime, .05); } };
+  vin.addEventListener("pointerup", up); vin.addEventListener("pointercancel", up);
+  const spin = now => {
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    if (!drag) { vel += (target - vel) * Math.min(1, dt * 2.2); ang += vel * dt; if (ac) scratch.g.gain.setTargetAtTime(0, ac.currentTime, .03); }
+    disc.style.transform = `rotate(${ang}deg)`;
+    requestAnimationFrame(spin);
+  };
+  requestAnimationFrame(spin);
 })();
 </script>
 </body>
