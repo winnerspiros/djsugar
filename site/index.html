@@ -114,6 +114,21 @@ h1 em { font-style: normal; color: var(--pink); }
 .files .empty { padding: 16px 8px; color: var(--muted); font-size: 14px; }
 .card .foot { margin-top: auto; padding-top: 16px; font-size: 13px; color: var(--muted); }
 
+/* contributors: faces float like bubbles, the lead in the middle */
+.crew { padding: clamp(70px, 10vh, 120px) 0; border-top: 1px solid var(--line); overflow: hidden; }
+.faces { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-top: 40px; }
+.faces a { position: relative; width: 56px; height: 56px; border-radius: 50%; overflow: hidden; box-shadow: 0 0 0 2px var(--line); transition: transform .3s var(--ease), box-shadow .3s; animation: bob 5s calc(var(--d) * -1s) ease-in-out infinite; }
+.faces a:hover, .faces a:focus-visible { transform: scale(1.25); box-shadow: 0 0 0 3px var(--pink), 0 0 30px #ff2e9366; z-index: 1; outline: none; }
+.faces a.lead { width: 110px; height: 110px; margin: 0 calc(50% - 55px); box-shadow: 0 0 0 3px var(--pink), 0 0 40px #ff2e9355; }
+.faces img { width: 100%; height: 100%; object-fit: cover; }
+.faces a::after { content: attr(data-n); position: absolute; left: 50%; bottom: -26px; translate: -50% 0; font-size: 12px; white-space: nowrap; color: var(--muted); opacity: 0; transition: opacity .2s; }
+.faces a:hover::after { opacity: 1; }
+.faces .lead-name { flex-basis: 100%; text-align: center; margin: 4px 0 18px; font-weight: 800; }
+.faces .lead-name span { display: block; color: var(--muted); font-weight: 500; font-size: 14px; }
+@keyframes bob { 50% { translate: 0 -8px; } }
+@media (max-width: 600px) { .faces { gap: 10px; } .faces a { width: 44px; height: 44px; } .faces a.lead { width: 92px; height: 92px; margin: 0 calc(50% - 46px); } }
+@media (prefers-reduced-motion: reduce) { .faces a { animation: none; } }
+
 footer { border-top: 1px solid var(--line); padding: 32px 0 calc(40px + env(safe-area-inset-bottom)); color: var(--muted); font-size: 14px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 14px 26px; }
 footer a { text-decoration: none; }
@@ -189,6 +204,7 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
     <nav>
       <a href="#turn">Tour</a>
       <a href="#listen">Listen</a>
+      <a href="#crew">Crew</a>
       <a href="#stems">Stems</a>
       <a href="#download" class="cta">Download</a>
     </nav>
@@ -275,6 +291,17 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
         <div><dt>Your controller</dt><dd>MIDI and HID controllers, mapped and ready.</dd></div>
       </dl>
       <div class="marquee" aria-label="Music sources"><div><span>YouTube</span><span>SoundCloud</span><span>Spotify</span><span>Apple Music</span><span>Deezer</span><span>TIDAL</span><span>Beatport</span><span>Amazon Music</span><span>Audiomack</span><span>VK Music</span><span>Your files</span><span>YouTube</span><span>SoundCloud</span><span>Spotify</span><span>Apple Music</span><span>Deezer</span><span>TIDAL</span><span>Beatport</span><span>Amazon Music</span><span>Audiomack</span><span>VK Music</span><span>Your files</span></div></div>
+    </div>
+  </section>
+
+  <section class="crew" id="crew">
+    <div class="wrap">
+      <div class="reveal" style="text-align:center">
+        <span class="label">Contributors</span>
+        <h2>Made by people who play.</h2>
+        <p class="sub" style="margin-inline:auto">DJ Sugar is led by winnerspiros. Classic stands on Mixxx and everyone who built it.</p>
+      </div>
+      <div class="faces" id="faces"></div>
     </div>
   </section>
 
@@ -463,18 +490,11 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
 (() => {
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches, $ = id => document.getElementById(id);
 
-  // the beat is Baby itself, split into four real stems by the same kind of model the app uses, then bent out of shape live
-  let ac, master, duck, stems, warp, srcs = [], SB, playing = false;
-  const cols = ["#b18cff", "#ffd23f", "#3ad4f0", "#ff2e93"], RATE = 1;
+  // the beat: the same song, split into four stems by the kind of model the app uses
+  let ac, master, duck, stems, srcs = [], SB, playing = false;
+  const cols = ["#b18cff", "#ffd23f", "#3ad4f0", "#ff2e93"];
   const SONG = ["baby", "anonymous"][Math.random() * 2 | 0];
   const load = url => fetch(url).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b));
-  const shaper = f => { const w = ac.createWaveShaper(), c = new Float32Array(2048); for (let i = 0; i < 2048; i++) c[i] = f(i / 1024 - 1); w.curve = c; return w; };
-  const lfo = (hz, depth, param) => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = hz; g.gain.value = depth; o.connect(g).connect(param); o.start(); };
-  const ring = (hz, mix) => { const i = ac.createGain(), m = ac.createGain(), d = ac.createGain(), w = ac.createGain(), o = ac.createGain(), osc = ac.createOscillator();
-    m.gain.value = 0; osc.frequency.value = hz; osc.connect(m.gain); osc.start(); d.gain.value = 1 - mix; w.gain.value = mix;
-    i.connect(d).connect(o); i.connect(m).connect(w).connect(o); return [i, o]; };
-  const chain = (...n) => { for (let i = 1; i < n.length; i++) (n[i - 1][1] || n[i - 1]).connect(n[i][0] || n[i]); return [n[0][0] || n[0], n.at(-1)[1] || n.at(-1)]; };
-  const fx = [0, 0, 0, 0].map(() => () => { const g = ac.createGain(); return [g, g]; });   // the files already carry the warp
 
   const init = () => {
     if (ac) return;
@@ -482,23 +502,33 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
     const comp = ac.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 4;
     master = ac.createGain(); master.gain.value = .8; duck = ac.createGain();
     duck.connect(master).connect(comp).connect(ac.destination);
-    stems = cols.map((_, k) => { const g = ac.createGain(), an = ac.createAnalyser(), [fi, fo] = fx[k](); an.fftSize = 512; fo.connect(g); g.connect(an); g.connect(duck); return { fi, g, an, buf: new Float32Array(512), hist: [] }; });
-    // tape that is melting: a slow wow and a fast flutter bend the pitch of every stem together
-    warp = [[.23, .012], [6.5, .002]].map(([hz, d]) => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = hz; g.gain.value = d; o.connect(g); o.start(); return g; });
+    stems = cols.map(() => { const g = ac.createGain(), an = ac.createAnalyser(); an.fftSize = 512; g.connect(an); g.connect(duck); return { g, an, buf: new Float32Array(512), hist: [] }; });
   };
 
-  // the donut is a turntable: touch it and the song loops, and its speed follows the spin (33 rpm = normal)
-  let deck, DB;
+  // the donut is a turntable. it idles slowly and silently; spin it and the song plays at the speed you spin,
+  // backwards plays it backwards, a tap starts or stops it
+  let deck;
   const deckOn = () => {
     if (deck) return;
-    deck = { g: ac.createGain(), src: null };
-    deck.g.connect(master);
-    load(`img/${SONG}.m4a`).then(b => { DB = b; const s = ac.createBufferSource(); s.buffer = b; s.loop = true; s.connect(deck.g); s.start(); deck.src = s; });
+    deck = { g: ac.createGain(), src: null, dir: 1, pos: 0, fwd: null, rev: null };
+    deck.g.gain.value = 0; deck.g.connect(master);
+    load(`img/${SONG}.m4a`).then(b => {
+      const r = ac.createBuffer(b.numberOfChannels, b.length, b.sampleRate);
+      for (let c = 0; c < b.numberOfChannels; c++) r.getChannelData(c).set(b.getChannelData(c).slice().reverse());
+      deck.fwd = b; deck.rev = r;
+    });
+  };
+  const cue = dir => {                      // (re)start the loop facing the spin, at the same spot in the song
+    if (!deck.fwd) return;
+    if (deck.src) deck.src.stop();
+    const d = deck.fwd.duration, s = ac.createBufferSource();
+    s.buffer = dir > 0 ? deck.fwd : deck.rev; s.loop = true; s.connect(deck.g);
+    s.start(0, dir > 0 ? deck.pos : d - deck.pos); deck.src = s; deck.dir = dir;
   };
   const pads = [...$("pads").children], btn = $("play");
   const start = () => {
     const t = ac.currentTime + .05;
-    srcs = SB.map((b, k) => { const s = ac.createBufferSource(); s.buffer = b; s.loop = true; s.playbackRate.value = RATE; warp.forEach(w => w.connect(s.playbackRate)); s.connect(stems[k].fi); s.start(t); return s; });
+    srcs = SB.map((b, k) => { const s = ac.createBufferSource(); s.buffer = b; s.loop = true; s.connect(stems[k].g); s.start(t); return s; });
   };
   btn.addEventListener("click", () => {
     init(); ac.resume();
@@ -542,29 +572,64 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
   };
   requestAnimationFrame(lanes);
 
-  // the record: spins at 33, follows your hand, and scratches when the beat is on
-  const vin = $("vinyl"), disc = $("disc");
-  let ang = 0, vel = 0, drag = null, last = performance.now();
-  const target = 200;
+  // the record: turns slowly and silently until touched; a spin plays it at that speed (either way),
+  // a tap starts it at 33 or stops it dead, silent and still
+  const vin = $("vinyl"), disc = $("disc"), IDLE = 36, PLAY = 200;
+  let ang = 0, vel = IDLE, drag = null, on = false, touched = false, dir = 1, last = performance.now();
   const angleOf = e => { const r = vin.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) * 57.2958; };
-  vin.addEventListener("pointerdown", e => { init(); ac.resume(); deckOn(); vin.setPointerCapture(e.pointerId); vin.classList.add("live"); drag = { a: angleOf(e), t: performance.now() }; vin.classList.add("used"); if (playing) duck.gain.setTargetAtTime(.25, ac.currentTime, .02); });
+  vin.addEventListener("pointerdown", e => { init(); ac.resume(); deckOn(); vin.setPointerCapture(e.pointerId); drag = { a: angleOf(e), t: performance.now(), moved: 0 }; touched = true; });
   vin.addEventListener("pointermove", e => {
     if (!drag) return;
     const a = angleOf(e), now = performance.now(), dt = Math.max(8, now - drag.t);
     let d = a - drag.a; d -= Math.round(d / 360) * 360;
-    ang += d; vel = vel * .5 + (d / dt * 1000) * .5; drag.a = a; drag.t = now;
+    ang += d; vel = vel * .5 + (d / dt * 1000) * .5; drag.a = a; drag.t = now; drag.moved += Math.abs(d);
+    if (drag.moved > 6 && !on) { on = true; vin.classList.add("live"); }
   });
-  const up = () => { if (!drag) return; drag = null; vin.classList.remove("live"); if (ac) duck.gain.setTargetAtTime(1, ac.currentTime, .05); };
+  const up = () => {
+    if (!drag) return;
+    if (drag.moved <= 6) { on = !on; vin.classList.toggle("live", on); }   // a tap starts or stops
+    else if (Math.abs(vel) > 20) dir = Math.sign(vel);                       // a fling sets the direction it keeps
+    drag = null;
+  };
   vin.addEventListener("pointerup", up); vin.addEventListener("pointercancel", up);
   const spin = now => {
     const dt = Math.min(.05, (now - last) / 1000); last = now;
-    if (!drag) { vel += (target - vel) * Math.min(1, dt * 2.2); ang += vel * dt; }
-    if (deck && deck.src) { deck.src.playbackRate.setTargetAtTime(Math.min(3, Math.max(.05, Math.abs(vel) / target)), ac.currentTime, .03); deck.g.gain.setTargetAtTime(Math.abs(vel) < 10 ? 0 : playing ? .25 : 1, ac.currentTime, .05); }
-    vin.style.setProperty("--hue", Math.max(-90, Math.min(90, (vel - 200) / 12)) + "deg");
+    if (!drag) { const goal = on ? PLAY * dir : touched ? 0 : IDLE; vel += (goal - vel) * Math.min(1, dt * (on ? 2.2 : 1.2)); ang += vel * dt; }
+    if (deck && deck.fwd) {
+      const d = deck.fwd.duration, rate = Math.abs(vel) / PLAY, sgn = vel < 0 ? -1 : 1;
+      deck.pos = ((deck.pos + vel / PLAY * dt) % d + d) % d;
+      if (on && (!deck.src || sgn !== deck.dir)) cue(sgn);
+      if (deck.src) deck.src.playbackRate.setTargetAtTime(Math.min(3, Math.max(.05, rate)), ac.currentTime, .03);
+      deck.g.gain.setTargetAtTime(!on || playing || rate < .06 ? 0 : 1, ac.currentTime, .06);
+    }
     disc.style.transform = `rotate(${ang}deg)`;
     requestAnimationFrame(spin);
   };
   requestAnimationFrame(spin);
+})();
+</script>
+
+<script>
+(() => {
+  // contributors, live from GitHub: the lead first and large, then everyone by commits
+  const box = document.getElementById("faces"), LEAD = "winnerspiros";
+  fetch("https://api.github.com/repos/winnerspiros/djsugar/contributors?per_page=100")
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(list => {
+      list = list.filter(u => u.type === "User" && !/bot$/i.test(u.login));
+      list.sort((a, b) => (b.login === LEAD) - (a.login === LEAD) || b.contributions - a.contributions);
+      const shown = list.slice(0, 41);
+      box.innerHTML = "";
+      shown.forEach((u, i) => {
+        const a = document.createElement("a"), img = document.createElement("img"), big = u.login === LEAD;
+        a.href = u.html_url; a.dataset.n = u.login; a.title = `${u.login}, ${u.contributions} commits`; a.style.setProperty("--d", (i * .37) % 5);
+        if (big) a.className = "lead";
+        img.src = u.avatar_url + "&s=" + (big ? 220 : 112); img.alt = u.login; img.loading = "lazy"; img.width = img.height = big ? 110 : 56;
+        a.append(img); box.append(a);
+        if (big) { const n = document.createElement("div"); n.className = "lead-name"; n.innerHTML = `${LEAD}<span>Creator of DJ Sugar</span>`; box.append(n); }
+      });
+    })
+    .catch(() => box.textContent = "");
 })();
 </script>
 </body>
