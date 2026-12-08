@@ -200,6 +200,16 @@ pub fn names(artist: &str, title: &str) -> Vec<(String, String)> {
         }
     }
     out.push((a.clone(), t.clone()));
+    // Sites file a song shared by several artists under the first of them.
+    let low = a.to_lowercase();
+    let lead = [" & ", ", ", " x ", " and ", " feat. ", " feat ", " ft. ", " with "]
+        .iter()
+        .filter_map(|m| low.find(m))
+        .min()
+        .filter(|&n| n > 0 && low.len() == a.len());
+    if let Some(n) = lead {
+        out.push((a[..n].trim().to_string(), t.clone()));
+    }
     out.push((artist.trim().to_string(), title.trim().to_string()));
     // Greek names are kept in Latin letters by some.
     let latin = (latin(&out[0].0), latin(&out[0].1));
@@ -826,6 +836,9 @@ mod tests {
         assert!(n.contains(&(String::new(), "Dua Lipa - Levitating".to_string())));
         let n = names("Daft Punk - Topic", "One More Time (Club Mix) ft. Romanthony");
         assert_eq!(n[0], ("Daft Punk".to_string(), "One More Time (Club Mix)".to_string()));
+        let n = names("Justice & Grand Theft Auto VI", "Speedboat Sunset [From GTAVI: Original Score]");
+        assert_eq!(n[0], ("Justice & Grand Theft Auto VI".into(), "Speedboat Sunset".into()));
+        assert_eq!(n[1], ("Justice".into(), "Speedboat Sunset".into()));
         let n = names("A", "Song");
         assert_eq!(n, [("A".to_string(), "Song".to_string()), (String::new(), "Song".to_string())]);
     }
