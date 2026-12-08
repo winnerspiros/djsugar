@@ -1,8 +1,5 @@
-//! A service's own sign-in page in a window, as the phone shows it over the app. Once the service's sign-in
-//! cookie is set, all its cookies are written to the file the app waits for and the window closes; closed
-//! early, the file is written empty.
-//!
-//! Usage: djsugar-signin URL HOST COOKIE WIDE OUT
+//! A service's sign-in page in a window: once its sign-in cookie is set, its cookies go to the file the app
+//! waits for and the window closes; closed early, the file is written empty. Run as: URL HOST COOKIE WIDE OUT.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
