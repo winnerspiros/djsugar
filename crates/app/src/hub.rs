@@ -245,6 +245,10 @@ impl Clients {
                 Err(e) => Err(e),
             },
             Service::Tidal if listed => self.tidal.list(q, more).map(|(hits, more)| Page { hits, more }),
+            // Signed in and asked by name: TIDAL's own search, whose rows can play its own sound.
+            Service::Tidal if self.tidal.signed_in() => {
+                self.tidal.search(q, more).map(|(hits, more)| Page { hits, more })
+            }
             Service::Beatport if listed => self.beatport.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Vk if listed => self.vk.list(q, more).map(|(hits, more)| Page { hits, more }),
             Service::Audiomack if listed => self.audiomack.list(q, more).map(|(hits, more)| Page { hits, more }),
@@ -274,7 +278,7 @@ impl Clients {
             Service::AmazonMusic => {
                 catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })
             }
-            // Searched by name in Deezer's catalogue: the tracks are the same, and the sound is the match anyway.
+            // Signed out, searched by name in Deezer's catalogue: the tracks are the same, and the sound is the match anyway.
             Service::Tidal | Service::Beatport => {
                 catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })
             }
@@ -416,6 +420,19 @@ impl Clients {
                     ),
                 }
             }
+            // Signed in, TIDAL's own sound: the whole track its subscription streams, kept on disk;
+            // a track it would not stream to the account is the match, as signed out.
+            Service::Tidal if self.tidal.signed_in() => match self.tidal.fetch(id, dir, progress) {
+                Ok(file) => Ok(file),
+                Err(_) => crate::spotify::matched(
+                    &self.youtube,
+                    hit,
+                    dir,
+                    sv.name(),
+                    &|words| self.ytmusic.songs(words),
+                    progress,
+                ),
+            },
             // These name the track; the sound is its match on YouTube.
             Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => crate::spotify::matched(
                 &self.youtube,
