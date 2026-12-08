@@ -7,9 +7,10 @@
 <meta name="description" content="A music player that turns into a DJ app. Android, Linux, Windows and macOS.">
 <meta name="theme-color" content="#0e0c11">
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
-<link rel="preload" href="img/baby.webp" as="image">
+<link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://api.github.com">
 <style>
-@font-face { font-family: Inter; src: url("fonts/Inter.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: Inter; src: url("fonts/Inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 :root { --bg: #0e0c11; --panel: #17141b; --line: #26222c; --ink: #f6f3f7; --muted: #9d96a5; --pink: #ff2e93; --yellow: #ffd23f; --ease: cubic-bezier(.2,.7,.2,1); }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
@@ -231,7 +232,7 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
       <div class="glow"></div>
       <div class="dev" id="dev">
         <img class="up" src="img/baby.webp" width="900" height="1930" alt="Listen mode on a phone: Baby by Manos">
-        <img class="side" src="img/perform.webp" width="3088" height="1440" alt="Perform: two decks, mixer, streaming library and lyrics" loading="lazy">
+        <img class="side" src="img/perform.webp" width="1800" height="839" alt="Perform: two decks, mixer, streaming library and lyrics" loading="lazy">
       </div>
       <div class="say" id="say" aria-live="polite"></div>
       <div class="steps" id="steps"></div>
