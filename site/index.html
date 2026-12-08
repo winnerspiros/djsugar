@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DJ Sugar</title>
+<meta name="description" content="DJ software for Android, Linux, Windows and macOS. Four decks, stems, synced lyrics.">
+<meta name="theme-color" content="#121016">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<style>
+@font-face { font-family: "Inter"; src: url("fonts/Inter.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
+:root {
+  --bg: #121016; --panel: #1b1820; --line: #2c2833; --ink: #f4f1f6; --muted: #a39cab;
+  --pink: #ff2e93; --cyan: #3ad4f0; --yellow: #ffd23f;
+  --r: 10px;
+}
+* { box-sizing: border-box; }
+img { max-width: 100%; height: auto; }
+html { scroll-behavior: smooth; }
+body { margin: 0; overflow-x: clip; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { width: min(1180px, 100% - 40px); margin-inline: auto; }
+
+/* top bar, like the app's own */
+header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+header .wrap { display: flex; align-items: center; gap: 14px; height: 56px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -.01em; text-decoration: none; }
+.brand img { width: 26px; height: 26px; }
+nav { margin-left: auto; display: flex; gap: 6px; }
+nav a { text-decoration: none; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 8px 12px; border-radius: 6px; color: var(--muted); }
+nav a:hover, nav a:focus-visible { color: var(--ink); background: var(--panel); outline: none; }
+nav a.cta { background: var(--yellow); color: #17140a; }
+
+/* hero: one idea */
+.hero { position: relative; isolation: isolate; padding: 72px 0 40px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
+h1 { font-size: clamp(40px, 6vw, 76px); line-height: .98; letter-spacing: -.035em; margin: 0 0 20px; font-weight: 850; }
+h1 em { font-style: normal; color: var(--pink); }
+.lede { color: var(--muted); font-size: 19px; max-width: 34ch; margin: 0 0 28px; text-wrap: pretty; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.btn { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 20px; border-radius: 8px; font-weight: 750; text-decoration: none; border: 1px solid var(--line); background: var(--panel); }
+.btn:hover, .btn:focus-visible { border-color: var(--muted); outline: none; }
+.btn.primary { background: var(--pink); border-color: var(--pink); color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn small { font-weight: 500; opacity: .8; }
+.meta { margin-top: 14px; font-size: 13px; color: var(--muted); min-height: 1.4em; }
+.devices { position: relative; }
+.devices .desk { width: 100%; border-radius: var(--r); border: 1px solid var(--line); display: block; box-shadow: 0 30px 80px -30px #000; }
+.devices .phone { position: absolute; width: 27%; right: -4%; bottom: -14%; border-radius: 18px; border: 6px solid #0b0a0d; box-shadow: 0 20px 50px -10px #000; }
+
+/* live two-deck waveform, drawn in JS */
+.decks { position: relative; margin: 64px 0 80px; height: 168px; border: 1px solid var(--line); border-radius: var(--r); background: #0d0b10; overflow: hidden; }
+.decks canvas { width: 100%; height: 100%; display: block; }
+.decks .lyric { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-weight: 800; font-size: clamp(14px, 1.6vw, 18px); white-space: nowrap; pointer-events: none; background: #0d0b10e6; padding: 4px 12px; border-radius: 6px; color: #8d8696; }
+.decks .lyric b { color: var(--pink); }
+.decks .bpm { position: absolute; right: 14px; top: 10px; font-size: 12px; font-weight: 800; letter-spacing: .08em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.decks .bpm i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); margin-right: 6px; vertical-align: 1px; transition: opacity .08s; }
+
+/* scroll reveal */
+.reveal { opacity: 0; transform: translateY(28px); transition: opacity .7s ease, transform .7s cubic-bezier(.2,.7,.2,1); }
+.reveal.in { opacity: 1; transform: none; }
+h1 .w { display: inline-block; }
+body.go h1 .w { animation: up .8s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes up { from { opacity: 0; transform: translateY(.5em) rotate(2deg); } }
+.glow { position: absolute; inset: -20% -10% auto auto; width: 60vw; height: 60vw; max-width: 760px; max-height: 760px; background: radial-gradient(closest-side, #ff2e9333, transparent 70%); filter: blur(10px); z-index: -1; pointer-events: none; transform: scale(var(--pulse, 1)); transition: transform .12s ease-out; }
+.pad { transition: transform .08s, box-shadow .08s, filter .2s; }
+.pad.off { filter: grayscale(1) brightness(.45); }
+.pad.hit { transform: scale(1.08); box-shadow: 0 0 18px currentColor; }
+.karaoke { margin-top: 16px; font-weight: 800; font-size: 17px; line-height: 1.5; }
+.karaoke span { background: linear-gradient(90deg, var(--pink) var(--k, 0%), #5c5566 var(--k, 0%)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.karaoke .next { color: #5c5566; font-weight: 600; font-size: 15px; display: block; }
+.jog { width: 64px; height: 64px; margin-top: 16px; border-radius: 50%; border: 2px solid var(--line); background: conic-gradient(var(--cyan) 0 8deg, #1f1c25 8deg 360deg); }
+@media (prefers-reduced-motion: no-preference) { .jog { animation: spin 1.94s linear infinite; } @keyframes spin { to { transform: rotate(1turn); } } }
+@media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; } }
+
+section { padding: 80px 0; border-top: 1px solid var(--line); }
+h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.025em; margin: 0 0 10px; line-height: 1.1; }
+.sub { color: var(--muted); margin: 0 0 36px; max-width: 60ch; }
+.label { font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--pink); margin-bottom: 12px; display: block; }
+
+/* what it does: real features, asymmetric */
+.feats { display: grid; grid-template-columns: repeat(12, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.feat { background: var(--panel); padding: 28px; grid-column: span 4; }
+.feat.big { grid-column: span 8; }
+.feat h3 { margin: 0 0 6px; font-size: 19px; letter-spacing: -.01em; }
+.feat p { margin: 0; color: var(--muted); font-size: 15px; }
+.feat .pads { display: flex; gap: 6px; margin-top: 18px; flex-wrap: wrap; }
+.pad { font-size: 11px; font-weight: 800; letter-spacing: .06em; padding: 7px 10px; border-radius: 5px; color: #111; }
+
+/* downloads: Compare surface */
+.dl { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 28px; display: flex; flex-direction: column; }
+.card.main { border-color: color-mix(in srgb, var(--pink) 55%, var(--line)); }
+.card h3 { margin: 0; font-size: 22px; letter-spacing: -.015em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tag { font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: 4px 8px; border-radius: 5px; background: var(--pink); color: #fff; }
+.tag.alt { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+.card > p { color: var(--muted); margin: 8px 0 20px; font-size: 15px; }
+.files { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.files li { border-bottom: 1px solid var(--line); }
+.files a { display: grid; grid-template-columns: 110px 1fr auto; gap: 12px; align-items: center; min-height: 52px; text-decoration: none; padding: 0 6px; }
+.files a:hover, .files a:focus-visible { background: #ffffff08; outline: none; }
+.files .os { font-weight: 750; }
+.files .name { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.files .size { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.files .get { color: var(--yellow); font-weight: 800; }
+.files .empty { padding: 16px 6px; color: var(--muted); font-size: 14px; }
+.card .foot { margin-top: auto; padding-top: 18px; font-size: 13px; color: var(--muted); }
+.card .foot a { color: var(--ink); }
+
+footer { border-top: 1px solid var(--line); padding: 36px 0 48px; color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
+footer a { text-decoration: none; }
+footer a:hover { color: var(--ink); }
+
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr; padding-top: 40px; }
+  .devices { margin-bottom: 40px; }
+  .feat, .feat.big { grid-column: span 12; }
+  .dl { grid-template-columns: 1fr; }
+  nav a:not(.cta) { display: none; }
+}
+@media (max-width: 480px) { .files a { grid-template-columns: 80px 1fr auto; } .files .size { display: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .devices .phone { animation: rise .8s cubic-bezier(.2,.7,.2,1) both .15s; }
+  @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="img/logo.svg" alt="">DJ Sugar</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#download" class="cta">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero"><div class="glow" aria-hidden="true"></div>
+    <div>
+      <h1><span class="w">Mix</span> <span class="w">anywhere.</span><br><em class="w">Four&nbsp;decks</em> <span class="w">in</span> <span class="w">your</span> <span class="w">pocket.</span></h1>
+      <p class="lede">DJ software for Android, Linux, Windows and macOS. Stems, synced lyrics and your controller, on the phone and on the desk.</p>
+      <div class="actions">
+        <a class="btn primary" id="hero-dl" href="#download">Download</a>
+        <a class="btn" href="https://github.com/winnerspiros/djsugar">Source on GitHub</a>
+      </div>
+      <div class="meta" id="hero-meta"></div>
+    </div>
+    <div class="devices">
+      <img class="desk" src="img/desktop.webp" width="1920" height="1080" alt="DJ Sugar with two decks, mixer, library and lyrics">
+      <img class="phone" src="img/phone.webp" width="412" height="915" alt="DJ Sugar on an Android phone">
+    </div>
+  </div>
+  <div class="wrap reveal"><div class="decks" aria-hidden="true"><canvas id="wave"></canvas><div class="lyric" id="lyric"></div><div class="bpm"><i id="beat"></i>124.0 BPM</div></div></div>
+
+  <section id="features">
+    <div class="wrap">
+      <span class="label reveal">What it does</span>
+      <h2>Built for playing out.</h2>
+      <p class="sub">Everything a set needs, fast on a phone and at home on a laptop.</p>
+      <div class="reveal feats">
+        <div class="feat big">
+          <h3>Stems on every deck</h3>
+          <p>Split any track into vocals, melody, bass and drums as it loads, and drop parts in and out live.</p>
+          <div class="pads" id="pads"><span class="pad" style="background:var(--pink);color:#111">VOCALS</span><span class="pad" style="background:var(--cyan);color:#111">MELODY</span><span class="pad" style="background:var(--yellow);color:#111">BASS</span><span class="pad" style="background:#b18cff;color:#111">DRUMS</span></div>
+        </div>
+        <div class="feat"><h3>Synced lyrics</h3><p>The words of the playing track, line by line, so you know where the vocal comes in.</p><div class="karaoke" aria-hidden="true"><span id="kline">we drive until the city sleeps</span><span class="next">nobody knows</span></div></div>
+        <div class="feat"><h3>Up to four decks</h3><p>Hot cues, loops, slicer, sampler, key lock and sync.</p><div class="jog" aria-hidden="true"></div></div>
+        <div class="feat"><h3>Your controller</h3><p>MIDI and HID controllers, mapped and ready to play.</p></div>
+        <div class="feat"><h3>Music from anywhere</h3><p>Your own files plus YouTube, SoundCloud and more, in one library.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <span class="label">Download</span>
+      <h2>Get DJ Sugar.</h2>
+      <p class="sub">Links always point to the newest build.</p>
+      <div class="reveal dl">
+        <div class="card main">
+          <h3>DJ Sugar <span class="tag">New</span></h3>
+          <p>The new app, written from scratch in Rust. Nightly builds, updated with every change.</p>
+          <ul class="files" id="files-next"><li class="empty">Loading the latest builds…</li></ul>
+          <div class="foot" id="foot-next"></div>
+        </div>
+        <div class="card">
+          <h3>DJ Sugar Classic <span class="tag alt">Mixxx based</span></h3>
+          <p>The original app, built on Mixxx. Stable and full featured.</p>
+          <ul class="files" id="files-classic"><li class="empty">Loading the latest builds…</li></ul>
+          <div class="foot" id="foot-classic"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>DJ Sugar</span>
+    <a href="https://github.com/winnerspiros/djsugar">GitHub</a>
+    <a href="https://github.com/winnerspiros/djsugar/releases">All releases</a>
+    <a href="https://github.com/winnerspiros/djsugar/issues">Report a problem</a>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const REPO = "winnerspiros/djsugar";
+  const PLATFORMS = [
+    ["Android", /\.apk$/i],
+    ["iPhone", /\.ipa$/i],
+    ["Windows", /\.(msi|zip|exe)$/i],
+    ["macOS", /(\.dmg$|macos.*\.tar\.gz$)/i],
+    ["Linux", /(\.AppImage$|\.deb$|linux.*\.tar\.gz$)/i],
+  ];
+  const detail = n => (n.match(/(arm64|aarch64|x86_64|amd64)/i) || [""])[0].replace(/amd64/i, "x86_64").replace(/aarch64/i, "arm64");
+  const kind = n => (n.match(/\.(AppImage|deb|dmg|msi|zip|exe|apk|ipa|tar\.gz)$/i) || ["", ""])[1];
+  const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + " MB";
+  const date = s => new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+
+  function fill(list, foot, rel, label) {
+    list.textContent = "";
+    if (!rel || !rel.assets.length) { list.append(el("li", "empty", "No build available right now.")); return; }
+    const rows = [];
+    for (const a of rel.assets) {
+      const p = PLATFORMS.find(([, re]) => re.test(a.name));
+      if (p) rows.push([PLATFORMS.indexOf(p), p[0], a]);
+    }
+    rows.sort((x, y) => x[0] - y[0] || x[2].name.localeCompare(y[2].name));
+    for (const [, os, a] of rows) {
+      const li = el("li"), link = el("a");
+      link.href = a.browser_download_url;
+      link.append(el("span", "os", os), el("span", "name", [kind(a.name), detail(a.name)].filter(Boolean).join(" · ")), el("span", "size", mb(a.size)));
+      link.title = a.name;
+      li.append(link); list.append(li);
+    }
+    foot.textContent = `${label} · ${date(rel.published_at)} · `;
+    const all = el("a", null, "release notes"); all.href = rel.html_url; foot.append(all);
+    return rows;
+  }
+
+  function guessOs() {
+    const u = navigator.userAgent;
+    if (/Android/i.test(u)) return "Android";
+    if (/iPhone|iPad/i.test(u)) return "iPhone";
+    if (/Windows/i.test(u)) return "Windows";
+    if (/Mac/i.test(u)) return "macOS";
+    if (/Linux/i.test(u)) return "Linux";
+  }
+
+  fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { Accept: "application/vnd.github+json" } })
+    .then(r => r.ok ? r.json() : Promise.reject(r.status))
+    .then(rels => {
+      const next = rels.find(r => r.tag_name === "nightly");
+      const classic = rels.find(r => /^v\d/.test(r.tag_name) && !r.draft);
+      const rows = fill(document.getElementById("files-next"), document.getElementById("foot-next"), next, next ? `Build ${next.target_commitish.slice(0, 7)}` : "");
+      fill(document.getElementById("files-classic"), document.getElementById("foot-classic"), classic, classic ? classic.tag_name.replace(/^v/, "Version ") : "");
+      const os = guessOs(), hit = rows && rows.find(r => r[1] === os);
+      if (hit) {
+        const b = document.getElementById("hero-dl");
+        b.href = hit[2].browser_download_url;
+        b.textContent = `Download for ${os} `;
+        b.append(el("small", null, mb(hit[2].size)));
+        document.getElementById("hero-meta").textContent = `Latest nightly, ${date(next.published_at)}. Other systems below.`;
+      }
+    })
+    .catch(() => {
+      for (const id of ["files-next", "files-classic"]) {
+        const l = document.getElementById(id); l.textContent = "";
+        const li = el("li", "empty", "Couldn't load the build list. "), a = el("a", null, "See all releases on GitHub");
+        a.href = `https://github.com/${REPO}/releases`; li.append(a); l.append(li);
+      }
+    });
+})();
+</script>
+
+<script>
+(() => {
+  document.body.classList.add("go");
+  document.querySelectorAll("h1 .w").forEach((w, i) => w.style.animationDelay = (i * 70) + "ms");
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: .15 });
+  document.querySelectorAll(".reveal").forEach(e => io.observe(e));
+
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const BEAT = 60 / 124;
+  const cv = document.getElementById("wave"), cx = cv.getContext("2d");
+  const lyric = document.getElementById("lyric"), dot = document.getElementById("beat");
+  const glow = document.querySelector(".glow"), pads = [...document.querySelectorAll("#pads .pad")];
+  const kline = document.getElementById("kline");
+  const LINES = ["headlights on the overpass", "we drive until the city sleeps", "nobody knows where we go", "(drop)"];
+  // deterministic pseudo-music: kick on beats, snare on 2/4, hats in between, a build every 16 beats
+  const rnd = i => { const x = Math.sin(i * 12.9898) * 43758.5453; return x - Math.floor(x); };
+  const amp = (t, seed) => {
+    const b = t / BEAT, ph = b - Math.floor(b), bar = Math.floor(b) % 16;
+    const kick = Math.exp(-ph * 9);
+    const snare = (Math.floor(b) % 2) ? Math.exp(-ph * 14) * .7 : 0;
+    const hat = Math.exp(-((ph * 2) % 1) * 22) * .35;
+    const build = bar >= 12 ? (bar - 12) / 4 * .3 : 0;
+    const body = .28 + .22 * Math.sin(t * 1.7 + seed) + build;
+    return Math.min(1, body * (.6 + .4 * rnd(Math.floor(t * 90) + seed)) + kick * .55 + snare + hat);
+  };
+  let W = 0, H = 0, dpr = 1;
+  const size = () => { dpr = Math.min(2, devicePixelRatio || 1); W = cv.clientWidth; H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr; };
+  size(); addEventListener("resize", size);
+  let visible = true;
+  new IntersectionObserver(([e]) => visible = e.isIntersecting).observe(cv);
+  const t0 = performance.now();
+  let lastBeat = -1;
+  function lane(t, y, h, col, seed, offset) {
+    const px = 3, span = 6; // seconds across the screen
+    cx.fillStyle = col;
+    for (let x = 0; x < W; x += px) {
+      const tt = t + (x / W - .5) * span + offset;
+      const a = amp(tt, seed) * h * .48;
+      cx.globalAlpha = x < W / 2 ? .45 : 1;
+      cx.fillRect(x, y - a, px - 1, a * 2);
+    }
+    cx.globalAlpha = 1;
+  }
+  function frame(now) {
+    const t = (now - t0) / 1000;
+    if (visible) {
+      cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cx.clearRect(0, 0, W, H);
+      // beat grid
+      cx.fillStyle = "#ffffff10";
+      const b0 = t / BEAT, spanB = 6 / BEAT;
+      for (let k = Math.ceil(b0 - spanB / 2); k < b0 + spanB / 2; k++) {
+        const x = ((k - b0) / spanB + .5) * W;
+        cx.fillStyle = k % 4 ? "#ffffff0d" : "#ffffff26";
+        cx.fillRect(x, 0, 1, H);
+      }
+      lane(t, H * .27, H * .5, "#ff2e93", 1, 0);
+      lane(t, H * .73, H * .5, "#3ad4f0", 7, 3.1);
+      cx.fillStyle = "#fff"; cx.fillRect(W / 2 - 1, 0, 2, H);
+    }
+    const b = Math.floor(t / BEAT), ph = (t / BEAT) % 1;
+    dot.style.opacity = ph < .25 ? 1 : .25;
+    glow.style.setProperty("--pulse", (1 + .05 * Math.exp(-ph * 6)).toFixed(3));
+    if (b !== lastBeat) {
+      lastBeat = b;
+      const bar = Math.floor(b / 4);
+      // the DJ drops stems in and out: vocals out on every 4th bar, bass out on bar 2 of 8
+      pads[0].classList.toggle("off", bar % 4 === 3);
+      pads[2].classList.toggle("off", bar % 8 === 6);
+      const p = pads[b % 4]; p.classList.add("hit"); setTimeout(() => p.classList.remove("hit"), 110);
+      const li = Math.floor(b / 8) % LINES.length, words = LINES[li].split(" "), wi = Math.min(words.length, Math.floor((b % 8) / 8 * (words.length + 1)));
+      lyric.innerHTML = "<b>" + words.slice(0, wi).join(" ") + "</b>" + (wi && wi < words.length ? " " : "") + words.slice(wi).join(" ");
+    }
+    const kp = ((t / (BEAT * 8)) % 1) * 115;
+    kline.style.setProperty("--k", Math.min(100, kp) + "%");
+    if (!still) requestAnimationFrame(frame);
+  }
+  if (still) { size(); frame(t0 + 1000); } else requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
