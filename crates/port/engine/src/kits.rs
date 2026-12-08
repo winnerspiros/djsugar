@@ -81,26 +81,31 @@ pub fn parse_steps(steps: &str) -> u32 {
         .fold(0, |bits, (i, _)| bits | 1 << i)
 }
 
+/// Every kit at `rate`, each made on its own thread: the engine waits for them as it starts.
 pub fn build(rate: f64) -> Vec<Kit> {
     let sr = rate as f32;
-    KITS.iter()
-        .enumerate()
-        .map(|(k, info)| Kit {
-            name: info.name,
-            sounds: info
-                .sounds()
-                .enumerate()
-                .map(|(n, name)| {
-                    let mono = sound(k, n, name, sr);
-                    KitSound {
-                        name,
-                        pitch: if name == "Kick" { pitch_of(&mono, sr) } else { 0.0 },
-                        sample: Arc::new(Sample::from_mono(&mono, rate)),
-                    }
-                })
-                .collect(),
-        })
-        .collect()
+    let one = |k: usize, info: &KitInfo| Kit {
+        name: info.name,
+        sounds: info
+            .sounds()
+            .enumerate()
+            .map(|(n, name)| {
+                let mono = sound(k, n, name, sr);
+                KitSound {
+                    name,
+                    pitch: if name == "Kick" { pitch_of(&mono, sr) } else { 0.0 },
+                    sample: Arc::new(Sample::from_mono(&mono, rate)),
+                }
+            })
+            .collect(),
+    };
+    std::thread::scope(|scope| {
+        let made: Vec<_> = KITS.iter().enumerate().skip(1).map(|(k, info)| scope.spawn(move || one(k, info))).collect();
+        let first = one(0, &KITS[0]);
+        std::iter::once(first)
+            .chain(made.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+            .collect()
+    })
 }
 
 /// The kits at `rate`, made once: a new engine at the same rate (the output changing) takes them as they are.
