@@ -113,10 +113,10 @@ h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.025em; margin: 0 0 1
 .listen li { padding-left: 22px; position: relative; color: var(--muted); }
 .listen li b { color: var(--ink); }
 .listen li::before { content: ""; position: absolute; left: 0; top: .55em; width: 9px; height: 9px; border-radius: 50%; background: linear-gradient(135deg, var(--pink), #4a3cff); }
-.stage { position: relative; aspect-ratio: 16 / 11; }
+.stage { position: relative; aspect-ratio: 16 / 10; }
 .stage img { position: absolute; border-radius: var(--r); border: 1px solid var(--line); box-shadow: 0 30px 80px -30px #000; }
-.stage .wide { width: 88%; left: 0; top: 0; }
-.stage .tall { width: 30%; right: 0; bottom: 0; border-radius: 22px; border: 6px solid #0b0a0d; }
+.stage .wide { width: 90%; left: 0; top: 8%; }
+.stage .tall { width: 26%; right: 0; bottom: 0; border-radius: 22px; border: 6px solid #0b0a0d; }
 .listen-bg { background: radial-gradient(60% 80% at 80% 40%, #6d2bd433, transparent 70%), radial-gradient(40% 60% at 20% 80%, #ff2e9322, transparent 70%); }
 @media (prefers-reduced-motion: no-preference) { .stage .tall { animation: float 6s ease-in-out infinite; } @keyframes float { 50% { transform: translateY(-14px) rotate(-1.5deg); } } }
 @media (max-width: 900px) { .listen { grid-template-columns: 1fr; } }
@@ -163,8 +163,8 @@ footer a:hover { color: var(--ink); }
       <div class="meta" id="hero-meta"></div>
     </div>
     <div class="devices">
-      <img class="desk" src="img/desktop.webp" width="1920" height="1080" alt="DJ Sugar with two decks, mixer, library and lyrics">
-      <img class="phone" src="img/phone.webp" width="412" height="915" alt="DJ Sugar on an Android phone">
+      <img class="desk" src="img/perform.webp" width="1800" height="839" alt="DJ Sugar: two decks, mixer, streaming library and synced lyrics">
+      <img class="phone" src="img/phone-player.webp" width="600" height="1287" alt="DJ Sugar Listen mode on a phone">
     </div>
   </div>
   <div class="wrap reveal"><div class="decks" aria-hidden="true"><canvas id="wave"></canvas><div class="lyric" id="lyric"></div><div class="bpm"><i id="beat"></i>124.0 BPM</div></div></div>
@@ -201,8 +201,8 @@ footer a:hover { color: var(--ink); }
         </ul>
       </div>
       <div class="stage reveal">
-        <img class="wide" src="img/listen-1920x1080.webp" width="1920" height="1080" alt="Listen mode on a laptop: cover art, player controls and the library" loading="lazy">
-        <img class="tall" src="img/listen-phone-portrait.webp" width="1080" height="2400" alt="Listen mode on a phone, now playing" loading="lazy">
+        <img class="wide" src="img/listen.webp" width="1800" height="839" alt="Listen mode on a phone in landscape: now playing beside an artist page" loading="lazy">
+        <img class="tall" src="img/phone-lyrics.webp" width="600" height="1287" alt="Listen mode on a phone with synced lyrics" loading="lazy">
       </div>
     </div>
   </section>
