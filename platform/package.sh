@@ -2,8 +2,9 @@
 # One installable file per desktop system from a release build: Linux AppImage, macOS disk image, Windows installer.
 # Usage: package.sh linux|macos|windows OUT_DIR. The app finds its samples and mappings where each layout puts them.
 set -euo pipefail
-os=$1 out=$(realpath -m "$2")
-mkdir -p "$out"
+os=$1
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
 res=(res/samples res/controllers)
 work=$(mktemp -d)
 
