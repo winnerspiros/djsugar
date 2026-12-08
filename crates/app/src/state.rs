@@ -2411,7 +2411,23 @@ impl State {
                 } else {
                     sugar_analysis::grid(t.rate, &t.frames).map(crate::settings::fold)
                 };
-                let key = if detail.is_empty() { None } else { sugar_analysis::key(t.rate, &t.frames) };
+                // The library measured the key with the same function when it looked through the file.
+                let kept = match &entry.source {
+                    Source::File(p) if !detail.is_empty() => crate::library::meta_cache::get(p).map(|m| (p, m)),
+                    _ => None,
+                };
+                let key = match (kept, &entry.source) {
+                    (Some((_, m)), _) => m.key,
+                    _ if detail.is_empty() => None,
+                    (None, Source::File(p)) => {
+                        let key = sugar_analysis::key(t.rate, &t.frames);
+                        let secs = t.frames.len() as f32 / t.rate.max(1) as f32;
+                        let bpm = grid.map_or(0.0, |g| g.bpm as f32);
+                        crate::library::meta_cache::put(p, crate::library::Meta { bpm, key, secs });
+                        key
+                    }
+                    (None, _) => sugar_analysis::key(t.rate, &t.frames),
+                };
                 let (art, big) = match &entry.source {
                     Source::File(p) if !detail.is_empty() => art(p),
                     _ => (None, None),
