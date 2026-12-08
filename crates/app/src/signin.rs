@@ -62,6 +62,9 @@ mod page {
 
     use super::Form;
 
+    /// What the page says it is when the desktop site is wanted.
+    const DESK: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+
     /// The room the app's top bar keeps, in points.
     const BAR: f64 = 64.0;
 
@@ -90,11 +93,12 @@ mod page {
             size: LogicalSize::new(size.width, (size.height - BAR).max(1.0)).into(),
         };
         // A fresh session every time: one left from before would sign in at once as the same account.
-        let Ok(view) =
-            WebViewBuilder::new().with_url(form.url).with_incognito(true).with_bounds(bounds).build_as_child(&*w)
-        else {
-            return false;
-        };
+        let mut page = WebViewBuilder::new().with_url(form.url).with_incognito(true).with_bounds(bounds);
+        if form.wide {
+            // A phone site that only offers the service's app: the desktop site has the sign-in.
+            page = page.with_user_agent(DESK);
+        }
+        let Ok(view) = page.build_as_child(&*w) else { return false };
         let page = Open { view, host: format!("https://{}", form.host), cookie: form.cookie, out: out.to_path_buf() };
         PAGE.with_borrow_mut(|p| *p = Some(page));
         true
