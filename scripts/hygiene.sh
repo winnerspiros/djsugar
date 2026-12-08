@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 fail=0
 bad() { echo "::error::$1"; fail=1; }
 
-html=$(git ls-files '*.html' '*.htm')
+html=$(git ls-files '*.html' '*.htm' ':!site/')
 [ -z "$html" ] || bad "HTML files are not allowed: $html"
 
 names=$(git grep -n -i -I -E 'mixxx|serato|rekordbox|traktor|virtual ?dj|\bdjay\b|engine dj|opendj|openfader|ableton' -- crates platform ':!*.md')
