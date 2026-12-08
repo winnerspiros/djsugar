@@ -57,6 +57,20 @@ pub fn bytes(data: Vec<u8>, ext: &str) -> Result<Track, Error> {
     decode(MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default()), &hint, len)
 }
 
+/// How long a file runs, read from its headers alone: nothing is decoded. None when they do not say.
+pub fn seconds(path: &Path) -> Option<f64> {
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mss = MediaSourceStream::new(Box::new(File::open(path).ok()?), Default::default());
+    let format =
+        symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
+    let track = format.default_track(TrackType::Audio)?;
+    let rate = track.codec_params.as_ref()?.audio()?.sample_rate?;
+    Some(track.num_frames? as f64 / f64::from(rate))
+}
+
 fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Track, Error> {
     let fail = |e: SymError| Error::Format(e.to_string());
     let mut format = symphonia::default::get_probe()

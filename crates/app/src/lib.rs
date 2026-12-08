@@ -520,10 +520,24 @@ pub mod native {
             let renderer = Renderer::new(window.clone(), size.width, size.height).unwrap_or_else(|e| fail(&e));
             crate::stage("gpu ready");
             crate::log::drawn_by(&renderer.about);
+            #[cfg(target_os = "ios")]
+            crate::signin::window(window.clone());
             self.gpu = Some(Gpu { window, renderer });
             self.ime = false;
             self.resize();
             self.redraw();
+        }
+
+        /// A sign-in page over the app is looked at once a second until it answers.
+        #[cfg(target_os = "ios")]
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            use winit::event_loop::ControlFlow;
+            let flow = if crate::signin::tick() {
+                ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_secs(1))
+            } else {
+                ControlFlow::Wait
+            };
+            event_loop.set_control_flow(flow);
         }
 
         fn suspended(&mut self, _: &ActiveEventLoop) {

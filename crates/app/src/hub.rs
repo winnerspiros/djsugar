@@ -300,6 +300,90 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Result<PathBuf> {
+        let why = match self.fetch_from(sv, hit, dir, progress) {
+            Ok(file) if right(&file, hit) => return Ok(file),
+            Ok(file) => {
+                crate::log::note(&format!(
+                    "{} {}: the sound runs another length; asking every other source",
+                    sv.name(),
+                    hit.id
+                ));
+                forget(&file, sv, hit, dir);
+                sugar_net::Error::Parse("another song")
+            }
+            Err(sugar_net::Error::Stopped) => return Err(sugar_net::Error::Stopped),
+            Err(why) => {
+                crate::log::note(&format!("{} {}: {why}; asking every other source", sv.name(), hit.id));
+                why
+            }
+        };
+        self.elsewhere(sv, hit, dir, progress).ok_or(why)
+    }
+
+    /// The same track from any other source that keeps its own sound. Every source is asked at once by artist
+    /// and title; the finds that run as long come first, then those bearing the name, nearest source first.
+    /// Each is downloaded in turn until one whose sound runs as long as the track is had.
+    fn elsewhere(
+        &self,
+        tried: Service,
+        hit: &Hit,
+        dir: &std::path::Path,
+        progress: sugar_net::Progress<'_>,
+    ) -> Option<PathBuf> {
+        const OWN: [Service; 11] = [
+            Service::YouTube,
+            Service::Instagram,
+            Service::SoundCloud,
+            Service::Audiomack,
+            Service::Vk,
+            Service::Audius,
+            Service::Bandcamp,
+            Service::HearThis,
+            Service::Mixcloud,
+            Service::Panik,
+            Service::Archive,
+        ];
+        let words = format!("{} {}", hit.artist, hit.title);
+        let words = words.trim();
+        let pages: Vec<(Service, Vec<Hit>)> = std::thread::scope(|s| {
+            let asked: Vec<_> = OWN
+                .into_iter()
+                .filter(|&sv| sv != tried)
+                .map(|sv| (sv, s.spawn(move || self.search(sv, words, None, false))))
+                .collect();
+            asked.into_iter().filter_map(|(sv, t)| Some((sv, t.join().ok()?.ok()?.hits))).collect()
+        });
+        let picked = |pick: for<'a> fn(&'a [Hit], &Hit) -> Option<&'a Hit>| {
+            pages.iter().filter_map(|(sv, hits)| Some((*sv, pick(hits, hit)?))).collect::<Vec<_>>()
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (sv, found) in [picked(crate::spotify::closest), picked(crate::spotify::nearest)].concat() {
+            if !seen.insert((sv as usize, &found.id)) {
+                continue;
+            }
+            match self.fetch_from(sv, found, dir, progress) {
+                Ok(file) if right(&file, hit) => {
+                    crate::log::note(&format!("got \"{words}\" from {} instead", sv.name()));
+                    return Some(file);
+                }
+                Ok(file) => {
+                    crate::log::note(&format!("{} {}: runs another length, not taken", sv.name(), found.id));
+                    forget(&file, sv, found, dir);
+                }
+                Err(sugar_net::Error::Stopped) => return None,
+                Err(e) => crate::log::note(&format!("{} {}: {e}", sv.name(), found.id)),
+            }
+        }
+        None
+    }
+
+    fn fetch_from(
+        &self,
+        sv: Service,
+        hit: &Hit,
+        dir: &std::path::Path,
+        progress: sugar_net::Progress<'_>,
+    ) -> Result<PathBuf> {
         let id = hit.id.as_str();
         self.youtube.sign(&self.ytmusic.cookies());
         match sv {
@@ -687,7 +771,10 @@ impl Hub {
     fn stop_waiting(&mut self) {
         match self.signing {
             Some(Service::Spotify) => djsugar_spotify::cancel_login(),
-            Some(_) => self.stop.store(true, std::sync::atomic::Ordering::Release),
+            Some(_) => {
+                self.stop.store(true, std::sync::atomic::Ordering::Release);
+                crate::signin::close();
+            }
             None => {}
         }
     }
@@ -703,9 +790,8 @@ impl Hub {
             self.signing = Some(sv);
             self.status = "Sign in on the page that opened".into();
             std::thread::spawn(move || {
-                let r = djsugar_spotify::login(&c.spotify, |url| {
-                    crate::open::open(url);
-                });
+                let answer = c.answer.clone();
+                let r = djsugar_spotify::login(&c.spotify, move |url| spotify_page(url, &answer));
                 let _ = tx.send(Reply::Account(sv, r, signs));
             });
             return;
@@ -1304,4 +1390,41 @@ mod tests {
         assert_eq!(kept[0], "new");
         assert!(!kept.contains(&(RECENT - 1).to_string()));
     }
+}
+
+/// Spotify's sign-in page. On a phone it is shown over the app, which reads the way back to the app from it:
+/// in the browser the app may be closed by the system before the page sends it back, and the sign-in is lost.
+#[cfg(target_os = "android")]
+fn spotify_page(url: &str, answer: &std::path::Path) {
+    let _ = std::fs::remove_file(answer);
+    if !crate::signin::follow(url, "http://127.0.0.1:5588/login", answer) {
+        crate::open::open(url);
+        return;
+    }
+    let answer = answer.to_path_buf();
+    std::thread::spawn(move || match crate::signin::wait(&answer, &std::sync::atomic::AtomicBool::new(false)) {
+        Some(to) if !to.is_empty() => djsugar_spotify::login_redirect(&to),
+        _ => djsugar_spotify::cancel_login(),
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn spotify_page(url: &str, _: &std::path::Path) {
+    crate::open::open(url);
+}
+
+/// Whether a downloaded sound is the track: it runs as long, to the few seconds, as the track should. Taken
+/// as right when either length is unknown.
+fn right(file: &std::path::Path, hit: &Hit) -> bool {
+    hit.seconds == 0 || sugar_decode::seconds(file).is_none_or(|s| (s - f64::from(hit.seconds)).abs() <= 4.0)
+}
+
+/// Drops a wrong sound, and the match that led to it, so neither is played or chosen again.
+fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path) {
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(dir.join(format!(
+        "{}-{}.match.txt",
+        sv.name().to_ascii_lowercase().replace(' ', ""),
+        hit.id
+    )));
 }

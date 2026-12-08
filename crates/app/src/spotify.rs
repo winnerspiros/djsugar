@@ -135,7 +135,7 @@ fn may_be(h: &Hit, title: &str) -> bool {
 /// The YouTube hit that is the track: one that runs as long and may be it, by the track's name before any
 /// other; never another take of it nor a cut of it, which are other sounds under its name. None when there is
 /// none such.
-fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
+pub(crate) fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
     let same = || {
         let fits = |h: &&Hit| same_length(h, track.seconds) && may_be(h, &track.title);
         found.iter().filter(fits).filter(|h| !another_take(h, &track.title))
@@ -145,7 +145,7 @@ fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
 
 /// The hit to take when none runs as long as the track: of those with its name the nearest in length. None when
 /// none has its name, or all are other takes or cuts of it.
-fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
+pub(crate) fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
     // One much shorter than the track is a cut of it, shown ahead of the song: never the song. With no length
     // to go by, one under a minute is.
     let whole = |h: &&Hit| match (track.seconds, h.seconds) {

@@ -4,8 +4,22 @@
 pub const HOME: &str = "https://github.com/winnerspiros/djsugar/tree/rust";
 pub const ISSUES: &str = "https://github.com/winnerspiros/djsugar/issues/new";
 
+/// Opens the link `what` in the phone's browser; only from the main thread, where the screen's events come.
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code, reason = "UIKit's calls are made on the main thread, checked first")]
+pub fn open(what: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_foundation::{NSDictionary, NSString, NSURL};
+    use objc2_ui_kit::UIApplication;
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(what)) else { return false };
+    let app = UIApplication::sharedApplication(mtm);
+    unsafe { app.openURL_options_completionHandler(&url, &NSDictionary::new(), None) };
+    true
+}
+
 /// Opens `what`, a link or a path; false when the system has nothing to open it with.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn open(what: &str) -> bool {
     let tool = if cfg!(target_os = "macos") {
         "open"
@@ -57,9 +71,47 @@ pub fn open(what: &str) -> bool {
 }
 
 /// Hands the log to whatever shows it: the file itself on a desk.
-#[cfg(not(target_os = "android"))]
-pub fn send(_text: &str) -> bool {
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn send(text: &str) -> bool {
+    // A computer has no share sheet: the log goes on the clipboard and a new problem report opens to paste it in;
+    // with no clipboard tool, the log file itself opens.
+    if copy(text) {
+        return open(ISSUES);
+    }
     crate::log::path().is_some_and(|p| open(&p.to_string_lossy()))
+}
+
+/// The log goes on the clipboard and a new problem report opens to paste it in.
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code, reason = "UIKit's calls are made on the main thread, checked first")]
+pub fn send(text: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_foundation::NSString;
+    use objc2_ui_kit::UIPasteboard;
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+    open(ISSUES)
+}
+
+/// Puts `text` on the clipboard with the system's own tool; false if there is none.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn copy(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else if cfg!(windows) {
+        &[("clip", &[])]
+    } else {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
+    };
+    tools.iter().any(|(tool, args)| {
+        let Ok(mut child) = Command::new(tool).args(*args).stdin(Stdio::piped()).spawn() else { return false };
+        let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+        wrote && child.wait().is_ok_and(|s| s.success())
+    })
 }
 
 /// Hands `text` to the app the DJ picks from the phone's share sheet.

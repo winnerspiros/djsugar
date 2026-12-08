@@ -413,7 +413,10 @@ fn core() -> f64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: sched_getcpu takes nothing and only reads the caller's core.
     return f64::from(unsafe { libc::sched_getcpu() } + 1);
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(windows)]
+    // SAFETY: GetCurrentProcessorNumber takes nothing and only reads the caller's core.
+    return f64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() } + 1);
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     0.0
 }
 

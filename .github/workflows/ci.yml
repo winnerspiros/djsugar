@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@beta
         with:
           components: clippy
@@ -58,7 +58,7 @@ jobs:
       # One optimized build for the tests and the app: the engine is too big to build twice.
       - run: cargo test --workspace --profile ci --locked
       - run: cargo doc --workspace --no-deps --locked
-      - run: cargo build --release -p djsugar --locked
+      - run: cargo build --release -p djsugar -p djsugar-signin --locked
       - name: Every view at seven sizes, typing, focus loss, GPU recreation
         run: |
           sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers
@@ -118,7 +118,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
       - run: cargo test --workspace --profile ci --locked
-      - run: cargo build --release -p djsugar --locked
+      - run: cargo build --release -p djsugar -p djsugar-signin --locked
       - name: Installer
         shell: bash
         run: bash platform/package.sh ${{ matrix.pkg }} dist
@@ -139,7 +139,13 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
-      - run: cargo build --release --target aarch64-apple-ios -p djsugar --lib --locked
+      - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
+      - name: App archive
+        run: bash platform/package.sh ios dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: djsugar-ios
+          path: dist
 
   android:
     needs: check
@@ -263,7 +269,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@beta
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p djsugar
@@ -289,7 +295,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@beta
         with:
           components: llvm-tools-preview
@@ -329,7 +335,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@beta
         with:
           components: clippy
@@ -360,7 +366,7 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    needs: [android, linux, desktop, emulator]
+    needs: [android, linux, desktop, ios, emulator]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -369,7 +375,7 @@ jobs:
         with:
           pattern: djsugar-*
           path: out
-      - run: cp out/djsugar-android/djsugar.apk djsugar-android.apk && find out \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' \) -exec mv {} . \;
+      - run: cp out/djsugar-android/djsugar.apk djsugar-android.apk && find out \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.ipa' \) -exec mv {} . \;
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -377,4 +383,4 @@ jobs:
           gh release delete nightly -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
           gh release create nightly -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             -t "Nightly ${GITHUB_SHA::7}" -n "Built from ${GITHUB_SHA::7} on the rust branch." \
-            djsugar-android.apk *.AppImage *.dmg *.exe
+            djsugar-android.apk *.AppImage *.dmg *.exe *.ipa

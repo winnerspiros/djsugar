@@ -4,13 +4,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Whether there is such a page here.
-pub const HERE: bool = cfg!(target_os = "android");
+/// Whether there is such a page here: on a phone over the app, on a computer in a window of its own.
+pub const HERE: bool = true;
 
 /// A sign-in page: where it starts, the host whose cookies are wanted, the cookie that tells it is done, and
 /// whether it needs the desktop site.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "only a phone has the page"))]
 pub struct Form {
     pub url: &'static str,
     pub host: &'static str,
@@ -30,16 +29,125 @@ pub fn wait(out: &Path, stop: &AtomicBool) -> Option<String> {
     None
 }
 
-/// Opens the page; false where there is none.
-#[cfg(not(target_os = "android"))]
-pub fn open(_: Form, _: &Path) -> bool {
-    false
+/// Opens the page in a window of its own, the sign-in program beside the app's; false if it will not start.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn open(form: Form, out: &Path) -> bool {
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return false };
+    let wide = if form.wide { "1" } else { "0" };
+    std::process::Command::new(dir.join(format!("djsugar-signin{}", std::env::consts::EXE_SUFFIX)))
+        .args([form.url, form.host, form.cookie, wide])
+        .arg(out)
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(target_os = "ios")]
+pub use page::{close, open, tick, window};
+
+/// Closes a page still open; only a phone's page is the app's to close.
+#[cfg(not(target_os = "ios"))]
+pub fn close() {}
+
+/// On an iPhone the page lies over the app below its top bar, so the app's own sign-in button still gives it up.
+/// The app looks at its cookies once a second.
+#[cfg(target_os = "ios")]
+mod page {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use winit::window::Window;
+    use wry::dpi::{LogicalPosition, LogicalSize};
+    use wry::{Rect, WebView, WebViewBuilder};
+
+    use super::Form;
+
+    /// The room the app's top bar keeps, in points.
+    const BAR: f64 = 64.0;
+
+    struct Open {
+        view: WebView,
+        host: String,
+        cookie: &'static str,
+        out: PathBuf,
+    }
+
+    thread_local! {
+        static WINDOW: RefCell<Option<Arc<Window>>> = const { RefCell::new(None) };
+        static PAGE: RefCell<Option<Open>> = const { RefCell::new(None) };
+    }
+
+    /// The app's window, which the page lies over.
+    pub fn window(w: Arc<Window>) {
+        WINDOW.with_borrow_mut(|k| *k = Some(w));
+    }
+
+    pub fn open(form: Form, out: &Path) -> bool {
+        let Some(w) = WINDOW.with_borrow(Clone::clone) else { return false };
+        let size = w.inner_size().to_logical::<f64>(w.scale_factor());
+        let bounds = Rect {
+            position: LogicalPosition::new(0.0, BAR).into(),
+            size: LogicalSize::new(size.width, (size.height - BAR).max(1.0)).into(),
+        };
+        // A fresh session every time: one left from before would sign in at once as the same account.
+        let Ok(view) =
+            WebViewBuilder::new().with_url(form.url).with_incognito(true).with_bounds(bounds).build_as_child(&*w)
+        else {
+            return false;
+        };
+        let page = Open { view, host: format!("https://{}", form.host), cookie: form.cookie, out: out.to_path_buf() };
+        PAGE.with_borrow_mut(|p| *p = Some(page));
+        true
+    }
+
+    /// Whether a page is open; once the service's sign-in cookie is set, its cookies are answered and it closes.
+    pub fn tick() -> bool {
+        PAGE.with_borrow_mut(|slot| {
+            let Some(p) = slot.as_ref() else { return false };
+            let Ok(all) = p.view.cookies_for_url(&p.host) else { return true };
+            if !all.iter().any(|c| c.name() == p.cookie && !c.value().is_empty()) {
+                return true;
+            }
+            let text: Vec<String> = all.iter().map(|c| format!("{}={}", c.name(), c.value())).collect();
+            answer(&p.out, &text.join("; "));
+            *slot = None;
+            false
+        })
+    }
+
+    /// Closes the page, answering nothing.
+    pub fn close() {
+        if let Some(p) = PAGE.with_borrow_mut(Option::take) {
+            answer(&p.out, "");
+        }
+    }
+
+    /// Written whole under another name first, so the app never reads half of one.
+    fn answer(out: &Path, cookies: &str) {
+        let part = out.with_extension("part");
+        if std::fs::write(&part, cookies).is_ok() {
+            let _ = std::fs::rename(&part, out);
+        }
+    }
 }
 
 /// Opens the page over the app; it writes its answer to `out`.
 #[cfg(target_os = "android")]
-#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
 pub fn open(form: Form, out: &Path) -> bool {
+    let wide = if form.wide { "1" } else { "" };
+    show(&[("url", form.url), ("host", form.host), ("cookie", form.cookie), ("wide", wide)], out)
+}
+
+/// Opens `url` over the app until it sends the browser to an address starting with `until`; that address is
+/// the answer in `out`. Nothing has to come back through another app, which the system may close meanwhile.
+#[cfg(target_os = "android")]
+pub fn follow(url: &str, until: &str, out: &Path) -> bool {
+    show(&[("url", url), ("host", ""), ("cookie", ""), ("wide", ""), ("until", until)], out)
+}
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+fn show(extras: &[(&str, &str)], out: &Path) -> bool {
     use jni::objects::{JObject, JValue};
     use jni::{jni_sig, jni_str};
     let Some(app) = crate::android::app() else { return false };
@@ -55,10 +163,7 @@ pub fn open(form: Form, out: &Path) -> bool {
             jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"),
             &[JValue::Object(&activity), JValue::Object(&class)],
         )?;
-        let wide = if form.wide { "1" } else { "" };
-        for (key, value) in
-            [("url", form.url), ("host", form.host), ("cookie", form.cookie), ("wide", wide), ("out", out.as_str())]
-        {
+        for &(key, value) in extras.iter().chain([("out", out.as_str())].iter()) {
             let (key, value) = (env.new_string(key)?, env.new_string(value)?);
             env.call_method(
                 &intent,

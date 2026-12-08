@@ -3,22 +3,22 @@
 
 /// Which way is down across the screen and along it, a full pull being 1. Asking with `wanted` keeps the reading
 /// going; asking without lets it stop.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn lean(_wanted: bool) -> (f32, f32) {
     (0.0, 0.0)
 }
 
 /// How hard the phone has been jerked since last asked, across and along the screen, in pulls of gravity: what
 /// leaning alone does not explain. Nothing anywhere but on a phone.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn jolt() -> (f32, f32) {
     (0.0, 0.0)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use phone::{jolt, lean, stirred};
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod phone {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -35,7 +35,6 @@ mod phone {
     const FRESH: f32 = 0.25;
     /// Sixty readings a second, in microseconds each: a shake is over in a few.
     const EVERY: i32 = 16_000;
-    const GRAVITY: f32 = 9.806_65;
 
     pub fn lean(wanted: bool) -> (f32, f32) {
         if WANTED.swap(wanted, Ordering::Relaxed) != wanted && wanted {
@@ -62,7 +61,23 @@ mod phone {
         (take(&JOLT[0]), take(&JOLT[1]))
     }
 
+    /// Takes one reading, across and along the screen in pulls of gravity: lying flat it reads nothing across or
+    /// along; stood up, a full pull along the screen. What the slow lean does not hold is the hand moving it: kept
+    /// as a jolt, the strongest way it went.
+    fn take(across: f32, along: f32) {
+        for ((kept, jolt), now) in [&ACROSS, &ALONG].into_iter().zip(&JOLT).zip([across, along]) {
+            let was = f32::from_bits(kept.load(Ordering::Relaxed));
+            let quick = now.clamp(-4.0, 4.0) - was;
+            if quick.abs() > f32::from_bits(jolt.load(Ordering::Relaxed)).abs() {
+                jolt.store(quick.to_bits(), Ordering::Relaxed);
+            }
+            kept.store((was + (now.clamp(-1.5, 1.5) - was) * FRESH).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(target_os = "android")]
     fn read() {
+        const GRAVITY: f32 = 9.806_65;
         let looper = ndk::looper::ThreadLooper::prepare();
         #[allow(unsafe_code, reason = "the sensor manager lives as long as the process; null answers are checked")]
         let (queue, sensor) = unsafe {
@@ -118,19 +133,42 @@ mod phone {
                     }
                     event.__bindgen_anon_1.__bindgen_anon_1.acceleration.__bindgen_anon_1.v
                 };
-                // Lying flat it reads nothing across or along; stood up, a full pull along the screen.
-                // What the slow lean does not hold is the hand moving it: kept as a jolt, the strongest way it went.
-                for ((kept, jolt), now) in
-                    [&ACROSS, &ALONG].into_iter().zip(&JOLT).zip([-v[0] / GRAVITY, v[1] / GRAVITY])
-                {
-                    let was = f32::from_bits(kept.load(Ordering::Relaxed));
-                    let quick = now.clamp(-4.0, 4.0) - was;
-                    if quick.abs() > f32::from_bits(jolt.load(Ordering::Relaxed)).abs() {
-                        jolt.store(quick.to_bits(), Ordering::Relaxed);
-                    }
-                    kept.store((was + (now.clamp(-1.5, 1.5) - was) * FRESH).to_bits(), Ordering::Relaxed);
+                take(-v[0] / GRAVITY, v[1] / GRAVITY);
+            }
+        }
+    }
+
+    /// The motion sensor read sixty times a second while wanted. It reads in pulls of gravity already, the other
+    /// way up from the phone's sensor above.
+    #[cfg(target_os = "ios")]
+    fn read() {
+        use objc2_core_motion::CMMotionManager;
+        #[allow(unsafe_code, reason = "a motion manager made and used on this thread only")]
+        let manager = unsafe { CMMotionManager::new() };
+        #[allow(unsafe_code, reason = "setting the rate and starting and stopping take plain values")]
+        unsafe {
+            manager.setAccelerometerUpdateInterval(f64::from(EVERY) / 1e6);
+        }
+        let mut on = false;
+        loop {
+            let wanted = WANTED.load(Ordering::Relaxed);
+            if wanted != on {
+                on = wanted;
+                #[allow(unsafe_code, reason = "starting and stopping take nothing")]
+                unsafe {
+                    if on { manager.startAccelerometerUpdates() } else { manager.stopAccelerometerUpdates() }
                 }
             }
+            if !on {
+                std::thread::park();
+                continue;
+            }
+            #[allow(unsafe_code, reason = "the latest reading, nothing when none came yet")]
+            if let Some(data) = unsafe { manager.accelerometerData() } {
+                let a = unsafe { data.acceleration() };
+                take(a.x as f32, -a.y as f32);
+            }
+            std::thread::sleep(Duration::from_micros(EVERY as u64));
         }
     }
 }

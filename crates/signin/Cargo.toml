@@ -1,0 +1,19 @@
+[package]
+name = "djsugar-signin"
+description = "A streaming service's own sign-in page in a window of its own; its cookies come back in a file"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+# Its own program, so the app itself carries no web engine: on Linux the system's WebKitGTK is only needed to sign
+# in, and the app runs without it.
+[[bin]]
+name = "djsugar-signin"
+path = "src/main.rs"
+
+[dependencies]
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[lints]
+workspace = true

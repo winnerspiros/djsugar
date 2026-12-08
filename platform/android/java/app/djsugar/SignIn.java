@@ -34,6 +34,7 @@ public class SignIn extends Activity {
     private String cookie;
     private String out;
     private boolean wide;
+    private String until;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable check = new Runnable() {
         @Override
@@ -51,6 +52,7 @@ public class SignIn extends Activity {
         cookie = getIntent().getStringExtra("cookie") + "=";
         out = getIntent().getStringExtra("out");
         wide = "1".equals(getIntent().getStringExtra("wide"));
+        until = getIntent().getStringExtra("until");
         final String url = getIntent().getStringExtra("url");
         client = new WebViewClient() {
             @Override
@@ -62,6 +64,12 @@ public class SignIn extends Activity {
             public boolean shouldOverrideUrlLoading(WebView page, WebResourceRequest request) {
                 // Links into the service's own app open their web page instead: the sign-in stays here.
                 Uri to = request.getUrl();
+                // A page that signs in by sending the browser back to the app: where it is sent is the answer.
+                if (until != null && !until.isEmpty() && to.toString().startsWith(until)) {
+                    answer(to.toString());
+                    finish();
+                    return true;
+                }
                 String scheme = to.getScheme();
                 if ("http".equals(scheme) || "https".equals(scheme)) {
                     return false;

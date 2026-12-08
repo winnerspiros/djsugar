@@ -34,7 +34,7 @@ windows = { version = "0.62", features = ["Foundation", "Media", "Media_Playback
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSURL", "NSValue"] }
 objc2-media-player = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
@@ -44,6 +44,11 @@ objc2-media-player = { version = "0.3", default-features = false, features = [
     "MPRemoteCommandCenter",
     "MPRemoteCommandEvent",
 ] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-core-motion = { version = "0.3", default-features = false, features = ["std", "CMAccelerometer", "CMMotionManager"] }
+wry = { version = "0.58", default-features = false }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIPasteboard", "UIResponder"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
