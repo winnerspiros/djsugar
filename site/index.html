@@ -120,6 +120,45 @@ h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.025em; margin: 0 0 1
 .listen-bg { background: radial-gradient(60% 80% at 80% 40%, #6d2bd433, transparent 70%), radial-gradient(40% 60% at 20% 80%, #ff2e9322, transparent 70%); }
 @media (prefers-reduced-motion: no-preference) { .stage .tall { animation: float 6s ease-in-out infinite; } @keyframes float { 50% { transform: translateY(-14px) rotate(-1.5deg); } } }
 @media (max-width: 900px) { .listen { grid-template-columns: 1fr; } }
+
+/* hero rings canvas */
+#rings { position: absolute; inset: -56px -50vw 0; width: 200vw; height: calc(100% + 56px); z-index: -2; pointer-events: none; left: 50%; transform: translateX(-50%); -webkit-mask: linear-gradient(#000 55%, transparent); mask: linear-gradient(#000 55%, transparent); }
+.devices { perspective: 1400px; }
+.devices .tilt { transform: rotateX(var(--rx, 18deg)) rotateY(var(--ry, -10deg)) scale(var(--sc, .94)); transform-style: preserve-3d; transition: transform .25s ease-out; }
+.devices .phone { transform: translateZ(60px); }
+
+/* sources marquee */
+.marquee { overflow: hidden; border-block: 1px solid var(--line); padding: 18px 0; -webkit-mask: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent); }
+.marquee .row { display: flex; gap: 48px; width: max-content; animation: slide 40s linear infinite; }
+.marquee span { font-size: clamp(22px, 3vw, 34px); font-weight: 850; letter-spacing: -.02em; color: #3b3542; white-space: nowrap; transition: color .2s; }
+.marquee span:hover { color: var(--ink); }
+.marquee span:nth-child(3n+1) { color: #4d3a52; }
+@keyframes slide { to { transform: translateX(-50%); } }
+
+/* pinned tour */
+.tour { height: 520vh; padding: 0; position: relative; }
+.tour .pin { position: sticky; top: 56px; height: calc(100vh - 56px); display: grid; place-items: center; overflow: hidden; }
+.tour .frame { position: relative; width: min(1240px, 94vw); aspect-ratio: 1800 / 839; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 40px 120px -40px #ff2e9355; }
+.tour .frame img { position: absolute; inset: 0; width: 100%; height: 100%; transform-origin: var(--ox, 50%) var(--oy, 50%); transform: scale(var(--s, 1)); transition: transform 1s cubic-bezier(.2,.7,.2,1), transform-origin 1s cubic-bezier(.2,.7,.2,1); }
+.tour .ring { position: absolute; left: var(--ox, 50%); top: var(--oy, 50%); width: 120px; height: 120px; margin: -60px; border-radius: 50%; border: 2px solid var(--pink); opacity: var(--ro, 0); transition: left 1s, top 1s, opacity .4s; animation: ping 1.94s ease-out infinite; pointer-events: none; }
+@keyframes ping { from { transform: scale(.4); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
+.tour .cap { position: absolute; left: max(20px, calc(50% - 600px)); bottom: 28px; max-width: 400px; padding: 20px 24px; border-radius: 12px; background: #121016d9; backdrop-filter: blur(14px); border: 1px solid var(--line); }
+.tour .cap h3 { margin: 0 0 4px; font-size: 24px; letter-spacing: -.02em; }
+.tour .cap p { margin: 0; color: var(--muted); font-size: 15px; }
+.tour .cap .swap { animation: swap .5s cubic-bezier(.2,.7,.2,1); }
+@keyframes swap { from { opacity: 0; transform: translateY(10px); filter: blur(4px); } }
+.tour .bar { position: absolute; right: max(20px, calc(50% - 600px)); bottom: 36px; display: flex; gap: 6px; }
+.tour .bar i { width: 26px; height: 4px; border-radius: 2px; background: var(--line); transition: background .3s, width .3s; }
+.tour .bar i.on { background: var(--pink); width: 44px; }
+
+/* spotlight + magnetic */
+.feat, .card { position: relative; overflow: hidden; }
+.feat::after, .card::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s; background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), #ff2e9322, transparent 60%); }
+.feat:hover::after, .card:hover::after { opacity: 1; }
+.btn, nav a.cta { transition: transform .2s cubic-bezier(.2,.7,.2,1); }
+@media (max-width: 700px) { .tour .cap { left: 12px; right: 12px; max-width: none; bottom: 12px; padding: 14px 16px; } .tour .bar { display: none; } .tour .frame { width: 100vw; border-radius: 0; } }
+@media (prefers-reduced-motion: reduce) { .marquee .row, .tour .ring { animation: none; } .devices .tilt { transform: none; } }
+
 footer { border-top: 1px solid var(--line); padding: 36px 0 48px; color: var(--muted); font-size: 14px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
 footer a { text-decoration: none; }
@@ -152,7 +191,7 @@ footer a:hover { color: var(--ink); }
 </header>
 
 <main>
-  <div class="wrap hero"><div class="glow" aria-hidden="true"></div>
+  <div class="wrap hero"><canvas id="rings" aria-hidden="true"></canvas><div class="glow" aria-hidden="true"></div>
     <div>
       <h1><span class="w">Mix</span> <span class="w">anywhere.</span><br><em class="w">Four&nbsp;decks</em> <span class="w">in</span> <span class="w">your</span> <span class="w">pocket.</span></h1>
       <p class="lede">DJ software for Android, Linux, Windows and macOS. Stems, synced lyrics and your controller, on the phone and on the desk.</p>
@@ -163,11 +202,21 @@ footer a:hover { color: var(--ink); }
       <div class="meta" id="hero-meta"></div>
     </div>
     <div class="devices">
-      <img class="desk" src="img/perform.webp" width="1800" height="839" alt="DJ Sugar: two decks, mixer, streaming library and synced lyrics">
+      <div class="tilt"><img class="desk" src="img/perform.webp" width="1800" height="839" alt="DJ Sugar: two decks, mixer, streaming library and synced lyrics">
       <img class="phone" src="img/phone-player.webp" width="600" height="1287" alt="DJ Sugar Listen mode on a phone">
-    </div>
+    </div></div>
   </div>
   <div class="wrap reveal"><div class="decks" aria-hidden="true"><canvas id="wave"></canvas><div class="lyric" id="lyric"></div><div class="bpm"><i id="beat"></i>124.0 BPM</div></div></div>
+
+<div class="marquee" aria-label="Music sources"><div class="row"><span>YouTube</span><span>SoundCloud</span><span>Spotify</span><span>Apple Music</span><span>Deezer</span><span>TIDAL</span><span>Beatport</span><span>Amazon Music</span><span>VK Music</span><span>Audiomack</span><span>Instagram</span><span>Your files</span><span>YouTube</span><span>SoundCloud</span><span>Spotify</span><span>Apple Music</span><span>Deezer</span><span>TIDAL</span><span>Beatport</span><span>Amazon Music</span><span>VK Music</span><span>Audiomack</span><span>Instagram</span><span>Your files</span></div></div>
+
+  <section class="tour" id="tour">
+    <div class="pin">
+      <div class="frame"><img id="timg" src="img/tour.webp" width="3088" height="1440" alt="DJ Sugar Perform view" loading="lazy"><div class="ring"></div></div>
+      <div class="cap"><div id="tcap"></div></div>
+      <div class="bar" id="tbar"></div>
+    </div>
+  </section>
 
   <section id="features">
     <div class="wrap">
@@ -389,6 +438,93 @@ footer a:hover { color: var(--ink); }
     if (!still) requestAnimationFrame(frame);
   }
   if (still) { size(); frame(t0 + 1000); } else requestAnimationFrame(frame);
+})();
+</script>
+
+<script>
+(() => {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches, BEAT = 60 / 124, t0 = performance.now();
+  // hero rings: concentric platter grooves breathing on the kick, a spinning tonearm sweep, drifting dust
+  const cv = document.getElementById("rings"), cx = cv.getContext("2d");
+  let W, H, dpr, mx = .7, my = .45;
+  const dust = Array.from({ length: 70 }, () => [Math.random(), Math.random(), Math.random() * .6 + .2, Math.random() * 6.28]);
+  const fit = () => { dpr = Math.min(2, devicePixelRatio || 1); W = cv.clientWidth; H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr; };
+  fit(); addEventListener("resize", fit);
+  addEventListener("pointermove", e => { mx = e.clientX / innerWidth; my = e.clientY / innerHeight; }, { passive: true });
+  let on = true; new IntersectionObserver(([e]) => on = e.isIntersecting).observe(cv);
+  function draw(now) {
+    if (on) {
+      const t = (now - t0) / 1000, ph = (t / BEAT) % 1, kick = Math.exp(-ph * 7);
+      cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
+      const ox = W * (.5 + (mx - .5) * .06) + Math.min(W, 1180) * .22, oy = H * (.48 + (my - .5) * .06), R = Math.max(W, H) * .5;
+      for (let i = 1; i < 26; i++) {
+        const r = i * R / 24 * (1 + kick * .012 * (26 - i) / 26);
+        cx.beginPath(); cx.arc(ox, oy, r, 0, 6.2832);
+        cx.strokeStyle = `rgba(${i % 5 ? "255,46,147" : "58,212,240"},${(.11 - i * .0035) * (1 + kick * .8)})`;
+        cx.lineWidth = i % 5 ? 1 : 1.6; cx.stroke();
+      }
+      const a = t * 1.94 * Math.PI / 1.94 * .5, g = cx.createConicGradient(a, ox, oy);
+      g.addColorStop(0, "rgba(255,46,147,.22)"); g.addColorStop(.08, "rgba(255,46,147,0)"); g.addColorStop(1, "rgba(255,46,147,0)");
+      cx.fillStyle = g; cx.beginPath(); cx.arc(ox, oy, R, 0, 6.2832); cx.fill();
+      for (const d of dust) {
+        const x = ((d[0] + t * .006 * d[2]) % 1) * W, y = (d[1] * H + Math.sin(t * d[2] + d[3]) * 12);
+        cx.fillStyle = `rgba(255,255,255,${.12 + kick * .25 * d[2]})`; cx.fillRect(x, y, 1.5, 1.5);
+      }
+    }
+    if (!still) requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+
+  // hero devices: tilt flat as you scroll, lean toward the pointer
+  const tilt = document.querySelector(".devices .tilt");
+  let px = 0, py = 0;
+  const lean = () => {
+    const k = Math.min(1, scrollY / (innerHeight * .6));
+    tilt.style.setProperty("--rx", (18 * (1 - k) - py * 6) + "deg");
+    tilt.style.setProperty("--ry", (-10 * (1 - k) + px * 8) + "deg");
+    tilt.style.setProperty("--sc", (.94 + .06 * k).toFixed(3));
+  };
+  if (!still) {
+    addEventListener("scroll", lean, { passive: true });
+    addEventListener("pointermove", e => { px = e.clientX / innerWidth - .5; py = e.clientY / innerHeight - .5; lean(); }, { passive: true });
+    lean();
+  }
+
+  // pinned tour: the camera flies over the real Perform screen
+  const STOPS = [
+    [50, 50, 1, "Everything on one screen", "Two decks, mixer, library and lyrics. Built for a phone held sideways."],
+    [8, 34, 2.2, "Decks that feel like vinyl", "Spin the platter to scratch and nudge. Cover art turns with the music."],
+    [27, 34, 2.2, "Stems, cues and loops", "Eight pads per deck. Drop the vocal or the drums with one tap."],
+    [50, 32, 2.3, "A real mixer", "Three-band EQ, filter, gain and a crossfader, with live level meters."],
+    [30, 75, 2, "Stream from anywhere", "Search YouTube, SoundCloud and more right inside the library, with key and BPM."],
+    [91, 74, 2.3, "Lyrics in sync", "The current line lights up as the vocal plays, so you know when it drops."],
+  ];
+  const tour = document.getElementById("tour"), img = document.getElementById("timg"), frame = img.parentNode,
+        cap = document.getElementById("tcap"), bar = document.getElementById("tbar");
+  bar.innerHTML = STOPS.map(() => "<i></i>").join("");
+  let cur = -1;
+  const step = () => {
+    const r = tour.getBoundingClientRect(), p = Math.min(.999, Math.max(0, -r.top / (r.height - innerHeight)));
+    const i = Math.floor(p * STOPS.length);
+    if (i === cur) return; cur = i;
+    const [x, y, sc, h, d] = STOPS[i];
+    frame.style.setProperty("--ox", x + "%"); frame.style.setProperty("--oy", y + "%");
+    frame.style.setProperty("--s", sc); frame.style.setProperty("--ro", i ? 1 : 0);
+    cap.innerHTML = `<div class="swap"><span class="label">0${i + 1} / 0${STOPS.length}</span><h3></h3><p></p></div>`;
+    cap.querySelector("h3").textContent = h; cap.querySelector("p").textContent = d;
+    [...bar.children].forEach((b, k) => b.classList.toggle("on", k === i));
+  };
+  addEventListener("scroll", step, { passive: true }); step();
+
+  // spotlight follows the pointer on cards; buttons lean toward it
+  document.querySelectorAll(".feat, .card").forEach(c => c.addEventListener("pointermove", e => {
+    const b = c.getBoundingClientRect();
+    c.style.setProperty("--mx", e.clientX - b.left + "px"); c.style.setProperty("--my", e.clientY - b.top + "px");
+  }));
+  if (!still) document.querySelectorAll(".btn, nav a.cta").forEach(b => {
+    b.addEventListener("pointermove", e => { const r = b.getBoundingClientRect(); b.style.transform = `translate(${(e.clientX - r.left - r.width / 2) * .18}px, ${(e.clientY - r.top - r.height / 2) * .3}px)`; });
+    b.addEventListener("pointerleave", () => b.style.transform = "");
+  });
 })();
 </script>
 </body>
