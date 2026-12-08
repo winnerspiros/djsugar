@@ -44,6 +44,14 @@ impl Biquad {
         self.set((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
     }
 
+    /// Passes every frequency at full level, turning the phase by half a turn at `freq`.
+    pub fn allpass(sample_rate: f64, freq: f64, q: f64) -> Self {
+        let (cos, alpha) = Self::prewarp(sample_rate, freq, q);
+        let mut f = Self::default();
+        f.set(1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+        f
+    }
+
     /// A bell boosting or cutting `db` around `freq`.
     pub fn set_peaking(&mut self, sample_rate: f64, freq: f64, q: f64, db: f64) {
         let (cos, alpha) = Self::prewarp(sample_rate, freq, q);
@@ -151,32 +159,35 @@ pub const EQ_HIGH_HZ: f64 = 2484.0;
 #[derive(Clone, Copy, Debug)]
 pub struct Isolator {
     low: Lr4,
-    rest: Lr4,
     mid: Lr4,
-    high: Lr4,
-    // Puts the low band through the same phase shift as the upper crossover.
-    low_ap: (Lr4, Lr4),
+    // A crossover's high-pass is its low-pass taken from the second-order allpass its two halves sum to, which
+    // costs one biquad instead of two; the low band goes through the upper allpass too, to stay in phase.
+    low_all: Biquad,
+    high_all: Biquad,
+    low_ap: Biquad,
 }
 
 impl Isolator {
     pub fn new(sample_rate: f64) -> Self {
+        let all = |hz| Biquad::allpass(sample_rate, hz, std::f64::consts::FRAC_1_SQRT_2);
         Self {
             low: Lr4::lowpass(sample_rate, EQ_LOW_HZ),
-            rest: Lr4::highpass(sample_rate, EQ_LOW_HZ),
             mid: Lr4::lowpass(sample_rate, EQ_HIGH_HZ),
-            high: Lr4::highpass(sample_rate, EQ_HIGH_HZ),
-            low_ap: (Lr4::lowpass(sample_rate, EQ_HIGH_HZ), Lr4::highpass(sample_rate, EQ_HIGH_HZ)),
+            low_all: all(EQ_LOW_HZ),
+            high_all: all(EQ_HIGH_HZ),
+            low_ap: all(EQ_HIGH_HZ),
         }
     }
 
     /// Splits a frame into (low, mid, high).
     #[inline]
     pub fn split(&mut self, x: [f32; 2]) -> [[f32; 2]; 3] {
-        let lo = self.low.process(x);
-        let (a, b) = (self.low_ap.0.process(lo), self.low_ap.1.process(lo));
-        let lo = [a[0] + b[0], a[1] + b[1]];
-        let rest = self.rest.process(x);
-        [lo, self.mid.process(rest), self.high.process(rest)]
+        let below = self.low.process(x);
+        let all = self.low_all.process(x);
+        let rest = [all[0] - below[0], all[1] - below[1]];
+        let mid = self.mid.process(rest);
+        let all = self.high_all.process(rest);
+        [self.low_ap.process(below), mid, [all[0] - mid[0], all[1] - mid[1]]]
     }
 
     #[inline]
@@ -637,6 +648,49 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_isolator_splits_as_two_plain_crossovers_would() {
+        let sr = 48_000.0;
+        let mut eq = Isolator::new(sr);
+        let (mut low, mut rest) = (Lr4::lowpass(sr, EQ_LOW_HZ), Lr4::highpass(sr, EQ_LOW_HZ));
+        let (mut mid, mut high) = (Lr4::lowpass(sr, EQ_HIGH_HZ), Lr4::highpass(sr, EQ_HIGH_HZ));
+        let (mut ap_lo, mut ap_hi) = (Lr4::lowpass(sr, EQ_HIGH_HZ), Lr4::highpass(sr, EQ_HIGH_HZ));
+        let mut seed = 7u32;
+        for _ in 0..48_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (seed >> 8) as f32 / (1 << 23) as f32 - 1.0;
+            let x = [v, v * 0.25];
+            let lo = low.process(x);
+            let (a, b) = (ap_lo.process(lo), ap_hi.process(lo));
+            let r = rest.process(x);
+            let want = [[a[0] + b[0], a[1] + b[1]], mid.process(r), high.process(r)];
+            let got = eq.split(x);
+            for (w, g) in want.iter().zip(got) {
+                for c in 0..2 {
+                    assert!((w[c] - g[c]).abs() < 2e-4, "{want:?} {got:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_allpass_turns_the_phase_as_a_crossovers_two_halves_summed() {
+        let sr = 48_000.0;
+        let (mut lp, mut hp) = (Lr4::lowpass(sr, EQ_HIGH_HZ), Lr4::highpass(sr, EQ_HIGH_HZ));
+        let mut ap = Biquad::allpass(sr, EQ_HIGH_HZ, std::f64::consts::FRAC_1_SQRT_2);
+        let mut seed = 1u32;
+        for _ in 0..48_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (seed >> 8) as f32 / (1 << 23) as f32 - 1.0;
+            let x = [v, -v * 0.5];
+            let (a, b) = (lp.process(x), hp.process(x));
+            let y = ap.process(x);
+            for c in 0..2 {
+                assert!((a[c] + b[c] - y[c]).abs() < 1e-4, "{} {}", a[c] + b[c], y[c]);
+            }
+        }
+    }
+
     use super::*;
 
     /// The limiter as it is without its short cuts: every peak worked out, every held gain searched for.
