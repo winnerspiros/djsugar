@@ -611,6 +611,8 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             }
             (Some(c), _) => c,
             (None, Some(a)) => {
+                #[cfg(test)]
+                drop(tests::HOLD_ANALYSIS.lock());
                 let analysis = a.finish(&audio, analysis_hint(base));
                 if let Some(path) = path {
                     cache::store(path, &analysis);
@@ -716,6 +718,10 @@ mod tests {
         assert!(!grid_replaceable(&t), "locked");
     }
 
+    /// Held by a test that must see a track on its deck before the analysis lands, however
+    /// slow the machine is to look.
+    pub(super) static HOLD_ANALYSIS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Runs the engine like an audio callback until `done` holds.
     fn run_until(engine: &mut Engine, mut done: impl FnMut() -> bool) {
         let mut buf = vec![0.0f32; 512 * 2];
@@ -808,13 +814,11 @@ mod tests {
         let bpm = reg.get("[Channel1]", "bpm").unwrap();
 
         // On the deck straight away, tempo unknown; then analysed.
+        let hold = HOLD_ANALYSIS.lock().unwrap();
         requests.send(LoadRequest { deck: 0, track: track.clone() }).unwrap();
-        let mut first = None;
-        run_until(&mut engine, || {
-            first = first.take().or_else(|| deck(&loaded));
-            first.is_some()
-        });
-        assert_eq!(first.unwrap().bpm, 0.0);
+        run_until(&mut engine, || deck(&loaded).is_some());
+        assert_eq!(deck(&loaded).unwrap().bpm, 0.0);
+        drop(hold);
         run_until(&mut engine, || (bpm.get() - 124.0).abs() < 0.05);
         let analysed = deck(&loaded).unwrap();
         assert!((analysed.first_beat - 0.25).abs() < 0.02);
