@@ -126,15 +126,36 @@ pub fn pitch_of(sound: &[f32], sr: f32) -> f32 {
     if energy < 1e-6 {
         return 0.0;
     }
-    let corr = |lag: usize| -> f32 {
+    // Summed in order, as the pitch was always found; one value at a time, so slow.
+    let plain = |lag: usize| -> f32 {
         body.iter().zip(&body[lag..]).map(|(a, b)| a * b).sum::<f32>() / (body.len() - lag) as f32
     };
+    // Summed eight at a time, which the compiler turns into vector work; it rounds differently, so it only
+    // picks out the lags that may be the best, and those are summed in order to choose as before.
+    let quick = |lag: usize| -> f32 {
+        let (a, b) = (&body[..body.len() - lag], &body[lag..]);
+        let (ac, at) = a.as_chunks::<8>();
+        let (bc, bt) = b.as_chunks::<8>();
+        let mut lanes = [0.0f32; 8];
+        for (x, y) in ac.iter().zip(bc) {
+            for k in 0..8 {
+                lanes[k] += x[k] * y[k];
+            }
+        }
+        let tail: f32 = at.iter().zip(bt).map(|(x, y)| x * y).sum();
+        (lanes.iter().sum::<f32>() + tail) / (body.len() - lag) as f32
+    };
     let (min_lag, max_lag) = ((sr / 250.0) as usize, (sr / 30.0) as usize);
+    let quick: Vec<f32> = (min_lag..=max_lag).map(quick).collect();
+    let top = quick.iter().copied().fold(f32::MIN, f32::max);
+    let near = top - 1e-3 * energy / body.len() as f32;
     let mut best = (0, 0.0f32);
-    for lag in min_lag..=max_lag {
-        let c = corr(lag);
-        if c > best.1 {
-            best = (lag, c);
+    for (lag, &q) in (min_lag..).zip(&quick) {
+        if q >= near {
+            let c = plain(lag);
+            if c > best.1 {
+                best = (lag, c);
+            }
         }
     }
     let zero = energy / body.len() as f32;
@@ -329,13 +350,19 @@ fn kick(sr: f32, from: f32, to: f32, sweep: f32, decay: f32, click: f32, drive: 
     let mut phase = 0.0f32;
     let mut noise = Noise(7);
     let mut hp = Biquad::new(Shape::High, 2000.0, 0.7, sr);
+    // Each fall is a step multiplied in every sample instead of an exponential worked out afresh.
+    let fall = |tau: f32| (-1.0 / (f64::from(sr) * f64::from(tau))).exp();
+    let (sweep_step, decay_step, tick_step) = (fall(sweep), fall(decay), fall(0.003));
+    let (mut sweep_at, mut decay_at, mut tick_at) = (1.0f64, 1.0f64, 1.0f64);
     let out = (0..n)
-        .map(|i| {
-            let t = i as f32 / sr;
-            let f = to + (from - to) * (-t / sweep).exp();
+        .map(|_| {
+            let f = to + (from - to) * sweep_at as f32;
             phase += TAU * f / sr;
-            let body = phase.sin() * (-t / decay).exp();
-            let tick = hp.process(noise.next()) * (-t / 0.003).exp() * click;
+            let body = phase.sin() * decay_at as f32;
+            let tick = hp.process(noise.next()) * tick_at as f32 * click;
+            sweep_at *= sweep_step;
+            decay_at *= decay_step;
+            tick_at *= tick_step;
             ((body + tick) * drive).tanh()
         })
         .collect();
@@ -511,6 +538,35 @@ fn chord(sr: f32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_kick_keeps_its_pitch_at_every_rate() {
+        fn plain(sound: &[f32], sr: f32) -> f32 {
+            let (from, to) = ((0.03 * sr) as usize, ((0.25 * sr) as usize).min(sound.len()));
+            let body = &sound[from..to];
+            let energy: f32 = body.iter().map(|v| v * v).sum();
+            let corr =
+                |lag: usize| body.iter().zip(&body[lag..]).map(|(a, b)| a * b).sum::<f32>() / (body.len() - lag) as f32;
+            let mut best = (0, 0.0f32);
+            for lag in (sr / 250.0) as usize..=(sr / 30.0) as usize {
+                let c = corr(lag);
+                if c > best.1 {
+                    best = (lag, c);
+                }
+            }
+            if best.0 == 0 || best.1 < 0.3 * energy / body.len() as f32 {
+                0.0
+            } else {
+                sr / best.0 as f32
+            }
+        }
+        for sr in [22_050.0, 32_000.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0] {
+            for (k, kit) in KITS.iter().enumerate() {
+                let kick = sound(k, 0, "Kick", sr);
+                assert_eq!(pitch_of(&kick, sr), plain(&kick, sr), "{} at {sr}", kit.name);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
