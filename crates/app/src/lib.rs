@@ -498,6 +498,7 @@ pub mod native {
     impl ApplicationHandler for Native {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             crate::stage("resumed");
+            djsugar_engine::background::set_away(false);
             if self.gpu.is_some() {
                 return;
             }
@@ -527,6 +528,7 @@ pub mod native {
 
         fn suspended(&mut self, _: &ActiveEventLoop) {
             crate::stage("suspended");
+            djsugar_engine::background::set_away(true);
             self.ui.release_all();
             if cfg!(target_os = "android") {
                 self.drawn = false;

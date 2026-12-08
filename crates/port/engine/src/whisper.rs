@@ -236,6 +236,7 @@ struct Writer {
 /// The threads the model runs on, its own and never more pressing than the sound or the screen: half the cores,
 /// four at most; a single one while a deck plays or the device runs hot, when the words can wait.
 fn threads() -> RunOptions {
+    crate::background::wait_while_away();
     static POOLS: [OnceLock<Arc<ThreadPool>>; 2] = [OnceLock::new(), OnceLock::new()];
     let gentle = crate::background::playing() || crate::background::heat() >= crate::background::HOT;
     let pool = POOLS[usize::from(gentle)].get_or_init(|| {

@@ -106,6 +106,23 @@ pub fn playing() -> bool {
     PLAYING.load(Ordering::Relaxed)
 }
 
+static AWAY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Tells background work whether the app is off the screen; the UI calls it as the window goes and comes back.
+pub fn set_away(away: bool) {
+    *AWAY.0.lock().unwrap_or_else(PoisonError::into_inner) = away;
+    AWAY.1.notify_all();
+}
+
+/// Waits while the app is off the screen. Listening for words calls it between its steps: a song's words
+/// took a whole core for over a minute behind other apps and warmed the phone until the music dropped out.
+pub fn wait_while_away() {
+    let mut away = AWAY.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while *away {
+        away = AWAY.1.wait(away).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
 /// How many threads background work may share a step out to, from `most`:
 /// one while a deck plays.
 pub fn threads(most: usize) -> usize {
