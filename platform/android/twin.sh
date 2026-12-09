@@ -53,8 +53,10 @@ adb install -r -g "$OURS" || { echo "::error::our install failed"; exit 1; }
 adb shell appops set $RPKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
 
 # Pass 1: the first screens, both orientations, both apps.
+# Ours starts offline: its first launch fetches its models, and their progress bar would keep the screen moving.
+net() { adb shell cmd connectivity airplane-mode "$1" > /dev/null 2>&1 || true; }
 for app in ref ours; do
-  if [ $app = ref ]; then P=$RPKG A=$RACT T=60; else P=$OPKG A=$OACT T=10; fi
+  if [ $app = ref ]; then P=$RPKG A=$RACT T=60; else P=$OPKG A=$OACT T=10; net enable; fi
   rotate 1
   start $P $A $T
   shot "launch-land.$app.png" 2
@@ -64,6 +66,7 @@ for app in ref ours; do
   shot "launch-port.$app.png" 4
   adb shell am force-stop $P
 done
+net disable
 
 # Pass 2: tap tour of the reference in landscape without restarting: an 8 by 6
 # grid, a shot after each tap, back out of whatever opened, relaunch if it left.

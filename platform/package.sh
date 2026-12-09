@@ -16,8 +16,13 @@ linux)
   cp target/release/djsugar target/release/djsugar-signin "$app/usr/bin/"
   cp -r "${res[@]}" "$app/usr/share/djsugar/"
   cp res/icon/djsugar.icon/Assets/donut.svg "$app/djsugar.svg"
+  # The AppImage's own icon must be a PNG; appimagetool would otherwise point it at the SVG.
+  cp res/icon/djsugar-1024.png "$app/.DirIcon"
   ln -s usr/bin/djsugar "$app/AppRun"
-  printf '[Desktop Entry]\nType=Application\nName=DJ Sugar\nExec=djsugar\nIcon=djsugar\nCategories=AudioVideo;Audio;\n' > "$app/djsugar.desktop"
+  mkdir -p "$app/usr/share/applications" "$app/usr/share/metainfo"
+  printf '[Desktop Entry]\nType=Application\nName=DJ Sugar\nExec=djsugar\nIcon=djsugar\nCategories=AudioVideo;Audio;\n' > "$app/usr/share/applications/io.github.winnerspiros.djsugar.desktop"
+  ln -s usr/share/applications/io.github.winnerspiros.djsugar.desktop "$app/io.github.winnerspiros.djsugar.desktop"
+  cp platform/linux/io.github.winnerspiros.djsugar.appdata.xml "$app/usr/share/metainfo/"
   curl -fsSL -o "$work/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
   chmod +x "$work/appimagetool"
   ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run "$app" "$out/djsugar-linux-x86_64.AppImage"

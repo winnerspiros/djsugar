@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.winnerspiros.djsugar</id>
+  <name>DJ Sugar</name>
+  <summary>DJ software for mixing, preparing and listening to music</summary>
+  <developer id="io.github.winnerspiros">
+    <name>winnerspiros</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>Two decks with a mixer, effects, samplers, stems and synced lyrics, a library for preparing sets, and a player for listening.</p>
+  </description>
+  <launchable type="desktop-id">io.github.winnerspiros.djsugar.desktop</launchable>
+  <url type="homepage">https://github.com/winnerspiros/djsugar</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>
