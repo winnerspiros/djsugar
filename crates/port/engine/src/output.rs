@@ -1445,6 +1445,10 @@ static HEAVY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 /// of a second is not heard, and goes back to its short queue after. Elsewhere it does nothing.
 pub struct Heavy(());
 
+/// Seconds the queue stays deep after the last heavy job: the stalls trail the job itself.
+#[cfg(target_os = "android")]
+const HEAVY_TAIL: f64 = 2.0;
+
 /// See [`Heavy`].
 pub fn heavy() -> Heavy {
     HEAVY.fetch_add(1, Ordering::Relaxed);
@@ -1833,8 +1837,9 @@ mod shared {
         let rate = f64::from(config.sample_rate());
         let mut xruns = 0;
         let mut calls = 0u32;
-        // The queue's length as the stream's dry runs have set it, and whether it is at its deepest for now.
-        let (mut short, mut deep) = (None::<i32>, false);
+        // The queue's length as the stream's dry runs have set it, whether it is at its deepest for now, and the
+        // frames it stays so after the heavy job ends.
+        let (mut short, mut deep, mut linger) = (None::<i32>, false, 0i64);
         let told = health.clone();
         super::OUTPUT_DELAY.store(0, std::sync::atomic::Ordering::Relaxed);
         let stream = AudioStreamBuilder::new()
@@ -1876,10 +1881,17 @@ mod shared {
                         }
                     }
                 }
-                // A heavy job running, the queue is as deep as it goes; after it, short again.
+                // A heavy job running, the queue is as deep as it goes; short again a while after it, as the phone
+                // still stalls for a moment once the job is done.
                 let heavy = super::HEAVY.load(std::sync::atomic::Ordering::Relaxed) > 0;
-                if heavy != deep {
-                    deep = heavy;
+                if heavy {
+                    linger = (super::HEAVY_TAIL * rate) as i64;
+                } else if deep {
+                    linger -= i64::from(frames);
+                }
+                let want = heavy || linger > 0;
+                if want != deep {
+                    deep = want;
                     let frames = match (deep, short) {
                         (true, _) => stream.buffer_capacity_in_frames(),
                         (false, Some(frames)) => frames,
