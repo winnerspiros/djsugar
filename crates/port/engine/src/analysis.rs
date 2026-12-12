@@ -5,8 +5,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use rustfft::num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use realfft::num_complex::Complex32;
+use realfft::{RealFftPlanner, RealToComplex};
 
 use crate::beats::BeatGrid;
 use crate::dsp::Isolator;
@@ -197,11 +197,34 @@ pub fn detect_key(audio: &Audio, detector: Detector) -> Option<Key> {
     }
 }
 
+/// Which stretch of `len` frames a frame falls in, for frames taken in order: the division is
+/// only done around each boundary, not for every frame.
+#[derive(Debug, Default)]
+struct Stepper {
+    at: usize,
+    /// The first frame that may fall in a later stretch.
+    check: usize,
+}
+
+impl Stepper {
+    #[inline]
+    fn of(&mut self, frame: usize, len: f64) -> usize {
+        if frame >= self.check {
+            self.at = (frame as f64 / len) as usize;
+            // A whole frame short of the boundary, far more than rounding can move it.
+            self.check = (((self.at + 1) as f64 * len) as usize).saturating_sub(1);
+        }
+        self.at
+    }
+}
+
 /// Analyses audio a piece at a time as it is decoded, so the waveform can be
 /// drawn while the rest of the track is still being read.
 pub struct Analyser {
     bin_len: f64,
     slice_len: f64,
+    bin_at: Stepper,
+    slice_at: Stepper,
     eq: Isolator,
     key: KeyDetector,
     /// The neural detector's input, when it is the one chosen.
@@ -225,6 +248,8 @@ impl Analyser {
         Analyser {
             bin_len,
             slice_len,
+            bin_at: Stepper::default(),
+            slice_at: Stepper::default(),
             eq: Isolator::new(sr),
             key: KeyDetector::new(sr),
             neural: (key::detector() == Detector::Neural).then(|| Spectrogram::new(sr)),
@@ -245,8 +270,8 @@ impl Analyser {
         for f in frames {
             let i = self.frames;
             self.frames += 1;
-            let b = (i as f64 / self.bin_len) as usize;
-            let s = (i as f64 / self.slice_len) as usize;
+            let b = self.bin_at.of(i, self.bin_len);
+            let s = self.slice_at.of(i, self.slice_len);
             // The decoder's length can be an estimate; grow past it.
             if b >= self.energy.len() {
                 self.energy.resize(b + 1, [0.0; 2]);
@@ -398,7 +423,8 @@ const FLUX_MEAN_SECS: f64 = 0.5;
 /// one bin to the next, summed over frequency (as the Queen Mary and librosa onset detectors
 /// do). Fed the mono signal a sample at a time; each spectrum is centred on its bin.
 struct SpectralFlux {
-    fft: Arc<dyn Fft<f32>>,
+    /// Real samples in, the lower half of the spectrum out: half the work of a full transform.
+    fft: Arc<dyn RealToComplex<f32>>,
     /// What the transform works in, kept from one spectrum to the next.
     scratch: Vec<Complex32>,
     window: Vec<f32>,
@@ -409,16 +435,18 @@ struct SpectralFlux {
     bin_len: f64,
     /// The log magnitudes of the last spectrum, up to [`FLUX_TOP_HZ`].
     last: Vec<f32>,
-    buf: Vec<Complex32>,
+    buf: Vec<f32>,
+    spectrum: Vec<Complex32>,
     values: Vec<f32>,
 }
 
 impl SpectralFlux {
     fn new(sample_rate: f64, bin_len: f64, bins: usize) -> Self {
         let top = ((FLUX_FFT as f64 * FLUX_TOP_HZ / sample_rate) as usize).clamp(2, FLUX_FFT / 2);
-        let fft = FftPlanner::new().plan_fft_forward(FLUX_FFT);
+        let fft = RealFftPlanner::new().plan_fft_forward(FLUX_FFT);
         SpectralFlux {
-            scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
+            scratch: fft.make_scratch_vec(),
+            spectrum: fft.make_output_vec(),
             fft,
             window: (0..FLUX_FFT)
                 .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FLUX_FFT as f32).cos())
@@ -427,7 +455,7 @@ impl SpectralFlux {
             pos: 0,
             bin_len,
             last: vec![0.0; top],
-            buf: vec![Complex32::default(); FLUX_FFT],
+            buf: vec![0.0; FLUX_FFT],
             values: Vec::with_capacity(bins),
         }
     }
@@ -450,15 +478,21 @@ impl SpectralFlux {
     /// the track and after the last sample).
     fn spectrum(&mut self) {
         let start = self.next_start();
-        for (k, c) in self.buf.iter_mut().enumerate() {
-            let j = start + k as isize;
-            let x = if j >= 0 && (j as usize) < self.pos { self.ring[j as usize % FLUX_FFT] } else { 0.0 };
-            *c = Complex32::new(x * self.window[k], 0.0);
+        // Silence before the track and past the last sample; the rest is in the ring.
+        let from = (-start).clamp(0, FLUX_FFT as isize) as usize;
+        let to = (self.pos as isize - start).clamp(from as isize, FLUX_FFT as isize) as usize;
+        self.buf[..from].fill(0.0);
+        self.buf[to..].fill(0.0);
+        let first = (start + from as isize) as usize % FLUX_FFT;
+        let (tail, head) = self.ring.split_at(first);
+        for ((c, x), w) in self.buf[from..to].iter_mut().zip(head.iter().chain(tail)).zip(&self.window[from..to]) {
+            *c = x * w;
         }
-        self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
+        // The sizes are the transform's own, so it cannot refuse them.
+        let _ = self.fft.process_with_scratch(&mut self.buf, &mut self.spectrum, &mut self.scratch);
         let mut rise = 0.0;
-        for (last, c) in self.last.iter_mut().zip(&self.buf[1..]) {
-            let l = (1.0 + 100.0 * c.norm()).ln();
+        for (last, c) in self.last.iter_mut().zip(&self.spectrum[1..]) {
+            let l = (1.0 + 100.0 * c.norm_sqr().sqrt()).ln();
             rise += (l - *last).max(0.0);
             *last = l;
         }

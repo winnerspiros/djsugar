@@ -1257,6 +1257,7 @@ dependencies = [
  "midir",
  "ndk",
  "rayon",
+ "realfft",
  "rten",
  "rtrb",
  "rustfft",
