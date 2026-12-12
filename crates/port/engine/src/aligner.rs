@@ -119,8 +119,10 @@ pub fn times(
         let to = len.min(from + (span * RATE) as usize);
         let left = words.len() - next;
         let share = (left as f64 * (to - from) as f64 / (len - from).max(1) as f64 * SHARE).ceil() as usize;
-        // The track's end takes every word left, so the last piece always finishes.
-        let last = to == len;
+        // The track's end takes every word left, so the last piece always finishes; on the NPU no more than a
+        // piece holds, the rest following in a piece of their own rather than the whole going back to the CPU.
+        let end = to == len;
+        let last = end && left <= most;
         let given = if last { left } else { left.min(share + SPARE).min(most) };
         let at = std::time::Instant::now();
         let Some(times) = place(&model, &sung.sound[from..to], &words[next..next + given], language, going)? else {
@@ -133,7 +135,7 @@ pub fn times(
         ));
         let limit = (to - from) as f64 / RATE - crowded;
         let kept =
-            if last { given } else { times.iter().position(|t| t.is_some_and(|(_, e)| e > limit)).unwrap_or(given) };
+            if end { given } else { times.iter().position(|t| t.is_some_and(|(_, e)| e > limit)).unwrap_or(given) };
         let offset = from as f64 / RATE;
         out.extend(times[..kept].iter().map(|t| t.map(|(s, e)| (sung.track(s + offset), sung.track(e + offset)))));
         next += kept;

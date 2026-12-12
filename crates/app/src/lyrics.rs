@@ -338,15 +338,18 @@ fn down(who: &str) -> bool {
 /// Asks each of `from` for lyrics by each of `names`, all at once: the answers, with which name and who.
 fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64) -> Vec<(usize, &'static str, String)> {
     let mut jobs: Vec<Job<(usize, &'static str, String)>> = Vec::new();
+    // Set once the answers are taken: a service that fails after that held nothing up, and is not noted.
+    let settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for (n, (a, t)) in names.iter().enumerate() {
         for &(who, find) in from.iter().filter(|(who, _)| !down(who)) {
             let (a, t) = (a.clone(), t.clone());
+            let settled = settled.clone();
             jobs.push(Box::new(move || match find(&a, &t, length) {
                 Ok(got) => Some((n, who, got?)),
                 Err(e) => {
                     // Too many asks: the service said so once already, and is left alone for a while.
                     let busy = matches!(e, sugar_net::Error::Status(429));
-                    if !busy {
+                    if !busy && !settled.load(std::sync::atomic::Ordering::Relaxed) {
                         crate::log::note(&format!("lyrics {who} \"{a}\" \"{t}\": {e}"));
                     }
                     if matches!(e, sugar_net::Error::Unreachable) || e.to_string().contains("timeout") {
@@ -359,7 +362,9 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
             }));
         }
     }
-    at_once(jobs).into_iter().flatten().collect()
+    let got = at_once(jobs).into_iter().flatten().collect();
+    settled.store(true, std::sync::atomic::Ordering::Relaxed);
+    got
 }
 
 /// How many other uploads of a song are read for its lyrics, and how far from the track's length, in

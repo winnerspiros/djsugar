@@ -304,6 +304,14 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Result<PathBuf> {
+        // A track no source of its own had was found elsewhere before: that find is taken again, not looked for.
+        let found = elsewhere_note(sv, hit, dir);
+        if let Some(file) = std::fs::read_to_string(&found).ok().map(PathBuf::from) {
+            if file.exists() && right(&file, hit) {
+                return Ok(file);
+            }
+            let _ = std::fs::remove_file(&found);
+        }
         let why = match self.fetch_from(sv, hit, dir, progress) {
             Ok(file) if right(&file, hit) => return Ok(file),
             Ok(file) => {
@@ -321,7 +329,9 @@ impl Clients {
                 why
             }
         };
-        self.elsewhere(sv, hit, dir, progress).ok_or(why)
+        let file = self.elsewhere(sv, hit, dir, progress).ok_or(why)?;
+        let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
+        Ok(file)
     }
 
     /// The same track from any other source that keeps its own sound. Every source is asked at once by artist
@@ -1420,9 +1430,15 @@ fn right(file: &std::path::Path, hit: &Hit) -> bool {
     hit.seconds == 0 || sugar_decode::seconds(file).is_none_or(|s| (s - f64::from(hit.seconds)).abs() <= 4.0)
 }
 
+/// Where the file a track was found as elsewhere is remembered.
+fn elsewhere_note(sv: Service, hit: &Hit, dir: &std::path::Path) -> PathBuf {
+    dir.join(format!("{}-{}.elsewhere.txt", sv.name().to_ascii_lowercase().replace(' ', ""), hit.id))
+}
+
 /// Drops a wrong sound, and the match that led to it, so neither is played or chosen again.
 fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path) {
     let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(elsewhere_note(sv, hit, dir));
     let _ = std::fs::remove_file(dir.join(format!(
         "{}-{}.match.txt",
         sv.name().to_ascii_lowercase().replace(' ', ""),

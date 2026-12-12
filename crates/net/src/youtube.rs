@@ -341,12 +341,14 @@ impl YouTube {
         let sts = if c.js {
             let at = Instant::now();
             let p = crate::cipher::load().map_err(|e| (Error::Refused(format!("player script: {e}")), false))?;
-            crate::note(&format!("youtube: player script in {} ms", at.elapsed().as_millis()));
+            // Noted when it was fetched, not each time it is taken from memory.
+            if at.elapsed() >= Duration::from_millis(20) {
+                crate::note(&format!("youtube: player script in {} ms", at.elapsed().as_millis()));
+            }
             Some(p.sts)
         } else {
             None
         };
-        let asked_at = Instant::now();
         let mut body = json!({
             "videoId": video,
             "contentCheckOk": true,
@@ -398,11 +400,6 @@ impl YouTube {
         if let Some(link) = caption_link(&v) {
             self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
         }
-        crate::note(&format!(
-            "youtube {video} as {}: answered and unlocked in {} ms",
-            c.name,
-            asked_at.elapsed().as_millis()
-        ));
         formats.map_err(|e| (e, false))
     }
 
@@ -448,6 +445,7 @@ impl YouTube {
     /// Searches music videos; `more` continues a previous page.
     pub fn search(&self, query: &str, more: Option<&str>) -> Result<Page> {
         let mut last = Error::Refused("YouTube search failed".into());
+        let mut answered = false;
         // Music videos first; when none, anything by those words (a song only up as a lyric video or a short).
         let tries = SEARCH_CLIENTS.iter().map(|c| (c, true)).chain(SEARCH_CLIENTS.iter().map(|c| (c, false)));
         for (c, videos) in tries.take(if more.is_some() { SEARCH_CLIENTS.len() } else { usize::MAX }) {
@@ -462,11 +460,15 @@ impl YouTube {
                     if !hits.is_empty() {
                         return Ok(Page { hits, more: continuation(&v) });
                     }
-                    last = Error::Parse("no videos");
+                    // Answered, with nothing by those words: an empty page, not a fault.
+                    answered = true;
                 }
                 Ok((status, ..)) => last = Error::Status(status),
                 Err(e) => last = e,
             }
+        }
+        if answered {
+            return Ok(Page { hits: Vec::new(), more: None });
         }
         Err(last)
     }
@@ -548,7 +550,17 @@ impl YouTube {
                 let (me, video, tokens, cookies) =
                     (self.clone(), video.to_owned(), tokens.cloned(), cookies.to_owned());
                 std::thread::spawn(move || {
-                    let _ = tx.send((i, me.answer(&video, c, signed, tokens.as_ref(), &cookies)));
+                    let at = Instant::now();
+                    let answer = me.answer(&video, c, signed, tokens.as_ref(), &cookies);
+                    let unlocked = answer.is_ok();
+                    // Once the file has come nobody listens: an answer after that is let fall unnoted.
+                    if tx.send((i, answer)).is_ok() && unlocked {
+                        crate::note(&format!(
+                            "youtube {video} as {}: answered and unlocked in {} ms",
+                            c.name,
+                            at.elapsed().as_millis()
+                        ));
+                    }
                 });
             };
             // Two clients are asked at once, and three more each time an answer is no use: they are heard in
