@@ -136,15 +136,28 @@ impl Key {
     }
 }
 
-fn goertzel(x: &[f32], w: f32) -> f32 {
-    let c = 2.0 * w.cos();
-    let (mut a, mut b) = (0.0f32, 0.0f32);
+/// The notes whose strength makes up the chroma: four octaves from G2.
+const PITCHES: std::ops::Range<usize> = 43..91;
+const PITCH_COUNT: usize = PITCHES.end - PITCHES.start;
+
+/// The energy of `x` at each of the notes (Goertzel filters with coefficients `c`). The notes
+/// run side by side, one step of every filter per sample, so the processor works on several at
+/// once instead of waiting on one filter's last output.
+fn goertzel(x: &[f32], c: &[f32; PITCH_COUNT]) -> [f32; PITCH_COUNT] {
+    let mut a = [0.0f32; PITCH_COUNT];
+    let mut b = a;
     for &v in x {
-        let n = v + c * a - b;
-        b = a;
-        a = n;
+        for ((a, b), c) in a.iter_mut().zip(&mut b).zip(c) {
+            let n = v + c * *a - *b;
+            *b = *a;
+            *a = n;
+        }
     }
-    a * a + b * b - c * a * b
+    let mut e = a;
+    for ((e, b), c) in e.iter_mut().zip(&b).zip(c) {
+        *e = *e * *e + b * b - c * *e * b;
+    }
+    e
 }
 
 pub fn key(rate: u32, frames: &[[f32; 2]]) -> Option<Key> {
@@ -152,14 +165,17 @@ pub fn key(rate: u32, frames: &[[f32; 2]]) -> Option<Key> {
     let mut mono = vec![0.0f32; BLOCK];
     let blocks = frames.len() / BLOCK;
     let stride = (blocks / 240).max(1);
+    let mut coeffs = [0.0f32; PITCH_COUNT];
+    for (c, midi) in coeffs.iter_mut().zip(PITCHES) {
+        let hz = 440.0 * ((midi as f32 - 69.0) / 12.0).exp2();
+        *c = 2.0 * (std::f32::consts::TAU * hz / rate as f32).cos();
+    }
     for b in (0..blocks).step_by(stride) {
         for (m, f) in mono.iter_mut().zip(&frames[b * BLOCK..(b + 1) * BLOCK]) {
             *m = f[0] + f[1];
         }
         let mut frame = [0.0f32; 12];
-        for midi in 43..91 {
-            let hz = 440.0 * ((midi as f32 - 69.0) / 12.0).exp2();
-            let e = goertzel(&mono, std::f32::consts::TAU * hz / rate as f32);
+        for (e, midi) in goertzel(&mono, &coeffs).into_iter().zip(PITCHES) {
             frame[midi % 12] += e.sqrt();
         }
         let max = frame.iter().fold(0.0f32, |a, &b| a.max(b));
