@@ -6,6 +6,9 @@ on:
     paths-ignore: [site/**, .github/workflows/pages.yml]
   pull_request:
     branches: [rust]
+  # Platform builds, sanitizers, coverage and the nightly release run once a day, not on every push.
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -85,6 +88,7 @@ jobs:
           path: dist
 
   miri:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -99,6 +103,7 @@ jobs:
           RUSTFLAGS: ""
 
   desktop:
+    if: github.event_name != 'push'
     needs: check
     strategy:
       fail-fast: false
@@ -128,6 +133,7 @@ jobs:
           path: dist
 
   ios:
+    if: github.event_name != 'push'
     needs: check
     runs-on: macos-15-intel
     timeout-minutes: 45
@@ -187,6 +193,7 @@ jobs:
           path: target/djsugar.apk
 
   emulator:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -220,6 +227,7 @@ jobs:
           path: emu
 
   twin:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -264,6 +272,7 @@ jobs:
           path: twin
 
   twin-linux:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -290,6 +299,7 @@ jobs:
           path: twin
 
   coverage:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -312,6 +322,7 @@ jobs:
           echo '```' >> $GITHUB_STEP_SUMMARY
 
   sanitize:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -330,6 +341,7 @@ jobs:
           -p sugar-core -p sugar-engine -p sugar-decode -p sugar-stretch -p sugar-analysis -p sugar-layout
 
   optimize:
+    if: github.event_name != 'push'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -365,7 +377,7 @@ jobs:
           path: lints.txt
 
   release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: [android, linux, desktop, ios, emulator]
     runs-on: ubuntu-latest
     permissions:
