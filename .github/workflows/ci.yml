@@ -356,13 +356,18 @@ jobs:
         run: |
           echo '### Largest functions and crates in the release binary' >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-          cargo bloat --release -p djsugar --locked -n 25 >> $GITHUB_STEP_SUMMARY
-          cargo bloat --release -p djsugar --locked --crates -n 20 >> $GITHUB_STEP_SUMMARY
+          cargo bloat --release -p djsugar --locked -n 200 > bloat.txt
+          cargo bloat --release -p djsugar --locked --crates -n 80 > crates.txt
+          head -30 bloat.txt >> $GITHUB_STEP_SUMMARY
+          head -25 crates.txt >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-lints
-          path: lints.txt
+          path: |
+            lints.txt
+            bloat.txt
+            crates.txt
 
   release:
     if: github.event_name == 'push'
