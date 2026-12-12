@@ -3,6 +3,7 @@
 //! a property of the global object), so running code never looks names up.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -113,7 +114,9 @@ enum Loc {
 }
 
 struct Scope {
-    blocks: Vec<Vec<(Name, usize)>>,
+    /// Each block's names and their slots. The player scripts declare thousands of names in one
+    /// function, and every use of a name is looked up here.
+    blocks: Vec<HashMap<Name, usize>>,
     slots: usize,
     global: bool,
 }
@@ -242,12 +245,12 @@ impl<'s> Compiler<'s> {
         if s.global && s.blocks.len() == 1 {
             return None;
         }
-        if let Some(&(_, i)) = s.blocks.last().unwrap().iter().find(|(n, _)| n == name) {
+        if let Some(&i) = s.blocks.last().unwrap().get(name) {
             return Some(i);
         }
         let i = s.slots;
         s.slots += 1;
-        s.blocks.last_mut().unwrap().push((name.clone(), i));
+        s.blocks.last_mut().unwrap().insert(name.clone(), i);
         Some(i)
     }
 
@@ -255,9 +258,9 @@ impl<'s> Compiler<'s> {
     /// own environment per iteration when closures may capture its bindings.
     fn open_loop_scope(&mut self, fresh: bool) {
         if fresh {
-            self.scopes.push(Scope { blocks: vec![Vec::new()], slots: 0, global: false });
+            self.scopes.push(Scope { blocks: vec![HashMap::new()], slots: 0, global: false });
         } else {
-            self.scope().blocks.push(Vec::new());
+            self.scope().blocks.push(HashMap::new());
         }
     }
 
@@ -274,7 +277,7 @@ impl<'s> Compiler<'s> {
     fn resolve(&self, name: &Name) -> Loc {
         for (depth, s) in self.scopes.iter().rev().enumerate() {
             for b in s.blocks.iter().rev() {
-                if let Some(&(_, i)) = b.iter().rev().find(|(n, _)| n == name) {
+                if let Some(&i) = b.get(name) {
                     return Loc::Slot(depth, i);
                 }
             }
@@ -283,7 +286,7 @@ impl<'s> Compiler<'s> {
     }
 
     pub fn program(&mut self, p: &Program) -> CR<(Vec<St>, usize, Vec<Name>)> {
-        self.scopes.push(Scope { blocks: vec![Vec::new()], slots: 0, global: true });
+        self.scopes.push(Scope { blocks: vec![HashMap::new()], slots: 0, global: true });
         let mut vars = Vec::new();
         var_names(&p.body, &mut vars);
         lexical_names(&p.body, &mut vars);
@@ -329,7 +332,7 @@ impl<'s> Compiler<'s> {
     }
 
     fn block(&mut self, stmts: &[Stmt]) -> CR<St> {
-        self.scope().blocks.push(Vec::new());
+        self.scope().blocks.push(HashMap::new());
         let body = self.block_body(stmts)?;
         self.scope().blocks.pop();
         Ok(seq(body))
@@ -381,7 +384,7 @@ impl<'s> Compiler<'s> {
         if f.is_async {
             return unsupported("async functions");
         }
-        self.scopes.push(Scope { blocks: vec![Vec::new()], slots: 0, global: false });
+        self.scopes.push(Scope { blocks: vec![HashMap::new()], slots: 0, global: false });
         let mut params = Vec::new();
         for p in f.params.iter().chain(f.rest.iter()) {
             pattern_names(p, &mut params);
@@ -698,7 +701,7 @@ impl<'s> Compiler<'s> {
                 let body = self.block(body)?;
                 let catch = match catch {
                     Some((param, c)) => {
-                        self.scope().blocks.push(Vec::new());
+                        self.scope().blocks.push(HashMap::new());
                         let b = match param {
                             Some(p) => {
                                 let mut names = Vec::new();
@@ -750,7 +753,7 @@ impl<'s> Compiler<'s> {
             }
             Stmt::Switch(d, cases) => {
                 let d = self.expr(d)?;
-                self.scope().blocks.push(Vec::new());
+                self.scope().blocks.push(HashMap::new());
                 let all: Vec<Stmt> = cases.iter().flat_map(|(_, b)| b.iter().cloned()).collect();
                 let mut names = Vec::new();
                 lexical_names(&all, &mut names);
@@ -1035,7 +1038,7 @@ impl<'s> Compiler<'s> {
             Expr::Object(props) => self.object(props)?,
             Expr::Function(func) => self.function(func, false)?,
             Expr::Class(c) => {
-                self.scope().blocks.push(Vec::new());
+                self.scope().blocks.push(HashMap::new());
                 let r = self.class(c);
                 self.scope().blocks.pop();
                 r?
@@ -1384,7 +1387,7 @@ impl<'s> Compiler<'s> {
         let mut members = Vec::new();
         let mut field_body: Vec<(Name, Option<Ex>)> = Vec::new();
         // Instance fields run as a method of the instance.
-        self.scopes.push(Scope { blocks: vec![Vec::new()], slots: 0, global: false });
+        self.scopes.push(Scope { blocks: vec![HashMap::new()], slots: 0, global: false });
         for m in &c.members {
             if m.kind == PropKind::Init && !m.is_static && m.block.is_none() {
                 let k = match &m.key {
@@ -1440,7 +1443,7 @@ impl<'s> Compiler<'s> {
             match m.kind {
                 PropKind::Init if m.is_static => {
                     let k = self.key(&m.key)?;
-                    self.scopes.push(Scope { blocks: vec![Vec::new()], slots: 0, global: false });
+                    self.scopes.push(Scope { blocks: vec![HashMap::new()], slots: 0, global: false });
                     let v = m.value.as_ref().map(|v| self.expr(v)).transpose()?;
                     if self.scopes.pop().unwrap().slots > 0 {
                         return unsupported("closures in static field initialisers");
@@ -2582,7 +2585,7 @@ pub fn compile_function(rt: &Rt, params: &str, body: &str) -> R<Value> {
             return Err("expected a function".to_string());
         };
         let mut c = Compiler::new(&src);
-        c.scopes.push(Scope { blocks: vec![Vec::new()], slots: 0, global: true });
+        c.scopes.push(Scope { blocks: vec![HashMap::new()], slots: 0, global: true });
         c.expr(e).map_err(|e| e.0)
     });
     let make = match compiled {

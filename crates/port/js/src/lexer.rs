@@ -175,8 +175,10 @@ impl<'a> Lexer<'a> {
         }
         let rest = &self.src[self.pos..];
         // `?.` followed by a digit is `?` then a number (`a?.5:b`).
+        // Most candidates fall at their first byte, without a string comparison.
+        let first = rest.as_bytes()[0];
         for p in PUNCT {
-            if rest.starts_with(p) {
+            if p.as_bytes()[0] == first && rest.starts_with(p) {
                 if p == "?." && self.at(self.pos + 2).is_ascii_digit() {
                     continue;
                 }
@@ -185,7 +187,7 @@ impl<'a> Lexer<'a> {
             }
         }
         for p in PUNCT_TAIL {
-            if rest.starts_with(p) {
+            if p.as_bytes()[0] == first {
                 self.pos += 1;
                 return Ok(Tok::Punct(p));
             }
