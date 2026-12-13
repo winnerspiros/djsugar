@@ -1258,6 +1258,8 @@ pub struct State {
     pub mix_held: [Option<String>; 2],
     /// The tracks Auto pick chose or followed lately, not to be chosen again yet.
     pub mix_picked: Vec<String>,
+    /// The player's song is paused for another app's sound, to go on after it.
+    pub yielded: bool,
     pub order_menu: bool,
     /// The menu of the YouTube account's channels is open.
     pub channel_menu: bool,
@@ -1502,6 +1504,7 @@ impl State {
             binding: None,
             mix_held: [None, None],
             mix_picked: Vec::new(),
+            yielded: false,
             order_menu: false,
             channel_menu: false,
             mix_menu: None,
@@ -6104,7 +6107,20 @@ impl State {
                         self.send(Command::Seek(d, (to.max(0.0) * rate).min(self.decks[d].length())));
                     }
                 }
-                Press::Play | Press::Pause => {}
+                // The decks play on through a call; so does the player where it is asked to.
+                Press::Yield
+                    if playing && self.view != View::Dj && self.settings.on(crate::settings::Opt::YieldSound) =>
+                {
+                    self.listen_toggle();
+                    self.yielded = true;
+                }
+                Press::Back if self.yielded => {
+                    self.yielded = false;
+                    if !playing {
+                        self.listen_toggle();
+                    }
+                }
+                Press::Play | Press::Pause | Press::Yield | Press::Back => {}
             }
         }
         // What a press changed is told at once: the button pressed shows it.

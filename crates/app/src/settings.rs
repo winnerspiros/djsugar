@@ -51,6 +51,7 @@ pub enum Opt {
     Stems,
     LyricsByEar,
     ListenPause,
+    YieldSound,
     LockRotation,
     Oled,
     BleAuto,
@@ -107,7 +108,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 53] = [
+pub const OPTIONS: [Spec; 54] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -478,6 +479,14 @@ pub const OPTIONS: [Spec; 53] = [
         default: 2,
     },
     Spec {
+        opt: Opt::YieldSound,
+        key: "yield_sound",
+        title: "Pause for other apps",
+        detail: "In Listen on a phone, a song pauses while a call or another app plays sound, and goes on after. The decks never pause for one.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
         opt: Opt::LockRotation,
         key: "lock_rotation",
         title: "Lock rotation",
@@ -710,6 +719,7 @@ pub fn page(
             Row::Heading("LISTEN"),
             Row::Opt(Opt::ListenMix),
             Row::Opt(Opt::ListenPause),
+            Row::Opt(Opt::YieldSound),
         ],
         2 => vec![
             Row::Heading("CROSSFADER"),

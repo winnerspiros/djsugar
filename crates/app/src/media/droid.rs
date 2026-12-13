@@ -24,6 +24,8 @@ fn press(word: &str) -> Option<Press> {
             "pause" => Some(Press::Pause),
             "next" => Some(Press::Next),
             "prev" => Some(Press::Prev),
+            "yield" => Some(Press::Yield),
+            "back" => Some(Press::Back),
             _ => None,
         },
     }

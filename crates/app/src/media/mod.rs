@@ -63,6 +63,12 @@ pub enum Press {
     Prev,
     /// To this many seconds in.
     Seek(f64),
+    /// Another app took the phone's sound.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "only Android says so"))]
+    Yield,
+    /// The phone's sound is free again.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "only Android says so"))]
+    Back,
 }
 
 /// How often what plays is looked at for a change.

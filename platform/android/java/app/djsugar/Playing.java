@@ -110,7 +110,7 @@ public class Playing extends Service {
             PlaybackState now = session.getController().getPlaybackState();
             if (now != null && now.getState() == PlaybackState.STATE_PLAYING) {
                 waiting = true;
-                say("pause");
+                say("yield");
             }
         }
     }
@@ -118,7 +118,7 @@ public class Playing extends Service {
     private void resume() {
         if (waiting) {
             waiting = false;
-            say("play");
+            say("back");
         }
     }
 
