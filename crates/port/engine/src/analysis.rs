@@ -435,6 +435,8 @@ struct SpectralFlux {
     bin_len: f64,
     /// The log magnitudes of the last spectrum, up to [`FLUX_TOP_HZ`].
     last: Vec<f32>,
+    /// The log magnitudes of the spectrum being measured.
+    levels: Vec<f32>,
     buf: Vec<f32>,
     spectrum: Vec<Complex32>,
     values: Vec<f32>,
@@ -455,6 +457,7 @@ impl SpectralFlux {
             pos: 0,
             bin_len,
             last: vec![0.0; top],
+            levels: vec![0.0; top],
             buf: vec![0.0; FLUX_FFT],
             values: Vec::with_capacity(bins),
         }
@@ -498,12 +501,12 @@ impl SpectralFlux {
         }
         // The sizes are the transform's own, so it cannot refuse them.
         let _ = self.fft.process_with_scratch(&mut self.buf, &mut self.spectrum, &mut self.scratch);
-        let mut rise = 0.0;
-        for (last, c) in self.last.iter_mut().zip(&self.spectrum[1..]) {
-            let l = (1.0 + 100.0 * c.norm_sqr().sqrt()).ln();
-            rise += (l - *last).max(0.0);
-            *last = l;
+        for (l, c) in self.levels.iter_mut().zip(&self.spectrum[1..]) {
+            *l = 1.0 + 100.0 * c.norm_sqr().sqrt();
         }
+        ln_in_place(&mut self.levels);
+        let rise: f32 = self.levels.iter().zip(&self.last).map(|(l, last)| (l - last).max(0.0)).sum();
+        std::mem::swap(&mut self.last, &mut self.levels);
         self.values.push(rise);
     }
 
@@ -526,6 +529,35 @@ impl SpectralFlux {
                 (self.values[i] - mean as f32).max(0.0)
             })
             .collect()
+    }
+}
+
+/// The natural logarithm of each of `values`, which are all normal and positive, in place. Good to
+/// the last bit or two of an f32 (the Cephes single-precision series), and with no branch or call
+/// in it, so several are worked out at once.
+fn ln_in_place(values: &mut [f32]) {
+    const COEFFICIENTS: [f32; 9] = [
+        7.037_683_6e-2,
+        -1.151_461e-1,
+        1.167_699_9e-1,
+        -1.242_014_1e-1,
+        1.424_932_3e-1,
+        -1.666_805_8e-1,
+        2.000_071_5e-1,
+        -2.499_999_4e-1,
+        3.333_333e-1,
+    ];
+    for v in values {
+        let bits = v.to_bits();
+        // The value is m * 2^e with m in 0.5..1; m is then moved to sqrt(0.5)..sqrt(2), about 1.
+        let m = f32::from_bits((bits & 0x007f_ffff) | 0x3f00_0000);
+        let low = m < std::f32::consts::FRAC_1_SQRT_2;
+        let e = ((bits >> 23) as i32 - 126 - i32::from(low)) as f32;
+        let m = m + if low { m } else { 0.0 } - 1.0;
+        let z = m * m;
+        let series = COEFFICIENTS.iter().fold(0.0, |y, c| y * m + c) * m * z;
+        // ln 2 in two parts, the larger one exact in an f32.
+        *v = m + (series - 2.121_944_4e-4 * e - 0.5 * z) + 0.693_359_4 * e;
     }
 }
 
@@ -728,6 +760,17 @@ impl Pick {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ln_in_place_matches_the_library() {
+        let mut values: Vec<f32> = (0..200_000).map(|i| 1.0 + (i as f32 * 0.37).powf(1.9)).collect();
+        values.extend([1.0, 1.000_000_1, std::f32::consts::SQRT_2, std::f32::consts::SQRT_2.next_up(), 2.0, 1e30]);
+        let exact: Vec<f32> = values.iter().map(|v| v.ln()).collect();
+        super::ln_in_place(&mut values);
+        for (fast, exact) in values.iter().zip(&exact) {
+            assert!((fast - exact).abs() <= 2e-7 + exact * 2.5e-7, "{fast} for {exact}");
+        }
+    }
+
     use super::*;
     use crate::synth;
 
