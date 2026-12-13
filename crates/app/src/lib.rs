@@ -535,7 +535,9 @@ pub mod native {
             let window = Arc::new(event_loop.create_window(attrs).unwrap_or_else(|e| fail(&e)));
             let size = window.inner_size();
             crate::stage("window");
-            let renderer = Renderer::new(window.clone(), size.width, size.height).unwrap_or_else(|e| fail(&e));
+            let kept = crate::store::dir().map(|d| d.join("cache"));
+            let renderer =
+                Renderer::new(window.clone(), size.width, size.height, kept.as_deref()).unwrap_or_else(|e| fail(&e));
             crate::stage("gpu ready");
             crate::log::drawn_by(&renderer.about);
             #[cfg(target_os = "ios")]

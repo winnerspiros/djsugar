@@ -73,7 +73,12 @@ pub(crate) struct Glass {
 }
 
 impl Glass {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, shapes: &wgpu::BindGroupLayout) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        shapes: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let looked = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -138,7 +143,7 @@ impl Glass {
                     targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let pane = device.create_shader_module(wgpu::include_wgsl!("glass.wgsl"));

@@ -86,7 +86,8 @@ impl Shell {
         let window = Arc::new(Window(native));
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
-        let renderer = Renderer::new(window.clone(), size.0, size.1).unwrap_or_else(|e| fail(&e));
+        let kept = crate::store::dir().map(|d| d.join("cache"));
+        let renderer = Renderer::new(window.clone(), size.0, size.1, kept.as_deref()).unwrap_or_else(|e| fail(&e));
         crate::stage("gpu ready");
         crate::log::drawn_by(&renderer.about);
         self.gpu = Some((window, renderer));

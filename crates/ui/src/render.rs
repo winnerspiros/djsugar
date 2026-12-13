@@ -77,7 +77,14 @@ pub struct Pixels<'a> {
 }
 
 impl<'w> Renderer<'w> {
-    pub fn new(target: impl Into<wgpu::SurfaceTarget<'w>>, width: u32, height: u32) -> Result<Self, RendererError> {
+    /// A renderer onto a window. `kept` is a folder for the compiled shaders, so a later start need not
+    /// compile them again.
+    pub fn new(
+        target: impl Into<wgpu::SurfaceTarget<'w>>,
+        width: u32,
+        height: u32,
+        kept: Option<&std::path::Path>,
+    ) -> Result<Self, RendererError> {
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(target).map_err(RendererError::Surface)?;
         let adapter = adapter(&instance, Some(&surface))?;
@@ -94,7 +101,7 @@ impl<'w> Renderer<'w> {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
         let format = config.format;
-        Self::build(&adapter, format, seen, |device| {
+        Self::build(&adapter, format, seen, kept, |device| {
             surface.configure(device, &config);
             Target::Surface { surface, config }
         })
@@ -103,24 +110,26 @@ impl<'w> Renderer<'w> {
     pub fn offscreen(width: u32, height: u32) -> Result<Renderer<'static>, RendererError> {
         let instance = wgpu::Instance::default();
         let adapter = adapter(&instance, None)?;
-        Renderer::build(&adapter, OFFSCREEN_FORMAT, true, |device| offscreen_target(device, width, height))
+        Renderer::build(&adapter, OFFSCREEN_FORMAT, true, None, |device| offscreen_target(device, width, height))
     }
 
     fn build(
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
         seen: bool,
+        kept: Option<&std::path::Path>,
         target: impl FnOnce(&wgpu::Device) -> Target<'w>,
     ) -> Result<Self, RendererError> {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: None,
             required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE),
             ..Default::default()
         }))
         .map_err(RendererError::Device)?;
         let info = adapter.get_info();
+        let kept = crate::kept::Kept::open(&device, &info, kept);
         let can_time = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let target = target(&device);
 
@@ -235,7 +244,7 @@ impl<'w> Renderer<'w> {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: kept.cache(),
             })
         };
         let pipeline =
@@ -247,7 +256,8 @@ impl<'w> Renderer<'w> {
         );
         let pic_pipeline =
             make(&device.create_shader_module(wgpu::include_wgsl!("pic.wgsl")), size_of::<Pic>(), &PIC_ATTRIBUTES);
-        let glass = Glass::new(&device, format, &layout);
+        let glass = Glass::new(&device, format, &layout, kept.cache());
+        kept.keep();
         let pics = instance_buffer(&device, 64 * size_of::<Pic>());
         let instances = instance_buffer(&device, 256 * size_of::<Quad>());
         let glyphs = instance_buffer(&device, 1024 * size_of::<Glyph>());
