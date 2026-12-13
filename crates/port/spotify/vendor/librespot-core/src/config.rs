@@ -28,7 +28,7 @@ pub fn os_version() -> String {
 /// The kernel's version, "0" when it is not known.
 pub fn kernel_version() -> String {
     #[cfg(not(target_os = "ios"))]
-    return sysinfo::System::kernel_version().unwrap_or_else(|| "0".into());
+    return sysinfo::System::kernel_version().unwrap_or_else(|_| "0".into());
     #[cfg(target_os = "ios")]
     "0".into()
 }
