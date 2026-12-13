@@ -44,6 +44,8 @@ struct Shell {
     app: AndroidApp,
     ui: Ui,
     gpu: Option<(Arc<Window>, Renderer<'static>)>,
+    /// The GPU, asked for as the app starts and taken by its first window.
+    early: Option<std::thread::JoinHandle<Option<sugar_ui::Early>>>,
     size: (u32, u32),
     cursor: (f32, f32),
     /// A right or middle click is down; its release is not a tap.
@@ -87,7 +89,9 @@ impl Shell {
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
         let kept = crate::store::dir().map(|d| d.join("cache"));
-        let renderer = Renderer::new(window.clone(), size.0, size.1, kept.as_deref()).unwrap_or_else(|e| fail(&e));
+        let early = self.early.take().and_then(|made| made.join().ok()).flatten();
+        let renderer =
+            Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early).unwrap_or_else(|e| fail(&e));
         crate::stage("gpu ready");
         crate::log::drawn_by(&renderer.about);
         self.gpu = Some((window, renderer));
@@ -289,12 +293,14 @@ impl Shell {
 }
 
 pub fn run(app: AndroidApp, read: Reader) {
+    let early = std::thread::Builder::new().name("gpu".into()).spawn(|| sugar_ui::Early::new().ok()).ok();
     let ui = Ui::new(read);
     crate::stage("painter ready");
     let mut shell = Shell {
         app: app.clone(),
         ui,
         gpu: None,
+        early,
         size: (0, 0),
         cursor: (0.0, 0.0),
         side_click: false,

@@ -84,10 +84,21 @@ impl<'w> Renderer<'w> {
         width: u32,
         height: u32,
         kept: Option<&std::path::Path>,
+        early: Option<Early>,
     ) -> Result<Self, RendererError> {
-        let instance = wgpu::Instance::default();
+        let (instance, early) = match early {
+            Some(e) => (e.instance, Some((e.adapter, e.device, e.queue))),
+            None => (wgpu::Instance::default(), None),
+        };
         let surface = instance.create_surface(target).map_err(RendererError::Surface)?;
-        let adapter = adapter(&instance, Some(&surface))?;
+        let (adapter, device, queue) = match early.filter(|(a, ..)| a.is_surface_supported(&surface)) {
+            Some(e) => e,
+            None => {
+                let adapter = adapter(&instance, Some(&surface))?;
+                let (device, queue) = device(&adapter)?;
+                (adapter, device, queue)
+            }
+        };
         let mut config =
             surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or(RendererError::Unsupported)?;
         let caps = surface.get_capabilities(&adapter);
@@ -101,37 +112,30 @@ impl<'w> Renderer<'w> {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
         let format = config.format;
-        Self::build(&adapter, format, seen, kept, |device| {
-            surface.configure(device, &config);
-            Target::Surface { surface, config }
-        })
+        surface.configure(&device, &config);
+        Self::build(&adapter, device, queue, format, seen, kept, Target::Surface { surface, config })
     }
 
     pub fn offscreen(width: u32, height: u32) -> Result<Renderer<'static>, RendererError> {
         let instance = wgpu::Instance::default();
         let adapter = adapter(&instance, None)?;
-        Renderer::build(&adapter, OFFSCREEN_FORMAT, true, None, |device| offscreen_target(device, width, height))
+        let (device, queue) = device(&adapter)?;
+        let target = offscreen_target(&device, width, height);
+        Renderer::build(&adapter, device, queue, OFFSCREEN_FORMAT, true, None, target)
     }
 
     fn build(
         adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         seen: bool,
         kept: Option<&std::path::Path>,
-        target: impl FnOnce(&wgpu::Device) -> Target<'w>,
+        target: Target<'w>,
     ) -> Result<Self, RendererError> {
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: None,
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE),
-            ..Default::default()
-        }))
-        .map_err(RendererError::Device)?;
         let info = adapter.get_info();
         let kept = crate::kept::Kept::open(&device, &info, kept);
         let can_time = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let target = target(&device);
 
         let viewport = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -508,6 +512,36 @@ fn open<'e>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+/// The GPU, asked for before there is a window to draw in: a phone takes 70 ms to hand it over, and as long
+/// to bring the window, so the two can run side by side.
+#[derive(Debug)]
+pub struct Early {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl Early {
+    pub fn new() -> Result<Self, RendererError> {
+        let instance = wgpu::Instance::default();
+        let adapter = adapter(&instance, None)?;
+        let (device, queue) = device(&adapter)?;
+        Ok(Self { instance, adapter, device, queue })
+    }
+}
+
+fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RendererError> {
+    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: None,
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE),
+        ..Default::default()
+    }))
+    .map_err(RendererError::Device)
 }
 
 fn adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, RendererError> {
