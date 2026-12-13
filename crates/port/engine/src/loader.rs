@@ -2,7 +2,7 @@
 //! the rest decodes. The waveform fills in as the audio is analysed, and the tempo and beat grid follow when the
 //! analysis is done. Results are cached on disk, so a track loaded again has its waveform and tempo at once.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -475,6 +475,19 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
     }
 }
 
+/// Tells the analysis that no more audio is coming, however decoding ends: done, cancelled, failed or panicked.
+struct DecodingOver<'a, F: Fn()> {
+    decoding: &'a AtomicBool,
+    wake: F,
+}
+
+impl<F: Fn()> Drop for DecodingOver<'_, F> {
+    fn drop(&mut self) {
+        self.decoding.store(false, Ordering::Release);
+        (self.wake)();
+    }
+}
+
 /// Loads `base` on `deck`: on the deck as soon as the file is open, then
 /// decoded and analysed, with the UI and engine kept up to date.
 fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Result<(), String> {
@@ -543,6 +556,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         Some(c) => Track { cover: Some(c.clone()), ..t },
         None => t,
     };
+    let decoding = AtomicBool::new(decoder.is_some());
     let analysis = std::thread::scope(|scope| -> Result<Analysis, String> {
         if let Some(source) = path.and_then(stems::find) {
             if let StemSource::Files(files) = &source {
@@ -567,25 +581,46 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             });
         }
 
-        // Feeds the analyser the chunks decoded since it last ran, and now
-        // and then shows the UI the waveform so far.
-        let mut fed = 0;
-        let mut last_update = Instant::now();
-        let mut feed = |audio: &Audio, analyser: &mut Option<Analyser>| {
-            let Some(a) = analyser.as_mut() else { return };
-            for chunk in audio.decoded_chunks().skip(fed) {
-                a.feed(chunk);
-                fed += 1;
-            }
-            if last_update.elapsed() >= WAVEFORM_UPDATE {
-                last_update = Instant::now();
-                let partial = Arc::new(with_cover(Track { waveform: Arc::new(a.waveform()), ..(*first).clone() }));
-                shared.update(deck, &partial);
+        // The analyser works on a thread of its own beside the decoder, taking each
+        // chunk as it is finished and now and then showing the UI the waveform so far.
+        let (decoding_now, with_cover_too) = (&decoding, &with_cover);
+        let (audio_there, first_there) = (&audio, &first);
+        let analysing = analyser.take().map(|mut a| {
+            scope.spawn(move || {
+                let (mut fed, mut last_update) = (0, Instant::now());
+                loop {
+                    // Asked before taking the chunks: once decoding is over they are all there.
+                    let more = decoding_now.load(Ordering::Acquire);
+                    for chunk in audio_there.decoded_chunks().skip(fed) {
+                        a.feed(chunk);
+                        fed += 1;
+                    }
+                    if !more {
+                        return a;
+                    }
+                    if last_update.elapsed() >= WAVEFORM_UPDATE {
+                        last_update = Instant::now();
+                        let waveform = Arc::new(a.waveform());
+                        let partial = Arc::new(with_cover_too(Track { waveform, ..(**first_there).clone() }));
+                        shared.update(deck, &partial);
+                    }
+                    std::thread::park();
+                }
+            })
+        });
+        let wake = || {
+            if let Some(a) = &analysing {
+                a.thread().unpark();
             }
         };
         if let Some(d) = decoder {
+            let _over = DecodingOver { decoding: &decoding, wake: &wake };
+            let mut published = 0;
             d.run(|audio| {
-                feed(audio, &mut analyser);
+                if audio.decoded() != published {
+                    published = audio.decoded();
+                    wake();
+                }
                 latest()
             })?;
         }
@@ -594,12 +629,11 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
             separate_on_load(shared, deck, generation, audio.clone(), from);
         }
-        if let Some(a) = analyser.as_mut() {
-            // The last, partial chunk only appears once decoding is done.
-            for chunk in audio.decoded_chunks().skip(fed) {
-                a.feed(chunk);
-            }
-        }
+        let analyser = match analysing {
+            Some(a) => Some(a.join().map_err(|_| "the analysis stopped short".to_string())?),
+            None => None,
+        };
+
         Ok(match (cached, analyser) {
             (Some(mut c), _) if redetect => {
                 c.key = detect_key(&audio, detector).or(c.key);
