@@ -789,7 +789,11 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     let on = s.auto.is_some();
     let tw = p.text(x + 4.0, r.y + 21.0, Style { px: 15.0, ..TITLE }, "Automix");
     let count = if s.queue.is_empty() { "The list on screen".to_string() } else { tracks(s.queue.len()) };
-    p.text_in(x + 12.0 + tw, r.y + 21.0, w - tw - 108.0, ARTIST, &count);
+    p.text_in(x + 12.0 + tw, r.y + 21.0, w - tw - 198.0, ARTIST, &count);
+    // Auto pick, as the player goes on by itself when its songs run out: off until asked for.
+    let pick = s.settings.on(Opt::MixPick);
+    let b = Rect::new(x + w - 174.0, r.y + 3.0, 84.0, 26.0);
+    button(p, s, b, "AUTO PICK", pick, theme::AUTOMIX, Target::Cycle(Opt::MixPick));
     let label = if on { "STOP" } else { "START" };
     button(p, s, Rect::new(x + w - 84.0, r.y + 3.0, 84.0, 26.0), label, on, theme::AUTOMIX, Target::AutoDj);
     let half = (w - 6.0) * 0.5;

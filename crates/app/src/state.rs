@@ -1256,6 +1256,8 @@ pub struct State {
     pub binding: Option<char>,
     /// The list track waiting or playing on each deck; it stays on the list until it has played.
     pub mix_held: [Option<String>; 2],
+    /// The tracks Auto pick chose or followed lately, not to be chosen again yet.
+    pub mix_picked: Vec<String>,
     pub order_menu: bool,
     /// The menu of the YouTube account's channels is open.
     pub channel_menu: bool,
@@ -1499,6 +1501,7 @@ impl State {
             binds: crate::store::load_keys(),
             binding: None,
             mix_held: [None, None],
+            mix_picked: Vec::new(),
             order_menu: false,
             channel_menu: false,
             mix_menu: None,
@@ -2043,7 +2046,44 @@ impl State {
                 return Some(i);
             }
         }
-        None
+        let i = self.mix_pick(deck)?;
+        self.mix_held[deck] = Some(entry_key(&self.entries[i]));
+        Some(i)
+    }
+
+    /// Auto pick: the list has run out, so a track of the collection that suits the other deck's is put on
+    /// its end, as the player goes on to songs like the one playing. None picked lately comes again, and
+    /// where nothing suits, the next not picked lately does.
+    fn mix_pick(&mut self, deck: usize) -> Option<usize> {
+        if !self.settings.on(crate::settings::Opt::MixPick) {
+            return None;
+        }
+        let last = self.decks[1 - deck].loaded.as_ref().map(|l| entry_key(&l.entry));
+        let at = self.entries.iter().position(|e| Some(entry_key(e)) == last);
+        if let Some(key) = last
+            && !self.mix_picked.contains(&key)
+        {
+            self.mix_picked.push(key);
+        }
+        let fresh = |s: &Self, i: usize| {
+            let key = entry_key(&s.entries[i]);
+            !s.mix_picked.contains(&key) && s.queue.iter().all(|q| q.0 != key)
+        };
+        let suits = at.and_then(|at| self.alike_to(at, &[]).into_iter().map(|i| i as usize).find(|&i| fresh(self, i)));
+        let from = at.map_or(0, |at| at + 1);
+        let n = self.entries.len();
+        let i = suits.or_else(|| (0..n).map(|k| (from + k) % n).find(|&i| Some(i) != at && fresh(self, i)))?;
+        let e = &self.entries[i];
+        self.mix_picked.push(entry_key(e));
+        // Half the collection, and no more than the player remembers, is how long a track stays away.
+        let keep = (n / 2).clamp(1, 120);
+        if self.mix_picked.len() > keep {
+            let over = self.mix_picked.len() - keep;
+            self.mix_picked.drain(..over);
+        }
+        self.queue.push((entry_key(e), vec![e.title.to_string(), e.artist.to_string()]));
+        crate::store::save_queue(&self.queue);
+        Some(i)
     }
 
     /// Takes a deck's track off Automix's list: it has played, or been skipped. Repeat sends it to the end.
@@ -2134,7 +2174,11 @@ impl State {
     /// Tracks of the collection that suit the selected one, best first: its artist's others, and those close in
     /// tempo and key. Those already listed as `known` are left out.
     pub fn alike(&self, known: &[u32]) -> Vec<u32> {
-        let Some(at) = self.about().map(|i| i as usize) else { return Vec::new() };
+        self.about().map_or_else(Vec::new, |at| self.alike_to(at as usize, known))
+    }
+
+    /// Tracks of the collection that suit the one at `at`, best first.
+    fn alike_to(&self, at: usize, known: &[u32]) -> Vec<u32> {
         let meta = |i: usize| self.meta.get(i).copied().flatten().unwrap_or_default();
         let (artist, of) = (self.entries[at].artist.to_lowercase(), meta(at));
         // As their lower-case copies would compare, with no copy made of a plain name.
@@ -7064,6 +7108,34 @@ mod tests {
             s.pointer_up(1, to);
             assert_eq!(keys(if tab == 0 { &s.queue } else { &s.sidelist }), "k1 k2 k0 k3", "tab {tab}");
         }
+    }
+
+    #[test]
+    fn auto_pick_goes_on_when_the_list_runs_out_and_is_off_unasked() {
+        use super::*;
+        let (mut s, mut p) = side_open(0);
+        let entry = |n: usize| crate::library::file(format!("/t{n}.mp3").into(), &format!("T{n}"), "A", "");
+        s.entries = (0..6).map(entry).collect();
+        s.meta = vec![None; 6];
+        s.queue.clear();
+        assert_eq!(s.mix_pick(0), None, "off by default");
+        let (x, y) = middle(&s, Target::Cycle(crate::settings::Opt::MixPick));
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        wide(&mut s, &mut p);
+        let mut a = Auto::new(true);
+        let mut picked = Vec::new();
+        for n in 0..5 {
+            picked.extend(s.auto_next(&mut a, n % 2));
+            assert_eq!(s.queue.len(), 1, "the one picked is put on the list");
+            // It plays, and leaves the list.
+            s.queue.clear();
+        }
+        assert_eq!(picked.len(), 5, "one each time it is asked");
+        let mut once = picked.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert!(once.len() >= 3, "none comes straight back: {picked:?}");
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub enum Opt {
     MixLength,
     MixStyle,
     MixRepeat,
+    MixPick,
     ListenMix,
     SkipNonMusic,
     VinylStop,
@@ -106,7 +107,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 52] = [
+pub const OPTIONS: [Spec; 53] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -417,6 +418,14 @@ pub const OPTIONS: [Spec; 52] = [
         key: "automix_repeat",
         title: "Automix repeat",
         detail: "Played tracks go back to the end of the Automix list.",
+        kind: Kind::Switch,
+        default: 0,
+    },
+    Spec {
+        opt: Opt::MixPick,
+        key: "automix_pick",
+        title: "Automix auto pick",
+        detail: "When the Automix list runs out, tracks of the collection that suit the last one are added, without end.",
         kind: Kind::Switch,
         default: 0,
     },

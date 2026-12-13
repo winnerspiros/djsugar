@@ -13,6 +13,10 @@ pub fn set_dir(dir: PathBuf) {
 }
 
 pub fn dir() -> Option<PathBuf> {
+    // A test keeps nothing: it would be over what the one running it has kept.
+    if cfg!(test) {
+        return None;
+    }
     if let Some(d) = DIR.get() {
         return Some(d.clone());
     }
