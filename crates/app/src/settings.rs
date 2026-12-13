@@ -296,7 +296,7 @@ pub const OPTIONS: [Spec; 52] = [
         opt: Opt::FourDecks,
         key: "four_decks",
         title: "Four decks",
-        detail: "Decks C and D sit behind A and B; the letter beside a deck's own brings the other forward.",
+        detail: "Decks C and D show under A and B where there is room. Elsewhere they sit behind them; the letter beside a deck's own brings the other forward.",
         kind: Kind::Switch,
         default: 0,
     },

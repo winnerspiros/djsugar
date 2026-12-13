@@ -17,6 +17,8 @@ const BLACK: u32 = rgb(0x000000);
 const MIXER: f32 = 236.0;
 /// The row's height when there is room for it.
 pub const HEIGHT: f32 = 281.0;
+/// The least height a deck is drawn in when all four are shown.
+pub const SPREAD: f32 = 208.0;
 
 pub fn row(p: &mut Painter, s: &mut State, r: Rect) {
     let side = ((r.w - MIXER - 2.0) * 0.5).floor();
@@ -28,10 +30,24 @@ pub fn row(p: &mut Painter, s: &mut State, r: Rect) {
     for y in [r.y, r.y + r.h - 2.0] {
         p.rect(r.x, y, r.w, 2.0, 0.0, BLACK);
     }
-    let [left, right] = s.fore();
-    deck(p, s, Rect::new(r.x, r.y, side, r.h), left);
-    mixer(p, s, Rect::new(r.x + side + 1.0, r.y, r.w - 2.0 * side - 2.0, r.h));
-    deck(p, s, Rect::new(r.x + r.w - side, r.y, side, r.h), right);
+    // Four decks are all shown where there is the height for two rows of them: A and B over C and D, each
+    // pair with its own strip of the mixer. Else one of each side is forward.
+    s.spread = s.four() && r.h >= 2.0 * SPREAD;
+    if !s.spread {
+        let fore = s.fore();
+        return trio(p, s, r, side, fore, true);
+    }
+    let h = ((r.h - 1.0) * 0.5).floor();
+    p.rect(r.x, r.y + h, r.w, r.h - 2.0 * h, 0.0, BLACK);
+    trio(p, s, Rect::new(r.x, r.y, r.w, h), side, [0, 1], false);
+    trio(p, s, Rect::new(r.x, r.y + r.h - h, r.w, h), side, [2, 3], true);
+}
+
+/// A deck either side of the mixer's strip for the two of them; the crossfader under the lowest strip.
+fn trio(p: &mut Painter, s: &mut State, r: Rect, side: f32, pair: [usize; 2], xfader: bool) {
+    deck(p, s, Rect::new(r.x, r.y, side, r.h), pair[0]);
+    mixer(p, s, Rect::new(r.x + side + 1.0, r.y, r.w - 2.0 * side - 2.0, r.h), pair, xfader);
+    deck(p, s, Rect::new(r.x + r.w - side, r.y, side, r.h), pair[1]);
 }
 
 /// A pill: dark, or washed in its tint when on.
@@ -129,7 +145,7 @@ fn title(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     let big = bold(u * 1.35, ink);
     let small = Style::new((u * 1.05).round().max(8.0), Weight::Regular, DIM);
     let mut lead = b + u * 0.6;
-    if s.four() {
+    if s.four() && !s.spread {
         let c = (u * 1.6).round();
         let cx = if mirrored { bx - u * 0.5 - c } else { bx + b + u * 0.5 };
         layer_chip(p, s, Rect::new(cx, r.y + (r.h - c) * 0.5, c, c), d);
@@ -496,14 +512,15 @@ fn platter(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     hit(s, r, Target::Jog(d));
 }
 
-fn mixer(p: &mut Painter, s: &mut State, r: Rect) {
+fn mixer(p: &mut Painter, s: &mut State, r: Rect, pair: [usize; 2], xfader: bool) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, PANEL);
     let size = (r.h / 14.0).clamp(14.0, 22.0) * 2.0;
     let xf = 24.0;
-    let body = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0 - xf - 6.0);
+    let foot = if xfader { xf + 6.0 } else { 0.0 };
+    let body = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0 - foot);
     // EQ and filter knobs down the outsides.
     let kh = body.h / 4.0;
-    for d in s.fore() {
+    for d in pair {
         let x = if d % 2 == 0 { body.x } else { body.x + body.w - 44.0 };
         for (n, label) in ["HIGH", "MID", "LOW", "CFX"].into_iter().enumerate() {
             let b = Rect::new(x, body.y + n as f32 * kh, 44.0, kh);
@@ -523,7 +540,7 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect) {
     let inner = Rect::new(body.x + 44.0, body.y, body.w - 88.0, body.h);
     let cw = 34.0;
     let mid = inner.w - 2.0 * cw - 8.0;
-    for d in s.fore() {
+    for d in pair {
         let x = if d % 2 == 0 { inner.x } else { inner.x + inner.w - cw };
         let v = s.decks[d].gain;
         let top = (size * 0.72).round() + 11.0;
@@ -540,7 +557,7 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect) {
     let ph = 22.0;
     let pw = ((mid - 4.0) * 0.5).floor().min(34.0);
     let px = mx + (mid - 2.0 * pw - 4.0) * 0.5;
-    for d in s.fore() {
+    for d in pair {
         let b = Rect::new(px + (d % 2) as f32 * (pw + 4.0), inner.y, pw, ph);
         let on = s.decks[d].pfl;
         let t = Target::Pfl(d);
@@ -571,11 +588,14 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let my = inner.y + ph + 10.0;
     let mh = inner.y + inner.h - my;
-    for (d, dx) in s.fore().into_iter().zip([-13.0, 3.0]) {
+    for (d, dx) in pair.into_iter().zip([-13.0, 3.0]) {
         let peak = s.telemetry.decks[d].peak;
         let x = mx + mid * 0.5 + dx;
         vu_meter(p, Rect::new(x, my, 4.0, mh), peak);
         vu_meter(p, Rect::new(x + 6.0, my, 4.0, mh), peak);
+    }
+    if !xfader {
+        return;
     }
     let x = Rect::new(r.x + 18.0, r.y + r.h - 8.0 - xf, r.w - 36.0, xf);
     let pos = (s.crossfader + 1.0) * 0.5;

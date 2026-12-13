@@ -781,6 +781,10 @@ fn four(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut 
         for (view, side, fore) in [("View(Dj)", 1, [0, 3]), ("View(Dj)", 0, [2, 3])] {
             ui.tap(view);
             ui.render(r);
+            // Where all four are on the screen none is behind another.
+            if ui.targets().iter().any(|t| t.0 == "Volume(2)") && ui.targets().iter().any(|t| t.0 == "Volume(3)") {
+                continue;
+            }
             if !ui.tap(&format!("Layer({side})")) {
                 faults.push(format!("{name}: four decks: nothing brings the deck behind forward {view}"));
                 continue;

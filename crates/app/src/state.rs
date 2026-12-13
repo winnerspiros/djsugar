@@ -248,6 +248,8 @@ pub enum Target {
     OrderMenu,
     /// A track on Automix's list, to drag to another place.
     QueueRow(usize),
+    /// A track on the Sidelist, likewise.
+    SideRow(usize),
     /// Opens the choices of one of Automix's settings, and picks one.
     MixMenu(crate::settings::Opt),
     MixPick(crate::settings::Opt, u8),
@@ -1181,6 +1183,8 @@ pub struct State {
     pub fx: [FxUnit; DECKS],
     /// With four decks, whether each side shows its second deck (C on the left, D on the right).
     pub layer: [bool; 2],
+    /// All four decks are on the screen at once, so none is behind another to be brought forward.
+    pub spread: bool,
     /// The slot whose effect list is open.
     pub fx_menu: Option<(usize, usize)>,
     /// The slot whose parameters are open, and where they stand.
@@ -1317,6 +1321,8 @@ pub struct Auto {
     held: bool,
     /// The next mix is a short one, as a song picked or skipped by hand.
     quick: bool,
+    /// The mix under way began as the player's: it ends as one, whichever page is turned to meanwhile.
+    plain: bool,
 }
 
 impl std::fmt::Debug for State {
@@ -1489,6 +1495,7 @@ impl State {
             mixes: 0,
             health: library::Health::default(),
             layer: [false; 2],
+            spread: false,
             binds: crate::store::load_keys(),
             binding: None,
             mix_held: [None, None],
@@ -2208,10 +2215,11 @@ impl State {
             .then(|| crate::related::paired(&self.links, &key(to).unwrap_or_default(), &key(i).unwrap_or_default()))
     }
 
-    /// The place on Automix's list a row let go at height `y` lands on.
-    pub fn queue_slot(&self, y: f32) -> Option<usize> {
-        let top = self.rect_of(Target::QueueRow(0))?.y;
-        let shown = self.hits.iter().filter(|h| matches!(h.target, Target::QueueRow(_))).count();
+    /// The place on Automix's list or the Sidelist, whichever `row` is of, that a row let go at height `y`
+    /// lands on.
+    pub fn queue_slot(&self, row: fn(usize) -> Target, y: f32) -> Option<usize> {
+        let top = self.rect_of(row(0))?.y;
+        let shown = (0..).take_while(|&n| self.rect_of(row(n)).is_some()).count();
         Some(queue_slot(top, shown, y))
     }
 
@@ -2331,7 +2339,7 @@ impl State {
             let t = if len > 0.0 { ((pos - start) / len).clamp(0.0, 1.0) as f32 } else { 1.0 };
             let dir = if from == 0 { 1.0 } else { -1.0 };
             self.crossfade(-dir + 2.0 * dir * t);
-            let style = if self.player_mix() { 0 } else { self.settings.get(crate::settings::Opt::MixStyle) };
+            let style = if a.plain { 0 } else { self.settings.get(crate::settings::Opt::MixStyle) };
             let moves = crate::automix::moves(style, t);
             let bass = moves.bass.iter().position(|&cut| cut).map_or(0, |n| 2 - n as u8);
             if bass != a.bass {
@@ -2384,6 +2392,7 @@ impl State {
         self.telemetry.decks[other].playing = true;
         let start = self.telemetry.decks[other].position;
         a.fade = Some((live, start, other_mix));
+        a.plain = self.player_mix();
         self.auto = Some(a);
     }
 
@@ -5518,15 +5527,22 @@ impl State {
         if let Some(Target::Cue(deck)) = d.target {
             self.end_preview(deck);
         }
+        let aside = matches!(d.target, Some(Target::SideRow(_)));
         if let Some((from, at)) = self.queue_drag.take()
             && d.moved
-            && let Some(to) = self.queue_slot(at)
-            && from < self.queue.len()
+            && let Some(to) = self.queue_slot(if aside { Target::SideRow } else { Target::QueueRow }, at)
             && to != from
         {
-            let row = self.queue.remove(from);
-            self.queue.insert(to, row);
-            crate::store::save_queue(&self.queue);
+            let list = if aside { &mut self.sidelist } else { &mut self.queue };
+            if from < list.len() && to < list.len() {
+                let row = list.remove(from);
+                list.insert(to, row);
+            }
+            if aside {
+                crate::store::save_sidelist(&self.sidelist);
+            } else {
+                crate::store::save_queue(&self.queue);
+            }
         }
         if let Some(t @ (Target::Pref(_) | Target::PrefPick(..) | Target::CtlDevice(_) | Target::CtlMapping(_))) =
             d.target
@@ -5755,7 +5771,7 @@ impl State {
         let Some(r) = self.rect_of(t) else { return };
         let vertical = |r: Rect| (1.0 - (y - r.y) / r.h).clamp(0.0, 1.0);
         match t {
-            Target::QueueRow(n) => self.queue_drag = Some((n, y)),
+            Target::QueueRow(n) | Target::SideRow(n) => self.queue_drag = Some((n, y)),
             Target::Volume(d) => {
                 let v = vertical(r);
                 self.decks[d].volume = v;
@@ -5989,7 +6005,7 @@ pub const LISTEN_LISTS: u8 = 3;
 
 impl Auto {
     fn new(listed: bool) -> Self {
-        Self { next: 0, fade: None, listed, now: false, bass: 0, held: false, quick: false }
+        Self { next: 0, fade: None, listed, now: false, bass: 0, held: false, quick: false, plain: false }
     }
 }
 
@@ -6992,6 +7008,78 @@ mod tests {
         s.tick();
         p.begin(2.6);
         crate::sugar::paint(p, s, 1080.0 / 2.6, 2340.0 / 2.6);
+    }
+
+    /// The decks on a wide screen with the side panel open on `tab`, Automix's list and the Sidelist holding
+    /// four tracks each, painted once.
+    fn side_open(tab: u8) -> (super::State, sugar_ui::Painter) {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Dj;
+        s.side_panel = true;
+        s.side_tab = tab;
+        s.queue = (0..4).map(|n| (format!("k{n}"), vec![format!("Song {n}"), "Artist".to_string()])).collect();
+        s.sidelist = s.queue.clone();
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        wide(&mut s, &mut p);
+        (s, p)
+    }
+
+    fn wide(s: &mut super::State, p: &mut sugar_ui::Painter) {
+        s.tick();
+        p.begin(1.0);
+        crate::sugar::paint(p, s, 1920.0, 1080.0);
+    }
+
+    fn keys(list: &[(String, Vec<String>)]) -> String {
+        list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_cross_takes_a_row_off_automixs_list_and_the_sidelist() {
+        use super::*;
+        for (tab, off) in [(0, Target::QueueRemove(1)), (4, Target::SideRemove(1))] {
+            let (mut s, mut p) = side_open(tab);
+            let (x, y) = middle(&s, off);
+            // A finger lands beside the cross as often as on it.
+            s.pointer_down(1, x + 12.0, y + 14.0);
+            s.pointer_up(1, y + 14.0);
+            wide(&mut s, &mut p);
+            assert_eq!(keys(if tab == 0 { &s.queue } else { &s.sidelist }), "k0 k2 k3", "tab {tab}");
+        }
+    }
+
+    #[test]
+    fn a_row_of_automixs_list_or_the_sidelist_dragged_lands_where_it_is_let_go() {
+        use super::*;
+        for (tab, row) in [(0, Target::QueueRow as fn(usize) -> Target), (4, Target::SideRow)] {
+            let (mut s, mut p) = side_open(tab);
+            let (x, y) = (s.rect_of(row(0)).unwrap().x + 40.0, middle(&s, row(0)).1);
+            let to = middle(&s, row(2)).1;
+            s.pointer_down(1, x, y);
+            for k in 1..=10 {
+                s.pointer_move(1, x, y + (to - y) * k as f32 / 10.0);
+                wide(&mut s, &mut p);
+            }
+            s.pointer_up(1, to);
+            assert_eq!(keys(if tab == 0 { &s.queue } else { &s.sidelist }), "k1 k2 k0 k3", "tab {tab}");
+        }
+    }
+
+    #[test]
+    fn four_decks_are_all_on_a_wide_screen() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Dj;
+        s.settings.set(crate::settings::Opt::FourDecks, 1);
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        wide(&mut s, &mut p);
+        let faders: Vec<Rect> =
+            (0..4).map(|d| s.rect_of(Target::Volume(d)).unwrap_or_else(|| panic!("no deck {d}"))).collect();
+        assert!(faders[2].y > faders[0].y + faders[0].h, "C under A");
+        assert!(faders.iter().all(|f| f.h >= 60.0 && f.y + f.h < 1080.0), "{faders:?}");
+        assert!(s.rect_of(Target::Layer(0)).is_none(), "none is behind another");
+        assert!(s.rect_of(Target::Library).is_some_and(|r| r.h >= 60.0), "the library keeps some room");
     }
 
     fn middle(s: &super::State, t: super::Target) -> (f32, f32) {

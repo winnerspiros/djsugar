@@ -355,13 +355,17 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
     let bottom = r.y + r.h;
     if !s.lib_expanded {
         if s.show_waves {
-            let wh = STEPS[(s.wave_height + 1).clamp(0, 9) as usize].min(r.h * 0.25).round();
+            // Four decks' waves need the height for four.
+            let least = if s.four() { 4.0 * WAVE_LEAST } else { 0.0 };
+            let wh = STEPS[(s.wave_height + 1).clamp(0, 9) as usize].max(least).min(r.h * 0.25).round();
             waveforms(p, s, Rect::new(r.x, y, r.w, wh));
             y += wh;
             p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
             y += 1.0;
         }
-        let dh = crate::sugardeck::HEIGHT.min((bottom - y) * 0.6).max(190.0).min(bottom - y);
+        // Four decks take two rows where the screen has them to give, and leave the library the rest.
+        let (rows, share) = if s.four() { (2.0, 0.74) } else { (1.0, 0.6) };
+        let dh = (rows * crate::sugardeck::HEIGHT).min((bottom - y) * share).max(190.0).min(bottom - y);
         crate::sugardeck::row(p, s, Rect::new(r.x, y, r.w, dh));
         y += dh;
         if s.show_fx && bottom - y > FX_ROW + 60.0 {
@@ -432,7 +436,7 @@ fn side_panel(p: &mut Painter, s: &mut State, r: Rect) {
 /// list when it has one.
 fn side_row(p: &mut Painter, s: &mut State, b: Rect, names: (&str, &str), load: [Target; 2], off: Option<Target>) {
     p.outlined(b.x, b.y, b.w, b.h, 6.0, SURFACE, 1.0, EDGE);
-    let right = if off.is_some() { 94.0 } else { 64.0 };
+    let right = if off.is_some() { 60.0 + CROSS } else { 64.0 };
     let base = if names.1.is_empty() { b.y + 21.0 } else { b.y + 15.0 };
     p.text_in(b.x + 10.0, base, b.w - right - 14.0, Style { px: 13.0, ..TITLE }, names.0);
     if !names.1.is_empty() {
@@ -444,15 +448,61 @@ fn side_row(p: &mut Painter, s: &mut State, b: Rect, names: (&str, &str), load: 
         button(p, s, k, NAMES[d], false, DECK[d], target);
     }
     if let Some(target) = off {
-        let close = Rect::new(b.x + b.w - 32.0, b.y + 3.0, 28.0, 28.0);
-        if s.pressed(target) {
-            p.rect(close.x, close.y, close.w, close.h, 6.0, theme::PRESSED);
-        }
-        let (cx, cy) = (close.x + 14.0, close.y + 14.0);
-        p.line((cx - 4.0, cy - 4.0), (cx + 4.0, cy + 4.0), 1.5, theme::DIM);
-        p.line((cx - 4.0, cy + 4.0), (cx + 4.0, cy - 4.0), 1.5, theme::DIM);
-        hit(s, close, target);
+        cross(p, s, b, target);
     }
+}
+
+/// The way off a list for one of its rows: a cross at the row's end, and the whole end of the row to touch
+/// it by, as a finger needs.
+fn cross(p: &mut Painter, s: &mut State, b: Rect, target: Target) {
+    let end = Rect::new(b.x + b.w - CROSS, b.y - 2.0, CROSS, QUEUE_ROW);
+    if s.pressed(target) {
+        p.rect(end.x + 4.0, b.y + 3.0, end.w - 8.0, b.h - 6.0, 6.0, theme::PRESSED);
+    }
+    let (cx, cy) = (end.x + end.w * 0.5, b.y + b.h * 0.5);
+    p.line((cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0), 1.8, GREY);
+    p.line((cx - 5.0, cy + 5.0), (cx + 5.0, cy - 5.0), 1.8, GREY);
+    hit(s, end, target);
+}
+
+/// The width at a row's end that takes it off its list.
+const CROSS: f32 = 44.0;
+
+/// The row of a list a finger is carrying, with the height it is held at, and the place it would land on
+/// when that is not its own.
+type Lifted = (Option<(usize, f32)>, Option<usize>);
+
+fn lifted(s: &State, row: fn(usize) -> Target, top: f32, rows: usize) -> Lifted {
+    let moving = s.queue_drag.filter(|&(n, _)| n < rows && s.pressed(row(n)));
+    let landing =
+        moving.map(|(_, at)| crate::state::queue_slot(top, rows, at)).filter(|&to| Some(to) != moving.map(|m| m.0));
+    (moving, landing)
+}
+
+/// A row being carried: its place left hollow, a line where it would land, and the row itself under the
+/// finger, lifted off the list.
+fn afloat(
+    p: &mut Painter,
+    b: Rect,
+    top: f32,
+    rows: usize,
+    at: f32,
+    landing: Option<usize>,
+    face: impl Fn(&mut Painter, Rect),
+) {
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, theme::WELL, 1.0, EDGE);
+    if let Some(to) = landing {
+        let slot = top + to as f32 * QUEUE_ROW;
+        let edge = if slot > b.y { slot + b.h + 1.0 } else { slot - 3.0 };
+        p.rect(b.x, edge, b.w, 2.0, 1.0, theme::AUTOMIX);
+    }
+    let last = top + rows.saturating_sub(1) as f32 * QUEUE_ROW;
+    let held = Rect::new(b.x, (at - b.h * 0.5).clamp(top, last), b.w, b.h);
+    // On a layer of its own: the names of the rows it passes over stay under it.
+    p.layer();
+    p.glow(held.x, held.y + 4.0, held.w, held.h, 6.0, 12.0, fade(rgb(0x000000), 0xa0));
+    p.outlined(held.x, held.y, held.w, held.h, 6.0, theme::RAISED, 1.5, theme::AUTOMIX);
+    face(p, held);
 }
 
 /// The Sidelist: tracks put aside, to load by hand or hand over to Automix.
@@ -480,13 +530,27 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
         return;
     }
     let rows = (((r.y + r.h - y - 18.0) / QUEUE_ROW) as usize).min(s.sidelist.len());
-    for n in 0..rows {
+    let top = y;
+    let (moving, landing) = lifted(s, Target::SideRow, top, rows);
+    // The row being carried is drawn last, over the others.
+    let first = moving.map(|m| m.0);
+    for n in (0..rows).filter(|&n| Some(n) != first).chain(first) {
         let (one, two) = (s.sidelist[n].1.first().cloned(), s.sidelist[n].1.get(1).cloned());
         let names = (one.as_deref().unwrap_or(""), two.as_deref().unwrap_or(""));
+        let b = Rect::new(x, top + n as f32 * QUEUE_ROW, w, 34.0);
+        hit(s, b, Target::SideRow(n));
+        if let Some(at) = moving.filter(|m| m.0 == n).map(|m| m.1) {
+            afloat(p, b, top, rows, at, landing, |p, b| {
+                let base = if names.1.is_empty() { b.y + 21.0 } else { b.y + 15.0 };
+                p.text_in(b.x + 10.0, base, b.w - 24.0, Style { px: 13.0, ..TITLE }, names.0);
+                p.text_in(b.x + 10.0, b.y + 28.0, b.w - 24.0, ARTIST, names.1);
+            });
+            continue;
+        }
         let load = s.fore().map(|d| Target::SideLoad(n, d));
-        side_row(p, s, Rect::new(x, y, w, 34.0), names, load, Some(Target::SideRemove(n)));
-        y += QUEUE_ROW;
+        side_row(p, s, b, names, load, Some(Target::SideRemove(n)));
     }
+    y = top + rows as f32 * QUEUE_ROW;
     if rows < s.sidelist.len() {
         p.text(x + 9.0, y + 12.0, ARTIST, &format!("and {} more", s.sidelist.len() - rows));
     }
@@ -774,43 +838,36 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
             .find(|&n| s.mix_held[d].as_deref() == Some(s.queue[n].0.as_str()) && held[1 - d] != Some(n));
     }
     let rows = (((r.y + r.h - y - 18.0) / QUEUE_ROW) as usize).min(s.queue.len());
-    // A row being dragged is lit, and a line shows the place it would land on.
-    let moving = s.queue_drag.filter(|&(n, _)| n < rows && s.pressed(Target::QueueRow(n)));
-    let landing = moving.map(|(n, at)| (n, crate::state::queue_slot(y, rows, at))).filter(|(n, to)| n != to);
-    for n in 0..rows {
-        let b = Rect::new(x, y, w, 34.0);
-        let lit = moving.is_some_and(|(row, _)| row == n);
-        p.outlined(b.x, b.y, b.w, b.h, 6.0, SURFACE, 1.0, if lit { theme::AUTOMIX } else { EDGE });
-        if let Some((from, to)) = landing
-            && to == n
-        {
-            let edge = if to > from { b.y + b.h + 1.0 } else { b.y - 3.0 };
-            p.rect(b.x, edge, b.w, 2.0, 1.0, theme::AUTOMIX);
-        }
+    let top = y;
+    let (moving, landing) = lifted(s, Target::QueueRow, top, rows);
+    // The row being carried is drawn last, over the others.
+    let first = moving.map(|m| m.0);
+    for n in (0..rows).filter(|&n| Some(n) != first).chain(first) {
+        let b = Rect::new(x, top + n as f32 * QUEUE_ROW, w, 34.0);
         hit(s, b, Target::QueueRow(n));
         // A track on a deck shows which, until it has played and leaves the list.
         let deck = held.iter().position(|&row| row == Some(n));
         let place = deck.map_or_else(|| (n + 1).to_string(), |d| NAMES[d].to_string());
         let ink = if deck.is_some() { theme::AUTOMIX } else { theme::FAINT };
-        p.text(b.x + 9.0, b.y + 21.0, Style { colour: ink, ..TAB }, &place);
-        let (title, artist) = (s.queue[n].1.first().cloned(), s.queue[n].1.get(1).cloned());
-        let (title, artist) = (title.unwrap_or_default(), artist.unwrap_or_default());
-        let tx = b.x + 32.0;
-        let base = if artist.is_empty() { b.y + 21.0 } else { b.y + 15.0 };
-        p.text_in(tx, base, b.w - 66.0, Style { px: 13.0, ..TITLE }, &title);
-        if !artist.is_empty() {
-            p.text_in(tx, b.y + 28.0, b.w - 66.0, ARTIST, &artist);
+        let names =
+            (s.queue[n].1.first().cloned().unwrap_or_default(), s.queue[n].1.get(1).cloned().unwrap_or_default());
+        let face = |p: &mut Painter, b: Rect| {
+            p.text(b.x + 9.0, b.y + 21.0, Style { colour: ink, ..TAB }, &place);
+            let base = if names.1.is_empty() { b.y + 21.0 } else { b.y + 15.0 };
+            p.text_in(b.x + 32.0, base, b.w - 80.0, Style { px: 13.0, ..TITLE }, &names.0);
+            if !names.1.is_empty() {
+                p.text_in(b.x + 32.0, b.y + 28.0, b.w - 80.0, ARTIST, &names.1);
+            }
+        };
+        if let Some(at) = moving.filter(|m| m.0 == n).map(|m| m.1) {
+            afloat(p, b, top, rows, at, landing, face);
+            continue;
         }
-        let close = Rect::new(b.x + b.w - 32.0, b.y + 3.0, 28.0, 28.0);
-        if s.pressed(Target::QueueRemove(n)) {
-            p.rect(close.x, close.y, close.w, close.h, 6.0, theme::PRESSED);
-        }
-        let (cx, cy) = (close.x + 14.0, close.y + 14.0);
-        p.line((cx - 4.0, cy - 4.0), (cx + 4.0, cy + 4.0), 1.5, theme::DIM);
-        p.line((cx - 4.0, cy + 4.0), (cx + 4.0, cy - 4.0), 1.5, theme::DIM);
-        hit(s, close, Target::QueueRemove(n));
-        y += QUEUE_ROW;
+        p.outlined(b.x, b.y, b.w, b.h, 6.0, SURFACE, 1.0, EDGE);
+        face(p, b);
+        cross(p, s, b, Target::QueueRemove(n));
     }
+    y = top + rows as f32 * QUEUE_ROW;
     if rows < s.queue.len() {
         p.text(x + 9.0, y + 12.0, ARTIST, &format!("and {} more", s.queue.len() - rows));
     }
@@ -1306,9 +1363,12 @@ fn samplers(p: &mut Painter, s: &mut State, r: Rect) {
     }
 }
 
+/// The least height a deck's scrolling wave is drawn in.
+const WAVE_LEAST: f32 = 34.0;
+
 fn waveforms(p: &mut Painter, s: &mut State, r: Rect) {
     // All four where there is room for them, else the two decks that are forward.
-    let all = s.four() && r.h >= 4.0 * 34.0;
+    let all = s.four() && r.h >= 4.0 * WAVE_LEAST;
     let decks = if all { vec![0, 1, 2, 3] } else { s.fore().to_vec() };
     let h = (r.h / decks.len() as f32).floor();
     for (n, d) in decks.into_iter().enumerate() {
