@@ -114,6 +114,50 @@ impl Biquad {
     }
 }
 
+/// Two stereo biquads side by side, each with its own input: the four channels are worked out together,
+/// each exactly as `Biquad::process` would.
+#[derive(Clone, Copy, Debug)]
+struct BiquadPair {
+    b0: [f32; 4],
+    b1: [f32; 4],
+    b2: [f32; 4],
+    a1: [f32; 4],
+    a2: [f32; 4],
+    z1: [f32; 4],
+    z2: [f32; 4],
+}
+
+impl BiquadPair {
+    fn new(first: Biquad, second: Biquad) -> Self {
+        let both = |f: fn(&Biquad) -> f32| [f(&first), f(&first), f(&second), f(&second)];
+        Self {
+            b0: both(|f| f.b0),
+            b1: both(|f| f.b1),
+            b2: both(|f| f.b2),
+            a1: both(|f| f.a1),
+            a2: both(|f| f.a2),
+            z1: [first.z1[0], first.z1[1], second.z1[0], second.z1[1]],
+            z2: [first.z2[0], first.z2[1], second.z2[0], second.z2[1]],
+        }
+    }
+
+    /// The first filter's frame in the lower half of `x` and of the result, the second's in the upper.
+    #[inline(always)]
+    fn process(&mut self, x: [f32; 4]) -> [f32; 4] {
+        let mut y = [0.0; 4];
+        for c in 0..4 {
+            y[c] = self.b0[c] * x[c] + self.z1[c];
+        }
+        for c in 0..4 {
+            self.z1[c] = self.b1[c] * x[c] - self.a1[c] * y[c] + self.z2[c];
+        }
+        for c in 0..4 {
+            self.z2[c] = self.b2[c] * x[c] - self.a2[c] * y[c];
+        }
+        y
+    }
+}
+
 /// Fourth-order Linkwitz-Riley filter: two cascaded Butterworth biquads.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lr4([Biquad; 2]);
@@ -158,36 +202,39 @@ pub const EQ_HIGH_HZ: f64 = 2484.0;
 /// a band completely.
 #[derive(Clone, Copy, Debug)]
 pub struct Isolator {
-    low: Lr4,
-    mid: Lr4,
-    // A crossover's high-pass is its low-pass taken from the second-order allpass its two halves sum to, which
-    // costs one biquad instead of two; the low band goes through the upper allpass too, to stay in phase.
-    low_all: Biquad,
-    high_all: Biquad,
-    low_ap: Biquad,
+    // A crossover's high-pass is its low-pass taken from the second-order allpass its two halves sum to; the low band
+    // goes through the upper allpass too, to stay in phase. Filters fed at the same moment are paired: seven cost about four.
+    /// The lower crossover's first low-pass half, and its allpass.
+    low_first: BiquadPair,
+    /// The lower crossover's second low-pass half.
+    low_second: Biquad,
+    /// The upper crossover's first low-pass half, and its allpass.
+    mid_first: BiquadPair,
+    /// The upper crossover's second low-pass half, and the upper allpass for the low band.
+    mid_second: BiquadPair,
 }
 
 impl Isolator {
     pub fn new(sample_rate: f64) -> Self {
         let all = |hz| Biquad::allpass(sample_rate, hz, std::f64::consts::FRAC_1_SQRT_2);
+        let half = |hz| Biquad::lowpass(sample_rate, hz, std::f64::consts::FRAC_1_SQRT_2);
         Self {
-            low: Lr4::lowpass(sample_rate, EQ_LOW_HZ),
-            mid: Lr4::lowpass(sample_rate, EQ_HIGH_HZ),
-            low_all: all(EQ_LOW_HZ),
-            high_all: all(EQ_HIGH_HZ),
-            low_ap: all(EQ_HIGH_HZ),
+            low_first: BiquadPair::new(half(EQ_LOW_HZ), all(EQ_LOW_HZ)),
+            low_second: half(EQ_LOW_HZ),
+            mid_first: BiquadPair::new(half(EQ_HIGH_HZ), all(EQ_HIGH_HZ)),
+            mid_second: BiquadPair::new(half(EQ_HIGH_HZ), all(EQ_HIGH_HZ)),
         }
     }
 
     /// Splits a frame into (low, mid, high).
     #[inline]
     pub fn split(&mut self, x: [f32; 2]) -> [[f32; 2]; 3] {
-        let below = self.low.process(x);
-        let all = self.low_all.process(x);
-        let rest = [all[0] - below[0], all[1] - below[1]];
-        let mid = self.mid.process(rest);
-        let all = self.high_all.process(rest);
-        [self.low_ap.process(below), mid, [all[0] - mid[0], all[1] - mid[1]]]
+        let [l, r, all_l, all_r] = self.low_first.process([x[0], x[1], x[0], x[1]]);
+        let below = self.low_second.process([l, r]);
+        let rest = [all_l - below[0], all_r - below[1]];
+        let [l, r, all_l, all_r] = self.mid_first.process([rest[0], rest[1], rest[0], rest[1]]);
+        let [mid_l, mid_r, low_l, low_r] = self.mid_second.process([l, r, below[0], below[1]]);
+        [[low_l, low_r], [mid_l, mid_r], [all_l - mid_l, all_r - mid_r]]
     }
 
     #[inline]
@@ -648,6 +695,29 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_isolator_splits_to_the_bit_as_seven_plain_biquads_would() {
+        use super::{Biquad, Isolator, Lr4, EQ_HIGH_HZ, EQ_LOW_HZ};
+        let sr = 44_100.0;
+        let all = |hz| Biquad::allpass(sr, hz, std::f64::consts::FRAC_1_SQRT_2);
+        let mut eq = Isolator::new(sr);
+        let (mut low, mut mid) = (Lr4::lowpass(sr, EQ_LOW_HZ), Lr4::lowpass(sr, EQ_HIGH_HZ));
+        let (mut low_all, mut high_all, mut low_ap) = (all(EQ_LOW_HZ), all(EQ_HIGH_HZ), all(EQ_HIGH_HZ));
+        let mut seed = 11u32;
+        for _ in 0..44_100 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (seed >> 8) as f32 / (1 << 23) as f32 - 1.0;
+            let x = [v, v * -0.37 + 0.01];
+            let below = low.process(x);
+            let whole = low_all.process(x);
+            let rest = [whole[0] - below[0], whole[1] - below[1]];
+            let middle = mid.process(rest);
+            let whole = high_all.process(rest);
+            let plain = [low_ap.process(below), middle, [whole[0] - middle[0], whole[1] - middle[1]]];
+            assert_eq!(eq.split(x).map(|band| band.map(f32::to_bits)), plain.map(|band| band.map(f32::to_bits)));
+        }
+    }
+
     #[test]
     fn the_isolator_splits_as_two_plain_crossovers_would() {
         let sr = 48_000.0;
