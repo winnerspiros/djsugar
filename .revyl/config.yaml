@@ -1,0 +1,32 @@
+project:
+    id: 558c7b52-90e1-42aa-81e1-ca1dde4b8f5b
+session:
+    idle_timeout_seconds: 1800
+build:
+    framework: android
+    profiles:
+        preview:
+            android:
+                app_id: "4b9a6e63-f640-4869-86cd-8fbabc1d4f8e"
+                build_commands:
+                    - bash .revyl/scripts/android.sh
+                output_path: target/djsugar.apk
+                timeout_seconds: 3600
+pr_review:
+    enabled: true
+    review_triggers:
+        paths: []
+        labels: []
+        drafts: false
+    build:
+        kind: revyl
+        profile: preview
+    proof_of_changes:
+        enabled: true
+        harness:
+            kind: revyl
+        system_prompt: ""
+        always_verify: []
+    workflow_ids: []
+    strict_ci_check:
+        build: true
