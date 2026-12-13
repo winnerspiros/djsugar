@@ -19,8 +19,15 @@ const MIXER: f32 = 236.0;
 pub const HEIGHT: f32 = 281.0;
 
 pub fn row(p: &mut Painter, s: &mut State, r: Rect) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, BLACK);
     let side = ((r.w - MIXER - 2.0) * 0.5).floor();
+    // Black shows only between the panels and through the row's two edges: laid under all three, it was
+    // half a screen filled twice.
+    for x in [r.x + side - 1.0, r.x + r.w - side - 2.0] {
+        p.rect(x, r.y, 3.0, r.h, 0.0, BLACK);
+    }
+    for y in [r.y, r.y + r.h - 2.0] {
+        p.rect(r.x, y, r.w, 2.0, 0.0, BLACK);
+    }
     let [left, right] = s.fore();
     deck(p, s, Rect::new(r.x, r.y, side, r.h), left);
     mixer(p, s, Rect::new(r.x + side + 1.0, r.y, r.w - 2.0 * side - 2.0, r.h));
