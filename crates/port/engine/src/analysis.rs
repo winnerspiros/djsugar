@@ -484,8 +484,16 @@ impl SpectralFlux {
         self.buf[..from].fill(0.0);
         self.buf[to..].fill(0.0);
         let first = (start + from as isize) as usize % FLUX_FFT;
+        // The ring in order, as its two straight runs: each is a plain loop over slices.
         let (tail, head) = self.ring.split_at(first);
-        for ((c, x), w) in self.buf[from..to].iter_mut().zip(head.iter().chain(tail)).zip(&self.window[from..to]) {
+        let split = (from + head.len()).min(to);
+        let (buf, window) = (&mut self.buf[from..to], &self.window[from..to]);
+        let (buf_a, buf_b) = buf.split_at_mut(split - from);
+        let (win_a, win_b) = window.split_at(split - from);
+        for ((c, x), w) in buf_a.iter_mut().zip(head).zip(win_a) {
+            *c = x * w;
+        }
+        for ((c, x), w) in buf_b.iter_mut().zip(tail).zip(win_b) {
             *c = x * w;
         }
         // The sizes are the transform's own, so it cannot refuse them.
