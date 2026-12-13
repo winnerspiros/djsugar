@@ -58,6 +58,8 @@ pub struct Renderer<'w> {
     pictures: wgpu::Texture,
     glass: Glass,
     fresh: bool,
+    /// Whether what is drawn on can be looked at too, so that glass needs no picture of its own.
+    seen: bool,
     /// The graphics card and the way it is driven, for a log.
     pub about: String,
 }
@@ -77,13 +79,18 @@ impl<'w> Renderer<'w> {
         let adapter = adapter(&instance, Some(&surface))?;
         let mut config =
             surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or(RendererError::Unsupported)?;
-        if let Some(&f) = surface.get_capabilities(&adapter).formats.iter().find(|f| f.has_srgb_suffix()) {
+        let caps = surface.get_capabilities(&adapter);
+        if let Some(&f) = caps.formats.iter().find(|f| f.has_srgb_suffix()) {
             config.format = f;
+        }
+        let seen = caps.usages.contains(wgpu::TextureUsages::TEXTURE_BINDING);
+        if seen {
+            config.usage |= wgpu::TextureUsages::TEXTURE_BINDING;
         }
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
         let format = config.format;
-        Self::build(&adapter, format, |device| {
+        Self::build(&adapter, format, seen, |device| {
             surface.configure(device, &config);
             Target::Surface { surface, config }
         })
@@ -92,12 +99,13 @@ impl<'w> Renderer<'w> {
     pub fn offscreen(width: u32, height: u32) -> Result<Renderer<'static>, RendererError> {
         let instance = wgpu::Instance::default();
         let adapter = adapter(&instance, None)?;
-        Renderer::build(&adapter, OFFSCREEN_FORMAT, |device| offscreen_target(device, width, height))
+        Renderer::build(&adapter, OFFSCREEN_FORMAT, true, |device| offscreen_target(device, width, height))
     }
 
     fn build(
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
+        seen: bool,
         target: impl FnOnce(&wgpu::Device) -> Target<'w>,
     ) -> Result<Self, RendererError> {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -253,6 +261,7 @@ impl<'w> Renderer<'w> {
             pictures,
             glass,
             fresh: true,
+            seen,
             about: format!(
                 "{:?} on {} ({} {}), {:?}",
                 info.backend, info.name, info.driver, info.driver_info, info.device_type
@@ -397,7 +406,7 @@ impl<'w> Renderer<'w> {
             self.glass.rest();
             None
         } else {
-            Some(self.glass.begin(&self.device, &self.queue, self.size(), painter.panes()))
+            self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen.then_some(view))
         };
         let onto = scene.as_ref().unwrap_or(view);
         let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }));
@@ -477,7 +486,9 @@ fn offscreen_target<'w>(device: &wgpu::Device, width: u32, height: u32) -> Targe
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: OFFSCREEN_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });

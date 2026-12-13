@@ -1,6 +1,6 @@
-//! Glass that shows what lies behind it. A frame with panes is drawn into a picture of its own; where panes come,
-//! that picture is blurred by halving it three times and doubling it back once, and the panes bend and tint the
-//! result; a clear pane looks at the picture as it is. The finished picture is then copied to the screen.
+//! Glass that shows what lies behind it. Where panes come, the scene so far is blurred by halving it three times and
+//! doubling it back once, and the panes bend and tint the result; a clear pane looks at the scene as it is. A
+//! screen that cannot be looked at gets the frame from a picture of its own, copied over when it is done.
 
 use crate::Pane;
 
@@ -171,7 +171,11 @@ impl Glass {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let view = texture.create_view(&Default::default());
+        self.over(device, texture.create_view(&Default::default()))
+    }
+
+    /// A picture that is already there, made one to look at.
+    fn over(&self, device: &wgpu::Device, view: wgpu::TextureView) -> Sheet {
         let seen = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.looked,
@@ -183,23 +187,35 @@ impl Glass {
         Sheet { view, seen }
     }
 
-    /// Makes ready for a frame with panes: the pictures at the window's size, the panes sent to the GPU. Returns
-    /// the picture the frame is to be drawn into.
+    /// Makes ready for a frame with panes: the pictures at the window's size, the panes sent to the GPU. A `screen`
+    /// that can be looked at is drawn on as it is; without one, returns the picture to draw the frame into.
     pub(crate) fn begin(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         size: (u32, u32),
         panes: &[Pane],
-    ) -> wgpu::TextureView {
-        if self.behind.as_ref().is_none_or(|b| b.size != size) {
-            let scene = self.sheet(device, size.0, size.1);
-            let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
-            let clear = self.sheet(device, size.0, size.1);
-            self.behind = Some(Behind { size, scene, clear, halved });
+        screen: Option<&wgpu::TextureView>,
+    ) -> Option<wgpu::TextureView> {
+        let scene = screen.map(|s| self.over(device, s.clone()));
+        match &mut self.behind {
+            Some(b) if b.size == size => {
+                if let Some(s) = scene {
+                    b.scene = s;
+                }
+            }
+            _ => {
+                let scene = scene.unwrap_or_else(|| self.sheet(device, size.0, size.1));
+                let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
+                let clear = self.sheet(device, size.0, size.1);
+                self.behind = Some(Behind { size, scene, clear, halved });
+            }
         }
         crate::render::upload(device, queue, &mut self.instances, bytemuck::cast_slice(panes));
-        self.behind.as_ref().map(|b| b.scene.view.clone()).expect("made above")
+        if screen.is_some() {
+            return None;
+        }
+        self.behind.as_ref().map(|b| b.scene.view.clone())
     }
 
     /// Lets go of the pictures, when a frame has no pane.

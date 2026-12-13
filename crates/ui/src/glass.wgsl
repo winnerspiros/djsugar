@@ -132,7 +132,13 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     // What is behind is bent toward the middle where the glass curves down to its rim, red a little less than
     // blue, as a prism parts them.
     let bend = -n * i.shape.z * bevel;
-    var c = vec3(seen(here + bend * 0.86, i.view).r, seen(here + bend, i.view).g, seen(here + bend * 1.14, i.view).b);
+    var c: vec3<f32>;
+    if bevel > 0.0 {
+        c = vec3(seen(here + bend * 0.86, i.view).r, seen(here + bend, i.view).g, seen(here + bend * 1.14, i.view).b);
+    } else {
+        // The flat middle bends nothing: one look serves all three colours.
+        c = seen(here, i.view);
+    }
     // Glass deepens the colours it lets through, then takes its own.
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));

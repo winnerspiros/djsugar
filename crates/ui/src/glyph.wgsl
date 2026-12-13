@@ -31,6 +31,8 @@ fn vs(@builtin(vertex_index) v: u32, g: Glyph) -> Out {
     let turn = g.turn / len;
     let far = (1.0 / len - 1.0) * 16.0;
     let soft = select(0.0, far, far > 0.05);
+    // Upright on whole pixels, a glyph is read one texel a pixel: told to the fragment as less than no blur.
+    let whole = soft == 0.0 && turn.y == 0.0 && turn.x > 0.0 && all(fract(g.pos) == vec2(0.0));
     let local = vec2(f32(v & 1u), f32(v >> 1u)) * (size + vec2(2.0 * soft)) - vec2(soft);
     // Turned about its corner; upright, this is the corner plus the local place.
     let px = g.pos + vec2(local.x * turn.x - local.y * turn.y, local.x * turn.y + local.y * turn.x);
@@ -39,7 +41,7 @@ fn vs(@builtin(vertex_index) v: u32, g: Glyph) -> Out {
     o.origin = vec2<i32>(g.uv.xy);
     o.local = local;
     o.size = size;
-    o.soft = soft;
+    o.soft = select(soft, -1.0, whole);
     o.colour = linear(g.colour);
     return o;
 }
@@ -72,8 +74,11 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.soft > 0.0 {
         return i.colour * blurred(i);
     }
-    // Read between the atlas's pixels, so a turned glyph is smooth; upright, this falls on one pixel exactly.
     let p = i.local - vec2(0.5);
+    if i.soft < 0.0 {
+        return i.colour * texel(i, round(p));
+    }
+    // Read between the atlas's pixels, so a turned glyph is smooth.
     let f = fract(p);
     let o = floor(p);
     let top = mix(texel(i, o), texel(i, o + vec2(1.0, 0.0)), f.x);
