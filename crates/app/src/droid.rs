@@ -61,7 +61,7 @@ struct Shell {
     /// The count of changes to the field made here that the phone's keyboard was last told of.
     /// The words and caret the phone's keyboard has: what it last gave, or was last given.
     told: (String, usize, usize),
-    /// When the last frame was drawn.
+    /// When the last frame was begun.
     last: std::time::Instant,
 }
 
@@ -407,8 +407,10 @@ pub fn run(app: AndroidApp, read: Reader) {
         if shell.gpu.is_some()
             && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= shell.ui.frame_gap()))
         {
+            // The gap runs from a frame's start: run from its end, each frame came its own drawing time late.
+            let began = std::time::Instant::now();
             shell.draw();
-            shell.last = std::time::Instant::now();
+            shell.last = began;
         } else if shell.last.elapsed() >= UNDRAWN {
             shell.ui.state.hidden = shell.gpu.is_none();
             shell.ui.tick();
