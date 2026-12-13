@@ -250,6 +250,8 @@ pub enum Target {
     QueueRow(usize),
     /// A track on the Sidelist, likewise.
     SideRow(usize),
+    /// A step down, or up, the side list on show that is too long for its room.
+    ListStep(bool),
     /// Opens the choices of one of Automix's settings, and picks one.
     MixMenu(crate::settings::Opt),
     MixPick(crate::settings::Opt, u8),
@@ -1260,6 +1262,9 @@ pub struct State {
     pub mix_picked: Vec<String>,
     /// The player's song is paused for another app's sound, to go on after it.
     pub yielded: bool,
+    /// The first row shown of Automix's list and of the Sidelist, and how many of each are.
+    pub side_top: [usize; 2],
+    pub side_rows: [usize; 2],
     pub order_menu: bool,
     /// The menu of the YouTube account's channels is open.
     pub channel_menu: bool,
@@ -1505,6 +1510,8 @@ impl State {
             mix_held: [None, None],
             mix_picked: Vec::new(),
             yielded: false,
+            side_top: [0; 2],
+            side_rows: [0; 2],
             order_menu: false,
             channel_menu: false,
             mix_menu: None,
@@ -2264,10 +2271,16 @@ impl State {
 
     /// The place on Automix's list or the Sidelist, whichever `row` is of, that a row let go at height `y`
     /// lands on.
-    pub fn queue_slot(&self, row: fn(usize) -> Target, y: f32) -> Option<usize> {
-        let top = self.rect_of(row(0))?.y;
-        let shown = (0..).take_while(|&n| self.rect_of(row(n)).is_some()).count();
-        Some(queue_slot(top, shown, y))
+    pub fn queue_slot(&self, row: fn(usize) -> Target, from: usize, y: f32) -> Option<usize> {
+        let top = self.rect_of(row(from))?.y;
+        let shown = (from..).take_while(|&n| self.rect_of(row(n)).is_some()).count();
+        Some(from + queue_slot(top, shown, y))
+    }
+
+    /// Steps the side list on show by `rows`, down or up; where it ends is kept to as it is drawn.
+    fn list_step(&mut self, down: bool, rows: usize) {
+        let top = &mut self.side_top[usize::from(self.side_tab != 0)];
+        *top = if down { *top + rows } else { top.saturating_sub(rows) };
     }
 
     /// What Automix is doing, for its panel: the mix under way, or how long until the next.
@@ -4749,6 +4762,10 @@ impl State {
                     None => self.status = Some("That track is no longer in the collection".into()),
                 }
             }
+            Target::ListStep(down) => {
+                let rows = self.side_rows[usize::from(self.side_tab != 0)];
+                self.list_step(down, rows.max(1));
+            }
             Target::SideRemove(n) if n < self.sidelist.len() => {
                 self.sidelist.remove(n);
                 crate::store::save_sidelist(&self.sidelist);
@@ -5577,7 +5594,11 @@ impl State {
         let aside = matches!(d.target, Some(Target::SideRow(_)));
         if let Some((from, at)) = self.queue_drag.take()
             && d.moved
-            && let Some(to) = self.queue_slot(if aside { Target::SideRow } else { Target::QueueRow }, at)
+            && let Some(to) = self.queue_slot(
+                if aside { Target::SideRow } else { Target::QueueRow },
+                self.side_top[usize::from(aside)],
+                at,
+            )
             && to != from
         {
             let list = if aside { &mut self.sidelist } else { &mut self.queue };
@@ -5723,6 +5744,11 @@ impl State {
         } else if self.view == View::Lib && self.listen_wheel(x, y, -dy) {
         } else if self.library.hit(x, y) {
             self.scroll_by(-dy);
+        } else if matches!(
+            self.hit(x, y),
+            Some(Target::QueueRow(_) | Target::SideRow(_) | Target::QueueRemove(_) | Target::SideRemove(_))
+        ) {
+            self.list_step(dy < 0.0, 1);
         } else if self.related_area.hit(x, y) {
             self.related_scroll_by(-dy);
         } else if self.lyrics_area.hit(x, y) {
@@ -7152,6 +7178,40 @@ mod tests {
         once.sort_unstable();
         once.dedup();
         assert!(once.len() >= 3, "none comes straight back: {picked:?}");
+    }
+
+    #[test]
+    fn a_side_list_too_long_for_its_room_steps_down_and_up() {
+        use super::*;
+        for (tab, row) in [(0, Target::QueueRow as fn(usize) -> Target), (4, Target::SideRow)] {
+            let (mut s, mut p) = side_open(tab);
+            let long: Vec<_> = (0..60).map(|n| (format!("k{n}"), vec![format!("Song {n}")])).collect();
+            (s.queue, s.sidelist) = (long.clone(), long);
+            wide(&mut s, &mut p);
+            let shown = (0..).take_while(|&n| s.rect_of(row(n)).is_some()).count();
+            assert!(shown > 0 && shown < 60, "tab {tab}: {shown}");
+            let (x, y) = middle(&s, Target::ListStep(true));
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+            wide(&mut s, &mut p);
+            assert!(s.rect_of(row(0)).is_none() && s.rect_of(row(shown)).is_some(), "tab {tab}: a page down");
+            // A row dragged on a later page lands by its place in the whole list.
+            let (x, y) = (s.rect_of(row(shown)).unwrap().x + 40.0, middle(&s, row(shown)).1);
+            let to = middle(&s, row(shown + 2)).1;
+            s.pointer_down(1, x, y);
+            for k in 1..=10 {
+                s.pointer_move(1, x, y + (to - y) * k as f32 / 10.0);
+                wide(&mut s, &mut p);
+            }
+            s.pointer_up(1, to);
+            let list = if tab == 0 { &s.queue } else { &s.sidelist };
+            assert_eq!(list[shown + 2].0, format!("k{shown}"), "tab {tab}");
+            let (x, y) = middle(&s, Target::ListStep(false));
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+            wide(&mut s, &mut p);
+            assert!(s.rect_of(row(0)).is_some(), "tab {tab}: and up again");
+        }
     }
 
     #[test]

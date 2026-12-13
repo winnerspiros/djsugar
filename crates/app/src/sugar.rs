@@ -472,11 +472,40 @@ const CROSS: f32 = 44.0;
 /// when that is not its own.
 type Lifted = (Option<(usize, f32)>, Option<usize>);
 
-fn lifted(s: &State, row: fn(usize) -> Target, top: f32, rows: usize) -> Lifted {
-    let moving = s.queue_drag.filter(|&(n, _)| n < rows && s.pressed(row(n)));
-    let landing =
-        moving.map(|(_, at)| crate::state::queue_slot(top, rows, at)).filter(|&to| Some(to) != moving.map(|m| m.0));
+fn lifted(s: &State, row: fn(usize) -> Target, top: f32, from: usize, rows: usize) -> Lifted {
+    let moving = s.queue_drag.filter(|&(n, _)| (from..from + rows).contains(&n) && s.pressed(row(n)));
+    let landing = moving
+        .map(|(_, at)| crate::state::queue_slot(top, rows, at))
+        .filter(|&to| Some(from + to) != moving.map(|m| m.0));
     (moving, landing)
+}
+
+/// The rows of a side list of `len` that `room` holds and the first of them, the list stepped to where it
+/// was left. A list too long for the room keeps a line under it for the way up and down.
+fn paged(s: &mut State, list: usize, len: usize, room: f32) -> (usize, usize) {
+    let fit = |foot: f32| (((room - foot) / QUEUE_ROW).max(0.0) as usize).min(len);
+    let rows = if fit(18.0) < len { fit(PAGER + 8.0) } else { len };
+    s.side_top[list] = s.side_top[list].min(len - rows);
+    s.side_rows[list] = rows;
+    (s.side_top[list], rows)
+}
+
+/// The height of the two buttons that step a list too long for its room.
+const PAGER: f32 = 28.0;
+
+/// Under a list too long for its room: how much of it is above and below, each a button to step that way.
+fn pager(p: &mut Painter, s: &mut State, r: Rect, from: usize, rows: usize, len: usize) {
+    if rows >= len {
+        return;
+    }
+    let half = (r.w - 6.0) * 0.5;
+    let ends = [(from, "above", Target::ListStep(false)), (len - from - rows, "more", Target::ListStep(true))];
+    for (n, (count, word, target)) in ends.into_iter().enumerate() {
+        let b = Rect::new(r.x + n as f32 * (half + 6.0), r.y + 2.0, half, PAGER);
+        if count > 0 {
+            button(p, s, b, &format!("{count} {word}"), false, theme::AUTOMIX, target);
+        }
+    }
 }
 
 /// A row being carried: its place left hollow, a line where it would land, and the row itself under the
@@ -529,15 +558,15 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
         }
         return;
     }
-    let rows = (((r.y + r.h - y - 18.0) / QUEUE_ROW) as usize).min(s.sidelist.len());
+    let (from, rows) = paged(s, 1, s.sidelist.len(), r.y + r.h - y);
     let top = y;
-    let (moving, landing) = lifted(s, Target::SideRow, top, rows);
+    let (moving, landing) = lifted(s, Target::SideRow, top, from, rows);
     // The row being carried is drawn last, over the others.
     let first = moving.map(|m| m.0);
-    for n in (0..rows).filter(|&n| Some(n) != first).chain(first) {
+    for n in (from..from + rows).filter(|&n| Some(n) != first).chain(first) {
         let (one, two) = (s.sidelist[n].1.first().cloned(), s.sidelist[n].1.get(1).cloned());
         let names = (one.as_deref().unwrap_or(""), two.as_deref().unwrap_or(""));
-        let b = Rect::new(x, top + n as f32 * QUEUE_ROW, w, 34.0);
+        let b = Rect::new(x, top + (n - from) as f32 * QUEUE_ROW, w, 34.0);
         hit(s, b, Target::SideRow(n));
         if let Some(at) = moving.filter(|m| m.0 == n).map(|m| m.1) {
             afloat(p, b, top, rows, at, landing, |p, b| {
@@ -551,9 +580,7 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
         side_row(p, s, b, names, load, Some(Target::SideRemove(n)));
     }
     y = top + rows as f32 * QUEUE_ROW;
-    if rows < s.sidelist.len() {
-        p.text(x + 9.0, y + 12.0, ARTIST, &format!("and {} more", s.sidelist.len() - rows));
-    }
+    pager(p, s, Rect::new(x, y, w, PAGER), from, rows, s.sidelist.len());
 }
 
 /// A service's mark on a tile of its colour, drawn here: a play button, a cloud after its sound, a peak, a
@@ -841,13 +868,13 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
         held[d] = (0..s.queue.len())
             .find(|&n| s.mix_held[d].as_deref() == Some(s.queue[n].0.as_str()) && held[1 - d] != Some(n));
     }
-    let rows = (((r.y + r.h - y - 18.0) / QUEUE_ROW) as usize).min(s.queue.len());
+    let (from, rows) = paged(s, 0, s.queue.len(), r.y + r.h - y);
     let top = y;
-    let (moving, landing) = lifted(s, Target::QueueRow, top, rows);
+    let (moving, landing) = lifted(s, Target::QueueRow, top, from, rows);
     // The row being carried is drawn last, over the others.
     let first = moving.map(|m| m.0);
-    for n in (0..rows).filter(|&n| Some(n) != first).chain(first) {
-        let b = Rect::new(x, top + n as f32 * QUEUE_ROW, w, 34.0);
+    for n in (from..from + rows).filter(|&n| Some(n) != first).chain(first) {
+        let b = Rect::new(x, top + (n - from) as f32 * QUEUE_ROW, w, 34.0);
         hit(s, b, Target::QueueRow(n));
         // A track on a deck shows which, until it has played and leaves the list.
         let deck = held.iter().position(|&row| row == Some(n));
@@ -872,9 +899,7 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
         cross(p, s, b, Target::QueueRemove(n));
     }
     y = top + rows as f32 * QUEUE_ROW;
-    if rows < s.queue.len() {
-        p.text(x + 9.0, y + 12.0, ARTIST, &format!("and {} more", s.queue.len() - rows));
-    }
+    pager(p, s, Rect::new(x, y, w, PAGER), from, rows, s.queue.len());
 }
 
 fn side_info(p: &mut Painter, s: &mut State, r: Rect) {
