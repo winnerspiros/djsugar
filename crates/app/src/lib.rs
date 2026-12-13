@@ -57,6 +57,8 @@ pub struct Ui {
     audio_was: [f64; 3],
     /// Time since the last log line spent laying out frames, then handing them to the GPU.
     frame_work: [std::time::Duration; 3],
+    /// The GPU's own time over frames, as it comes back from it.
+    gpu_work: sugar_ui::GpuWork,
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -109,6 +111,7 @@ impl Ui {
             frames: (std::time::Instant::now(), 0),
             audio_was: [0.0; 3],
             frame_work: Default::default(),
+            gpu_work: Default::default(),
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
@@ -189,7 +192,14 @@ impl Ui {
             self.state.settings.on(crate::settings::Opt::Oled) && self.state.view != crate::state::View::Lib;
         sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
         let painted = std::time::Instant::now();
+        renderer.timed(log::on());
         let waited = renderer.render(&mut self.painter, 0);
+        if let Some(w) = renderer.gpu_work() {
+            self.gpu_work.frames += w.frames;
+            for (sum, ns) in self.gpu_work.ns.iter_mut().zip(w.ns) {
+                *sum += ns;
+            }
+        }
         self.frame_work[0] += painted - began;
         self.frame_work[1] += painted.elapsed().saturating_sub(waited);
         self.frame_work[2] += waited;
@@ -271,6 +281,13 @@ impl Ui {
                 self.frame_work[2].as_secs_f64() * 1e3 / f64::from(frames)
             );
             self.frame_work = Default::default();
+            let gpu = std::mem::take(&mut self.gpu_work);
+            let laid = if gpu.frames > 0 {
+                let [drawing, frost, copy] = gpu.ns.map(|ns| ns as f64 / 1e6 / f64::from(gpu.frames));
+                format!("{laid}the GPU took {drawing:.2} ms drawing, {frost:.2} ms frosting, {copy:.2} ms copying; ")
+            } else {
+                laid
+            };
             // What kept the player drawing, as it stood at the note.
             let kept = match self.state.listen.kept_by() {
                 Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),

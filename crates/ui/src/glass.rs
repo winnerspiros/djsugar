@@ -3,6 +3,7 @@
 //! screen that cannot be looked at gets the frame from a picture of its own, copied over when it is done.
 
 use crate::Pane;
+use crate::timing::{Kind, Timing};
 
 /// How often the scene is halved: a light frost, about twelve pixels wide.
 const HALVES: usize = 3;
@@ -230,6 +231,7 @@ impl Glass {
         with: &wgpu::RenderPipeline,
         of: &Sheet,
         within: Option<[u32; 4]>,
+        timed: Option<(&Timing, Kind)>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -240,7 +242,7 @@ impl Glass {
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: timed.and_then(|(t, kind)| t.pass(kind)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -257,20 +259,27 @@ impl Glass {
 
     /// Blurs the scene as drawn so far, between two passes over it; for clear panes it is only copied. Only the
     /// part `panes` look at is worked on: a bar of glass at the foot of the page costs a bar's worth, not a page's.
-    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder, panes: &[Pane], clear: bool) {
+    pub(crate) fn blur(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        panes: &[Pane],
+        clear: bool,
+        timing: Option<&Timing>,
+    ) {
+        let timed = timing.map(|t| (t, Kind::Frost));
         let Some(b) = &self.behind else { return };
         let seen = looked_at(panes, b.size);
         if clear {
-            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, Some(seen));
+            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, Some(seen), timed);
         }
         let part = |n: usize| Some(halved(seen, n as u32 + 1, (b.size.0 >> (n + 1), b.size.1 >> (n + 1))));
         let mut from = &b.scene;
         for (n, to) in b.halved.iter().enumerate() {
-            Self::fill(encoder, &to.view, &self.down, from, part(n));
+            Self::fill(encoder, &to.view, &self.down, from, part(n), timed);
             from = to;
         }
         for n in (SEEN..HALVES - 1).rev() {
-            Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1], part(n));
+            Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1], part(n), timed);
         }
     }
 
@@ -284,9 +293,9 @@ impl Glass {
     }
 
     /// Copies the finished scene to the screen.
-    pub(crate) fn show(&self, encoder: &mut wgpu::CommandEncoder, screen: &wgpu::TextureView) {
+    pub(crate) fn show(&self, encoder: &mut wgpu::CommandEncoder, screen: &wgpu::TextureView, timing: Option<&Timing>) {
         if let Some(b) = &self.behind {
-            Self::fill(encoder, screen, &self.copy, &b.scene, None);
+            Self::fill(encoder, screen, &self.copy, &b.scene, None, timing.map(|t| (t, Kind::Copy)));
         }
     }
 }

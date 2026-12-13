@@ -3,6 +3,7 @@ use std::fmt;
 use crate::glass::Glass;
 use crate::pictures::{CELL, SIDE};
 use crate::text::ATLAS;
+use crate::timing::{GpuWork, Kind, Timing};
 use crate::{Glyph, Painter, Pic, Quad};
 
 #[derive(Debug)]
@@ -60,6 +61,9 @@ pub struct Renderer<'w> {
     fresh: bool,
     /// Whether what is drawn on can be looked at too, so that glass needs no picture of its own.
     seen: bool,
+    /// There while the GPU's time is asked for.
+    timing: Option<Timing>,
+    can_time: bool,
     /// The graphics card and the way it is driven, for a log.
     pub about: String,
 }
@@ -112,10 +116,12 @@ impl<'w> Renderer<'w> {
             label: None,
             required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             ..Default::default()
         }))
         .map_err(RendererError::Device)?;
         let info = adapter.get_info();
+        let can_time = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let target = target(&device);
 
         let viewport = device.create_buffer(&wgpu::BufferDescriptor {
@@ -262,9 +268,16 @@ impl<'w> Renderer<'w> {
             glass,
             fresh: true,
             seen,
+            timing: None,
+            can_time,
             about: format!(
-                "{:?} on {} ({} {}), {:?}",
-                info.backend, info.name, info.driver, info.driver_info, info.device_type
+                "{:?} on {} ({} {}), {:?}, glass {} the screen",
+                info.backend,
+                info.name,
+                info.driver,
+                info.driver_info,
+                info.device_type,
+                if seen { "drawn on" } else { "copied to" }
             ),
         };
         r.write_viewport();
@@ -325,6 +338,9 @@ impl<'w> Renderer<'w> {
             (None, Target::Surface { .. }) => return began.elapsed(),
         };
         let waited = began.elapsed();
+        if let Some(t) = &mut self.timing {
+            t.begin(&self.device);
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw(&mut encoder, &view, painter, clear);
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
@@ -341,11 +357,29 @@ impl<'w> Renderer<'w> {
                 wgpu::Extent3d { width: *width, height: *height, depth_or_array_layers: 1 },
             );
         }
+        if let Some(t) = &mut self.timing {
+            t.end(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(t) = &mut self.timing {
+            t.sent();
+        }
         if let Some(f) = frame {
             self.queue.present(f);
         }
         waited
+    }
+
+    /// Has the GPU's own time over each frame measured, or not; nothing is measured on a GPU that cannot tell it.
+    pub fn timed(&mut self, on: bool) {
+        if on != self.timing.is_some() {
+            self.timing = (on && self.can_time).then(|| Timing::new(&self.device, &self.queue));
+        }
+    }
+
+    /// The GPU's time over the frames whose times have come back since this was last asked.
+    pub fn gpu_work(&mut self) -> Option<GpuWork> {
+        self.timing.as_mut().map(Timing::work)
     }
 
     pub fn read(&self, sink: impl FnOnce(Pixels<'_>)) {
@@ -409,13 +443,15 @@ impl<'w> Renderer<'w> {
             self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen.then_some(view))
         };
         let onto = scene.as_ref().unwrap_or(view);
-        let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }));
+        let timing = self.timing.as_ref();
+        let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), timing);
         pass.set_bind_group(0, &self.bind_group, &[]);
         for (n, [q, p, g]) in painter.spans().enumerate() {
             if let Some((panes, clear)) = painter.sheet(n) {
                 drop(pass);
-                self.glass.blur(encoder, &painter.panes()[panes.start as usize..panes.end as usize], clear);
-                pass = open(encoder, onto, wgpu::LoadOp::Load);
+                let under = &painter.panes()[panes.start as usize..panes.end as usize];
+                self.glass.blur(encoder, under, clear, timing);
+                pass = open(encoder, onto, wgpu::LoadOp::Load, timing);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 self.glass.draw(&mut pass, panes, clear);
             }
@@ -437,7 +473,7 @@ impl<'w> Renderer<'w> {
         }
         drop(pass);
         if scene.is_some() {
-            self.glass.show(encoder, view);
+            self.glass.show(encoder, view, timing);
         }
     }
 }
@@ -447,6 +483,7 @@ fn open<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
+    timing: Option<&Timing>,
 ) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: None,
@@ -457,7 +494,7 @@ fn open<'e>(
             ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: timing.and_then(|t| t.pass(Kind::Drawing)),
         occlusion_query_set: None,
         multiview_mask: None,
     })

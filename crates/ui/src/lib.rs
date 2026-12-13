@@ -4,8 +4,10 @@ mod pictures;
 mod raster;
 mod render;
 mod text;
+mod timing;
 
 pub use paint::{Glyph, Painter, Pane, Pic, Quad, Style, rgb, rgba};
 pub use pictures::{BIG, CELL, Pictures};
 pub use render::{Pixels, Renderer, RendererError};
 pub use text::{Fonts, Spare, Weight};
+pub use timing::GpuWork;
