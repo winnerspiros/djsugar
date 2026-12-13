@@ -77,7 +77,7 @@ impl<'w> Renderer<'w> {
         let adapter = adapter(&instance, Some(&surface))?;
         let mut config =
             surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or(RendererError::Unsupported)?;
-        if let Some(&f) = surface.get_capabilities(&adapter).formats.iter().find(|f| f.is_srgb()) {
+        if let Some(&f) = surface.get_capabilities(&adapter).formats.iter().find(|f| f.has_srgb_suffix()) {
             config.format = f;
         }
         config.present_mode = wgpu::PresentMode::AutoVsync;
@@ -161,6 +161,7 @@ impl<'w> Renderer<'w> {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let pictures_view = pictures.create_view(&Default::default());
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
@@ -172,6 +173,7 @@ impl<'w> Renderer<'w> {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let atlas_view = atlas.create_view(&Default::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -477,6 +479,7 @@ fn offscreen_target<'w>(device: &wgpu::Device, width: u32, height: u32) -> Targe
         format: OFFSCREEN_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
