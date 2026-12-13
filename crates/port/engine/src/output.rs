@@ -668,9 +668,12 @@ impl Outputs {
             input_lost: Arc::new(AtomicBool::new(false)),
             input_retry_at: None,
             lost_reported: false,
-            resting: false,
+            resting: true,
         };
-        o.configure(setup);
+        // The outputs wait to be woken (see `rest`): a phone takes a sixth of a second to open one, and the
+        // app's first frame need not stand behind that.
+        o.route_status = vec![String::new(); setup.routes.len()];
+        o.configure_inputs(setup);
         o
     }
 
@@ -985,6 +988,7 @@ impl Outputs {
     fn configure_outputs(&mut self, setup: &AudioSetup) {
         self.streams.clear();
         self.timer = None;
+        self.resting = false;
         self.setup = setup.clone();
         self.health.lost.store(false, Ordering::Release);
         self.lost_reported = false;

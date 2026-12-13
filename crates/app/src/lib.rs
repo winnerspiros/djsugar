@@ -195,6 +195,7 @@ impl Ui {
         renderer.timed(log::on());
         let ground = self.painter.ground();
         let waited = renderer.render(&mut self.painter, ground);
+        self.state.fresh = false;
         if let Some(w) = renderer.gpu_work() {
             self.gpu_work.frames += w.frames;
             for (sum, ns) in self.gpu_work.ns.iter_mut().zip(w.ns) {

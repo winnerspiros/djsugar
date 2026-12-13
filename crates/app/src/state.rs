@@ -1107,6 +1107,8 @@ pub struct State {
     /// Since when, hidden, nothing has played or been asked of the sound; and whether its device was let go for it.
     quiet: Option<std::time::Instant>,
     pub resting: bool,
+    /// No frame was drawn yet. The sound's device is opened after the first one, which need not wait for it.
+    pub fresh: bool,
     /// When the last look through the music folders ended.
     scanned: Option<std::time::Instant>,
     /// Whether a scan was asked for while one was under way.
@@ -1365,6 +1367,7 @@ impl State {
             *p = i.min(SAMPLES.len().saturating_sub(1));
         }
         let desk = control.as_ref().map(Control::desk);
+        let fresh = control.is_some();
         let sounds = crate::store::sounds();
         let mut s = Self {
             desk,
@@ -1440,7 +1443,8 @@ impl State {
             view_kept: View::last(),
             hidden: false,
             quiet: None,
-            resting: false,
+            resting: fresh,
+            fresh,
             view_at: None,
             show_fx: false,
             show_samplers: false,
@@ -1584,7 +1588,10 @@ impl State {
 
     fn send(&mut self, c: Command) {
         self.quiet = None;
-        self.rest(false);
+        // Before the first frame of a window to come, what is asked is only kept: the sound wakes after it.
+        if !self.fresh || self.hidden {
+            self.rest(false);
+        }
         if let Some(ctl) = &mut self.control {
             ctl.send(c);
         }
@@ -1709,7 +1716,8 @@ impl State {
     /// Hidden and with nothing playing or asked of it for [`REST`], the app lets the sound's device go: held open,
     /// it keeps the phone awake for silence. A window, a recording or anything asked of the sound wakes it.
     fn rest_tick(&mut self) {
-        let wanted = !self.hidden || self.recorder.is_some() || self.telemetry.decks.iter().any(|d| d.playing);
+        let wanted =
+            !(self.hidden || self.fresh) || self.recorder.is_some() || self.telemetry.decks.iter().any(|d| d.playing);
         if wanted {
             self.quiet = None;
             self.rest(false);
