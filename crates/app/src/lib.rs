@@ -193,7 +193,8 @@ impl Ui {
         sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
         let painted = std::time::Instant::now();
         renderer.timed(log::on());
-        let waited = renderer.render(&mut self.painter, 0);
+        let ground = self.painter.ground();
+        let waited = renderer.render(&mut self.painter, ground);
         if let Some(w) = renderer.gpu_work() {
             self.gpu_work.frames += w.frames;
             for (sum, ns) in self.gpu_work.ns.iter_mut().zip(w.ns) {

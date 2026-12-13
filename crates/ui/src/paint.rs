@@ -92,6 +92,8 @@ pub struct Painter {
     pics: Vec<Pic>,
     layers: Vec<(u32, u32, u32)>,
     scale: f32,
+    /// What the screen is cleared to before anything is drawn.
+    ground: u32,
     pub fonts: Fonts,
     pub pictures: crate::Pictures,
     /// Dark greys are drawn black: on an OLED screen the pixels behind panels go off.
@@ -115,6 +117,7 @@ impl Painter {
             pics: Vec::new(),
             layers: Vec::new(),
             scale: 1.0,
+            ground: 0,
             fonts,
             pictures: crate::Pictures::default(),
             oled: false,
@@ -130,6 +133,17 @@ impl Painter {
         self.layers.clear();
         self.pictures.tick();
         self.scale = scale;
+        self.ground = 0;
+    }
+
+    /// The colour under everything: the screen is cleared to it, which costs a phone's GPU nothing, where a
+    /// box of it the size of the screen is a screen filled twice.
+    pub fn floor(&mut self, fill: u32) {
+        self.ground = if self.oled { blackened(fill) } else { fill };
+    }
+
+    pub fn ground(&self) -> u32 {
+        self.ground
     }
 
     pub fn text(&mut self, x: f32, baseline: f32, style: Style, text: &str) -> f32 {
@@ -308,6 +322,13 @@ impl Painter {
         self.outlined(x, y, w, h, radius, top, border, stroke);
         let bottom = if self.oled { blackened(bottom) } else { bottom };
         self.last().fill2 = bottom | u32::from(bottom == 0);
+    }
+
+    /// A box of `top` to `bottom` that comes in from nothing at its left to all there at its right, eased at
+    /// both ends: one colour running into another with no line between.
+    pub fn seam(&mut self, x: f32, y: f32, w: f32, h: f32, top: u32, bottom: u32) {
+        self.gradient(x, y, w, h, 0.0, top, bottom, 0.0, 0);
+        self.last().radial = -5.0;
     }
 
     /// Radial gradient disc from `centre` colour to `edge` colour.

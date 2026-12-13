@@ -570,10 +570,21 @@ fn film(i: Out) -> vec4<f32> {
     return (body + i.stroke * (rim + sheen)) * clamp(0.5 - d, 0.0, 1.0);
 }
 
+// A box that comes in across its width, eased at both ends, its colour running top to foot.
+fn seam(i: Out) -> vec4<f32> {
+    let d = rounded(i.local, i.half, 0.0);
+    let across = clamp(i.local.x / max(i.half.x, 1.0) * 0.5 + 0.5, 0.0, 1.0);
+    let down = clamp(i.local.y / max(i.half.y, 1.0) * 0.5 + 0.5, 0.0, 1.0);
+    return mix(i.fill, i.fill2, down) * smoothstep(0.0, 1.0, across) * clamp(0.5 - d, 0.0, 1.0);
+}
+
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.shape.w > 1.5 {
         return scene(i);
+    }
+    if i.shape.w < -4.5 {
+        return seam(i);
     }
     if i.shape.w < -3.5 {
         return bubble(i);

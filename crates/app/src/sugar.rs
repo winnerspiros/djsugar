@@ -212,7 +212,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         toast(p, s, w, h);
         return;
     }
-    p.rect(0.0, 0.0, w, h, 0.0, rgb(0x1e1e20));
+    p.floor(rgb(0x1e1e20));
     let tall = h > w * 1.1;
     let wide = w >= 1100.0 && !(s.view == View::Lib && s.listen_full);
     let bar = if wide {

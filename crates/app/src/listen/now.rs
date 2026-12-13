@@ -47,19 +47,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     // With pages beside it, its ground runs into theirs with no line between: their colour comes in over it.
     let beside = s.listen.bounds.x + s.listen.bounds.w - (r.x + r.w);
     if !sheet && beside > 1.0 {
-        const STEPS: u32 = 32;
         let reach = (r.w * 0.4).min(220.0);
         let (top, foot) = (super::page_colour(r, r.y, pal), super::page_colour(r, r.y + r.h, pal));
-        // Each sheet of it runs on to the edge over the ones before, so no joins show between them.
-        let ease = |n: u32| {
-            let k = n as f32 / STEPS as f32;
-            k * k * (3.0 - 2.0 * k)
-        };
-        for n in 0..STEPS {
-            let a = ((1.0 - (1.0 - ease(n + 1)) / (1.0 - ease(n)).max(0.001)) * 255.0) as u32;
-            let from = reach * (1.0 - n as f32 / STEPS as f32);
-            p.gradient(r.x + r.w - from, r.y, from, r.h, 0.0, fade(top, a), fade(foot, a), 0.0, 0);
-        }
+        p.seam(r.x + r.w - reach, r.y, reach, r.h, top, foot);
     }
     if sheet {
         touch(
