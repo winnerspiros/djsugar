@@ -44,11 +44,18 @@ fn tap(i: Out, at: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
-    // Four taps a pixel, spread over the texels it covers, so a picture drawn small does not shimmer.
     let at = i.corner * i.size;
-    let step = i.size / (i.half * 2.0) * 0.25;
-    let c = (tap(i, at + step * vec2(-1.0, -1.0)) + tap(i, at + step * vec2(1.0, -1.0))
-        + tap(i, at + step * vec2(-1.0, 1.0)) + tap(i, at + step)) * 0.25;
+    let texels = i.size / (i.half * 2.0);
+    var c: vec4<f32>;
+    if all(texels <= vec2(1.0)) {
+        // Drawn at its own size or larger, a pixel covers no more than a texel: one tap is the picture.
+        c = tap(i, at);
+    } else {
+        // Four taps a pixel, spread over the texels it covers, so a picture drawn small does not shimmer.
+        let step = texels * 0.25;
+        c = (tap(i, at + step * vec2(-1.0, -1.0)) + tap(i, at + step * vec2(1.0, -1.0))
+            + tap(i, at + step * vec2(-1.0, 1.0)) + tap(i, at + step)) * 0.25;
+    }
     let p = (i.corner - 0.5) * 2.0 * i.half;
     let q = abs(p) - i.half + i.shape.x;
     let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
