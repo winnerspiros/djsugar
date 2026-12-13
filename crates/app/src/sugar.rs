@@ -1392,6 +1392,8 @@ fn samplers(p: &mut Painter, s: &mut State, r: Rect) {
     }
 }
 
+const WAVE_INKS: [u32; 4] = [rgb(0xa8380e), rgb(0xe8621a), rgb(0xf5a02a), rgb(0xffd98a)];
+
 /// The least height a deck's scrolling wave is drawn in.
 const WAVE_LEAST: f32 = 34.0;
 
@@ -1469,14 +1471,10 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             let x = r.x + c as f32;
             let amp = f32::from(v) / 255.0 * half;
             let total = (f32::from(lo) + f32::from(md) + f32::from(hi)).max(1.0);
-            let lo_h = amp * (f32::from(lo) / total).sqrt().min(1.0);
-            let md_h = amp * (f32::from(md) / total).sqrt().min(1.0) * 0.8;
-            let hi_h = amp * (f32::from(hi) / total).sqrt().min(1.0) * 0.6;
-            // Warm layers: the whole level in deep orange, the bass in orange, the mids in amber, the highs pale gold.
-            p.rect(x, mid - amp, 1.0, amp * 2.0, 0.0, fade(rgb(0xa8380e), a));
-            p.rect(x, mid - lo_h, 1.0, lo_h * 2.0, 0.0, fade(rgb(0xe8621a), a));
-            p.rect(x, mid - md_h, 1.0, md_h * 2.0, 0.0, fade(rgb(0xf5a02a), a));
-            p.rect(x, mid - hi_h, 1.0, hi_h * 2.0, 0.0, fade(rgb(0xffd98a), a));
+            let part = |band: u8, most: f32| (f32::from(band) / total).sqrt().min(1.0) * most;
+            // Warm layers: the whole level in deep orange, the bass in orange, the mids in amber, the highs pale
+            // gold; the four of a column are one shape to draw.
+            p.stack(x, mid, amp, [part(lo, 1.0), part(md, 0.8), part(hi, 0.6)], WAVE_INKS, a);
         }
         // What will be jumped past: dimmed, with a hatched edge above and below.
         if s.settings.on(crate::settings::Opt::SkipNonMusic) {

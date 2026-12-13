@@ -331,6 +331,21 @@ impl Painter {
         self.last().radial = -5.0;
     }
 
+    /// A column of a wave as one shape: four bars about the line at `mid`, `half` high either side of it and
+    /// each of `parts` of that within the last, in `inks` from the outer in, all as clear as `alpha` says.
+    pub fn stack(&mut self, x: f32, mid: f32, half: f32, parts: [f32; 3], inks: [u32; 4], alpha: u8) {
+        let ink = |n: usize| inks[n] & 0x00ff_ffff;
+        let part = |n: usize| (parts[n].clamp(0.0, 1.0) * 65535.0).round() as u32;
+        self.rect(x, mid - half, 1.0, half * 2.0, 0.0, ink(0) | u32::from(alpha) << 24);
+        let q = self.last();
+        q.border = parts[0].clamp(0.0, 1.0);
+        q.stroke = ink(1) | 0xff00_0000;
+        q.fill2 = ink(2) | 0xff00_0000;
+        q.arc = part(1) | part(2) << 16;
+        q.radius = ink(3) as f32;
+        q.radial = -6.0;
+    }
+
     /// Radial gradient disc from `centre` colour to `edge` colour.
     pub fn disc(&mut self, cx: f32, cy: f32, r: f32, centre: u32, edge: u32) {
         self.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, centre);

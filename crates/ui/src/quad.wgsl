@@ -18,6 +18,7 @@ struct Out {
     @location(6) @interpolate(flat) arc: vec2<f32>,
     @location(7) @interpolate(flat) raw: u32,
     @location(8) @interpolate(flat) more: vec2<u32>,
+    @location(9) @interpolate(flat) last: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
@@ -48,6 +49,7 @@ fn vs(@builtin(vertex_index) v: u32, q: Quad) -> Out {
     o.arc = unpack2x16unorm(q.arc);
     o.raw = q.arc;
     o.more = vec2(q.stroke, q.fill2);
+    o.last = linear(u32(q.shape.x) | 0xff000000u);
     return o;
 }
 
@@ -578,10 +580,28 @@ fn seam(i: Out) -> vec4<f32> {
     return mix(i.fill, i.fill2, down) * smoothstep(0.0, 1.0, across) * clamp(0.5 - d, 0.0, 1.0);
 }
 
+// Four bars about one middle line, each within the last, as one shape: a column of a wave. The three inner
+// ones' heights are parts of the outer's: the first in the border, the others where an arc's two numbers go.
+// The last colour comes as the radius, a whole number.
+fn stack(i: Out) -> vec4<f32> {
+    let a = i.fill.a;
+    let h = vec4(1.0, i.shape.y, i.arc.x, i.arc.y) * i.half.y;
+    var c = i.fill * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.x), 0.0), 0.0, 1.0);
+    let one = i.stroke * a * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.y), 0.0), 0.0, 1.0);
+    c = one + c * (1.0 - one.a);
+    let mid = i.fill2 * a * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.z), 0.0), 0.0, 1.0);
+    c = mid + c * (1.0 - mid.a);
+    let top = i.last * a * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.w), 0.0), 0.0, 1.0);
+    return top + c * (1.0 - top.a);
+}
+
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.shape.w > 1.5 {
         return scene(i);
+    }
+    if i.shape.w < -5.5 {
+        return stack(i);
     }
     if i.shape.w < -4.5 {
         return seam(i);
