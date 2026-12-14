@@ -369,6 +369,11 @@ impl<'w> Renderer<'w> {
         // A screen showing what this frame would draw keeps it: nothing is acquired, sent or presented.
         let print = painter.fingerprint(clear);
         if matches!(self.target, Target::Surface { .. }) {
+            // No more frames than the screen shows, drawn or kept: a loop asking for them never runs ahead of it.
+            // A little under the period, so a frame on time is never pushed past its refresh.
+            let due = self.last_shown + self.period.mul_f32(0.9);
+            std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+            self.last_shown = std::time::Instant::now();
             let why = if self.fresh {
                 1
             } else if painter.uploads_waiting() {
@@ -380,10 +385,6 @@ impl<'w> Renderer<'w> {
             };
             self.kept[why] += 1;
             if why == 0 {
-                // Kept frames are paced as drawn ones would be by the screen, so a loop asking for them never spins.
-                let due = self.last_shown + self.period;
-                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
-                self.last_shown = std::time::Instant::now();
                 return began.elapsed();
             }
             if why == 3 && self.timing.is_some() {
@@ -444,7 +445,6 @@ impl<'w> Renderer<'w> {
         if let Some(f) = frame {
             self.queue.present(f);
             self.shown = Some(print);
-            self.last_shown = std::time::Instant::now();
         }
         waited
     }
