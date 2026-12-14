@@ -11,6 +11,9 @@ pub(crate) const MAX_RATE: f64 = 4.0;
 /// How much faster or slower than the deck's speed the stretcher may be fed
 /// to catch up with the play position, as a share of the speed.
 const MAX_STEER: f64 = 0.5;
+/// How many times its usual pace a start from rest runs the stretcher's first blocks at, a few each buffer: the
+/// deck plays as a record a few tens of milliseconds meanwhile instead of one callback doing them all.
+const WARM_PACE: usize = 3;
 /// The stretcher's block interval in seconds (`presetDefault`'s).
 const INTERVAL_SECONDS: f64 = 0.03;
 
@@ -39,6 +42,8 @@ pub(crate) struct KeyShifter {
     /// The last buffer's speed, ratio and transpose, to carry on with in
     /// [`Self::render_on`].
     last: (f64, f64, f64),
+    /// While [`Self::warm`]ing: the play position it starts at and the read position its input runs to.
+    warming: Option<(f64, f64)>,
 }
 
 impl KeyShifter {
@@ -56,6 +61,7 @@ impl KeyShifter {
             looping: None,
             interval: (sample_rate * INTERVAL_SECONDS) as usize,
             last: (1.0, 1.0, 1.0),
+            warming: None,
             stretch,
         }
     }
@@ -76,6 +82,91 @@ impl KeyShifter {
     pub(crate) fn carry_over(&mut self, len: f64, scale: f64) {
         self.read_pos = (self.read_pos - len) * scale;
         self.expected_pos = (self.expected_pos - len) * scale;
+    }
+
+    /// Readies the stretcher to start from rest at `pos`, a few blocks a buffer (see [`WARM_PACE`]): true once it
+    /// can [`Self::render`] this buffer on. Until then the deck plays as a record; a deck already rendering is ready.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn warm<F: Frames + ?Sized>(
+        &mut self,
+        audio: &F,
+        pos: f64,
+        speed: f64,
+        ratio: f64,
+        transpose: f64,
+        looping: Option<(f64, f64)>,
+        frames: usize,
+    ) -> bool {
+        if self.active {
+            return true;
+        }
+        let step = speed * ratio;
+        let tolerance = 4.0 * ratio + 1.0;
+        let per_block = 4;
+        let pace = (WARM_PACE * per_block * frames).div_ceil(self.interval).max(1);
+        let on_course = self.warming.is_some() && (pos - self.expected_pos).abs() < tolerance;
+        if !on_course {
+            // Where the deck will be in the buffer the blocks are done in.
+            let calls = self.stretch.seek_warm_steps().div_ceil(pace).max(1);
+            let at = pos + step * (frames * (calls - 1)) as f64;
+            let wrap = Wrap { looping: looping.filter(|(a, b)| b > a), fade: self.declick as f64 * ratio };
+            self.stretch.set_transpose_factor(transpose as f32, None);
+            let end = self.seek(audio, at, speed, ratio, &wrap, true);
+            self.warming = Some((at, end));
+            self.looping = looping;
+        }
+        self.expected_pos = pos + step * frames as f64;
+        if !self.stretch.warm(pace) {
+            return false;
+        }
+        // Started where it was told to be (a nudge since is steered out as the stretcher plays).
+        let (_, end) = self.warming.take().unwrap_or((pos, self.read_pos));
+        self.read_pos = end;
+        self.expected_pos = pos;
+        self.active = true;
+        true
+    }
+
+    /// Primes the stretcher so its output starts at `pos`, the input it was fed running to the read position
+    /// returned: at once, or for [`Self::warm`] to run a few blocks at a time.
+    fn seek<F: Frames + ?Sized>(
+        &mut self,
+        audio: &F,
+        pos: f64,
+        speed: f64,
+        ratio: f64,
+        wrap: &Wrap,
+        warm: bool,
+    ) -> f64 {
+        let step = speed * ratio;
+        let in_latency = self.stretch.input_latency() as f64;
+        let out_latency = self.stretch.output_latency() as f64;
+        // Seek wants a full analysis block (about twice the input
+        // latency) and more: with less it starts on silence and the
+        // audio cuts in a few tens of milliseconds late.
+        let seed = 3 * in_latency as usize;
+        let end = pos + out_latency * step + in_latency * ratio;
+        // Split computation plays each block from the one before, so
+        // the first block after a seek would be silent: seek one block
+        // earlier and run that block now, throwing its output away.
+        let prime = self.interval;
+        let prime_in = ((prime as f64 * speed).round() as usize).min(MAX_RATE as usize * prime);
+        let seek_end = end - prime_in as f64 * ratio;
+        let start = seek_end - seed as f64 * ratio;
+        self.fill_input(audio, start, ratio, seed, 0, wrap);
+        if warm {
+            self.fill_input(audio, seek_end, ratio, prime_in, seed, wrap);
+            let (seeded, primed) = self.input.split_at(seed * 2);
+            self.stretch.seek_warming(seeded, &primed[..prime_in * 2]);
+            return end;
+        }
+        self.stretch.seek(&self.input[..seed * 2], speed);
+        self.fill_input(audio, seek_end, ratio, prime_in, 0, wrap);
+        if self.output.len() < prime * 2 {
+            self.output.resize(prime * 2, 0.0);
+        }
+        self.stretch.process(&self.input[..prime_in * 2], &mut self.output[..prime * 2]);
+        end
     }
 
     /// Source frames per output frame in the last buffer.
@@ -141,35 +232,15 @@ impl KeyShifter {
             fade = self.declick.min(frames);
             let n_in = ((fade as f64 * speed).round()).clamp(0.0, MAX_RATE * fade as f64) as usize;
             let start = self.read_pos;
-            self.fill_input(audio, start, ratio, n_in, &wrap);
+            self.fill_input(audio, start, ratio, n_in, 0, &wrap);
             if self.tail.len() < fade * 2 {
                 self.tail.resize(fade * 2, 0.0);
             }
             self.stretch.process(&self.input[..n_in * 2], &mut self.tail[..fade * 2]);
         }
         if !continuing {
-            // Prime the stretcher so its output starts at `pos`.
-            self.stretch.reset();
-            // Seek wants a full analysis block (about twice the input
-            // latency) and more: with less it starts on silence and the
-            // audio cuts in a few tens of milliseconds late.
-            let seed = 3 * in_latency as usize;
-            let end = pos + out_latency * step + in_latency * ratio;
-            // Split computation plays each block from the one before, so
-            // the first block after a seek would be silent: seek one block
-            // earlier and run that block now, throwing its output away.
-            let prime = self.interval;
-            let prime_in = ((prime as f64 * speed).round() as usize).min(MAX_RATE as usize * prime);
-            let seek_end = end - prime_in as f64 * ratio;
-            let start = seek_end - seed as f64 * ratio;
-            self.fill_input(audio, start, ratio, seed, &wrap);
-            self.stretch.seek(&self.input[..seed * 2], speed);
-            self.fill_input(audio, seek_end, ratio, prime_in, &wrap);
-            if self.output.len() < prime * 2 {
-                self.output.resize(prime * 2, 0.0);
-            }
-            self.stretch.process(&self.input[..prime_in * 2], &mut self.output[..prime * 2]);
-            self.read_pos = end;
+            self.warming = None;
+            self.read_pos = self.seek(audio, pos, speed, ratio, &wrap, false);
             self.active = true;
         }
         let end = pos + step * frames as f64;
@@ -182,7 +253,7 @@ impl KeyShifter {
         let n_in =
             (natural + (wanted - natural).clamp(-steer, steer)).round().clamp(0.0, MAX_RATE * frames as f64) as usize;
         let start = self.read_pos;
-        self.fill_input(audio, start, ratio, n_in, &wrap);
+        self.fill_input(audio, start, ratio, n_in, 0, &wrap);
         self.read_pos += n_in as f64 * ratio;
         if self.output.len() < frames * 2 {
             self.output.resize(frames * 2, 0.0);
@@ -200,15 +271,16 @@ impl KeyShifter {
         self.last = (speed, ratio, transpose);
     }
 
-    fn fill_input<F: Frames + ?Sized>(&mut self, audio: &F, start: f64, ratio: f64, n: usize, wrap: &Wrap) {
-        if self.input.len() < n * 2 {
-            self.input.resize(n * 2, 0.0);
+    /// Reads `n` frames from `start` into the input from frame `at` on.
+    fn fill_input<F: Frames + ?Sized>(&mut self, audio: &F, start: f64, ratio: f64, n: usize, at: usize, wrap: &Wrap) {
+        if self.input.len() < (at + n) * 2 {
+            self.input.resize((at + n) * 2, 0.0);
         }
         audio.begin(start);
         for k in 0..n {
             let s = wrap.read(audio, start + k as f64 * ratio);
-            self.input[2 * k] = s[0];
-            self.input[2 * k + 1] = s[1];
+            self.input[2 * (at + k)] = s[0];
+            self.input[2 * (at + k) + 1] = s[1];
         }
     }
 }

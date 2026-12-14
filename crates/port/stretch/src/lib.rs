@@ -51,6 +51,15 @@ pub struct Stretch {
     split: bool,
     /// The last analysis, kept whole.
     analysed: Vec<Complex32>,
+    /// A seek's blocks still to run before the first output, a step at a time (see [`Self::warm`]).
+    warming: Option<Warm>,
+}
+
+/// The blocks a split seek runs before its output starts: `left` before the one ending at `end`, then that one.
+#[derive(Clone, Copy)]
+struct Warm {
+    end: usize,
+    left: usize,
 }
 
 struct Channel {
@@ -128,6 +137,7 @@ impl Stretch {
             job: None,
             split: false,
             analysed: vec![Complex32::default(); bins],
+            warming: None,
         };
         s.reset();
         s
@@ -177,6 +187,7 @@ impl Stretch {
         self.last_end = None;
         self.fresh = true;
         self.job = None;
+        self.warming = None;
         for st in &mut self.state {
             st.pending.fill(0.0);
         }
@@ -202,6 +213,65 @@ impl Stretch {
         }
     }
 
+    /// [`Self::seek`], then `after` (the input the first [`Self::process`] would take), leaving the blocks the
+    /// first output needs to [`Self::warm`] a few steps at a time instead of all in that call. Split only: whole
+    /// blocks seek as [`Self::seek`] does.
+    pub fn seek_warming(&mut self, input: &[f32], after: &[f32]) {
+        self.seek(input, 1.0);
+        if !self.split {
+            return self.append(after);
+        }
+        let end = self.base + self.filled;
+        self.append(after);
+        let first = self.base + self.block + self.hop;
+        let back = self.block / self.hop;
+        let left = (1..=back).filter(|k| end.checked_sub(k * self.hop).is_some_and(|e| e >= first)).count();
+        self.warming = Some(Warm { end, left });
+    }
+
+    /// Runs up to `steps` of a [`Self::seek_warming`]'s blocks (a step is a channel's analysis or resynthesis);
+    /// true once all have run and the output can start.
+    pub fn warm(&mut self, mut steps: usize) -> bool {
+        while let Some(w) = self.warming {
+            if steps == 0 {
+                return false;
+            }
+            if self.job.is_none() {
+                if w.left == 0 && self.last_end.is_none() {
+                    self.commit();
+                }
+                self.begin(w.end - w.left * self.hop);
+            }
+            self.step();
+            steps -= 1;
+            if self.job.is_none() {
+                if w.left > 0 {
+                    self.commit();
+                    self.warming = Some(Warm { left: w.left - 1, ..w });
+                } else {
+                    self.warming = None;
+                    self.taken = self.hop;
+                }
+            }
+        }
+        true
+    }
+
+    /// Steps a [`Self::seek_warming`] leaves to [`Self::warm`] at most.
+    pub fn seek_warm_steps(&self) -> usize {
+        if self.split {
+            (self.block / self.hop + 1) * 2 * self.channels
+        } else {
+            0
+        }
+    }
+
+    /// Steps a [`Self::seek_warming`] has left to [`Self::warm`].
+    pub fn warm_steps(&self) -> usize {
+        let per = 2 * self.channels;
+        self.warming.map_or(0, |w| (w.left + 1) * per - self.job.as_ref().map_or(0, |j| j.step))
+    }
+
     /// Plays `input` over `output` (both interleaved).
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
         let ch = self.channels;
@@ -218,6 +288,7 @@ impl Stretch {
     }
 
     fn process_chunk(&mut self, input: &[f32], output: &mut [f32]) {
+        self.warm(usize::MAX);
         let ch = self.channels;
         let (n_in, n_out) = (input.len() / ch, output.len() / ch);
         let start = self.base + self.filled;
@@ -587,6 +658,31 @@ mod tests {
         let r = RATE as usize;
         let err = rms(&x[r..2 * r].iter().zip(&y[r + 2 * d..]).map(|(p, q)| p - q).collect::<Vec<_>>());
         assert!(err < 1e-4, "{err}");
+    }
+
+    #[test]
+    fn warming_a_seek_step_by_step_plays_as_the_seek_does() {
+        let input = sine(440.0, RATE as usize);
+        let mut a = Stretch::preset_default_split(2, RATE);
+        let mut b = Stretch::preset_default_split(2, RATE);
+        let seed = 3 * a.input_latency();
+        let hop = a.hop;
+        let mut out_a = vec![0.0; 2 * hop];
+        a.seek(&input[..seed * 2], 1.0);
+        a.process(&input[seed * 2..(seed + hop) * 2], &mut out_a);
+        b.seek_warming(&input[..seed * 2], &input[seed * 2..(seed + hop) * 2]);
+        let steps = b.warm_steps();
+        assert!(steps > 4, "{steps}");
+        let mut calls = 0;
+        while !b.warm(3) {
+            calls += 1;
+        }
+        assert_eq!(calls, steps.div_ceil(3) - 1);
+        let (mut next_a, mut next_b) = (vec![0.0; 2 * 4096], vec![0.0; 2 * 4096]);
+        let more = &input[(seed + hop) * 2..(seed + hop + 4096) * 2];
+        a.process(more, &mut next_a);
+        b.process(more, &mut next_b);
+        assert_eq!(next_a, next_b);
     }
 
     #[test]

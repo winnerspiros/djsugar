@@ -3447,6 +3447,33 @@ impl Engine {
             let sending =
                 stem_gains.is_some() && d.audio.is_some() && send_from.iter().chain(&send_to).any(|&g| g > 0.0);
             let stem_send = sending.then_some((send_from, send_to));
+            // From rest the stretcher's first blocks run a few a buffer, the deck playing as a record meanwhile and
+            // fading over to it once they have: all at once they overran a phone's callback.
+            let shifting = shifting
+                && (was_shifting
+                    || match &d.audio {
+                        Some(audio) => {
+                            let speed = from + (target - from) * (frames + 1) as f64 / (2 * frames) as f64;
+                            let transpose = transpose_factor(semitones, speed, keylock);
+                            match (stems, stem_gains) {
+                                (Some(s), Some((from, to))) => {
+                                    let span = speed * ratio * frames as f64;
+                                    let mix = StemMix::blending(s, audio, from, to, upgrade, span);
+                                    d.shifter.warm(&mix, d.pos, speed, ratio, transpose, loop_frames, frames)
+                                }
+                                _ => d.shifter.warm(
+                                    &joined(audio, &joins[i]),
+                                    d.pos,
+                                    speed,
+                                    ratio,
+                                    transpose,
+                                    loop_frames,
+                                    frames,
+                                ),
+                            }
+                        }
+                        None => true,
+                    });
             match &d.audio {
                 Some(audio) if shifting => {
                     // The average of the speed ramp the frame loop below takes.
