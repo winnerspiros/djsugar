@@ -9,10 +9,12 @@ use crate::whisper::Ear;
 
 /// Whisper base from `onnx-community/whisper-base_timestamped`, packed by [`crate::packed`]: the encoder with int8
 /// MatMul weights (`quantize_dynamic`, signed; a third faster, as precise), and the decoder that reads tokens whole.
-pub const MODELS: [(&str, &str); 3] = [
+pub const MODELS: [(&str, &str); 4] = [
     ("whisper-base-encoder-int8.onnx", "dc0b87cb868222d489e104fdf77ac074d939be03c22387bcb7594d4bdf3da201"),
     ("whisper-base-decoder-plain.onnx", "56c12ab7c2b7e4143a519680248db709f33386e7169d1ff0572041a84eba3060"),
     ("whisper-base-tokens.json", "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+    // The encoder again, for 20 s windows (positions cut to 1000): words lost in 30 s ones are followed again in it.
+    ("whisper-base-encoder20-int8.onnx", "4cc5f1a6bddd0da5bcbbd69ab3d5fc6b01c1de2e321a66234f1acf3f9d3ed694"),
 ];
 
 /// What [`time_words`] is doing, for the DJ to see.
@@ -563,7 +565,7 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
                 }
                 vocals(path)
             });
-            let ear = Ear::open(&files[0], &files[1], &files[2]);
+            let ear = Ear::open(&files[0], &files[1], &files[2], Some(&files[3]));
             let samples = reading.join().unwrap_or_else(|_| Err("reading the track crashed".into()));
             (ear, samples)
         });

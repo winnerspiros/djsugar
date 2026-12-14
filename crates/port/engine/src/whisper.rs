@@ -22,6 +22,9 @@ const BINS: usize = FFT / 2 + 1;
 const WINDOW: usize = 30 * RATE;
 const FRAMES: usize = WINDOW / HOP;
 const HEARD: usize = FRAMES / 2;
+/// The shorter window a second listener takes: where the words go by too fast for [`WINDOW`]s, they are followed
+/// again in these, each word nearer the start of one.
+const SHORT: usize = 20 * RATE;
 /// Seconds to one frame out of the encoder, and to one step of the time tokens.
 const STEP: f64 = 0.02;
 /// The most tokens written for one window.
@@ -182,12 +185,13 @@ fn bands() -> Vec<(usize, Vec<f32>)> {
 }
 
 /// One window's loudness by band and frame, band after band, as the model takes it. `sound` is padded with silence.
-fn picture(sound: &[f32], bands: &[(usize, Vec<f32>)]) -> Vec<f32> {
+fn picture(sound: &[f32], bands: &[(usize, Vec<f32>)], window: usize) -> Vec<f32> {
+    let frames = window / HOP;
     let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT);
     let bell: Vec<f32> = (0..FFT).map(|n| 0.5 - 0.5 * (std::f32::consts::TAU * n as f32 / FFT as f32).cos()).collect();
     // The sound is mirrored past both ends, so the first frame is centered on its start.
     let at = |i: isize| -> f32 {
-        let last = WINDOW as isize - 1;
+        let last = window as isize - 1;
         let i = if i < 0 {
             -i
         } else if i > last {
@@ -197,10 +201,10 @@ fn picture(sound: &[f32], bands: &[(usize, Vec<f32>)]) -> Vec<f32> {
         };
         sound.get(i as usize).copied().unwrap_or(0.0)
     };
-    let mut out = vec![0.0f32; MELS * FRAMES];
+    let mut out = vec![0.0f32; MELS * frames];
     let mut frame = vec![Complex32::default(); FFT];
     let mut power = [0.0f32; BINS];
-    for f in 0..FRAMES {
+    for f in 0..frames {
         let from = (f * HOP) as isize - (FFT / 2) as isize;
         for (n, x) in frame.iter_mut().enumerate() {
             *x = Complex32::new(at(from + n as isize) * bell[n], 0.0);
@@ -211,7 +215,7 @@ fn picture(sound: &[f32], bands: &[(usize, Vec<f32>)]) -> Vec<f32> {
         }
         for (m, (first, weights)) in bands.iter().enumerate() {
             let sum: f32 = weights.iter().zip(&power[*first..]).map(|(w, p)| w * p).sum();
-            out[m * FRAMES + f] = sum.max(1e-10).log10();
+            out[m * frames + f] = sum.max(1e-10).log10();
         }
     }
     let floor = out.iter().copied().fold(f32::MIN, f32::max) - 8.0;
@@ -307,15 +311,15 @@ impl Writer {
             .collect())
     }
 
-    /// Where [`follow_heads`]'s heads listened after each of the last `rows` of `ids`: [`HEARD`] weights a head.
-    fn look(&self, ids: &[i32], sound: &Value, rows: usize) -> Result<Vec<Vec<f32>>, String> {
+    /// Where [`follow_heads`]'s heads listened after each of the last `rows` of `ids`: `heard` weights a head.
+    fn look(&self, ids: &[i32], sound: &Value, rows: usize, heard: usize) -> Result<Vec<Vec<f32>>, String> {
         let wanted: Vec<NodeId> = self.looks.iter().map(|(_, id)| *id).collect();
         let out = self.run(ids, sound, &wanted)?;
-        let mut looked = vec![Vec::with_capacity(self.follow.len() * HEARD); rows];
+        let mut looked = vec![Vec::with_capacity(self.follow.len() * heard); rows];
         for ((layer, _), value) in self.looks.iter().zip(out) {
             let (shape, weights): ([usize; 4], Vec<f32>) = value.into_shape_vec().map_err(fault)?;
             let [_, heads, said, frames] = shape;
-            if frames != HEARD {
+            if frames != heard {
                 return Err("the listening model hears another length".into());
             }
             if said < rows {
@@ -365,16 +369,16 @@ fn smooth(row: &mut [f32]) {
 
 /// What it costs to say a token was written while a frame sounded, a row of `frames` to a token: the less the
 /// heads listened there for it, against how they listen there for all tokens, the more.
-fn costs(looked: &[Vec<f32>], frames: usize) -> Vec<f32> {
+fn costs(looked: &[Vec<f32>], frames: usize, heard: usize) -> Vec<f32> {
     let tokens = looked.len();
-    let heads = looked.first().map_or(0, |l| l.len() / HEARD);
+    let heads = looked.first().map_or(0, |l| l.len() / heard);
     let mut cost = vec![0.0f32; tokens * frames];
     if heads == 0 {
         return cost;
     }
     let mut row = vec![0.0f32; frames];
     for h in 0..heads {
-        let of = |t: usize, f: usize| looked[t][h * HEARD + f];
+        let of = |t: usize, f: usize| looked[t][h * heard + f];
         let mut mean = vec![0.0f32; frames];
         let mut spread = vec![0.0f32; frames];
         for f in 0..frames {
@@ -442,26 +446,32 @@ pub struct Ear {
     sounds: RefCell<Vec<(usize, Rc<Value>)>>,
     /// The track's vocal levels and their rate, when known: stretches with no voice in them are not listened to.
     voice: RefCell<Option<(Vec<u8>, f64)>>,
+    /// How many samples a window holds: [`WINDOW`], or [`SHORT`] while words lost are followed again.
+    window: std::cell::Cell<usize>,
 }
 
 /// What an [`Ear`] is made of that is the same for every track, opened once and kept for the next song.
 struct Parts {
     t: Tokens,
     listener: Model,
+    /// The listener for [`SHORT`] windows, if its file was given.
+    short: Option<Model>,
     writer: Writer,
     bands: Vec<(usize, Vec<f32>)>,
 }
 
 impl Ear {
-    pub fn open(encoder: &Path, decoder: &Path, tokens: &Path) -> Result<Self, String> {
+    /// `short` is the listener for [`SHORT`] windows: without it, words lost are not followed again.
+    pub fn open(encoder: &Path, decoder: &Path, tokens: &Path, short: Option<&Path>) -> Result<Self, String> {
         static KEPT_PARTS: std::sync::Mutex<Option<(std::path::PathBuf, Arc<Parts>)>> = std::sync::Mutex::new(None);
         let mut kept = KEPT_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let parts = match kept.as_ref() {
-            Some((from, parts)) if from == encoder => parts.clone(),
+            Some((from, parts)) if from == encoder && (short.is_none() || parts.short.is_some()) => parts.clone(),
             _ => {
                 let parts = Arc::new(Parts {
                     t: Tokens::read(tokens)?,
                     listener: Model::load(crate::packed::read(encoder)?).map_err(fault)?,
+                    short: short.map(|s| Model::load(crate::packed::read(s)?).map_err(fault)).transpose()?,
                     writer: Writer::load(decoder)?,
                     bands: bands(),
                 });
@@ -469,7 +479,13 @@ impl Ear {
                 parts
             }
         };
-        Ok(Self { parts, language: std::cell::Cell::new(None), sounds: RefCell::default(), voice: RefCell::default() })
+        Ok(Self {
+            parts,
+            language: std::cell::Cell::new(None),
+            sounds: RefCell::default(),
+            voice: RefCell::default(),
+            window: std::cell::Cell::new(WINDOW),
+        })
     }
 
     /// Tells the ear where the track has a voice: `levels`, `rate` a second.
@@ -482,7 +498,7 @@ impl Ear {
         let voice = self.voice.borrow();
         let Some((levels, rate)) = voice.as_ref() else { return false };
         let at = |s: usize| ((s as f64 / RATE as f64 * rate) as usize).min(levels.len());
-        let part = &levels[at(from)..at(from + WINDOW)];
+        let part = &levels[at(from)..at(from + self.window.get())];
         !part.is_empty() && part.iter().all(|&v| v < VOICE)
     }
 
@@ -491,9 +507,11 @@ impl Ear {
         if let Some((_, sound)) = self.sounds.borrow().iter().find(|(at, _)| *at == seek) {
             return Ok(sound.clone());
         }
-        let picture = picture(&samples[seek.min(samples.len())..samples.len().min(seek + WINDOW)], &self.parts.bands);
-        let input = ValueView::from_shape([1, MELS, FRAMES], &picture[..]).map_err(fault)?;
-        let sound = Rc::new(self.parts.listener.run_one(input.into(), Some(threads())).map_err(fault)?);
+        let window = self.window.get();
+        let listener = if window == WINDOW { &self.parts.listener } else { self.parts.short.as_ref().ok_or("no short listener")? };
+        let picture = picture(&samples[seek.min(samples.len())..samples.len().min(seek + window)], &self.parts.bands, window);
+        let input = ValueView::from_shape([1, MELS, window / HOP], &picture[..]).map_err(fault)?;
+        let sound = Rc::new(listener.run_one(input.into(), Some(threads())).map_err(fault)?);
         let mut sounds = self.sounds.borrow_mut();
         if sounds.len() == KEPT {
             sounds.remove(0);
@@ -540,9 +558,9 @@ impl Ear {
                 ids.extend(spelled);
             }
             let tokens = ids.len() - lead + 1;
-            let looked = writer.look(&ids, &sound, tokens)?;
+            let looked = writer.look(&ids, &sound, tokens, HEARD)?;
             let frames = real.len().div_ceil(HOP * 2).clamp(1, HEARD);
-            let cost = costs(&looked, frames);
+            let cost = costs(&looked, frames, HEARD);
             let at = path(&cost, tokens, frames);
             for (w, token) in first_of.iter().enumerate() {
                 let until = first_of.get(w + 1).map_or(frames, |next| at[*next].max(at[*token] + 1)).min(frames);
@@ -612,6 +630,36 @@ impl Ear {
         from: f64,
         progress: &dyn Fn(&[f64]) -> bool,
     ) -> Result<Vec<f64>, String> {
+        let (mut out, lost) = self.follow_in(samples, words, from, progress)?;
+        let Some(lost) = lost.filter(|_| self.parts.short.is_some()) else { return Ok(out) };
+        // Lost where the words go by fast, and the last window's worth kept were likely crowded already: those
+        // from a long window before the loss on are followed again, in shorter windows.
+        let again = out[..lost].last().map_or(from, |last| (last - WINDOW as f64 / RATE as f64).max(from));
+        let kept = out[..lost].partition_point(|&t| t < again);
+        self.window.set(SHORT);
+        self.sounds.borrow_mut().clear();
+        let rest = self.follow_in(samples, &words[kept..], again, &|so_far| {
+            let mut all = out[..kept].to_vec();
+            all.extend_from_slice(so_far);
+            progress(&all)
+        });
+        self.window.set(WINDOW);
+        self.sounds.borrow_mut().clear();
+        out.truncate(kept);
+        out.extend(rest?.0);
+        Ok(out)
+    }
+
+    /// [`Self::follow`] in windows of the size set, with how many words were kept if the words were lost.
+    fn follow_in(
+        &self,
+        samples: &[f32],
+        words: &[&str],
+        from: f64,
+        progress: &dyn Fn(&[f64]) -> bool,
+    ) -> Result<(Vec<f64>, Option<usize>), String> {
+        let window = self.window.get();
+        let mut lost = None;
         let (t, writer) = (&self.parts.t, &self.parts.writer);
         let mut out: Vec<f64> = Vec::with_capacity(words.len());
         let mut opens = from.max(0.0);
@@ -621,11 +669,12 @@ impl Ear {
         let mut backed = 0;
         // Misses in a row step on twice as far each: words not sung cost a few windows, not one every few seconds.
         let mut missed = 0u32;
-        let most = samples.len().div_ceil(WINDOW) * 2 + 2;
+        let most = samples.len().div_ceil(window) * 2 + 2;
         while out.len() < words.len() {
             if windows >= most {
                 let last = out.last().copied().unwrap_or(from);
                 crate::note(&format!("whisper follow: lost the words after {} of {}", out.len(), words.len()));
+                lost = Some(out.len());
                 out.resize(words.len(), last);
                 break;
             }
@@ -634,10 +683,10 @@ impl Ear {
             }
             let mut seek = (opens * RATE as f64) as usize;
             // Nobody sings in a whole window: on to where somebody does.
-            while self.mute(seek) && seek + WINDOW < samples.len() {
-                seek += WINDOW - (FOLLOW_KEEP * RATE as f64) as usize;
+            while self.mute(seek) && seek + window < samples.len() {
+                seek += window - (FOLLOW_KEEP * RATE as f64) as usize;
             }
-            let real = &samples[seek.min(samples.len())..samples.len().min(seek + WINDOW)];
+            let real = &samples[seek.min(samples.len())..samples.len().min(seek + window)];
             let at_start = seek as f64 / RATE as f64;
             if real.len() < RATE / 2 {
                 let last = out.last().copied().unwrap_or(at_start);
@@ -665,12 +714,13 @@ impl Ear {
             }
             let tokens = ids.len() - lead + 1;
             let clock = std::time::Instant::now();
-            let looked = writer.look(&ids, &sound, tokens)?;
-            let frames = real.len().div_ceil(HOP * 2).clamp(1, HEARD);
-            let cost = costs(&looked, frames);
+            let heard = window / HOP / 2;
+            let looked = writer.look(&ids, &sound, tokens, heard)?;
+            let frames = real.len().div_ceil(HOP * 2).clamp(1, heard);
+            let cost = costs(&looked, frames, heard);
             let at = path(&cost, tokens, frames);
             read_ms += clock.elapsed().as_millis();
-            let last_window = seek + WINDOW >= samples.len();
+            let last_window = seek + window >= samples.len();
             let all_given = next + first_of.len() - anchor == words.len();
             // Words placed this near the window's end may be those that did not fit, crowded there.
             let limit = if last_window && all_given { f64::INFINITY } else { frames as f64 * STEP - FOLLOW_KEEP };
@@ -727,7 +777,7 @@ impl Ear {
         }
         progress(&out);
         crate::note(&format!("whisper follow: {windows} windows ({backs} backed up, {misses} missed), heard in {heard_ms} ms, words read in {read_ms} ms"));
-        Ok(out)
+        Ok((out, lost))
     }
 }
 
@@ -747,7 +797,7 @@ mod tests {
     fn a_tone_lights_its_band() {
         let tone: Vec<f32> =
             (0..WINDOW).map(|n| (std::f32::consts::TAU * 1000.0 * n as f32 / RATE as f32).sin()).collect();
-        let picture = picture(&tone, &bands());
+        let picture = picture(&tone, &bands(), WINDOW);
         let level = |m: usize| picture[m * FRAMES + FRAMES / 2];
         let loudest = (0..MELS).max_by(|a, b| level(*a).total_cmp(&level(*b))).unwrap();
         // 1 kHz is 15 of the 2840 Hz scale's mels, which run to about 45.2 at 8 kHz.
@@ -760,6 +810,6 @@ mod tests {
         // Three tokens, each listened for in its own third of 30 frames, by one head.
         let looked: Vec<Vec<f32>> =
             (0..3).map(|t| (0..HEARD).map(|f| if f / 10 == t { 1.0 } else { 0.0 }).collect()).collect();
-        assert_eq!(path(&costs(&looked, 30), 3, 30), vec![0, 10, 20]);
+        assert_eq!(path(&costs(&looked, 30, HEARD), 3, 30), vec![0, 10, 20]);
     }
 }
