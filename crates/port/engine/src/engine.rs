@@ -8183,4 +8183,24 @@ mod tests {
             crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, 2));
         }
     }
+
+    #[test]
+    fn a_second_deck_starts_without_allocating() {
+        // One deck playing, a second loaded and still: pressing play on the second, its first callbacks (as the
+        // phone's 10 ms ones, keylocked and at another tempo) must not allocate.
+        let (reg, mut engine, mut input) = setup();
+        let set = |g: &str, k: &str, v: f64| reg.get(g, k).unwrap_or_else(|| panic!("{g} {k}")).set(v);
+        load(&mut input, 0, short_track(120.0, 30.0));
+        load(&mut input, 1, short_track(126.0, 30.0));
+        run(&mut engine, 0.05);
+        set("[Channel1]", "play", 1.0);
+        set("[Channel2]", "keylock", 1.0);
+        set("[Channel2]", "rate", 0.05);
+        run(&mut engine, 0.5);
+        set("[Channel2]", "play", 1.0);
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..50 {
+            crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, 2));
+        }
+    }
 }
