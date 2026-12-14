@@ -508,8 +508,13 @@ impl Ear {
             return Ok(sound.clone());
         }
         let window = self.window.get();
-        let listener = if window == WINDOW { &self.parts.listener } else { self.parts.short.as_ref().ok_or("no short listener")? };
-        let picture = picture(&samples[seek.min(samples.len())..samples.len().min(seek + window)], &self.parts.bands, window);
+        let listener = if window == WINDOW {
+            &self.parts.listener
+        } else {
+            self.parts.short.as_ref().ok_or("no short listener")?
+        };
+        let picture =
+            picture(&samples[seek.min(samples.len())..samples.len().min(seek + window)], &self.parts.bands, window);
         let input = ValueView::from_shape([1, MELS, window / HOP], &picture[..]).map_err(fault)?;
         let sound = Rc::new(listener.run_one(input.into(), Some(threads())).map_err(fault)?);
         let mut sounds = self.sounds.borrow_mut();

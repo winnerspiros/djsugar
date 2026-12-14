@@ -1,10 +1,9 @@
-//! Small windows that float over the decks, each opened by holding its button: the XY pad (an FX tab), the
-//! microphone (the mic button) and the pad studio (a sampler tab). They move by their title bar, stay open while
-//! the rest of the screen is played, and close with their cross. The microphone's and the studio's settings are
-//! the engine's controls, read back every frame, so a controller turning them shows here too.
+//! Windows floating over the decks, opened by holding a button: XY pad (FX tab), microphone, pad studio (sampler
+//! tab). Dragged by the title bar, closed by the cross; they stay open while the rest is played. Settings are the
+//! engine's controls read back each frame, so a controller turning them shows here too.
 
 use djsugar_engine::pad_seq::{FIRST_SLOT, GROUP as SEQ, PADS};
-use djsugar_engine::{effect_group, effect_unit_group, AVAILABLE_EFFECTS, MIC_FX_UNIT};
+use djsugar_engine::{AVAILABLE_EFFECTS, MIC_FX_UNIT, effect_group, effect_unit_group};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -232,7 +231,14 @@ fn slider(p: &mut Painter, s: &mut State, r: Rect, label: &str, v: f32, text: &s
     let track = Rect::new(r.x, r.y + 18.0, r.w, 6.0);
     p.rect(track.x, track.y, track.w, track.h, 3.0, WELL);
     let v = v.clamp(0.0, 1.0);
-    p.rect(track.x, track.y, track.w * v, track.h, 3.0, if s.pressed(Target::Slide(k)) { tint } else { fade(tint, 0xc0) });
+    p.rect(
+        track.x,
+        track.y,
+        track.w * v,
+        track.h,
+        3.0,
+        if s.pressed(Target::Slide(k)) { tint } else { fade(tint, 0xc0) },
+    );
     p.disc(track.x + track.w * v, track.y + 3.0, 7.0, TEXT, fade(tint, 0xff));
     // Taller than it looks, for a finger.
     hit(s, Rect::new(r.x - 6.0, r.y + 6.0, r.w + 12.0, 26.0), Target::Slide(k));
@@ -255,7 +261,12 @@ fn mic(p: &mut Painter, s: &mut State, r: Rect) {
     let b = Rect::new(r.x, r.y, 96.0, 40.0);
     theme::control(p, b, 8.0, on, s.pressed(Target::Mic), GREEN);
     mic_glyph(p, b.x + 22.0, b.y + 20.0, 20.0, if on { GREEN } else { DIM });
-    p.text(b.x + 40.0, b.y + 25.0, Style::new(12.0, Weight::Bold, if on { GREEN } else { DIM }), if on { "ON" } else { "OFF" });
+    p.text(
+        b.x + 40.0,
+        b.y + 25.0,
+        Style::new(12.0, Weight::Bold, if on { GREEN } else { DIM }),
+        if on { "ON" } else { "OFF" },
+    );
     hit(s, b, Target::Mic);
     let m = Rect::new(b.x + b.w + 10.0, r.y + 8.0, r.w - b.w - 10.0, 24.0);
     p.text(m.x, m.y + 6.0, Style::new(9.0, Weight::Bold, FAINT), "VOICE");
@@ -269,10 +280,28 @@ fn mic(p: &mut Painter, s: &mut State, r: Rect) {
     let mut y = r.y + 50.0;
     let half = (r.w - 12.0) * 0.5;
     let vol = s.ctl(MIC, "volume") as f32;
-    slider(p, s, Rect::new(r.x, y, half, 30.0), "VOLUME", vol, &format!("{:.0}%", vol * 100.0), GREEN, Slide::MicVolume);
+    slider(
+        p,
+        s,
+        Rect::new(r.x, y, half, 30.0),
+        "VOLUME",
+        vol,
+        &format!("{:.0}%", vol * 100.0),
+        GREEN,
+        Slide::MicVolume,
+    );
     let gain = s.ctl(MIC, "pregain").max(1e-4);
     let gdb = 20.0 * gain.log10();
-    slider(p, s, Rect::new(r.x + half + 12.0, y, half, 30.0), "GAIN", (gain / 4.0).sqrt() as f32, &format!("{gdb:+.0} dB"), GREEN, Slide::MicGain);
+    slider(
+        p,
+        s,
+        Rect::new(r.x + half + 12.0, y, half, 30.0),
+        "GAIN",
+        (gain / 4.0).sqrt() as f32,
+        &format!("{gdb:+.0} dB"),
+        GREEN,
+        Slide::MicGain,
+    );
     y += 40.0;
     section(p, r.x, y, r.w - 70.0, "VOICE FX");
     y += 18.0;
@@ -292,7 +321,16 @@ fn mic(p: &mut Painter, s: &mut State, r: Rect) {
         let sx = nb.x + nb.w + 10.0;
         let meta = s.ctl(&g, "meta") as f32;
         let label = if kind == AUTOTUNE { "STRENGTH" } else { "AMOUNT" };
-        slider(p, s, Rect::new(sx, row.y - 4.0, row.x + row.w - sx, 30.0), label, meta, &format!("{:.0}", meta * 100.0), VIOLET, Slide::FxAmount(slot));
+        slider(
+            p,
+            s,
+            Rect::new(sx, row.y - 4.0, row.x + row.w - sx, 30.0),
+            label,
+            meta,
+            &format!("{:.0}", meta * 100.0),
+            VIOLET,
+            Slide::FxAmount(slot),
+        );
         y += 34.0;
         if kind == AUTOTUNE {
             // The key it sings in.
@@ -303,7 +341,12 @@ fn mic(p: &mut Painter, s: &mut State, r: Rect) {
             p.text(r.x + 4.0, y + 17.0, small, "KEY");
             let kx = r.x + 32.0;
             button(p, s, Rect::new(kx, y, kw, 24.0), "‹", false, VIOLET, Target::TuneKey(-1));
-            theme::centred(p, Rect::new(kx + kw, y, 40.0, 24.0), Style::new(11.0, Weight::Bold, TEXT), KEYS[key.min(12)]);
+            theme::centred(
+                p,
+                Rect::new(kx + kw, y, 40.0, 24.0),
+                Style::new(11.0, Weight::Bold, TEXT),
+                KEYS[key.min(12)],
+            );
             button(p, s, Rect::new(kx + kw + 40.0, y, kw, 24.0), "›", false, VIOLET, Target::TuneKey(1));
             let sx = kx + kw * 2.0 + 52.0;
             button(p, s, Rect::new(sx, y, kw, 24.0), "‹", false, VIOLET, Target::TuneScale(-1));
@@ -321,7 +364,15 @@ fn mic(p: &mut Painter, s: &mut State, r: Rect) {
     let mode = s.ctl(MASTER, "talkover_ducking").round() as u8;
     let cw = (r.w - 8.0) / 3.0;
     for (n, label) in ["OFF", "WHEN I TALK", "WHILE MIC ON"].into_iter().enumerate() {
-        button(p, s, Rect::new(r.x + n as f32 * (cw + 4.0), y, cw, 26.0), label, mode == n as u8, AMBER, Target::MicDuck(n as u8));
+        button(
+            p,
+            s,
+            Rect::new(r.x + n as f32 * (cw + 4.0), y, cw, 26.0),
+            label,
+            mode == n as u8,
+            AMBER,
+            Target::MicDuck(n as u8),
+        );
     }
     y += 34.0;
     let depth = s.ctl(MASTER, "duckStrength") as f32;
@@ -330,14 +381,32 @@ fn mic(p: &mut Painter, s: &mut State, r: Rect) {
     let th = s.ctl(MASTER, "duck_threshold");
     let (lo, hi) = djsugar_engine::inputs::DUCK_THRESHOLD_RANGE;
     let sense = ((hi - th) / (hi - lo)) as f32;
-    slider(p, s, Rect::new(r.x + half + 12.0, y, half, 30.0), "SENSITIVITY", sense, &format!("{th:.0} dB"), AMBER, Slide::DuckSense);
+    slider(
+        p,
+        s,
+        Rect::new(r.x + half + 12.0, y, half, 30.0),
+        "SENSITIVITY",
+        sense,
+        &format!("{th:.0} dB"),
+        AMBER,
+        Slide::DuckSense,
+    );
     y += 36.0;
     let hold = s.ctl(MASTER, "duck_hold");
     let back = s.ctl(MASTER, "duck_release");
     let (hl, hh) = djsugar_engine::inputs::DUCK_HOLD_RANGE;
     let (rl, rh) = djsugar_engine::inputs::DUCK_RELEASE_RANGE;
     slider(p, s, Rect::new(r.x, y, half, 30.0), "WAIT", log_pos(hold, hl, hh), &secs(hold), AMBER, Slide::DuckHold);
-    slider(p, s, Rect::new(r.x + half + 12.0, y, half, 30.0), "BACK UP IN", log_pos(back, rl, rh), &secs(back), AMBER, Slide::DuckBack);
+    slider(
+        p,
+        s,
+        Rect::new(r.x + half + 12.0, y, half, 30.0),
+        "BACK UP IN",
+        log_pos(back, rl, rh),
+        &secs(back),
+        AMBER,
+        Slide::DuckBack,
+    );
 }
 
 fn secs(v: f64) -> String {
@@ -386,16 +455,36 @@ fn studio(p: &mut Painter, s: &mut State, r: Rect) {
             let lit = steps >> i & 1 == 1;
             let now = playing && position == i as i32;
             let beat = i % 4 == 0;
-            let fill = if lit { pad_colour(sel) } else if beat { rgb(0x202024) } else { theme::CONTROL };
+            let fill = if lit {
+                pad_colour(sel)
+            } else if beat {
+                rgb(0x202024)
+            } else {
+                theme::CONTROL
+            };
             p.outlined(b.x, b.y, b.w, b.h, 8.0, fill, if now { 2.0 } else { 1.0 }, if now { TEXT } else { BORDER });
-            p.text(b.x + 7.0, b.y + 15.0, Style::new(9.0, Weight::Bold, if lit { rgb(0x101010) } else { FAINT }), &(i + 1).to_string());
+            p.text(
+                b.x + 7.0,
+                b.y + 15.0,
+                Style::new(9.0, Weight::Bold, if lit { rgb(0x101010) } else { FAINT }),
+                &(i + 1).to_string(),
+            );
             hit(s, b, Target::StudioStep(i as u8));
         } else {
             let playing_now = s.ctl(&djsugar_engine::sampler::sampler_group(FIRST_SLOT + i), "play_indicator") > 0.5;
             let down = s.pressed(Target::StudioPad(i as u8));
             let c = pad_colour(i);
             let fill = if playing_now || down { c } else { fade(c, 0x38) };
-            p.outlined(b.x, b.y, b.w, b.h, 10.0, fill, if i == sel { 2.0 } else { 1.0 }, if i == sel { TEXT } else { fade(c, 0xa0) });
+            p.outlined(
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                10.0,
+                fill,
+                if i == sel { 2.0 } else { 1.0 },
+                if i == sel { TEXT } else { fade(c, 0xa0) },
+            );
             let has = s.ctl(SEQ, &format!("pad{}_steps", i + 1)) != 0.0;
             if has {
                 p.disc(b.x + b.w - 9.0, b.y + 9.0, 3.0, c, c);
@@ -424,7 +513,15 @@ fn studio(p: &mut Painter, s: &mut State, r: Rect) {
     button(p, s, Rect::new(side_x + sw - 28.0, y, 28.0, 28.0), "›", false, AMBER, Target::StudioSound(1));
     y += 36.0;
     let taking = s.studio.voice == Some(sel);
-    button(p, s, Rect::new(side_x, y, sw, 32.0), if taking { "STOP RECORDING" } else { "RECORD VOICE" }, taking, RED, Target::StudioVoice);
+    button(
+        p,
+        s,
+        Rect::new(side_x, y, sw, 32.0),
+        if taking { "STOP RECORDING" } else { "RECORD VOICE" },
+        taking,
+        RED,
+        Target::StudioVoice,
+    );
     y += 40.0;
     let muted = s.ctl(SEQ, &format!("pad{}_mute", sel + 1)) > 0.5;
     button(p, s, Rect::new(side_x, y, hw, 28.0), "MUTE", muted, RED, Target::StudioMute);
@@ -432,13 +529,32 @@ fn studio(p: &mut Painter, s: &mut State, r: Rect) {
     y += 36.0;
     let g = djsugar_engine::sampler::sampler_group(FIRST_SLOT + sel);
     let level = s.ctl(&g, "volume") as f32;
-    slider(p, s, Rect::new(side_x, y, sw, 30.0), "LEVEL", level, &format!("{:.0}%", level * 100.0), pad_colour(sel), Slide::PadLevel);
+    slider(
+        p,
+        s,
+        Rect::new(side_x, y, sw, 30.0),
+        "LEVEL",
+        level,
+        &format!("{:.0}%", level * 100.0),
+        pad_colour(sel),
+        Slide::PadLevel,
+    );
     y += 36.0;
     let swing = s.ctl(SEQ, "swing") as f32;
-    slider(p, s, Rect::new(side_x, y, sw, 30.0), "SWING", swing / 0.75, &format!("{:.0}%", swing / 0.75 * 100.0), GREEN, Slide::StudioSwing);
+    slider(
+        p,
+        s,
+        Rect::new(side_x, y, sw, 30.0),
+        "SWING",
+        swing / 0.75,
+        &format!("{:.0}%", swing / 0.75 * 100.0),
+        GREEN,
+        Slide::StudioSwing,
+    );
     y += 36.0;
     if y + 30.0 < r.y + r.h {
-        let tip = if recording { "Play pads to record them into the steps" } else { "Hold a pad tab or tap a pad to play" };
+        let tip =
+            if recording { "Play pads to record them into the steps" } else { "Hold a pad tab or tap a pad to play" };
         p.text_in(side_x, y + 14.0, sw, Style::new(9.5, Weight::Regular, FAINT), tip);
     }
 }

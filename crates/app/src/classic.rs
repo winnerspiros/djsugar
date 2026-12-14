@@ -99,7 +99,13 @@ fn rear(p: &mut Painter, s: &mut State, r: Rect, fore: usize) {
     p.text(r.x + r.w - tw - 10.0, r.y + r.h * 0.5 + 5.0, time, &left);
     let x = chip.x + chip.w + 8.0;
     let ink = if deck.loaded.is_some() { WHITE } else { DIM };
-    p.text_in(x, r.y + r.h * 0.5 + 5.0, (r.w - tw - 24.0 - x + r.x).max(0.0), Style::new(13.0, Weight::Semibold, ink), &title);
+    p.text_in(
+        x,
+        r.y + r.h * 0.5 + 5.0,
+        (r.w - tw - 24.0 - x + r.x).max(0.0),
+        Style::new(13.0, Weight::Semibold, ink),
+        &title,
+    );
     hit(s, r, t);
 }
 

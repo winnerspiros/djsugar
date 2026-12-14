@@ -1250,11 +1250,9 @@ const TUNE_QUIET: f32 = 0.003;
 /// The longest lag listened for.
 const TUNE_LAGS: usize = (TUNE_RATE / TUNE_LOW_HZ) as usize + 2;
 
-/// Autotune: hears the note being sung and moves it onto the nearest note of the key picked. Speed is how fast it
-/// gets there (all the way left, at once: the hard, stepped sound; right, a gentle correction), Key is the key
-/// (all the way left any note, then C to B), Scale major, minor or their pentatonics. The note is heard by the
-/// normalized difference of a span of the sound with itself a period later (YIN, de Cheveigne and Kawahara 2002)
-/// at a quarter of the rate; the shifting is [`PitchShift`]'s, its grain two periods of the voice long.
+/// Autotune: moves the note sung onto the nearest of the key's. Speed: left at once (stepped), right gentle; Key: any,
+/// then C to B; Scale: major, minor or their pentatonics. The note is heard by YIN (de Cheveigne and Kawahara 2002)
+/// at a quarter rate; [`PitchShift`] shifts it, its grain two periods of the voice long.
 pub(super) struct Autotune {
     shift: PitchShift,
     /// Frames taken in per frame listened to, and the count towards the next.
@@ -1337,10 +1335,12 @@ impl Autotune {
         let mut sum = 0.0;
         self.diff[0] = 1.0;
         for tau in 1..=hi + 1 {
-            let d: f32 = (0..n).map(|i| {
-                let e = x(i) - x(i + tau);
-                e * e
-            }).sum();
+            let d: f32 = (0..n)
+                .map(|i| {
+                    let e = x(i) - x(i + tau);
+                    e * e
+                })
+                .sum();
             sum += d;
             self.diff[tau] = if sum > 0.0 { d * tau as f32 / sum } else { 1.0 };
         }
@@ -1368,7 +1368,8 @@ impl Autotune {
                     .min_by(|a, b| (a - note).abs().total_cmp(&(b - note).abs()))
                     .unwrap_or(note);
                 // A grain of two periods keeps the voice whole.
-                self.shift.window = (2.0 * p * self.every as f32).clamp(0.01 * self.sample_rate, (self.shift.len - 4) as f32);
+                self.shift.window =
+                    (2.0 * p * self.every as f32).clamp(0.01 * self.sample_rate, (self.shift.len - 4) as f32);
                 (near - note).clamp(-6.0, 6.0)
             }
             // Breaths and consonants go through as they are.

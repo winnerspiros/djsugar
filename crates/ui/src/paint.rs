@@ -291,7 +291,10 @@ impl Painter {
         mix(&mut h, bytemuck::cast_slice(&self.pics));
         mix(&mut h, bytemuck::cast_slice(&self.panes));
         for (n, r, c) in &self.sheets {
-            mix(&mut h, &[*n as u64, u64::from(r.start), u64::from(r.end), u64::from(*c)].map(u64::to_le_bytes).concat());
+            mix(
+                &mut h,
+                &[*n as u64, u64::from(r.start), u64::from(r.end), u64::from(*c)].map(u64::to_le_bytes).concat(),
+            );
         }
         for (a, b, c) in &self.layers {
             mix(&mut h, &[*a, *b, *c].map(u32::to_le_bytes).concat());

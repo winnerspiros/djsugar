@@ -1,11 +1,6 @@
-//! The pad studio's sequencer, `[PadSeq]`: sixteen pads, each a sampler slot of its own (`[Sampler17]` to
-//! `[Sampler32]`, past the decks' pads), and a bar of sixteen steps for each. `padK_steps` (K 1-16) holds pad K's
-//! steps as a 16-bit number (bit s on = step s+1 plays). `play` runs it; it keeps time as a Groove Box does (see
-//! [`crate::groove::Clock`]): the leading deck while one plays, Link while it is on, else its own `bpm`, starting on
-//! the leader's next downbeat. `swing` (0-0.75) puts every second step late. `position` is the step playing (0-15),
-//! -1 stopped. `padK_tap` plays pad K now; with `record` on while running, the tap is also written into the step
-//! nearest it, and that step doesn't play it again this time round. `padK_mute` silences a pad's steps, `clear`
-//! empties every pad's steps.
+//! The pad studio's sequencer `[PadSeq]`: 16 pads (`[Sampler17]`-`[Sampler32]`), 16 steps each, `padK_steps` a 16-bit
+//! mask. Timed as [`crate::groove::Clock`] (leader, Link, else `bpm`); `play`, `swing` 0-0.75, `position` (-1 stopped),
+//! `padK_tap` (written to the nearest step while `record` runs), `padK_mute`, `clear`.
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 

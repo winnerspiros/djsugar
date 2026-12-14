@@ -1,11 +1,11 @@
 mod bridge;
-mod float;
 mod choose;
 mod classic;
 mod controllers;
 mod count;
 mod edit;
 mod estimate;
+mod float;
 mod hub;
 mod library;
 mod listen;
@@ -305,7 +305,9 @@ impl Ui {
             // What kept the player drawing, as it stood at the note.
             let [same, new, pics, changed] = std::mem::take(&mut self.frames_kept);
             let what = std::mem::take(&mut self.what_changed);
-            let laid = format!("{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed ({what}); ");
+            let laid = format!(
+                "{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed ({what}); "
+            );
             let kept = match self.state.listen.kept_by() {
                 Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),
                 _ => String::new(),
@@ -657,7 +659,9 @@ pub mod native {
                             if gpu.renderer.paced_by_app() {
                                 // One frame per refresh: drawn as soon as the last one is shown, never queued.
                                 let hz = gpu.window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
-                                let gap = std::time::Duration::from_micros(1_000_000_000 / u64::from(hz.unwrap_or(240_000).max(30_000)));
+                                let gap = std::time::Duration::from_micros(
+                                    1_000_000_000 / u64::from(hz.unwrap_or(240_000).max(30_000)),
+                                );
                                 self.next = Some(std::time::Instant::now() + gap.max(self.ui.frame_gap()));
                             } else {
                                 gpu.window.request_redraw();

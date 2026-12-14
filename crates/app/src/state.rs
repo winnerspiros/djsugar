@@ -2339,7 +2339,13 @@ impl State {
         let row = if aside { Target::SideRow } else { Target::QueueRow };
         let Some(top) = self.rect_of(row(self.side_top[list])).map(|r| r.y) else { return };
         let bottom = top + self.side_rows[list] as f32 * QUEUE_ROW;
-        let way = if at < top { Some(false) } else if at > bottom { Some(true) } else { None };
+        let way = if at < top {
+            Some(false)
+        } else if at > bottom {
+            Some(true)
+        } else {
+            None
+        };
         let Some(down) = way else {
             self.list_edge = None;
             return;
@@ -5164,17 +5170,15 @@ impl State {
                     self.glide[d] = Some((self.decks[d].rate, std::time::Instant::now()));
                 }
             }
-            Target::PickerPreview => {
-                match self.picker {
-                    Some((STUDIO_PICK, p)) => {
-                        let item = format!("pad{}_tap", p + 1);
-                        self.ctl_set(djsugar_engine::pad_seq::GROUP, &item, 1.0);
-                        self.ctl_set(djsugar_engine::pad_seq::GROUP, &item, 0.0);
-                    }
-                    Some((d, p)) => self.sample(self.pads[d % 2][p], Some(pad_slot(d, p))),
-                    None => {}
+            Target::PickerPreview => match self.picker {
+                Some((STUDIO_PICK, p)) => {
+                    let item = format!("pad{}_tap", p + 1);
+                    self.ctl_set(djsugar_engine::pad_seq::GROUP, &item, 1.0);
+                    self.ctl_set(djsugar_engine::pad_seq::GROUP, &item, 0.0);
                 }
-            }
+                Some((d, p)) => self.sample(self.pads[d % 2][p], Some(pad_slot(d, p))),
+                None => {}
+            },
             Target::PickerTab(t) => {
                 self.picker_tab = usize::from(t);
                 self.picker_scroll = 0.0;
@@ -7158,7 +7162,6 @@ impl State {
     }
 }
 
-
 /// The small windows' doings (see [`crate::float`]): the mic, its effects and ducking, and the pad studio.
 impl State {
     /// One of the engine's controls; 0 without an engine.
@@ -7211,7 +7214,8 @@ impl State {
     /// What the studio and the mic window kept, or the studio's starting kit.
     fn studio_load(&mut self) {
         let built = SAMPLES.len();
-        let kit = crate::float::KIT.map(|name| SAMPLES.iter().position(|s| s.rsplit('/').next() == Some(name)).unwrap_or(0));
+        let kit =
+            crate::float::KIT.map(|name| SAMPLES.iter().position(|s| s.rsplit('/').next() == Some(name)).unwrap_or(0));
         self.studio.sounds = kit;
         let kept = crate::store::load_float(built, &self.sounds);
         let (sounds, values) = kept.unwrap_or_default();
@@ -7260,8 +7264,13 @@ impl State {
             let g = djsugar_engine::sampler::sampler_group(djsugar_engine::pad_seq::FIRST_SLOT + k - 1);
             keep.push((g, "volume".into()));
         }
-        let values: Vec<(String, String, f64)> =
-            keep.into_iter().map(|(g, i)| { let v = self.ctl(&g, &i); (g, i, v) }).collect();
+        let values: Vec<(String, String, f64)> = keep
+            .into_iter()
+            .map(|(g, i)| {
+                let v = self.ctl(&g, &i);
+                (g, i, v)
+            })
+            .collect();
         crate::store::save_float(&self.studio.sounds, SAMPLES.len(), &self.sounds, &values);
     }
 
@@ -7440,7 +7449,8 @@ impl State {
             }
             Target::StudioSound(by) => {
                 let all = SAMPLES.len() + self.sounds.len();
-                let at = (self.studio.sounds[self.studio.selected] as i64 + i64::from(by)).rem_euclid(all.max(1) as i64);
+                let at =
+                    (self.studio.sounds[self.studio.selected] as i64 + i64::from(by)).rem_euclid(all.max(1) as i64);
                 self.studio_give(at as usize);
                 let k = self.studio.selected + 1;
                 self.ctl_set(SEQ, &format!("pad{k}_tap"), 1.0);
@@ -7466,7 +7476,9 @@ impl State {
                 let (group, item, value) = match k {
                     Slide::MicVolume => ("[Microphone]".to_string(), "volume", f64::from(v)),
                     Slide::MicGain => ("[Microphone]".to_string(), "pregain", f64::from(v * v) * 4.0),
-                    Slide::FxMix => (djsugar_engine::effect_unit_group(djsugar_engine::MIC_FX_UNIT), "mix", f64::from(v)),
+                    Slide::FxMix => {
+                        (djsugar_engine::effect_unit_group(djsugar_engine::MIC_FX_UNIT), "mix", f64::from(v))
+                    }
                     Slide::FxAmount(slot) => (mic_fx(slot), "meta", f64::from(v)),
                     Slide::DuckDepth => {
                         self.mic_depth = Some(v);
@@ -7476,14 +7488,20 @@ impl State {
                         let (lo, hi) = DUCK_THRESHOLD_RANGE;
                         ("[Master]".to_string(), "duck_threshold", hi - f64::from(v) * (hi - lo))
                     }
-                    Slide::DuckHold => ("[Master]".to_string(), "duck_hold", log_value(v, DUCK_HOLD_RANGE.0, DUCK_HOLD_RANGE.1)),
-                    Slide::DuckBack => {
-                        ("[Master]".to_string(), "duck_release", log_value(v, DUCK_RELEASE_RANGE.0, DUCK_RELEASE_RANGE.1))
+                    Slide::DuckHold => {
+                        ("[Master]".to_string(), "duck_hold", log_value(v, DUCK_HOLD_RANGE.0, DUCK_HOLD_RANGE.1))
                     }
+                    Slide::DuckBack => (
+                        "[Master]".to_string(),
+                        "duck_release",
+                        log_value(v, DUCK_RELEASE_RANGE.0, DUCK_RELEASE_RANGE.1),
+                    ),
                     Slide::StudioBpm => (SEQ.to_string(), "bpm", (60.0 + f64::from(v) * 120.0).round()),
                     Slide::StudioSwing => (SEQ.to_string(), "swing", f64::from(v) * 0.75),
                     Slide::PadLevel => (
-                        djsugar_engine::sampler::sampler_group(djsugar_engine::pad_seq::FIRST_SLOT + self.studio.selected),
+                        djsugar_engine::sampler::sampler_group(
+                            djsugar_engine::pad_seq::FIRST_SLOT + self.studio.selected,
+                        ),
                         "volume",
                         f64::from(v),
                     ),

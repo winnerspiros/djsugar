@@ -62,7 +62,8 @@ pub fn bytes(data: Vec<u8>, ext: &str) -> Result<Track, Error> {
     let len = data.len() as u64;
     // Shared, so the phone's decoders can be handed the same bytes without a copy.
     let data: std::sync::Arc<[u8]> = data.into();
-    let track = decode(MediaSourceStream::new(Box::new(std::io::Cursor::new(data.clone())), Default::default()), &hint, len);
+    let track =
+        decode(MediaSourceStream::new(Box::new(std::io::Cursor::new(data.clone())), Default::default()), &hint, len);
     // What the decoders here do not know (Dolby's above all) the phone's own may.
     #[cfg(target_os = "android")]
     if let Err(e @ (Error::Format(_) | Error::NoAudio)) = &track {
@@ -153,7 +154,12 @@ mod phone {
     const WAIT: Duration = Duration::from_millis(10);
 
     /// Takes what the decoder has ready onto `frames`; true at the end of the stream.
-    fn take(codec: &MediaCodec, frames: &mut Vec<[f32; 2]>, rate: &mut u32, channels: &mut usize) -> Result<bool, String> {
+    fn take(
+        codec: &MediaCodec,
+        frames: &mut Vec<[f32; 2]>,
+        rate: &mut u32,
+        channels: &mut usize,
+    ) -> Result<bool, String> {
         match codec.dequeue_output_buffer(WAIT).map_err(|e| e.to_string())? {
             DequeuedOutputBufferInfoResult::Buffer(out) => {
                 let info = *out.info();
