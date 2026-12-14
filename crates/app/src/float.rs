@@ -223,6 +223,7 @@ pub fn mic_button(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// A labelled slider across `r`: `v` 0 to 1, with the value written at its right.
+#[allow(clippy::too_many_arguments)]
 fn slider(p: &mut Painter, s: &mut State, r: Rect, label: &str, v: f32, text: &str, tint: u32, k: Slide) {
     let small = Style::new(10.0, Weight::Semibold, DIM);
     p.text(r.x, r.y + 11.0, small, label);

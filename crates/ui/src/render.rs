@@ -69,6 +69,9 @@ pub struct Renderer<'w> {
     can_time: bool,
     /// The graphics card and the way it is driven, for a log.
     pub about: String,
+    paced_by_app: bool,
+    /// The fingerprint of the frame on screen.
+    shown: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -112,11 +115,22 @@ impl<'w> Renderer<'w> {
         if seen {
             config.usage |= wgpu::TextureUsages::TEXTURE_BINDING;
         }
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // Desktops take the newest frame at each refresh without tearing (mailbox): lowest delay a vsynced picture has,
+        // paced by the app to the screen's rate. Phones and drivers without it wait their turn (fifo), one frame queued.
+        let mailbox = !cfg!(any(target_os = "android", target_os = "ios"))
+            && caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+        config.present_mode = if mailbox { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
         config.desired_maximum_frame_latency = 1;
         let format = config.format;
         surface.configure(&device, &config);
-        Self::build(&adapter, device, queue, format, seen, kept, Target::Surface { surface, config })
+        let mut r = Self::build(&adapter, device, queue, format, seen, kept, Target::Surface { surface, config })?;
+        r.paced_by_app = mailbox;
+        Ok(r)
+    }
+
+    /// Whether presenting does not wait for the screen, so the app must space its frames itself.
+    pub fn paced_by_app(&self) -> bool {
+        self.paced_by_app
     }
 
     pub fn offscreen(width: u32, height: u32) -> Result<Renderer<'static>, RendererError> {
@@ -292,6 +306,8 @@ impl<'w> Renderer<'w> {
             seen,
             timing: None,
             can_time,
+            paced_by_app: false,
+            shown: None,
             about: format!(
                 "{:?} on {} ({} {}), {:?}, glass {} the screen",
                 info.backend,
@@ -322,6 +338,7 @@ impl<'w> Renderer<'w> {
                 config.width = width;
                 config.height = height;
                 surface.configure(&self.device, config);
+                self.shown = None;
             }
             offscreen => *offscreen = offscreen_target(&self.device, width, height),
         }
@@ -336,6 +353,12 @@ impl<'w> Renderer<'w> {
     /// Draws what was painted, and says how long the screen kept it waiting for a picture to draw on.
     pub fn render(&mut self, painter: &mut Painter, clear: u32) -> std::time::Duration {
         let began = std::time::Instant::now();
+        // A screen showing what this frame would draw keeps it: nothing is acquired, sent or presented.
+        let print = painter.fingerprint(clear);
+        if matches!(self.target, Target::Surface { .. }) && !self.fresh && !painter.uploads_waiting() && self.shown == Some(print) {
+            return began.elapsed();
+        }
+        self.shown = None;
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(f) => Some(f),
@@ -388,6 +411,7 @@ impl<'w> Renderer<'w> {
         }
         if let Some(f) = frame {
             self.queue.present(f);
+            self.shown = Some(print);
         }
         waited
     }

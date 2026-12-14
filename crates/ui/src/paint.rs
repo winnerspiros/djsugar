@@ -273,6 +273,37 @@ impl Painter {
         }
     }
 
+    /// A fingerprint of everything this frame would draw, so a frame like the last need not be drawn again.
+    pub(crate) fn fingerprint(&self, clear: u32) -> u64 {
+        fn mix(h: &mut u64, bytes: &[u8]) {
+            let (words, rest) = bytes.as_chunks::<8>();
+            for w in words {
+                *h = (*h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+            }
+            for &b in rest {
+                *h = (*h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+            *h ^= bytes.len() as u64;
+        }
+        let mut h = 0xcbf2_9ce4_8422_2325 ^ u64::from(clear);
+        mix(&mut h, bytemuck::cast_slice(&self.quads));
+        mix(&mut h, bytemuck::cast_slice(&self.glyphs));
+        mix(&mut h, bytemuck::cast_slice(&self.pics));
+        mix(&mut h, bytemuck::cast_slice(&self.panes));
+        for (n, r, c) in &self.sheets {
+            mix(&mut h, &[*n as u64, u64::from(r.start), u64::from(r.end), u64::from(*c)].map(u64::to_le_bytes).concat());
+        }
+        for (a, b, c) in &self.layers {
+            mix(&mut h, &[*a, *b, *c].map(u32::to_le_bytes).concat());
+        }
+        h
+    }
+
+    /// Whether glyphs or pictures wait to be sent to the GPU.
+    pub(crate) fn uploads_waiting(&self) -> bool {
+        self.fonts.dirty.is_some() || self.pictures.stale()
+    }
+
     pub fn panes(&self) -> &[Pane] {
         &self.panes
     }
@@ -485,6 +516,21 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_like_the_last_has_its_fingerprint() {
+        let frame = |p: &mut Painter, x: f32| {
+            p.begin(1.0);
+            p.rect(x, 10.0, 50.0, 20.0, 4.0, 0xff20_3040);
+            p.fingerprint(0)
+        };
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let a = frame(&mut p, 10.0);
+        assert_eq!(a, frame(&mut p, 10.0));
+        assert_ne!(a, frame(&mut p, 11.0));
+        frame(&mut p, 10.0);
+        assert_ne!(a, p.fingerprint(1), "the ground colour counts");
+    }
 
     #[test]
     fn the_shaders_are_sound() {

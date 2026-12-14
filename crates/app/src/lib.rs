@@ -506,6 +506,8 @@ pub mod native {
         started: bool,
         ime: bool,
         drawn: bool,
+        /// When the next frame is due, where the app spaces frames to the screen's refresh itself.
+        next: Option<std::time::Instant>,
     }
 
     impl Native {
@@ -587,6 +589,23 @@ pub mod native {
             event_loop.set_control_flow(flow);
         }
 
+        /// Frames the app spaces itself are asked for when due.
+        #[cfg(not(target_os = "ios"))]
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            use winit::event_loop::ControlFlow;
+            match self.next {
+                Some(at) if at <= std::time::Instant::now() => {
+                    self.next = None;
+                    if let Some(gpu) = &self.gpu {
+                        gpu.window.request_redraw();
+                    }
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                }
+                Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+                None => event_loop.set_control_flow(ControlFlow::Wait),
+            }
+        }
+
         fn suspended(&mut self, _: &ActiveEventLoop) {
             crate::stage("suspended");
             djsugar_engine::background::set_away(true);
@@ -618,7 +637,14 @@ pub mod native {
                             crate::android::test_mint();
                         }
                         if self.ui.animating() {
-                            gpu.window.request_redraw();
+                            if gpu.renderer.paced_by_app() {
+                                // One frame per refresh: drawn as soon as the last one is shown, never queued.
+                                let hz = gpu.window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+                                let gap = std::time::Duration::from_micros(1_000_000_000 / u64::from(hz.unwrap_or(240_000).max(30_000)));
+                                self.next = Some(std::time::Instant::now() + gap.max(self.ui.frame_gap()));
+                            } else {
+                                gpu.window.request_redraw();
+                            }
                         }
                     }
                 }
@@ -747,6 +773,7 @@ pub mod native {
             started: false,
             ime: false,
             drawn: false,
+            next: None,
         };
         event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&e));
     }

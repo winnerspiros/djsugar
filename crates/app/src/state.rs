@@ -1749,15 +1749,14 @@ impl State {
         if self.view != View::Lib {
             return if held || playing { Duration::ZERO } else { Duration::from_millis(100) };
         }
-        // What follows a finger gets every frame the screen has; bubbles, sung words and the music's pictures are
-        // smooth at sixty a second, at half the work; a bar that only creeps on with the song needs far fewer.
+        // What moves gets every frame the screen has, as in the DJ view; a bar that only creeps on with the song
+        // needs far fewer.
         if held || self.listen.quick() {
             Duration::ZERO
         } else if self.listen.smooth {
-            // A phone running hot draws them half as often: the heat slows every core, the sound's with them.
+            // A phone running hot draws at half its rate: the heat slows every core, the sound's with them.
             let hot = djsugar_engine::background::heat() >= djsugar_engine::background::HOT;
-            // So does one with nothing playing: what drifts by itself then is watched less closely.
-            Duration::from_millis(if hot || !playing { 33 } else { 16 })
+            if hot { Duration::from_millis(16) } else { Duration::ZERO }
         } else if playing || self.listen.moving() {
             Duration::from_millis(50)
         } else {
