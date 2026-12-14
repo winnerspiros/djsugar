@@ -461,7 +461,7 @@ struct Parts {
 }
 
 impl Ear {
-    /// `short` is the listener for [`SHORT`] windows: without it, words lost are not followed again.
+    /// `short` is the listener for 20 s windows: without it, words lost are not followed again.
     pub fn open(encoder: &Path, decoder: &Path, tokens: &Path, short: Option<&Path>) -> Result<Self, String> {
         static KEPT_PARTS: std::sync::Mutex<Option<(std::path::PathBuf, Arc<Parts>)>> = std::sync::Mutex::new(None);
         let mut kept = KEPT_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
