@@ -299,6 +299,21 @@ impl Painter {
         h
     }
 
+    /// Compares this frame's shapes with `last`, keeping these in it: where the first difference lies.
+    pub(crate) fn first_change(&self, last: &mut Vec<u8>) -> Option<String> {
+        let now: &[u8] = bytemuck::cast_slice(&self.quads);
+        let size = std::mem::size_of::<Quad>();
+        let at = now.iter().zip(last.iter()).position(|(a, b)| a != b).map(|i| i / size);
+        let told = match at {
+            Some(i) => Some(format!("shape {i} of {} {:?}", self.quads.len(), self.quads[i])),
+            None if now.len() != last.len() => Some(format!("{} shapes, were {}", now.len() / size, last.len() / size)),
+            None => Some(format!("not the shapes: {} glyphs, {} pictures", self.glyphs.len(), self.pics.len())),
+        };
+        last.clear();
+        last.extend_from_slice(now);
+        told
+    }
+
     /// Whether glyphs or pictures wait to be sent to the GPU.
     pub(crate) fn uploads_waiting(&self) -> bool {
         self.fonts.dirty.is_some() || self.pictures.stale()

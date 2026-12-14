@@ -62,6 +62,7 @@ pub struct Ui {
     gpu_work: sugar_ui::GpuWork,
     /// Frames kept as shown, and drawn for a new screen, waiting pictures or a change, since the last note.
     frames_kept: [u32; 4],
+    what_changed: String,
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -116,6 +117,7 @@ impl Ui {
             frame_work: Default::default(),
             gpu_work: Default::default(),
             frames_kept: [0; 4],
+            what_changed: String::new(),
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
@@ -200,6 +202,9 @@ impl Ui {
         let ground = self.painter.ground();
         let waited = renderer.render(&mut self.painter, ground);
         self.state.fresh = false;
+        if let Some(w) = renderer.what_changed() {
+            self.what_changed = w;
+        }
         for (sum, n) in self.frames_kept.iter_mut().zip(renderer.kept()) {
             *sum += n;
         }
@@ -299,7 +304,8 @@ impl Ui {
             };
             // What kept the player drawing, as it stood at the note.
             let [same, new, pics, changed] = std::mem::take(&mut self.frames_kept);
-            let laid = format!("{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed; ");
+            let what = std::mem::take(&mut self.what_changed);
+            let laid = format!("{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed ({what}); ");
             let kept = match self.state.listen.kept_by() {
                 Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),
                 _ => String::new(),
@@ -573,8 +579,11 @@ pub mod native {
             let size = window.inner_size();
             crate::stage("window");
             let kept = crate::store::dir().map(|d| d.join("cache"));
-            let renderer = Renderer::new(window.clone(), size.width, size.height, kept.as_deref(), None)
+            let mut renderer = Renderer::new(window.clone(), size.width, size.height, kept.as_deref(), None)
                 .unwrap_or_else(|e| fail(&e));
+            if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+                renderer.refresh(mhz as f32 / 1000.0);
+            }
             crate::stage("gpu ready");
             crate::log::drawn_by(&renderer.about);
             #[cfg(target_os = "ios")]

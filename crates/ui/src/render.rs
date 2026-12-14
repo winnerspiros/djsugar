@@ -74,6 +74,12 @@ pub struct Renderer<'w> {
     shown: Option<u64>,
     /// Frames kept as shown, then drawn because the screen was new, pictures waited, or something changed.
     kept: [u32; 4],
+    /// When a frame last went to the screen, and the screen's refresh period.
+    last_shown: std::time::Instant,
+    period: std::time::Duration,
+    /// While timed: the last frame's shapes, and the first that changed since.
+    last_quads: Vec<u8>,
+    what_changed: Option<String>,
 }
 
 #[derive(Debug)]
@@ -311,6 +317,10 @@ impl<'w> Renderer<'w> {
             paced_by_app: false,
             shown: None,
             kept: [0; 4],
+            last_shown: std::time::Instant::now(),
+            period: std::time::Duration::from_micros(8_333),
+            last_quads: Vec::new(),
+            what_changed: None,
             about: format!(
                 "{:?} on {} ({} {}), {:?}, glass {} the screen",
                 info.backend,
@@ -370,7 +380,14 @@ impl<'w> Renderer<'w> {
             };
             self.kept[why] += 1;
             if why == 0 {
+                // Kept frames are paced as drawn ones would be by the screen, so a loop asking for them never spins.
+                let due = self.last_shown + self.period;
+                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+                self.last_shown = std::time::Instant::now();
                 return began.elapsed();
+            }
+            if why == 3 && self.timing.is_some() {
+                self.what_changed = painter.first_change(&mut self.last_quads);
             }
         }
         self.shown = None;
@@ -427,6 +444,7 @@ impl<'w> Renderer<'w> {
         if let Some(f) = frame {
             self.queue.present(f);
             self.shown = Some(print);
+            self.last_shown = std::time::Instant::now();
         }
         waited
     }
@@ -440,6 +458,18 @@ impl<'w> Renderer<'w> {
 
     /// The GPU's time over the frames whose times have come back since this was last asked.
     /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, or a change.
+    /// Sets the screen's refresh rate, which kept frames are paced to.
+    pub fn refresh(&mut self, hz: f32) {
+        if hz >= 20.0 {
+            self.period = std::time::Duration::from_secs_f32(1.0 / hz);
+        }
+    }
+
+    /// While timed, the first shape that differed in the last changed frame.
+    pub fn what_changed(&mut self) -> Option<String> {
+        self.what_changed.take()
+    }
+
     pub fn kept(&mut self) -> [u32; 4] {
         std::mem::take(&mut self.kept)
     }

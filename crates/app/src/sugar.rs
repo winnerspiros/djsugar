@@ -1067,7 +1067,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         } else {
             46.0
         };
-        let bw = if two { (r.w - 32.0) / 6.0 } else { bw };
+        let bw = if two { (r.w - 32.0 - h - 6.0) / 6.0 } else { bw };
         let colour = if matches!(t, Target::Record) { RED } else { ACCENT };
         if !two && x + bw > r.w - 110.0 {
             continue;
