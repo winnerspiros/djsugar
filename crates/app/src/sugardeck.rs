@@ -460,8 +460,9 @@ fn platter(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     if t.playing {
         p.glow(r.x, r.y, r.w, r.h, rad, (r.w / 9.0).min(r.x.min(r.y) - 1.0).max(2.0), fade(tint, 0x8c));
     }
+    // The disc with its rim in one shape: each shape this size is a platter's worth of pixels to colour.
     p.disc(cx, cy, rad, RAISED, WELL);
-    p.outlined(r.x, r.y, r.w, r.h, rad, 0, 1.0, BORDER);
+    p.rim(1.0, BORDER);
     for g in [0.84, 0.74, 0.64] {
         let gr = rad * g;
         p.outlined(cx - gr, cy - gr, gr * 2.0, gr * 2.0, gr, 0, 1.0, SEPARATOR);

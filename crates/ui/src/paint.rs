@@ -423,6 +423,14 @@ impl Painter {
         q.radial = 1.0;
     }
 
+    /// Gives the shape just drawn a border `width` wide in `colour`.
+    pub fn rim(&mut self, width: f32, colour: u32) {
+        let s = self.scale;
+        let q = self.last();
+        q.border = width * s;
+        q.stroke = colour;
+    }
+
     /// Soft blurred shape: shadows and neon glow.
     #[allow(clippy::too_many_arguments)]
     pub fn glow(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, blur: f32, colour: u32) {
