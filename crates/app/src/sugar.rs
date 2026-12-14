@@ -3540,5 +3540,6 @@ fn getting(p: &mut Painter, w: f32, h: f32) {
     p.text_in(x + 12.0, y + 18.0, bw - 24.0, SMALL, &label);
     p.rect(x + 12.0, y + bh - 14.0, bw - 24.0, 4.0, 2.0, theme::RAISED);
     let f = if all > 0 { done as f32 / all as f32 } else { 0.0 };
-    p.rect(x + 12.0, y + bh - 14.0, (bw - 24.0) * f.clamp(0.0, 1.0), 4.0, 2.0, ACCENT);
+    // In whole points, so the screen is redrawn when the bar visibly grows, not at every byte.
+    p.rect(x + 12.0, y + bh - 14.0, ((bw - 24.0) * f.clamp(0.0, 1.0)).round(), 4.0, 2.0, ACCENT);
 }
