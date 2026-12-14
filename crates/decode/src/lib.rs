@@ -197,13 +197,19 @@ mod phone {
         // SAFETY: a fresh descriptor owned by nothing else.
         let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
         f.write_all(data).map_err(|e| e.to_string())?;
-        file(std::path::Path::new(&format!("/proc/self/fd/{fd}")))
+        // Read through the descriptor itself: opening it again by its /proc path is refused to apps.
+        read(&f)
     }
 
     /// Decodes a file whole with the phone's own reader and decoders: Dolby's (AC-3, E-AC-3, AC-4) and whatever
     /// else the phone plays. Down-mixed to stereo by the decoder, or by taking the front pair.
-    #[allow(unsafe_code, reason = "the NDK's media reader has no safe wrapper")]
     pub fn file(path: &std::path::Path) -> Result<Track, String> {
+        read(&std::fs::File::open(path).map_err(|e| e.to_string())?)
+    }
+
+    /// [`file`] for a file already open.
+    #[allow(unsafe_code, reason = "the NDK's media reader has no safe wrapper")]
+    fn read(f: &std::fs::File) -> Result<Track, String> {
         use ndk_sys as ffi;
         use std::os::fd::AsRawFd;
         struct Reader(*mut ffi::AMediaExtractor);
@@ -213,7 +219,6 @@ mod phone {
                 unsafe { ffi::AMediaExtractor_delete(self.0) };
             }
         }
-        let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let len = f.metadata().map_err(|e| e.to_string())?.len();
         // SAFETY: a new extractor, owned by `r`.
         let r = Reader(unsafe { ffi::AMediaExtractor_new() });
