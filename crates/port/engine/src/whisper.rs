@@ -616,11 +616,12 @@ impl Ear {
         let mut out: Vec<f64> = Vec::with_capacity(words.len());
         let mut opens = from.max(0.0);
         let (mut heard_ms, mut read_ms, mut windows) = (0u128, 0u128, 0);
+        let (mut backs, mut misses) = (0, 0);
         // How many words were kept when the follower last backed up: it backs up once from each place.
         let mut backed = 0;
         // Misses in a row step on twice as far each: words not sung cost a few windows, not one every few seconds.
         let mut missed = 0u32;
-        let most = samples.len().div_ceil(WINDOW) * 3 / 2 + 2;
+        let most = samples.len().div_ceil(WINDOW) * 2 + 2;
         while out.len() < words.len() {
             if windows >= most {
                 let last = out.last().copied().unwrap_or(from);
@@ -701,12 +702,14 @@ impl Ear {
                 // from before them, once, so a step on does not pass the words to where a line comes again.
                 if out.len() > BACK && out.len() > backed {
                     backed = out.len();
+                    backs += 1;
                     out.truncate(out.len() - BACK);
                     opens = (out[out.len() - 1] - FOLLOW_LEAD).max(0.0);
                     continue;
                 }
                 opens = at_start + PILE_STEP * f64::from(1u32 << missed.min(3));
                 missed += 1;
+                misses += 1;
                 continue;
             }
             missed = 0;
@@ -723,7 +726,7 @@ impl Ear {
             };
         }
         progress(&out);
-        crate::note(&format!("whisper follow: {windows} windows, heard in {heard_ms} ms, words read in {read_ms} ms"));
+        crate::note(&format!("whisper follow: {windows} windows ({backs} backed up, {misses} missed), heard in {heard_ms} ms, words read in {read_ms} ms"));
         Ok(out)
     }
 }
