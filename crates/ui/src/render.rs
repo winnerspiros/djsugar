@@ -72,6 +72,8 @@ pub struct Renderer<'w> {
     paced_by_app: bool,
     /// The fingerprint of the frame on screen.
     shown: Option<u64>,
+    /// Frames kept as shown, then drawn because the screen was new, pictures waited, or something changed.
+    kept: [u32; 4],
 }
 
 #[derive(Debug)]
@@ -308,6 +310,7 @@ impl<'w> Renderer<'w> {
             can_time,
             paced_by_app: false,
             shown: None,
+            kept: [0; 4],
             about: format!(
                 "{:?} on {} ({} {}), {:?}, glass {} the screen",
                 info.backend,
@@ -355,8 +358,20 @@ impl<'w> Renderer<'w> {
         let began = std::time::Instant::now();
         // A screen showing what this frame would draw keeps it: nothing is acquired, sent or presented.
         let print = painter.fingerprint(clear);
-        if matches!(self.target, Target::Surface { .. }) && !self.fresh && !painter.uploads_waiting() && self.shown == Some(print) {
-            return began.elapsed();
+        if matches!(self.target, Target::Surface { .. }) {
+            let why = if self.fresh {
+                1
+            } else if painter.uploads_waiting() {
+                2
+            } else if self.shown != Some(print) {
+                3
+            } else {
+                0
+            };
+            self.kept[why] += 1;
+            if why == 0 {
+                return began.elapsed();
+            }
         }
         self.shown = None;
         let frame = match &self.target {
@@ -424,6 +439,11 @@ impl<'w> Renderer<'w> {
     }
 
     /// The GPU's time over the frames whose times have come back since this was last asked.
+    /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, or a change.
+    pub fn kept(&mut self) -> [u32; 4] {
+        std::mem::take(&mut self.kept)
+    }
+
     pub fn gpu_work(&mut self) -> Option<GpuWork> {
         self.timing.as_mut().map(Timing::work)
     }

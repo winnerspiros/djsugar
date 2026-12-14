@@ -474,7 +474,8 @@ const CROSS: f32 = 44.0;
 type Lifted = (Option<(usize, f32)>, Option<usize>);
 
 fn lifted(s: &State, row: fn(usize) -> Target, top: f32, from: usize, rows: usize) -> Lifted {
-    let moving = s.queue_drag.filter(|&(n, _)| (from..from + rows).contains(&n) && s.pressed(row(n)));
+    // The row stays lifted when the list steps on under it, so it can be carried to another page.
+    let moving = s.queue_drag.filter(|&(n, _)| s.pressed(row(n)));
     let landing = moving
         .map(|(_, at)| crate::state::queue_slot(top, rows, at))
         .filter(|&to| Some(from + to) != moving.map(|m| m.0));
@@ -520,13 +521,16 @@ fn afloat(
     landing: Option<usize>,
     face: impl Fn(&mut Painter, Rect),
 ) {
-    p.outlined(b.x, b.y, b.w, b.h, 6.0, theme::WELL, 1.0, EDGE);
+    let last = top + rows.saturating_sub(1) as f32 * QUEUE_ROW;
+    // Its own place is left hollow while it shows.
+    if (top..=last).contains(&b.y) {
+        p.outlined(b.x, b.y, b.w, b.h, 6.0, theme::WELL, 1.0, EDGE);
+    }
     if let Some(to) = landing {
         let slot = top + to as f32 * QUEUE_ROW;
         let edge = if slot > b.y { slot + b.h + 1.0 } else { slot - 3.0 };
         p.rect(b.x, edge, b.w, 2.0, 1.0, theme::AUTOMIX);
     }
-    let last = top + rows.saturating_sub(1) as f32 * QUEUE_ROW;
     let held = Rect::new(b.x, (at - b.h * 0.5).clamp(top, last), b.w, b.h);
     // On a layer of its own: the names of the rows it passes over stay under it.
     p.layer();
@@ -567,8 +571,10 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
     for n in (from..from + rows).filter(|&n| Some(n) != first).chain(first) {
         let (one, two) = (s.sidelist[n].1.first().cloned(), s.sidelist[n].1.get(1).cloned());
         let names = (one.as_deref().unwrap_or(""), two.as_deref().unwrap_or(""));
-        let b = Rect::new(x, top + (n - from) as f32 * QUEUE_ROW, w, 34.0);
-        hit(s, b, Target::SideRow(n));
+        let b = Rect::new(x, top + (n as f32 - from as f32) * QUEUE_ROW, w, 34.0);
+        if (from..from + rows).contains(&n) {
+            hit(s, b, Target::SideRow(n));
+        }
         if let Some(at) = moving.filter(|m| m.0 == n).map(|m| m.1) {
             afloat(p, b, top, rows, at, landing, |p, b| {
                 let base = if names.1.is_empty() { b.y + 21.0 } else { b.y + 15.0 };
@@ -875,8 +881,10 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     // The row being carried is drawn last, over the others.
     let first = moving.map(|m| m.0);
     for n in (from..from + rows).filter(|&n| Some(n) != first).chain(first) {
-        let b = Rect::new(x, top + (n - from) as f32 * QUEUE_ROW, w, 34.0);
-        hit(s, b, Target::QueueRow(n));
+        let b = Rect::new(x, top + (n as f32 - from as f32) * QUEUE_ROW, w, 34.0);
+        if (from..from + rows).contains(&n) {
+            hit(s, b, Target::QueueRow(n));
+        }
         // A track on a deck shows which, until it has played and leaves the list.
         let deck = held.iter().position(|&row| row == Some(n));
         let place = deck.map_or_else(|| (n + 1).to_string(), |d| NAMES[d].to_string());

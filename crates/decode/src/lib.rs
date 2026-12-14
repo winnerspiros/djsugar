@@ -47,7 +47,15 @@ pub fn file(path: &Path) -> Result<Track, Error> {
     }
     let source = Box::new(File::open(path).map_err(Error::Io)?);
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    decode(MediaSourceStream::new(source, Default::default()), &hint, len)
+    let track = decode(MediaSourceStream::new(source, Default::default()), &hint, len);
+    // What the decoders here do not know (Dolby's above all) the phone's own may.
+    #[cfg(target_os = "android")]
+    if let Err(Error::Format(_) | Error::NoAudio) = &track
+        && let Ok(t) = phone::file(path)
+    {
+        return Ok(t);
+    }
+    track
 }
 
 pub fn bytes(data: Vec<u8>, ext: &str) -> Result<Track, Error> {
@@ -138,6 +146,112 @@ mod phone {
     const END: u32 = 4;
     const WAIT: Duration = Duration::from_millis(10);
 
+    /// Takes what the decoder has ready onto `frames`; true at the end of the stream.
+    fn take(codec: &MediaCodec, frames: &mut Vec<[f32; 2]>, rate: &mut u32, channels: &mut usize) -> Result<bool, String> {
+        match codec.dequeue_output_buffer(WAIT).map_err(|e| e.to_string())? {
+            DequeuedOutputBufferInfoResult::Buffer(out) => {
+                let info = *out.info();
+                let bytes = out.buffer();
+                let start = info.offset().max(0) as usize;
+                let end = (start + info.size().max(0) as usize).min(bytes.len());
+                let samples: Vec<f32> = bytes[start..end]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+                    .collect();
+                match *channels {
+                    1 => frames.extend(samples.iter().map(|&s| [s, s])),
+                    n => frames.extend(samples.chunks_exact(n).map(|c| [c[0], c[1]])),
+                }
+                let done = info.flags() & END != 0;
+                codec.release_output_buffer(out, false).map_err(|e| e.to_string())?;
+                Ok(done)
+            }
+            DequeuedOutputBufferInfoResult::OutputFormatChanged => {
+                let f = codec.output_format();
+                *rate = f.i32("sample-rate").map_or(*rate, |r| r as u32);
+                *channels = f.i32("channel-count").map_or(*channels, |c| c.max(1) as usize);
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Decodes a file whole with the phone's own reader and decoders: Dolby's (AC-3, E-AC-3, AC-4) and whatever
+    /// else the phone plays. Down-mixed to stereo by the decoder, or by taking the front pair.
+    #[allow(unsafe_code, reason = "the NDK's media reader has no safe wrapper")]
+    pub fn file(path: &std::path::Path) -> Result<Track, String> {
+        use ndk_sys as ffi;
+        use std::os::fd::AsRawFd;
+        struct Reader(*mut ffi::AMediaExtractor);
+        impl Drop for Reader {
+            fn drop(&mut self) {
+                // SAFETY: made by AMediaExtractor_new and deleted once, here.
+                unsafe { ffi::AMediaExtractor_delete(self.0) };
+            }
+        }
+        let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        // SAFETY: a new extractor, owned by `r`.
+        let r = Reader(unsafe { ffi::AMediaExtractor_new() });
+        if r.0.is_null() {
+            return Err("no media reader".into());
+        }
+        // SAFETY: the file stays open past every read below.
+        let ok = unsafe { ffi::AMediaExtractor_setDataSourceFd(r.0, f.as_raw_fd(), 0, len as i64) };
+        if ok != ffi::media_status_t::AMEDIA_OK {
+            return Err(format!("the phone cannot read it ({})", ok.0));
+        }
+        // SAFETY: indices below the count the extractor gives; each format is owned by MediaFormat.
+        let (index, mut format) = (0..unsafe { ffi::AMediaExtractor_getTrackCount(r.0) })
+            .filter_map(|i| {
+                let p = std::ptr::NonNull::new(unsafe { ffi::AMediaExtractor_getTrackFormat(r.0, i) })?;
+                Some((i, unsafe { MediaFormat::from_ptr(p) }))
+            })
+            .find_map(|(i, mut f)| f.str("mime").is_some_and(|m| m.starts_with("audio/")).then_some((i, f)))
+            .ok_or("no audio in it")?;
+        let mime = format.str("mime").unwrap_or_default().to_owned();
+        let mut rate = format.i32("sample-rate").unwrap_or(44100) as u32;
+        let mut channels = format.i32("channel-count").unwrap_or(2).max(1) as usize;
+        let expect = format.i64("durationUs").map_or(0, |us| (us as u64 * u64::from(rate) / 1_000_000) as usize);
+        // SAFETY: an index the extractor gave.
+        unsafe { ffi::AMediaExtractor_selectTrack(r.0, index) };
+        let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("the phone has no {mime} decoder"))?;
+        // Asked for stereo; a decoder that cannot is down-mixed by taking the front pair.
+        format.set_i32("max-output-channel-count", 2);
+        codec.configure(&format, None, MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
+        codec.start().map_err(|e| e.to_string())?;
+        let mut frames: Vec<[f32; 2]> = Vec::with_capacity(expect.min(1 << 28));
+        let (mut fed, mut done) = (false, false);
+        while !done {
+            if !fed
+                && let DequeuedInputBufferResult::Buffer(mut b) =
+                    codec.dequeue_input_buffer(WAIT).map_err(|e| e.to_string())?
+            {
+                let room = b.buffer_mut();
+                // SAFETY: reads at most `room.len()` bytes into the codec's own buffer.
+                let n = unsafe { ffi::AMediaExtractor_readSampleData(r.0, room.as_mut_ptr().cast(), room.len()) };
+                if n < 0 {
+                    codec.queue_input_buffer(b, 0, 0, 0, END).map_err(|e| e.to_string())?;
+                    fed = true;
+                } else {
+                    // SAFETY: the extractor is open; the time is that of the sample just read.
+                    let t = unsafe { ffi::AMediaExtractor_getSampleTime(r.0) }.max(0) as u64;
+                    codec.queue_input_buffer(b, 0, n as usize, t, 0).map_err(|e| e.to_string())?;
+                    // SAFETY: as above.
+                    unsafe { ffi::AMediaExtractor_advance(r.0) };
+                }
+            }
+            done = take(&codec, &mut frames, &mut rate, &mut channels)?;
+        }
+        let _ = codec.stop();
+        if frames.is_empty() {
+            return Err("the phone decoded nothing".into());
+        }
+        Ok(Track::new(rate, frames.into_boxed_slice()))
+    }
+
     /// Decodes one AAC track with the phone's decoder, which knows every profile.
     pub fn aac(
         format: &mut dyn FormatReader,
@@ -189,32 +303,7 @@ mod phone {
                     }
                 }
             }
-            match codec.dequeue_output_buffer(WAIT).map_err(|e| e.to_string())? {
-                DequeuedOutputBufferInfoResult::Buffer(out) => {
-                    let info = *out.info();
-                    let bytes = out.buffer();
-                    let start = info.offset().max(0) as usize;
-                    let end = (start + info.size().max(0) as usize).min(bytes.len());
-                    let samples: Vec<f32> = bytes[start..end]
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
-                        .collect();
-                    match channels {
-                        1 => frames.extend(samples.iter().map(|&s| [s, s])),
-                        n => frames.extend(samples.chunks_exact(n).map(|c| [c[0], c[1]])),
-                    }
-                    done = info.flags() & END != 0;
-                    codec.release_output_buffer(out, false).map_err(|e| e.to_string())?;
-                }
-                DequeuedOutputBufferInfoResult::OutputFormatChanged => {
-                    let f = codec.output_format();
-                    rate = f.i32("sample-rate").map_or(rate, |r| r as u32);
-                    channels = f.i32("channel-count").map_or(channels, |c| c.max(1) as usize);
-                }
-                _ => {}
-            }
+            done = take(&codec, &mut frames, &mut rate, &mut channels)?;
         }
         let _ = codec.stop();
         Ok(Track::new(rate, frames.into_boxed_slice()))

@@ -60,6 +60,8 @@ pub struct Ui {
     frame_work: [std::time::Duration; 3],
     /// The GPU's own time over frames, as it comes back from it.
     gpu_work: sugar_ui::GpuWork,
+    /// Frames kept as shown, and drawn for a new screen, waiting pictures or a change, since the last note.
+    frames_kept: [u32; 4],
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -113,6 +115,7 @@ impl Ui {
             audio_was: [0.0; 3],
             frame_work: Default::default(),
             gpu_work: Default::default(),
+            frames_kept: [0; 4],
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
@@ -197,6 +200,9 @@ impl Ui {
         let ground = self.painter.ground();
         let waited = renderer.render(&mut self.painter, ground);
         self.state.fresh = false;
+        for (sum, n) in self.frames_kept.iter_mut().zip(renderer.kept()) {
+            *sum += n;
+        }
         if let Some(w) = renderer.gpu_work() {
             self.gpu_work.frames += w.frames;
             for (sum, ns) in self.gpu_work.ns.iter_mut().zip(w.ns) {
@@ -292,6 +298,8 @@ impl Ui {
                 laid
             };
             // What kept the player drawing, as it stood at the note.
+            let [same, new, pics, changed] = std::mem::take(&mut self.frames_kept);
+            let laid = format!("{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed; ");
             let kept = match self.state.listen.kept_by() {
                 Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),
                 _ => String::new(),

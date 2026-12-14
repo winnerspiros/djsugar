@@ -274,7 +274,7 @@ impl Painter {
     }
 
     /// A fingerprint of everything this frame would draw, so a frame like the last need not be drawn again.
-    pub(crate) fn fingerprint(&self, clear: u32) -> u64 {
+    pub fn fingerprint(&self, clear: u32) -> u64 {
         fn mix(h: &mut u64, bytes: &[u8]) {
             let (words, rest) = bytes.as_chunks::<8>();
             for w in words {

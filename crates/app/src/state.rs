@@ -1298,6 +1298,8 @@ pub struct State {
     pub mix_menu: Option<crate::settings::Opt>,
     /// The row of Automix's list being dragged, and where the finger is.
     pub queue_drag: Option<(usize, f32)>,
+    /// When a carried row held past its list's end last stepped the list.
+    list_edge: Option<std::time::Instant>,
     pub track_menu: Option<u32>,
     pub settings: crate::settings::Settings,
     /// The open settings page.
@@ -1552,6 +1554,7 @@ impl State {
             channel_menu: false,
             mix_menu: None,
             queue_drag: None,
+            list_edge: None,
             track_menu: None,
             settings: crate::settings::Settings::load(),
             fx,
@@ -1788,6 +1791,7 @@ impl State {
     }
 
     pub fn tick(&mut self) {
+        self.carry_past_ends();
         self.rest_tick();
         self.float_tick();
         if self.view != self.view_kept {
@@ -2317,6 +2321,36 @@ impl State {
         let top = self.rect_of(row(from))?.y;
         let shown = (from..).take_while(|&n| self.rect_of(row(n)).is_some()).count();
         Some(from + queue_slot(top, shown, y))
+    }
+
+    /// A row carried past the top or bottom of its list steps the list a row at a time, so it can be dropped on
+    /// a page that was not showing.
+    fn carry_past_ends(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+        let Some((n, at)) = self.queue_drag else {
+            self.list_edge = None;
+            return;
+        };
+        let aside = self.pressed(Target::SideRow(n));
+        if !aside && !self.pressed(Target::QueueRow(n)) {
+            return;
+        }
+        let list = usize::from(aside);
+        let row = if aside { Target::SideRow } else { Target::QueueRow };
+        let Some(top) = self.rect_of(row(self.side_top[list])).map(|r| r.y) else { return };
+        let bottom = top + self.side_rows[list] as f32 * QUEUE_ROW;
+        let way = if at < top { Some(false) } else if at > bottom { Some(true) } else { None };
+        let Some(down) = way else {
+            self.list_edge = None;
+            return;
+        };
+        if self.list_edge.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.list_edge = Some(std::time::Instant::now());
+        let len = if aside { self.sidelist.len() } else { self.queue.len() };
+        let top = &mut self.side_top[list];
+        *top = if down { (*top + 1).min(len.saturating_sub(self.side_rows[list])) } else { top.saturating_sub(1) };
     }
 
     /// Steps the side list on show by `rows`, down or up; where it ends is kept to as it is drawn.
@@ -7618,6 +7652,59 @@ mod tests {
         once.sort_unstable();
         once.dedup();
         assert!(once.len() >= 3, "none comes straight back: {picked:?}");
+    }
+
+    #[test]
+    fn an_idle_screen_draws_the_same_frame_twice() {
+        use super::*;
+        // The player's bubbles drift by themselves; every other view stands still when nothing plays.
+        for view in View::ALL.into_iter().filter(|&v| v != View::Lib) {
+            let (mut s, mut p) = side_open(0);
+            s.view = view;
+            wide(&mut s, &mut p);
+            wide(&mut s, &mut p);
+            let a = p.fingerprint(0);
+            s.tick();
+            wide(&mut s, &mut p);
+            assert_eq!(a, p.fingerprint(0), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_carried_past_its_lists_end_steps_the_list_to_drop_it_on_a_page_not_showing() {
+        use super::*;
+        for (tab, row) in [(0, Target::QueueRow as fn(usize) -> Target), (4, Target::SideRow)] {
+            let (mut s, mut p) = side_open(tab);
+            let long: Vec<_> = (0..60).map(|n| (format!("k{n}"), vec![format!("Song {n}")])).collect();
+            (s.queue, s.sidelist) = (long.clone(), long);
+            wide(&mut s, &mut p);
+            let shown = (0..).take_while(|&n| s.rect_of(row(n)).is_some()).count();
+            let (x, y) = (s.rect_of(row(0)).unwrap().x + 40.0, middle(&s, row(0)).1);
+            let last = s.rect_of(row(shown - 1)).unwrap();
+            let past = last.y + last.h + 12.0;
+            s.pointer_down(1, x, y);
+            for k in 1..=8 {
+                s.pointer_move(1, x, y + (past - y) * k as f32 / 8.0);
+                wide(&mut s, &mut p);
+            }
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(260));
+                s.tick();
+                wide(&mut s, &mut p);
+            }
+            let top = s.side_top[usize::from(tab != 0)];
+            assert!(top >= 3, "tab {tab}: the list stepped on under the carried row ({top})");
+            assert!(s.rect_of(row(0)).is_none(), "tab {tab}: its first page is gone");
+            // Dropped on the middle of the page now showing.
+            let to = middle(&s, row(top + 2)).1;
+            s.pointer_move(1, x, to);
+            wide(&mut s, &mut p);
+            s.pointer_up(1, to);
+            let list = if tab == 0 { &s.queue } else { &s.sidelist };
+            let at = list.iter().position(|r| r.0 == "k0").unwrap();
+            assert!(at >= top, "tab {tab}: landed at {at}, page from {top}");
+            assert_eq!(list.len(), 60);
+        }
     }
 
     #[test]

@@ -36,20 +36,71 @@ fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, (on, colour): (b
 pub fn dj(p: &mut Painter, s: &mut State, r: Rect, stacked: bool) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, BACKDROP);
     let [left, right] = s.fore();
-    if stacked || r.w < MIXER.0 * 3.2 {
+    // With four decks, the one behind each shows as a strip on its partner's outer edge, a tap bringing it
+    // forward, when the room leaves the decks in front enough height.
+    let stacked = stacked || r.w < MIXER.0 * 3.2;
+    let strip = if s.four() { STRIP + 1.0 } else { 0.0 };
+    if stacked {
         // Portrait: decks stacked full width, the mixer between them.
         let mh = MIXER.1.min(r.h * 0.34).round();
-        let dh = ((r.h - mh - 2.0) * 0.5).floor();
-        deck(p, s, Rect::new(r.x, r.y, r.w, dh), left, false);
-        mixer(p, s, Rect::new(r.x, r.y + dh + 1.0, r.w, mh));
-        deck(p, s, Rect::new(r.x, r.y + r.h - dh, r.w, dh), right, false);
+        let strip = if (r.h - mh - 2.0) * 0.5 - strip >= MIN_DECK { strip } else { 0.0 };
+        let dh = ((r.h - mh - 2.0) * 0.5 - strip).floor();
+        if strip > 0.0 {
+            rear(p, s, Rect::new(r.x, r.y, r.w, STRIP), left);
+            rear(p, s, Rect::new(r.x, r.y + r.h - STRIP, r.w, STRIP), right);
+        }
+        deck(p, s, Rect::new(r.x, r.y + strip, r.w, dh), left, false);
+        mixer(p, s, Rect::new(r.x, r.y + strip + dh + 1.0, r.w, mh));
+        deck(p, s, Rect::new(r.x, r.y + r.h - strip - dh, r.w, dh), right, false);
     } else {
+        let strip = if r.h - strip >= MIN_DECK { strip } else { 0.0 };
         let mw = MIXER.0;
         let dw = ((r.w - mw - 2.0) * 0.5).floor();
-        deck(p, s, Rect::new(r.x, r.y, dw, r.h), left, false);
+        if strip > 0.0 {
+            rear(p, s, Rect::new(r.x, r.y, dw, STRIP), left);
+            rear(p, s, Rect::new(r.x + r.w - dw, r.y, dw, STRIP), right);
+        }
+        deck(p, s, Rect::new(r.x, r.y + strip, dw, r.h - strip), left, false);
         mixer(p, s, Rect::new(r.x + dw + 1.0, r.y, mw, r.h));
-        deck(p, s, Rect::new(r.x + r.w - dw, r.y, dw, r.h), right, true);
+        deck(p, s, Rect::new(r.x + r.w - dw, r.y + strip, dw, r.h - strip), right, true);
     }
+}
+
+/// The height of the strip a deck behind shows as.
+const STRIP: f32 = 34.0;
+/// The least height a deck in front keeps; under it the deck behind shows only as its chip.
+const MIN_DECK: f32 = 150.0;
+
+/// The deck behind `fore`: its letter, title, time left and how far it is through, lit while it plays; a tap
+/// brings it forward.
+fn rear(p: &mut Painter, s: &mut State, r: Rect, fore: usize) {
+    let d = (fore + 2) % 4;
+    let t = Target::Layer(fore % 2);
+    let plays = s.telemetry.decks[d].playing;
+    let fill = if s.pressed(t) { PRESSED } else { PANEL };
+    p.outlined(r.x, r.y, r.w, r.h, 0.0, fill, 1.0, if plays { DECK[d] } else { BORDER });
+    let chip = Rect::new(r.x + 6.0, r.y + 6.0, r.h - 12.0, r.h - 12.0);
+    p.rect(chip.x, chip.y, chip.w, chip.h, 4.0, if plays { DECK[d] } else { CONTROL });
+    centred(p, chip, bold(chip.h * 0.6, if plays { BACKDROP } else { DIM }), NAMES[d]);
+    let deck = &s.decks[d];
+    let (title, left) = match &deck.loaded {
+        Some(l) => {
+            let pos = s.telemetry.decks[d].position;
+            let left = deck.seconds((deck.length() - pos).max(0.0));
+            let through = if deck.length() > 0.0 { (pos / deck.length()).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            p.rect(r.x, r.y + r.h - 3.0, r.w * through, 3.0, 0.0, fade(DECK[d], 0xc0));
+            (l.entry.title.to_string(), format!("-{}", mmss(left)))
+        }
+        None if deck.loading => ("Loading".to_string(), String::new()),
+        None => ("No track".to_string(), String::new()),
+    };
+    let time = bold(13.0, if plays { WHITE } else { DIM });
+    let tw = p.text_width(time, &left);
+    p.text(r.x + r.w - tw - 10.0, r.y + r.h * 0.5 + 5.0, time, &left);
+    let x = chip.x + chip.w + 8.0;
+    let ink = if deck.loaded.is_some() { WHITE } else { DIM };
+    p.text_in(x, r.y + r.h * 0.5 + 5.0, (r.w - tw - 24.0 - x + r.x).max(0.0), Style::new(13.0, Weight::Semibold, ink), &title);
+    hit(s, r, t);
 }
 
 /// The deck height in a band of the given height: the mixer's, or less.
