@@ -62,7 +62,17 @@ pub fn bytes(data: Vec<u8>, ext: &str) -> Result<Track, Error> {
     let mut hint = Hint::new();
     hint.with_extension(ext);
     let len = data.len() as u64;
-    decode(MediaSourceStream::new(Box::new(std::io::Cursor::new(data)), Default::default()), &hint, len)
+    // Shared, so the phone's decoders can be handed the same bytes without a copy.
+    let data: std::sync::Arc<[u8]> = data.into();
+    let track = decode(MediaSourceStream::new(Box::new(std::io::Cursor::new(data.clone())), Default::default()), &hint, len);
+    // What the decoders here do not know (Dolby's above all) the phone's own may.
+    #[cfg(target_os = "android")]
+    if let Err(Error::Format(_) | Error::NoAudio) = &track
+        && let Ok(t) = phone::bytes(&data)
+    {
+        return Ok(t);
+    }
+    track
 }
 
 /// How long a file runs, read from its headers alone: nothing is decoded. None when they do not say.
@@ -176,6 +186,22 @@ mod phone {
             }
             _ => Ok(false),
         }
+    }
+
+    /// [`file`] for a track held in memory: handed to the phone's reader as a file that lives only in memory.
+    #[allow(unsafe_code, reason = "memfd_create hands back a raw descriptor")]
+    pub fn bytes(data: &[u8]) -> Result<Track, String> {
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+        // SAFETY: a NUL-terminated name; the descriptor returned is owned by the File below.
+        let fd = unsafe { libc::memfd_create(c"track".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err("no memory file".into());
+        }
+        // SAFETY: a fresh descriptor owned by nothing else.
+        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+        f.write_all(data).map_err(|e| e.to_string())?;
+        file(std::path::Path::new(&format!("/proc/self/fd/{fd}")))
     }
 
     /// Decodes a file whole with the phone's own reader and decoders: Dolby's (AC-3, E-AC-3, AC-4) and whatever

@@ -5267,6 +5267,7 @@ version = "0.1.0"
 name = "sugar-decode"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ndk",
  "ndk-sys",
  "sugar-engine",
