@@ -50,10 +50,8 @@ pub fn file(path: &Path) -> Result<Track, Error> {
     let track = decode(MediaSourceStream::new(source, Default::default()), &hint, len);
     // What the decoders here do not know (Dolby's above all) the phone's own may.
     #[cfg(target_os = "android")]
-    if let Err(Error::Format(_) | Error::NoAudio) = &track
-        && let Ok(t) = phone::file(path)
-    {
-        return Ok(t);
+    if let Err(e @ (Error::Format(_) | Error::NoAudio)) = &track {
+        return phone::file(path).map_err(|why| Error::Format(format!("{e}; the phone's decoders: {why}")));
     }
     track
 }
@@ -67,10 +65,8 @@ pub fn bytes(data: Vec<u8>, ext: &str) -> Result<Track, Error> {
     let track = decode(MediaSourceStream::new(Box::new(std::io::Cursor::new(data.clone())), Default::default()), &hint, len);
     // What the decoders here do not know (Dolby's above all) the phone's own may.
     #[cfg(target_os = "android")]
-    if let Err(Error::Format(_) | Error::NoAudio) = &track
-        && let Ok(t) = phone::bytes(&data)
-    {
-        return Ok(t);
+    if let Err(e @ (Error::Format(_) | Error::NoAudio)) = &track {
+        return phone::bytes(&data).map_err(|why| Error::Format(format!("{e}; the phone's decoders: {why}")));
     }
     track
 }
