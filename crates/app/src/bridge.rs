@@ -330,6 +330,26 @@ impl Bridge {
         ["audio_calls", "audio_made_us", "audio_busy_us"].map(|c| self.get("[App]", c))
     }
 
+    /// The slowest audio callback since the last ask, in microseconds, and the core it ran on (from 0); starts
+    /// the next span afresh.
+    pub fn take_slowest(&self) -> (f64, Option<usize>) {
+        let us = self.get("[App]", "audio_slowest_us");
+        let core = (self.get("[App]", "audio_slowest_core") as usize).checked_sub(1);
+        self.set("[App]", "audio_slowest_us", 0.0);
+        (us, core)
+    }
+
+    /// The decks playing keylocked, one up, with their tempo changes in percent.
+    pub fn keylocked(&self) -> Vec<(usize, f64)> {
+        (1..=4)
+            .filter_map(|d| {
+                let ch = format!("[Channel{d}]");
+                let on = self.get(&ch, "play") > 0.0 && self.get(&ch, "keylock") > 0.0;
+                on.then(|| (d, self.get(&ch, "rate") * self.get(&ch, "rateRange") * self.get(&ch, "rate_dir") * 100.0))
+            })
+            .collect()
+    }
+
     /// Callbacks too slow and late so far (near misses where the system counts its own), and the dropouts it told.
     pub fn dropout_causes(&self) -> [u32; 3] {
         ["audio_dropouts_slow", "audio_dropouts_late", "audio_dropouts_device"].map(|c| self.get("[App]", c) as u32)

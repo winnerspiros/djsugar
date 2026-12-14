@@ -3137,6 +3137,14 @@ impl State {
         self.control.as_ref().map(Control::audio_work).unwrap_or_default()
     }
 
+    pub fn take_slowest(&self) -> (f64, Option<usize>) {
+        self.control.as_ref().map_or((0.0, None), Control::take_slowest)
+    }
+
+    pub fn keylocked(&self) -> Vec<(usize, f64)> {
+        self.control.as_ref().map(Control::keylocked).unwrap_or_default()
+    }
+
     pub fn dropout_causes(&self) -> [u32; 3] {
         self.control.as_ref().map(Control::dropout_causes).unwrap_or_default()
     }

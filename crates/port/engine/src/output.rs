@@ -257,6 +257,10 @@ pub(crate) struct Health {
     busy_us: ControlHandle,
     /// The core the last callback ran on, one up; 0 where unknown.
     core: ControlHandle,
+    /// The slowest callback since the log last read it, in microseconds, and the core it ran on (one up): the log
+    /// zeroes it as it reads, so a dropout's line says what the audio thread did around it.
+    slowest: ControlHandle,
+    slowest_core: ControlHandle,
     /// An output stream reported its device gone or its stream invalid.
     lost: AtomicBool,
     /// The system refused the audio thread real-time priority.
@@ -290,6 +294,8 @@ impl Health {
             made_us: reg.indicator("[App]", "audio_made_us", f64::MAX),
             busy_us: reg.indicator("[App]", "audio_busy_us", f64::MAX),
             core: reg.indicator("[App]", "audio_core", f64::MAX),
+            slowest: reg.indicator("[App]", "audio_slowest_us", f64::MAX),
+            slowest_core: reg.indicator("[App]", "audio_slowest_core", f64::MAX),
             lost: AtomicBool::new(false),
             realtime_denied: AtomicBool::new(false),
         })
@@ -367,6 +373,11 @@ impl Meter {
         // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
         self.hint.told(Duration::from_secs_f64(period / 3.0), took);
         h.core.set(core());
+        let us = took.as_micros() as f64;
+        if us > h.slowest.get() {
+            h.slowest.set(us);
+            h.slowest_core.set(h.core.get());
+        }
         // The phone's own path calls back in bursts, its larger buffer covering the gaps: a gap there is no near miss.
         #[cfg(target_os = "android")]
         let bursts = PHONE_EFFECTS.load(Ordering::Relaxed);
