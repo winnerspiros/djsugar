@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::glass::Glass;
+use crate::paint::runs;
 use crate::pictures::{CELL, SIDE};
 use crate::text::ATLAS;
 use crate::timing::{GpuWork, Kind, Timing};
@@ -48,6 +49,8 @@ pub struct Renderer<'w> {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    /// The quads' pipeline for the plain ones only, each pixel of which it draws for less.
+    plain_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     pic_pipeline: wgpu::RenderPipeline,
     viewport: wgpu::Buffer,
@@ -217,7 +220,7 @@ impl<'w> Renderer<'w> {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |shader: &wgpu::ShaderModule, stride: usize, attributes: &[wgpu::VertexAttribute]| {
+        let make_with = |shader: &wgpu::ShaderModule, fs: &str, stride: usize, attributes: &[wgpu::VertexAttribute]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&pipeline_layout),
@@ -239,7 +242,7 @@ impl<'w> Renderer<'w> {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("fs"),
+                    entry_point: Some(fs),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -251,8 +254,12 @@ impl<'w> Renderer<'w> {
                 cache: kept.cache(),
             })
         };
-        let pipeline =
-            make(&device.create_shader_module(wgpu::include_wgsl!("quad.wgsl")), size_of::<Quad>(), &QUAD_ATTRIBUTES);
+        let make = |shader: &wgpu::ShaderModule, stride, attributes: &[wgpu::VertexAttribute]| {
+            make_with(shader, "fs", stride, attributes)
+        };
+        let quad = device.create_shader_module(wgpu::include_wgsl!("quad.wgsl"));
+        let pipeline = make(&quad, size_of::<Quad>(), &QUAD_ATTRIBUTES);
+        let plain_pipeline = make_with(&quad, "fs_plain", size_of::<Quad>(), &QUAD_ATTRIBUTES);
         let glyph_pipeline = make(
             &device.create_shader_module(wgpu::include_wgsl!("glyph.wgsl")),
             size_of::<Glyph>(),
@@ -270,6 +277,7 @@ impl<'w> Renderer<'w> {
             device,
             queue,
             pipeline,
+            plain_pipeline,
             glyph_pipeline,
             pic_pipeline,
             viewport,
@@ -470,9 +478,11 @@ impl<'w> Renderer<'w> {
                 self.glass.draw(&mut pass, panes, clear);
             }
             if !q.is_empty() {
-                pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
-                pass.draw(0..4, q);
+                for (plain, run) in runs(quads, q) {
+                    pass.set_pipeline(if plain { &self.plain_pipeline } else { &self.pipeline });
+                    pass.draw(0..4, run);
+                }
             }
             if !p.is_empty() {
                 pass.set_pipeline(&self.pic_pipeline);

@@ -2,6 +2,9 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::text::{ATLAS, Fonts, Weight};
 
+/// The kind of a wave's column: see [`Painter::stack`].
+const STACK: f32 = -6.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Quad {
@@ -14,6 +17,26 @@ pub struct Quad {
     pub stroke: u32,
     pub fill2: u32,
     pub arc: u32,
+}
+
+impl Quad {
+    /// Whether this is one of the shapes the plain pipeline draws.
+    fn plain(&self) -> bool {
+        self.radial == STACK || (0.0..=1.0).contains(&self.radial)
+    }
+}
+
+/// `span` of `quads` as runs that are all plain or all not, with which.
+pub(crate) fn runs(quads: &[Quad], span: std::ops::Range<u32>) -> impl Iterator<Item = (bool, std::ops::Range<u32>)> {
+    let mut at = span.start;
+    std::iter::from_fn(move || {
+        let plain = quads.get(at as usize).filter(|_| at < span.end)?.plain();
+        let from = at;
+        while at < span.end && quads[at as usize].plain() == plain {
+            at += 1;
+        }
+        Some((plain, from..at))
+    })
 }
 
 fn turns(a: f32) -> u32 {
@@ -343,7 +366,7 @@ impl Painter {
         q.fill2 = ink(2) | 0xff00_0000;
         q.arc = part(1) | part(2) << 16;
         q.radius = ink(3) as f32;
-        q.radial = -6.0;
+        q.radial = STACK;
     }
 
     /// Radial gradient disc from `centre` colour to `edge` colour.
@@ -525,6 +548,16 @@ mod tests {
         assert_eq!(p.sheet(1), Some((0..2, false)));
         assert_eq!(p.sheet(2), Some((2..3, false)));
         assert_eq!(p.spans().count(), 3);
+    }
+
+    #[test]
+    fn quads_run_by_whether_they_are_plain() {
+        let kinds = [0.0, 1.0, STACK, -5.0, 2.5, 0.0];
+        let quads: Vec<Quad> = kinds.iter().map(|&radial| Quad { radial, ..Quad::default() }).collect();
+        let all: Vec<_> = runs(&quads, 0..6).collect();
+        assert_eq!(all, [(true, 0..3), (false, 3..5), (true, 5..6)]);
+        assert_eq!(runs(&quads, 2..4).collect::<Vec<_>>(), [(true, 2..3), (false, 3..4)]);
+        assert_eq!(runs(&quads, 3..3).count(), 0);
     }
 
     #[test]

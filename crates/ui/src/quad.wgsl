@@ -618,6 +618,21 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.shape.w < -0.5 {
         return note(i);
     }
+    return flat(i);
+}
+
+// The shapes nearly everything is made of, for a pipeline that knows no others: the fewer shapes a pipeline
+// can draw, the less each of its pixels costs.
+@fragment
+fn fs_plain(i: Out) -> @location(0) vec4<f32> {
+    if i.shape.w < -5.5 {
+        return stack(i);
+    }
+    return flat(i);
+}
+
+// A rounded box, filled plainly or from one colour to another, with a border and maybe only an arc of it.
+fn flat(i: Out) -> vec4<f32> {
     let d = rounded(i.local, i.half, i.shape.x);
     let soft = i.shape.z + 1.0;
     let outer = clamp(0.5 - d / soft, 0.0, 1.0);
