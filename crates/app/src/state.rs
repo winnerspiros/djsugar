@@ -365,6 +365,32 @@ pub enum Target {
     ListenWipe,
     /// One of the player's lists that move under a finger.
     ListenScroll(u8),
+    /// A small window (see [`crate::float`]): its card, its title bar to move it by, its cross.
+    Win(crate::float::Win),
+    WinMove(crate::float::Win),
+    WinClose(crate::float::Win),
+    /// The mic button: a tap turns the mic on or off, holding opens its window.
+    Mic,
+    Slide(crate::float::Slide),
+    /// Music ducking under the mic: off, while the voice is heard, or while the mic is on.
+    MicDuck(u8),
+    /// A voice effect on or off, and its effect changed to the one after or before.
+    MicFx(u8),
+    MicFxKind(u8, i8),
+    /// The autotune's key and scale, a step either way.
+    TuneKey(i8),
+    TuneScale(i8),
+    StudioPad(u8),
+    StudioStep(u8),
+    StudioTab,
+    StudioPlay,
+    StudioRec,
+    StudioClear,
+    StudioClearPad,
+    StudioMute,
+    StudioVoice,
+    StudioPick,
+    StudioSound(i8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1305,6 +1331,16 @@ pub struct State {
     /// The open menu's open submenu.
     pub submenu: Option<u8>,
     pub station: Station,
+    pub wins: crate::float::Wins,
+    pub studio: crate::float::Studio,
+    /// The voice being recorded onto a studio pad.
+    studio_take: Option<djsugar_engine::capture::Capture>,
+    /// The studio's pads have been put on their sampler slots.
+    studio_ready: bool,
+    /// The ducking depth the mic window set, finer than the settings' choices.
+    mic_depth: Option<f32>,
+    /// When the mic window or the studio last changed something to keep.
+    float_dirty: Option<std::time::Instant>,
     pub cue_menu: Option<(usize, usize, f32, f32)>,
     pub grid_menu: Option<usize>,
     pub meta: Vec<Option<library::Meta>>,
@@ -1549,6 +1585,12 @@ impl State {
             menu_at: (0.0, 0.0),
             submenu: None,
             station: Station::default(),
+            wins: crate::float::Wins::default(),
+            studio: crate::float::Studio::default(),
+            studio_take: None,
+            studio_ready: false,
+            mic_depth: None,
+            float_dirty: None,
             cue_menu: None,
             grid_menu: None,
             meta: Vec::new(),
@@ -1748,6 +1790,7 @@ impl State {
 
     pub fn tick(&mut self) {
         self.rest_tick();
+        self.float_tick();
         if self.view != self.view_kept {
             self.view_kept = self.view;
             crate::store::save_view(self.view.name());
@@ -3213,6 +3256,9 @@ impl State {
         if self.pref_menu.take().is_some() {
             return true;
         }
+        if self.picker.is_none() && self.wins.close_top() {
+            return true;
+        }
         if self.prefs.is_some() || self.app_menu {
             self.binding = None;
             self.prefs = None;
@@ -3670,6 +3716,17 @@ impl State {
 
     /// What a finger held still, or a right click, opens.
     fn holds(&mut self) {
+        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(w) = g.target.and_then(Self::hold_opens)
+        {
+            g.moved = true;
+            let at = g.start;
+            // The tab is chosen as well, as a tap would.
+            if let Some(t @ Target::Mode(..)) = g.target {
+                self.press(t, at.0, at.1);
+            }
+            self.wins.open(w, at);
+        }
         // Held on a field, the word under the finger is chosen.
         if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
             && matches!(g.target, Some(Target::ListenField | Target::SearchFocus))
@@ -3900,6 +3957,7 @@ impl State {
     fn send_phones(&mut self) {
         let (mix, split) = self.settings.phones();
         let (mode, depth) = self.settings.ducking();
+        let depth = self.mic_depth.unwrap_or(depth);
         self.send(Command::Phones(mix, split));
         self.send(Command::Ducking(mode, depth));
     }
@@ -4019,7 +4077,11 @@ impl State {
                 self.send(Command::Crossfader(x));
             }
             Opt::FaderOn | Opt::FaderCurve | Opt::CutIn => self.send_curve(),
-            Opt::CueMix | Opt::SplitCue | Opt::Ducking | Opt::DuckDepth => self.send_phones(),
+            Opt::CueMix | Opt::SplitCue | Opt::Ducking => self.send_phones(),
+            Opt::DuckDepth => {
+                self.mic_depth = None;
+                self.send_phones();
+            }
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
@@ -4167,8 +4229,15 @@ impl State {
 
     /// The sound on the pad being picked, when it is one of the user's own.
     pub fn picked_sound(&self) -> Option<&(String, std::path::PathBuf)> {
-        let (d, p) = self.picker?;
-        self.pads[d % 2][p].checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get(n))
+        self.picked()?.checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get(n))
+    }
+
+    /// The sound on the pad the picker is picking for.
+    pub fn picked(&self) -> Option<usize> {
+        match self.picker? {
+            (STUDIO_PICK, p) => self.studio.sounds.get(p).copied(),
+            (d, p) => Some(self.pads[d % 2][p]),
+        }
     }
 
     /// Starts a take from the microphone, or ends the one running and keeps it as a sound of the user's own.
@@ -4206,9 +4275,16 @@ impl State {
         }
         self.find_sounds();
         let Some(i) = self.sounds.iter().position(|s| s.1 == path).map(|n| SAMPLES.len() + n) else { return };
-        if let Some((d, p)) = self.picker {
-            self.pads[d % 2][p] = i;
-            crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+        match self.picker {
+            Some((STUDIO_PICK, p)) => {
+                self.studio.selected = p;
+                return self.studio_give(i);
+            }
+            Some((d, p)) => {
+                self.pads[d % 2][p] = i;
+                crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+            }
+            None => {}
         }
         self.ready_sample(i);
     }
@@ -4599,8 +4675,10 @@ impl State {
             }
             // The player's lists scroll under a finger: what it lands on opens only when it lifts without moving.
             // The visualizer's button likewise, as held it offers its ways instead.
+            // Buttons that open a window when held act as the finger lifts.
             if !(self.view == View::Lib
                 && matches!(t, Target::Shelf(_) | Target::ListenAccount(..) | Target::ListenVis))
+                && !Self::waits_for_lift(t)
             {
                 self.press(t, x, y);
             }
@@ -4674,6 +4752,9 @@ impl State {
     }
 
     fn press(&mut self, t: Target, x: f32, y: f32) {
+        if self.float_press(t) {
+            return;
+        }
         match t {
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
@@ -5051,8 +5132,14 @@ impl State {
                 }
             }
             Target::PickerPreview => {
-                if let Some((d, p)) = self.picker {
-                    self.sample(self.pads[d % 2][p], Some(pad_slot(d, p)));
+                match self.picker {
+                    Some((STUDIO_PICK, p)) => {
+                        let item = format!("pad{}_tap", p + 1);
+                        self.ctl_set(djsugar_engine::pad_seq::GROUP, &item, 1.0);
+                        self.ctl_set(djsugar_engine::pad_seq::GROUP, &item, 0.0);
+                    }
+                    Some((d, p)) => self.sample(self.pads[d % 2][p], Some(pad_slot(d, p))),
+                    None => {}
                 }
             }
             Target::PickerTab(t) => {
@@ -5711,13 +5798,21 @@ impl State {
                     if let Some(&i) =
                         shown.get(row * g.cols + col).filter(|_| d.last.0 >= r.x && y >= r.y && col < g.cols)
                     {
-                        self.pads[deck % 2][pad] = i;
-                        self.ready_sample(i);
-                        crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+                        if deck == STUDIO_PICK {
+                            self.studio.selected = pad;
+                            self.studio_give(i);
+                        } else {
+                            self.pads[deck % 2][pad] = i;
+                            self.ready_sample(i);
+                            crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+                        }
                     }
                 }
             }
             Some(Target::Xy) if !self.station.hold => self.xy_let_go(),
+            Some(t) if !d.moved && Self::waits_for_lift(t) && self.hit(d.last.0, d.last.1) == Some(t) => {
+                self.press(t, d.last.0, d.last.1)
+            }
             // A tap matches tempo and phase once, so a stray touch never locks the
             // deck, or unlocks a locked one; holding locks it (see `tick`).
             Some(Target::Sync(deck)) if !d.moved => {
@@ -5841,7 +5936,11 @@ impl State {
         if self.listen.held.is_some() {
             return self.carry_held(y);
         }
-        let Some(r) = self.rect_of(t) else { return };
+        if self.float_drag(t, x, delta) {
+            return;
+        }
+        // The XY pad may be on its page and in its window: the one on top is the one touched.
+        let Some(r) = self.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect) else { return };
         let vertical = |r: Rect| (1.0 - (y - r.y) / r.h).clamp(0.0, 1.0);
         match t {
             Target::QueueRow(n) | Target::SideRow(n) => self.queue_drag = Some((n, y)),
@@ -7025,6 +7124,348 @@ impl State {
         self.telemetry.decks[d].position = 0.0;
     }
 }
+
+
+/// The small windows' doings (see [`crate::float`]): the mic, its effects and ducking, and the pad studio.
+impl State {
+    /// One of the engine's controls; 0 without an engine.
+    pub(crate) fn ctl(&self, group: &str, item: &str) -> f64 {
+        self.control.as_ref().map_or(0.0, |c| c.value(group, item))
+    }
+
+    pub(crate) fn ctl_set(&mut self, group: &str, item: &str, v: f64) {
+        self.quiet = None;
+        if !self.fresh || self.hidden {
+            self.rest(false);
+        }
+        if let Some(c) = &self.control {
+            c.put(group, item, v);
+        }
+    }
+
+    /// Something worth keeping changed; it is written a moment later.
+    fn float_changed(&mut self) {
+        self.float_dirty = Some(std::time::Instant::now());
+    }
+
+    /// The window holding `t` opens, if it opens one.
+    fn hold_opens(t: Target) -> Option<crate::float::Win> {
+        use crate::float::Win;
+        match t {
+            Target::Mode(_, Mode::Fx) | Target::ToggleFx | Target::View(View::Fx) => Some(Win::Xy),
+            Target::Mode(_, Mode::Samples) | Target::ToggleSamplers => Some(Win::Pads),
+            Target::Mic => Some(Win::Mic),
+            _ => None,
+        }
+    }
+
+    /// Whether a touch on `t` waits for the finger to lift, as holding it opens a window instead.
+    fn waits_for_lift(t: Target) -> bool {
+        Self::hold_opens(t).is_some()
+    }
+
+    fn float_tick(&mut self) {
+        if !self.studio_ready && self.control.is_some() {
+            self.studio_ready = true;
+            self.studio_load();
+        }
+        if self.float_dirty.is_some_and(|t| t.elapsed().as_secs_f32() > 1.0) {
+            self.float_dirty = None;
+            self.studio_save();
+        }
+    }
+
+    /// What the studio and the mic window kept, or the studio's starting kit.
+    fn studio_load(&mut self) {
+        let built = SAMPLES.len();
+        let kit = crate::float::KIT.map(|name| SAMPLES.iter().position(|s| s.rsplit('/').next() == Some(name)).unwrap_or(0));
+        self.studio.sounds = kit;
+        let kept = crate::store::load_float(built, &self.sounds);
+        let (sounds, values) = kept.unwrap_or_default();
+        for (pad, i) in sounds.into_iter().enumerate().take(djsugar_engine::pad_seq::PADS) {
+            self.studio.sounds[pad] = i;
+        }
+        for (group, item, v) in values {
+            if group == "[Master]" && item == "duckStrength" {
+                self.mic_depth = Some(v as f32);
+            }
+            self.ctl_set(&group, &item, v);
+        }
+        if self.mic_depth.is_some() {
+            self.send_phones();
+        }
+        for pad in 0..djsugar_engine::pad_seq::PADS {
+            self.studio_put(pad);
+        }
+    }
+
+    fn studio_save(&self) {
+        use djsugar_engine::pad_seq::{GROUP, PADS};
+        let mic = djsugar_engine::effect_unit_group(djsugar_engine::MIC_FX_UNIT);
+        let mut keep: Vec<(String, String)> = vec![
+            ("[Microphone]".into(), "volume".into()),
+            ("[Microphone]".into(), "pregain".into()),
+            ("[Master]".into(), "duck_threshold".into()),
+            ("[Master]".into(), "duck_hold".into()),
+            ("[Master]".into(), "duck_release".into()),
+            (mic.clone(), "mix".into()),
+            (GROUP.into(), "bpm".into()),
+            (GROUP.into(), "swing".into()),
+        ];
+        if self.mic_depth.is_some() {
+            keep.push(("[Master]".into(), "duckStrength".into()));
+        }
+        for slot in 0..3 {
+            let g = djsugar_engine::effect_group(djsugar_engine::MIC_FX_UNIT, slot);
+            for item in ["loaded_effect", "enabled", "meta", "parameter1", "parameter2", "parameter3", "parameter4"] {
+                keep.push((g.clone(), item.into()));
+            }
+        }
+        for k in 1..=PADS {
+            keep.push((GROUP.into(), format!("pad{k}_steps")));
+            keep.push((GROUP.into(), format!("pad{k}_mute")));
+            let g = djsugar_engine::sampler::sampler_group(djsugar_engine::pad_seq::FIRST_SLOT + k - 1);
+            keep.push((g, "volume".into()));
+        }
+        let values: Vec<(String, String, f64)> =
+            keep.into_iter().map(|(g, i)| { let v = self.ctl(&g, &i); (g, i, v) }).collect();
+        crate::store::save_float(&self.studio.sounds, SAMPLES.len(), &self.sounds, &values);
+    }
+
+    /// Puts studio pad `pad`'s sound on its sampler slot, ready for its steps.
+    fn studio_put(&mut self, pad: usize) {
+        let slot = djsugar_engine::pad_seq::FIRST_SLOT + pad;
+        let i = self.studio.sounds[pad];
+        let (name, path) = match i.checked_sub(SAMPLES.len()) {
+            Some(n) => match self.sounds.get(n) {
+                Some((name, path)) => (name.clone(), path.clone()),
+                None => return,
+            },
+            None => {
+                let Some(name) = SAMPLES.get(i) else { return };
+                let Some(path) = self.on_disk(&Source::Sample(name)) else { return };
+                (name.to_string(), path)
+            }
+        };
+        if let Some(c) = &mut self.control {
+            c.hold_sample(slot, &name, path);
+        }
+    }
+
+    /// Gives the selected studio pad sound `i`, and plays it.
+    fn studio_give(&mut self, i: usize) {
+        let pad = self.studio.selected;
+        self.studio.sounds[pad] = i;
+        self.studio_put(pad);
+        self.float_changed();
+    }
+
+    /// Starts recording a voice onto the selected pad, or ends it and puts the take on the pad.
+    fn studio_voice(&mut self) {
+        let Some(take) = self.studio_take.take() else {
+            #[cfg(target_os = "android")]
+            if !crate::android::mic() {
+                self.status = Some("Allow the microphone, then record again".into());
+                return;
+            }
+            match djsugar_engine::capture::Capture::start() {
+                Ok(take) => {
+                    self.studio_take = Some(take);
+                    self.studio.voice = Some(self.studio.selected);
+                }
+                Err(why) => self.status = Some(why),
+            }
+            return;
+        };
+        let pad = self.studio.voice.take().unwrap_or(self.studio.selected);
+        let rate = take.rate;
+        let mut heard = take.stop();
+        crate::sounds::tighten(&mut heard, rate);
+        if heard.is_empty() {
+            self.status = Some("Nothing was heard".into());
+            return;
+        }
+        let Some(dir) = crate::store::dir().map(|d| d.join("samples")) else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        let path = crate::sounds::free(&dir, &format!("pad {}", pad + 1));
+        if let Err(e) = std::fs::write(&path, crate::sounds::wav(1, rate, &heard)) {
+            self.status = Some(format!("Could not keep the recording: {e}"));
+            return;
+        }
+        self.find_sounds();
+        if let Some(n) = self.sounds.iter().position(|s| s.1 == path) {
+            self.studio.selected = pad;
+            self.studio_give(SAMPLES.len() + n);
+            self.ctl_set(djsugar_engine::pad_seq::GROUP, &format!("pad{}_tap", pad + 1), 1.0);
+            self.ctl_set(djsugar_engine::pad_seq::GROUP, &format!("pad{}_tap", pad + 1), 0.0);
+        }
+    }
+
+    /// A press on one of the windows' own controls; false for any other.
+    fn float_press(&mut self, t: Target) -> bool {
+        use crate::float;
+        use djsugar_engine::pad_seq::GROUP as SEQ;
+        let mic_fx = |slot: u8| djsugar_engine::effect_group(djsugar_engine::MIC_FX_UNIT, usize::from(slot));
+        match t {
+            Target::Win(w) | Target::WinMove(w) => self.wins.raise(w),
+            Target::WinClose(w) => self.wins.close(w),
+            Target::Mic => {
+                let on = self.ctl("[Microphone]", "talkover") < 0.5;
+                #[cfg(target_os = "android")]
+                if on && !crate::android::mic() {
+                    self.status = Some("Allow the microphone, then turn it on again".into());
+                    return true;
+                }
+                self.ctl_set("[Microphone]", "talkover", f64::from(u8::from(on)));
+                if on && self.ctl("[Microphone]", "input_configured") < 0.5 {
+                    self.status = Some("No microphone is set up: pick one under Settings, Sound".into());
+                }
+            }
+            Target::MicDuck(m) => {
+                self.settings.set(crate::settings::Opt::Ducking, m.min(2));
+                self.send_phones();
+            }
+            Target::MicFx(slot) => {
+                let g = mic_fx(slot);
+                let on = self.ctl(&g, "enabled") < 0.5;
+                self.ctl_set(&g, "enabled", f64::from(u8::from(on)));
+                self.float_changed();
+            }
+            Target::MicFxKind(slot, by) => {
+                let g = mic_fx(slot);
+                let now = self.ctl(&g, "loaded_effect").round() as u8;
+                self.ctl_set(&g, "loaded_effect", f64::from(float::next_voice_fx(now, by)));
+                self.float_changed();
+            }
+            Target::TuneKey(by) | Target::TuneScale(by) => {
+                let (item, n) = if matches!(t, Target::TuneKey(_)) {
+                    ("parameter2", float::TUNE_KEYS)
+                } else {
+                    ("parameter3", float::TUNE_SCALES)
+                };
+                let last = (n - 1) as f64;
+                for slot in 0..3 {
+                    let g = mic_fx(slot);
+                    if self.ctl(&g, "loaded_effect").round() as u8 == 32 {
+                        let at = (self.ctl(&g, item) * last).round() + f64::from(by);
+                        self.ctl_set(&g, item, at.rem_euclid(n as f64) / last);
+                    }
+                }
+                self.float_changed();
+            }
+            Target::StudioPad(k) => {
+                let k = usize::from(k);
+                self.studio.selected = k;
+                self.ctl_set(SEQ, &format!("pad{}_tap", k + 1), 1.0);
+                self.ctl_set(SEQ, &format!("pad{}_tap", k + 1), 0.0);
+                if self.ctl(SEQ, "record") > 0.5 {
+                    self.float_changed();
+                }
+            }
+            Target::StudioStep(i) => {
+                let item = format!("pad{}_steps", self.studio.selected + 1);
+                let steps = self.ctl(SEQ, &item) as u32 ^ 1 << i;
+                self.ctl_set(SEQ, &item, f64::from(steps & 0xffff));
+                self.float_changed();
+            }
+            Target::StudioTab => self.studio.steps = !self.studio.steps,
+            Target::StudioPlay => {
+                let on = self.ctl(SEQ, "play") < 0.5;
+                self.ctl_set(SEQ, "play", f64::from(u8::from(on)));
+            }
+            Target::StudioRec => {
+                let on = self.ctl(SEQ, "record") < 0.5;
+                self.ctl_set(SEQ, "record", f64::from(u8::from(on)));
+                // Recording starts the count, so there is something to record into.
+                if on && self.ctl(SEQ, "play") < 0.5 {
+                    self.ctl_set(SEQ, "play", 1.0);
+                }
+            }
+            Target::StudioClear => {
+                self.ctl_set(SEQ, "clear", 1.0);
+                self.ctl_set(SEQ, "clear", 0.0);
+                self.float_changed();
+            }
+            Target::StudioClearPad => {
+                self.ctl_set(SEQ, &format!("pad{}_steps", self.studio.selected + 1), 0.0);
+                self.float_changed();
+            }
+            Target::StudioMute => {
+                let item = format!("pad{}_mute", self.studio.selected + 1);
+                let on = self.ctl(SEQ, &item) < 0.5;
+                self.ctl_set(SEQ, &item, f64::from(u8::from(on)));
+                self.float_changed();
+            }
+            Target::StudioVoice => self.studio_voice(),
+            Target::StudioPick => {
+                let pad = self.studio.selected;
+                self.picker = Some((STUDIO_PICK, pad));
+                self.find_sounds();
+                self.picker_tab = 0;
+                let at = self.studio.sounds[pad];
+                self.picker_scroll = (at / self.picker_grid.cols.max(1)) as f32 * self.picker_grid.cell.1;
+            }
+            Target::StudioSound(by) => {
+                let all = SAMPLES.len() + self.sounds.len();
+                let at = (self.studio.sounds[self.studio.selected] as i64 + i64::from(by)).rem_euclid(all.max(1) as i64);
+                self.studio_give(at as usize);
+                let k = self.studio.selected + 1;
+                self.ctl_set(SEQ, &format!("pad{k}_tap"), 1.0);
+                self.ctl_set(SEQ, &format!("pad{k}_tap"), 0.0);
+            }
+            Target::Slide(_) => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// A finger moving on a window's slider or title bar; false for anything else.
+    fn float_drag(&mut self, t: Target, x: f32, delta: (f32, f32)) -> bool {
+        use crate::float::{Slide, log_value, slide_at};
+        use djsugar_engine::inputs::{DUCK_HOLD_RANGE, DUCK_RELEASE_RANGE, DUCK_THRESHOLD_RANGE};
+        use djsugar_engine::pad_seq::GROUP as SEQ;
+        match t {
+            Target::WinMove(w) => self.wins.nudge(w, delta),
+            Target::Slide(k) => {
+                let Some(r) = self.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect) else { return true };
+                let v = slide_at(r, x);
+                let mic_fx = |slot: u8| djsugar_engine::effect_group(djsugar_engine::MIC_FX_UNIT, usize::from(slot));
+                let (group, item, value) = match k {
+                    Slide::MicVolume => ("[Microphone]".to_string(), "volume", f64::from(v)),
+                    Slide::MicGain => ("[Microphone]".to_string(), "pregain", f64::from(v * v) * 4.0),
+                    Slide::FxMix => (djsugar_engine::effect_unit_group(djsugar_engine::MIC_FX_UNIT), "mix", f64::from(v)),
+                    Slide::FxAmount(slot) => (mic_fx(slot), "meta", f64::from(v)),
+                    Slide::DuckDepth => {
+                        self.mic_depth = Some(v);
+                        ("[Master]".to_string(), "duckStrength", f64::from(v))
+                    }
+                    Slide::DuckSense => {
+                        let (lo, hi) = DUCK_THRESHOLD_RANGE;
+                        ("[Master]".to_string(), "duck_threshold", hi - f64::from(v) * (hi - lo))
+                    }
+                    Slide::DuckHold => ("[Master]".to_string(), "duck_hold", log_value(v, DUCK_HOLD_RANGE.0, DUCK_HOLD_RANGE.1)),
+                    Slide::DuckBack => {
+                        ("[Master]".to_string(), "duck_release", log_value(v, DUCK_RELEASE_RANGE.0, DUCK_RELEASE_RANGE.1))
+                    }
+                    Slide::StudioBpm => (SEQ.to_string(), "bpm", (60.0 + f64::from(v) * 120.0).round()),
+                    Slide::StudioSwing => (SEQ.to_string(), "swing", f64::from(v) * 0.75),
+                    Slide::PadLevel => (
+                        djsugar_engine::sampler::sampler_group(djsugar_engine::pad_seq::FIRST_SLOT + self.studio.selected),
+                        "volume",
+                        f64::from(v),
+                    ),
+                };
+                self.ctl_set(&group, item, value);
+                self.float_changed();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// The picker's deck while it picks for the pad studio.
+pub const STUDIO_PICK: usize = 8;
 
 #[cfg(test)]
 mod tests {

@@ -12,7 +12,8 @@ use crate::controls::Edge;
 use crate::decode::Decoder;
 use crate::track::Audio;
 
-pub const NUM_SAMPLERS: usize = 16;
+/// The decks' pads have the first sixteen, the pad studio the rest (see [`crate::pad_seq`]).
+pub const NUM_SAMPLERS: usize = 32;
 
 /// The built-in sounds, in pad order.
 pub const SAMPLE_NAMES: [&str; 8] = ["Kick", "Snare", "Clap", "Hat", "Horn", "Siren", "Laser", "Crash"];
@@ -195,6 +196,10 @@ pub(crate) struct Samplers {
     active: bool,
     incoming: rtrb::Consumer<(usize, Option<Arc<Sample>>)>,
     done: rtrb::Producer<Arc<Sample>>,
+    /// The pad studio's steps, and how far through this buffer's the frames are.
+    seq: crate::pad_seq::PadSeq,
+    hit: usize,
+    frame: usize,
 }
 
 impl Samplers {
@@ -259,6 +264,9 @@ impl Samplers {
                 active: false,
                 incoming,
                 done,
+                seq: crate::pad_seq::PadSeq::new(reg),
+                hit: 0,
+                frame: 0,
             },
             SamplerInput { samples, done: done_rx },
         )
@@ -322,9 +330,32 @@ impl Samplers {
         self.active = self.players.iter().any(|p| p.playing || p.tail.is_some());
     }
 
+    /// The pad studio's own tempo.
+    pub(crate) fn studio_bpm(&self) -> f64 {
+        self.seq.bpm()
+    }
+
+    /// Plans the pad studio's steps for a buffer of `frames`, after [`Self::update`]; taps start at once.
+    pub(crate) fn plan(&mut self, frames: usize, rate: f64, source: crate::groove::Source) {
+        self.seq.plan(frames, rate, source);
+        (self.hit, self.frame) = (0, 0);
+        let taps = self.seq.taps();
+        for k in (0..crate::pad_seq::PADS).filter(|k| taps >> k & 1 == 1) {
+            self.players[crate::pad_seq::FIRST_SLOT + k].start();
+        }
+        if taps != 0 || !self.seq.hits().is_empty() {
+            self.active = true;
+        }
+    }
+
     /// The samplers' next frame, mixed.
     pub(crate) fn next(&mut self) -> [f32; 2] {
         let mut sum = [0.0f32; 2];
+        while let Some(&(_, k)) = self.seq.hits().get(self.hit).filter(|h| h.0 <= self.frame) {
+            self.players[crate::pad_seq::FIRST_SLOT + k].start();
+            self.hit += 1;
+        }
+        self.frame += 1;
         if !self.active {
             return sum;
         }

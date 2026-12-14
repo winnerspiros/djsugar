@@ -17,7 +17,7 @@ use crate::dsp::Svf;
 use crate::inputs::{input_group, MICROPHONE, NUM_INPUTS};
 
 /// The built-in effects, in `loaded_effect` order.
-pub const AVAILABLE_EFFECTS: [&str; 31] = [
+pub const AVAILABLE_EFFECTS: [&str; 32] = [
     "Echo",
     "Reverb",
     "Filter",
@@ -49,6 +49,7 @@ pub const AVAILABLE_EFFECTS: [&str; 31] = [
     "Graphic EQ",
     "Param EQ",
     "Auto Gain",
+    "Autotune",
 ];
 
 /// Parameter knobs (`parameterK`) and buttons (`button_parameterK`) per slot.
@@ -275,9 +276,10 @@ enum Kind {
     GraphicEq,
     ParamEq,
     AutoGain,
+    Autotune,
 }
 
-const KINDS: [Kind; 31] = [
+const KINDS: [Kind; 32] = [
     Kind::Echo,
     Kind::Reverb,
     Kind::Filter,
@@ -309,6 +311,7 @@ const KINDS: [Kind; 31] = [
     Kind::GraphicEq,
     Kind::ParamEq,
     Kind::AutoGain,
+    Kind::Autotune,
 ];
 
 impl Kind {
@@ -331,7 +334,8 @@ impl Kind {
             | Kind::TapeEcho
             | Kind::Glitch
             | Kind::Backspin
-            | Kind::PitchShift => Memory::Long,
+            | Kind::PitchShift
+            | Kind::Autotune => Memory::Long,
             Kind::Reverb | Kind::Flanger | Kind::Chorus => Memory::Short,
             Kind::Filter
             | Kind::Bitcrusher
@@ -359,7 +363,7 @@ struct Manifest {
     defaults: &'static [f64],
 }
 
-const MANIFESTS: [Manifest; 31] = [
+const MANIFESTS: [Manifest; 32] = [
     Manifest { names: &["Time", "Feedback", "Ping Pong", "Send"], defaults: &[0.5, 0.5, 0.0, 1.0] },
     Manifest { names: &["Decay", "Bandwidth", "Damping", "Send"], defaults: &[0.5, 0.75, 0.5, 1.0] },
     Manifest { names: &["Low Pass", "Resonance", "High Pass"], defaults: &[1.0, 0.25, 0.0] },
@@ -400,6 +404,7 @@ const MANIFESTS: [Manifest; 31] = [
         names: &["Threshold", "Target", "Gain", "Knee", "Attack", "Release"],
         defaults: &[0.4286, 0.5, 0.487, 0.4167, 0.2943, 0.3329],
     },
+    Manifest { names: &["Speed", "Key", "Scale", "Mix"], defaults: &[0.1, 0.0, 0.0, 1.0] },
 ];
 
 /// The beat switch's range: 1/16 to 4 beats, as powers of two.
@@ -433,6 +438,7 @@ fn time_parameter(kind: Kind) -> Option<(usize, i32, i32, bool)> {
         | Kind::Hall
         | Kind::Compressor
         | Kind::PitchShift
+        | Kind::Autotune
         | Kind::Metronome
         | Kind::Loudness
         | Kind::Balance
@@ -474,6 +480,8 @@ fn link(kind: Kind, meta: f64) -> [Option<f64>; MAX_PARAMETERS] {
         Kind::Spiral => [None, None, Some(meta), None],
         // Drive leaves its tone to the FX bar's slider.
         Kind::Drive | Kind::Compressor | Kind::PitchShift => [Some(meta), None, None, None],
+        // Turning up corrects faster, to the hard, stepped sound.
+        Kind::Autotune => [Some(1.0 - meta), None, None, None],
         Kind::Backspin => [None, Some(meta), None, None],
         Kind::Chorus => [None, Some(meta), None, None],
         // Turning up closes the ladder, from fully open.
@@ -845,6 +853,8 @@ struct Instance {
     glitch: extra::Glitch,
     backspin: extra::Backspin,
     pitch_shift: extra::PitchShift,
+    /// Boxed: it is big, and rarely loaded.
+    autotune: Box<extra::Autotune>,
     metronome: utility::Metronome,
     loudness: utility::Loudness,
     balance: utility::Balance,
@@ -897,6 +907,7 @@ impl Instance {
             glitch: extra::Glitch::new(sample_rate),
             backspin: extra::Backspin::new(sample_rate),
             pitch_shift: extra::PitchShift::new(sample_rate),
+            autotune: Box::new(extra::Autotune::new(sample_rate)),
             hall: extra::Hall::new(sample_rate),
             filter_echo: extra::FilterEcho::new(sample_rate),
         }
@@ -958,6 +969,7 @@ impl Instance {
             Some(Kind::Glitch) => self.glitch.reset(&mut self.mem),
             Some(Kind::Backspin) => self.backspin.reset(&mut self.mem),
             Some(Kind::PitchShift) => self.pitch_shift.reset(&mut self.mem),
+            Some(Kind::Autotune) => self.autotune.reset(&mut self.mem),
             Some(Kind::Hall) => self.hall.reset(&mut self.mem),
             Some(Kind::FilterEcho) => self.filter_echo.reset(&mut self.mem),
             None => {}
@@ -1003,6 +1015,7 @@ impl Instance {
             Some(Kind::Glitch) => self.glitch.prepare(p, ctx),
             Some(Kind::Backspin) => self.backspin.prepare(p, ctx),
             Some(Kind::PitchShift) => self.pitch_shift.prepare(p),
+            Some(Kind::Autotune) => self.autotune.prepare(p),
             Some(Kind::Hall) => self.hall.prepare(p),
             Some(Kind::FilterEcho) => self.filter_echo.prepare(p, ctx),
             None => {}
@@ -1040,6 +1053,7 @@ impl Instance {
             Some(Kind::Glitch) => self.glitch.process(&mut self.mem, x),
             Some(Kind::Backspin) => self.backspin.process(&mut self.mem, x),
             Some(Kind::PitchShift) => self.pitch_shift.process(&mut self.mem, x),
+            Some(Kind::Autotune) => self.autotune.process(&mut self.mem, x),
             Some(Kind::Hall) => self.hall.process(&mut self.mem, x),
             Some(Kind::FilterEcho) => self.filter_echo.process(&mut self.mem, x),
             None => x,

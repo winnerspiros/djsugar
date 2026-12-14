@@ -195,6 +195,33 @@ pub fn load_pads<const N: usize>(built: usize, sounds: &[(String, PathBuf)]) -> 
     Some(out)
 }
 
+/// The pad studio's sounds and the small windows' settings: `float.txt`, the pads' sounds on the first line, then
+/// a control a line, its group, name and value tab separated.
+pub fn save_float(pads: &[usize], built: usize, sounds: &[(String, PathBuf)], values: &[(String, String, f64)]) {
+    let Some(d) = dir() else { return };
+    let mut text = pads.iter().map(|i| pad_word(*i, built, sounds)).collect::<Vec<_>>().join(",") + "\n";
+    for (g, i, v) in values {
+        text += &format!("{g}\t{i}\t{v}\n");
+    }
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("float.txt"), text);
+}
+
+pub type Float = (Vec<usize>, Vec<(String, String, f64)>);
+
+pub fn load_float(built: usize, sounds: &[(String, PathBuf)]) -> Option<Float> {
+    let text = std::fs::read_to_string(dir()?.join("float.txt")).ok()?;
+    let mut lines = text.lines();
+    let pads = lines.next()?.split(',').map(|w| pad_of(w, built, sounds).unwrap_or(0)).collect();
+    let values = lines
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((f.next()?.to_owned(), f.next()?.to_owned(), f.next()?.parse().ok().filter(|v: &f64| v.is_finite())?))
+        })
+        .collect();
+    Some((pads, values))
+}
+
 /// Playlists, one per line: the name, then the tracks, tab separated.
 pub fn save_playlists(lists: &[(String, Vec<String>)]) {
     save_lists("playlists.tsv", lists);

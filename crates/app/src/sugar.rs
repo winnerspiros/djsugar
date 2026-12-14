@@ -256,6 +256,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         }
     }
     browser(p, s, w, h, bar);
+    crate::float::windows(p, s, w, h);
     cue_menu(p, s, w, h);
     grid_menu(p, s, w, h);
     picker(p, s, w, h);
@@ -1037,6 +1038,8 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         r
     };
     let h = r.h - 8.0;
+    crate::float::mic_button(p, s, Rect::new(x, r.y + 4.0, h, h));
+    x += h + 6.0;
     let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
     let rec_label = rec.as_deref().unwrap_or("REC");
     let [left, right] = s.fore();
@@ -1160,7 +1163,10 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
     p.outlined(gx - 5.5, gy - 5.5, 11.0, 11.0, 5.5, fill, 1.8, theme::DIM);
     hit(s, g, Target::Prefs(0));
     let search_min = 220.0;
-    let mut right = g.x - 8.0;
+    // The mic: a tap turns it on, holding opens its window.
+    let mic = Rect::new(g.x - 42.0, r.y + 9.0, 34.0, 34.0);
+    crate::float::mic_button(p, s, mic);
+    let mut right = mic.x - 8.0;
     let mw = 190.0;
     if right - mw > left + search_min {
         right -= mw;
@@ -2646,7 +2652,38 @@ fn station(p: &mut Painter, s: &mut State, r: Rect) {
         button(p, s, b, label, false, GREEN, Target::Release(n));
     }
     // XY pad in between
-    let xr = Rect::new(r.x + gw + 10.0, r.y, cx - (r.x + gw) - 20.0, r.h);
+    xy_pad(p, s, Rect::new(r.x + gw + 10.0, r.y, cx - (r.x + gw) - 20.0, r.h));
+}
+
+/// The XY pad's own window: the scenes on the left, the pad on the right.
+pub(crate) fn xy_window(p: &mut Painter, s: &mut State, r: Rect) {
+    const VIOLET: u32 = rgb(0xb04cff);
+    let st = s.station;
+    let gw = (r.w * 0.36).min(170.0);
+    let (bw, bh) = ((gw - 3.0 * 4.0) / 4.0, (r.h - 3.0 * 4.0) / 4.0);
+    for (i, sc) in Scene::ALL.iter().enumerate() {
+        let (c, rr) = ((i % 4) as f32, (i / 4) as f32);
+        let b = Rect::new(r.x + c * (bw + 4.0), r.y + rr * (bh + 4.0), bw, bh);
+        let colour = if i < 6 {
+            ACCENT
+        } else if i < 9 {
+            VIOLET
+        } else {
+            DECK[0]
+        };
+        let on = st.scene == *sc;
+        theme::control(p, b, 6.0, on, s.pressed(Target::Scene(i)), colour);
+        let name = sc.name();
+        let px = if p.text_width(Style::new(9.0, Weight::Semibold, TEXT), name) > b.w - 4.0 { 7.5 } else { 9.0 };
+        theme::centred(p, b, Style::new(px, Weight::Semibold, if on { colour } else { GREY }), name);
+        hit(s, b, Target::Scene(i));
+    }
+    xy_pad(p, s, Rect::new(r.x + gw + 10.0, r.y, r.w - gw - 10.0, r.h));
+}
+
+/// The XY pad: across and up drive the scene playing on the main mix, or a deck's filter and effects.
+fn xy_pad(p: &mut Painter, s: &mut State, xr: Rect) {
+    let st = s.station;
     let live = s.pressed(Target::Xy) || s.station.on;
     if live {
         p.glow(xr.x, xr.y, xr.w, xr.h, 10.0, 12.0, fade(ACCENT, 0x60));
@@ -2714,25 +2751,30 @@ fn quit_ask(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 /// Sample picker over everything: tap a sound to hear it on the pad.
 fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let Some((d, pad)) = s.picker else { return };
+    let tint = DECK.get(d).copied().unwrap_or(ACCENT);
     p.layer();
     p.rect(0.0, 0.0, w, h, 0.0, fade(rgb(0x000000), 0xb0));
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PickerClose);
     let r = Rect::new(20.0, 20.0, w - 40.0, h - 40.0);
-    theme::card(p, r, DECK[d]);
+    theme::card(p, r, tint);
     hit(s, r, Target::Picker);
     let bank = NAMES[pad / 8 % 4];
-    let head = format!("DECK {} SAMPLE PAD {bank}{}", NAMES[d], pad % 8 + 1);
+    let head = if d == crate::state::STUDIO_PICK {
+        format!("PAD STUDIO PAD {}", pad + 1)
+    } else {
+        format!("DECK {} SAMPLE PAD {bank}{}", NAMES[d], pad % 8 + 1)
+    };
     p.text(r.x + 12.0, r.y + 22.0, TAB, &head);
-    let current = s.pads[d % 2][pad];
+    let current = s.picked().unwrap_or(0);
     let name = crate::state::sample_name(s, current);
-    let cs = Style { colour: DECK[d], ..TAB };
+    let cs = Style { colour: tint, ..TAB };
     p.text(r.x + 24.0 + p.text_width(TAB, &head), r.y + 22.0, cs, &name);
     let done = Rect::new(r.x + r.w - 82.0, r.y + 6.0, 72.0, 24.0);
-    button(p, s, done, "DONE", true, DECK[d], Target::PickerClose);
+    button(p, s, done, "DONE", true, tint, Target::PickerClose);
     // Where sounds of the user's own are put to appear here; a phone has no folder to show.
     if !cfg!(target_os = "android") {
         let own = Rect::new(done.x - 118.0, done.y, 110.0, done.h);
-        button(p, s, own, "YOUR SOUNDS", false, DECK[d], Target::Open(3));
+        button(p, s, own, "YOUR SOUNDS", false, tint, Target::Open(3));
     }
     let foot = Rect::new(r.x + 8.0, r.y + r.h - 34.0, r.w - 16.0, 26.0);
     let list = Rect::new(r.x + 8.0, r.y + 38.0, r.w - 16.0, r.h - 80.0);
@@ -2741,13 +2783,13 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     button(p, s, Rect::new(foot.x, foot.y, 104.0, foot.h), &label, taking.is_some(), DECK[1], Target::SoundRec);
     if taking.is_none() {
         let label = if s.choosing { "OPENING" } else { "IMPORT" };
-        button(p, s, Rect::new(foot.x + 112.0, foot.y, 88.0, foot.h), label, s.choosing, DECK[d], Target::SoundImport);
+        button(p, s, Rect::new(foot.x + 112.0, foot.y, 88.0, foot.h), label, s.choosing, tint, Target::SoundImport);
     }
     if taking.is_none() {
-        button(p, s, Rect::new(foot.x + 208.0, foot.y, 88.0, foot.h), "PREVIEW", false, DECK[d], Target::PickerPreview);
+        button(p, s, Rect::new(foot.x + 208.0, foot.y, 88.0, foot.h), "PREVIEW", false, tint, Target::PickerPreview);
     }
     if s.picked_sound().is_some() && taking.is_none() {
-        button(p, s, Rect::new(foot.x + 304.0, foot.y, 72.0, foot.h), "TRIM", false, DECK[d], Target::CutOpen);
+        button(p, s, Rect::new(foot.x + 304.0, foot.y, 72.0, foot.h), "TRIM", false, tint, Target::CutOpen);
     }
     let tabs = Rect::new(list.x, list.y, list.w, 30.0);
     let mut tx = tabs.x;
@@ -2757,13 +2799,13 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         let tw = p.text_width(SMALL, kind) + 24.0;
         let b = Rect::new(tx, tabs.y, tw, tabs.h - 4.0);
         let fill = if on {
-            fade(DECK[d], 0x40)
+            fade(tint, 0x40)
         } else if s.pressed(t) {
             theme::PRESSED
         } else {
             theme::CONTROL
         };
-        p.outlined(b.x, b.y, b.w, b.h, b.h * 0.5, fill, 1.0, if on { DECK[d] } else { theme::BORDER });
+        p.outlined(b.x, b.y, b.w, b.h, b.h * 0.5, fill, 1.0, if on { tint } else { theme::BORDER });
         p.text(b.x + 12.0, b.y + b.h * 0.5 + 4.0, Style { colour: if on { TEXT } else { GREY }, ..SMALL }, kind);
         hit(s, b, t);
         tx += tw + 6.0;
@@ -2799,9 +2841,9 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             b.w,
             b.h,
             8.0,
-            if on { fade(DECK[d], 0x48) } else { theme::RAISED },
+            if on { fade(tint, 0x48) } else { theme::RAISED },
             1.0,
-            if on { DECK[d] } else { fade(theme::BORDER, 0x80) },
+            if on { tint } else { fade(theme::BORDER, 0x80) },
         );
         // A dot in the colour of what kind of sound it is; the user's own wear the accent.
         let kind = crate::state::sound_kind(&crate::state::sample_name(s, i), i >= built);
@@ -2823,7 +2865,7 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         p.rect(r.x + r.w - 6.0, ty, 3.0, th, 1.5, fade(GREY, 0x80));
     }
     if s.cut.is_some() {
-        cut(p, s, w, h, DECK[d]);
+        cut(p, s, w, h, tint);
     }
 }
 

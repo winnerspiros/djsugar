@@ -3161,6 +3161,11 @@ impl Engine {
         });
         self.update_color_fx();
         self.samplers.update();
+        {
+            let (leader, _) = self.leading_beat();
+            let source = pick_source(leader, link.map(|m| (m.tempo, m.beat)), self.samplers.studio_bpm());
+            self.samplers.plan(frames, self.sample_rate, source);
+        }
         self.loopers.update();
         self.preview.update();
         // Tempo-synced effects on the main mix follow the first playing deck.

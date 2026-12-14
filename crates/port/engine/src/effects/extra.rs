@@ -1212,6 +1212,14 @@ impl PitchShift {
     pub(super) fn process(&mut self, mem: &mut [f32], x: [f32; 2]) -> [f32; 2] {
         glide(&mut self.semitones, self.semitones_target);
         glide(&mut self.mix, self.mix_target);
+        // Within a quarter semitone of the middle the shifter fades away, so the middle is the sound untouched.
+        let wet = self.mix * (self.semitones.abs() * 4.0).min(1.0);
+        self.run(mem, x, wet)
+    }
+
+    /// One frame through the heads at `self.semitones`, `wet` of it shifted.
+    #[inline]
+    fn run(&mut self, mem: &mut [f32], x: [f32; 2], wet: f32) -> [f32; 2] {
         mem[self.write] = x[0];
         mem[self.len + self.write] = x[1];
         self.write = (self.write + 1) % self.len;
@@ -1220,14 +1228,179 @@ impl PitchShift {
         self.phase = (self.phase + (1.0 - ratio) / self.window).rem_euclid(1.0);
         let other = (self.phase + 0.5).fract();
         let near = 0.5 - 0.5 * (TAU * self.phase).cos();
-        // Within a quarter semitone of the middle the shifter fades away, so the middle is the sound untouched.
-        let wet = self.mix * (self.semitones.abs() * 4.0).min(1.0);
         std::array::from_fn(|c| {
             let side = &mem[c * self.len..(c + 1) * self.len];
             let y = near * self.read(side, 2.0 + self.phase * self.window)
                 + (1.0 - near) * self.read(side, 2.0 + other * self.window);
             x[c] + (y - x[c]) * wet
         })
+    }
+}
+
+/// The rate the autotune listens at, and the lowest and highest voice it follows.
+const TUNE_RATE: f32 = 12_000.0;
+const TUNE_LOW_HZ: f32 = 70.0;
+const TUNE_HIGH_HZ: f32 = 1_000.0;
+/// Frames (at [`TUNE_RATE`]) it listens over, and how often it listens again.
+const TUNE_SPAN: usize = 512;
+const TUNE_HOP: usize = 128;
+/// How periodic the sound must be to count as a note (the normalized difference's dip), and how loud.
+const TUNE_CLEAR: f32 = 0.2;
+const TUNE_QUIET: f32 = 0.003;
+/// The longest lag listened for.
+const TUNE_LAGS: usize = (TUNE_RATE / TUNE_LOW_HZ) as usize + 2;
+
+/// Autotune: hears the note being sung and moves it onto the nearest note of the key picked. Speed is how fast it
+/// gets there (all the way left, at once: the hard, stepped sound; right, a gentle correction), Key is the key
+/// (all the way left any note, then C to B), Scale major, minor or their pentatonics. The note is heard by the
+/// normalized difference of a span of the sound with itself a period later (YIN, de Cheveigne and Kawahara 2002)
+/// at a quarter of the rate; the shifting is [`PitchShift`]'s, its grain two periods of the voice long.
+pub(super) struct Autotune {
+    shift: PitchShift,
+    /// Frames taken in per frame listened to, and the count towards the next.
+    every: usize,
+    count: usize,
+    /// Two one-pole low-passes in a row before listening, so nothing above it folds down.
+    lp: [f32; 2],
+    lp_k: f32,
+    heard: Box<[f32]>,
+    at: usize,
+    since: usize,
+    diff: Box<[f32]>,
+    /// Semitones the voice is moved now, and where it is going.
+    offset: f32,
+    target: f32,
+    /// The glide towards the target, per frame.
+    speed: f32,
+    mask: u16,
+    mix: f32,
+    sample_rate: f32,
+}
+
+impl Autotune {
+    pub(super) fn new(sample_rate: f32) -> Self {
+        let every = (sample_rate / TUNE_RATE).round().max(1.0) as usize;
+        let rate = sample_rate / every as f32;
+        Self {
+            shift: PitchShift::new(sample_rate),
+            every,
+            count: 0,
+            lp: [0.0; 2],
+            lp_k: 1.0 - (-TAU * (0.4 * rate * 0.5) / sample_rate).exp(),
+            heard: vec![0.0; TUNE_SPAN].into_boxed_slice(),
+            at: 0,
+            since: 0,
+            diff: vec![0.0; TUNE_LAGS].into_boxed_slice(),
+            offset: 0.0,
+            target: 0.0,
+            speed: 1.0,
+            mask: 0xfff,
+            mix: 1.0,
+            sample_rate,
+        }
+    }
+
+    pub(super) fn reset(&mut self, mem: &mut [f32]) {
+        // In place: this runs on the audio thread.
+        self.shift.reset(mem);
+        self.heard.fill(0.0);
+        self.diff.fill(0.0);
+        self.lp = [0.0; 2];
+        (self.count, self.at, self.since) = (0, 0, 0);
+        (self.offset, self.target) = (0.0, 0.0);
+    }
+
+    pub(super) fn prepare(&mut self, p: &[f32; KNOBS]) {
+        // Speed: at once, to a fifth of a second to get there.
+        let seconds = 0.0005 + 0.2 * p[0].clamp(0.0, 1.0).powi(2);
+        self.speed = 1.0 - (-1.0 / (seconds * self.sample_rate)).exp();
+        let key = (p[1].clamp(0.0, 1.0) * 12.0).round() as u8;
+        let scale = (p[2].clamp(0.0, 1.0) * (crate::scale::SCALES.len() - 1) as f32).round() as usize;
+        self.mask = match key {
+            0 => 0xfff,
+            k => crate::scale::mask(k - 1, scale),
+        };
+        self.mix = p[3].clamp(0.0, 1.0);
+    }
+
+    /// The period of what was heard, in frames at the listening rate, if it is a clear enough note.
+    fn period(&mut self) -> Option<f32> {
+        let rate = self.sample_rate / self.every as f32;
+        let (lo, hi) = ((rate / TUNE_HIGH_HZ) as usize, ((rate / TUNE_LOW_HZ) as usize).min(TUNE_LAGS - 2));
+        let n = TUNE_SPAN - hi - 1;
+        // Oldest first.
+        let x = |i: usize| self.heard[(self.at + i) % TUNE_SPAN];
+        let loud = (0..n).map(|i| x(i) * x(i)).sum::<f32>() / n as f32;
+        if loud < TUNE_QUIET * TUNE_QUIET {
+            return None;
+        }
+        let mut sum = 0.0;
+        self.diff[0] = 1.0;
+        for tau in 1..=hi + 1 {
+            let d: f32 = (0..n).map(|i| {
+                let e = x(i) - x(i + tau);
+                e * e
+            }).sum();
+            sum += d;
+            self.diff[tau] = if sum > 0.0 { d * tau as f32 / sum } else { 1.0 };
+        }
+        // The first dip under the line, followed to its bottom.
+        let mut tau = (lo.max(2)..=hi).find(|&t| self.diff[t] < TUNE_CLEAR)?;
+        while tau < hi && self.diff[tau + 1] < self.diff[tau] {
+            tau += 1;
+        }
+        // A parabola through the bottom and its neighbours places it between frames.
+        let (a, b, c) = (self.diff[tau - 1], self.diff[tau], self.diff[tau + 1]);
+        let bend = a - 2.0 * b + c;
+        let off = if bend.abs() > 1e-9 { (0.5 * (a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
+        Some(tau as f32 + off)
+    }
+
+    fn listen(&mut self) {
+        let rate = self.sample_rate / self.every as f32;
+        self.target = match self.period() {
+            Some(p) => {
+                let note = 69.0 + 12.0 * (rate / p / 440.0).log2();
+                // The nearest note the key has, as sung, not as rounded.
+                let near = (-6..=6)
+                    .map(|d| note.round() + d as f32)
+                    .filter(|k| self.mask >> (k.rem_euclid(12.0) as u32) & 1 == 1)
+                    .min_by(|a, b| (a - note).abs().total_cmp(&(b - note).abs()))
+                    .unwrap_or(note);
+                // A grain of two periods keeps the voice whole.
+                self.shift.window = (2.0 * p * self.every as f32).clamp(0.01 * self.sample_rate, (self.shift.len - 4) as f32);
+                (near - note).clamp(-6.0, 6.0)
+            }
+            // Breaths and consonants go through as they are.
+            None => 0.0,
+        };
+    }
+
+    #[inline]
+    pub(super) fn process(&mut self, mem: &mut [f32], x: [f32; 2]) -> [f32; 2] {
+        let m = 0.5 * (x[0] + x[1]);
+        self.lp[0] += (m - self.lp[0]) * self.lp_k;
+        self.lp[1] += (self.lp[0] - self.lp[1]) * self.lp_k;
+        self.count += 1;
+        if self.count >= self.every {
+            self.count = 0;
+            self.heard[self.at] = self.lp[1];
+            self.at = (self.at + 1) % TUNE_SPAN;
+            self.since += 1;
+            if self.since >= TUNE_HOP {
+                self.since = 0;
+                self.listen();
+            }
+        }
+        self.offset += (self.target - self.offset) * self.speed;
+        self.shift.semitones = self.offset;
+        self.shift.run(mem, x, self.mix)
+    }
+
+    /// Semitones the voice is being moved, for tests.
+    #[cfg(test)]
+    fn moved(&self) -> f32 {
+        self.offset
     }
 }
 
@@ -1393,6 +1566,39 @@ mod tests {
         assert!((down - 220.0).abs() < 15.0, "an octave down: {down}");
         let fifth = shifted(0.5 + 7.0 / 24.0);
         assert!((fifth - 659.3).abs() < 25.0, "a fifth up: {fifth}");
+    }
+
+    /// Times a second a tone of `hz` crosses zero going up once through the autotune, set by `knobs`.
+    fn tuned(hz: f32, knobs: [f32; 4]) -> (f32, f32) {
+        let mut a = Autotune::new(48_000.0);
+        let mut mem = vec![0.0; super::super::long_size(48_000.0)];
+        a.reset(&mut mem);
+        a.prepare(&knobs);
+        let out: Vec<f32> =
+            (0..96_000).map(|i| a.process(&mut mem, [0.5 * (i as f32 * hz * TAU / 48_000.0).sin(); 2])[0]).collect();
+        (out[48_000..].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32, a.moved())
+    }
+
+    #[test]
+    fn autotune_pulls_a_sung_note_onto_the_key() {
+        // 452 Hz is a fifth of a semitone over A4: any note pulls it down to 440.
+        let (hz, moved) = tuned(452.0, [0.0, 0.0, 0.0, 1.0]);
+        assert!((moved + 0.465).abs() < 0.05, "moved {moved}");
+        assert!((hz - 440.0).abs() < 4.0, "heard {hz}");
+        // In C major, A#3 is not a note: 240 Hz (just under B3) goes up to B3, 246.9 Hz, and 228 Hz down to A3.
+        let (hz, _) = tuned(240.0, [0.0, 1.0 / 12.0, 0.0, 1.0]);
+        assert!((hz - 246.9).abs() < 4.0, "heard {hz}");
+        let (hz, _) = tuned(228.0, [0.0, 1.0 / 12.0, 0.0, 1.0]);
+        assert!((hz - 220.0).abs() < 4.0, "heard {hz}");
+        // Silence isn't moved.
+        let mut a = Autotune::new(48_000.0);
+        let mut mem = vec![0.0; super::super::long_size(48_000.0)];
+        a.reset(&mut mem);
+        a.prepare(&[0.0, 0.0, 0.0, 1.0]);
+        for _ in 0..48_000 {
+            assert_eq!(a.process(&mut mem, [0.0; 2]), [0.0; 2]);
+        }
+        assert_eq!(a.moved(), 0.0);
     }
 
     #[test]

@@ -193,6 +193,7 @@ fn main() {
         menu(&mut ui, &mut r, (name, scale), &mut faults);
         save(&r, &out.join(format!("{name}-menu.png")));
         settings(&mut ui, &mut r, &out, name, &mut faults);
+        windows(&mut ui, &mut r, &out, name, &mut faults);
         four(&mut ui, &mut r, &out, name, &mut faults);
         // The same moment on the old GPU, the new one, the old again: only where the old drew it the same both
         // times (nothing moving) must the new agree.
@@ -802,6 +803,59 @@ fn four(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut 
 }
 
 /// The app menu with its View submenu, then the Decks settings page with a menu open.
+/// The small windows: holding FX opens the XY pad, holding the samplers the pad studio, holding the mic its own; each
+/// stays inside the screen, smaller than it, moves by its bar and closes with its cross.
+fn windows(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    ui.tap("View(Dj)");
+    ui.render(r);
+    let (sw, sh) = ui.targets().iter().fold((0f32, 0f32), |(w, h), (_, b)| (w.max(b[0] + b[2]), h.max(b[1] + b[3])));
+    for (button, win) in [("ToggleFx", "Xy"), ("ToggleSamplers", "Pads"), ("Mic", "Mic")] {
+        if !ui.hold(button) {
+            faults.push(format!("{name}: no {button} to hold"));
+            continue;
+        }
+        ui.render(r);
+        let card = format!("Win({win})");
+        let Some((_, b)) = ui.targets().into_iter().rev().find(|(t, _)| *t == card) else {
+            faults.push(format!("{name}: holding {button} opened no {win} window"));
+            continue;
+        };
+        if b[0] < 0.0 || b[1] < 0.0 || b[0] + b[2] > sw + 1.0 || b[1] + b[3] > sh + 1.0 {
+            faults.push(format!("{name}: {win} window off screen at {:.0},{:.0} {:.0}x{:.0}", b[0], b[1], b[2], b[3]));
+        }
+        if b[2] * b[3] > 0.9 * sw * sh {
+            faults.push(format!("{name}: {win} window fills the screen"));
+        }
+        save(r, &out.join(format!("{name}-win-{}.png", win.to_lowercase())));
+        let mv = format!("WinMove({win})");
+        ui.drag(&mv, -40.0, 30.0);
+        ui.render(r);
+        let Some((_, c)) = ui.targets().into_iter().rev().find(|(t, _)| *t == card) else { continue };
+        if (c[0], c[1]) == (b[0], b[1]) && b[0] > 50.0 && b[1] + b[3] + 40.0 < sh {
+            faults.push(format!("{name}: {win} window does not move by its bar"));
+        }
+        if win != "Pads" {
+            ui.tap(&format!("WinClose({win})"));
+            ui.render(r);
+            if ui.targets().iter().any(|(t, _)| *t == card) {
+                faults.push(format!("{name}: {win} window does not close"));
+            }
+        }
+    }
+    // The studio's steps, then everything shut.
+    if ui.tap("StudioTab") {
+        ui.tap("StudioStep(0)");
+        ui.tap("StudioStep(4)");
+        ui.render(r);
+        save(r, &out.join(format!("{name}-win-steps.png")));
+        ui.tap("StudioStep(0)");
+        ui.tap("StudioStep(4)");
+        ui.tap("StudioTab");
+    }
+    ui.tap("WinClose(Pads)");
+    ui.render(r);
+}
+
 fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     ui.key(Key::Escape, Mods::default());
     ui.render(r);

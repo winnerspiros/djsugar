@@ -49,6 +49,7 @@ pub mod lyrics;
 pub mod meter;
 pub mod midi_clock;
 mod output;
+pub mod pad_seq;
 pub mod packed;
 pub mod paths;
 pub mod patterns;

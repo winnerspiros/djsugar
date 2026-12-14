@@ -101,14 +101,20 @@ pub const DUCK_MANUAL: f64 = 2.0;
 /// How much ducking takes off the music by default: 12 dB.
 pub const DEFAULT_DUCK_STRENGTH: f64 = 0.75;
 
-/// A microphone peak above this (about -30 dBFS) counts as talking.
-const DUCK_THRESHOLD: f32 = 0.03;
+/// How loud the microphone must be to count as talking, in dBFS
+/// (`[Master],duck_threshold`), and the range the setting takes.
+pub const DUCK_THRESHOLD_DB: f64 = -30.0;
+pub const DUCK_THRESHOLD_RANGE: (f64, f64) = (-60.0, -6.0);
 /// Seconds the music stays down after the last loud peak, so it doesn't
-/// pump between words.
-const DUCK_HOLD: f32 = 0.5;
-/// Time constants of the music going down and coming back up, in seconds.
-const DUCK_ATTACK: f32 = 0.03;
-const DUCK_RELEASE: f32 = 0.6;
+/// pump between words (`duck_hold`).
+pub const DUCK_HOLD: f64 = 0.5;
+pub const DUCK_HOLD_RANGE: (f64, f64) = (0.05, 4.0);
+/// Seconds the music takes to go down (`duck_attack`) and to come back up
+/// (`duck_release`).
+pub const DUCK_ATTACK: f64 = 0.03;
+pub const DUCK_ATTACK_RANGE: (f64, f64) = (0.005, 1.0);
+pub const DUCK_RELEASE: f64 = 0.6;
+pub const DUCK_RELEASE_RANGE: (f64, f64) = (0.05, 6.0);
 
 /// The Instrument input's pads, `pad_1` to `pad_16`: the white keys from
 /// middle C up, moved by `octave`, for the Keyboard pad page and
@@ -732,49 +738,92 @@ fn pull_inner(feed: &mut InputFeed, q: &mut Queue, out: &mut [[f32; 2]]) -> usiz
 pub(crate) struct Ducker {
     mode: ControlHandle,
     strength: ControlHandle,
+    threshold: ControlHandle,
+    hold_s: ControlHandle,
+    attack_s: ControlHandle,
+    release_s: ControlHandle,
+    /// `[Master],duck_gain`: the music's gain under the ducking, for the screen.
+    shown: ControlHandle,
+    sample_rate: f32,
     /// The music's gain now.
     gain: f32,
     /// Samples left before the music comes back up.
     hold: f32,
-    hold_len: f32,
-    attack: f32,
-    release: f32,
+}
+
+/// What the ducker's controls ask for, read once per buffer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DuckSettings {
+    pub mode: f64,
+    /// The music's gain while ducked.
+    pub low: f32,
+    /// The microphone's peak that counts as talking, as a gain.
+    pub threshold: f32,
+    /// Hold, in samples.
+    pub hold: f32,
+    /// Per-sample glide coefficients down and back up.
+    pub attack: f32,
+    pub release: f32,
 }
 
 impl Ducker {
     pub(crate) fn new(reg: &ControlRegistry, sample_rate: f64) -> Self {
-        let sr = sample_rate as f32;
-        let coef = |seconds: f32| 1.0 - (-1.0 / (seconds * sr)).exp();
+        let g = "[Master]";
+        let (tl, th) = DUCK_THRESHOLD_RANGE;
+        let (hl, hh) = DUCK_HOLD_RANGE;
+        let (al, ah) = DUCK_ATTACK_RANGE;
+        let (rl, rh) = DUCK_RELEASE_RANGE;
         Self {
-            mode: reg.create("[Master]", "talkover_ducking", DUCK_AUTO, 0.0, 2.0, Behavior::Free),
-            strength: reg.create("[Master]", "duckStrength", DEFAULT_DUCK_STRENGTH, 0.0, 1.0, Behavior::Linear),
+            mode: reg.create(g, "talkover_ducking", DUCK_AUTO, 0.0, 2.0, Behavior::Free),
+            strength: reg.create(g, "duckStrength", DEFAULT_DUCK_STRENGTH, 0.0, 1.0, Behavior::Linear),
+            threshold: reg.create(g, "duck_threshold", DUCK_THRESHOLD_DB, tl, th, Behavior::Linear),
+            hold_s: reg.create(g, "duck_hold", DUCK_HOLD, hl, hh, Behavior::Linear),
+            attack_s: reg.create(g, "duck_attack", DUCK_ATTACK, al, ah, Behavior::Linear),
+            release_s: reg.create(g, "duck_release", DUCK_RELEASE, rl, rh, Behavior::Linear),
+            shown: reg.create(g, "duck_gain", 1.0, 0.0, 1.0, Behavior::Indicator),
+            sample_rate: sample_rate as f32,
             gain: 1.0,
             hold: 0.0,
-            hold_len: DUCK_HOLD * sr,
-            attack: coef(DUCK_ATTACK),
-            release: coef(DUCK_RELEASE),
         }
     }
 
-    /// The mode and how far down the music goes (as a gain), read once per
-    /// buffer.
-    pub(crate) fn settings(&self) -> (f64, f32) {
-        (self.mode.get().round(), 1.0 - self.strength.get().clamp(0.0, 1.0) as f32)
+    /// The controls, read once per buffer; shows the gain the last buffer ended on.
+    pub(crate) fn settings(&self) -> DuckSettings {
+        self.shown.set(f64::from(self.gain));
+        let sr = self.sample_rate;
+        let secs = |c: &ControlHandle, (lo, hi): (f64, f64)| c.get().clamp(lo, hi) as f32;
+        let coef = |seconds: f32| 1.0 - (-1.0 / (seconds * sr)).exp();
+        let db = self.threshold.get().clamp(DUCK_THRESHOLD_RANGE.0, DUCK_THRESHOLD_RANGE.1) as f32;
+        DuckSettings {
+            mode: self.mode.get().round(),
+            low: 1.0 - self.strength.get().clamp(0.0, 1.0) as f32,
+            threshold: 10f32.powf(db / 20.0),
+            hold: secs(&self.hold_s, DUCK_HOLD_RANGE) * sr,
+            attack: coef(secs(&self.attack_s, DUCK_ATTACK_RANGE)),
+            release: coef(secs(&self.release_s, DUCK_RELEASE_RANGE)),
+        }
+    }
+
+    /// The music's gain now.
+    #[cfg(test)]
+    pub(crate) fn gain(&self) -> f32 {
+        self.gain
     }
 
     /// The music's gain for one frame, given the microphone's frame (before
     /// its fader) and whether it is talking over the music.
     #[inline]
-    pub(crate) fn next(&mut self, (mode, low): (f64, f32), live: bool, mic: [f32; 2]) -> f32 {
-        let loud = mic[0].abs().max(mic[1].abs()) > DUCK_THRESHOLD;
-        if live && mode == DUCK_AUTO && loud {
-            self.hold = self.hold_len;
+    pub(crate) fn next(&mut self, d: DuckSettings, live: bool, mic: [f32; 2]) -> f32 {
+        let loud = mic[0].abs().max(mic[1].abs()) > d.threshold;
+        if live && d.mode == DUCK_AUTO && loud {
+            self.hold = d.hold;
         } else {
-            self.hold = (self.hold - 1.0).max(0.0);
+            // A shorter hold set while the music is down takes hold at once.
+            self.hold = (self.hold - 1.0).clamp(0.0, d.hold);
         }
-        let ducked = live && ((mode == DUCK_MANUAL) || (mode == DUCK_AUTO && self.hold > 0.0));
-        let target = if ducked { low } else { 1.0 };
-        let k = if target < self.gain { self.attack } else { self.release };
+        let ducked = live && ((d.mode == DUCK_MANUAL) || (d.mode == DUCK_AUTO && self.hold > 0.0));
+        let target = if ducked { d.low } else { 1.0 };
+        let k = if target < self.gain { d.attack } else { d.release };
         self.gain += (target - self.gain) * k;
         self.gain
     }
@@ -878,7 +927,7 @@ mod tests {
         let sr = 48_000.0;
         let mut d = Ducker::new(&reg, sr);
         let settings = d.settings();
-        assert_eq!(settings.0, DUCK_AUTO);
+        assert_eq!(settings.mode, DUCK_AUTO);
         let run = |d: &mut Ducker, seconds: f32, live: bool, v: f32| {
             let mut g = 1.0;
             for _ in 0..(seconds * sr as f32) as usize {
@@ -901,5 +950,33 @@ mod tests {
             g = d.next(manual, true, [0.0; 2]);
         }
         assert!((g - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn ducking_threshold_and_release_follow_their_controls() {
+        let reg = ControlRegistry::new();
+        let sr = 48_000.0;
+        let mut d = Ducker::new(&reg, sr);
+        // A quiet voice (about -26 dBFS) ducks at the default -30 dB, not at -20 dB.
+        reg.get("[Master]", "duck_threshold").unwrap().set(-20.0);
+        let strict = d.settings();
+        for _ in 0..9600 {
+            d.next(strict, true, [0.05; 2]);
+        }
+        assert!(d.gain() > 0.99);
+        reg.get("[Master]", "duck_threshold").unwrap().set(-30.0);
+        let s = d.settings();
+        for _ in 0..9600 {
+            d.next(s, true, [0.05; 2]);
+        }
+        assert!(d.gain() < 0.26);
+        // A short release brings the music back well inside a second.
+        reg.get("[Master]", "duck_hold").unwrap().set(0.05);
+        reg.get("[Master]", "duck_release").unwrap().set(0.05);
+        let quick = d.settings();
+        for _ in 0..(sr as usize / 2) {
+            d.next(quick, true, [0.0; 2]);
+        }
+        assert!(d.gain() > 0.99);
     }
 }

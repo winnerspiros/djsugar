@@ -11,7 +11,9 @@ use djsugar_engine::{effect_group, effect_unit_group};
 use sugar_engine::{Command, DECKS, DeckState, FxSet, Telemetry};
 
 /// Sampler slots the pads cycle through.
-const SLOTS: usize = 16;
+/// The sampler slots the decks' pads and loose sounds take turns on; the pad studio has the rest.
+const SLOTS: usize = djsugar_engine::pad_seq::FIRST_SLOT;
+const ALL_SLOTS: usize = djsugar_engine::sampler::NUM_SAMPLERS;
 
 #[derive(Debug)]
 struct Slot {
@@ -232,7 +234,7 @@ impl Bridge {
         djsugar_engine::set_air(s.on(Opt::Air));
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
-        let slots = (0..SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
+        let slots = (0..ALL_SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
         Self {
             engine,
             reg,
@@ -337,6 +339,28 @@ impl Bridge {
         self.engine.sample_rate() as u32
     }
 
+    /// Puts a sound on sampler slot `slot` without playing it, as the pad studio's pads hold theirs.
+    pub fn hold_sample(&mut self, slot: usize, name: &str, path: PathBuf) {
+        let Some(s) = self.slots.get_mut(slot) else { return };
+        if s.name == name {
+            return;
+        }
+        s.name = name.to_owned();
+        s.ready.fetch_add(1, Ordering::AcqRel);
+        self.set(&djsugar_engine::sampler::sampler_group(slot), "pregain", 0.9);
+        self.engine.set_sample(slot, SampleSource::File(path), |_| {});
+    }
+
+    /// Sets any of the engine's controls, for the small windows that have no command of their own.
+    pub fn put(&self, group: &str, item: &str, v: f64) {
+        self.set(group, item, v);
+    }
+
+    /// Reads any of the engine's controls.
+    pub fn value(&self, group: &str, item: &str) -> f64 {
+        self.get(group, item)
+    }
+
     fn set(&self, group: &str, item: &str, v: f64) {
         if let Some(c) = self.reg.get(group, item) {
             c.set(v);
@@ -381,8 +405,8 @@ impl Bridge {
     /// Plays a sample file on the slot given (a pad's own, so its light follows only its sound), or else the one
     /// holding it or the next in turn, loading it first when the slot holds something else.
     pub fn sample(&mut self, name: &str, path: PathBuf, gain: f32, slot: Option<usize>) {
-        let at = slot.filter(|&s| s < SLOTS).unwrap_or_else(|| {
-            self.slots.iter().position(|s| s.name == name).unwrap_or_else(|| {
+        let at = slot.filter(|&s| s < ALL_SLOTS).unwrap_or_else(|| {
+            self.slots[..SLOTS].iter().position(|s| s.name == name).unwrap_or_else(|| {
                 let at = self.next;
                 self.next = (self.next + 1) % SLOTS;
                 at

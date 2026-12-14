@@ -1,4 +1,5 @@
 mod bridge;
+mod float;
 mod choose;
 mod classic;
 mod controllers;
@@ -376,6 +377,31 @@ impl Ui {
         let (x, y) = (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5);
         self.state.pointer_down(0, x, y);
         self.state.pointer_up(0, y);
+        true
+    }
+
+    /// Holds the topmost control named `name` long enough to open what holding it opens; false when none is on
+    /// screen.
+    pub fn hold(&mut self, name: &str) -> bool {
+        let Some(h) = self.state.hits.iter().rev().find(|h| format!("{:?}", h.target) == name) else { return false };
+        let (x, y) = (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5);
+        self.state.pointer_down(0, x, y);
+        std::thread::sleep(std::time::Duration::from_millis(crate::state::LONG_PRESS_MS as u64 + 50));
+        self.state.tick();
+        self.state.pointer_up(0, y);
+        true
+    }
+
+    /// Drags the topmost control named `name` by (`dx`, `dy`) from its middle.
+    pub fn drag(&mut self, name: &str, dx: f32, dy: f32) -> bool {
+        let Some(h) = self.state.hits.iter().rev().find(|h| format!("{:?}", h.target) == name) else { return false };
+        let (x, y) = (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5);
+        self.state.pointer_down(0, x, y);
+        for k in 1..=4 {
+            let f = k as f32 / 4.0;
+            self.state.pointer_move(0, x + dx * f, y + dy * f);
+        }
+        self.state.pointer_up(0, y + dy);
         true
     }
 
