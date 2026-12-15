@@ -237,23 +237,25 @@ fn demucs() -> Option<Arc<Demucs>> {
     None
 }
 
-/// HTDemucs on `model` (a track at `rate`, `len` frames long, brought to the model's rate) from the model's sample
-/// `from` on: `ready` has each of the track's chunks, with up to [`SPLIT_LEAD`] frames before it, back at `rate`.
-/// Resampling repeats every `period` frames, so each chunk is brought back from a whole period before, two to spare.
+/// HTDemucs on a track at `rate` (`native`, `len` frames) from our frame `from` on: `ready` has each of the track's
+/// chunks, with up to [`SPLIT_LEAD`] frames before it, back at `rate`. Only what a piece needs is brought to the
+/// model's rate, and back: resampling repeats every period, so each stretch is taken from whole periods, two to spare.
 fn demucs_at(
     net: &impl htdemucs::Network,
-    model: [&[f32]; 2],
+    native: [&[f32]; 2],
     rate: u32,
-    len: usize,
     from: usize,
     mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
 ) -> bool {
+    // The model's stems come in slices this long, so a chunk of ours waits on no more pieces than it is under.
+    const FINE: usize = 4096;
     let model_rate = djsugar_separation::SAMPLE_RATE;
     let g = gcd(rate, model_rate);
     let (pn, pm) = ((rate / g) as usize, (model_rate / g) as usize);
-    let model_len = model[0].len();
+    let len = native[0].len();
+    let model_len = (len * pm).div_ceil(pn);
     let chunks = len.div_ceil(CHUNK);
-    // For each of our chunks: where it starts with its lead, where that is brought back from, and the model's chunks.
+    // For each of our chunks: where it starts with its lead, where that is brought back from, and the model's span.
     let need: Vec<(usize, usize, usize, usize)> = (0..chunks)
         .map(|k| {
             let s = k * CHUNK - (k * CHUNK).min(SPLIT_LEAD);
@@ -264,14 +266,25 @@ fn demucs_at(
             (s, a0, m0, m1.max(m0 + 1))
         })
         .collect();
+    let read = |s: usize, e: usize| -> [Vec<f32>; 2] {
+        let p0 = (s / pm).saturating_sub(2);
+        let a1 = ((e.div_ceil(pm) + 2) * pn).min(len);
+        native.map(|x| {
+            let mut y = djsugar_separation::resample(&x[p0 * pn..a1], rate, model_rate).unwrap_or_default();
+            y.resize(e - p0 * pm, 0.0);
+            y.split_off(s - p0 * pm)
+        })
+    };
     let mut have: std::collections::HashMap<usize, Vec<[Vec<f32>; 2]>> = std::collections::HashMap::new();
     let mut sent = vec![false; chunks];
     let mut failed = false;
-    let complete = htdemucs::separate_in_chunks(net, model, from, CHUNK, 0, |j, parts| {
+    // Pieces laid from where the chunk at the playhead is brought back from.
+    let start = need[(from / CHUNK).min(chunks - 1)].2;
+    let complete = htdemucs::separate_in_chunks(net, model_len, read, start, FINE, 0, |j, parts| {
         have.insert(j, parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect());
         for k in 0..chunks {
             let (s, a0, m0, m1) = need[k];
-            if sent[k] || !(m0 / CHUNK..=(m1 - 1) / CHUNK).all(|j| have.contains_key(&j)) {
+            if sent[k] || !(m0 / FINE..=(m1 - 1) / FINE).all(|j| have.contains_key(&j)) {
                 continue;
             }
             sent[k] = true;
@@ -279,7 +292,7 @@ fn demucs_at(
             let back: Option<Vec<[Vec<f32>; 2]>> = (0..spleeter::STEMS.len())
                 .map(|stem| {
                     let one = |c: usize| -> Option<Vec<f32>> {
-                        let seg: Vec<f32> = (m0..m1).map(|i| have[&(i / CHUNK)][stem][c][i % CHUNK]).collect();
+                        let seg: Vec<f32> = (m0..m1).map(|i| have[&(i / FINE)][stem][c][i % FINE]).collect();
                         let mut y = djsugar_separation::resample(&seg, model_rate, rate).ok()?;
                         y.resize(e - a0, 0.0);
                         Some(y.split_off(s - a0))
@@ -295,8 +308,8 @@ fn demucs_at(
                 return false;
             }
         }
-        // A chunk of the model's goes once every one of ours over it is back.
-        have.retain(|&j, _| (0..chunks).any(|k| !sent[k] && need[k].2 / CHUNK <= j && j <= (need[k].3 - 1) / CHUNK));
+        // A slice of the model's goes once every chunk of ours over it is back.
+        have.retain(|&j, _| (0..chunks).any(|k| !sent[k] && need[k].2 / FINE <= j && j <= (need[k].3 - 1) / FINE));
         true
     });
     complete && !failed && sent.iter().all(|&s| s)
@@ -402,7 +415,8 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     if rate == model_rate {
         // On the NPU HTDemucs takes its pieces in a few milliseconds each, leaving the cores to the rest.
         if let Some(net) = npu.clone() {
-            let complete = htdemucs::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
+            let read = |s: usize, e: usize| [l[s..e].to_vec(), r[s..e].to_vec()];
+            let complete = htdemucs::separate_in_chunks(&*net, l.len(), read, from, CHUNK, SPLIT_LEAD, |k, parts| {
                 let lead = (k * CHUNK).min(SPLIT_LEAD);
                 fill(k, frames(&parts, lead));
                 keep_going()
@@ -426,14 +440,9 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         }
         return Ok(());
     }
-    // Another rate: separate at the model's and bring the stems back, all
-    // at once.
-    let resample = |x: &[f32], from_rate, to_rate| djsugar_separation::resample(x, from_rate, to_rate);
-    let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
-    let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
-    // HTDemucs where it is, each chunk of ours brought back as soon as the pieces under it are done.
+    // Another rate. HTDemucs where it is, each chunk of ours brought back as soon as the pieces under it are done.
     if let Some(net) = npu.clone() {
-        let complete = demucs_at(&*net, [&l, &r], rate, audio.len(), from, |k, parts| {
+        let complete = demucs_at(&*net, [&l, &r], rate, from, |k, parts| {
             fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
             keep_going()
         });
@@ -445,6 +454,10 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
             return Ok(());
         }
     }
+    // Spleeter separates at the model's rate and brings the stems back, all at once.
+    let resample = |x: &[f32], from_rate, to_rate| djsugar_separation::resample(x, from_rate, to_rate);
+    let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
+    let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
     let separated = spleeter::separate(&*net, [&l, &r], from, |_, _| {});
     if !keep_going() {
         return Ok(());
@@ -576,7 +589,8 @@ mod demucs_at_tests {
             (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5 + (i as f32 * 0.0021).sin() * 0.3).collect();
         let model = djsugar_separation::resample(&native, rate, model_rate).unwrap();
         let mut whole: Vec<[Vec<f32>; 2]> = Vec::new();
-        assert!(htdemucs::separate_in_chunks(&Vocals, [&model, &model], 0, model.len(), 0, |_, parts| {
+        let read = |s: usize, e: usize| [model[s..e].to_vec(), model[s..e].to_vec()];
+        assert!(htdemucs::separate_in_chunks(&Vocals, model.len(), read, 0, model.len(), 0, |_, parts| {
             whole = parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect();
             true
         }));
@@ -584,7 +598,7 @@ mod demucs_at_tests {
         want.resize(len, 0.0);
         let mut got = vec![0.0f32; len];
         let mut seen = 0;
-        let done = demucs_at(&Vocals, [&model, &model], rate, len, 3 * CHUNK, |k, parts| {
+        let done = demucs_at(&Vocals, [&native, &native], rate, 3 * CHUNK + 999, |k, parts| {
             let lead = (k * CHUNK).min(SPLIT_LEAD);
             got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
             seen += 1;

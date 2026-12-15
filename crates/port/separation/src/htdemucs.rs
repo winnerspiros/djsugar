@@ -173,25 +173,31 @@ fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2]) -> Option<Ve
     )
 }
 
-/// Separates a stereo track at 44.1 kHz in pieces from frame `from` on (then back to the start), as
-/// [`crate::spleeter::separate_in_chunks`] does: `ready` has each `chunk` of the stems, with up to `lead` frames
-/// before it, once every piece over it is done. False if `ready` stopped it or the network failed.
+/// Separates a stereo track at 44.1 kHz, `len` frames read through `read(start, end)`, in pieces laid from frame
+/// `from`: the piece there first, then the one before it (which overlaps its start), then on to the end and back to
+/// the start. `ready` has each `chunk` of the stems, with up to `lead` frames before it, once every piece over it is
+/// done. False if `ready` stopped it or the network failed.
 pub fn separate_in_chunks(
     net: &impl Network,
-    channels: [&[f32]; 2],
+    len: usize,
+    read: impl Fn(usize, usize) -> [Vec<f32>; 2],
     from: usize,
     chunk: usize,
     lead: usize,
     mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
 ) -> bool {
-    let len = channels[0].len();
     if len == 0 {
         return true;
     }
     let tf = Transform::new();
-    let pieces = len.saturating_sub(SEGMENT - STRIDE).div_ceil(STRIDE).max(1);
-    let first = (from / STRIDE).min(pieces - 1);
-    let span = |p: usize| (p * STRIDE, (p * STRIDE + SEGMENT).min(len));
+    let from = from.min(len - 1);
+    // Pieces start at `from` plus whole strides, the first reaching back to frame 0.
+    let before = from.div_ceil(STRIDE);
+    let origin = from as isize - (before * STRIDE) as isize;
+    let pieces = (len as isize - origin).max(1) as usize;
+    let pieces = pieces.saturating_sub(SEGMENT - STRIDE).div_ceil(STRIDE).max(1);
+    let start = |p: usize| origin + (p * STRIDE) as isize;
+    let span = |p: usize| (start(p).max(0) as usize, ((start(p) + SEGMENT as isize).max(0) as usize).min(len));
     let overlaps = |p: usize, (a, b): (usize, usize)| {
         let (s, e) = span(p);
         s < b && e > a
@@ -201,9 +207,24 @@ pub fn separate_in_chunks(
     let mut local: Vec<Option<Vec<[Vec<f32>; 2]>>> = (0..pieces).map(|_| None).collect();
     let mut finished = vec![false; pieces];
     let mut sent = vec![false; chunks];
-    for p in (first..pieces).chain((0..first).rev()) {
+    let here = before.min(pieces - 1);
+    let order = std::iter::once(here)
+        .chain(here.checked_sub(1))
+        .chain(here + 1..pieces)
+        .chain((0..here.saturating_sub(1)).rev());
+    for p in order {
         let (s, e) = span(p);
-        let Some(stems) = piece(net, &tf, [&channels[0][s..e], &channels[1][s..e]]) else { return false };
+        let [l, r] = read(s, e);
+        // A piece reaching before frame 0 has silence there.
+        let skip = (-start(p)).max(0) as usize;
+        let pad = |x: Vec<f32>| if skip == 0 { x } else { std::iter::repeat_n(0.0, skip).chain(x).collect() };
+        let (l, r) = (pad(l), pad(r));
+        let Some(mut stems) = piece(net, &tf, [&l, &r]) else { return false };
+        for stem in &mut stems {
+            for c in stem.iter_mut() {
+                c.drain(..skip);
+            }
+        }
         local[p] = Some(stems);
         finished[p] = true;
         for (k, sent) in sent.iter_mut().enumerate() {
@@ -219,9 +240,10 @@ pub fn separate_in_chunks(
             for (q, l) in local.iter().enumerate() {
                 let Some(l) = l else { continue };
                 let (qs, qe) = span(q);
+                let edge = (qs as isize - start(q)) as usize;
                 let (lo, hi) = (a.max(qs), b.min(qe));
                 for i in lo..hi.max(lo) {
-                    let w = weight(i - qs);
+                    let w = weight(i - qs + edge);
                     weights[i - a] += w;
                     for (part, stem) in parts.iter_mut().zip(l) {
                         for (dst, src) in part.iter_mut().zip(stem) {
@@ -308,16 +330,24 @@ mod tests {
         let chunk = 40_000;
         let mut got = vec![[vec![0.0f32; len], vec![0.0f32; len]]; 4];
         let mut seen = vec![false; len.div_ceil(chunk)];
-        assert!(separate_in_chunks(&Vocals, [&l, &r], SEGMENT, chunk, 100, |k, parts| {
-            let lead = (k * chunk).min(100);
-            for (g, p) in got.iter_mut().zip(&parts) {
-                for c in 0..2 {
-                    g[c][k * chunk..k * chunk + p[c].len() - lead].copy_from_slice(&p[c][lead..]);
+        assert!(separate_in_chunks(
+            &Vocals,
+            len,
+            |s, e| [l[s..e].to_vec(), r[s..e].to_vec()],
+            SEGMENT + 777,
+            chunk,
+            100,
+            |k, parts| {
+                let lead = (k * chunk).min(100);
+                for (g, p) in got.iter_mut().zip(&parts) {
+                    for c in 0..2 {
+                        g[c][k * chunk..k * chunk + p[c].len() - lead].copy_from_slice(&p[c][lead..]);
+                    }
                 }
+                seen[k] = true;
+                true
             }
-            seen[k] = true;
-            true
-        }));
+        ));
         assert!(seen.iter().all(|&s| s));
         let worst = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
         // Vocals come first in Spleeter's order; "other" is what is left, nothing here.
