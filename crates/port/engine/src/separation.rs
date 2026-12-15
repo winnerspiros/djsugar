@@ -533,7 +533,7 @@ mod student_at_tests {
         let native: Vec<f32> =
             (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5 + (i as f32 * 0.0021).sin() * 0.3).collect();
         let model = djsugar_separation::resample(&native, rate, model_rate).unwrap();
-        let mut whole = vec![[vec![0.0; 1], vec![0.0; 1]]; 0];
+        let mut whole: Vec<[Vec<f32>; 2]> = Vec::new();
         assert!(student::separate_in_chunks(&Vocals, [&model, &model], 0, model.len(), 0, |_, parts| {
             whole = parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect();
             true
