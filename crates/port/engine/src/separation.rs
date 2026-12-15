@@ -146,6 +146,7 @@ pub fn set_npu(dir: PathBuf) {
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
     let _ = NPU.set(dir);
     // Loading it onto the NPU takes a while the first time; done now, the first track's stems start at once.
+    crate::note("stems: the student's parts are here");
     std::thread::spawn(student);
 }
 
@@ -153,23 +154,44 @@ pub fn set_npu(dir: PathBuf) {
 /// refused it or failed it once (Spleeter then does every track).
 #[cfg(target_os = "android")]
 fn student() -> Option<Arc<Student>> {
-    static NET: Mutex<Option<Result<Arc<Student>, ()>>> = Mutex::new(None);
-    let mut net = NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(Ok(n)) = &*net {
-        if n.failed.load(std::sync::atomic::Ordering::Relaxed) {
-            *net = Some(Err(()));
+    use std::sync::atomic::Ordering::Relaxed;
+    /// None until the student is asked for with its parts on hand; then loading (Spleeter meanwhile), loaded or refused.
+    enum State {
+        Loading,
+        Ready(Arc<Student>),
+        Refused,
+    }
+    static NET: Mutex<Option<State>> = Mutex::new(None);
+    let lock = || NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let mut net = lock();
+        match &*net {
+            Some(State::Ready(n)) if n.failed.load(Relaxed) => *net = Some(State::Refused),
+            Some(State::Ready(n)) => return Some(n.clone()),
+            Some(_) => return None,
+            None => {}
         }
+        NPU.get().filter(|d| d.join("stems.onnx").is_file())?;
+        *net = Some(State::Loading);
     }
-    if net.is_none() {
-        let dir = NPU.get().filter(|d| d.join("stems.onnx").is_file())?;
-        let opened = djsugar_asr::npu::Part::open(dir, "stems.onnx");
-        crate::note(&match &opened {
-            Ok(_) => "stems: the student on the NPU".to_owned(),
-            Err(e) => format!("stems: the NPU would not take the student: {e}"),
-        });
-        *net = Some(opened.map(|part| Arc::new(Student { part, failed: false.into() })).map_err(|_| ()));
-    }
-    net.as_ref()?.as_ref().ok().cloned()
+    // Loaded off the lock: a slow or stuck NPU holds back only itself, never a track's stems.
+    let dir = NPU.get()?.clone();
+    crate::note("stems: loading the student onto the NPU");
+    let began = std::time::Instant::now();
+    let opened = djsugar_asr::npu::Part::open(&dir, "stems.onnx");
+    let state = match opened {
+        Ok(part) => {
+            crate::note(&format!("stems: the student on the NPU, loaded in {} ms", began.elapsed().as_millis()));
+            State::Ready(Arc::new(Student { part, failed: false.into() }))
+        }
+        Err(e) => {
+            crate::note(&format!("stems: the NPU would not take the student: {e}"));
+            State::Refused
+        }
+    };
+    let ready = if let State::Ready(n) = &state { Some(n.clone()) } else { None };
+    *lock() = Some(state);
+    ready
 }
 
 struct Student {
