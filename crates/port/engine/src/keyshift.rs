@@ -44,6 +44,18 @@ pub(crate) struct KeyShifter {
     last: (f64, f64, f64),
     /// While [`Self::warm`]ing: the play position it starts at and the read position its input runs to.
     warming: Option<(f64, f64)>,
+    /// While [`Self::warm`]ing: the seek's input still to read, a few buffers' worth at a time.
+    seeding: Option<Seeding>,
+}
+
+/// A warming seek's input: `seed` frames from `start`, then `prime` from `prime_at`; `done` read so far.
+#[derive(Clone, Copy)]
+struct Seeding {
+    start: f64,
+    prime_at: f64,
+    seed: usize,
+    prime: usize,
+    done: usize,
 }
 
 impl KeyShifter {
@@ -62,8 +74,14 @@ impl KeyShifter {
             interval: (sample_rate * INTERVAL_SECONDS) as usize,
             last: (1.0, 1.0, 1.0),
             warming: None,
+            seeding: None,
             stretch,
         }
+    }
+
+    /// Frames of a warming seek's input read a buffer.
+    fn seed_pace(frames: usize) -> usize {
+        4 * frames
     }
 
     /// Forgets the audio in flight; the next render starts afresh.
@@ -107,7 +125,9 @@ impl KeyShifter {
         let on_course = self.warming.is_some() && (pos - self.expected_pos).abs() < tolerance;
         if !on_course {
             // Where the deck will be in the buffer the blocks are done in.
-            let calls = self.stretch.seek_warm_steps().div_ceil(pace).max(1);
+            let reads = (3 * self.stretch.input_latency() + MAX_RATE as usize * self.interval)
+                .div_ceil(Self::seed_pace(frames));
+            let calls = self.stretch.seek_warm_steps().div_ceil(pace) + reads + 1;
             let at = pos + step * (frames * (calls - 1)) as f64;
             let wrap = Wrap { looping: looping.filter(|(a, b)| b > a), fade: self.declick as f64 * ratio };
             self.stretch.set_transpose_factor(transpose as f32, None);
@@ -116,6 +136,28 @@ impl KeyShifter {
             self.looping = looping;
         }
         self.expected_pos = pos + step * frames as f64;
+        // Its input, read through every stem, all at once overran a phone's callback.
+        if let Some(s) = self.seeding {
+            let wrap = Wrap { looping: looping.filter(|(a, b)| b > a), fade: self.declick as f64 * ratio };
+            let n = Self::seed_pace(frames).min(s.seed + s.prime - s.done);
+            for (k, at) in (s.done..s.done + n).enumerate() {
+                let x =
+                    if at < s.seed { s.start + at as f64 * ratio } else { s.prime_at + (at - s.seed) as f64 * ratio };
+                if k == 0 || at == s.seed {
+                    audio.begin(x);
+                }
+                let f = wrap.read(audio, x);
+                self.input[2 * at] = f[0];
+                self.input[2 * at + 1] = f[1];
+            }
+            self.seeding = Some(Seeding { done: s.done + n, ..s });
+            if s.done + n == s.seed + s.prime {
+                self.seeding = None;
+                let (seeded, primed) = self.input.split_at(s.seed * 2);
+                self.stretch.seek_warming(seeded, &primed[..s.prime * 2]);
+            }
+            return false;
+        }
         if !self.stretch.warm(pace) {
             return false;
         }
@@ -153,13 +195,14 @@ impl KeyShifter {
         let prime_in = ((prime as f64 * speed).round() as usize).min(MAX_RATE as usize * prime);
         let seek_end = end - prime_in as f64 * ratio;
         let start = seek_end - seed as f64 * ratio;
-        self.fill_input(audio, start, ratio, seed, 0, wrap);
         if warm {
-            self.fill_input(audio, seek_end, ratio, prime_in, seed, wrap);
-            let (seeded, primed) = self.input.split_at(seed * 2);
-            self.stretch.seek_warming(seeded, &primed[..prime_in * 2]);
+            if self.input.len() < (seed + prime_in) * 2 {
+                self.input.resize((seed + prime_in) * 2, 0.0);
+            }
+            self.seeding = Some(Seeding { start, prime_at: seek_end, seed, prime: prime_in, done: 0 });
             return end;
         }
+        self.fill_input(audio, start, ratio, seed, 0, wrap);
         self.stretch.seek(&self.input[..seed * 2], speed);
         self.fill_input(audio, seek_end, ratio, prime_in, 0, wrap);
         if self.output.len() < prime * 2 {
@@ -240,6 +283,7 @@ impl KeyShifter {
         }
         if !continuing {
             self.warming = None;
+            self.seeding = None;
             self.read_pos = self.seek(audio, pos, speed, ratio, &wrap, false);
             self.active = true;
         }
