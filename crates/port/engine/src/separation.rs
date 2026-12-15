@@ -34,6 +34,10 @@ pub fn set_fetch(fetch: Box<Fetch>) {
 /// The model file `name`, downloaded first if it isn't yet (one download
 /// at a time), checked against its SHA-256 in `models`.
 pub(crate) fn model_or_fetch(name: &str, models: &[(&str, &str)]) -> Result<PathBuf, String> {
+    // One on hand is had without waiting for another's download (the aligner's takes minutes).
+    if let Some(p) = model(name) {
+        return Ok(p);
+    }
     static DOWNLOADING: Mutex<()> = Mutex::new(());
     let _turn = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = model(name) {
@@ -370,9 +374,18 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         out.into_boxed_slice()
     };
     let began = std::time::Instant::now();
+    // When the first chunk (where the track plays) was had: how long a stem knob waits after a load.
+    let first = std::cell::Cell::new(None);
+    let fill = |k: usize, f: Box<[StemFrame]>| {
+        if first.get().is_none() {
+            first.set(Some(began.elapsed()));
+        }
+        stems.fill(k, f);
+    };
     let took = |by: &str| {
         crate::note(&format!(
-            "stems: {by}, {:.1} s for {:.0} s of sound",
+            "stems: {by}, the first chunk in {} ms, {:.1} s for {:.0} s of sound",
+            first.get().unwrap_or_default().as_millis(),
             began.elapsed().as_secs_f32(),
             audio.len() as f32 / rate as f32
         ))
@@ -382,7 +395,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         if let Some(net) = npu.clone() {
             let complete = student::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
                 let lead = (k * CHUNK).min(SPLIT_LEAD);
-                stems.fill(k, frames(&parts, lead));
+                fill(k, frames(&parts, lead));
                 keep_going()
             });
             if complete {
@@ -395,7 +408,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         }
         let complete = spleeter::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
             let lead = (k * CHUNK).min(SPLIT_LEAD);
-            stems.fill(k, frames(&parts, lead));
+            fill(k, frames(&parts, lead));
             keep_going()
         });
         if complete {
@@ -412,7 +425,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     // The student where it is, each chunk of ours brought back as soon as the pieces under it are done.
     if let Some(net) = npu.clone() {
         let complete = student_at(&*net, [&l, &r], rate, audio.len(), from, |k, parts| {
-            stems.fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
+            fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
             keep_going()
         });
         if complete {
@@ -443,7 +456,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         let lead = start.min(SPLIT_LEAD);
         let parts: Vec<[&[f32]; 2]> =
             back.iter().map(|[sl, sr]| [&sl[start - lead..end], &sr[start - lead..end]]).collect();
-        stems.fill(k, frames(&parts, lead));
+        fill(k, frames(&parts, lead));
     }
     stems.finish();
     took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
