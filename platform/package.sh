@@ -46,7 +46,7 @@ macos)
 </dict></plist>
 EOF
   ln -s /Applications "$work/Applications"
-  hdiutil create -volname "DJ Sugar" -srcfolder "$work" -fs HFS+ -format UDZO -ov "$out/djsugar-macos-x86_64.dmg"
+  hdiutil create -volname "DJ Sugar" -srcfolder "$work" -fs HFS+ -format UDZO -ov "$out/djsugar-macos-$(uname -m).dmg"
   ;;
 ios)
   app=$work/Payload/DJSugar.app
