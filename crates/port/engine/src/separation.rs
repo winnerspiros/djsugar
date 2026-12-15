@@ -311,7 +311,24 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let resample = |x: &[f32], from_rate, to_rate| djsugar_separation::resample(x, from_rate, to_rate);
     let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
     let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
-    let separated = spleeter::separate(&*net, [&l, &r], from, |_, _| {});
+    // The student where it is, collected whole as Spleeter gives it here; Spleeter where it is not, or failed.
+    let by_student = student().and_then(|net| {
+        let mut whole: Vec<[Vec<f32>; 2]> = (0..4).map(|_| [vec![0.0; l.len()], vec![0.0; l.len()]]).collect();
+        let complete = student::separate_in_chunks(&*net, [&l, &r], from, CHUNK, 0, |k, parts| {
+            for (w, p) in whole.iter_mut().zip(&parts) {
+                for c in 0..2 {
+                    w[c][k * CHUNK..k * CHUNK + p[c].len()].copy_from_slice(p[c]);
+                }
+            }
+            keep_going()
+        });
+        complete.then_some(whole)
+    });
+    let by = if by_student.is_some() { "the student on the NPU" } else { "Spleeter" };
+    let separated = match by_student {
+        Some(s) => s,
+        None => spleeter::separate(&*net, [&l, &r], from, |_, _| {}),
+    };
     if !keep_going() {
         return Ok(());
     }
@@ -334,7 +351,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         stems.fill(k, frames(&parts, lead));
     }
     stems.finish();
-    took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
+    took(&format!("{by} at {model_rate} Hz from {rate} Hz"));
     Ok(())
 }
 
