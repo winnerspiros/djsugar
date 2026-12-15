@@ -137,6 +137,16 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
 }
 
 /// The track's channels, whole.
+/// Where this phone's NPU runtime and stems student are, once the app has them.
+static NPU: OnceLock<PathBuf> = OnceLock::new();
+
+/// Runs the stems student on the NPU, with what is in `dir`, from the next track on.
+pub fn set_npu(dir: PathBuf) {
+    // The NPU side finds its half of QNN here.
+    std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    let _ = NPU.set(dir);
+}
+
 /// The stems student on this phone's NPU, once its parts are on hand and it loaded; None elsewhere, or where the NPU
 /// refused it or failed it once (Spleeter then does every track).
 #[cfg(target_os = "android")]
@@ -149,7 +159,7 @@ fn student() -> Option<Arc<Student>> {
         }
     }
     if net.is_none() {
-        let dir = crate::aligner::npu_dir().filter(|d| d.join("stems.onnx").is_file())?;
+        let dir = NPU.get().filter(|d| d.join("stems.onnx").is_file())?;
         let opened = djsugar_asr::npu::Part::open(dir, "stems.onnx");
         crate::note(&match &opened {
             Ok(_) => "stems: the student on the NPU".to_owned(),
