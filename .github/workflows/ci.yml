@@ -106,7 +106,7 @@ jobs:
         include:
           - os: windows-latest
             pkg: windows
-          - os: macos-15
+          - os: macos-latest
             pkg: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -129,7 +129,7 @@ jobs:
 
   ios:
     needs: check
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7

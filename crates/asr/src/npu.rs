@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use half::f16;
 use ort::session::Session;
 use ort::value::TensorRef;
 
@@ -70,17 +71,41 @@ impl Part {
         Ok(all.to_vec())
     }
 
-    /// As [`Self::run`], every output in order.
+    /// As [`Self::run`], every output in order. A part built in half floats gets and gives them as such.
     pub fn run_all(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
+        let s = self.0.lock().map_err(|e| e.to_string())?;
+        let names: Vec<String> = s.inputs().iter().map(|i| i.name().to_owned()).collect();
+        drop(s);
+        let named: Vec<_> = names.iter().zip(inputs).map(|(n, (sh, d))| (n.as_str(), *sh, *d)).collect();
+        self.run_named(&named)
+    }
+
+    /// Inputs by name (a compiled part may list them in another order), every output in order (it renames those).
+    pub fn run_named(&self, inputs: &[(&str, &[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
+        use ort::value::TensorElementType::Float16;
         let mut s = self.0.lock().map_err(|e| e.to_string())?;
+        let half = |name: &str| s.inputs().iter().any(|i| i.name() == name && i.dtype().tensor_type() == Some(Float16));
         let values = inputs
             .iter()
-            .map(|(shape, data)| TensorRef::from_array_view((shape.to_vec(), *data)).map(Into::into))
-            .collect::<Result<Vec<ort::session::SessionInputValue<'_>>, _>>()
-            .map_err(|e| e.to_string())?;
-        let out = s.run(&values[..]).map_err(|e| e.to_string())?;
+            .map(|&(name, shape, data)| {
+                let v: ort::session::SessionInputValue<'_> = if half(name) {
+                    let v: Vec<f16> = data.iter().map(|&x| f16::from_f32(x)).collect();
+                    ort::value::Tensor::from_array((shape.to_vec(), v)).map_err(|e| e.to_string())?.into()
+                } else {
+                    TensorRef::from_array_view((shape.to_vec(), data)).map_err(|e| e.to_string())?.into()
+                };
+                Ok((std::borrow::Cow::Borrowed(name), v))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let out = s.run(values).map_err(|e| e.to_string())?;
         (0..out.len())
-            .map(|k| out[k].try_extract_tensor::<f32>().map(|(_, v)| v.to_vec()).map_err(|e| e.to_string()))
+            .map(|k| {
+                let o = &out[k];
+                match o.try_extract_tensor::<f16>() {
+                    Ok((_, v)) => Ok(v.iter().map(|x| x.to_f32()).collect()),
+                    Err(_) => o.try_extract_tensor::<f32>().map(|(_, v)| v.to_vec()).map_err(|e| e.to_string()),
+                }
+            })
             .collect()
     }
 }

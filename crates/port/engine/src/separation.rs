@@ -225,7 +225,8 @@ impl htdemucs::Network for Demucs {
         use htdemucs::{Transform, BINS, SEGMENT};
         let n = mix.len() / 2;
         let part = if n == SEGMENT { &self.part } else { self.short.as_ref()? };
-        let got = part.run_all(&[(&[1, 2, n], mix), (&[1, 4, BINS, Transform::steps(n)], spectrum)]);
+        let steps = Transform::steps(n);
+        let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
         match got {
             Ok(mut outs) if outs.len() == 2 => {
                 let wave = outs.pop()?;
