@@ -84,15 +84,21 @@ class Core(torch.nn.Module):
 
 
 class OneGroupNorm(torch.nn.Module):
-    """GroupNorm(1, C) as a LayerNorm along the last axis of each item flattened: the HTP runs only that one right.
-    Its own GroupNorm over the frequency branch's 512-row batch came out as noise (S24, fp16: 4.8 dB at enc0)."""
+    """GroupNorm(1, C) from plain means: the HTP's own GroupNorm over the frequency branch's 512-row batch came out
+    as noise (S24, fp16: 4.8 dB at enc0), and one LayerNorm over the item flattened was a third of the time."""
 
     def __init__(self, g):
         super().__init__()
         self.g = g
 
     def forward(self, x):
-        y = torch.nn.functional.layer_norm(x.reshape(x.shape[0], -1), (x[0].numel(),), eps=self.g.eps).reshape(x.shape)
+        # Means taken axis by axis (each row alike, so the same), not over one long row the HTP walks serially.
+        v = x.reshape(x.shape[0], x.shape[1], -1)
+        # Sums, not means: means get fused back to a LayerNorm over two axes, which the HTP refuses.
+        # Each axis scaled before it is summed, so half floats never overflow on the way.
+        mean = lambda v: (v * (1.0 / v.shape[2])).sum(2, keepdim=True).mul(1.0 / v.shape[1]).sum(1, keepdim=True)
+        d = v - mean(v)
+        y = (d / torch.sqrt(mean(d * d) + self.g.eps)).reshape(x.shape)
         sh = [1, -1] + [1] * (x.dim() - 2)
         return y * self.g.weight.view(sh) + self.g.bias.view(sh)
 
@@ -154,7 +160,8 @@ if os.environ.get("REUSE"):  # compile jobs already done: "<job id> ..." checked
 else:
     jobs = None
 onnx_model = None if jobs else hub.upload_model(path)
-q = None if jobs else hub.submit_quantize_job(onnx_model, calibration_data=calib, weights_dtype=hub.QuantizeDtype.INT8,
+FP16 = bool(os.environ.get("FP16"))  # 8-bit weights miss on every chip alike; half floats on the NPU instead
+q = None if jobs or FP16 else hub.submit_quantize_job(onnx_model, calibration_data=calib, weights_dtype=hub.QuantizeDtype.INT8,
                             activations_dtype=hub.QuantizeDtype.INT16, name="htdemucs w8a16")
 qm = q.get_target_model() if q else None
 if q and qm is None:
@@ -164,10 +171,11 @@ with torch.no_grad():
     want = [t.numpy() for t in core(*inputs[1])]
 if jobs is None:
     jobs = []
-for d in [] if jobs else every_npu():
+for d in [] if jobs else [d for d in every_npu() if os.environ.get("ONLY", "") in d.name]:
     try:
-        jobs.append((d, hub.submit_compile_job(qm, device=d, input_specs=specs, name="htdemucs w8a16",
-                                               options="--target_runtime precompiled_qnn_onnx")))
+        opts = "--target_runtime precompiled_qnn_onnx" + (" --quantize_full_type float16" if FP16 else "")
+        jobs.append((d, hub.submit_compile_job(qm or onnx_model, device=d, input_specs=specs,
+                                               name="htdemucs fp16" if FP16 else "htdemucs w8a16", options=opts)))
     except Exception as e:  # noqa: BLE001 - reported, next device tried
         print(f"{d.name}: compile submit failed: {e}")
 for d, c in jobs:
