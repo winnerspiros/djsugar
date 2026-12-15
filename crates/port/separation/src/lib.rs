@@ -1,6 +1,7 @@
 //! Stem separation inside DJ Sugar, without Python: Spleeter, on plain CPU matrix products, for stems within a second or
 //! two of loading a track and for where a track is sung.
 
+pub mod htdemucs;
 pub mod resample;
 pub mod spleeter;
 pub mod stft;
