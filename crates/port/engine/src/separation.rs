@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use djsugar_separation::{spleeter, student};
+use djsugar_separation::spleeter;
 
 use crate::dsp::Lr4;
 use crate::stems::{
@@ -141,166 +141,6 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
 }
 
 /// The track's channels, whole.
-/// Where this phone's NPU runtime and stems student are, once the app has them.
-static NPU: OnceLock<PathBuf> = OnceLock::new();
-
-/// Runs the stems student on the NPU, with what is in `dir`, from the next track on.
-pub fn set_npu(dir: PathBuf) {
-    // The NPU side finds its half of QNN here.
-    std::env::set_var("ADSP_LIBRARY_PATH", &dir);
-    let _ = NPU.set(dir);
-    // Loading it onto the NPU takes a while the first time; done now, the first track's stems start at once.
-    crate::note("stems: the student's parts are here");
-    std::thread::spawn(student);
-}
-
-/// The stems student on this phone's NPU, once its parts are on hand and it loaded; None elsewhere, or where the NPU
-/// refused it or failed it once (Spleeter then does every track).
-#[cfg(target_os = "android")]
-fn student() -> Option<Arc<Student>> {
-    use std::sync::atomic::Ordering::Relaxed;
-    /// None until the student is asked for with its parts on hand; then loading (Spleeter meanwhile), loaded or refused.
-    enum State {
-        Loading,
-        Ready(Arc<Student>),
-        Refused,
-    }
-    static NET: Mutex<Option<State>> = Mutex::new(None);
-    let lock = || NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    {
-        let mut net = lock();
-        match &*net {
-            Some(State::Ready(n)) if n.failed.load(Relaxed) => *net = Some(State::Refused),
-            Some(State::Ready(n)) => return Some(n.clone()),
-            Some(_) => return None,
-            None => {}
-        }
-        NPU.get().filter(|d| d.join("stems.onnx").is_file())?;
-        *net = Some(State::Loading);
-    }
-    // Loaded off the lock: a slow or stuck NPU holds back only itself, never a track's stems.
-    let dir = NPU.get()?.clone();
-    crate::note("stems: loading the student onto the NPU");
-    let began = std::time::Instant::now();
-    let opened = djsugar_asr::npu::Part::open(&dir, "stems.onnx");
-    let state = match opened {
-        Ok(part) => {
-            crate::note(&format!("stems: the student on the NPU, loaded in {} ms", began.elapsed().as_millis()));
-            State::Ready(Arc::new(Student { part, failed: false.into() }))
-        }
-        Err(e) => {
-            crate::note(&format!("stems: the NPU would not take the student: {e}"));
-            State::Refused
-        }
-    };
-    let ready = if let State::Ready(n) = &state { Some(n.clone()) } else { None };
-    *lock() = Some(state);
-    ready
-}
-
-struct Student {
-    #[cfg(target_os = "android")]
-    part: djsugar_asr::npu::Part,
-    /// Set once a piece failed: the track goes on with Spleeter, and so do the next.
-    failed: std::sync::atomic::AtomicBool,
-}
-
-impl student::Masks for Student {
-    #[cfg(target_os = "android")]
-    fn masks(&self, input: &[f32]) -> Option<Vec<f32>> {
-        let got = self.part.run(&[(&[1, 4, student::BINS, student::FRAMES], input)]);
-        if let Err(e) = &got {
-            crate::note(&format!("stems: the NPU failed a piece: {e}"));
-            self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        got.ok()
-    }
-
-    #[cfg(not(target_os = "android"))]
-    fn masks(&self, _: &[f32]) -> Option<Vec<f32>> {
-        None
-    }
-}
-
-/// Only phones have the NPU parts.
-#[cfg(not(target_os = "android"))]
-fn student() -> Option<Arc<Student>> {
-    None
-}
-
-/// The student on `model` (a track at `rate`, `len` frames long, brought to the model's rate) from the model's sample
-/// `from` on: `ready` has each of the track's chunks, with up to [`SPLIT_LEAD`] frames before it, back at `rate`.
-/// Resampling repeats every `period` frames, so each chunk is brought back from a whole period before, two to spare.
-fn student_at(
-    net: &impl student::Masks,
-    model: [&[f32]; 2],
-    rate: u32,
-    len: usize,
-    from: usize,
-    mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
-) -> bool {
-    let model_rate = djsugar_separation::SAMPLE_RATE;
-    let g = gcd(rate, model_rate);
-    let (pn, pm) = ((rate / g) as usize, (model_rate / g) as usize);
-    let model_len = model[0].len();
-    let chunks = len.div_ceil(CHUNK);
-    // For each of our chunks: where it starts with its lead, where that is brought back from, and the model's chunks.
-    let need: Vec<(usize, usize, usize, usize)> = (0..chunks)
-        .map(|k| {
-            let s = k * CHUNK - (k * CHUNK).min(SPLIT_LEAD);
-            let e = ((k + 1) * CHUNK).min(len);
-            let a0 = (s / pn).saturating_sub(2) * pn;
-            let m0 = a0 / pn * pm;
-            let m1 = ((e.div_ceil(pn) + 2) * pm).min(model_len);
-            (s, a0, m0, m1.max(m0 + 1))
-        })
-        .collect();
-    let mut have: std::collections::HashMap<usize, Vec<[Vec<f32>; 2]>> = std::collections::HashMap::new();
-    let mut sent = vec![false; chunks];
-    let mut failed = false;
-    let complete = student::separate_in_chunks(net, model, from, CHUNK, 0, |j, parts| {
-        have.insert(j, parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect());
-        for k in 0..chunks {
-            let (s, a0, m0, m1) = need[k];
-            if sent[k] || !(m0 / CHUNK..=(m1 - 1) / CHUNK).all(|j| have.contains_key(&j)) {
-                continue;
-            }
-            sent[k] = true;
-            let e = ((k + 1) * CHUNK).min(len);
-            let back: Option<Vec<[Vec<f32>; 2]>> = (0..spleeter::STEMS.len())
-                .map(|stem| {
-                    let one = |c: usize| -> Option<Vec<f32>> {
-                        let seg: Vec<f32> = (m0..m1).map(|i| have[&(i / CHUNK)][stem][c][i % CHUNK]).collect();
-                        let mut y = djsugar_separation::resample(&seg, model_rate, rate).ok()?;
-                        y.resize(e - a0, 0.0);
-                        Some(y.split_off(s - a0))
-                    };
-                    Some([one(0)?, one(1)?])
-                })
-                .collect();
-            let Some(back) = back else {
-                failed = true;
-                return false;
-            };
-            if !ready(k, back.iter().map(|[l, r]| [&l[..], &r[..]]).collect()) {
-                return false;
-            }
-        }
-        // A chunk of the model's goes once every one of ours over it is back.
-        have.retain(|&j, _| (0..chunks).any(|k| !sent[k] && need[k].2 / CHUNK <= j && j <= (need[k].3 - 1) / CHUNK));
-        true
-    });
-    complete && !failed && sent.iter().all(|&s| s)
-}
-
-fn gcd(a: u32, b: u32) -> u32 {
-    if b == 0 {
-        a
-    } else {
-        gcd(b, a % b)
-    }
-}
-
 pub(crate) fn channels(audio: &Audio) -> [Vec<f32>; 2] {
     let mut l = Vec::with_capacity(audio.len());
     let mut r = Vec::with_capacity(audio.len());
@@ -319,12 +159,11 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         return Ok(());
     }
     let net = spleeter_net()?;
-    // Between pieces a warm device gets half its cores, a hot one one core. On a phone each piece waits its turn
-    // behind a song's beats and words and takes one core while a song plays; the student on the NPU waits for none.
-    let npu = student();
+    // Between pieces, a device growing warm gets the separation down to half its cores, and a hot one to one core
+    // until it cools.
+    // On a phone each piece waits its turn behind a song's beats and words, and takes one core while a song plays.
     let mine = crate::background::Work::Stems;
-    let take = || if npu.is_some() { None } else { crate::background::turn(mine) };
-    let turn = std::cell::RefCell::new(take());
+    let turn = std::cell::RefCell::new(crate::background::turn(mine));
     let keep_going = || {
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
         let phone = cfg!(target_os = "android") && crate::background::playing();
@@ -338,7 +177,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
             return false;
         }
         drop(turn.take());
-        turn.replace(take());
+        turn.replace(crate::background::turn(mine));
         keep_going()
     };
     let rate = audio.sample_rate;
@@ -373,47 +212,14 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         }
         out.into_boxed_slice()
     };
-    let began = std::time::Instant::now();
-    // When the first chunk (where the track plays) was had: how long a stem knob waits after a load.
-    let first = std::cell::Cell::new(None);
-    let fill = |k: usize, f: Box<[StemFrame]>| {
-        if first.get().is_none() {
-            first.set(Some(began.elapsed()));
-        }
-        stems.fill(k, f);
-    };
-    let took = |by: &str| {
-        crate::note(&format!(
-            "stems: {by}, the first chunk in {} ms, {:.1} s for {:.0} s of sound",
-            first.get().unwrap_or_default().as_millis(),
-            began.elapsed().as_secs_f32(),
-            audio.len() as f32 / rate as f32
-        ))
-    };
     if rate == model_rate {
-        // On the NPU the student takes its pieces in a few milliseconds each, leaving the cores to the rest.
-        if let Some(net) = npu.clone() {
-            let complete = student::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
-                let lead = (k * CHUNK).min(SPLIT_LEAD);
-                fill(k, frames(&parts, lead));
-                keep_going()
-            });
-            if complete {
-                stems.finish();
-                took("the student on the NPU");
-            }
-            if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
-                return Ok(());
-            }
-        }
         let complete = spleeter::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
             let lead = (k * CHUNK).min(SPLIT_LEAD);
-            fill(k, frames(&parts, lead));
+            stems.fill(k, frames(&parts, lead));
             keep_going()
         });
         if complete {
             stems.finish();
-            took("Spleeter");
         }
         return Ok(());
     }
@@ -422,20 +228,6 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let resample = |x: &[f32], from_rate, to_rate| djsugar_separation::resample(x, from_rate, to_rate);
     let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
     let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
-    // The student where it is, each chunk of ours brought back as soon as the pieces under it are done.
-    if let Some(net) = npu.clone() {
-        let complete = student_at(&*net, [&l, &r], rate, audio.len(), from, |k, parts| {
-            fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
-            keep_going()
-        });
-        if complete {
-            stems.finish();
-            took(&format!("the student on the NPU at {model_rate} Hz from {rate} Hz"));
-        }
-        if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(());
-        }
-    }
     let separated = spleeter::separate(&*net, [&l, &r], from, |_, _| {});
     if !keep_going() {
         return Ok(());
@@ -456,10 +248,9 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         let lead = start.min(SPLIT_LEAD);
         let parts: Vec<[&[f32]; 2]> =
             back.iter().map(|[sl, sr]| [&sl[start - lead..end], &sr[start - lead..end]]).collect();
-        fill(k, frames(&parts, lead));
+        stems.fill(k, frames(&parts, lead));
     }
     stems.finish();
-    took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
     Ok(())
 }
 
@@ -540,53 +331,5 @@ mod tests {
             let want = ["drums", "bass", "other", "vocals"][ours];
             assert_eq!(name, want);
         }
-    }
-}
-
-#[cfg(test)]
-mod student_at_tests {
-    use super::*;
-
-    /// All of the mix to the network's vocals (its last stem), none to the rest.
-    struct Vocals;
-
-    impl student::Masks for Vocals {
-        fn masks(&self, input: &[f32]) -> Option<Vec<f32>> {
-            let plane = student::BINS * student::FRAMES;
-            let mut m = vec![0.0; student::OUTPUT];
-            for c in 0..2 {
-                m[((3 * 2 + c) * 2) * plane..][..plane].iter_mut().for_each(|v| *v = 1.0);
-            }
-            assert_eq!(input.len(), student::INPUT);
-            Some(m)
-        }
-    }
-
-    #[test]
-    fn chunks_brought_back_match_the_whole_track_brought_back() {
-        let (rate, model_rate) = (48_000, djsugar_separation::SAMPLE_RATE);
-        let len = 5 * CHUNK + 12_345;
-        let native: Vec<f32> =
-            (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5 + (i as f32 * 0.0021).sin() * 0.3).collect();
-        let model = djsugar_separation::resample(&native, rate, model_rate).unwrap();
-        let mut whole: Vec<[Vec<f32>; 2]> = Vec::new();
-        assert!(student::separate_in_chunks(&Vocals, [&model, &model], 0, model.len(), 0, |_, parts| {
-            whole = parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect();
-            true
-        }));
-        let mut want = djsugar_separation::resample(&whole[0][0], model_rate, rate).unwrap();
-        want.resize(len, 0.0);
-        let mut got = vec![0.0f32; len];
-        let mut seen = 0;
-        let done = student_at(&Vocals, [&model, &model], rate, len, 3 * CHUNK, |k, parts| {
-            let lead = (k * CHUNK).min(SPLIT_LEAD);
-            got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
-            seen += 1;
-            true
-        });
-        assert!(done);
-        assert_eq!(seen, len.div_ceil(CHUNK));
-        let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(err < 1e-4, "{err}");
     }
 }
