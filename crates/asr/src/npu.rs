@@ -69,6 +69,20 @@ impl Part {
         let (_, all) = out[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
         Ok(all.to_vec())
     }
+
+    /// As [`Self::run`], every output in order.
+    pub fn run_all(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
+        let mut s = self.0.lock().map_err(|e| e.to_string())?;
+        let values = inputs
+            .iter()
+            .map(|(shape, data)| TensorRef::from_array_view((shape.to_vec(), *data)).map(Into::into))
+            .collect::<Result<Vec<ort::session::SessionInputValue<'_>>, _>>()
+            .map_err(|e| e.to_string())?;
+        let out = s.run(&values[..]).map_err(|e| e.to_string())?;
+        (0..out.len())
+            .map(|k| out[k].try_extract_tensor::<f32>().map(|(_, v)| v.to_vec()).map_err(|e| e.to_string()))
+            .collect()
+    }
 }
 
 /// ONNX Runtime from `dir`, once a process: QNN's libraries first, dependencies before what needs them, as QNN

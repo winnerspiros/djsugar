@@ -27,6 +27,7 @@ fn forget_retired() {
         let name = e.file_name();
         let name = name.to_string_lossy();
         if name.starts_with("scnet")
+            || name.starts_with("stems.")
             || name.starts_with("qwen3-asr")
             || name == "whisper-base-decoder.onnx"
             || name == "whisper-base-encoder.onnx"
@@ -81,15 +82,20 @@ pub fn npu() {
             let list = dir.join("list.txt");
             sugar_net::http::download(&format!("{NPU}/npu-{v}.txt"), &[], &list, None, 1, &|_, _| true)
                 .map_err(|e| e.to_string())?;
-            // The runtime (tens of megabytes) comes before the aligner's gigabyte.
+            // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's gigabyte, and run as
+            // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
             let aligner = |l: &&str| l.starts_with("audio") || l.starts_with("text");
             let mut lines: Vec<&str> = listed.lines().filter(|l| !aligner(l)).collect();
+            let small = lines.len();
             lines.extend(listed.lines().filter(aligner));
-            for line in lines {
+            for (k, line) in lines.into_iter().enumerate() {
+                if k == small {
+                    djsugar_engine::separation::set_npu(dir.clone());
+                }
                 let [name, size, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
                 // Parts of models the app no longer runs stay listed in the release; they are not fetched.
-                if name.starts_with("scnet") || name.starts_with("stems") {
+                if name.starts_with("scnet") || name.starts_with("stems.") {
                     let _ = std::fs::remove_file(dir.join(name));
                     continue;
                 }

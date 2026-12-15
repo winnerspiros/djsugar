@@ -123,6 +123,134 @@ impl Transform {
     }
 }
 
+/// HTDemucs's network on one piece of [`SEGMENT`] frames: the mix (`[2][SEGMENT]`) and its [`Transform::spectrum`]
+/// to the stems' spectra and waveforms, as [`Transform::stems`] takes them. None where it failed.
+pub trait Network {
+    fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)>;
+}
+
+/// Pieces start this far apart: a quarter of each overlaps the next, as Demucs splits a track.
+const STRIDE: usize = SEGMENT * 3 / 4;
+
+/// How much frame `i` of a piece counts where pieces overlap: a triangle, its edges least.
+fn weight(i: usize) -> f32 {
+    let half = SEGMENT / 2;
+    if i < half {
+        (i + 1) as f32 / half as f32
+    } else {
+        (SEGMENT - i) as f32 / half as f32
+    }
+}
+
+/// The stems of one piece of a track (zero-padded to [`SEGMENT`]), in [`crate::spleeter::STEMS`] order, `n` frames.
+fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2]) -> Option<Vec<[Vec<f32>; 2]>> {
+    let n = channels[0].len();
+    let mut mix = vec![0.0; 2 * SEGMENT];
+    mix[..n].copy_from_slice(channels[0]);
+    mix[SEGMENT..SEGMENT + n].copy_from_slice(channels[1]);
+    let spectrum = tf.spectrum([&mix[..SEGMENT], &mix[SEGMENT..]]);
+    let (spec, wave) = net.run(&mix, &spectrum)?;
+    if spec.len() != 16 * BINS * Transform::steps(SEGMENT) || wave.len() != 8 * SEGMENT {
+        return None;
+    }
+    let mut stems = tf.stems(&spec, &wave, SEGMENT);
+    // "Other" is what the rest leave: the stems add up to the mix exactly, its highs above the model's included.
+    for c in 0..2 {
+        for i in 0..n {
+            stems[2][c][i] = channels[c][i] - stems[0][c][i] - stems[1][c][i] - stems[3][c][i];
+        }
+    }
+    // Ours are drums, bass, other, vocals; Spleeter's order puts vocals first.
+    Some(
+        [3, 0, 1, 2]
+            .map(|s| {
+                std::mem::take(&mut stems[s]).map(|mut c| {
+                    c.truncate(n);
+                    c
+                })
+            })
+            .into(),
+    )
+}
+
+/// Separates a stereo track at 44.1 kHz in pieces from frame `from` on (then back to the start), as
+/// [`crate::spleeter::separate_in_chunks`] does: `ready` has each `chunk` of the stems, with up to `lead` frames
+/// before it, once every piece over it is done. False if `ready` stopped it or the network failed.
+pub fn separate_in_chunks(
+    net: &impl Network,
+    channels: [&[f32]; 2],
+    from: usize,
+    chunk: usize,
+    lead: usize,
+    mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
+) -> bool {
+    let len = channels[0].len();
+    if len == 0 {
+        return true;
+    }
+    let tf = Transform::new();
+    let pieces = len.saturating_sub(SEGMENT - STRIDE).div_ceil(STRIDE).max(1);
+    let first = (from / STRIDE).min(pieces - 1);
+    let span = |p: usize| (p * STRIDE, (p * STRIDE + SEGMENT).min(len));
+    let overlaps = |p: usize, (a, b): (usize, usize)| {
+        let (s, e) = span(p);
+        s < b && e > a
+    };
+    let chunks = len.div_ceil(chunk);
+    let range = |k: usize| (k * chunk, ((k + 1) * chunk).min(len));
+    let mut local: Vec<Option<Vec<[Vec<f32>; 2]>>> = (0..pieces).map(|_| None).collect();
+    let mut finished = vec![false; pieces];
+    let mut sent = vec![false; chunks];
+    for p in (first..pieces).chain((0..first).rev()) {
+        let (s, e) = span(p);
+        let Some(stems) = piece(net, &tf, [&channels[0][s..e], &channels[1][s..e]]) else { return false };
+        local[p] = Some(stems);
+        finished[p] = true;
+        for (k, sent) in sent.iter_mut().enumerate() {
+            let (a, b) = range(k);
+            if *sent || !(0..pieces).filter(|&q| overlaps(q, (a, b))).all(|q| finished[q]) {
+                continue;
+            }
+            *sent = true;
+            let a = a.saturating_sub(lead);
+            let mut parts: Vec<[Vec<f32>; 2]> =
+                (0..SOURCES.len()).map(|_| [vec![0.0; b - a], vec![0.0; b - a]]).collect();
+            let mut weights = vec![0.0f32; b - a];
+            for (q, l) in local.iter().enumerate() {
+                let Some(l) = l else { continue };
+                let (qs, qe) = span(q);
+                let (lo, hi) = (a.max(qs), b.min(qe));
+                for i in lo..hi.max(lo) {
+                    let w = weight(i - qs);
+                    weights[i - a] += w;
+                    for (part, stem) in parts.iter_mut().zip(l) {
+                        for (dst, src) in part.iter_mut().zip(stem) {
+                            dst[i - a] += w * src[i - qs];
+                        }
+                    }
+                }
+            }
+            for part in &mut parts {
+                for ch in part.iter_mut() {
+                    for (d, w) in ch.iter_mut().zip(&weights) {
+                        *d /= w.max(1e-8);
+                    }
+                }
+            }
+            let view = parts.iter().map(|[l, r]| [&l[..], &r[..]]).collect();
+            if !ready(k, view) {
+                return false;
+            }
+        }
+        for (q, l) in local.iter_mut().enumerate() {
+            if l.is_some() && (0..chunks).all(|k| sent[k] || !overlaps(q, range(k))) {
+                *l = None;
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +287,41 @@ mod tests {
         let out_db = snr(&read(&dir, "full"), &ours);
         println!("spectrum {in_db:.1} dB, stems {out_db:.1} dB over the difference");
         assert!(in_db > 80.0 && out_db > 80.0);
+    }
+
+    /// Gives all of the mix to the vocals, by the waveform branch alone.
+    struct Vocals;
+
+    impl Network for Vocals {
+        fn run(&self, mix: &[f32], _: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
+            let mut wave = vec![0.0; 8 * SEGMENT];
+            wave[6 * SEGMENT..].copy_from_slice(mix);
+            Some((vec![0.0; 16 * BINS * Transform::steps(SEGMENT)], wave))
+        }
+    }
+
+    #[test]
+    fn chunks_from_anywhere_put_the_track_back_together() {
+        let len = 2 * SEGMENT + 12_345;
+        let l: Vec<f32> = (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5).collect();
+        let r: Vec<f32> = (0..len).map(|i| (i as f32 * 0.0021).sin() * 0.3).collect();
+        let chunk = 40_000;
+        let mut got = vec![[vec![0.0f32; len], vec![0.0f32; len]]; 4];
+        let mut seen = vec![false; len.div_ceil(chunk)];
+        assert!(separate_in_chunks(&Vocals, [&l, &r], SEGMENT, chunk, 100, |k, parts| {
+            let lead = (k * chunk).min(100);
+            for (g, p) in got.iter_mut().zip(&parts) {
+                for c in 0..2 {
+                    g[c][k * chunk..k * chunk + p[c].len() - lead].copy_from_slice(&p[c][lead..]);
+                }
+            }
+            seen[k] = true;
+            true
+        }));
+        assert!(seen.iter().all(|&s| s));
+        let worst = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        // Vocals come first in Spleeter's order; "other" is what is left, nothing here.
+        assert!(worst(&got[0][0], &l) < 1e-5 && worst(&got[0][1], &r) < 1e-5);
+        assert!(worst(&got[3][0], &vec![0.0; len]) < 1e-5);
     }
 }
