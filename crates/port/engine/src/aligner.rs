@@ -202,6 +202,12 @@ pub fn on_npu() -> bool {
     cfg!(target_os = "android") && NPU.get().is_some()
 }
 
+/// Where this phone's NPU parts are, once the app has them.
+#[cfg(target_os = "android")]
+pub(crate) fn npu_dir() -> Option<&'static std::path::Path> {
+    NPU.get().map(std::path::PathBuf::as_path)
+}
+
 /// Runs the aligner on the NPU, with what is in `dir`, from the next time it loads.
 pub fn set_npu(dir: std::path::PathBuf) {
     // The NPU side finds its half of QNN here.

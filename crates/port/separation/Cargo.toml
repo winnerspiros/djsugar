@@ -1,6 +1,6 @@
 [package]
 name = "djsugar-separation"
-description = "Stem separation in-process: Spleeter on the CPU, for instant stems and for where a track is sung"
+description = "Stem separation in-process: Spleeter on the CPU, the stems student on an NPU"
 version.workspace = true
 edition = "2021"
 publish = false

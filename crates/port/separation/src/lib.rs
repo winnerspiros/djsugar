@@ -4,6 +4,7 @@
 pub mod resample;
 pub mod spleeter;
 pub mod stft;
+pub mod student;
 
 /// The sample rate the model was trained at.
 pub const SAMPLE_RATE: u32 = 44_100;

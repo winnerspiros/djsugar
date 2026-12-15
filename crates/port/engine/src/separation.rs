@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use djsugar_separation::spleeter;
+use djsugar_separation::{spleeter, student};
 
 use crate::dsp::Lr4;
 use crate::stems::{
@@ -137,6 +137,59 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
 }
 
 /// The track's channels, whole.
+/// The stems student on this phone's NPU, once its parts are on hand and it loaded; None elsewhere, or where the NPU
+/// refused it or failed it once (Spleeter then does every track).
+#[cfg(target_os = "android")]
+fn student() -> Option<Arc<Student>> {
+    static NET: Mutex<Option<Result<Arc<Student>, ()>>> = Mutex::new(None);
+    let mut net = NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(Ok(n)) = &*net {
+        if n.failed.load(std::sync::atomic::Ordering::Relaxed) {
+            *net = Some(Err(()));
+        }
+    }
+    if net.is_none() {
+        let dir = crate::aligner::npu_dir().filter(|d| d.join("stems.onnx").is_file())?;
+        let opened = djsugar_asr::npu::Part::open(dir, "stems.onnx");
+        crate::note(&match &opened {
+            Ok(_) => "stems: the student on the NPU".to_owned(),
+            Err(e) => format!("stems: the NPU would not take the student: {e}"),
+        });
+        *net = Some(opened.map(|part| Arc::new(Student { part, failed: false.into() })).map_err(|_| ()));
+    }
+    net.as_ref()?.as_ref().ok().cloned()
+}
+
+struct Student {
+    #[cfg(target_os = "android")]
+    part: djsugar_asr::npu::Part,
+    /// Set once a piece failed: the track goes on with Spleeter, and so do the next.
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl student::Masks for Student {
+    #[cfg(target_os = "android")]
+    fn masks(&self, input: &[f32]) -> Option<Vec<f32>> {
+        let got = self.part.run(&[(&[1, 4, student::BINS, student::FRAMES], input)]);
+        if let Err(e) = &got {
+            crate::note(&format!("stems: the NPU failed a piece: {e}"));
+            self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        got.ok()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn masks(&self, _: &[f32]) -> Option<Vec<f32>> {
+        None
+    }
+}
+
+/// Only phones have the NPU parts.
+#[cfg(not(target_os = "android"))]
+fn student() -> Option<Arc<Student>> {
+    None
+}
+
 pub(crate) fn channels(audio: &Audio) -> [Vec<f32>; 2] {
     let mut l = Vec::with_capacity(audio.len());
     let mut r = Vec::with_capacity(audio.len());
@@ -209,6 +262,20 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         out.into_boxed_slice()
     };
     if rate == model_rate {
+        // On the NPU the student takes its pieces in a few milliseconds each, leaving the cores to the rest.
+        if let Some(net) = student() {
+            let complete = student::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
+                let lead = (k * CHUNK).min(SPLIT_LEAD);
+                stems.fill(k, frames(&parts, lead));
+                keep_going()
+            });
+            if complete {
+                stems.finish();
+            }
+            if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+        }
         let complete = spleeter::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
             let lead = (k * CHUNK).min(SPLIT_LEAD);
             stems.fill(k, frames(&parts, lead));
