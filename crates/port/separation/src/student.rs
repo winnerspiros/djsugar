@@ -1,7 +1,6 @@
-//! The stems student: a small network taught by a large separator, run on a Snapdragon NPU. It takes a 3 s piece of
-//! the mix's spectrum (PyTorch's centred STFT: periodic Hann, 4096 samples, hop 1024) and gives each stem's complex
-//! mask; pieces overlap by a quarter and are joined with a triangular cross-fade. The network itself is run by the
-//! caller ([`Masks`]), so this crate stays free of any runtime.
+//! The stems student: a small network taught by a large separator, run on a Snapdragon NPU by the caller ([`Masks`]).
+//! A 3 s piece of the mix's spectrum (PyTorch's centred STFT: periodic Hann, 4096, hop 1024) in, each stem's complex
+//! mask out; pieces overlap by a quarter, joined with a triangular cross-fade.
 
 use std::sync::Arc;
 
