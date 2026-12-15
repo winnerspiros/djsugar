@@ -75,6 +75,7 @@ pub fn npu() {
     std::thread::spawn(|| {
         let got = (|| -> Result<std::path::PathBuf, String> {
             let v = hexagon().ok_or("no NPU parts for this chip")?;
+            crate::log::note(&format!("the NPU: getting the parts for Hexagon {v}"));
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join(format!("npu-{v}"));
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let list = dir.join("list.txt");
@@ -103,6 +104,7 @@ pub fn npu() {
                 }
                 let part = to.with_extension("part");
                 set_getting(Some(("the NPU", 0, 0)));
+                let began = std::time::Instant::now();
                 let got = sugar_net::http::download(&format!("{NPU}/npu-{v}-{name}"), &[], &part, None, 4, &|d, a| {
                     set_getting(Some(("the NPU", d, a)));
                     true
@@ -114,6 +116,7 @@ pub fn npu() {
                     return Err(format!("{name} came damaged"));
                 }
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+                crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
                 // What was compiled from the part it replaces is not of it.
                 let _ = std::fs::remove_file(dir.join(format!("{name}.ctx")));
             }
