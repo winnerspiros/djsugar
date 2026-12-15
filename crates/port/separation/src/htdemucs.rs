@@ -173,9 +173,8 @@ fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2]) -> Option<Ve
     )
 }
 
-/// Separates a stereo track at 44.1 kHz, `len` frames read through `read(start, end)`, in pieces laid from frame
-/// `from`: the piece there first, then the one before it (which overlaps its start), then on to the end and back to
-/// the start. `ready` has each `chunk` of the stems, with up to `lead` frames before it, once every piece over it is
+/// Separates a 44.1 kHz stereo track (`len` frames, got by `read(start, end)`) in pieces from frame `from`: that one,
+/// the one before, then on and back. `ready` has each `chunk` of stems, `lead` frames before it, once its pieces are
 /// done. False if `ready` stopped it or the network failed.
 pub fn separate_in_chunks(
     net: &impl Network,

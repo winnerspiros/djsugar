@@ -2669,7 +2669,8 @@ fn station(p: &mut Painter, s: &mut State, r: Rect) {
 pub(crate) fn xy_window(p: &mut Painter, s: &mut State, r: Rect) {
     const VIOLET: u32 = rgb(0xb04cff);
     let st = s.station;
-    let gw = (r.w * 0.36).min(170.0);
+    // The scenes get room for their whole names first.
+    let gw = (r.w * 0.45).min(300.0);
     let (bw, bh) = ((gw - 3.0 * 4.0) / 4.0, (r.h - 3.0 * 4.0) / 4.0);
     for (i, sc) in Scene::ALL.iter().enumerate() {
         let (c, rr) = ((i % 4) as f32, (i / 4) as f32);
@@ -2684,7 +2685,8 @@ pub(crate) fn xy_window(p: &mut Painter, s: &mut State, r: Rect) {
         let on = st.scene == *sc;
         theme::control(p, b, 6.0, on, s.pressed(Target::Scene(i)), colour);
         let name = sc.name();
-        let px = if p.text_width(Style::new(9.0, Weight::Semibold, TEXT), name) > b.w - 4.0 { 7.5 } else { 9.0 };
+        let fits = |px: f32| p.text_width(Style::new(px, Weight::Semibold, TEXT), name) <= b.w - 6.0;
+        let px = [12.0, 11.0, 10.0, 9.0, 8.0].into_iter().find(|&px| fits(px)).unwrap_or(7.5);
         theme::centred(p, b, Style::new(px, Weight::Semibold, if on { colour } else { GREY }), name);
         hit(s, b, Target::Scene(i));
     }

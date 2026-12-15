@@ -1,5 +1,5 @@
-//! Windows floating over the decks, opened by holding a button: XY pad (FX tab), microphone, pad studio (sampler
-//! tab). Dragged by the title bar, closed by the cross; they stay open while the rest is played. Settings are the
+//! Windows floating over the decks, opened by holding a button: XY pad, microphone, pad studio. Moved by the title
+//! bar, sized by the corner grip, a little see-through; they stay open while the rest is played. Settings are the
 //! engine's controls read back each frame, so a controller turning them shows here too.
 
 use djsugar_engine::pad_seq::{FIRST_SLOT, GROUP as SEQ, PADS};
@@ -46,17 +46,18 @@ impl Win {
     /// The size it would like; a small screen gets what fits.
     fn size(self) -> (f32, f32) {
         match self {
-            Win::Xy => (440.0, 300.0),
-            Win::Mic => (330.0, 470.0),
-            Win::Pads => (540.0, 400.0),
+            Win::Xy => (560.0, 380.0),
+            Win::Mic => (380.0, 540.0),
+            Win::Pads => (640.0, 470.0),
         }
     }
 }
 
-/// The open windows, the last on top, each with its top left corner.
+/// The open windows, the last on top, each with its top left corner; and each one's size, once it was sized.
 #[derive(Default)]
 pub struct Wins {
     open: Vec<(Win, (f32, f32))>,
+    sizes: Vec<(Win, (f32, f32))>,
 }
 
 impl Wins {
@@ -69,7 +70,7 @@ impl Wins {
         if self.shown(w) {
             return self.raise(w);
         }
-        let (ww, _) = w.size();
+        let (ww, _) = self.size(w);
         self.open.push((w, (near.0 - ww * 0.5, near.1 + 24.0)));
     }
 
@@ -87,6 +88,20 @@ impl Wins {
             let o = self.open.remove(i);
             self.open.push(o);
         }
+    }
+
+    /// Its size: as the user left it, or the one it would like.
+    pub fn size(&self, w: Win) -> (f32, f32) {
+        self.sizes.iter().find(|o| o.0 == w).map_or(w.size(), |o| o.1)
+    }
+
+    /// Sizes `w` by a drag of its corner, from about half its own size to the screen.
+    pub fn grow(&mut self, w: Win, (dx, dy): (f32, f32)) {
+        let (ww, wh) = self.size(w);
+        let (bw, bh) = w.size();
+        let to = ((ww + dx).clamp(bw * 0.6, 4000.0), (wh + dy).clamp(bh * 0.6, 4000.0));
+        self.sizes.retain(|o| o.0 != w);
+        self.sizes.push((w, to));
     }
 
     pub fn nudge(&mut self, w: Win, (dx, dy): (f32, f32)) {
@@ -162,7 +177,7 @@ pub const KIT: [&str; PADS] = [
 pub fn windows(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let open: Vec<(Win, (f32, f32))> = s.wins.open.clone();
     for (win, (x, y)) in open {
-        let (ww, wh) = win.size();
+        let (ww, wh) = s.wins.size(win);
         let (ww, wh) = (ww.min(w - 12.0), wh.min(h - 12.0));
         // Kept on screen, at least its title bar.
         let (x, y) = (x.clamp(6.0, (w - ww - 6.0).max(6.0)), y.clamp(6.0, (h - wh - 6.0).max(6.0)));
@@ -171,7 +186,10 @@ pub fn windows(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         }
         let r = Rect::new(x, y, ww, wh);
         p.layer();
-        theme::card(p, r, win.tint());
+        // A little see-through: what plays behind shows, faintly.
+        p.glow(r.x, r.y + 8.0, r.w, r.h, 14.0, 24.0, fade(rgb(0x000000), 0x70));
+        p.outlined(r.x, r.y, r.w, r.h, 14.0, fade(theme::PANEL, 0xf5), 1.0, BORDER);
+        p.rect(r.x + 14.0, r.y, r.w - 28.0, 2.0, 1.0, win.tint());
         // The whole card takes touches, so nothing under it is played through it.
         hit(s, r, Target::Win(win));
         let bar = Rect::new(r.x, r.y, r.w - TITLE - 6.0, TITLE + 4.0);
@@ -194,6 +212,15 @@ pub fn windows(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             Win::Mic => mic(p, s, body),
             Win::Pads => studio(p, s, body),
         }
+        // The corner grip, over the body: three short strokes.
+        let g = 22.0;
+        let grip = Rect::new(r.x + r.w - g, r.y + r.h - g, g, g);
+        let c = if s.pressed(Target::WinSize(win)) { win.tint() } else { FAINT };
+        for k in 1..4 {
+            let o = k as f32 * 5.0;
+            p.line((grip.x + g - 4.0 - o, grip.y + g - 4.0), (grip.x + g - 4.0, grip.y + g - 4.0 - o), 1.5, c);
+        }
+        hit(s, grip, Target::WinSize(win));
     }
 }
 

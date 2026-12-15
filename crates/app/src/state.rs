@@ -373,6 +373,8 @@ pub enum Target {
     Win(crate::float::Win),
     WinMove(crate::float::Win),
     WinClose(crate::float::Win),
+    /// A window's corner grip, which sizes it.
+    WinSize(crate::float::Win),
     /// The mic button: a tap turns the mic on or off, holding opens its window.
     Mic,
     Slide(crate::float::Slide),
@@ -7403,7 +7405,7 @@ impl State {
         use djsugar_engine::pad_seq::GROUP as SEQ;
         let mic_fx = |slot: u8| djsugar_engine::effect_group(djsugar_engine::MIC_FX_UNIT, usize::from(slot));
         match t {
-            Target::Win(w) | Target::WinMove(w) => self.wins.raise(w),
+            Target::Win(w) | Target::WinMove(w) | Target::WinSize(w) => self.wins.raise(w),
             Target::WinClose(w) => self.wins.close(w),
             Target::Mic => {
                 let on = self.ctl("[Microphone]", "talkover") < 0.5;
@@ -7523,6 +7525,7 @@ impl State {
         use djsugar_engine::pad_seq::GROUP as SEQ;
         match t {
             Target::WinMove(w) => self.wins.nudge(w, delta),
+            Target::WinSize(w) => self.wins.grow(w, delta),
             Target::Slide(k) => {
                 let Some(r) = self.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect) else { return true };
                 let v = slide_at(r, x);
@@ -7856,6 +7859,33 @@ mod tests {
                 assert_eq!(l.last().unwrap().0, key);
             }
         }
+    }
+
+    #[test]
+    fn a_window_sized_by_its_corner_grows_and_keeps_its_size() {
+        use super::*;
+        use crate::float::Win;
+        let (mut s, mut p) = side_open(0);
+        s.side_panel = false;
+        s.wins.open(Win::Xy, (900.0, 200.0));
+        wide(&mut s, &mut p);
+        let card = |s: &State| s.hits.iter().find(|h| h.target == Target::Win(Win::Xy)).unwrap().rect;
+        let before = card(&s);
+        let (x, y) = middle(&s, Target::WinSize(Win::Xy));
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x + 40.0, y + 30.0);
+        s.pointer_move(1, x + 120.0, y + 90.0);
+        s.pointer_up(1, y + 90.0);
+        wide(&mut s, &mut p);
+        let after = card(&s);
+        assert!(
+            (after.w - before.w - 120.0).abs() < 1.0 && (after.h - before.h - 90.0).abs() < 1.0,
+            "{before:?} {after:?}"
+        );
+        s.wins.close(Win::Xy);
+        s.wins.open(Win::Xy, (900.0, 200.0));
+        wide(&mut s, &mut p);
+        assert!((card(&s).w - after.w).abs() < 1.0, "the size outlives closing");
     }
 
     fn middle(s: &super::State, t: super::Target) -> (f32, f32) {
