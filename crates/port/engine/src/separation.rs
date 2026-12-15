@@ -271,6 +271,14 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         }
         out.into_boxed_slice()
     };
+    let began = std::time::Instant::now();
+    let took = |by: &str| {
+        crate::note(&format!(
+            "stems: {by}, {:.1} s for {:.0} s of sound",
+            began.elapsed().as_secs_f32(),
+            audio.len() as f32 / rate as f32
+        ))
+    };
     if rate == model_rate {
         // On the NPU the student takes its pieces in a few milliseconds each, leaving the cores to the rest.
         if let Some(net) = student() {
@@ -281,6 +289,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
             });
             if complete {
                 stems.finish();
+                took("the student on the NPU");
             }
             if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());
@@ -293,6 +302,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         });
         if complete {
             stems.finish();
+            took("Spleeter");
         }
         return Ok(());
     }
@@ -324,6 +334,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         stems.fill(k, frames(&parts, lead));
     }
     stems.finish();
+    took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
     Ok(())
 }
 
