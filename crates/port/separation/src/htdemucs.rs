@@ -12,6 +12,8 @@ pub const HOP: usize = NFFT / 4;
 pub const BINS: usize = NFFT / 2;
 /// Frames in a piece: 2.6 s, the longest the NPU takes.
 pub const SEGMENT: usize = 112 * HOP;
+/// Frames in the short piece the playhead's stems may come from first: a third of the time for half the audio.
+pub const SHORT: usize = SEGMENT / 2;
 pub const SOURCES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 /// The padding HTDemucs puts around a piece, so it splits into whole hops.
 const PAD: usize = HOP / 2 * 3;
@@ -123,10 +125,14 @@ impl Transform {
     }
 }
 
-/// HTDemucs's network on one piece of [`SEGMENT`] frames: the mix (`[2][SEGMENT]`) and its [`Transform::spectrum`]
-/// to the stems' spectra and waveforms, as [`Transform::stems`] takes them. None where it failed.
+/// HTDemucs's network on one piece of [`SEGMENT`] (or, where [`Network::short`], [`SHORT`]) frames: the mix
+/// (`[2][n]`) and its [`Transform::spectrum`] to the stems' spectra and waveforms, as [`Transform::stems`] takes them.
 pub trait Network {
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)>;
+    /// Whether it runs [`SHORT`] pieces too.
+    fn short(&self) -> bool {
+        false
+    }
 }
 
 /// Pieces start this far apart: a quarter of each overlaps the next, as Demucs splits a track.
@@ -142,18 +148,18 @@ fn weight(i: usize) -> f32 {
     }
 }
 
-/// The stems of one piece of a track (zero-padded to [`SEGMENT`]), in [`crate::spleeter::STEMS`] order, `n` frames.
-fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2]) -> Option<Vec<[Vec<f32>; 2]>> {
+/// The stems of one piece of a track (zero-padded to `seg`), in [`crate::spleeter::STEMS`] order, `n` frames.
+fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2], seg: usize) -> Option<Vec<[Vec<f32>; 2]>> {
     let n = channels[0].len();
-    let mut mix = vec![0.0; 2 * SEGMENT];
+    let mut mix = vec![0.0; 2 * seg];
     mix[..n].copy_from_slice(channels[0]);
-    mix[SEGMENT..SEGMENT + n].copy_from_slice(channels[1]);
-    let spectrum = tf.spectrum([&mix[..SEGMENT], &mix[SEGMENT..]]);
+    mix[seg..seg + n].copy_from_slice(channels[1]);
+    let spectrum = tf.spectrum([&mix[..seg], &mix[seg..]]);
     let (spec, wave) = net.run(&mix, &spectrum)?;
-    if spec.len() != 16 * BINS * Transform::steps(SEGMENT) || wave.len() != 8 * SEGMENT {
+    if spec.len() != 16 * BINS * Transform::steps(seg) || wave.len() != 8 * seg {
         return None;
     }
-    let mut stems = tf.stems(&spec, &wave, SEGMENT);
+    let mut stems = tf.stems(&spec, &wave, seg);
     // "Other" is what the rest leave: the stems add up to the mix exactly, its highs above the model's included.
     for c in 0..2 {
         for i in 0..n {
@@ -206,6 +212,25 @@ pub fn separate_in_chunks(
     let mut local: Vec<Option<Vec<[Vec<f32>; 2]>>> = (0..pieces).map(|_| None).collect();
     let mut finished = vec![false; pieces];
     let mut sent = vec![false; chunks];
+    // A short piece first, from the playhead's chunk with its lead: those chunks need wait for no long one.
+    if net.short() {
+        let s = (from / chunk * chunk).saturating_sub(lead);
+        let e = (s + SHORT).min(len);
+        let [l, r] = read(s, e);
+        let Some(stems) = piece(net, &tf, [&l, &r], SHORT) else { return false };
+        for (k, sent) in sent.iter_mut().enumerate() {
+            let (a, b) = range(k);
+            let a = a.saturating_sub(lead);
+            if a < s || b > e {
+                continue;
+            }
+            *sent = true;
+            let view = stems.iter().map(|[l, r]| [&l[a - s..b - s], &r[a - s..b - s]]).collect();
+            if !ready(k, view) {
+                return false;
+            }
+        }
+    }
     let here = before.min(pieces - 1);
     let order = std::iter::once(here)
         .chain(here.checked_sub(1))
@@ -218,7 +243,7 @@ pub fn separate_in_chunks(
         let skip = (-start(p)).max(0) as usize;
         let pad = |x: Vec<f32>| if skip == 0 { x } else { std::iter::repeat_n(0.0, skip).chain(x).collect() };
         let (l, r) = (pad(l), pad(r));
-        let Some(mut stems) = piece(net, &tf, [&l, &r]) else { return false };
+        let Some(mut stems) = piece(net, &tf, [&l, &r], SEGMENT) else { return false };
         for stem in &mut stems {
             for c in stem.iter_mut() {
                 c.drain(..skip);
@@ -315,22 +340,42 @@ mod tests {
 
     impl Network for Vocals {
         fn run(&self, mix: &[f32], _: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
-            let mut wave = vec![0.0; 8 * SEGMENT];
-            wave[6 * SEGMENT..].copy_from_slice(mix);
-            Some((vec![0.0; 16 * BINS * Transform::steps(SEGMENT)], wave))
+            let n = mix.len() / 2;
+            let mut wave = vec![0.0; 8 * n];
+            wave[6 * n..].copy_from_slice(mix);
+            Some((vec![0.0; 16 * BINS * Transform::steps(n)], wave))
+        }
+    }
+
+    /// The same, short pieces first.
+    struct Short;
+
+    impl Network for Short {
+        fn run(&self, mix: &[f32], s: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
+            Vocals.run(mix, s)
+        }
+
+        fn short(&self) -> bool {
+            true
         }
     }
 
     #[test]
     fn chunks_from_anywhere_put_the_track_back_together() {
+        together(&Vocals);
+        together(&Short);
+    }
+
+    fn together(net: &impl Network) {
         let len = 2 * SEGMENT + 12_345;
         let l: Vec<f32> = (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5).collect();
         let r: Vec<f32> = (0..len).map(|i| (i as f32 * 0.0021).sin() * 0.3).collect();
         let chunk = 40_000;
         let mut got = vec![[vec![0.0f32; len], vec![0.0f32; len]]; 4];
         let mut seen = vec![false; len.div_ceil(chunk)];
+        let mut first = None;
         assert!(separate_in_chunks(
-            &Vocals,
+            net,
             len,
             |s, e| [l[s..e].to_vec(), r[s..e].to_vec()],
             SEGMENT + 777,
@@ -344,10 +389,14 @@ mod tests {
                     }
                 }
                 seen[k] = true;
+                first.get_or_insert(k);
                 true
             }
         ));
         assert!(seen.iter().all(|&s| s));
+        if net.short() {
+            assert_eq!(first, Some((SEGMENT + 777) / chunk), "the playhead's chunk first");
+        }
         let worst = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
         // Vocals come first in Spleeter's order; "other" is what is left, nothing here.
         assert!(worst(&got[0][0], &l) < 1e-5 && worst(&got[0][1], &r) < 1e-5);

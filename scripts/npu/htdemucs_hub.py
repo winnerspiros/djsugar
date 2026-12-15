@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from npu_hub_common import every_npu, keep  # noqa: E402
 
 OUT, SONGS = sys.argv[1], sys.argv[2:]
-SEG = 114688  # 2.6 s: whole model fits the NPU (7.8 s does not)
+SEG = int(os.environ.get("SEG", 114688))  # 2.6 s: whole model fits the NPU (7.8 s does not)
 RATE = 44100
 
 
@@ -197,9 +197,9 @@ for d, c in jobs:
             snrs.append(10 * np.log10(np.sum(w**2) / max(np.sum((g - w) ** 2), 1e-20)))
         prof = hub.submit_profile_job(target, device=d, name=f"time {label}").download_profile()
         ms = prof["execution_summary"]["estimated_inference_time"] / 1000
-        print(f"RESULT {label}: {ms:.1f} ms per 2.6 s, spec {snrs[0]:.1f} dB wave {snrs[1]:.1f} dB over the error",
+        print(f"RESULT {label}: {ms:.1f} ms per {SEG / 44100:.1f} s, spec {snrs[0]:.1f} dB wave {snrs[1]:.1f} dB over the error",
               flush=True)
-        if min(snrs) > 15 and system == "android":
-            keep(target, "htdemucs", hexagon)
+        if min(snrs) > 30 and system == "android":
+            keep(target, "htdemucs" if SEG == 114688 else "htdemucs-short", hexagon)
     except Exception as e:  # noqa: BLE001
         print(f"{label}: failed: {e}")
