@@ -145,6 +145,8 @@ pub fn set_npu(dir: PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
     let _ = NPU.set(dir);
+    // Loading it onto the NPU takes a while the first time; done now, the first track's stems start at once.
+    std::thread::spawn(student);
 }
 
 /// The stems student on this phone's NPU, once its parts are on hand and it loaded; None elsewhere, or where the NPU
@@ -198,6 +200,79 @@ impl student::Masks for Student {
 #[cfg(not(target_os = "android"))]
 fn student() -> Option<Arc<Student>> {
     None
+}
+
+/// The student on `model` (a track at `rate`, `len` frames long, brought to the model's rate) from the model's sample
+/// `from` on: `ready` has each of the track's chunks, with up to [`SPLIT_LEAD`] frames before it, back at `rate`.
+/// Resampling repeats every `period` frames, so each chunk is brought back from a whole period before, two to spare.
+fn student_at(
+    net: &impl student::Masks,
+    model: [&[f32]; 2],
+    rate: u32,
+    len: usize,
+    from: usize,
+    mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
+) -> bool {
+    let model_rate = djsugar_separation::SAMPLE_RATE;
+    let g = gcd(rate, model_rate);
+    let (pn, pm) = ((rate / g) as usize, (model_rate / g) as usize);
+    let model_len = model[0].len();
+    let chunks = len.div_ceil(CHUNK);
+    // For each of our chunks: where it starts with its lead, where that is brought back from, and the model's chunks.
+    let need: Vec<(usize, usize, usize, usize)> = (0..chunks)
+        .map(|k| {
+            let s = k * CHUNK - (k * CHUNK).min(SPLIT_LEAD);
+            let e = ((k + 1) * CHUNK).min(len);
+            let a0 = (s / pn).saturating_sub(2) * pn;
+            let m0 = a0 / pn * pm;
+            let m1 = ((e.div_ceil(pn) + 2) * pm).min(model_len);
+            (s, a0, m0, m1.max(m0 + 1))
+        })
+        .collect();
+    let mut have: std::collections::HashMap<usize, Vec<[Vec<f32>; 2]>> = std::collections::HashMap::new();
+    let mut sent = vec![false; chunks];
+    let mut failed = false;
+    let complete = student::separate_in_chunks(net, model, from, CHUNK, 0, |j, parts| {
+        have.insert(j, parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect());
+        for k in 0..chunks {
+            let (s, a0, m0, m1) = need[k];
+            if sent[k] || !(m0 / CHUNK..=(m1 - 1) / CHUNK).all(|j| have.contains_key(&j)) {
+                continue;
+            }
+            sent[k] = true;
+            let e = ((k + 1) * CHUNK).min(len);
+            let back: Option<Vec<[Vec<f32>; 2]>> = (0..spleeter::STEMS.len())
+                .map(|stem| {
+                    let one = |c: usize| -> Option<Vec<f32>> {
+                        let seg: Vec<f32> = (m0..m1).map(|i| have[&(i / CHUNK)][stem][c][i % CHUNK]).collect();
+                        let mut y = djsugar_separation::resample(&seg, model_rate, rate).ok()?;
+                        y.resize(e - a0, 0.0);
+                        Some(y.split_off(s - a0))
+                    };
+                    Some([one(0)?, one(1)?])
+                })
+                .collect();
+            let Some(back) = back else {
+                failed = true;
+                return false;
+            };
+            if !ready(k, back.iter().map(|[l, r]| [&l[..], &r[..]]).collect()) {
+                return false;
+            }
+        }
+        // A chunk of the model's goes once every one of ours over it is back.
+        have.retain(|&j, _| (0..chunks).any(|k| !sent[k] && need[k].2 / CHUNK <= j && j <= (need[k].3 - 1) / CHUNK));
+        true
+    });
+    complete && !failed && sent.iter().all(|&s| s)
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 pub(crate) fn channels(audio: &Audio) -> [Vec<f32>; 2] {
@@ -311,24 +386,21 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let resample = |x: &[f32], from_rate, to_rate| djsugar_separation::resample(x, from_rate, to_rate);
     let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
     let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
-    // The student where it is, collected whole as Spleeter gives it here; Spleeter where it is not, or failed.
-    let by_student = student().and_then(|net| {
-        let mut whole: Vec<[Vec<f32>; 2]> = (0..4).map(|_| [vec![0.0; l.len()], vec![0.0; l.len()]]).collect();
-        let complete = student::separate_in_chunks(&*net, [&l, &r], from, CHUNK, 0, |k, parts| {
-            for (w, p) in whole.iter_mut().zip(&parts) {
-                for c in 0..2 {
-                    w[c][k * CHUNK..k * CHUNK + p[c].len()].copy_from_slice(p[c]);
-                }
-            }
+    // The student where it is, each chunk of ours brought back as soon as the pieces under it are done.
+    if let Some(net) = student() {
+        let complete = student_at(&*net, [&l, &r], rate, audio.len(), from, |k, parts| {
+            stems.fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
             keep_going()
         });
-        complete.then_some(whole)
-    });
-    let by = if by_student.is_some() { "the student on the NPU" } else { "Spleeter" };
-    let separated = match by_student {
-        Some(s) => s,
-        None => spleeter::separate(&*net, [&l, &r], from, |_, _| {}),
-    };
+        if complete {
+            stems.finish();
+            took(&format!("the student on the NPU at {model_rate} Hz from {rate} Hz"));
+        }
+        if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+    }
+    let separated = spleeter::separate(&*net, [&l, &r], from, |_, _| {});
     if !keep_going() {
         return Ok(());
     }
@@ -351,7 +423,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         stems.fill(k, frames(&parts, lead));
     }
     stems.finish();
-    took(&format!("{by} at {model_rate} Hz from {rate} Hz"));
+    took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
     Ok(())
 }
 
@@ -432,5 +504,53 @@ mod tests {
             let want = ["drums", "bass", "other", "vocals"][ours];
             assert_eq!(name, want);
         }
+    }
+}
+
+#[cfg(test)]
+mod student_at_tests {
+    use super::*;
+
+    /// All of the mix to the network's vocals (its last stem), none to the rest.
+    struct Vocals;
+
+    impl student::Masks for Vocals {
+        fn masks(&self, input: &[f32]) -> Option<Vec<f32>> {
+            let plane = student::BINS * student::FRAMES;
+            let mut m = vec![0.0; student::OUTPUT];
+            for c in 0..2 {
+                m[((3 * 2 + c) * 2) * plane..][..plane].iter_mut().for_each(|v| *v = 1.0);
+            }
+            assert_eq!(input.len(), student::INPUT);
+            Some(m)
+        }
+    }
+
+    #[test]
+    fn chunks_brought_back_match_the_whole_track_brought_back() {
+        let (rate, model_rate) = (48_000, djsugar_separation::SAMPLE_RATE);
+        let len = 5 * CHUNK + 12_345;
+        let native: Vec<f32> =
+            (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5 + (i as f32 * 0.0021).sin() * 0.3).collect();
+        let model = djsugar_separation::resample(&native, rate, model_rate).unwrap();
+        let mut whole = vec![[vec![0.0; 1], vec![0.0; 1]]; 0];
+        assert!(student::separate_in_chunks(&Vocals, [&model, &model], 0, model.len(), 0, |_, parts| {
+            whole = parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect();
+            true
+        }));
+        let mut want = djsugar_separation::resample(&whole[0][0], model_rate, rate).unwrap();
+        want.resize(len, 0.0);
+        let mut got = vec![0.0f32; len];
+        let mut seen = 0;
+        let done = student_at(&Vocals, [&model, &model], rate, len, 3 * CHUNK, |k, parts| {
+            let lead = (k * CHUNK).min(SPLIT_LEAD);
+            got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
+            seen += 1;
+            true
+        });
+        assert!(done);
+        assert_eq!(seen, len.div_ceil(CHUNK));
+        let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(err < 1e-4, "{err}");
     }
 }
