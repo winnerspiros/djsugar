@@ -315,11 +315,12 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         return Ok(());
     }
     let net = spleeter_net()?;
-    // Between pieces, a device growing warm gets the separation down to half its cores, and a hot one to one core
-    // until it cools.
-    // On a phone each piece waits its turn behind a song's beats and words, and takes one core while a song plays.
+    // Between pieces a warm device gets half its cores, a hot one one core. On a phone each piece waits its turn
+    // behind a song's beats and words and takes one core while a song plays; the student on the NPU waits for none.
+    let npu = student();
     let mine = crate::background::Work::Stems;
-    let turn = std::cell::RefCell::new(crate::background::turn(mine));
+    let take = || if npu.is_some() { None } else { crate::background::turn(mine) };
+    let turn = std::cell::RefCell::new(take());
     let keep_going = || {
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
         let phone = cfg!(target_os = "android") && crate::background::playing();
@@ -333,7 +334,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
             return false;
         }
         drop(turn.take());
-        turn.replace(crate::background::turn(mine));
+        turn.replace(take());
         keep_going()
     };
     let rate = audio.sample_rate;
@@ -378,7 +379,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     };
     if rate == model_rate {
         // On the NPU the student takes its pieces in a few milliseconds each, leaving the cores to the rest.
-        if let Some(net) = student() {
+        if let Some(net) = npu.clone() {
             let complete = student::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
                 let lead = (k * CHUNK).min(SPLIT_LEAD);
                 stems.fill(k, frames(&parts, lead));
@@ -409,7 +410,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
     let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
     // The student where it is, each chunk of ours brought back as soon as the pieces under it are done.
-    if let Some(net) = student() {
+    if let Some(net) = npu.clone() {
         let complete = student_at(&*net, [&l, &r], rate, audio.len(), from, |k, parts| {
             stems.fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
             keep_going()
