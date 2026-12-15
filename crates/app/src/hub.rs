@@ -1142,6 +1142,15 @@ impl Hub {
         Arc::new(move |sv, q, more| c.search(sv, q, more, false))
     }
 
+    /// Where a track is got for, in words.
+    fn place(deck: usize) -> String {
+        match deck {
+            Self::TO_MIX => "Automix".into(),
+            Self::TO_SIDE => "the Sidelist".into(),
+            d => format!("deck {}", crate::sugar::NAMES[d.min(3)]),
+        }
+    }
+
     pub fn fetch_suggested(&mut self, n: usize, deck: usize) {
         if let Some(h) = self.suggested.get(n).cloned() {
             self.fetch_hit(&h, self.suggested_for.1, deck);
@@ -1154,6 +1163,10 @@ impl Hub {
         }
     }
 
+    /// Where a track got for a list goes instead of a deck: Automix's list, or the Sidelist.
+    pub const TO_MIX: usize = 100;
+    pub const TO_SIDE: usize = 101;
+
     pub fn fetch_hit(&mut self, h: &Hit, sv: Service, deck: usize) {
         if self.fetching.iter().any(|(id, ..)| *id == h.id) {
             return;
@@ -1162,7 +1175,7 @@ impl Hub {
             return;
         }
         // The newest pick for a deck wins: a slower earlier one must not land on top of it.
-        while let Some(n) = self.fetching.iter().position(|x| x.1 == deck) {
+        while let Some(n) = self.fetching.iter().position(|x| x.1 == deck && deck < Self::TO_MIX) {
             self.stop(n);
         }
         let (id, art, wanted) = (h.id.clone(), h.art.clone(), h.clone());
@@ -1171,7 +1184,7 @@ impl Hub {
         crate::log::note(&format!("get {} {id} for deck {deck}", sv.title()));
         self.fetching.push((id.clone(), deck, 0.0));
         self.names.push((id.clone(), h.title.clone(), h.artist.clone()));
-        self.status = format!("Getting \"{}\" for deck {}", h.title, crate::sugar::NAMES[deck.min(3)]);
+        self.status = format!("Getting \"{}\" for {}", h.title, Self::place(deck));
         let (c, tx, dir) = (self.clients.clone(), self.tx.clone(), self.cache.clone());
         std::thread::spawn(move || {
             let last = std::sync::Mutex::new(0u8);
@@ -1365,7 +1378,7 @@ impl Hub {
                     self.fetching.retain(|x| x.0 != id);
                     let (title, artist) = self.named(&id);
                     self.names.retain(|n| n.0 != id);
-                    self.status = format!("Loaded \"{title}\" to deck {}", crate::sugar::NAMES[deck.min(3)]);
+                    self.status = format!("Loaded \"{title}\" to {}", Self::place(deck));
                     ready.push((path, title, artist, deck, sv.title()));
                 }
                 Reply::Suggested(key, sv, hits) => {

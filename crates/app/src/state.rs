@@ -248,6 +248,10 @@ pub enum Target {
     OrderMenu,
     /// A track on Automix's list, to drag to another place.
     QueueRow(usize),
+    /// Automix's list as a whole, to drop a carried track on.
+    MixDrop,
+    /// The Sidelist as a whole, to drop a carried track on.
+    SideDrop,
     /// A track on the Sidelist, likewise.
     SideRow(usize),
     /// A step down, or up, the side list on show that is too long for its room.
@@ -1849,7 +1853,12 @@ impl State {
                         self.entries.len() - 1
                     },
                 );
-            self.load_deck(deck, at);
+            match deck {
+                crate::hub::Hub::TO_MIX | crate::hub::Hub::TO_SIDE => {
+                    self.list_add(deck == crate::hub::Hub::TO_SIDE, at, None)
+                }
+                _ => self.load_deck(deck, at),
+            }
         }
         let bpm = self.master_bpm();
         if (bpm - self.station.bpm).abs() > 0.01 {
@@ -5943,6 +5952,23 @@ impl State {
     /// moved, a held track opens its menu instead.
     fn put_down(&mut self, what: Carried, moved: bool, (x, y): (f32, f32)) {
         let deck = self.deck_at(x, y);
+        // Over Automix's list or the Sidelist, at the row it is let go on or at the end.
+        let list = self.hits.iter().rev().find(|h| h.rect.hit(x, y)).and_then(|h| match h.target {
+            Target::MixDrop => Some((false, None)),
+            Target::QueueRow(n) => Some((false, Some(n))),
+            Target::SideDrop => Some((true, None)),
+            Target::SideRow(n) => Some((true, Some(n))),
+            _ => None,
+        });
+        if let (true, Some((aside, at))) = (moved, list) {
+            let to = if aside { crate::hub::Hub::TO_SIDE } else { crate::hub::Hub::TO_MIX };
+            match what {
+                Carried::Track(i) => self.list_add(aside, i as usize, at),
+                Carried::Hit(i) => self.hub.fetch(i, to),
+                Carried::Suggested(i) => self.hub.fetch_suggested(i, to),
+            }
+            return;
+        }
         match (what, deck) {
             (Carried::Track(i), _) if !moved => {
                 self.track_menu = Some(i);
@@ -5970,6 +5996,26 @@ impl State {
             }
             (Carried::Hit(_) | Carried::Suggested(_), _) => {}
         }
+    }
+
+    /// Puts the collection's track `i` on Automix's list or the Sidelist (which holds a track once), before row `at`
+    /// or at the end.
+    fn list_add(&mut self, aside: bool, i: usize, at: Option<usize>) {
+        let Some(e) = self.entries.get(i) else { return };
+        let row = (entry_key(e), vec![e.title.to_string(), e.artist.to_string()]);
+        let list = if aside { &mut self.sidelist } else { &mut self.queue };
+        if aside && list.iter().any(|(k, _)| *k == row.0) {
+            return;
+        }
+        let name = row.1[0].clone();
+        list.insert(at.unwrap_or(list.len()).min(list.len()), row);
+        if aside {
+            crate::store::save_sidelist(&self.sidelist);
+        } else {
+            crate::store::save_queue(&self.queue);
+        }
+        let to = if aside { "the Sidelist" } else { "Automix" };
+        self.toast = Some((format!("Added \"{name}\" to {to}"), std::time::Instant::now()));
     }
 
     pub(crate) fn rect_of(&self, t: Target) -> Option<Rect> {
@@ -7781,6 +7827,35 @@ mod tests {
         assert!(faders.iter().all(|f| f.h >= 60.0 && f.y + f.h < 1080.0), "{faders:?}");
         assert!(s.rect_of(Target::Layer(0)).is_none(), "none is behind another");
         assert!(s.rect_of(Target::Library).is_some_and(|r| r.h >= 60.0), "the library keeps some room");
+    }
+
+    #[test]
+    fn a_track_carried_onto_automix_or_the_sidelist_joins_it_where_let_go() {
+        use super::*;
+        for (tab, aside) in [(0, false), (4, true)] {
+            let (mut s, mut p) = side_open(tab);
+            let path = std::path::PathBuf::from("/music/new.mp3");
+            s.entries.push(crate::library::file(path, "New", "Someone", "Deezer"));
+            let key = entry_key(&s.entries[0]);
+            let row = if aside { Target::SideRow(1) } else { Target::QueueRow(1) };
+            s.put_down(Carried::Track(0), true, middle(&s, row));
+            let list = |s: &State| if aside { s.sidelist.clone() } else { s.queue.clone() };
+            assert_eq!(list(&s)[1].0, key, "tab {tab}: before the row let go on");
+            // Below the rows, on the panel: at the end; the Sidelist holds a track once.
+            let r = s
+                .hits
+                .iter()
+                .find(|h| h.target == if aside { Target::SideDrop } else { Target::MixDrop })
+                .unwrap()
+                .rect;
+            s.put_down(Carried::Track(0), true, (r.x + r.w * 0.5, r.y + r.h - 4.0));
+            wide(&mut s, &mut p);
+            let l = list(&s);
+            assert_eq!(l.iter().filter(|q| q.0 == key).count(), if aside { 1 } else { 2 }, "tab {tab}");
+            if !aside {
+                assert_eq!(l.last().unwrap().0, key);
+            }
+        }
     }
 
     fn middle(s: &super::State, t: super::Target) -> (f32, f32) {

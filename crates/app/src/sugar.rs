@@ -541,6 +541,7 @@ fn afloat(
 
 /// The Sidelist: tracks put aside, to load by hand or hand over to Automix.
 fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
+    hit(s, r, Target::SideDrop);
     let (x, w) = (r.x + 8.0, r.w - 16.0);
     let tw = p.text(x + 4.0, r.y + 21.0, Style { px: 15.0, ..TITLE }, "Sidelist");
     p.text_in(x + 12.0 + tw, r.y + 21.0, w - tw - 196.0, ARTIST, &tracks(s.sidelist.len()));
@@ -818,6 +819,7 @@ fn side_related(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// Automix: its switch, how it mixes, and the tracks it has waiting.
 pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
+    hit(s, r, Target::MixDrop);
     use crate::settings::Opt;
     let (x, w) = (r.x + 8.0, r.w - 16.0);
     let on = s.auto.is_some();
