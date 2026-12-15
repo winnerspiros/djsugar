@@ -129,7 +129,7 @@ mod tests {
 
     fn read(dir: &str, name: &str) -> Vec<f32> {
         let b = std::fs::read(format!("{dir}/{name}.f32")).unwrap();
-        b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+        b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
     }
 
     fn snr(want: &[f32], got: &[f32]) -> f32 {
