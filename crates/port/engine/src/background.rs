@@ -73,7 +73,49 @@ fn nice(value: libc::c_int) {
 /// Elsewhere the system already runs that thread ahead of the rest.
 pub fn raise_priority() {
     #[cfg(target_os = "android")]
-    nice(-19);
+    {
+        nice(-19);
+        keep_off_small_cores();
+    }
+}
+
+/// The cores faster than the slowest kind, as a bit set (0 for none known): [`raise_priority`] keeps the audio
+/// thread to them. Read once off the audio thread by [`find_audio_cores`], since reading allocates.
+#[cfg(target_os = "android")]
+static AUDIO_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Finds the cores [`raise_priority`] keeps the audio thread to; call before the stream starts.
+pub fn find_audio_cores() {
+    #[cfg(target_os = "android")]
+    {
+        let max = |c: usize| {
+            std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+        };
+        let speeds: Vec<u64> = (0..64).map_while(max).collect();
+        let slowest = speeds.iter().copied().min().unwrap_or(0);
+        let mask = speeds.iter().enumerate().filter(|(_, s)| **s > slowest).fold(0u64, |m, (c, _)| m | 1 << c);
+        AUDIO_CORES.store(mask, Ordering::Relaxed);
+    }
+}
+
+/// Moved onto a small core as a deck starts, the audio thread ran out its buffer there: it stays off them.
+#[cfg(target_os = "android")]
+fn keep_off_small_cores() {
+    let mask = AUDIO_CORES.load(Ordering::Relaxed);
+    if mask == 0 {
+        return;
+    }
+    #[allow(unsafe_code, reason = "sched_setaffinity on the calling thread")]
+    // SAFETY: the set is zeroed then filled with cores that exist; refused, the thread keeps its cores.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for c in (0..64).filter(|c| mask >> c & 1 == 1) {
+            libc::CPU_SET(c, &mut set);
+        }
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+    }
 }
 
 /// Whether the calling thread was put at low priority with

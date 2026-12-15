@@ -1147,6 +1147,7 @@ impl Outputs {
         let width = render_width(setup);
         let mut mix = vec![0.0f32; 16_384 * width];
         let mut feeds = feeds;
+        crate::background::find_audio_cores();
         let mut meter = Meter::new(self.health.clone());
         let rate = self.rate;
         self.streams.push(stream(&d.device, &config, buffer, &self.health, move |data: &mut [f32]| {
