@@ -8,6 +8,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use crate::editor::{self as ed, Arg as A, Control, FUNCS, Key, Kind, Wants as W};
+use crate::layout;
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 use crate::theme::{self, Line, Mark};
@@ -35,6 +36,8 @@ pub enum Ed {
     Forget,
     /// Waits for another control, to trade all they do.
     Swap,
+    /// One of the picked physical control's messages.
+    Msg(u8),
     Guided,
     GuidedSkip,
     GuidedBack,
@@ -123,6 +126,13 @@ pub struct Editor {
     status: String,
     /// Where the guided steps had got to.
     guided: Option<usize>,
+    /// The board drawn, and the mapping it was laid out from.
+    board: (DjSugarMapping, layout::Board),
+    /// What each control last sent: a level 0 to 1, and the clicks a wheel or encoder has turned.
+    values: Vec<(Key, f32)>,
+    spins: Vec<(Key, f32)>,
+    /// Buttons held down now.
+    held: Vec<Key>,
 }
 
 const BG: u32 = rgb(0x0b0b0d);
@@ -151,6 +161,59 @@ impl Editor {
             sure: false,
             status: String::new(),
             guided: None,
+            board: (DjSugarMapping::default(), layout::Board::default()),
+            values: Vec::new(),
+            spins: Vec::new(),
+            held: Vec::new(),
+        }
+    }
+
+    /// Lays the board out again once the mapping has changed.
+    fn relayout(&mut self) {
+        if self.board.0 != self.mapping || self.board.1.placed.is_empty() && !self.mapping.rows.is_empty() {
+            self.board = (self.mapping.clone(), layout::board(&self.mapping));
+        }
+    }
+
+    fn value(&self, key: Key) -> Option<f32> {
+        self.values.iter().find(|v| v.0 == key).map(|v| v.1)
+    }
+
+    fn spin(&self, key: Key) -> f32 {
+        self.spins.iter().find(|v| v.0 == key).map_or(0.0, |v| v.1)
+    }
+
+    /// The touch message of the wheel `key` on the board.
+    fn touch_of(&self, key: Key) -> Option<Key> {
+        let wheel = self.board.1.placed.iter().find(|p| p.key == key)?;
+        self.board.1.placed.iter().find(|p| p.shape == layout::Shape::Hidden && p.deck == wheel.deck).map(|p| p.key)
+    }
+
+    /// Keeps what a message says: a level, a turn, a press.
+    fn track(&mut self, key: Key, bytes: &[u8]) {
+        let data = bytes.get(2).copied().unwrap_or(0);
+        if key.is_note() {
+            let down = bytes[0] & 0xF0 == 0x90 && data > 0;
+            self.held.retain(|k| *k != key);
+            if down {
+                self.held.push(key);
+            }
+            return;
+        }
+        let level = if key.status & 0xF0 == 0xE0 {
+            f32::from(u16::from(data) << 7 | u16::from(bytes.get(1).copied().unwrap_or(0))) / 16383.0
+        } else {
+            f32::from(data) / 127.0
+        };
+        match self.values.iter_mut().find(|v| v.0 == key) {
+            Some(v) => v.1 = level,
+            None => self.values.push((key, level)),
+        }
+        // Read as clicks too: 1 to 63 one way, 65 to 127 the other.
+        let clicks = if data < 64 { f32::from(data) } else { f32::from(data) - 128.0 };
+        match self.spins.iter_mut().find(|v| v.0 == key) {
+            Some(v) => v.1 += clicks,
+            None => self.spins.push((key, clicks)),
         }
     }
 
@@ -177,6 +240,7 @@ impl Editor {
         let now = Instant::now();
         self.lit.retain(|(k, t)| *k != key && now.duration_since(*t) < Duration::from_millis(400));
         self.lit.push((key, now));
+        self.track(key, bytes);
         // A press is taken, not its let-go; a knob's first move.
         if key.is_note() && bytes.get(2).copied().unwrap_or(0) == 0 {
             return;
@@ -370,8 +434,7 @@ impl Editor {
             Ed::Profiles => self.menu = open(Menu::Profiles),
             Ed::Layer(n) => self.layer = usize::from(n),
             Ed::Control(n) => {
-                let cs = ed::controls(&self.mapping);
-                let tapped = cs.get(usize::from(n)).map(|c| c.key);
+                let tapped = self.board.1.placed.get(usize::from(n)).map(|c| c.key);
                 if let (Listen::Swap(a), Some(b)) = (self.listen, tapped)
                     && a != b
                 {
@@ -390,6 +453,14 @@ impl Editor {
                 if let Some(k) = self.picked {
                     self.listen = Listen::Relearn(k);
                     self.status = "Move or press the control this should be".into();
+                }
+            }
+            Ed::Msg(n) => {
+                if let Some(k) = self.picked
+                    && let Some(pl) = self.board.1.placed.iter().find(|p| p.key == k || p.also.contains(&k))
+                {
+                    self.picked =
+                        std::iter::once(pl.key).chain(pl.also.iter().copied()).nth(usize::from(n)).or(Some(k));
                 }
             }
             Ed::Swap => {
@@ -790,6 +861,7 @@ fn field(p: &mut Painter, r: Rect, label: &str) -> Rect {
 pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let Some(e) = s.editor.take() else { return };
     let mut e = e;
+    e.relayout();
     p.layer();
     p.rect(0.0, 0.0, w, h, 0.0, BG);
     hit(s, Rect::new(0.0, 0.0, w, h), t(Ed::Body));
@@ -940,13 +1012,13 @@ fn short(m: &DjSugarMapping, key: Key, layer: &str) -> String {
     }
 }
 
-/// The controller: a panel for each deck and one for the mixer, each control drawn as what it is.
+/// The controller as its board lays it out, every control moving as the hardware does.
 fn controller(p: &mut Painter, s: &mut State, e: &Editor, r: Rect) {
     p.glow(r.x, r.y + 10.0, r.w, r.h, 18.0, 30.0, fade(rgb(0x000000), 0xc0));
     p.film(r.x, r.y, r.w, r.h, 18.0, BODY_TOP, BODY_BOTTOM, rgb(0x3a3a40));
     hit(s, r, t(Ed::Surface));
-    let cs = ed::controls(&e.mapping);
-    if cs.is_empty() {
+    let board = &e.board.1;
+    if board.placed.is_empty() {
         let st = Style::new(15.0, Weight::Semibold, theme::DIM);
         theme::centred(p, Rect::new(r.x, r.y + r.h * 0.5 - 30.0, r.w, 24.0), st, "Nothing mapped yet");
         let small = Style::new(12.5, Weight::Regular, theme::FAINT);
@@ -954,98 +1026,66 @@ fn controller(p: &mut Painter, s: &mut State, e: &Editor, r: Rect) {
         theme::centred(p, Rect::new(r.x, r.y + r.h * 0.5, r.w, 20.0), small, hint);
         return;
     }
-    // Decks 3, 1, the mixer, 2, 4 from left to right, as a four-deck controller has them.
-    let mut sections: Vec<u8> = Vec::new();
-    for d in [3, 1, 0, 2, 4] {
-        if cs.iter().any(|c| c.deck == d) {
-            sections.push(d);
-        }
+    let inner = Rect::new(r.x + 12.0, r.y + 12.0, r.w - 24.0, r.h - 24.0);
+    let k = (inner.w / board.w).min(inner.h / board.h);
+    let ox = inner.x + (inner.w - board.w * k) / 2.0;
+    let oy = inner.y + (inner.h - board.h * k) / 2.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(ox + x * k, oy + y * k, w * k, h * k);
+    for panel in &board.panels {
+        let pr = at(panel.x, panel.y, panel.w, panel.h);
+        p.outlined(pr.x, pr.y, pr.w, pr.h, 10.0 * k.max(0.6), fade(PLATE, 0xd0), 1.0, rgb(0x2a2a30));
+        let label = if panel.deck == 0 { "MIXER".to_owned() } else { format!("DECK {}", panel.deck) };
+        p.text(pr.x + 10.0 * k, pr.y + 17.0 * k, Style::new((10.5 * k).max(7.0), Weight::Bold, theme::FAINT), &label);
     }
-    let gap = 10.0;
-    let weights: Vec<f32> = sections.iter().map(|&d| if d == 0 { 0.8 } else { 1.0 }).collect();
-    let total: f32 = weights.iter().sum();
-    let inner = Rect::new(r.x + 14.0, r.y + 14.0, r.w - 28.0, r.h - 28.0);
-    let mut x = inner.x;
     let layer = e.layer_name();
     let now = Instant::now();
-    for (k, &d) in sections.iter().enumerate() {
-        let sw = (inner.w - gap * (sections.len() as f32 - 1.0)) * weights[k] / total;
-        let sr = Rect::new(x, inner.y, sw, inner.h);
-        p.outlined(sr.x, sr.y, sr.w, sr.h, 12.0, fade(PLATE, 0xd0), 1.0, rgb(0x2a2a30));
-        let label = if d == 0 { "MIXER".to_owned() } else { format!("DECK {d}") };
-        p.text(sr.x + 12.0, sr.y + 20.0, Style::new(10.5, Weight::Bold, theme::FAINT), &label);
-        let mine: Vec<(usize, &Control)> = cs.iter().enumerate().filter(|(_, c)| c.deck == d).collect();
-        section(p, s, e, &mine, Rect::new(sr.x + 8.0, sr.y + 28.0, sr.w - 16.0, sr.h - 34.0), &layer, now);
-        x += sw + gap;
+    for (i, pl) in board.placed.iter().enumerate() {
+        if pl.shape == layout::Shape::Hidden {
+            continue;
+        }
+        widget(p, s, e, i, pl, at(pl.x, pl.y, pl.w, pl.h), &layer, now, k);
     }
-}
-
-/// One panel's controls: knobs across its top, then faders and the wheel side by side, then pads and buttons.
-fn section(p: &mut Painter, s: &mut State, e: &Editor, cs: &[(usize, &Control)], r: Rect, layer: &str, now: Instant) {
-    let of = |k: &[Kind]| cs.iter().filter(|(_, c)| k.contains(&c.kind)).copied().collect::<Vec<_>>();
-    let (knobs, faders, jogs, pads, buttons) =
-        (of(&[Kind::Knob, Kind::Encoder]), of(&[Kind::Fader]), of(&[Kind::Jog]), of(&[Kind::Pad]), of(&[Kind::Button]));
-    // Rows of cells, as many across as fit; each band takes its share of the height.
-    let cell = (r.w / 4.0).clamp(44.0, 78.0);
-    let per = |n: usize, c: f32| ((r.w / c).floor() as usize).max(1).min(n.max(1));
-    let rows_of = |n: usize, c: f32| n.div_ceil(per(n, c));
-    let knob_h = rows_of(knobs.len(), cell) as f32 * cell * if knobs.is_empty() { 0.0 } else { 1.0 };
-    let pad_c = cell * 0.9;
-    let pad_h = rows_of(pads.len(), pad_c) as f32 * pad_c * if pads.is_empty() { 0.0 } else { 1.0 };
-    let btn_h = rows_of(buttons.len(), cell) as f32 * 44.0 * if buttons.is_empty() { 0.0 } else { 1.0 };
-    let mid_want = if jogs.is_empty() && faders.is_empty() { 0.0 } else { (r.w * 0.75).min(220.0) };
-    let want = knob_h + pad_h + btn_h + mid_want;
-    let k = if want > r.h { r.h / want } else { 1.0 };
-    let mut y = r.y;
-    let draw_grid = |p: &mut Painter, s: &mut State, list: &[(usize, &Control)], y: f32, c: f32, h: f32| {
-        let across = per(list.len(), c);
-        let cw = r.w / across as f32;
-        for (n, (i, ctl)) in list.iter().enumerate() {
-            let (col, row) = (n % across, n / across);
-            let b = Rect::new(r.x + col as f32 * cw, y + row as f32 * h, cw, h);
-            widget(p, s, e, *i, ctl, b, layer, now);
-        }
-    };
-    draw_grid(p, s, &knobs, y, cell, cell * k);
-    y += knob_h * k;
-    let mid_h = mid_want * k;
-    if mid_h > 0.0 {
-        let fw = (r.w * 0.16).clamp(34.0, 56.0);
-        let mut fx = r.x;
-        let jog_w = r.w - faders.len() as f32 * fw;
-        // The wheel takes what the faders leave; with no wheel, the faders spread out.
-        let fw = if jogs.is_empty() { r.w / faders.len().max(1) as f32 } else { fw };
-        for (n, (i, ctl)) in faders.iter().enumerate() {
-            let b = Rect::new(fx, y, fw, mid_h);
-            widget(p, s, e, *i, ctl, b, layer, now);
-            fx += fw;
-            let _ = n;
-        }
-        let jw = if jogs.is_empty() { 0.0 } else { jog_w / jogs.len() as f32 };
-        for (n, (i, ctl)) in jogs.iter().enumerate() {
-            let b = Rect::new(fx + n as f32 * jw, y, jw, mid_h);
-            widget(p, s, e, *i, ctl, b, layer, now);
-        }
-        y += mid_h;
-    }
-    draw_grid(p, s, &pads, y, pad_c, pad_c * k);
-    y += pad_h * k;
-    draw_grid(p, s, &buttons, y, cell, 44.0 * k);
 }
 
 #[allow(clippy::too_many_arguments, reason = "a widget is drawn from all of these at once")]
-fn widget(p: &mut Painter, s: &mut State, e: &Editor, i: usize, c: &Control, b: Rect, layer: &str, now: Instant) {
-    let picked = e.picked == Some(c.key);
-    let lit = e
+fn widget(
+    p: &mut Painter,
+    s: &mut State,
+    e: &Editor,
+    i: usize,
+    c: &layout::Placed,
+    b: Rect,
+    layer: &str,
+    now: Instant,
+    k: f32,
+) {
+    use layout::Shape;
+    let mine = |key: Key| key == c.key || c.also.contains(&key);
+    let picked = e.picked.is_some_and(mine);
+    // How lit it is: a message a moment ago fades out; a button held stays lit.
+    let flash = e
         .lit
         .iter()
-        .find(|(k, _)| *k == c.key)
+        .filter(|(key, _)| mine(*key))
         .map(|(_, at)| 1.0 - (now.duration_since(*at).as_secs_f32() / 0.4).min(1.0))
-        .unwrap_or(0.0);
-    let what = short(&e.mapping, c.key, layer);
+        .fold(0.0f32, f32::max);
+    let held = e.held.iter().any(|key| mine(*key));
+    let lit = if held { 1.0 } else { flash };
+    let value = e.value(c.key);
+    // What it does when the editor knows the function; else what the controller calls it.
+    let what = match short(&e.mapping, c.key, layer) {
+        w if w.is_empty() || w == "Script" || w.starts_with('[') || w.contains('_') => {
+            if ed::rows_of(&e.mapping, c.key, layer).is_empty() { String::new() } else { c.label() }
+        }
+        w => w,
+    };
     let mapped = !what.is_empty();
     let edge = if picked { theme::ACCENT } else { rgb(0x3c3c42) };
-    let small = Style::new(10.0, Weight::Semibold, if mapped { theme::TEXT } else { theme::FAINT });
+    let small = Style::new(
+        (10.0 * k.max(0.75)).clamp(7.5, 11.0),
+        Weight::Semibold,
+        if mapped { theme::TEXT } else { theme::FAINT },
+    );
     let label = if mapped { what.as_str() } else { "—" };
     let glow = |p: &mut Painter, x: f32, y: f32, w: f32, h: f32, rad: f32| {
         if lit > 0.0 {
@@ -1055,63 +1095,117 @@ fn widget(p: &mut Painter, s: &mut State, e: &Editor, i: usize, c: &Control, b: 
             p.glow(x - 3.0, y - 3.0, w + 6.0, h + 6.0, rad + 3.0, 10.0, fade(theme::ACCENT, 0x70));
         }
     };
-    match c.kind {
-        Kind::Knob | Kind::Encoder => {
-            let d = (b.w.min(b.h) - 22.0).max(16.0);
-            let (cx, cy) = (b.x + b.w / 2.0, b.y + 4.0 + d / 2.0);
+    let label_under = |p: &mut Painter, cx: f32, y: f32| {
+        let lw = p.text_width(small, label).min(b.w + 8.0);
+        p.text_in(cx - lw / 2.0, y, b.w + 8.0, small, label);
+    };
+    match c.shape {
+        Shape::Knob | Shape::Encoder => {
+            let d = (b.w.min(b.h - 14.0 * k.max(0.6)) - 4.0).max(10.0);
+            let (cx, cy) = (b.x + b.w / 2.0, b.y + 2.0 + d / 2.0);
             glow(p, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0);
-            if c.kind == Kind::Knob {
+            // A knob's ring shows its level; an encoder's pointer turns with its clicks.
+            let turn = if c.shape == Shape::Knob {
+                let v = value.unwrap_or(0.5);
                 p.arc(cx, cy, d / 2.0, 2.5, 0.625, 0.75, rgb(0x0a0a0c));
-                p.arc(cx, cy, d / 2.0, 2.5, 0.625, 0.375, if picked { theme::ACCENT } else { rgb(0x5a5a62) });
+                p.arc(
+                    cx,
+                    cy,
+                    d / 2.0,
+                    2.5,
+                    0.625,
+                    0.75 * v,
+                    if picked || lit > 0.0 { theme::ACCENT } else { rgb(0x5a5a62) },
+                );
+                0.625 + 0.75 * v
             } else {
                 p.arc(cx, cy, d / 2.0, 2.0, 0.0, 1.0, rgb(0x0a0a0c));
-            }
+                e.spin(c.key) / 32.0
+            };
             p.disc(cx, cy, d / 2.0 - 4.0, rgb(0x3a3a40), CAP);
             p.outlined(cx - d / 2.0 + 4.0, cy - d / 2.0 + 4.0, d - 8.0, d - 8.0, d / 2.0, 0, 1.0, edge);
+            let (sn, cs) = (turn * std::f32::consts::TAU).sin_cos();
+            let (r0, r1) = (d * 0.12, d / 2.0 - 6.0);
             let tip = if lit > 0.0 { LIT } else { theme::TEXT };
-            p.line((cx, cy - d * 0.12), (cx, cy - d / 2.0 + 6.0), 2.0, tip);
-            let lw = p.text_width(small, label).min(b.w - 4.0);
-            p.text_in(cx - lw / 2.0, cy + d / 2.0 + 13.0, b.w - 4.0, small, label);
+            p.line((cx + sn * r0, cy - cs * r0), (cx + sn * r1, cy - cs * r1), 2.0, tip);
+            label_under(p, cx, cy + d / 2.0 + 12.0 * k.max(0.7));
         }
-        Kind::Fader => {
-            let slot = Rect::new(b.x + b.w / 2.0 - 3.0, b.y + 8.0, 6.0, b.h - 34.0);
-            p.rect(slot.x, slot.y, slot.w, slot.h, 3.0, rgb(0x050506));
-            let cw = (b.w * 0.64).min(40.0);
-            let cap = Rect::new(b.x + (b.w - cw) / 2.0, slot.y + slot.h * 0.45, cw, 20.0);
-            glow(p, cap.x, cap.y, cap.w, cap.h, 4.0);
-            p.film(cap.x, cap.y, cap.w, cap.h, 4.0, rgb(0x4a4a52), CAP, edge);
-            p.rect(cap.x + 3.0, cap.y + 9.0, cap.w - 6.0, 2.0, 1.0, if lit > 0.0 { LIT } else { theme::TEXT });
-            let lw = p.text_width(small, label).min(b.w);
-            p.text_in(b.x + (b.w - lw) / 2.0, b.y + b.h - 8.0, b.w, small, label);
+        Shape::Fader => {
+            let v = value.unwrap_or(if c.role == layout::Role::Volume { 0.0 } else { 0.5 });
+            if b.w > b.h {
+                // The crossfader, across.
+                let slot = Rect::new(b.x + 6.0, b.y + b.h * 0.4 - 3.0, b.w - 12.0, 6.0);
+                p.rect(slot.x, slot.y, slot.w, slot.h, 3.0, rgb(0x050506));
+                let cw = (b.h * 0.5).max(10.0);
+                let cap = Rect::new(slot.x + (slot.w - cw) * v, slot.y - b.h * 0.25, cw, b.h * 0.5 + 6.0);
+                glow(p, cap.x, cap.y, cap.w, cap.h, 4.0);
+                p.film(cap.x, cap.y, cap.w, cap.h, 4.0, rgb(0x4a4a52), CAP, edge);
+                p.rect(
+                    cap.x + cap.w / 2.0 - 1.0,
+                    cap.y + 3.0,
+                    2.0,
+                    cap.h - 6.0,
+                    1.0,
+                    if lit > 0.0 { LIT } else { theme::TEXT },
+                );
+                label_under(p, b.x + b.w / 2.0, b.y + b.h - 1.0);
+            } else {
+                let slot = Rect::new(b.x + b.w / 2.0 - 3.0, b.y + 8.0, 6.0, b.h - 30.0 * k.max(0.6));
+                p.rect(slot.x, slot.y, slot.w, slot.h, 3.0, rgb(0x050506));
+                // A tempo fader's middle is marked.
+                if c.role == layout::Role::Tempo {
+                    p.rect(slot.x - 6.0, slot.y + slot.h / 2.0 - 0.5, slot.w + 12.0, 1.0, 0.0, rgb(0x5a5a62));
+                }
+                let cw = (b.w * 0.8).min(40.0 * k.max(0.6));
+                let ch = (16.0 * k).max(8.0);
+                let cap = Rect::new(b.x + (b.w - cw) / 2.0, slot.y + (slot.h - ch) * (1.0 - v), cw, ch);
+                glow(p, cap.x, cap.y, cap.w, cap.h, 4.0);
+                p.film(cap.x, cap.y, cap.w, cap.h, 4.0, rgb(0x4a4a52), CAP, edge);
+                p.rect(
+                    cap.x + 3.0,
+                    cap.y + ch / 2.0 - 1.0,
+                    cap.w - 6.0,
+                    2.0,
+                    1.0,
+                    if lit > 0.0 { LIT } else { theme::TEXT },
+                );
+                label_under(p, b.x + b.w / 2.0, b.y + b.h - 6.0 * k.max(0.6));
+            }
         }
-        Kind::Jog => {
-            let d = (b.w.min(b.h - 22.0) - 8.0).max(30.0);
-            let (cx, cy) = (b.x + b.w / 2.0, b.y + 4.0 + d / 2.0);
+        Shape::Jog => {
+            let d = (b.w.min(b.h - 18.0 * k.max(0.6)) - 4.0).max(24.0);
+            let (cx, cy) = (b.x + b.w / 2.0, b.y + 2.0 + d / 2.0);
             glow(p, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0);
             p.disc(cx, cy, d / 2.0, rgb(0x2c2c32), rgb(0x141417));
             p.arc(cx, cy, d / 2.0 - 2.0, 3.0, 0.0, 1.0, edge);
+            // The platter turns as the wheel does, its touch lights it.
+            let spin = e.spin(c.key) / 256.0;
             for n in 0..24 {
-                let a = n as f32 / 24.0 * std::f32::consts::TAU;
+                let a = (n as f32 / 24.0 + spin) * std::f32::consts::TAU;
                 let (sn, cs) = a.sin_cos();
                 let (r0, r1) = (d / 2.0 - 10.0, d / 2.0 - 5.0);
                 p.line((cx + sn * r0, cy - cs * r0), (cx + sn * r1, cy - cs * r1), 1.0, rgb(0x46464e));
             }
-            p.disc(cx, cy, d * 0.3, rgb(0x3a3a42), rgb(0x232328));
-            if lit > 0.0 {
-                p.disc(cx, cy, d * 0.08, fade(LIT, (lit * 255.0) as u32), fade(LIT, 0));
-            }
-            let lw = p.text_width(small, label).min(b.w);
-            p.text_in(cx - lw / 2.0, cy + d / 2.0 + 14.0, b.w, small, label);
+            let touched = e.held.iter().any(|key| c.also.contains(key) || e.touch_of(c.key) == Some(*key));
+            p.disc(cx, cy, d * 0.3, if touched { fade(theme::ACCENT, 0xc0) } else { rgb(0x3a3a42) }, rgb(0x232328));
+            let (sn, cs) = (spin * std::f32::consts::TAU).sin_cos();
+            p.line(
+                (cx + sn * d * 0.08, cy - cs * d * 0.08),
+                (cx + sn * d * 0.28, cy - cs * d * 0.28),
+                3.0,
+                if lit > 0.0 { LIT } else { theme::TEXT },
+            );
+            label_under(p, cx, cy + d / 2.0 + 13.0 * k.max(0.7));
         }
-        Kind::Pad => {
-            let q = Rect::new(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 8.0);
-            glow(p, q.x, q.y, q.w, q.h, 8.0);
+        Shape::Pad => {
+            let q = Rect::new(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0);
+            glow(p, q.x, q.y, q.w, q.h, 6.0);
             let fill = if lit > 0.0 { fade(LIT, 0x40 + (lit * 160.0) as u32) } else { rgb(0x202026) };
-            p.outlined(q.x, q.y, q.w, q.h, 8.0, fill, 1.5, edge);
+            p.outlined(q.x, q.y, q.w, q.h, 6.0, fill, 1.5, edge);
             theme::centred(p, q, small, label);
         }
-        Kind::Button => {
-            let q = Rect::new(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 8.0);
+        Shape::Button | Shape::Hidden => {
+            let q = Rect::new(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0);
             glow(p, q.x, q.y, q.w, q.h, q.h / 2.0);
             let fill = if lit > 0.0 { fade(LIT, 0x40 + (lit * 160.0) as u32) } else { CAP };
             p.outlined(q.x, q.y, q.w, q.h, q.h / 2.0, fill, 1.0, edge);
@@ -1164,6 +1258,46 @@ fn inspect(p: &mut Painter, s: &mut State, e: &mut Editor, r: Rect) {
         );
     }
     y += 50.0;
+    // A physical control's messages: shifted, in another mode, a fine half; each edited on its own.
+    let msgs: Vec<Key> = e
+        .board
+        .1
+        .placed
+        .iter()
+        .find(|p| p.key == key || p.also.contains(&key))
+        .map(|p| std::iter::once(p.key).chain(p.also.iter().copied()).collect())
+        .unwrap_or_default();
+    if msgs.len() > 1 {
+        let st = Style::new(11.0, Weight::Semibold, theme::TEXT);
+        let (mut cx, mut rows) = (inner.x, 0.0);
+        for (n, k) in msgs.iter().enumerate() {
+            let label =
+                e.mapping.rows.iter().find(|r| Key::of(&r.midi) == *k).map(|r| msg_label(r, *k)).unwrap_or_default();
+            let w = (p.text_width(st, &label) + 18.0).min(inner.w);
+            if cx + w > inner.x + inner.w {
+                cx = inner.x;
+                rows += 30.0;
+            }
+            let b = Rect::new(cx, y + rows, w, 26.0);
+            if show(b.y, 26.0) {
+                let on = *k == key;
+                p.outlined(
+                    b.x,
+                    b.y,
+                    b.w,
+                    b.h,
+                    13.0,
+                    if on { fade(theme::ACCENT, 0x50) } else { theme::CONTROL },
+                    1.0,
+                    if on { theme::ACCENT } else { theme::BORDER },
+                );
+                theme::centred(p, b, st, &label);
+                hit(s, b, t(Ed::Msg(n as u8)));
+            }
+            cx += w + 6.0;
+        }
+        y += rows + 36.0;
+    }
     if show(y, 32.0) {
         let bw = (inner.w - 12.0) / 3.0;
         let relearn = matches!(e.listen, Listen::Relearn(_));
@@ -1242,6 +1376,27 @@ fn inspect(p: &mut Painter, s: &mut State, e: &mut Editor, r: Rect) {
     let total = y + e.scroll - inner.y;
     e.scroll_max = (total - inner.h).max(0.0);
     e.scroll = e.scroll.min(e.scroll_max);
+}
+
+/// A message of a physical control, named by what sets it apart: "shift", "beat loop mode", else its MIDI.
+fn msg_label(r: &Row, k: Key) -> String {
+    let d = r.description.to_lowercase();
+    let d = d.split(" - ").next().unwrap_or("");
+    if d.contains("shift") {
+        return "Shift".into();
+    }
+    if let Some(i) = d.find(" mode") {
+        let head = &d[..i];
+        let from = head.rfind(')').map_or(0, |p| p + 1);
+        let m = head[from..].trim();
+        if !m.is_empty() {
+            return titled(m);
+        }
+    }
+    if d.contains("lsb") || r.name.to_lowercase().contains("lsb") {
+        return "Fine".into();
+    }
+    k.describe()
 }
 
 fn kind_name(k: Kind) -> &'static str {

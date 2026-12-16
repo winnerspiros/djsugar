@@ -938,6 +938,31 @@ fn editor(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mu
         save(r, &out.join(format!("{name}-{shot}.png")));
     }
     ui.key(Key::Escape, Mods::default());
+    // Stock controllers drawn as themselves, moving as the hardware is played.
+    let live: [(&str, &[[u8; 3]]); 4] = [
+        (
+            "Pioneer-DDJ-400.midi.xml",
+            &[[0xB0, 0x13, 0x60], [0xB0, 0x07, 0x7F], [0x90, 0x0B, 0x7F], [0xB0, 0x21, 0x05], [0xB6, 0x1F, 0x20]],
+        ),
+        ("Numark-Mixtrack-3.midi.xml", &[[0xB1, 0x05, 0x70], [0xB0, 0x07, 0x30]]),
+        ("Hercules_DJControl_Inpulse_500.midi.xml", &[]),
+        ("Denon-MC7000.midi.xml", &[]),
+    ];
+    for (file, msgs) in live {
+        let Ok(stock) = djsugar_controllers::Mapping::load(&res.join(file)) else {
+            faults.push(format!("{name}: no {file}"));
+            continue;
+        };
+        ui.edit_mapping(file, DjSugarMapping::from_stock(&stock));
+        for m in msgs {
+            ui.editor_hears(m);
+        }
+        ui.render(r);
+        ui.render(r);
+        let tag = file.split('.').next().unwrap_or(file).to_lowercase().replace([' ', '_'], "-");
+        save(r, &out.join(format!("{name}-board-{tag}.png")));
+        ui.key(Key::Escape, Mods::default());
+    }
     // A controller learned from nothing: its wheel, a fader, play, then the wheel picked.
     ui.edit_mapping("DDJ", DjSugarMapping::new("My DDJ"));
     ui.render(r);
