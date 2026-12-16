@@ -22,15 +22,17 @@ const DARK: u32 = rgb(0x555555);
 const GREEN: u32 = rgb(0x00e676);
 const RED: u32 = rgb(0xff6b6b);
 const AMBER: u32 = rgb(0xffd54f);
+/// The cue and track colours as 0xRRGGBB, which controllers are told.
+pub const CUE_RGB: [u32; 8] = [0xe63380, 0xff3b30, 0xff9500, 0xffd60a, 0x30d158, 0x40c8e0, 0x2f7bff, 0xaf52de];
 pub const CUES: [u32; 8] = [
-    rgb(0xe63380),
-    rgb(0xff3b30),
-    rgb(0xff9500),
-    rgb(0xffd60a),
-    rgb(0x30d158),
-    rgb(0x40c8e0),
-    rgb(0x2f7bff),
-    rgb(0xaf52de),
+    rgb(CUE_RGB[0]),
+    rgb(CUE_RGB[1]),
+    rgb(CUE_RGB[2]),
+    rgb(CUE_RGB[3]),
+    rgb(CUE_RGB[4]),
+    rgb(CUE_RGB[5]),
+    rgb(CUE_RGB[6]),
+    rgb(CUE_RGB[7]),
 ];
 const CUE_NAMES: [&str; 8] = ["Pink", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple"];
 pub const DECK: [u32; 4] = [rgb(0x3a8dff), rgb(0xf0443a), rgb(0xffb340), rgb(0xb07cff)];

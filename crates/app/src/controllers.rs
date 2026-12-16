@@ -55,6 +55,26 @@ pub enum Ask {
     Shelf(isize),
     /// Play sampler pad `.1` of deck `.0`, as its pad on screen does.
     Pad(usize, usize),
+    /// Load the track after (1) or before (-1) the deck's own in the list shown.
+    Step(usize, isize),
+    /// Give the deck's track this many stars more (or fewer).
+    Stars(usize, isize),
+    /// Load deck `.1`'s track on deck `.0`.
+    Clone(usize, usize),
+    /// Colour the deck's track as near this 0xRRGGBB as the palette has; none when negative.
+    Colour(usize, i64),
+}
+
+/// Per deck: track steps, star steps and clones asked for, and its track's colour.
+struct DeckAsks {
+    next: ControlHandle,
+    prev: ControlHandle,
+    up: ControlHandle,
+    down: ControlHandle,
+    clone: ControlHandle,
+    colour: ControlHandle,
+    /// The colour last shown, so a mapping's write is told from it.
+    shown: std::cell::Cell<f64>,
 }
 
 /// The library side list's and track list's numbers for `[Library],focused_widget`.
@@ -88,6 +108,7 @@ pub struct Desk {
     focus_next: ControlHandle,
     /// Sampler pads, which ask for their pad's sound.
     pads: Vec<ControlHandle>,
+    decks: Vec<DeckAsks>,
     /// Where the mappings DJ Sugar ships are.
     bundled: Option<std::path::PathBuf>,
 }
@@ -129,6 +150,22 @@ impl Desk {
         let pads = (1..=16).map(|n| reg.free(&format!("[Sampler{n}]"), "LoadSelectedTrack")).collect();
         let focus = reg.free("[Library]", "focused_widget");
         focus.set(FOCUS_TRACKS);
+        let decks = (1..=decks)
+            .map(|d| {
+                let g = format!("[Channel{d}]");
+                let colour = reg.free(&g, "track_color");
+                colour.set(-1.0);
+                DeckAsks {
+                    next: reg.free(&g, "NextTrack"),
+                    prev: reg.free(&g, "PrevTrack"),
+                    up: reg.free(&g, "stars_up"),
+                    down: reg.free(&g, "stars_down"),
+                    clone: reg.free(&g, "CloneFromDeck"),
+                    colour,
+                    shown: std::cell::Cell::new(-1.0),
+                }
+            })
+            .collect();
         Self {
             devices: None,
             knobs,
@@ -137,6 +174,7 @@ impl Desk {
             focus,
             focus_next: reg.free("[Library]", "MoveFocusForward"),
             pads,
+            decks,
             bundled: None,
         }
     }
@@ -170,7 +208,40 @@ impl Desk {
             self.focus.set(FOCUS_TRACKS);
         }
         asks.extend(self.loads.iter().enumerate().filter(|(_, h)| take(h) > 0).map(|(d, _)| Ask::Load(d)));
+        for (d, a) in self.decks.iter().enumerate() {
+            let step = (take(&a.next) > 0) as isize - (take(&a.prev) > 0) as isize;
+            if step != 0 {
+                asks.push(Ask::Step(d, step));
+            }
+            let stars = (take(&a.up) > 0) as isize - (take(&a.down) > 0) as isize;
+            if stars != 0 {
+                asks.push(Ask::Stars(d, stars));
+            }
+            // CloneFromDeck is set to the deck to copy, counted from 1.
+            let from = a.clone.get();
+            if from != 0.0 {
+                a.clone.set(0.0);
+                if from >= 1.0 && from as usize <= self.decks.len() && from as usize != d + 1 {
+                    asks.push(Ask::Clone(d, from as usize - 1));
+                }
+            }
+            let c = a.colour.get();
+            if c != a.shown.get() {
+                a.shown.set(c);
+                asks.push(Ask::Colour(d, c as i64));
+            }
+        }
         asks
+    }
+
+    /// Shows deck `deck`'s track colour (0xRRGGBB, or -1 for none) to the mappings.
+    pub fn show_colour(&self, deck: usize, rgb: i64) {
+        if let Some(a) = self.decks.get(deck)
+            && a.shown.get() != rgb as f64
+        {
+            a.shown.set(rgb as f64);
+            a.colour.set(rgb as f64);
+        }
     }
 
     /// Each device plugged in and what it runs, for the settings page.
@@ -380,6 +451,23 @@ mod tests {
         reg.get("[Channel2]", "LoadSelectedTrack").unwrap().set(1.0);
         assert_eq!(desk.poll(), vec![Ask::Move(2), Ask::Load(1)]);
         assert_eq!(desk.poll(), vec![]);
+    }
+
+    #[test]
+    fn deck_track_steps_stars_clones_and_colours_become_asks() {
+        let reg = ControlRegistry::new();
+        let desk = Desk::controls(&reg, 2);
+        let set = |k: &str, v: f64| reg.get("[Channel1]", k).unwrap().set(v);
+        set("NextTrack", 1.0);
+        set("stars_down", 1.0);
+        set("CloneFromDeck", 2.0);
+        set("track_color", f64::from(0xff0000));
+        assert_eq!(desk.poll(), vec![Ask::Step(0, 1), Ask::Stars(0, -1), Ask::Clone(0, 1), Ask::Colour(0, 0xff0000)]);
+        // A colour shown is no ask; cloning itself is none.
+        desk.show_colour(0, 0x30d158);
+        set("CloneFromDeck", 1.0);
+        assert_eq!(desk.poll(), vec![]);
+        assert_eq!(reg.get("[Channel1]", "track_color").unwrap().get(), f64::from(0x30d158));
     }
 
     /// A stock mapping against the engine's own controls: its play button starts a deck, its browse knob and load

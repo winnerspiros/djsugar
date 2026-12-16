@@ -536,6 +536,17 @@ fn streamed(saved: &[(String, Vec<String>)]) -> impl Iterator<Item = Entry> + '_
         .map(move |(path, t)| library::file(path.into(), &field(t, 0), &field(t, 1), &field(t, 2)))
 }
 
+/// The palette colour (1-8) nearest to 0xRRGGBB, or none (0) for a negative one.
+fn nearest_colour(rgb: i64) -> u8 {
+    if rgb < 0 {
+        return 0;
+    }
+    let part = |c: u32, s: u32| i64::from((c >> s) & 0xff);
+    let dist = |c: u32| (0..3).map(|k| (part(c, 8 * k) - part(rgb as u32, 8 * k)).pow(2)).sum::<i64>();
+    let best = (0..8).min_by_key(|&n| dist(crate::sugar::CUE_RGB[n])).unwrap_or(0);
+    best as u8 + 1
+}
+
 pub fn entry_key(e: &Entry) -> String {
     key_of(e).into_owned()
 }
@@ -2082,6 +2093,26 @@ impl State {
                 crate::controllers::Ask::Load(d) => self.load_pick(d),
                 crate::controllers::Ask::Shelf(by) => self.shelf_by(by),
                 crate::controllers::Ask::Pad(d, p) => self.pad(d, p),
+                crate::controllers::Ask::Step(d, by) => self.step_deck(d, by),
+                crate::controllers::Ask::Stars(d, by) => self.edit_deck_track(d, |s| {
+                    s.rating = s.rating.saturating_add_signed(by as i8).min(5);
+                }),
+                crate::controllers::Ask::Clone(d, from) => {
+                    if let Some(i) = self.deck_entry(from) {
+                        self.load_deck(d, i);
+                    }
+                }
+                crate::controllers::Ask::Colour(d, rgb) => self.edit_deck_track(d, |s| {
+                    s.colour = nearest_colour(rgb);
+                }),
+            }
+        }
+        if let Some(desk) = &self.desk {
+            for (d, deck) in self.decks.iter().enumerate() {
+                let colour =
+                    deck.loaded.as_ref().and_then(|l| self.store.get(&entry_key(&l.entry))).map_or(0, |s| s.colour);
+                let rgb = colour.checked_sub(1).map_or(-1, |n| i64::from(crate::sugar::CUE_RGB[usize::from(n)]));
+                desk.show_colour(d, rgb);
             }
         }
         self.jog_step();
@@ -3745,6 +3776,37 @@ impl State {
                 self.send(Command::Fx(b.deck, FxSet::On(0, false)));
             }
         }
+    }
+
+    /// Where deck `deck`'s track is in the library, if it is there.
+    fn deck_entry(&self, deck: usize) -> Option<usize> {
+        let key = entry_key(&self.decks.get(deck)?.loaded.as_ref()?.entry);
+        self.entries.iter().position(|e| entry_key(e) == key)
+    }
+
+    /// Loads the track `by` rows from deck `deck`'s own in the list shown (the first, with none of it there).
+    fn step_deck(&mut self, deck: usize, by: isize) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let here = self.deck_entry(deck).and_then(|i| self.shown.iter().position(|&s| s as usize == i));
+        let at = match here {
+            Some(n) => n.saturating_add_signed(by).min(self.shown.len() - 1),
+            None => 0,
+        };
+        if here != Some(at) {
+            self.load_deck(deck, self.shown[at] as usize);
+        }
+    }
+
+    /// Changes what is kept of deck `deck`'s track.
+    fn edit_deck_track(&mut self, deck: usize, edit: impl FnOnce(&mut crate::store::Saved)) {
+        let Some(key) = self.decks.get(deck).and_then(|d| d.loaded.as_ref()).map(|l| entry_key(&l.entry)) else {
+            return;
+        };
+        let mut saved = self.store.get(&key).unwrap_or_default();
+        edit(&mut saved);
+        self.store.put(&key, saved);
     }
 
     /// Moves the library's selection, keeping it in view.
