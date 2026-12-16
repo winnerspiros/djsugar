@@ -1,5 +1,6 @@
 //! The DJ's settings: what each option is, its choices, and the saved values.
 
+use crate::state::Target;
 use sugar_analysis::Key;
 
 /// One setting, by its place in [`OPTIONS`].
@@ -570,8 +571,12 @@ pub enum Row {
     Opt(Opt),
     /// A label and a value, shown, not set.
     Info(&'static str, String),
-    /// An output device to pick: its number (0 the system's default), name, and whether it is the one picked.
-    Output(u8, String, bool),
+    /// An output, by its place: its mix, device, how it stands, and its hold-back.
+    Route(u8),
+    /// A button with its own label.
+    Action(Target, String),
+    /// The microphone's device, tapped to change.
+    Mic(String),
     /// A deck's bank of eight sample pads.
     Pads(u8, u8),
     /// One of a deck's effect slots.
@@ -1034,8 +1039,102 @@ pub fn set_output_device(name: &str) {
     }
 }
 
+/// One output as kept: the mix it plays, its device (empty for the system's), the channel pair, and how
+/// long it is held back in seconds so all are heard together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Out {
+    pub role: djsugar_engine::Role,
+    pub device: String,
+    pub pair: u16,
+    pub hold: f64,
+}
+
+/// The outputs as kept, the main mix first.
+pub fn outputs() -> Vec<Out> {
+    let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("outputs")).ok()).unwrap_or_default();
+    parse_outputs(&text, &output_device())
+}
+
+fn parse_outputs(text: &str, main: &str) -> Vec<Out> {
+    use djsugar_engine::Role;
+    let mut v: Vec<Out> = text
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            let role = Role::from_name(f.next()?)?;
+            let pair = f.next()?.parse().ok()?;
+            let hold = f.next()?.parse().ok()?;
+            Some(Out { role, pair, hold, device: f.next()?.to_owned() })
+        })
+        .collect();
+    if v.first().map(|o| o.role) != Some(Role::Master) {
+        v.retain(|o| o.role != Role::Master);
+        v.insert(0, Out { role: Role::Master, device: main.to_owned(), pair: 0, hold: 0.0 });
+    }
+    v.truncate(16);
+    v
+}
+
+/// Keeps `outs` as the outputs.
+pub fn set_outputs(outs: &[Out]) {
+    let text: String =
+        outs.iter().map(|o| format!("{}\t{}\t{}\t{}\n", o.role.name(), o.pair, o.hold, o.device)).collect();
+    if let Some(d) = crate::store::dir() {
+        let _ = std::fs::write(d.join("outputs"), text);
+    }
+    if let Some(main) = outs.first() {
+        set_output_device(&main.device);
+    }
+}
+
+/// The hold-back last found for the device called `name`: a speaker heard again is lined up without a
+/// microphone.
+pub fn known_hold(name: &str) -> Option<f64> {
+    let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("device_holds")).ok())?;
+    text.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).and_then(|(h, _)| h.parse().ok())
+}
+
+/// Keeps each of `outs`' hold-back by its device's name.
+pub fn remember_holds(outs: &[Out]) {
+    let Some(dir) = crate::store::dir() else { return };
+    let old = std::fs::read_to_string(dir.join("device_holds")).unwrap_or_default();
+    let mut lines: Vec<String> = old
+        .lines()
+        .filter(|l| l.split_once('\t').is_some_and(|(_, n)| outs.iter().all(|o| o.device != n)))
+        .map(str::to_owned)
+        .collect();
+    lines.extend(outs.iter().map(|o| format!("{}\t{}", o.hold, o.device)));
+    let _ = std::fs::write(dir.join("device_holds"), lines.join("\n"));
+}
+
+/// The microphone's device: `None` off, empty the system's.
+pub fn mic_device() -> Option<String> {
+    crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("mic_device")).ok())
+}
+
+/// Keeps the microphone's device.
+pub fn set_mic_device(name: Option<&str>) {
+    if let Some(d) = crate::store::dir() {
+        let path = d.join("mic_device");
+        let _ = match name {
+            Some(n) => std::fs::write(path, n),
+            None => std::fs::remove_file(path),
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outputs_read_back_with_the_main_first() {
+        use djsugar_engine::Role;
+        let outs = super::parse_outputs("headphones\t1\t0.25\tUSB card\nnonsense\nbooth\t0\t0\tSpeaker\tx\n", "BT");
+        assert_eq!(outs.len(), 3);
+        assert_eq!((outs[0].role, outs[0].device.as_str()), (Role::Master, "BT"));
+        assert_eq!((outs[1].role, outs[1].pair, outs[1].hold), (Role::Headphones, 1, 0.25));
+        assert_eq!(outs[2].device, "Speaker\tx");
+    }
+
     #[test]
     fn every_timecode_is_offered() {
         assert_eq!(super::RECORDS.len(), djsugar_engine::timecode::FORMATS.len());

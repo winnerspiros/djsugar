@@ -2,7 +2,7 @@
 //! device runs the engine in its callback. Other devices are fed through ring buffers; as their clocks drift from the master device's, they drop or pad a little audio to keep the delay short. The microphone and auxiliary inputs come in the same way, from input devices: each device is opened once, with every channel its inputs take, and its callback queues each input's
 //! frames for the engine (see [`crate::inputs`]). Some drivers (ASIO, ALSA `hw:`) refuse a second stream on a device, and two streams on one device drift apart. [`Health`] keeps watch: how much of each buffer the engine takes, the dropouts the device reports or that show as late callbacks, and a device that goes away, which is reopened once it is back.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -588,13 +588,177 @@ struct DeviceRoutes {
     routes: Vec<(usize, usize, usize)>,
 }
 
-/// Copies `pairs` of `mix` (one frame of the engine's buffer) into `out`.
-fn write_pairs(out: &mut [f32], mix: &[f32], pairs: &[(usize, usize)]) {
+/// The most a route can be held back, in seconds: Bluetooth's delay and more.
+pub const MAX_ROUTE_DELAY: f64 = 1.0;
+/// Each route's hold-back in microseconds, by its place in [`AudioSetup::routes`]: so outputs heard sooner wait
+/// for the slowest, and all are heard together.
+static ROUTE_DELAYS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+
+/// Holds route `i` back by `seconds` (up to [`MAX_ROUTE_DELAY`]); it takes effect at once, without a restart.
+pub fn set_route_delay(i: usize, seconds: f64) {
+    if let Some(d) = ROUTE_DELAYS.get(i) {
+        d.store((seconds.clamp(0.0, MAX_ROUTE_DELAY) * 1e6) as u32, Ordering::Relaxed);
+    }
+}
+
+/// How long route `i` is held back, in seconds.
+pub fn route_delay(i: usize) -> f64 {
+    ROUTE_DELAYS.get(i).map_or(0.0, |d| f64::from(d.load(Ordering::Relaxed)) / 1e6)
+}
+
+/// Routes being calibrated, as a mask by place in the setup; 0 when none is.
+static CALIBRATE: AtomicU32 = AtomicU32::new(0);
+/// The engine frame the input began listening at, and the frames the engine has made.
+static LISTEN_FROM: AtomicU64 = AtomicU64::new(u64::MAX);
+static MADE: AtomicU64 = AtomicU64::new(0);
+/// Each route's delay found by the last calibration, in frames; -1 for one not heard.
+static FOUND: [AtomicI64; 16] = [const { AtomicI64::new(-1) }; 16];
+
+/// Times the routes in `mask` (by place in the setup) all at once through the input `input` (an
+/// [`InputRole::index`]): each plays its own probe, staggered, and [`calibration`] gives the result.
+pub fn calibrate(controls: &ControlRegistry, mask: u32, input: usize) {
+    for f in &FOUND {
+        f.store(-1, Ordering::Relaxed);
+    }
+    LISTEN_FROM.store(u64::MAX, Ordering::Relaxed);
+    CALIBRATE.store(mask & 0xffff, Ordering::Relaxed);
+    if let Some(c) = controls.get("[Master]", "latency_measure") {
+        c.set((input + 1) as f64);
+    }
+}
+
+/// How many routes are being calibrated: enough probes for the last of them.
+pub fn calibrating() -> usize {
+    32 - CALIBRATE.load(Ordering::Relaxed).leading_zeros() as usize
+}
+
+/// Marks where the input began listening: the start of the engine's current block.
+pub(crate) fn listening_from() {
+    LISTEN_FROM.store(MADE.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
+/// Finds each calibrated route in `heard` and ends the calibration; true if one was running.
+pub(crate) fn calibrated(heard: &[f32], rate: u32) -> bool {
+    let mask = CALIBRATE.swap(0, Ordering::Relaxed);
+    if mask == 0 {
+        return false;
+    }
+    for (found, at) in FOUND.iter().zip(heard_at(mask, heard, rate)) {
+        found.store(at.map_or(-1, |f| f as i64), Ordering::Relaxed);
+    }
+    true
+}
+
+/// Where each route in `mask` is heard in `heard`, in frames after its probe began.
+fn heard_at(mask: u32, heard: &[f32], rate: u32) -> Vec<Option<usize>> {
+    let step = (crate::round_trip::STAGGER_SECONDS * f64::from(rate)) as usize;
+    (0..FOUND.len())
+        .map(|i| {
+            let probe = (mask >> i & 1 == 1).then(|| crate::round_trip::probe_for(rate, i))?;
+            crate::round_trip::delay(&probe, heard.get(i * step..)?)
+        })
+        .collect()
+}
+
+/// The last calibration's delay of each route in seconds, by place in the setup; `None` for one not heard.
+/// The input's own delay is in all of them, so only their differences count.
+pub fn calibration(rate: f64) -> Vec<Option<f64>> {
+    FOUND.iter().map(|f| u64::try_from(f.load(Ordering::Relaxed)).ok().map(|f| f as f64 / rate)).collect()
+}
+
+/// The hold-back each route needs so all are heard with the slowest, from `found` ([`calibration`]) and
+/// each route's present hold-back: routes not heard keep theirs.
+pub fn aligned(found: &[Option<f64>], held: &[f64]) -> Vec<f64> {
+    let bare: Vec<Option<f64>> = found.iter().zip(held).map(|(f, h)| f.map(|f| f - h)).collect();
+    let slowest = bare.iter().flatten().copied().fold(0.0, f64::max);
+    bare.iter().zip(held).map(|(b, h)| b.map_or(*h, |b| (slowest - b).clamp(0.0, MAX_ROUTE_DELAY))).collect()
+}
+
+/// Each route's device's own delay as it reports it, in microseconds (`u32::MAX` unknown), and the frames
+/// queued for it ahead of its device: how late it is heard without a microphone to tell.
+static AHEAD: [AtomicU32; 16] = [const { AtomicU32::new(u32::MAX) }; 16];
+static QUEUED: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+
+/// How late each route is heard by what its device reports, in seconds, by place in the setup; `None` where
+/// the device doesn't say. Bluetooth's delay is in it where the system knows it.
+pub fn reported(rate: f64) -> Vec<Option<f64>> {
+    AHEAD
+        .iter()
+        .zip(&QUEUED)
+        .map(|(a, q)| {
+            let a = a.load(Ordering::Relaxed);
+            (a != u32::MAX).then(|| f64::from(a) / 1e6 + f64::from(q.load(Ordering::Relaxed)) / rate)
+        })
+        .collect()
+}
+
+/// One route's pair of channels through its hold-back: a ring of [`MAX_ROUTE_DELAY`], made before the stream
+/// starts, so the callback never allocates.
+struct Line {
+    ring: Box<[[f32; 2]]>,
+    at: usize,
+    route: usize,
+    per_us: f64,
+    probe: Option<Probe>,
+}
+
+/// A route's calibration probe, played by engine frame: so a route fed through another device's queue is
+/// timed with that queue in it.
+struct Probe {
+    route: usize,
+    data: Box<[f32]>,
+    stagger: u64,
+}
+
+impl Probe {
+    fn new(route: usize, rate: f64) -> Self {
+        let data = crate::round_trip::probe_for(rate as u32, route).into();
+        Probe { route, data, stagger: (crate::round_trip::STAGGER_SECONDS * rate) as u64 * route as u64 }
+    }
+
+    /// The probe at engine frame `made`, or silence.
+    fn at(&self, made: u64) -> f32 {
+        if CALIBRATE.load(Ordering::Relaxed) >> self.route & 1 == 0 {
+            return 0.0;
+        }
+        self.after(made, LISTEN_FROM.load(Ordering::Relaxed))
+    }
+
+    /// The probe at engine frame `made` when listening began at `from`.
+    fn after(&self, made: u64, from: u64) -> f32 {
+        let start = from.saturating_add(self.stagger);
+        made.checked_sub(start).and_then(|k| self.data.get(k as usize)).copied().unwrap_or(0.0)
+    }
+}
+
+impl Line {
+    /// Route `route`'s line; with its probe when it plays straight from the engine's own callback.
+    fn new(route: usize, rate: f64, probed: bool) -> Self {
+        let n = (rate * MAX_ROUTE_DELAY) as usize + 1;
+        let probe = probed.then(|| Probe::new(route, rate));
+        Line { ring: vec![[0.0; 2]; n].into(), at: 0, route, per_us: rate / 1e6, probe }
+    }
+
+    fn pass(&mut self, v: [f32; 2]) -> [f32; 2] {
+        let n = self.ring.len();
+        let us = ROUTE_DELAYS.get(self.route).map_or(0, |d| d.load(Ordering::Relaxed));
+        let late = ((f64::from(us) * self.per_us) as usize).min(n - 1);
+        self.ring[self.at] = v;
+        let out = self.ring[(self.at + n - late) % n];
+        self.at = (self.at + 1) % n;
+        out
+    }
+}
+
+/// Copies `pairs` of `mix` (one frame of the engine's buffer) into `out`, each through its route's hold-back.
+fn write_pairs(out: &mut [f32], mix: &[f32], pairs: &mut [(usize, usize, Line)], made: u64) {
     out.fill(0.0);
-    for &(src, dst) in pairs {
-        for c in 0..2 {
-            if let Some(o) = out.get_mut(2 * dst + c) {
-                *o = mix[2 * src + c];
+    for (src, dst, line) in pairs {
+        let p = line.probe.as_ref().map_or(0.0, |p| p.at(made));
+        let v = line.pass([mix[2 * *src] + p, mix[2 * *src + 1] + p]);
+        for (c, v) in v.into_iter().enumerate() {
+            if let Some(o) = out.get_mut(2 * *dst + c) {
+                *o = v;
             }
         }
     }
@@ -1085,10 +1249,19 @@ impl Outputs {
             let width = d.routes.len() * 2;
             // A quarter second of audio in flight at most.
             let (tx, mut rx) = rtrb::RingBuffer::<f32>::new((self.rate * 0.5) as usize * width);
-            let pairs: Vec<(usize, usize)> = d.routes.iter().enumerate().map(|(k, r)| (k, r.1)).collect();
+            let rate = self.rate;
+            let mut pairs: Vec<_> =
+                d.routes.iter().enumerate().map(|(k, r)| (k, r.1, Line::new(r.2, rate, false))).collect();
             let mut frame = [0.0f32; OUTPUT_CHANNELS];
-            match stream(&d.device, &config, buffer, &self.health, move |data: &mut [f32]| {
+            let routes: Vec<usize> = d.routes.iter().map(|r| r.2).collect();
+            let queued = routes.clone();
+            match stream(&d.device, &config, buffer, &self.health, routes, move |data: &mut [f32]| {
                 let frames = data.len() / channels;
+                for &r in &queued {
+                    if let Some(q) = QUEUED.get(r) {
+                        q.store((rx.slots() / width) as u32, Ordering::Relaxed);
+                    }
+                }
                 // Keep at most two buffers queued: drop the oldest beyond that.
                 let excess = rx.slots().saturating_sub(frames * width * 2) / width * width;
                 if let Ok(old) = rx.read_chunk(excess) {
@@ -1104,7 +1277,7 @@ impl Outputs {
                         for v in &mut frame[..width] {
                             *v = waiting.next().unwrap_or(0.0);
                         }
-                        write_pairs(out, &frame, &pairs);
+                        write_pairs(out, &frame, &mut pairs, 0);
                     }
                     chunk.commit_all();
                 }
@@ -1117,7 +1290,7 @@ impl Outputs {
                     for &(_, _, i) in &d.routes {
                         self.route_status[i] = format!("{khz} kHz · {channels} out");
                     }
-                    let sources: Vec<usize> = d.routes.iter().map(|r| r.0).collect();
+                    let sources: Vec<_> = d.routes.iter().map(|r| (r.0, Probe::new(r.2, rate))).collect();
                     feeds.push((tx, sources));
                 }
                 Err(e) => {
@@ -1135,7 +1308,7 @@ impl Outputs {
             .or_else(|| config_at(&d.device, self.rate, 1))
             .ok_or_else(|| format!("{clock_name} can't play at {khz} kHz"))?;
         let channels = config.channels() as usize;
-        let pairs: Vec<(usize, usize)> = d.routes.iter().map(|r| (r.0, r.1)).collect();
+        let mut pairs: Vec<_> = d.routes.iter().map(|r| (r.0, r.1, Line::new(r.2, self.rate, true))).collect();
         for &(_, pair, i) in &d.routes {
             self.route_status[i] = if 2 * pair + 2 <= channels {
                 format!("{khz} kHz · {channels} out")
@@ -1150,7 +1323,8 @@ impl Outputs {
         crate::background::find_audio_cores();
         let mut meter = Meter::new(self.health.clone());
         let rate = self.rate;
-        self.streams.push(stream(&d.device, &config, buffer, &self.health, move |data: &mut [f32]| {
+        let routes = d.routes.iter().map(|r| r.2).collect();
+        self.streams.push(stream(&d.device, &config, buffer, &self.health, routes, move |data: &mut [f32]| {
             let start = Instant::now();
             let frames = data.len() / channels;
             if mix.len() < frames * width {
@@ -1161,20 +1335,26 @@ impl Outputs {
                 Ok(mut e) => e.process(mix, width),
                 Err(_) => mix.fill(0.0),
             }
-            for (out, m) in data.chunks_exact_mut(channels).zip(mix.chunks_exact(width)) {
-                write_pairs(out, m, &pairs);
+            let made = MADE.load(Ordering::Relaxed);
+            for (f, (out, m)) in data.chunks_exact_mut(channels).zip(mix.chunks_exact(width)).enumerate() {
+                write_pairs(out, m, &mut pairs, made + f as u64);
             }
             // Each other device is handed the whole buffer in one piece, as many frames as it has room for.
             for (tx, sources) in &mut feeds {
                 let per = sources.len() * 2;
                 let fit = tx.slots().checked_div(per).map_or(0, |room| frames.min(room));
                 if let Ok(chunk) = tx.write_chunk_uninit(fit * per) {
-                    let frames = mix.chunks_exact(width).take(fit);
-                    chunk.fill_from_iter(
-                        frames.flat_map(|m| sources.iter().flat_map(move |&s| [m[2 * s], m[2 * s + 1]])),
-                    );
+                    let frames = mix.chunks_exact(width).take(fit).enumerate();
+                    let sources = &*sources;
+                    chunk.fill_from_iter(frames.flat_map(|(f, m)| {
+                        sources.iter().flat_map(move |(s, p)| {
+                            let v = p.at(made + f as u64);
+                            [m[2 * s] + v, m[2 * s + 1] + v]
+                        })
+                    }));
                 }
             }
+            MADE.store(made + frames as u64, Ordering::Relaxed);
             if frames > 0 {
                 meter.measure(start, frames as f64 / rate);
             }
@@ -1489,6 +1669,7 @@ fn stream(
     config: &cpal::SupportedStreamConfig,
     frames: Option<u32>,
     health: &Arc<Health>,
+    routes: Vec<usize>,
     fill: impl FnMut(&mut [f32]) + Send + 'static,
 ) -> Result<Playing, String> {
     #[cfg(target_os = "android")]
@@ -1498,10 +1679,24 @@ fn stream(
     let fill = Arc::new(Mutex::new(fill));
     let open = |size: BufferSize| {
         let fill = fill.clone();
+        let routes = routes.clone();
         // Only this stream's callback locks it, so it never waits.
-        let fill = move |data: &mut [f32]| match fill.try_lock() {
-            Ok(mut f) => f(data),
-            Err(_) => data.fill(0.0),
+        let fill = move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            let ts = info.timestamp();
+            let ahead = match ts.playback.duration_since(ts.callback).as_micros() as u32 {
+                // A device that says nothing says nought.
+                0 => u32::MAX,
+                us => us,
+            };
+            for &r in &routes {
+                if let Some(a) = AHEAD.get(r) {
+                    a.store(ahead, Ordering::Relaxed);
+                }
+            }
+            match fill.try_lock() {
+                Ok(mut f) => f(data),
+                Err(_) => data.fill(0.0),
+            }
         };
         let health = health.clone();
         let error = move |err: cpal::Error| health.stream_error(&err);
@@ -1510,7 +1705,7 @@ fn stream(
             SampleFormat::F32 => device
                 .build_output_stream::<f32, _, _>(
                     cpal::StreamConfig { buffer_size: size, ..config.config() },
-                    move |data: &mut [f32], _| fill(data),
+                    move |data: &mut [f32], info: &_| fill(data, info),
                     error,
                     None,
                 )
@@ -1537,7 +1732,7 @@ fn build<T>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
     buffer_size: BufferSize,
-    mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    mut fill: impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) + Send + 'static,
     error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, String>
 where
@@ -1549,12 +1744,12 @@ where
     device
         .build_output_stream::<T, _, _>(
             cpal::StreamConfig { buffer_size, ..config.config() },
-            move |data: &mut [T], _| {
+            move |data: &mut [T], info: &_| {
                 if scratch.len() < data.len() {
                     scratch.resize(data.len(), 0.0);
                 }
                 let buf = &mut scratch[..data.len()];
-                fill(buf);
+                fill(buf, info);
                 for (d, s) in data.iter_mut().zip(buf.iter()) {
                     *d = T::from_sample(*s);
                 }
@@ -1568,6 +1763,44 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outputs_calibrate_together_and_line_up() {
+        // The phone's speaker straight from the engine, a USB card behind its queue, a Bluetooth speaker.
+        let rate = 16_000;
+        let routes = [0, 2, 5];
+        let lates = [160, 1_400, 4_000];
+        let from = 3_000;
+        let mut heard = vec![0.0; (crate::round_trip::listen_seconds(6) * f64::from(rate)) as usize];
+        for (&r, &late) in routes.iter().zip(&lates) {
+            let p = Probe::new(r, f64::from(rate));
+            for made in from..from + heard.len() as u64 {
+                let at = (made - from) as usize + late;
+                if let Some(h) = heard.get_mut(at) {
+                    *h += p.after(made, from) * 0.2;
+                }
+            }
+        }
+        let mask = routes.iter().map(|r| 1 << r).sum();
+        let found = heard_at(mask, &heard, rate);
+        assert_eq!([found[0], found[2], found[5]], lates.map(Some));
+        assert_eq!(found.iter().flatten().count(), 3);
+        let secs: Vec<_> = found.iter().map(|f| f.map(|f| f as f64 / f64::from(rate))).collect();
+        let hold = aligned(&secs, &[0.0; 16]);
+        assert!((hold[0] - 0.24).abs() < 1e-9 && (hold[2] - 0.1625).abs() < 1e-9 && hold[5] == 0.0, "{hold:?}");
+    }
+
+    #[test]
+    fn a_route_is_held_back_as_set() {
+        let mut line = Line::new(15, 1000.0, false);
+        set_route_delay(15, 0.003);
+        let heard: Vec<f32> = (1..=6).map(|i| line.pass([i as f32, -(i as f32)])[0]).collect();
+        assert_eq!(heard, [0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+        set_route_delay(15, 0.0);
+        assert_eq!(line.pass([7.0, -7.0]), [7.0, -7.0]);
+        set_route_delay(15, 9.0);
+        assert!((route_delay(15) - MAX_ROUTE_DELAY).abs() < 1e-9);
+    }
 
     fn input_route(role: InputRole, device: &str, channel: u16, mono: bool) -> InputRoute {
         InputRoute { role, device: device.to_string(), channel, mono }

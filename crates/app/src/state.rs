@@ -131,8 +131,18 @@ pub enum Target {
     Pref(crate::settings::Opt),
     /// A choice picked for a setting.
     PrefPick(crate::settings::Opt, u8),
-    /// An output device picked: 0 the system's default, else the nth listed, from 1.
-    Output(u8),
+    /// An output's device tapped: the next one is taken.
+    RouteDevice(u8),
+    /// An output held back more, or less.
+    RouteHold(u8, bool),
+    /// An output taken away.
+    RouteDrop(u8),
+    /// Another output, for the next mix not yet played.
+    RouteAdd,
+    /// Lines every output up with the slowest, by the microphone or by what the devices report.
+    Calibrate,
+    /// The microphone's device tapped: off, the system's, then each input.
+    MicPick,
     /// The nth controller on the controllers page, tapped to pick its mapping.
     CtlDevice(u8),
     /// A mapping picked for that controller: 0 Automatic, 1 none, then the nth mapping by name, from 2.
@@ -1319,6 +1329,13 @@ pub struct State {
     pub ctl_pick: Option<String>,
     /// The output devices to pick from, listed once the settings show them.
     pub outputs: Option<Vec<String>>,
+    /// The outputs as kept, and how each stands.
+    pub outs: Vec<crate::settings::Out>,
+    pub route_status: Vec<String>,
+    /// While the outputs are being timed: since when, and the microphone to go back to after.
+    pub calibrating: Option<(std::time::Instant, Option<Option<String>>)>,
+    /// How the last lining up went.
+    pub calibrated: Option<String>,
     /// The settings page to show again once what it opened, a sample picker or an effect menu, closes.
     back_to_prefs: Option<usize>,
     pub prefs_max: f32,
@@ -1584,6 +1601,10 @@ impl State {
             prefs_scroll: 0.0,
             ctl_pick: None,
             outputs: None,
+            outs: crate::settings::outputs(),
+            route_status: Vec::new(),
+            calibrating: None,
+            calibrated: None,
             back_to_prefs: None,
             prefs_max: 0.0,
             quit: false,
@@ -1797,6 +1818,7 @@ impl State {
     }
 
     pub fn tick(&mut self) {
+        self.calibrate_tick();
         self.carry_past_ends();
         self.rest_tick();
         self.float_tick();
@@ -4020,6 +4042,101 @@ impl State {
         self.send(Command::Ducking(mode, depth));
     }
 
+    /// The engine's route states, for the Sound page.
+    pub fn control_route_status(&self) -> Vec<String> {
+        self.control.as_ref().map(Control::route_status).unwrap_or_default()
+    }
+
+    /// Plays from the outputs as they stand now, and keeps them.
+    fn apply_outputs(&mut self) {
+        crate::settings::set_outputs(&self.outs);
+        if let Some(c) = &self.control {
+            c.set_outputs(&self.outs);
+        }
+    }
+
+    /// Output `i` to the next device: the system's, then each listed; on a device it was lined up on before,
+    /// it is held back as it was then.
+    fn next_route_device(&mut self, i: usize) {
+        let names =
+            self.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
+        let Some(o) = self.outs.get_mut(i) else { return };
+        let next = if o.device.is_empty() {
+            names.first().cloned().unwrap_or_default()
+        } else {
+            names.iter().skip_while(|n| **n != o.device).nth(1).cloned().unwrap_or_default()
+        };
+        o.hold = crate::settings::known_hold(&next).unwrap_or(o.hold);
+        o.device = next;
+        self.apply_outputs();
+    }
+
+    /// Times every output at once: by the microphone (opened for it if off), or by what each device reports
+    /// where there is none.
+    fn start_calibrating(&mut self) {
+        let Some(c) = &self.control else { return };
+        #[cfg(target_os = "android")]
+        let mic = crate::android::mic();
+        #[cfg(not(target_os = "android"))]
+        let mic = !djsugar_engine::input_devices().is_empty();
+        if !mic {
+            self.finish_calibrating(false);
+            return;
+        }
+        let back = (!c.mic_on()).then(crate::settings::mic_device);
+        if back.is_some() {
+            c.set_mic(Some(String::new()));
+        }
+        c.calibrate(self.outs.len());
+        self.calibrating = Some((std::time::Instant::now(), back));
+    }
+
+    /// Ends a timing once the microphone has heard it all: outputs it heard are lined up with the slowest;
+    /// with fewer than two heard, each device's own report is used.
+    fn calibrate_tick(&mut self) {
+        let Some((since, _)) = &self.calibrating else { return };
+        let wait = djsugar_engine::round_trip_listen(self.outs.len()) + 0.6;
+        if since.elapsed().as_secs_f64() < wait && djsugar_engine::calibrating() > 0 {
+            return;
+        }
+        let Some((_, back)) = self.calibrating.take() else { return };
+        if let (Some(back), Some(c)) = (back, &self.control) {
+            c.set_mic(back);
+        }
+        self.finish_calibrating(true);
+    }
+
+    fn finish_calibrating(&mut self, listened: bool) {
+        let rate = f64::from(self.out_rate.max(1));
+        let n = self.outs.len();
+        let held: Vec<f64> = self.outs.iter().map(|o| o.hold).collect();
+        let heard: Vec<Option<f64>> = if listened { djsugar_engine::calibration(rate) } else { Vec::new() };
+        let heard: Vec<Option<f64>> = heard.into_iter().take(n).collect();
+        let by_mic = heard.iter().flatten().count() >= 2.min(n);
+        let found = if by_mic {
+            heard
+        } else {
+            // The devices' own word, which carries no hold-back: so it is put in to compare alike.
+            let told = djsugar_engine::reported(rate);
+            (0..n).map(|i| told.get(i).copied().flatten().map(|t| t + held[i])).collect()
+        };
+        let holds = djsugar_engine::aligned(&found, &held);
+        let mut parts = Vec::new();
+        for (i, o) in self.outs.iter_mut().enumerate() {
+            o.hold = holds[i];
+            djsugar_engine::set_route_delay(i, o.hold);
+            let what = crate::prefs::role_label(o.role);
+            parts.push(match found[i] {
+                Some(_) => format!("{what} {:+.0} ms", o.hold * 1000.0),
+                None => format!("{what} not heard"),
+            });
+        }
+        crate::settings::set_outputs(&self.outs);
+        crate::settings::remember_holds(&self.outs);
+        let how = if by_mic { "by ear" } else { "by the devices' word" };
+        self.calibrated = Some(format!("{}, {how}", parts.join(" · ")));
+    }
+
     /// Vinyl control as the settings have it; on a phone the microphone permission covers the sound card's inputs.
     fn send_vinyl(&mut self) {
         use crate::settings::Opt;
@@ -5211,12 +5328,48 @@ impl State {
                 self.menu_at = (x, y);
                 self.fx_menu = Some((usize::from(d), usize::from(slot)));
             }
-            Target::Output(i) => {
-                let name = self.outputs.as_ref().and_then(|o| o.get(usize::from(i).checked_sub(1)?).cloned());
-                let before = crate::settings::output_device();
-                crate::settings::set_output_device(name.as_deref().unwrap_or_default());
-                if before != name.unwrap_or_default() {
-                    self.restart_note();
+            Target::RouteDevice(i) => self.next_route_device(usize::from(i)),
+            Target::RouteHold(i, more) => {
+                if let Some(o) = self.outs.get_mut(usize::from(i)) {
+                    let step = if more { 0.005 } else { -0.005 };
+                    o.hold = (o.hold + step).clamp(0.0, djsugar_engine::MAX_ROUTE_DELAY);
+                    djsugar_engine::set_route_delay(usize::from(i), o.hold);
+                    crate::settings::set_outputs(&self.outs);
+                    crate::settings::remember_holds(&self.outs[usize::from(i)..=usize::from(i)]);
+                }
+            }
+            Target::RouteDrop(i) if i > 0 && usize::from(i) < self.outs.len() => {
+                self.outs.remove(usize::from(i));
+                self.apply_outputs();
+            }
+            Target::RouteAdd => {
+                let free = djsugar_engine::Role::ALL.into_iter().find(|r| self.outs.iter().all(|o| o.role != *r));
+                if let Some(role) = free {
+                    let device = self.outs[0].device.clone();
+                    let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
+                    let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
+                    self.outs.push(crate::settings::Out { role, device, pair, hold });
+                    self.apply_outputs();
+                }
+            }
+            Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
+            Target::MicPick => {
+                let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
+                let now = crate::settings::mic_device();
+                let next = match &now {
+                    None => Some(String::new()),
+                    Some(d) => {
+                        names.iter().skip_while(|n| *n != d).nth(1).or(names.first().filter(|_| d.is_empty())).cloned()
+                    }
+                };
+                #[cfg(target_os = "android")]
+                if next.is_some() && !crate::android::mic() {
+                    self.status = Some("Allow the microphone, then pick it again".into());
+                    return true;
+                }
+                crate::settings::set_mic_device(next.as_deref());
+                if let Some(c) = &self.control {
+                    c.set_mic(next);
                 }
             }
             Target::Rescan => {

@@ -253,6 +253,11 @@ impl Shared {
                     }
                 }
                 Returned::LatencyHeard { heard, rate } => {
+                    // A calibration of the outputs leaves the input's own delay as it was.
+                    if crate::output::calibrated(&heard, rate) {
+                        Self::send_locked(input, Command::Calibrated(heard), loaded);
+                        continue;
+                    }
                     let frames = crate::round_trip::delay(&crate::round_trip::probe(rate), &heard);
                     Self::send_locked(input, Command::LatencyMeasured { heard, frames }, loaded);
                 }

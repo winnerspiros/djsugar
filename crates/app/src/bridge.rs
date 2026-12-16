@@ -160,6 +160,29 @@ pub struct Bridge {
     /// it was asked, when that was, and whether the deck is to play once it is there.
     coming: [Option<(f64, std::time::Instant, bool)>; DECKS],
     pub last: Telemetry,
+    /// The sample rate and buffer asked for, the outputs, the microphone, and vinyl control's inputs: all the
+    /// engine is set to, so changing one keeps the rest.
+    audio: std::cell::RefCell<Audio>,
+}
+
+#[derive(Default)]
+struct Audio {
+    base: AudioSetup,
+    mic: Option<String>,
+    vinyl: Vec<djsugar_engine::InputRoute>,
+}
+
+impl Audio {
+    fn inputs(&self) -> Vec<djsugar_engine::InputRoute> {
+        use djsugar_engine::{InputRole, InputRoute};
+        let mic = self.mic.iter().map(|d| InputRoute {
+            role: InputRole::Microphone,
+            device: d.clone(),
+            channel: 0,
+            mono: true,
+        });
+        mic.chain(self.vinyl.iter().cloned()).collect()
+    }
 }
 
 impl std::fmt::Debug for Bridge {
@@ -229,7 +252,16 @@ impl Bridge {
             buffer_frames: pick(Opt::Buffer, &BUFFERS),
             ..AudioSetup::default()
         };
-        setup.routes[0].device = crate::settings::output_device();
+        let outs = crate::settings::outputs();
+        setup.routes = outs
+            .iter()
+            .map(|o| djsugar_engine::Route { role: o.role, device: o.device.clone(), pair: o.pair })
+            .collect();
+        for (i, o) in outs.iter().enumerate() {
+            djsugar_engine::set_route_delay(i, o.hold);
+        }
+        let audio = Audio { base: setup.clone(), mic: crate::settings::mic_device(), vinyl: Vec::new() };
+        setup.inputs = audio.inputs();
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
         djsugar_engine::set_air(s.on(Opt::Air));
         let engine = AudioEngine::start(reg.clone(), &setup);
@@ -245,7 +277,45 @@ impl Bridge {
             next: 0,
             coming: [None; DECKS],
             last: Telemetry::default(),
+            audio: audio.into(),
         }
+    }
+
+    /// Plays from `outs` now, each held back as it says.
+    pub fn set_outputs(&self, outs: &[crate::settings::Out]) {
+        let mut a = self.audio.borrow_mut();
+        a.base.routes = outs
+            .iter()
+            .map(|o| djsugar_engine::Route { role: o.role, device: o.device.clone(), pair: o.pair })
+            .collect();
+        for (i, o) in outs.iter().enumerate() {
+            djsugar_engine::set_route_delay(i, o.hold);
+        }
+        let setup = AudioSetup { inputs: a.inputs(), ..a.base.clone() };
+        self.engine.set_outputs(&setup);
+    }
+
+    /// Listens to the microphone on device `mic` (empty the system's), or not at all.
+    pub fn set_mic(&self, mic: Option<String>) {
+        let mut a = self.audio.borrow_mut();
+        a.mic = mic;
+        self.engine.set_inputs(&AudioSetup { inputs: a.inputs(), ..AudioSetup::default() });
+    }
+
+    /// Whether the microphone is listened to.
+    pub fn mic_on(&self) -> bool {
+        self.audio.borrow().mic.is_some()
+    }
+
+    /// Times the first `n` outputs at once through the microphone.
+    pub fn calibrate(&self, n: usize) {
+        let mask = if n >= 16 { 0xffff } else { (1u32 << n) - 1 };
+        djsugar_engine::calibrate(&self.reg, mask, djsugar_engine::InputRole::Microphone.index());
+    }
+
+    /// Each route's state, in the setup's order.
+    pub fn route_status(&self) -> Vec<String> {
+        self.engine.route_status()
     }
 
     /// Vinyl control (DVS): timecode records or CDs played into the sound card drive decks A and B. Each deck reads
@@ -254,13 +324,18 @@ impl Bridge {
     pub fn vinyl(&self, on: bool, format: usize, relative: bool, swap: bool) {
         use djsugar_engine::{InputRole, InputRoute};
         const ROLES: [InputRole; 2] = [InputRole::Auxiliary7, InputRole::Auxiliary8];
-        let inputs = if on {
+        let vinyl = if on {
             let pair = |deck: usize| u16::from((deck == 1) != swap) * 2;
             (0..2)
                 .map(|d| InputRoute { role: ROLES[d], device: String::new(), channel: pair(d), mono: false })
                 .collect()
         } else {
             Vec::new()
+        };
+        let inputs = {
+            let mut a = self.audio.borrow_mut();
+            a.vinyl = vinyl;
+            a.inputs()
         };
         self.engine.set_inputs(&AudioSetup { inputs, ..AudioSetup::default() });
         for (d, role) in ROLES.iter().enumerate() {

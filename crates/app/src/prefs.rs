@@ -183,14 +183,7 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         controller_rows(s, &mut rows);
     }
     if page == 0 {
-        let names =
-            s.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
-        let chosen = settings::output_device();
-        rows.push(Row::Heading("OUTPUT DEVICE"));
-        rows.push(Row::Output(0, "System default".into(), chosen.is_empty()));
-        for (i, n) in names.iter().enumerate().take(usize::from(u8::MAX)) {
-            rows.push(Row::Output(i as u8 + 1, n.clone(), *n == chosen));
-        }
+        sound_rows(s, &mut rows);
     }
     let top = body.y + 50.0;
     let bottom = body.y + body.h;
@@ -217,6 +210,79 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     choices(p, s, w, h);
 }
 
+/// The Sound page's outputs, each with its hold-back, the button that lines them all up, and the microphone.
+fn sound_rows(s: &mut State, rows: &mut Vec<Row>) {
+    s.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
+    s.route_status = s.control_route_status();
+    rows.push(Row::Heading("OUTPUTS"));
+    rows.extend((0..s.outs.len()).map(|i| Row::Route(i as u8)));
+    if s.outs.len() < 8 {
+        rows.push(Row::Action(Target::RouteAdd, "Add an output".into()));
+    }
+    let label = if s.calibrating.is_some() { "Listening…" } else { "Line them all up" };
+    rows.push(Row::Action(Target::Calibrate, label.into()));
+    if let Some(note) = &s.calibrated {
+        rows.push(Row::Info("Lined up", note.clone()));
+    }
+    rows.push(Row::Heading("MICROPHONE"));
+    let mic = match crate::settings::mic_device() {
+        None => "Off".to_owned(),
+        Some(d) if d.is_empty() => "The system's".to_owned(),
+        Some(d) => d,
+    };
+    rows.push(Row::Mic(mic));
+}
+
+/// What an output plays, by name.
+pub fn role_label(role: djsugar_engine::Role) -> &'static str {
+    use djsugar_engine::Role;
+    match role {
+        Role::Master => "Main",
+        Role::Headphones => "Headphones",
+        Role::Booth => "Booth",
+        Role::Deck1 => "Deck 1",
+        Role::Deck2 => "Deck 2",
+        Role::Deck3 => "Deck 3",
+        Role::Deck4 => "Deck 4",
+        Role::Sampler => "Sampler",
+    }
+}
+
+/// An output's row: its mix and device, tapped to change the device; its hold-back with buttons to nudge it,
+/// and one to take it away.
+fn route_row(p: &mut Painter, s: &mut State, r: Rect, i: usize, (title, small): (Style, Style)) -> f32 {
+    let h = 52.0;
+    let Some(o) = s.outs.get(i).cloned() else { return h };
+    let device = if o.device.is_empty() { "The system's output" } else { &o.device };
+    let status = s.route_status.get(i).cloned().unwrap_or_default();
+    let ms = format!("{:+.0} ms", o.hold * 1000.0);
+    let sq = 28.0;
+    let mut x = r.x + r.w;
+    let square = |p: &mut Painter, s: &mut State, x: &mut f32, t: Target, cap: &str| {
+        *x -= sq + 6.0;
+        let x = *x;
+        let b = Rect::new(x, r.y + 12.0, sq, sq);
+        let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
+        p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+        theme::centred(p, b, Style::new(13.0, Weight::Semibold, theme::TEXT), cap);
+        hit(s, b, t);
+    };
+    if i > 0 {
+        square(p, s, &mut x, Target::RouteDrop(i as u8), "×");
+    }
+    square(p, s, &mut x, Target::RouteHold(i as u8, true), "+");
+    let mw = p.text_width(small, &ms) + 8.0;
+    x -= mw;
+    p.text_in(x + 4.0, r.y + 31.0, mw, small, &ms);
+    square(p, s, &mut x, Target::RouteHold(i as u8, false), "−");
+    let left = Rect::new(r.x, r.y, x - r.x - 8.0, h);
+    hit(s, left, Target::RouteDevice(i as u8));
+    p.text_in(r.x, r.y + 22.0, left.w, title, &format!("{} · {device}", role_label(o.role)));
+    p.text_in(r.x, r.y + 40.0, left.w, small, &status);
+    p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    h
+}
+
 /// How tall a setting with several choices is where they lie under its name, not beside it.
 const STACKED: f32 = 92.0;
 
@@ -230,10 +296,10 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
         | Row::Bluetooth(..)
         | Row::Mapping(..)
         | Row::Bind(..)
-        | Row::Output(..)
+        | Row::Mic(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
-        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Opt(_) => 52.0,
+        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Opt(_) | Row::Route(_) | Row::Action(..) => 52.0,
     }
 }
 
@@ -317,9 +383,11 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             let label = ["Effect 1", "Effect 2", "Effect 3"][slot];
             info(p, r, title, small, label, if name.is_empty() { "Empty" } else { name })
         }
-        Row::Output(i, name, chosen) => {
-            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::Output(*i));
-            info(p, r, title, small, name, if *chosen { "In use from next start" } else { "" })
+        Row::Route(i) => route_row(p, s, r, usize::from(*i), (title, small)),
+        Row::Action(t, label) => button(p, s, r, *t, label),
+        Row::Mic(device) => {
+            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::MicPick);
+            info(p, r, title, small, "Microphone", device)
         }
 
         Row::Bind(shipped, what) => {

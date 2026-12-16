@@ -38,6 +38,8 @@ pub enum Command {
     /// The buffer of [`Returned::LatencyHeard`] back, with the delay found
     /// in frames.
     LatencyMeasured { heard: Box<[f32]>, frames: Option<usize> },
+    /// The buffer of a calibration of the outputs back, leaving the input's delay as it was.
+    Calibrated(Box<[f32]>),
     /// The same track (same audio) with its analysis done: tempo, first beat
     /// and exact length. Ignored if the deck has moved on to another track.
     Analysed { deck: usize, track: Arc<Track> },
@@ -2076,7 +2078,7 @@ impl Engine {
                 last_main: vec![[0.0; 2]; BLOCK],
                 last_main_len: 0,
                 probe: crate::round_trip::probe(sample_rate as u32).into(),
-                heard: Some(vec![0.0; (crate::round_trip::LISTEN_SECONDS * sample_rate) as usize].into()),
+                heard: Some(vec![0.0; (crate::round_trip::listen_seconds(16) * sample_rate) as usize].into()),
                 measuring: None,
                 looper_supply: Some(looper_supply),
                 commands,
@@ -2157,6 +2159,7 @@ impl Engine {
     fn apply_commands(&mut self) {
         while let Ok(cmd) = self.commands.pop() {
             match cmd {
+                Command::Calibrated(heard) => self.heard = Some(heard),
                 Command::LatencyMeasured { heard, frames } => {
                     self.heard = Some(heard);
                     let seconds = frames.map_or(-1.0, |f| f as f64 / self.sample_rate);
@@ -2401,19 +2404,28 @@ impl Engine {
         let Some(heard) = self.heard.as_mut() else {
             return;
         };
+        // Calibrating outputs: they play their own probes and the input listens longer.
+        let routes = crate::output::calibrating();
+        let seconds =
+            if routes > 0 { crate::round_trip::listen_seconds(routes) } else { crate::round_trip::LISTEN_SECONDS };
+        let end = ((seconds * self.sample_rate) as usize).min(heard.len());
+        if at == 0 {
+            heard.fill(0.0);
+            crate::output::listening_from();
+        }
         let raw = &self.inputs[input].raw;
-        let take = frames.min(heard.len() - at).min(self.inputs[input].raw_frames);
+        let take = frames.min(end.saturating_sub(at)).min(self.inputs[input].raw_frames);
         for (h, f) in heard[at..at + take].iter_mut().zip(raw) {
             *h = 0.5 * (f[0] + f[1]);
         }
-        for f in 0..frames {
+        for f in (0..frames).filter(|_| routes == 0) {
             let s = self.probe.get(at + f).copied().unwrap_or(0.0);
             for o in &mut out[f * channels..(f * channels + 2.min(channels))] {
                 *o += s;
             }
         }
         let at = at + frames;
-        if at >= heard.len() {
+        if at >= end {
             self.measuring = None;
             if let Some(h) = self.heard.take() {
                 let rate = self.sample_rate as u32;

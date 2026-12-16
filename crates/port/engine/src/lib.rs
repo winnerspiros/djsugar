@@ -106,11 +106,13 @@ pub use effects::{
     PLUGIN_BASE, SCOPE_BINS,
 };
 pub use output::{
-    channel_names, controller_routes, deck_outputs_split, default_output_device, input_devices, output_delay,
-    output_devices, set_phone_effects, AudioSetup, InputRole, InputRoute, OutputDevice, Role, Route, BUFFER_SIZES,
+    aligned, calibrate, calibrating, calibration, channel_names, controller_routes, deck_outputs_split,
+    default_output_device, input_devices, output_delay, output_devices, reported, route_delay, set_phone_effects,
+    set_route_delay, AudioSetup, InputRole, InputRoute, OutputDevice, Role, Route, BUFFER_SIZES, MAX_ROUTE_DELAY,
     SAMPLE_RATES,
 };
 pub use recorder::{RecordFormat, RecordSettings, Recorder};
+pub use round_trip::listen_seconds as round_trip_listen;
 pub use synth::sample_library;
 pub use track::{
     hashtags, same_tag, split_tags, tag_name, Audio, Hotcue, LibraryInfo, Marker, MarkerKind, OverviewSlice, Source,
