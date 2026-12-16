@@ -188,7 +188,7 @@ ELMC1.Deck.prototype.loopHandler = function (value) {
             engine.setValue(this.group, "loop_out", 0);
             engine.setValue(this.group, "loop_end_position", -1);
             engine.setValue(this.group, "loop_start_position", -1);
-            engine.setValue(this.group, "loop_exit", 1);
+            engine.setValue(this.group, "loop_remove", 1);
            // this.Buttons.loop.setLED(LedState.off);
             this.isLoopSet = false;
             this.isLoopInSet = false;

@@ -235,7 +235,7 @@ PioneerDDJ400.toggleFxLight = function(_value, _group, _control) {
 
 PioneerDDJ400.focusedFxGroup = function() {
     const focusedFx = engine.getValue("[EffectRack1_EffectUnit1]", "focused_effect");
-    return "[EffectRack1_EffectUnit1_Effect" + focusedFx + "]";
+    return "[EffectRack1_EffectUnit1_Effect" + Math.max(1, focusedFx) + "]";
 };
 
 PioneerDDJ400.beatFxLevelDepthRotate = function(_channel, _control, value) {

@@ -373,7 +373,7 @@ PioneerDDJSB3.Deck = function(deckNumber) {
         },
         shift: function() {
             var focusedEffect = engine.getValue("[EffectRack1_EffectUnit" + effectUnitNumber + "]", "focused_effect");
-            this.group = "[EffectRack1_EffectUnit" + effectUnitNumber + "_Effect" + focusedEffect + "]";
+            this.group = "[EffectRack1_EffectUnit" + effectUnitNumber + "_Effect" + Math.max(1, focusedEffect) + "]";
             this.inKey = "parameter5";
             this.disconnect();
             this.connect();

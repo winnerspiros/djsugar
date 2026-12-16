@@ -240,6 +240,8 @@ pub(crate) struct Samplers {
     /// Whether any player is sounding (playing or fading), so a buffer
     /// with none skips them all.
     active: bool,
+    /// Slots sent through the effect units, bit N for slot N + 1.
+    sends: u32,
     incoming: rtrb::Consumer<(usize, Option<Arc<Sample>>)>,
     done: rtrb::Producer<Arc<Sample>>,
     /// The pad studio's steps, and how far through this buffer's the frames are.
@@ -336,6 +338,7 @@ impl Samplers {
                 // About 5 ms to settle.
                 glide: (1.0 / (0.005 * sample_rate)).min(1.0) as f32,
                 active: false,
+                sends: 0,
                 incoming,
                 done,
                 seq: crate::pad_seq::PadSeq::new(reg),
@@ -446,9 +449,16 @@ impl Samplers {
     }
 
     /// The samplers' next frame, mixed.
-    /// The samplers' next frame for the main mix, and what of it is cued in the headphones.
-    pub(crate) fn next(&mut self) -> ([f32; 2], [f32; 2]) {
+    /// Which slots go through the effect units (bit N for slot N + 1), set once per buffer.
+    pub(crate) fn set_sends(&mut self, mask: u32) {
+        self.sends = mask;
+    }
+
+    /// The samplers' next frame: the slots played dry, those sent to the effect units, and
+    /// what of both is cued in the headphones.
+    pub(crate) fn next(&mut self) -> ([f32; 2], [f32; 2], [f32; 2]) {
         let mut sum = [0.0f32; 2];
+        let mut send = [0.0f32; 2];
         let mut cue = [0.0f32; 2];
         while let Some(&(_, k)) = self.seq.hits().get(self.hit).filter(|h| h.0 <= self.frame) {
             self.players[crate::pad_seq::FIRST_SLOT + k].start();
@@ -456,9 +466,10 @@ impl Samplers {
         }
         self.frame += 1;
         if !self.active {
-            return (sum, cue);
+            return (sum, send, cue);
         }
-        for p in &mut self.players {
+        let sends = self.sends;
+        for (i, p) in self.players.iter_mut().enumerate() {
             if !p.playing && p.tail.is_none() {
                 continue;
             }
@@ -499,14 +510,15 @@ impl Samplers {
                 p.playing = false;
             }
             p.peak = p.peak.max(out[0].abs()).max(out[1].abs());
-            sum[0] += out[0];
-            sum[1] += out[1];
+            let to = if sends >> i & 1 == 1 { &mut send } else { &mut sum };
+            to[0] += out[0];
+            to[1] += out[1];
             if pfl {
                 cue[0] += out[0];
                 cue[1] += out[1];
             }
         }
-        (sum, cue)
+        (sum, send, cue)
     }
 
     /// Writes the controls after a buffer.
@@ -663,6 +675,18 @@ mod tests {
     }
 
     #[test]
+    fn sent_slots_play_on_the_send_and_the_rest_dry() {
+        let (reg, mut s, _) = samplers();
+        press(&reg, &mut s, 0, true);
+        s.set_sends(0b1);
+        let (dry, send, _) = s.next();
+        assert!(dry == [0.0; 2] && send != [0.0; 2], "{dry:?} {send:?}");
+        s.set_sends(0);
+        let (dry, send, _) = s.next();
+        assert!(dry != [0.0; 2] && send == [0.0; 2], "{dry:?} {send:?}");
+    }
+
+    #[test]
     fn sounds_are_short_and_in_range() {
         for (n, &name) in SAMPLE_NAMES.iter().enumerate() {
             let s = sound(n, 48_000.0);
@@ -815,7 +839,7 @@ mod tests {
         reg.get(g, "pfl").unwrap().set(1.0);
         press(&reg, &mut s, 0, true);
         s.update();
-        let (main, cue) = s.next();
+        let (main, _, cue) = s.next();
         assert_eq!(main, cue);
         // Reversed, it starts from the end; the position follows.
         press(&reg, &mut s, 0, false);

@@ -762,6 +762,86 @@
         **
         -->
             <control>
+                <description>CH1 COLOR (MSB)</description>
+                <group>[QuickEffectRack1_[Channel1]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x17</midino>
+                <options>
+                    <fourteen-bit-msb/>
+                </options>
+            </control>
+            <control>
+                <description>CH1 COLOR (LSB)</description>
+                <group>[QuickEffectRack1_[Channel1]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x37</midino>
+                <options>
+                    <fourteen-bit-lsb/>
+                </options>
+            </control>
+            <control>
+                <description>CH2 COLOR (MSB)</description>
+                <group>[QuickEffectRack1_[Channel2]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x18</midino>
+                <options>
+                    <fourteen-bit-msb/>
+                </options>
+            </control>
+            <control>
+                <description>CH2 COLOR (LSB)</description>
+                <group>[QuickEffectRack1_[Channel2]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x38</midino>
+                <options>
+                    <fourteen-bit-lsb/>
+                </options>
+            </control>
+            <control>
+                <description>CH3 COLOR (MSB)</description>
+                <group>[QuickEffectRack1_[Channel3]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x19</midino>
+                <options>
+                    <fourteen-bit-msb/>
+                </options>
+            </control>
+            <control>
+                <description>CH3 COLOR (LSB)</description>
+                <group>[QuickEffectRack1_[Channel3]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x39</midino>
+                <options>
+                    <fourteen-bit-lsb/>
+                </options>
+            </control>
+            <control>
+                <description>CH4 COLOR (MSB)</description>
+                <group>[QuickEffectRack1_[Channel4]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x1A</midino>
+                <options>
+                    <fourteen-bit-msb/>
+                </options>
+            </control>
+            <control>
+                <description>CH4 COLOR (LSB)</description>
+                <group>[QuickEffectRack1_[Channel4]]</group>
+                <key>super1</key>
+                <status>0xB6</status>
+                <midino>0x3A</midino>
+                <options>
+                    <fourteen-bit-lsb/>
+                </options>
+            </control>
+            <control>
                 <description>Crossfader - slider M1</description>
                 <group>[Master]</group>
                 <key>crossfader</key>
@@ -973,38 +1053,6 @@
                 <description>M13 HEADPHONES Level - rotate - Monitor Balance</description>
                 <group>[Master]</group>
                 <key>headGain</key>
-                <status>0xB6</status>
-                <midino>0x0D</midino>
-                <options><FourteenBitCC/></options>
-            </control>
-            <control>
-                <description>Effect Color FX (CH {i+1})</description>
-                <group>[QuickEffectRack1_{i+1}]</group>
-                <key>super1</key>
-                <status>0xB6</status>
-                <midino>0x0D</midino>
-                <options><FourteenBitCC/></options>
-            </control>
-            <control>
-                <description>Effect Color FX (CH {i+1})</description>
-                <group>[QuickEffectRack1_{i+1}]</group>
-                <key>super1</key>
-                <status>0xB6</status>
-                <midino>0x0D</midino>
-                <options><FourteenBitCC/></options>
-            </control>
-            <control>
-                <description>Effect Color FX (CH {i+1})</description>
-                <group>[QuickEffectRack1_{i+1}]</group>
-                <key>super1</key>
-                <status>0xB6</status>
-                <midino>0x0D</midino>
-                <options><FourteenBitCC/></options>
-            </control>
-            <control>
-                <description>Effect Color FX (CH {i+1})</description>
-                <group>[QuickEffectRack1_{i+1}]</group>
-                <key>super1</key>
                 <status>0xB6</status>
                 <midino>0x0D</midino>
                 <options><FourteenBitCC/></options>

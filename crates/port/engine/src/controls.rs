@@ -219,6 +219,10 @@ pub(crate) struct DeckControls {
     pub(crate) cfx_preset: ControlHandle,
     pub(crate) cfx_next: ControlHandle,
     pub(crate) cfx_prev: ControlHandle,
+    /// Steps the Color FX by the value set (a selector knob's turn).
+    pub(crate) cfx_step: ControlHandle,
+    /// beatsync_tempo: matches the other deck's tempo once, leaving the beats where they are.
+    pub(crate) beatsync_tempo: ControlHandle,
     pub(crate) cfx_edges: [Edge; 2],
     /// `[Sculpt_[ChannelN]]` hpf, freq, gain and lpf.
     pub(crate) sculpt: [ControlHandle; 4],
@@ -341,7 +345,9 @@ impl DeckControls {
         let qg = quick_effect_group(deck);
         alias(reg, g, "peak_indicator", g, "PeakIndicator");
         // Other names mappings use for the same controls.
-        for (from, to) in [("cue_cdj", "cue_default"), ("wheel", "jog"), ("play_latched", "play")] {
+        for (from, to) in
+            [("cue_cdj", "cue_default"), ("wheel", "jog"), ("play_latched", "play"), ("slipEnabled", "slip_enabled")]
+        {
             alias(reg, g, from, g, to);
         }
         alias(
@@ -395,6 +401,14 @@ impl DeckControls {
         reg.indicator(&qg, "num_chain_presets", 64.0).set(n_cfx + 1.0);
         let cfx_next = reg.push(&qg, "next_chain_preset");
         let cfx_prev = reg.push(&qg, "prev_chain_preset");
+        let cfx_step = reg.create(&qg, "chain_preset_selector", 0.0, -64.0, 64.0, Behavior::Free);
+        for (from, to) in [
+            ("next_chain", "next_chain_preset"),
+            ("prev_chain", "prev_chain_preset"),
+            ("chain_selector", "chain_preset_selector"),
+        ] {
+            alias(reg, &qg, from, &qg, to);
+        }
         // The EQ slot says how many knobs and kills it has;
         // mappings that build their EQ knobs from these find none otherwise.
         reg.indicator(&eqg, "num_parameters", 3.0).set(3.0);
@@ -538,6 +552,8 @@ impl DeckControls {
             cfx_preset,
             cfx_next,
             cfx_prev,
+            cfx_step,
+            beatsync_tempo: reg.push(g, "beatsync_tempo"),
             cfx_edges: [Edge::default(); 2],
             hotcues,
             hotcue_focus: reg.create(g, "hotcue_focus", -1.0, -1.0, NUM_HOTCUES as f64, Behavior::Free),

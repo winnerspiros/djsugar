@@ -165,7 +165,7 @@ LaunchkeyJog.padHandler = function(channel, control, value, _status, _group) {
     case 0x49: {
         if (!isPress) { return; }
         if (state.shiftActive) {
-            engine.setValue(groupTarget, "loop_exit", 1);
+            if (engine.getValue(groupTarget, "loop_enabled")) { engine.setValue(groupTarget, "reloop_toggle", 1); }
         } else {
             const isLooping = engine.getValue(groupTarget, "loop_enabled");
             if (!isLooping) {
@@ -184,7 +184,7 @@ LaunchkeyJog.padHandler = function(channel, control, value, _status, _group) {
     case 0x4b: {
         if (!isPress) { return; }
         if (state.shiftActive) {
-            engine.setValue(groupTarget, "loop_exit", 1);
+            if (engine.getValue(groupTarget, "loop_enabled")) { engine.setValue(groupTarget, "reloop_toggle", 1); }
         } else {
             const isLooping = engine.getValue(groupTarget, "loop_enabled");
             if (!isLooping) {

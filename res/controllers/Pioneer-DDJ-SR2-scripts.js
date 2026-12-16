@@ -585,6 +585,7 @@ DDJSR2.Channel = function(channelOffset) {
 
     this.tapBPM = new components.Button({
         midi: [0x90 + channelOffset, 0x68],
+        group: deck,
         key: "bpm_tap"
     });
 

@@ -18,7 +18,7 @@ use djsugar_plugin_host::{spawn, Action, Editor, Helper, Options, Policy, Status
 use crate::controls::{effect_group, effect_unit_group, EFFECTS_PER_UNIT, NUM_EFFECT_UNITS};
 use crate::effects::{
     instance_indices, plugin_index, route_name, Attached, PluginLink, PluginMsg, BLOCK, MAIN, MAX_PARAMETERS,
-    MAX_PLUGINS, PLUGIN_BASE, TARGETS,
+    MAX_PLUGINS, PLUGIN_BASE, SAMPLERS, TARGETS,
 };
 use crate::inputs::{input_group, AUXILIARIES, AUXILIARY, INSTRUMENT, INSTRUMENT_PARAMETERS, MICROPHONE, NUM_INPUTS};
 
@@ -309,6 +309,8 @@ fn target_name(target: usize) -> String {
         format!("Deck {}", target + 1)
     } else if target == MAIN {
         "Master".into()
+    } else if target == SAMPLERS {
+        "Samplers".into()
     } else {
         match (target - MAIN - 1).min(NUM_INPUTS - 1) {
             MICROPHONE => "Mic".into(),

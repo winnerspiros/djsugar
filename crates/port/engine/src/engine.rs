@@ -15,7 +15,7 @@ use crate::controls::{
 };
 use crate::dsp::{soft_clip, Air, Isolator, Limiter, Sculpt};
 use crate::effects::{
-    fade, fade_step, input_target, ColorFx, EffectRack, StemFx, BLOCK, COLOR_FX, MAIN, TAPS, TAP_GAP, TARGETS,
+    fade, fade_step, input_target, ColorFx, EffectRack, StemFx, BLOCK, COLOR_FX, MAIN, SAMPLERS, TAPS, TAP_GAP, TARGETS,
 };
 use crate::groove::{pick_source, GrooveBox};
 use crate::inputs::{Ducker, Input, InputFeed, Routing, AUXILIARIES, INSTRUMENT, MICROPHONE, MIXER, NUM_INPUTS};
@@ -274,6 +274,7 @@ struct Deck {
     previewing: Option<u32>,
     eject_edge: Edge,
     sync_edge: Edge,
+    sync_tempo_edge: Edge,
     was_synced: bool,
     /// Followed a synced leader last buffer.
     following: bool,
@@ -1829,6 +1830,9 @@ pub struct Engine {
     click_buf: Vec<Vec<f32>>,
     main_buf: Vec<[f32; 2]>,
     cue_buf: Vec<[f32; 2]>,
+    /// The sample slots sent through the effect units, then the others and what is cued.
+    sampler_buf: Vec<[f32; 2]>,
+    sampler_dry: Vec<[[f32; 2]; 2]>,
     /// Each deck's and the sampler's own output for this buffer, filled
     /// only when the buffer has room for them (see [`OUTPUT_CHANNELS`]).
     tap_buf: Vec<Vec<[f32; 2]>>,
@@ -1988,6 +1992,10 @@ impl Engine {
             if d.c.cfx_edges[1].pressed(&d.c.cfx_prev) {
                 chosen = if chosen <= 1.0 { n } else { chosen - 1.0 };
             }
+            let step = take_value(&d.c.cfx_step);
+            if step != 0.0 {
+                chosen = (chosen - 1.0 + step.signum()).rem_euclid(n) + 1.0;
+            }
             let chosen = chosen.clamp(0.0, n);
             if d.c.cfx_preset.get() != chosen {
                 d.c.cfx_preset.set(chosen);
@@ -2042,6 +2050,7 @@ impl Engine {
             previewing: None,
             eject_edge: Edge::default(),
             sync_edge: Edge::default(),
+            sync_tempo_edge: Edge::default(),
             was_synced: false,
             following: false,
             sync_speed: None,
@@ -2162,6 +2171,8 @@ impl Engine {
                 click_buf: vec![vec![0.0; BLOCK]; NUM_DECKS],
                 main_buf: vec![[0.0; 2]; BLOCK],
                 cue_buf: vec![[0.0; 2]; BLOCK],
+                sampler_buf: vec![[0.0; 2]; BLOCK],
+                sampler_dry: vec![[[0.0; 2]; 2]; BLOCK],
                 tap_buf: vec![vec![[0.0; 2]; BLOCK]; TAP_SOURCES],
                 tap_delay: vec![vec![[0.0; 2]; Limiter::new(sample_rate, LIMIT_CEILING).latency().max(1)]; TAP_SOURCES],
                 samplers,
@@ -2736,6 +2747,7 @@ impl Engine {
             d.was_synced = synced[i];
             let was_following = std::mem::replace(&mut d.following, following);
             let once = d.sync_edge.pressed(&d.c.beatsync);
+            let tempo_once = d.sync_tempo_edge.pressed(&d.c.beatsync_tempo);
             // Set again below while following.
             d.sync_speed = None;
             d.sync_bend = 0.0;
@@ -2762,7 +2774,16 @@ impl Engine {
             let Some(mine) = self.decks[i].track.clone() else {
                 continue;
             };
-            if !(following || once) || mine.bpm <= 0.0 || leader.bpm <= 0.0 {
+            if mine.bpm <= 0.0 || leader.bpm <= 0.0 {
+                continue;
+            }
+            if tempo_once && !following {
+                let d = &self.decks[i];
+                let range = d.c.rate_range.get() * d.rate_dir();
+                let rate = (leader.bpm / mine.bpm_at(d.seconds()) - 1.0) / range;
+                d.c.rate.set(rate.clamp(-1.0, 1.0));
+            }
+            if !(following || once) {
                 continue;
             }
             let pair = (Arc::as_ptr(&mine) as usize, leader.id);
@@ -3343,7 +3364,7 @@ impl Engine {
             std::array::from_fn(|t| if t >= MAIN { main_beat } else { self.decks[t].beat_seconds() }),
             self.clock,
         );
-        debug_assert_eq!(TARGETS, NUM_DECKS + 1 + NUM_INPUTS);
+        debug_assert_eq!(TARGETS, NUM_DECKS + 1 + NUM_INPUTS + 1);
         // The input each deck plays instead of a track, if any: that input's
         // own channel is quiet meanwhile.
         let source_on: [usize; NUM_DECKS] = std::array::from_fn(|i| {
@@ -4075,6 +4096,16 @@ impl Engine {
             };
             self.fx.process_blocks(&mut blocks);
         }
+        // The sample slots, rendered ahead: those sent to an effect unit go through it as one bus.
+        let mut sampler_buf = std::mem::take(&mut self.sampler_buf);
+        let mut sampler_dry = std::mem::take(&mut self.sampler_dry);
+        self.samplers.set_sends(self.fx.sampler_sends());
+        for f in 0..frames {
+            let (dry, wet, cued) = self.samplers.next();
+            sampler_dry[f] = [dry, cued];
+            sampler_buf[f] = wet;
+        }
+        self.fx.process_block(SAMPLERS, &mut sampler_buf[..frames]);
         // The Mixer's dry strips join its deck after the deck's effects.
         if let Some(m) = mixer_deck {
             for (d, x) in deck_buf[m][..frames].iter_mut().zip(&mixer_dry) {
@@ -4116,9 +4147,11 @@ impl Engine {
             let preview = self.preview.next();
             cue[0] += preview[0];
             cue[1] += preview[1];
-            let (samples, cued) = self.samplers.next();
+            let [dry, cued] = sampler_dry[f];
             cue[0] += cued[0];
             cue[1] += cued[1];
+            let wet = sampler_buf[f];
+            let samples = [dry[0] + wet[0], dry[1] + wet[1]];
             if !external {
                 main[0] += samples[0];
                 main[1] += samples[1];
@@ -4289,6 +4322,8 @@ impl Engine {
         self.duck_buf = duck_buf;
         self.main_buf = main_buf;
         self.cue_buf = cue_buf;
+        self.sampler_buf = sampler_buf;
+        self.sampler_dry = sampler_dry;
         self.tap_buf = tap_buf;
         self.fx.finish(frames);
 
@@ -5588,6 +5623,26 @@ mod tests {
         run(&mut engine, 0.02);
         let bpm2 = reg.get("[Channel2]", "bpm").unwrap().get();
         assert!((bpm2 - 160.0).abs() < 0.01, "{bpm2}");
+    }
+
+    #[test]
+    fn beatsync_tempo_matches_tempo_only_and_the_chain_selector_steps_color_fx() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 10.0));
+        load(&mut input, 1, short_track(124.0, 10.0));
+        run(&mut engine, 0.02);
+        reg.get("[Channel2]", "beatsync_tempo").unwrap().set_bool(true);
+        run(&mut engine, 0.02);
+        reg.get("[Channel2]", "beatsync_tempo").unwrap().set_bool(false);
+        let bpm2 = reg.get("[Channel2]", "bpm").unwrap().get();
+        assert!((bpm2 - 120.0).abs() < 0.01, "{bpm2}");
+        assert!(!reg.get("[Channel2]", "sync_enabled").unwrap().get_bool());
+        let q = "[QuickEffectRack1_[Channel1]]";
+        let before = reg.get(q, "loaded_chain_preset").unwrap().get();
+        reg.get(q, "chain_selector").unwrap().set(1.0);
+        run(&mut engine, 0.02);
+        assert_eq!(reg.get(q, "loaded_chain_preset").unwrap().get(), before + 1.0);
+        assert_eq!(reg.get(q, "chain_preset_selector").unwrap().get(), 0.0);
     }
 
     /// How far apart the two decks' beats are, in beats (0 to 0.5).

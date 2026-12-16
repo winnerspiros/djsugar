@@ -953,7 +953,7 @@
       </control>
       <control><!-- Shift + Beats knob press -->
         <group>[Channel1]</group>
-        <key>beat_translate_curpos</key>
+        <key>beats_translate_curpos</key>
         <description>BPM</description>
         <status>0x90</status>
         <midino>0x4C</midino>
@@ -1470,7 +1470,7 @@
       </control>
       <control><!-- Shift + Beats knob press -->
         <group>[Channel2]</group>
-        <key>beat_translate_curpos</key>
+        <key>beats_translate_curpos</key>
         <description>BPM</description>
         <status>0x91</status>
         <midino>0x4C</midino>

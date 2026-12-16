@@ -15,6 +15,7 @@ use crate::controls::{
 };
 use crate::dsp::Svf;
 use crate::inputs::{input_group, MICROPHONE, NUM_INPUTS};
+use crate::sampler::NUM_SAMPLERS;
 
 /// The built-in effects, in `loaded_effect` order.
 pub const AVAILABLE_EFFECTS: [&str; 32] = [
@@ -114,7 +115,9 @@ pub fn parameter_defaults(loaded_effect: f64) -> &'static [f64] {
 
 /// Signal paths an effect unit can be routed to: the decks, the main mix,
 /// then the inputs (see [`crate::inputs`]).
-pub(crate) const TARGETS: usize = NUM_DECKS + 1 + NUM_INPUTS;
+/// The sample slots, as one bus: those routed to a unit go through it together.
+pub(crate) const SAMPLERS: usize = NUM_DECKS + 1 + NUM_INPUTS;
+pub(crate) const TARGETS: usize = SAMPLERS + 1;
 pub(crate) const MAIN: usize = NUM_DECKS;
 
 /// The target of input `input` (see [`crate::inputs`]).
@@ -126,13 +129,15 @@ pub(crate) const fn input_target(input: usize) -> usize {
 /// inputs, the others only the decks and the main mix. Instances are only
 /// made for these pairs, which keeps the rack's memory down.
 fn routable(unit: usize, target: usize) -> bool {
-    (unit == MIC_FX_UNIT) == (target > MAIN)
+    (unit == MIC_FX_UNIT) == (target > MAIN && target != SAMPLERS)
 }
 
 /// A unit's control that routes it to `target`.
 pub(crate) fn route_name(target: usize) -> String {
     let group = if target == MAIN {
         "[Master]".to_string()
+    } else if target == SAMPLERS {
+        "[Samplers]".to_string()
     } else if target > MAIN {
         input_group(target - MAIN - 1).to_string()
     } else {
@@ -676,6 +681,8 @@ struct UnitControls {
     /// group_[Microphone]_enable and the other inputs' (see
     /// [`crate::inputs::input_group`]).
     routes: [ControlHandle; TARGETS],
+    /// group_[SamplerN]_enable: each slot sent through the unit (with the others sent, see [`SAMPLERS`]).
+    sampler_routes: Vec<ControlHandle>,
     super_seen: u32,
     /// The unit's own tempo, from `bpm_tap`; 0 follows each target's tempo.
     bpm: ControlHandle,
@@ -721,7 +728,7 @@ impl UnitControls {
         // routed to.
         reg.toggle(g, "group_[Headphone]_enable");
         let routes = std::array::from_fn(|t| {
-            if t == MAIN {
+            if t == MAIN || t == SAMPLERS {
                 reg.toggle(g, &route_name(t))
             } else if t > MAIN {
                 let input = t - MAIN - 1;
@@ -753,6 +760,7 @@ impl UnitControls {
             super_seen: super1.version(),
             super1,
             routes,
+            sampler_routes: (1..=NUM_SAMPLERS).map(|n| reg.toggle(g, &format!("group_[Sampler{n}]_enable"))).collect(),
             bpm: reg.create(g, "bpm", 0.0, 0.0, 300.0, Behavior::Free),
             tap: reg.push(g, "bpm_tap"),
             auto: reg.push(g, "bpm_auto"),
@@ -1628,7 +1636,8 @@ impl EffectRack {
                 }
             }
             let on = unit.enabled.get_bool();
-            let routed: [bool; TARGETS] = std::array::from_fn(|t| unit.routes[t].get_bool());
+            let mut routed: [bool; TARGETS] = std::array::from_fn(|t| unit.routes[t].get_bool());
+            routed[SAMPLERS] |= unit.sampler_routes.iter().any(|r| r.get_bool());
             self.mix[u] = (self.mix[u].1, unit.mix.get() as f32);
             self.active[u] = [false; TARGETS];
             for s in 0..EFFECTS_PER_UNIT {
@@ -1704,6 +1713,23 @@ impl EffectRack {
                 }
             }
         }
+    }
+
+    /// Which sample slots go through an effect unit: bit N for slot N + 1.
+    pub(crate) fn sampler_sends(&self) -> u32 {
+        let mut mask = 0;
+        for (u, unit) in self.units.iter().enumerate() {
+            if u == MIC_FX_UNIT {
+                continue;
+            }
+            if unit.routes[SAMPLERS].get_bool() {
+                return u32::MAX;
+            }
+            for (n, r) in unit.sampler_routes.iter().enumerate() {
+                mask |= (r.get_bool() as u32) << n;
+            }
+        }
+        mask
     }
 
     /// Auto reset on load: switches off the effects of every unit sent to `deck`, unless the unit
@@ -3257,6 +3283,22 @@ mod tests {
         set("loaded_effect", 2.0);
         slot.update();
         assert_eq!(get("beats"), 0.0);
+    }
+
+    #[test]
+    fn sample_slots_route_to_units_as_a_bus() {
+        let reg = ControlRegistry::new();
+        let mut rack = EffectRack::new(&reg, SR as f64);
+        let unit = |k: &str| reg.get("[EffectRack1_EffectUnit5]", k).unwrap();
+        assert_eq!(rack.sampler_sends(), 0);
+        unit("group_[Sampler3]_enable").set_bool(true);
+        assert_eq!(rack.sampler_sends(), 0b100);
+        reg.get("[EffectRack1_EffectUnit5_Effect1]", "enabled").unwrap().set_bool(true);
+        rack.prepare([0.5; TARGETS], 0.0);
+        assert!(rack.active[4][SAMPLERS]);
+        unit("group_[Sampler3]_enable").set_bool(false);
+        unit("group_[Samplers]_enable").set_bool(true);
+        assert_eq!(rack.sampler_sends(), u32::MAX);
     }
 
     #[test]
