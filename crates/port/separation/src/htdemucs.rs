@@ -10,10 +10,8 @@ pub const NFFT: usize = 4096;
 pub const HOP: usize = NFFT / 4;
 /// Bins the network sees: the transform's, less the top one.
 pub const BINS: usize = NFFT / 2;
-/// Frames in a piece: 2.6 s, the longest the NPU takes.
-pub const SEGMENT: usize = 112 * HOP;
-/// Frames in the short piece the playhead's stems may come from first: a third of the time for half the audio.
-pub const SHORT: usize = SEGMENT / 2;
+/// Frames in a piece: 7.8 s, the length HTDemucs was trained on (shorter pieces lose up to 2 dB on bass).
+pub const SEGMENT: usize = 336 * HOP;
 pub const SOURCES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 /// The padding HTDemucs puts around a piece, so it splits into whole hops.
 const PAD: usize = HOP / 2 * 3;
@@ -125,14 +123,10 @@ impl Transform {
     }
 }
 
-/// HTDemucs's network on one piece of [`SEGMENT`] (or, where [`Network::short`], [`SHORT`]) frames: the mix
+/// HTDemucs's network on one piece of [`SEGMENT`] frames: the mix
 /// (`[2][n]`) and its [`Transform::spectrum`] to the stems' spectra and waveforms, as [`Transform::stems`] takes them.
 pub trait Network {
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)>;
-    /// Whether it runs [`SHORT`] pieces too.
-    fn short(&self) -> bool {
-        false
-    }
 }
 
 /// Pieces start this far apart: a quarter of each overlaps the next, as Demucs splits a track.
@@ -212,25 +206,6 @@ pub fn separate_in_chunks(
     let mut local: Vec<Option<Vec<[Vec<f32>; 2]>>> = (0..pieces).map(|_| None).collect();
     let mut finished = vec![false; pieces];
     let mut sent = vec![false; chunks];
-    // A short piece first, from the playhead's chunk with its lead: those chunks need wait for no long one.
-    if net.short() {
-        let s = (from / chunk * chunk).saturating_sub(lead);
-        let e = (s + SHORT).min(len);
-        let [l, r] = read(s, e);
-        let Some(stems) = piece(net, &tf, [&l, &r], SHORT) else { return false };
-        for (k, sent) in sent.iter_mut().enumerate() {
-            let (a, b) = range(k);
-            let a = a.saturating_sub(lead);
-            if a < s || b > e {
-                continue;
-            }
-            *sent = true;
-            let view = stems.iter().map(|[l, r]| [&l[a - s..b - s], &r[a - s..b - s]]).collect();
-            if !ready(k, view) {
-                return false;
-            }
-        }
-    }
     let here = before.min(pieces - 1);
     let order = std::iter::once(here)
         .chain(here.checked_sub(1))
@@ -347,23 +322,9 @@ mod tests {
         }
     }
 
-    /// The same, short pieces first.
-    struct Short;
-
-    impl Network for Short {
-        fn run(&self, mix: &[f32], s: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
-            Vocals.run(mix, s)
-        }
-
-        fn short(&self) -> bool {
-            true
-        }
-    }
-
     #[test]
     fn chunks_from_anywhere_put_the_track_back_together() {
         together(&Vocals);
-        together(&Short);
     }
 
     fn together(net: &impl Network) {
@@ -373,7 +334,6 @@ mod tests {
         let chunk = 40_000;
         let mut got = vec![[vec![0.0f32; len], vec![0.0f32; len]]; 4];
         let mut seen = vec![false; len.div_ceil(chunk)];
-        let mut first = None;
         assert!(separate_in_chunks(
             net,
             len,
@@ -389,14 +349,10 @@ mod tests {
                     }
                 }
                 seen[k] = true;
-                first.get_or_insert(k);
                 true
             }
         ));
         assert!(seen.iter().all(|&s| s));
-        if net.short() {
-            assert_eq!(first, Some((SEGMENT + 777) / chunk), "the playhead's chunk first");
-        }
         let worst = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
         // Vocals come first in Spleeter's order; "other" is what is left, nothing here.
         assert!(worst(&got[0][0], &l) < 1e-5 && worst(&got[0][1], &r) < 1e-5);

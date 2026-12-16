@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from npu_hub_common import every_npu, keep  # noqa: E402
 
 OUT, SONGS = sys.argv[1], sys.argv[2:]
-SEG = int(os.environ.get("SEG", 114688))  # 2.6 s: whole model fits the NPU (7.8 s does not)
+SEG = int(os.environ.get("SEG", 344064))  # 7.8 s, as trained; fits the NPU with the time convs tiled
 RATE = 44100
 
 
@@ -161,7 +161,7 @@ def pieces(song, n):
 
 
 model = get_model("htdemucs").models[0].eval()
-model.use_train_segment = False  # 2.6 s as is, not padded to the 7.8 s it trained on
+model.use_train_segment = False  # SEG as is, never padded
 swap_group_norms(model)
 # Only the time branch's convs run over the whole piece; 16384 output samples each at most.
 tile_convs(model.tencoder, int(os.environ.get("TILE", 16384)))
@@ -234,6 +234,6 @@ for d, c in jobs:
         print(f"RESULT {label}: {ms:.1f} ms per {SEG / 44100:.1f} s, spec {snrs[0]:.1f} dB wave {snrs[1]:.1f} dB over the error",
               flush=True)
         if min(snrs) > 30 and system == "android":
-            keep(target, "htdemucs" if SEG == 114688 else "htdemucs-short", hexagon)
+            keep(target, "htdemucs", hexagon)
     except Exception as e:  # noqa: BLE001
         print(f"{label}: failed: {e}")

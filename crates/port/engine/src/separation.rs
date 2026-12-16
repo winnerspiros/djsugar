@@ -185,20 +185,8 @@ fn demucs() -> Option<Arc<Demucs>> {
     let opened = djsugar_asr::npu::Part::open(&dir, "htdemucs.onnx");
     let state = match opened {
         Ok(part) => {
-            // The same network for half pieces, so the playhead's stems come in a third of the time; optional.
-            let short = dir
-                .join("htdemucs-short.onnx")
-                .is_file()
-                .then(|| djsugar_asr::npu::Part::open(&dir, "htdemucs-short.onnx"));
-            let short = match short {
-                Some(Err(e)) => {
-                    crate::note(&format!("stems: the NPU would not take HTDemucs's short pieces: {e}"));
-                    None
-                }
-                s => s.and_then(Result::ok),
-            };
             crate::note(&format!("stems: HTDemucs on the NPU, loaded in {} ms", began.elapsed().as_millis()));
-            State::Ready(Arc::new(Demucs { part, short, failed: false.into() }))
+            State::Ready(Arc::new(Demucs { part, failed: false.into() }))
         }
         Err(e) => {
             crate::note(&format!("stems: the NPU would not take HTDemucs: {e}"));
@@ -213,8 +201,6 @@ fn demucs() -> Option<Arc<Demucs>> {
 struct Demucs {
     #[cfg(target_os = "android")]
     part: djsugar_asr::npu::Part,
-    #[cfg(target_os = "android")]
-    short: Option<djsugar_asr::npu::Part>,
     /// Set once a piece failed: the track goes on with Spleeter, and so do the next.
     failed: std::sync::atomic::AtomicBool,
 }
@@ -224,7 +210,7 @@ impl htdemucs::Network for Demucs {
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
         use htdemucs::{Transform, BINS, SEGMENT};
         let n = mix.len() / 2;
-        let part = if n == SEGMENT { &self.part } else { self.short.as_ref()? };
+        let part = (n == SEGMENT).then_some(&self.part)?;
         let steps = Transform::steps(n);
         let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
         match got {
@@ -239,11 +225,6 @@ impl htdemucs::Network for Demucs {
                 None
             }
         }
-    }
-
-    #[cfg(target_os = "android")]
-    fn short(&self) -> bool {
-        self.short.is_some()
     }
 
     #[cfg(not(target_os = "android"))]
@@ -599,10 +580,6 @@ mod demucs_at_tests {
             let mut wave = vec![0.0; 8 * n];
             wave[6 * n..].copy_from_slice(mix);
             Some((vec![0.0; 16 * htdemucs::BINS * htdemucs::Transform::steps(n)], wave))
-        }
-
-        fn short(&self) -> bool {
-            true
         }
     }
 
