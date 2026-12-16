@@ -710,6 +710,13 @@ impl UnitControls {
         reg.push(g, "next_chain_preset");
         reg.push(g, "prev_chain_preset");
         reg.create(g, "chain_preset_selector", 0.0, -64.0, 64.0, Behavior::Free);
+        for (from, to) in [
+            ("next_chain", "next_chain_preset"),
+            ("prev_chain", "prev_chain_preset"),
+            ("chain_selector", "chain_preset_selector"),
+        ] {
+            crate::controls::alias(reg, g, from, g, to);
+        }
         // The headphones are stored only, as are targets the unit can't be
         // routed to.
         reg.toggle(g, "group_[Headphone]_enable");

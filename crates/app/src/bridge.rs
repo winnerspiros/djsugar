@@ -156,6 +156,8 @@ pub struct Bridge {
     main_seen: [Seen; 3],
     /// `[BeatFx]`'s effect, load and beats.
     beat_fx: [Seen; 3],
+    /// `[Samplers],show_samplers`, then each deck's waveform_zoom_up and _down.
+    view: Vec<Seen>,
     /// Frames per second of the track on each deck, to turn the screen's
     /// frame positions into the engine's fractions.
     rate: [f64; DECKS],
@@ -246,6 +248,9 @@ pub struct MixerDeck {
 pub struct Mixer {
     /// The Beat FX a controller picked: `[BeatFx]`'s effect and beats, and whether its load is pressed.
     pub beat_fx: (f64, f64, bool),
+    /// The sampler panel shown, and whether any deck's zoom in or zoom out is pressed.
+    pub show_samplers: bool,
+    pub zoom: [bool; 2],
     pub decks: [MixerDeck; DECKS],
     pub crossfader: f64,
 }
@@ -282,6 +287,12 @@ impl Bridge {
             seen: std::array::from_fn(DeckSeen::new),
             main_seen: ["crossfader", "VuMeterL", "VuMeterR"].map(|item| Seen::new("[Master]", item)),
             beat_fx: ["effect", "load", "beats"].map(|item| Seen::new("[BeatFx]", item)),
+            view: std::iter::once(Seen::new("[Samplers]", "show_samplers"))
+                .chain(
+                    (0..DECKS)
+                        .flat_map(|d| ["waveform_zoom_up", "waveform_zoom_down"].map(|k| Seen::new(&deck_group(d), k))),
+                )
+                .collect(),
             rate: [44_100.0; DECKS],
             slots,
             next: 0,
@@ -675,6 +686,8 @@ impl Bridge {
         let reg = &*self.reg;
         Mixer {
             beat_fx: (self.beat_fx[0].get(reg), self.beat_fx[2].get(reg), self.beat_fx[1].on(reg)),
+            show_samplers: self.view[0].on(reg),
+            zoom: [0, 1].map(|i| self.view[1..].iter().skip(i).step_by(2).any(|s| s.on(reg))),
             crossfader: self.main_seen[0].get(reg),
             decks: std::array::from_fn(|d| {
                 let c = &self.seen[d];

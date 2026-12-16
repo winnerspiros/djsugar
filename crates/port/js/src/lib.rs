@@ -238,6 +238,20 @@ pub fn number_to_string(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_direct_eval_sees_the_callers_names() {
+        use crate::{Engine, Value};
+        let e = Engine::new();
+        let v =
+            e.eval("var o = {}; o.f = function f(value) { var k = 2; return eval('value * k'); }; o.f(21)").unwrap();
+        assert!(matches!(v, Value::Num(n) if n == 42.0), "{v:?}");
+        let v = e.eval("var got; (function (value) { eval('got = value + 1;'); })(1); got").unwrap();
+        assert!(matches!(v, Value::Num(n) if n == 2.0), "{v:?}");
+        // An eval called another way stays global.
+        let v = e.eval("var x = 'g'; (function () { var x = 'l'; var ev = eval; return ev('x'); })()").unwrap();
+        assert!(matches!(v, Value::Str(ref s) if &**s == "g"), "{v:?}");
+    }
+
+    #[test]
     fn numbers_print_like_javascript() {
         for (v, s) in [
             (1.0, "1"),

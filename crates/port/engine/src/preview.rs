@@ -37,6 +37,7 @@ pub(crate) struct Preview {
     duration: ControlHandle,
     loaded: ControlHandle,
     volume: ControlHandle,
+    stop: ControlHandle,
     /// The position this player last published, so a different one is a seek.
     written: f64,
     gain: f32,
@@ -60,6 +61,7 @@ impl Preview {
                 duration: reg.indicator(g, "duration", 86_400.0),
                 loaded: reg.indicator(g, "track_loaded", 1.0),
                 volume: reg.create(g, "volume", 1.0, 0.0, 1.0, Behavior::Linear),
+                stop: reg.push(g, "stop"),
                 written: 0.0,
                 gain: 0.0,
                 incoming,
@@ -93,7 +95,7 @@ impl Preview {
             self.pos = wanted.clamp(0.0, 1.0) * self.len();
             self.written = wanted;
         }
-        if self.audio.is_none() {
+        if self.audio.is_none() || self.stop.get_bool() {
             self.play.set_bool(false);
         }
     }

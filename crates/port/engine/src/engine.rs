@@ -10,7 +10,8 @@ use djsugar_control::{ControlHandle, ControlRegistry};
 use crate::auto_trim::AutoTrim;
 use crate::beats::GridEdit;
 use crate::controls::{
-    create_global_controls, Action, DeckControls, Edge, MasterControls, HOTCUE_CUE, HOTCUE_LOOP, SCULPT_DEFAULTS,
+    create_global_controls, Action, DeckControls, Edge, MarkOp, MasterControls, HOTCUE_COLORS, HOTCUE_CUE, HOTCUE_LOOP,
+    SCULPT_DEFAULTS,
 };
 use crate::dsp::{soft_clip, Air, Isolator, Limiter, Sculpt};
 use crate::effects::{
@@ -265,6 +266,8 @@ struct Deck {
     zero_edge: Edge,
     /// cue_play was pressed and has not been released yet.
     cup_held: bool,
+    /// sync_mode as last shown: a different value is a controller asking for that mode.
+    sync_mode_seen: f64,
     /// CUE is held while stopped at the cue point: playing until it is
     /// released, then back to the cue point. Holds play's version when the
     /// preview started, so pressing play meanwhile keeps it playing.
@@ -885,6 +888,38 @@ impl Deck {
                 Action::JumpSize(by) => self.c.beatjump_size.set(self.c.beatjump_size.get() * by),
                 Action::Orient(side) => self.c.orientation.set(side),
                 Action::Grid(edit) => self.grid_edit = Some((edit, now)),
+                Action::LoopGoto(end) if self.loop_end > self.loop_start => {
+                    self.set_seconds(if end { self.loop_end } else { self.loop_start })
+                }
+                Action::LoopGoto(_) => {}
+                Action::LoopMove(n) => self.c.loop_move[0].set(self.c.loop_move[0].get() + n),
+                Action::Mark(i, op) => {
+                    let [at, on] = &self.c.marks[i];
+                    match op {
+                        MarkOp::Go if on.get_bool() => {
+                            let to = at.get();
+                            self.set_seconds(to);
+                        }
+                        MarkOp::Go => {}
+                        MarkOp::Set => {
+                            at.set(snap(now, false));
+                            on.set_bool(true);
+                        }
+                        MarkOp::Clear => {
+                            at.set(-1.0);
+                            on.set_bool(false);
+                        }
+                    }
+                }
+                Action::CueColor(step) => {
+                    if let Some(hc) =
+                        (self.c.hotcue_focus.get() as usize).checked_sub(1).and_then(|h| self.c.hotcues.get(h))
+                    {
+                        let n = HOTCUE_COLORS.len() as i64;
+                        let at = HOTCUE_COLORS.iter().position(|&c| f64::from(c) == hc.color.get()).unwrap_or(0) as i64;
+                        hc.color.set(f64::from(HOTCUE_COLORS[(at + i64::from(step)).rem_euclid(n) as usize]));
+                    }
+                }
                 // Taps come at the playing speed; the grid is at the track's.
                 Action::BpmTap => {
                     if let Some(bpm) = self.taps.tap(self.clock) {
@@ -991,6 +1026,30 @@ impl Deck {
         let key = self.file_key.map(|k| k.playing(self.c.pitch.get(), self.speed(), self.c.keylock.get_bool()));
         self.c.file_key.set(self.file_key.map_or(0.0, Key::control_number));
         self.c.key.set(key.map_or(0.0, Key::control_number));
+        self.follow_track(&track);
+    }
+
+    /// What controllers read of where the deck is in its track, and sync_mode both ways.
+    fn follow_track(&mut self, track: &Track) {
+        let now = self.seconds();
+        let playing = self.c.play.get_bool();
+        if self.c.repeat.get_bool() && playing && track.duration > 0.0 && now >= track.duration - 0.01 {
+            self.set_seconds(0.0);
+        }
+        let left = track.duration - now;
+        self.c.end_of_track.set_bool(playing && track.duration > 0.0 && left < 30.0);
+        let samples = self.source_rate() * 2.0;
+        let beat = track.beat_at(now);
+        self.c.beat_closest.set(track.seconds_at(beat.round()).max(0.0) * samples);
+        self.c.beat_next.set(track.seconds_at((beat + 1e-6).floor() + 1.0).max(0.0) * samples);
+        let asked = self.c.sync_mode.get();
+        if asked != self.sync_mode_seen {
+            self.c.sync_enabled.set_bool(asked >= 1.0);
+            self.c.sync_leader.set((asked - 1.0).max(0.0));
+        }
+        let mode = if self.c.sync_enabled.get_bool() { 1.0 + self.c.sync_leader.get() } else { 0.0 };
+        self.sync_mode_seen = mode;
+        self.c.sync_mode.set(mode);
     }
 
     /// Loops the slicer's whole section.
@@ -1719,6 +1778,10 @@ const GROOVE_HITS_QUEUED: usize = 1024;
 
 pub struct Engine {
     sample_rate: f64,
+    /// Frames played, for the blink indicators.
+    played: u64,
+    /// The crossfader curve and mode as last seen (see [`MasterControls::xfader_curve`]).
+    xfader_profile: (f64, f64),
     decks: [Deck; NUM_DECKS],
     master: MasterControls,
     fx: EffectRack,
@@ -1943,6 +2006,7 @@ impl Engine {
             cup_edge: Edge::default(),
             zero_edge: Edge::default(),
             cup_held: false,
+            sync_mode_seen: 0.0,
             previewing: None,
             eject_edge: Edge::default(),
             sync_edge: Edge::default(),
@@ -2055,6 +2119,8 @@ impl Engine {
                 preview_input: Some(preview_input),
                 sampler_input: Some(sampler_input),
                 sample_rate,
+                played: 0,
+                xfader_profile: (3.0, 1.0),
                 decks,
                 master,
                 fx,
@@ -2200,6 +2266,10 @@ impl Engine {
                         h.kind.set(0.0);
                         h.end_position.set(-1.0);
                         h.color.set(crate::controls::hotcue_default_color(n));
+                    }
+                    for [at, on] in &d.c.marks {
+                        at.set(-1.0);
+                        on.set_bool(false);
                     }
                     d.c.hotcue_focus.set(-1.0);
                     let [reset_fx, reset_eq, reset_gain, reset_tempo] =
@@ -3122,6 +3192,26 @@ impl Engine {
         }
     }
 
+    /// The blink indicators, and a crossfader curve a mapping set, as xFaderShape and xFaderCutIn.
+    fn follow_profile(&mut self, frames: usize) {
+        self.played += frames as u64;
+        let ms = self.played as f64 * 1000.0 / self.sample_rate;
+        for (c, period) in self.master.blink.iter().zip([250.0, 500.0]) {
+            c.set_bool((ms / period) as u64 % 2 == 0);
+        }
+        let now = (self.master.xfader_curve.get(), self.master.xfader_mode.get());
+        if now != self.xfader_profile {
+            self.xfader_profile = now;
+            // Steep curves cut in over 1/curve of the travel; gentle ones are constant power or linear.
+            if now.0 >= 10.0 {
+                self.master.xfader_shape.set(2.0);
+                self.master.xfader_cut_in.set((1.0 / now.0).clamp(0.001, 0.5));
+            } else {
+                self.master.xfader_shape.set(if now.1 >= 0.5 { 0.0 } else { 1.0 });
+            }
+        }
+    }
+
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         let channels = channels.max(1);
         let frames = out.len() / channels;
@@ -3252,6 +3342,7 @@ impl Engine {
         }
         let duck = self.ducker.settings();
 
+        self.follow_profile(frames);
         let mut x = self.master.crossfader.get() as f32;
         if self.master.xfader_reverse.get_bool() {
             x = -x;
@@ -4369,9 +4460,11 @@ mod tests {
         out
     }
 
-    fn setup() -> (Arc<ControlRegistry>, Engine, EngineInput) {
+    /// The engine is boxed: tests that keep two would overflow a test thread's stack.
+    fn setup() -> (Arc<ControlRegistry>, Box<Engine>, EngineInput) {
         let reg = ControlRegistry::new();
         let (engine, input) = Engine::new(&reg, SR);
+        let engine = Box::new(engine);
         // The tests measure levels at unity, not at the DJ's starting levels.
         for (key, value) in [("gain", 1.0), ("headGain", 1.0), ("headMix", 0.0)] {
             reg.get("[Master]", key).unwrap().set(value);
@@ -6011,6 +6104,52 @@ mod tests {
         press("hotcue_21_clear");
         run(&mut engine, 0.02);
         assert_eq!(c("hotcue_21_color").get(), crate::controls::hotcue_default_color(20));
+    }
+
+    #[test]
+    fn controls_mappings_use_by_other_names_work() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 40.0));
+        run(&mut engine, 0.02);
+        let c = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let press = |k: &str| {
+            c(k).set(1.0);
+            c(k).set(0.0);
+        };
+        // The old beatloop_X, and sizes past 64.
+        press("beatloop_128");
+        run(&mut engine, 0.02);
+        assert!(c("loop_enabled").get_bool() && c("beatloop_size").get() == 128.0);
+        assert!(c("beatloop_128_enabled").get_bool());
+        c("loop_enabled").set_bool(false);
+        // Intro marks: set where the deck is, gone to, cleared.
+        c("play").set_bool(true);
+        run(&mut engine, 0.5);
+        press("intro_start_set");
+        run(&mut engine, 0.02);
+        let at = c("intro_start_position").get();
+        assert!(at > 0.0 && c("intro_start_enabled").get_bool(), "{at}");
+        run(&mut engine, 1.0);
+        press("intro_start_activate");
+        run(&mut engine, 0.02);
+        assert!((c("playposition").get() * c("duration").get() - at).abs() < 0.1);
+        press("intro_start_clear");
+        run(&mut engine, 0.02);
+        assert!(!c("intro_start_enabled").get_bool());
+        // sync_mode written turns sync on, and reads back what sync is.
+        c("sync_mode").set(1.0);
+        run(&mut engine, 0.02);
+        assert!(c("sync_enabled").get_bool());
+        c("sync_enabled").set_bool(false);
+        run(&mut engine, 0.02);
+        assert_eq!(c("sync_mode").get(), 0.0);
+        // The beats around the deck, in samples.
+        assert!(c("beat_next").get() > c("playposition").get() * c("duration").get() * 88_200.0 - 1.0);
+        // A steep mapping crossfader curve is a cut.
+        reg.get("[Mixer Profile]", "xFaderCurve").unwrap().set(999.0);
+        run(&mut engine, 0.02);
+        assert_eq!(reg.get("[Mixer Profile]", "xFaderShape").unwrap().get(), 2.0);
+        assert!(reg.get("[Channel1]", "cue_cdj").is_some() && reg.get("[Channel1]", "wheel").is_some());
     }
 
     #[test]

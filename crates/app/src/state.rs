@@ -4619,6 +4619,15 @@ impl State {
             }
         }
         self.follow_hotcues(&now, &was);
+        // The sampler panel and the waveforms' zoom, as a controller switches them.
+        if now.show_samplers != was.show_samplers {
+            self.show_samplers = now.show_samplers;
+        }
+        for (i, by) in [1, -1].into_iter().enumerate() {
+            if now.zoom[i] && !was.zoom[i] {
+                self.wave_zoom = (self.wave_zoom + by).clamp(-3, 3);
+            }
+        }
         // The controller's Beat FX pick goes into effect units 1 and 2, as on the fork: its 10 slots, in order.
         let (n, w) = (now.beat_fx, was.beat_fx);
         if n.0 != w.0 || n.1 != w.1 || n.2 && !w.2 {

@@ -195,6 +195,18 @@ pub(crate) struct DeckControls {
     /// `[Instrument1],keyboard_pads`: the KEYBOARD pads play the instrument
     /// rather than the deck.
     pub(crate) instrument_pads: ControlHandle,
+    /// Each of [`MARKS`]: its place in seconds (-1 unset) and whether it is set.
+    pub(crate) marks: [[ControlHandle; 2]; 4],
+    /// sync_mode: 0 off, 1 following, 2 leading, 3 leading by choice; read and written as sync_enabled and
+    /// sync_leader are.
+    pub(crate) sync_mode: ControlHandle,
+    /// Plays the track again from its start at its end.
+    pub(crate) repeat: ControlHandle,
+    /// On in the track's last 30 seconds while it plays.
+    pub(crate) end_of_track: ControlHandle,
+    /// Where the beat nearest the deck is, and the next one, in samples.
+    pub(crate) beat_closest: ControlHandle,
+    pub(crate) beat_next: ControlHandle,
     pub(crate) eq: [ControlHandle; 3],
     pub(crate) eq_kill: [ControlHandle; 3],
     pub(crate) filter: ControlHandle,
@@ -320,6 +332,17 @@ impl DeckControls {
         let eqg = eq_group(deck);
         let qg = quick_effect_group(deck);
         alias(reg, g, "peak_indicator", g, "PeakIndicator");
+        // Other names mappings use for the same controls.
+        for (from, to) in [("cue_cdj", "cue_default"), ("wheel", "jog"), ("play_latched", "play")] {
+            alias(reg, g, from, g, to);
+        }
+        alias(
+            reg,
+            &format!("[QuickEffectRack1_{g}_Effect1]"),
+            "enabled",
+            &format!("[QuickEffectRack1_{g}]"),
+            "enabled",
+        );
         // A deck's meter is one: its left and right are it.
         alias(reg, g, "peak_indicator_left", g, "PeakIndicator");
         alias(reg, g, "peak_indicator_right", g, "PeakIndicator");
@@ -472,6 +495,17 @@ impl DeckControls {
             search: [reg.push(g, "fwd"), reg.push(g, "back")],
             size: [reg.indicator(g, "track_samplerate", 384_000.0), reg.indicator(g, "track_samples", 1e12)],
             instrument_pads: reg.toggle("[Instrument1]", "keyboard_pads"),
+            marks: MARKS.map(|m| {
+                [
+                    reg.create(g, &format!("{m}_position"), -1.0, -1.0, 86_400.0, Behavior::Indicator),
+                    reg.indicator(g, &format!("{m}_enabled"), 1.0),
+                ]
+            }),
+            sync_mode: reg.create(g, "sync_mode", 0.0, 0.0, 3.0, Behavior::Free),
+            repeat: reg.toggle(g, "repeat"),
+            end_of_track: reg.indicator(g, "end_of_track", 1.0),
+            beat_closest: reg.indicator(g, "beat_closest", 1e12),
+            beat_next: reg.indicator(g, "beat_next", 1e12),
             eq: [1, 2, 3]
                 .map(|n| reg.create(&eqg, &format!("parameter{n}"), 1.0, 0.0, 4.0, Behavior::CenteredOnDefault)),
             eq_kill: [1, 2, 3].map(|n| reg.toggle(&eqg, &format!("button_parameter{n}"))),
@@ -560,13 +594,16 @@ impl DeckControls {
 
 /// Loop sizes with their own pads (`beatloop_N_activate`), from the
 /// 1/16-beat loop rolls up.
-pub const BEATLOOP_SIZES: [f64; 11] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+pub const BEATLOOP_SIZES: [f64; 15] =
+    [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
 /// The KEYBOARD pads, `keyboard_N_activate`: the hot cue played this many
 /// semitones up or down, as on keyboard pads of DJ controllers.
 /// The top row climbs from the cue's own key, the bottom row goes below it.
 pub const KEYBOARD_SEMITONES: [f64; 8] = [0.0, 1.0, 2.0, 3.0, -4.0, -3.0, -2.0, -1.0];
 /// Beat jump sizes with their own buttons (`beatjump_N_forward` / `_backward`).
-pub const BEATJUMP_SIZES: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+pub const BEATJUMP_SIZES: [f64; 15] = BEATLOOP_SIZES;
+/// The intro and outro marks: `intro_start`, `intro_end`, `outro_start`, `outro_end`.
+pub const MARKS: [&str; 4] = ["intro_start", "intro_end", "outro_start", "outro_end"];
 
 /// Formats a beat count the way control names do: `0.5`, `1`, `16`.
 pub fn size_name(size: f64) -> String {
@@ -616,6 +653,21 @@ pub(crate) enum Action {
     /// pressed (else the first one set, else the cue point) from its start.
     Keyboard(f64),
     KeyReset,
+    /// Goes to the loop's start (false) or end (true).
+    LoopGoto(bool),
+    /// Moves the loop this many beats, as loop_move does.
+    LoopMove(f64),
+    /// An intro or outro mark (see [`MARKS`]): go to it, or set it there, or clear it.
+    Mark(usize, MarkOp),
+    /// Steps the focused hot cue's colour along the palette.
+    CueColor(i8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkOp {
+    Go,
+    Set,
+    Clear,
 }
 
 pub(crate) struct Push {
@@ -677,12 +729,23 @@ pub(crate) fn deck_pushes(reg: &ControlRegistry, g: &str) -> Vec<Push> {
         ("pitch_up_small".into(), Action::KeyStep(0.1)),
         ("pitch_down_small".into(), Action::KeyStep(-0.1)),
         ("reset_key".into(), Action::KeyReset),
+        ("loop_in_goto".into(), Action::LoopGoto(false)),
+        ("loop_out_goto".into(), Action::LoopGoto(true)),
+        ("hotcue_focus_color_next".into(), Action::CueColor(1)),
+        ("hotcue_focus_color_prev".into(), Action::CueColor(-1)),
     ];
+    for (i, m) in MARKS.iter().enumerate() {
+        for (op, k) in [(MarkOp::Go, "activate"), (MarkOp::Set, "set"), (MarkOp::Clear, "clear")] {
+            v.push((format!("{m}_{k}"), Action::Mark(i, op)));
+        }
+    }
     for size in BEATLOOP_SIZES {
         // _activate here already turns off a loop of the same size, as _toggle does.
         for suffix in ["activate", "toggle"] {
             v.push((format!("beatloop_{}_{suffix}", size_name(size)), Action::BeatLoop(size)));
         }
+        // The old name of the same.
+        v.push((format!("beatloop_{}", size_name(size)), Action::BeatLoop(size)));
     }
     for (n, semitones) in KEYBOARD_SEMITONES.iter().enumerate() {
         v.push((format!("keyboard_{}_activate", n + 1), Action::Keyboard(*semitones)));
@@ -690,6 +753,8 @@ pub(crate) fn deck_pushes(reg: &ControlRegistry, g: &str) -> Vec<Push> {
     for size in BEATJUMP_SIZES {
         v.push((format!("beatjump_{}_forward", size_name(size)), Action::BeatJump(size)));
         v.push((format!("beatjump_{}_backward", size_name(size)), Action::BeatJump(-size)));
+        v.push((format!("loop_move_{}_forward", size_name(size)), Action::LoopMove(size)));
+        v.push((format!("loop_move_{}_backward", size_name(size)), Action::LoopMove(-size)));
     }
     v.into_iter().map(|(key, action)| Push { control: reg.push(g, &key), edge: Edge::default(), action }).collect()
 }
@@ -711,6 +776,12 @@ pub(crate) struct MasterControls {
     /// fully, as a share of the crossfader's travel (0.02 is 2%).
     pub(crate) xfader_cut_in: ControlHandle,
     pub(crate) xfader_reverse: ControlHandle,
+    /// The mapping crossfader settings, as mappings set them: a curve's steepness and additive (0) or constant power (1).
+    /// A change sets xFaderShape and xFaderCutIn to the nearest of ours.
+    pub(crate) xfader_curve: ControlHandle,
+    pub(crate) xfader_mode: ControlHandle,
+    /// `[App],indicator_250ms` and `_500ms`: on and off in turn, for lights that blink together.
+    pub(crate) blink: [ControlHandle; 2],
     /// `[Mixer] crossfader_enabled`: off, every deck plays as if set to
     /// thru and the crossfader does nothing, unless Automix is mixing.
     pub(crate) xfader_enabled: ControlHandle,
@@ -780,6 +851,24 @@ pub(crate) fn create_controller_fx_controls(reg: &ControlRegistry) {
 
 pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
     create_controller_fx_controls(reg);
+    // What the screen shows, which mappings switch: the app follows the ones it has.
+    for (g, k) in [
+        ("[Master]", "maximize_library"),
+        ("[Skin]", "show_maximized_library"),
+        ("[Samplers]", "show_samplers"),
+        ("[EffectRack1]", "show"),
+        ("[Controls]", "ShowDurationRemaining"),
+        ("[Controls]", "touch_shift"),
+    ] {
+        reg.toggle(g, k);
+    }
+    reg.create("[Mixer Profile]", "xFaderCalibration", 1.0, 0.5, 1.0, Behavior::Free);
+    for d in 0..NUM_DECKS {
+        let g = deck_group(d);
+        reg.create(&g, "waveform_zoom", 3.0, 1.0, 10.0, Behavior::Free);
+        reg.push(&g, "waveform_zoom_up");
+        reg.push(&g, "waveform_zoom_down");
+    }
     for g in ["[Master]", "[App]"] {
         reg.indicator(g, "num_decks", 4.0).set(NUM_DECKS as f64);
         reg.indicator(g, "num_samplers", 64.0);
@@ -817,6 +906,9 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
         xfader_shape: reg.create("[Mixer Profile]", "xFaderShape", 0.0, 0.0, 2.0, Behavior::Free),
         xfader_cut_in: reg.create("[Mixer Profile]", "xFaderCutIn", XFADER_CUT_IN, 0.001, 0.5, Behavior::Free),
         xfader_reverse: reg.toggle("[Mixer Profile]", "xFaderReverse"),
+        xfader_curve: reg.create("[Mixer Profile]", "xFaderCurve", 3.0, 0.5, 1000.0, Behavior::Free),
+        xfader_mode: reg.create("[Mixer Profile]", "xFaderMode", 1.0, 0.0, 1.0, Behavior::Free),
+        blink: ["indicator_250ms", "indicator_500ms"].map(|k| reg.indicator("[App]", k, 1.0)),
         xfader_enabled: reg.create("[Mixer]", "crossfader_enabled", 1.0, 0.0, 1.0, Behavior::Toggle),
         autodj_enabled: reg.toggle("[AutoDJ]", "enabled"),
         test_tone: reg.create("[Master]", "test_tone", 0.0, 0.0, 2.0, Behavior::Free),

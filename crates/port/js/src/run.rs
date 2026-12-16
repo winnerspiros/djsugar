@@ -1613,6 +1613,37 @@ impl<'s> Compiler<'s> {
                     rt.call(&func, this, &a)
                 })
             }
+            Expr::Ident(n, _)
+                if &**n == "eval"
+                    && matches!(self.resolve(n), Loc::Global(_))
+                    && !self.scopes.iter().all(|s| s.global) =>
+            {
+                // A direct eval sees the caller's names: the code runs with each one in scope, read as it is now.
+                let mut names: Vec<Name> = Vec::new();
+                for s in self.scopes.iter().rev().filter(|s| !s.global) {
+                    for b in s.blocks.iter().rev() {
+                        for k in b.keys() {
+                            if plain_name(k) && !names.contains(k) {
+                                names.push(k.clone());
+                            }
+                        }
+                    }
+                }
+                let reads = names.iter().map(|k| self.expr(&Expr::Ident(k.clone(), 0))).collect::<CR<Vec<_>>>()?;
+                let c = self.expr(callee)?;
+                let names: Rc<[Name]> = names.into();
+                Box::new(move |rt, f| {
+                    let func = c(rt, f)?;
+                    let a = args(rt, f)?;
+                    match (a.first(), func.as_obj()) {
+                        (Some(Value::Str(src)), Some(fo)) if is_builtin_eval(rt, fo) => {
+                            let values = reads.iter().map(|r| r(rt, f)).collect::<R<Vec<_>>>()?;
+                            eval_with(rt, src, &names, &values)
+                        }
+                        _ => call_named(rt, &func, Value::Undefined, &a, "eval"),
+                    }
+                })
+            }
             e => {
                 let name = match e {
                     Expr::Ident(n, _) => n.clone(),
@@ -2609,6 +2640,26 @@ pub fn compile_function(rt: &Rt, params: &str, body: &str) -> R<Value> {
         new_target: Value::Undefined,
     };
     make(rt, &frame)
+}
+
+fn plain_name(n: &str) -> bool {
+    n != "arguments"
+        && n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn is_builtin_eval(rt: &Rt, fo: &Rc<Obj>) -> bool {
+    matches!(rt.global.lookup("eval"), Some(Prop::Data(Value::Obj(g)) | Prop::Method(Value::Obj(g))) if Rc::ptr_eq(&g, fo))
+}
+
+/// A direct `eval(src)`: `src` runs with `names` bound to `values`, its value that of an expression when it is one.
+fn eval_with(rt: &Rt, src: &str, names: &[Name], values: &[Value]) -> R<Value> {
+    let params = names.iter().map(|n| &**n).collect::<Vec<&str>>().join(",");
+    let as_expr = format!("(function({params}){{return ({src}\n);}})");
+    let wrapped =
+        if crate::parser::parse(&as_expr).is_ok() { as_expr } else { format!("(function({params}){{{src}\n}})") };
+    let f = eval_global(rt, &wrapped)?;
+    rt.call(&f, Value::Undefined, values)
 }
 
 /// `eval(src)` as an indirect eval: runs in the global scope.
