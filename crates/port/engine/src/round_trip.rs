@@ -139,15 +139,15 @@ mod tests {
     #[test]
     fn several_outputs_found_in_one_recording() {
         // A phone speaker, a USB card and three Bluetooth speakers, from 10 ms to 480 ms late, quieter by far.
-        let lates = [480, 2_000, 9_600, 17_000, 23_040];
+        let delays_in = [480, 2_000, 9_600, 17_000, 23_040];
         let gains = [0.3, 0.2, 0.08, 0.05, 0.1];
-        let probes: Vec<_> = (0..lates.len()).map(|k| probe_for(RATE, k)).collect();
+        let probes: Vec<_> = (0..delays_in.len()).map(|k| probe_for(RATE, k)).collect();
         let step = (STAGGER_SECONDS * f64::from(RATE)) as usize;
-        let mut heard = vec![0.0; (listen_seconds(lates.len()) * f64::from(RATE)) as usize];
+        let mut heard = vec![0.0; (listen_seconds(delays_in.len()) * f64::from(RATE)) as usize];
         for (k, p) in probes.iter().enumerate() {
             for (i, s) in p.iter().enumerate() {
-                heard[k * step + lates[k] + i] += s * gains[k];
-                heard[k * step + lates[k] + 700 + i] += s * gains[k] * 0.5;
+                heard[k * step + delays_in[k] + i] += s * gains[k];
+                heard[k * step + delays_in[k] + 700 + i] += s * gains[k] * 0.5;
             }
         }
         let mut seed = 3u32;
@@ -158,7 +158,7 @@ mod tests {
             *h += (seed as f32 / u32::MAX as f32 - 0.5) * 0.02;
         }
         let found = delays(&probes, &heard, RATE);
-        assert_eq!(found, lates.map(Some).to_vec());
+        assert_eq!(found, delays_in.map(Some).to_vec());
     }
 
     #[test]

@@ -1769,10 +1769,10 @@ mod tests {
         // The phone's speaker straight from the engine, a USB card behind its queue, a Bluetooth speaker.
         let rate = 16_000;
         let routes = [0, 2, 5];
-        let lates = [160, 1_400, 4_000];
+        let delays_in = [160, 1_400, 4_000];
         let from = 3_000;
         let mut heard = vec![0.0; (crate::round_trip::listen_seconds(6) * f64::from(rate)) as usize];
-        for (&r, &late) in routes.iter().zip(&lates) {
+        for (&r, &late) in routes.iter().zip(&delays_in) {
             let p = Probe::new(r, f64::from(rate));
             for made in from..from + heard.len() as u64 {
                 let at = (made - from) as usize + late;
@@ -1783,7 +1783,7 @@ mod tests {
         }
         let mask = routes.iter().map(|r| 1 << r).sum();
         let found = heard_at(mask, &heard, rate);
-        assert_eq!([found[0], found[2], found[5]], lates.map(Some));
+        assert_eq!([found[0], found[2], found[5]], delays_in.map(Some));
         assert_eq!(found.iter().flatten().count(), 3);
         let secs: Vec<_> = found.iter().map(|f| f.map(|f| f as f64 / f64::from(rate))).collect();
         let hold = aligned(&secs, &[0.0; 16]);
