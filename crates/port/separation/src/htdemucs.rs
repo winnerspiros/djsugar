@@ -188,7 +188,7 @@ fn finish(tf: &Transform, channels: &[Vec<f32>; 2], skip: usize, spec: &[f32], w
 /// the one before, then on and back. `ready` has each `chunk` of stems, `lead` frames before it, once its pieces are
 /// done. False if `ready` stopped it or the network failed.
 pub fn separate_in_chunks(
-    net: &impl Network,
+    net: &(impl Network + Sync),
     len: usize,
     read: impl Fn(usize, usize) -> [Vec<f32>; 2] + Sync,
     from: usize,
@@ -271,6 +271,8 @@ pub fn separate_in_chunks(
         }
         true
     };
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let failed = &failed;
     // The NPU runs one piece while one thread readies the next and another brings the last back to sound.
     std::thread::scope(|scope| {
         let (to_net, prepared) = std::sync::mpsc::sync_channel::<Prepared>(1);
@@ -297,19 +299,29 @@ pub fn separate_in_chunks(
                 }
             }
         });
-        for x in prepared {
-            let Some((spec, wave)) = net.run(&x.mix, &x.spectrum) else { return false };
-            if spec.len() != 16 * BINS * steps || wave.len() != 8 * SEGMENT || to_back.send((x, spec, wave)).is_err() {
-                return false;
-            }
-            while let Ok((p, stems)) = back.try_recv() {
-                if !take(p, stems) {
-                    return false;
+        scope.spawn(move || {
+            for x in prepared {
+                let ok = net
+                    .run(&x.mix, &x.spectrum)
+                    .filter(|(spec, wave)| spec.len() == 16 * BINS * steps && wave.len() == 8 * SEGMENT);
+                let Some((spec, wave)) = ok else {
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                };
+                if to_back.send((x, spec, wave)).is_err() {
+                    return;
                 }
             }
+        });
+        // Each piece's stems are laid in the moment they are back, so the playhead's chunk waits on nothing else.
+        let mut n = 0;
+        for (p, stems) in back {
+            if !take(p, stems) {
+                return false;
+            }
+            n += 1;
         }
-        drop(to_back);
-        back.iter().all(|(p, stems)| take(p, stems))
+        n == pieces && !failed.load(std::sync::atomic::Ordering::Relaxed)
     })
 }
 
@@ -368,7 +380,7 @@ mod tests {
         together(&Vocals);
     }
 
-    fn together(net: &impl Network) {
+    fn together(net: &(impl Network + Sync)) {
         let len = 2 * SEGMENT + 12_345;
         let l: Vec<f32> = (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5).collect();
         let r: Vec<f32> = (0..len).map(|i| (i as f32 * 0.0021).sin() * 0.3).collect();

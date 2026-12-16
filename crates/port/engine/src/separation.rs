@@ -243,7 +243,7 @@ fn demucs() -> Option<Arc<Demucs>> {
 /// chunks, with up to [`SPLIT_LEAD`] frames before it, back at `rate`. Only what a piece needs is brought to the
 /// model's rate, and back: resampling repeats every period, so each stretch is taken from whole periods, two to spare.
 fn demucs_at(
-    net: &impl htdemucs::Network,
+    net: &(impl htdemucs::Network + Sync),
     native: [&[f32]; 2],
     rate: u32,
     from: usize,
