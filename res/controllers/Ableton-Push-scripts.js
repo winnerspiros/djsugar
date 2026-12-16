@@ -1522,7 +1522,8 @@ AbletonPush.samplersDeck = function() {
         midiNum=0x5B+i-(16*(Math.floor((i-1)/8)));
         this.RGBPads[midiNum] = new components.SamplerButton({
             midi: [0x90, midiNum],
-            number: i,
+            // Pads past the last sampler slot wrap around.
+            number: (i - 1) % engine.getValue("[App]", "num_samplers") + 1,
             volumeByVelocity: false,
             on: AbletonPush.Colors.rBlueDim,
             loaded: AbletonPush.Colors.rBlueDim,

@@ -1356,8 +1356,9 @@ ReloopBeatpad.SamplerBank.prototype.SetLoaded = function(samplernum, value) {
 };
 
 ReloopBeatpad.SamplerBank.prototype.LoadBank = function(deck, banknum) {
+    // Bank choice lives in the script; refresh the pad lights directly.
     this.bankactive = banknum;
-    deck.controls["sSamplerPad" + banknum].onOff(true);
+    this.LedsUpdate();
 };
 
 ReloopBeatpad.SamplerBank.prototype.play = function(padnum, value) {
@@ -1492,9 +1493,6 @@ ReloopBeatpad.deck.prototype.triggershift = function() {
         engine.trigger(this.group, "hotcue_" + i + "_position");
     }
 
-    for (i = 1; i <= 4; i++) {
-        engine.trigger("[Deere]", "sampler_bank_" + i);
-    }
 };
 
 // Constructor for creating control/led objects
@@ -1578,11 +1576,6 @@ ReloopBeatpad.initobjects = function() {
 
     for (i = 1; i <= 4; i++) {
         this.cc("controls", "sLoopPad" + i, "beatlooproll_" + Math.pow(2, i) + "_activate", "LoopPad", i - 1 + SHIFT, HardwareLight);
-    }
-
-    for (i = 1; i <= 4; i++) {
-        this.cc1("controls", "sSamplerPad" + i, "sampler_bank_" + i, "SamplerPad", i - 1 + SHIFT, "[Deere]", false);
-        this.cc2("controls", "sSamplerPad" + i, "sampler_bank_" + i, "SamplerPad", i - 1 + SHIFT, "[Deere]", false);
     }
 
     // LEDs
@@ -1727,18 +1720,6 @@ ReloopBeatpad.init = function(id, debug) {
         engine.connectControl("[Sampler" + i + "]", "play", "ReloopBeatpad.OnSamplePlayStop");
     }
 
-    engine.connectControl("[Deere]", "sampler_bank_1", function(value, group, control) {
-        ReloopBeatpad.OnBankLoaded(value, group, control, 1);
-    });
-    engine.connectControl("[Deere]", "sampler_bank_2", function(value, group, control) {
-        ReloopBeatpad.OnBankLoaded(value, group, control, 2);
-    });
-    engine.connectControl("[Deere]", "sampler_bank_3", function(value, group, control) {
-        ReloopBeatpad.OnBankLoaded(value, group, control, 3);
-    });
-    engine.connectControl("[Deere]", "sampler_bank_4", function(value, group, control) {
-        ReloopBeatpad.OnBankLoaded(value, group, control, 4);
-    });
 
     // After midi controller receive this Outbound Message request SysEx Message,
     // midi controller will send the status of every item on the
@@ -1779,9 +1760,6 @@ ReloopBeatpad.init = function(id, debug) {
         engine.trigger("[Sampler" + i + "]", "track_samples");
     }
 
-    for (i = 1; i <= 4; i++) {
-        engine.trigger("[Deere]", "sampler_bank_" + i);
-    }
 
     print("Mapping script initialized.");
     print();

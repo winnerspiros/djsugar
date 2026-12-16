@@ -209,7 +209,7 @@
       </control>
       <control>
         <group>[Recording]</group>
-        <key>P1Nano.controller.recordButton.input</key>
+        <key>P1Nano.controller.transportRecordButton.input</key>
         <description>Record transport button.</description>
         <status>0x90</status>
         <midino>0x5F</midino>
@@ -469,7 +469,7 @@
       <!-- Touch Screen Buttons -->
       <control>
         <group>[Channel1]</group>
-        <key>P1Nano.controller.activeDeck.tapTempoButton.input</key>
+        <key>P1Nano.controller.activeDeck.touchScreen.tapTempoButton.input</key>
         <description>Tap Tempo</description>
         <status>0x90</status>
         <midino>0x55</midino>

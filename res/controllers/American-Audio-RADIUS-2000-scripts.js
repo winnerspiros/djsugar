@@ -213,12 +213,13 @@ RADIUS2000.flanger = function (channel, control, value, status, group) {
 }
 
 RADIUS2000.flangerDelay = function (channel, control, value, status, group) {
-    var delayLevel = engine.getValue(RADIUS2000.currentDeck2(group),"lfoDelay");
+    // Encoder nudges the shared flanger delay (50..10000 us) up or down.
+    var delayLevel = engine.getValue("[Flanger]", "lfoDelay");
     if (value == 0x41) {
-        engine.setValue("Flanger","lfoDelay",10000);
+        engine.setValue("[Flanger]", "lfoDelay", Math.min(10000, delayLevel + 500));
     }
     if (value == 0x3F){
-        engine.setValue("Flanger","lfoDelay",-10000);
+        engine.setValue("[Flanger]", "lfoDelay", Math.max(50, delayLevel - 500));
     }
 
 }

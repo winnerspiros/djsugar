@@ -1558,15 +1558,6 @@
       </control>
 
 
-      <control>
-        <group>[Master]</group>
-        <key>NumarkNS6.Mixer.pflVuMeter</key>
-        <status>0xB0</status>
-        <midino>0x5C</midino>
-        <options>
-          <script-binding />
-        </options>
-      </control>
 
       <control>
         <group>[Channel1]</group>

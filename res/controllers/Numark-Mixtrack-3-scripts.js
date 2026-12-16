@@ -1476,9 +1476,6 @@ NumarkMixtrack3.SamplerButton = function(channel, control, value, status, group)
 
     if (padIndex > 4) {
         decknum = 2;
-        engine.setValue("[Deere]", "sampler_bank_2", true);
-    } else {
-        engine.setValue("[Deere]", "sampler_bank_1", true);
     }
 
     var deck = NumarkMixtrack3.deckFromGroup("[Channel" + decknum + "]");

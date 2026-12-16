@@ -1106,7 +1106,8 @@ DDJXP2.PadModeContainers = {
         }
         updateAllPads() {
             this.reconnectComponents(function(component) {
-                component.number = component.baseNumber + this.baseOffset * 16;
+                // Banks past the last sampler slot wrap around.
+                component.number = (component.baseNumber - 1 + this.baseOffset * 16) % engine.getValue("[App]", "num_samplers") + 1;
                 component.group = `[Sampler${  component.number  }]`;
                 switch (this.baseOffset) {
                 case 1:
