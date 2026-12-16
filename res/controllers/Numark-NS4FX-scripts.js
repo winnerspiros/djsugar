@@ -1178,13 +1178,24 @@ NS4FX.Deck = function(number, midi_chan) {
         } else if (padmode === "scratchbanks") {
             print("not implemented yet");
         }
+        // A mode with no pads yet keeps the ones there are.
+        if (!buttons || !buttons[1]) {
+            return;
+        }
         this.hotcues.forEachComponent(function(component) {
             component.disconnect();
         });
         this.hotcues = buttons;
+        // Modes with 4 pads leave the other 4 doing nothing.
+        for (let i = 1; i <= 8; i++) {
+            if (!this.hotcues[i]) {
+                this.hotcues[i] = {input: function() {}};
+            }
+        }
         this.hotcues.reconnectComponents();
     };
-    this.hotcues = new components.ComponentContainer();
+    // The pads start in hot cue mode.
+    this.hotcues = this.hotcue_buttons;
     this.pitch = new components.Pot({
         inKey: "rate",
         outMin: -1,

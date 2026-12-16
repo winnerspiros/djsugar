@@ -2547,7 +2547,7 @@
             <control>
                 <description>PAD 7 (DECK1) +SHift BEAT JUMP MODE - press - decrease Beatjump by a factor of 16</description>
                 <group>[Channel1]</group>
-                <key>PioneerDDJFLX4.decreaseBeatjumpSizes</key>
+                <key>PioneerDDJ800.decreaseBeatjumpSizes</key>
                 <status>0x98</status>
                 <midino>0x26</midino>
                 <options>
@@ -2557,7 +2557,7 @@
             <control>
                 <description>PAD 7 (DECK2) +Shift BEAT JUMP MODE - press - decrease Beatjump by a factor of 16</description>
                 <group>[Channel2]</group>
-                <key>PioneerDDJFLX4.decreaseBeatjumpSizes</key>
+                <key>PioneerDDJ800.decreaseBeatjumpSizes</key>
                 <status>0x9A</status>
                 <midino>0x26</midino>
                 <options>
@@ -2567,7 +2567,7 @@
             <control>
                 <description>PAD 8 (DECK1) +SHift BEAT JUMP MODE - press - increase Beatjump by a factor of 16</description>
                 <group>[Channel1]</group>
-                <key>PioneerDDJFLX4.increaseBeatjumpSizes</key>
+                <key>PioneerDDJ800.increaseBeatjumpSizes</key>
                 <status>0x98</status>
                 <midino>0x27</midino>
                 <options>
@@ -2577,7 +2577,7 @@
             <control>
                 <description>PAD 8 (DECK2) +Shift BEAT JUMP MODE - press - increase Beatjump by a factor of 16</description>
                 <group>[Channel2]</group>
-                <key>PioneerDDJFLX4.increaseBeatjumpSizes</key>
+                <key>PioneerDDJ800.increaseBeatjumpSizes</key>
                 <status>0x9A</status>
                 <midino>0x27</midino>
                 <options>

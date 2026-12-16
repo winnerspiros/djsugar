@@ -651,9 +651,7 @@ fn array(rt: &Rt, ctor: &Ctor) {
         let mut v = rt.list(this)?;
         for x in a {
             match x {
-                Value::Obj(o) if matches!(o.kind, Kind::Array(_)) => {
-                    v.extend(array_of(o).borrow().iter().map(Value::unhole))
-                }
+                Value::Obj(o) if matches!(o.kind, Kind::Array(_)) => v.extend(array_of(o).borrow().iter().cloned()),
                 x => v.push(x.clone()),
             }
         }
@@ -728,12 +726,33 @@ fn array(rt: &Rt, ctor: &Ctor) {
         }
         Ok(this.clone())
     });
+    /// The array's items as they are, holes kept; any other object's as a list.
+    fn holey(rt: &Rt, this: &Value) -> R<Vec<Value>> {
+        match this {
+            Value::Obj(o) if matches!(o.kind, Kind::Array(_)) => Ok(array_of(o).borrow().clone()),
+            _ => rt.list(this),
+        }
+    }
     // Iteration methods: each sees the array as it was when called.
-    fn each(rt: &Rt, this: &Value, a: &[Value], mut f: impl FnMut(Value, usize, Value) -> R<bool>) -> R<()> {
+    // Holes are skipped, as forEach, map, filter, some and every do; find and findIndex see them as undefined.
+    fn each(rt: &Rt, this: &Value, a: &[Value], f: impl FnMut(Value, usize, Value) -> R<bool>) -> R<()> {
+        visit(rt, this, a, true, f)
+    }
+    fn visit(
+        rt: &Rt,
+        this: &Value,
+        a: &[Value],
+        skip: bool,
+        mut f: impl FnMut(Value, usize, Value) -> R<bool>,
+    ) -> R<()> {
         let cb = arg(a, 0);
         callback(rt, &cb)?;
-        let v = rt.list(this)?;
+        let v = holey(rt, this)?;
         for (i, x) in v.into_iter().enumerate() {
+            if skip && matches!(x, Value::Hole) {
+                continue;
+            }
+            let x = x.unhole();
             let r = rt.call(&cb, arg(a, 1), &[x.clone(), Value::Num(i as f64), this.clone()])?;
             if !f(x, i, r)? {
                 break;
@@ -746,9 +765,9 @@ fn array(rt: &Rt, ctor: &Ctor) {
         Ok(Value::Undefined)
     });
     method(rt, &p, "map", |rt, this, a| {
-        let mut out = Vec::new();
-        each(rt, this, a, |_, _, r| {
-            out.push(r);
+        let mut out = vec![Value::Hole; holey(rt, this)?.len()];
+        each(rt, this, a, |_, i, r| {
+            out[i] = r;
             Ok(true)
         })?;
         Ok(rt.array(out))
@@ -781,7 +800,7 @@ fn array(rt: &Rt, ctor: &Ctor) {
     });
     method(rt, &p, "find", |rt, this, a| {
         let mut found = Value::Undefined;
-        each(rt, this, a, |x, _, r| {
+        visit(rt, this, a, false, |x, _, r| {
             if r.truthy() {
                 found = x;
                 return Ok(false);
@@ -792,7 +811,7 @@ fn array(rt: &Rt, ctor: &Ctor) {
     });
     method(rt, &p, "findIndex", |rt, this, a| {
         let mut found = -1.0;
-        each(rt, this, a, |_, i, r| {
+        visit(rt, this, a, false, |_, i, r| {
             if r.truthy() {
                 found = i as f64;
                 return Ok(false);
@@ -805,7 +824,8 @@ fn array(rt: &Rt, ctor: &Ctor) {
         method(rt, &p, if right { "reduceRight" } else { "reduce" }, move |rt, this, a| {
             let cb = arg(a, 0);
             callback(rt, &cb)?;
-            let mut v: Vec<(usize, Value)> = rt.list(this)?.into_iter().enumerate().collect();
+            let mut v: Vec<(usize, Value)> =
+                holey(rt, this)?.into_iter().enumerate().filter(|(_, x)| !matches!(x, Value::Hole)).collect();
             if right {
                 v.reverse();
             }

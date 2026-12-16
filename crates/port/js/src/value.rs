@@ -814,7 +814,11 @@ impl Rt {
             Kind::Typed(t) => out.extend((0..t.len).map(index_name)),
             _ => {}
         }
-        out.extend(o.props.borrow().keys().cloned());
+        // Integer keys come first, ascending, then the rest as they were added.
+        let mut props: Vec<Name> = o.props.borrow().keys().cloned().collect();
+        let index = |k: &Name| k.parse::<u32>().ok().filter(|i| *i < u32::MAX && i.to_string() == **k);
+        props.sort_by_key(|k| index(k).map_or((1, 0), |i| (0, i)));
+        out.extend(props);
         out
     }
 

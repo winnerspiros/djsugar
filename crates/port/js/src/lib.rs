@@ -252,6 +252,23 @@ mod tests {
     }
 
     #[test]
+    fn integer_keys_list_first_in_order() {
+        let v = crate::Engine::new()
+            .eval("var o = {b: 0}; o[5] = 0; o[1] = 0; o.a = 0; o['01'] = 0; Object.keys(o).join()")
+            .unwrap();
+        assert!(matches!(v, crate::Value::Str(ref s) if &**s == "1,5,b,a,01"), "{v:?}");
+    }
+
+    #[test]
+    fn array_holes_are_skipped_and_kept() {
+        use crate::Engine;
+        let e = Engine::new();
+        // forEach, concat and map, as a sparse array of modules needs.
+        let v = e.eval("var a = []; a[1] = 'x'; var n = 0; a.forEach(function(){ n++; }); var m = 0; [0].concat(a).forEach(function(){ m++; }); var k = 0; a.map(function(){ k++; }); [n, m, k, 0 in a, 1 in [0].concat(a), a.length].join()").unwrap();
+        assert!(matches!(v, crate::Value::Str(ref s) if &**s == "1,2,1,false,false,2"), "{v:?}");
+    }
+
+    #[test]
     fn numbers_print_like_javascript() {
         for (v, s) in [
             (1.0, "1"),

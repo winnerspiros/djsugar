@@ -177,3 +177,15 @@ PioneerDDJ800.beatFxSelect = function(_channel, control, value) {
         engine.setValue(PioneerDDJ800.beatFxSlot, "loaded_effect", effect);
     }
 };
+
+// SHIFT + pads 7 and 8 in BEAT JUMP mode: the jump size by a factor of 16 down or up.
+PioneerDDJ800.decreaseBeatjumpSizes = function(_channel, _control, value, _status, group) {
+    if (value) {
+        engine.setValue(group, "beatjump_size", Math.max(engine.getValue(group, "beatjump_size") / 16, 1 / 32));
+    }
+};
+PioneerDDJ800.increaseBeatjumpSizes = function(_channel, _control, value, _status, group) {
+    if (value) {
+        engine.setValue(group, "beatjump_size", Math.min(engine.getValue(group, "beatjump_size") * 16, 512));
+    }
+};

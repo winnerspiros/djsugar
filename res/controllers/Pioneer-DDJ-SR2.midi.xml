@@ -894,7 +894,7 @@
             </control>
 			<control>
 			    <group>[Channel2]</group>
-				<key>DDJSR2.deck[1].brakeStopButton</key> // Originally Grid Adjust, replaced due to poor functionality.
+				<key>DDJSR2.deck[1].brakeStopButton.input</key> // Originally Grid Adjust, replaced due to poor functionality.
                 <status>0x91</status>
                 <midino>0x79</midino>
                 <options>
@@ -903,7 +903,7 @@
             </control>
 			<control>
 			    <group>[Channel2]</group>
-				<key>DDJSR2.deck[1].softStartButton</key> // Originally Grid Slide, replaced due to poor functionality.
+				<key>DDJSR2.deck[1].softStartButton.input</key> // Originally Grid Slide, replaced due to poor functionality.
                 <status>0x91</status>
                 <midino>0x0A</midino>
                 <options>
@@ -1326,7 +1326,7 @@
             </control>
 			<control>
 			    <group>[Channel3]</group>
-				<key>DDJSR2.deck[2].brakeStopButton</key> // Originally Grid Adjust, replaced due to poor functionality.
+				<key>DDJSR2.deck[2].brakeStopButton.input</key> // Originally Grid Adjust, replaced due to poor functionality.
                 <status>0x92</status>
                 <midino>0x79</midino>
                 <options>
@@ -1335,7 +1335,7 @@
             </control>
 			<control>
 			    <group>[Channel3]</group>
-				<key>DDJSR2.deck[2].softStartButton</key> // Originally Grid Slide, replaced due to poor functionality.
+				<key>DDJSR2.deck[2].softStartButton.input</key> // Originally Grid Slide, replaced due to poor functionality.
                 <status>0x92</status>
                 <midino>0x0A</midino>
                 <options>
@@ -1966,7 +1966,7 @@
             </control>
 			<control>
 			    <group>[Channel4]</group>
-				<key>DDJSR2.deck[3].brakeStopButton</key> // Originally Grid Adjust, replaced due to poor functionality.
+				<key>DDJSR2.deck[3].brakeStopButton.input</key> // Originally Grid Adjust, replaced due to poor functionality.
                 <status>0x93</status>
                 <midino>0x79</midino>
                 <options>
@@ -1975,7 +1975,7 @@
             </control>
 			<control>
 			    <group>[Channel4]</group>
-				<key>DDJSR2.deck[3].softStartButton</key> // Originally Grid Slide, replaced due to poor functionality.
+				<key>DDJSR2.deck[3].softStartButton.input</key> // Originally Grid Slide, replaced due to poor functionality.
                 <status>0x93</status>
                 <midino>0x0A</midino>
                 <options>

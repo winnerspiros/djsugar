@@ -1277,6 +1277,13 @@ DDJSR2.PitchPlayMode = function(deck, offset) {
 };
 DDJSR2.PitchPlayMode.prototype = Object.create(components.ComponentContainer.prototype);
 
+// A mode without one of the PARAMETER buttons ignores it.
+[DDJSR2.HotcueMode, DDJSR2.RollMode, DDJSR2.SamplerMode, DDJSR2.PitchPlayMode].forEach(function(Mode) {
+    ["paramMinusButton", "paramPlusButton", "param2MinusButton", "param2PlusButton"].forEach(function(name) {
+        Mode.prototype[name] = {input: function() {}};
+    });
+});
+
 const WheelRing = function(options) {
     components.Component.call(this, options);
 };

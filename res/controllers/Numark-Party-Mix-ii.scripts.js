@@ -133,13 +133,24 @@ NumarkPartyMix.Deck = function (deckNumber) {
         }
     });
 
+    // The SCRATCH button: with it off, a touched wheel searches rather than scratches.
+    this.scratchToggle = new components.Button({
+        midi: [0x90 + channel, 0x07],
+        input: function (_channel, _control, value, _status) {
+            if (value > 0) {
+                deck.scratchModeEnabled = !deck.scratchModeEnabled;
+                this.send(deck.scratchModeEnabled ? 0x7F : 0x00);
+            }
+        },
+    });
+
     this.wheelTouch = new components.Button({
         midi: [0x90 + channel, 0x06],
         touchTimer: 0,
         input: function (_channel, _control, value, _status) {
             if (value > 0) {
                 // Only enable scratch if not already enabled
-                if (!engine.isScratching(deckNumber)) {
+                if (deck.scratchModeEnabled && !engine.isScratching(deckNumber)) {
                     engine.scratchEnable(deckNumber,
                         NumarkPartyMix.jogScratchSensitivity,
                         33 + 1 / 3,
