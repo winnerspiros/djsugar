@@ -145,6 +145,11 @@ fn main() {
         }
         let ms = t.elapsed().as_secs_f64() * 1e3 / f64::from(FRAMES);
         perf.push(format!("| {name} | {w}x{h} | {ms:.2} |"));
+        // DJSUGAR_SHOTS_EDITOR draws only the mapping editor.
+        if std::env::var_os("DJSUGAR_SHOTS_EDITOR").is_some() {
+            editor(&mut ui, &mut r, &out, name, &mut faults);
+            continue;
+        }
         for view in VIEWS {
             let tab = format!("View({})", view_name(view));
             // Wide windows show three modes; the rest of the views are on Ctrl+Alt+1 to 6, as in the View menu.
@@ -193,6 +198,7 @@ fn main() {
         menu(&mut ui, &mut r, (name, scale), &mut faults);
         save(&r, &out.join(format!("{name}-menu.png")));
         settings(&mut ui, &mut r, &out, name, &mut faults);
+        editor(&mut ui, &mut r, &out, name, &mut faults);
         windows(&mut ui, &mut r, &out, name, &mut faults);
         four(&mut ui, &mut r, &out, name, &mut faults);
         // The same moment on the old GPU, the new one, the old again: only where the old drew it the same both
@@ -900,4 +906,59 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
     ui.tap("PrefsClose");
     ui.tap("PrefsClose");
     ui.render(r);
+}
+
+/// The mapping editor: a shipped mapping drawn as its controller, a control picked, what it does, a menu; then a
+/// controller with a vinyl wheel learned from nothing.
+fn editor(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    use djsugar_controllers::format::DjSugarMapping;
+    let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../res/controllers");
+    let k2 = match DjSugarMapping::read(&res.join("Allen and Heath Xone K2 - 2 Decks.djsugar-mapping")) {
+        Ok(m) => m,
+        Err(why) => return faults.push(format!("{name}: no K2 mapping: {why}")),
+    };
+    ui.edit_mapping("XONE:K2", k2);
+    ui.render(r);
+    ui.render(r);
+    save(r, &out.join(format!("{name}-editor.png")));
+    ui.editor_hears(&[0x9E, 0x24, 0x7F]);
+    let picked = ui.targets().iter().filter(|(t, _)| t.starts_with("Ed(Control(")).count();
+    if picked < 20 {
+        faults.push(format!("{name}: the editor drew {picked} controls of the K2"));
+    }
+    for (tap, shot) in
+        [("Ed(Control(3))", "editor-picked"), ("Ed(Does(0))", "editor-does"), ("Ed(Pick(1))", "editor-funcs")]
+    {
+        if !ui.tap(tap) {
+            faults.push(format!("{name}: editor has no {tap}"));
+            break;
+        }
+        ui.render(r);
+        ui.render(r);
+        save(r, &out.join(format!("{name}-{shot}.png")));
+    }
+    ui.key(Key::Escape, Mods::default());
+    // A controller learned from nothing: its wheel, a fader, play, then the wheel picked.
+    ui.edit_mapping("DDJ", DjSugarMapping::new("My DDJ"));
+    ui.render(r);
+    save(r, &out.join(format!("{name}-editor-empty.png")));
+    ui.tap("Ed(Guided)");
+    for msg in [[0x90, 0x0B, 0x7F], [0x90, 0x0C, 0x7F], [0x90, 0x58, 0x7F], [0x90, 0x54, 0x7F], [0x96, 0x46, 0x7F]] {
+        ui.editor_hears(&msg);
+    }
+    for n in 0..4u8 {
+        ui.editor_hears(&[0x97, n, 0x7F]);
+    }
+    for msg in [[0x90, 0x10, 0x7F], [0xB0, 0x22, 0x41], [0x90, 0x36, 0x7F], [0xB0, 0x00, 0x40], [0xB0, 0x13, 0x40]] {
+        ui.editor_hears(&msg);
+    }
+    ui.render(r);
+    ui.render(r);
+    save(r, &out.join(format!("{name}-editor-guided.png")));
+    ui.tap("Ed(Guided)");
+    ui.editor_hears(&[0xB0, 0x22, 0x3F]);
+    ui.render(r);
+    ui.render(r);
+    save(r, &out.join(format!("{name}-editor-wheel.png")));
+    ui.key(Key::Escape, Mods::default());
 }

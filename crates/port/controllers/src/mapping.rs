@@ -155,6 +155,10 @@ pub struct Input {
     pub when: When,
     /// The control's name in the app the row came from (`PLAY_PAUSE`).
     pub name: String,
+    /// The part of the control's travel a knob or fader covers, 0 to 1; reversed, it turns the other way.
+    pub range: Option<(f64, f64)>,
+    /// A knob or fader sets the control at once, not picking it up where it is.
+    pub jump: bool,
 }
 
 /// Lights an LED while a control's value is within `min..=max`, or, in an

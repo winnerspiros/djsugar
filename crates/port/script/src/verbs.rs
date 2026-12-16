@@ -55,6 +55,10 @@ pub enum Kind {
     Light,
     /// Done by the app, not a control: see [`crate::Host`].
     App,
+    /// A jog wheel's touch: held, the wheel holds the record (vinyl mode); its turning is `scratch`. The host's.
+    Touch,
+    /// A jog wheel's turning: scratches while the wheel is touched, else bends or moves as `jog`. The host's.
+    Scratch,
 }
 
 /// Whether a verb acts on a deck.
@@ -384,6 +388,23 @@ pub static VERBS: &[Verb] = &[
             default: Some(25.0),
         }],
         "Turn the deck as its jog wheel does: bends it while it plays, moves through the track while paused; on an encoder, each click",
+    ),
+    def(
+        "touch",
+        Touch,
+        Yes,
+        &[
+            ArgSpec { name: "ticks", kind: ArgKind::Number { min: 1.0, max: 100000.0 }, default: Some(128.0) },
+            ArgSpec { name: "rpm", kind: ArgKind::Number { min: 1.0, max: 100.0 }, default: Some(33.0 + 1.0 / 3.0) },
+        ],
+        "A jog wheel's touch: while held, the wheel holds the record as vinyl does; ticks is the clicks of one turn",
+    ),
+    def(
+        "scratch",
+        Scratch,
+        Yes,
+        &[ArgSpec { name: "amount", kind: ANY_NUMBER, default: Some(25.0) }],
+        "A jog wheel's turning: scratches while the wheel is touched, else turns the deck as jog does",
     ),
     def(
         "loop_move",

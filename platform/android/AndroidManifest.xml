@@ -42,7 +42,7 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <activity
-            android:name="app.djsugar.PickSound"
+            android:name="app.djsugar.PickFile"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity

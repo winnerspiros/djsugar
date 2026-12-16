@@ -12,7 +12,7 @@ use djsugar_control::{ControlHandle, ControlRegistry};
 use crate::hid::{Io, Repeats};
 use crate::host::{HidLink, Host, Target};
 use crate::mapping::{Input, Mapping, Options, Output};
-use crate::rows::ScriptRows;
+use crate::rows::{Scratching, ScriptRows};
 use crate::script::Script;
 
 struct OutputState {
@@ -138,6 +138,14 @@ fn is_absolute(options: Options) -> bool {
         | Options::SPREAD64
         | Options::SELECT_KNOB;
     !options.has(RELATIVE)
+}
+
+/// `v`, 0 to 1, moved into `range`: (1, 0) turns it the other way.
+fn within(range: Option<(f64, f64)>, v: f64) -> f64 {
+    match range {
+        Some((a, b)) => a + v * (b - a),
+        None => v,
+    }
 }
 
 /// `getParameterForMidi` of a potmeter, for soft takeover.
@@ -376,8 +384,20 @@ impl Controller {
             } else {
                 value as f64 / 127.0
             };
+            let v = if input.options.has(Options::SELECT_KNOB) { v } else { within(input.range, v) };
             let registry = self.host.borrow().registry.clone();
             self.rows.handle(&registry, input, status, control, v, Instant::now());
+            // A vinyl-mode wheel scratches through the host, as a script's wheel does.
+            for s in std::mem::take(&mut self.rows.scratching) {
+                let mut host = self.host.borrow_mut();
+                match s {
+                    Scratching::Hold { deck, ticks, rpm } => {
+                        host.scratch_enable(deck.into(), ticks, rpm, 0.0, 0.0, true)
+                    }
+                    Scratching::Free { deck } => host.scratch_disable(deck.into(), true),
+                    Scratching::Turn { deck, clicks } => host.scratch_tick(deck.into(), clicks),
+                }
+            }
             return;
         }
         if input.options.has(Options::SCRIPT) {
@@ -413,11 +433,16 @@ impl Controller {
         } else {
             compute_value(input.options, target.midi_parameter(), value as f64)
         };
+        let new_value = if is_absolute(input.options) && opcode != 0x90 && opcode != 0x80 {
+            within(input.range, new_value / 127.0) * 127.0
+        } else {
+            new_value
+        };
         let note_off = opcode == 0x80 && !(input.options.has(Options::BUTTON) || input.options.has(Options::SWITCH));
         // Every knob and fader picks up (see `pickup`), whatever the
         // mapping says. Not encoders and buttons: their values are steps or
         // presses, not where the hardware is.
-        if target.is_potmeter() && (opcode == 0xB0 || opcode == 0xE0) && is_absolute(input.options) {
+        if !input.jump && target.is_potmeter() && (opcode == 0xB0 || opcode == 0xE0) && is_absolute(input.options) {
             let mut h = self.host.borrow_mut();
             h.soft_takeover(&input.group, &input.key, true);
             if let Some(p) = h.soft_take(&input.group, &input.key, &target, parameter_for_midi(new_value)) {

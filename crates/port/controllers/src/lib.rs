@@ -39,6 +39,7 @@ pub mod pickup;
 pub mod routing;
 mod rows;
 mod script;
+pub mod share;
 
 use std::path::PathBuf;
 

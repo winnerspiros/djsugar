@@ -46,6 +46,26 @@ pub(crate) struct ScriptRows {
     /// How many decks along the device's decks are moved (see
     /// [`crate::routing`]): a row's `deck 1` plays the deck it follows.
     pub(crate) shift: usize,
+    /// Jog wheels touched, let go and turned, for the controller's host to scratch with.
+    pub(crate) scratching: Vec<Scratching>,
+}
+
+/// What a vinyl-mode jog wheel asks of the host, for a deck 1 to 4.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Scratching {
+    /// Touched: the clicks of one turn and the record's speed.
+    Hold {
+        deck: u8,
+        ticks: f64,
+        rpm: f64,
+    },
+    Free {
+        deck: u8,
+    },
+    Turn {
+        deck: u8,
+        clicks: f64,
+    },
 }
 
 /// Runs a line for a controller: control verbs on the registry, variables
@@ -60,6 +80,7 @@ struct RowHost<'a> {
     colors: &'a [(String, u8)],
     /// See [`ScriptRows::shift`].
     shift: usize,
+    scratching: &'a mut Vec<Scratching>,
 }
 
 /// `call` with its deck moved `shift` decks along, wrapping after deck 4.
@@ -121,6 +142,30 @@ impl Host for RowHost<'_> {
                         None => Shown::On,
                     },
                 });
+            }
+            Kind::Touch | Kind::Scratch => {
+                let call = shifted(call, self.shift);
+                let deck = call.deck.unwrap_or_else(|| self.master_deck());
+                let arg =
+                    |n: usize, or: f64| call.args.get(n).map(|a| a.number()).filter(|v| !v.is_nan()).unwrap_or(or);
+                let held =
+                    self.registry.get(&format!("[Channel{deck}]"), "scratch2_enable").is_some_and(|c| c.get_bool());
+                match call.verb.kind {
+                    Kind::Touch if call.input.is_some_and(|v| v > 0.0) => {
+                        self.scratching.push(Scratching::Hold { deck, ticks: arg(0, 128.0), rpm: arg(1, 100.0 / 3.0) });
+                    }
+                    Kind::Touch => self.scratching.push(Scratching::Free { deck }),
+                    // The clicks one way or the other; an absolute wheel's 0..1 counts as a click either way of half.
+                    _ if held => {
+                        let clicks = match call.input {
+                            Some(v) if call.steps => v,
+                            Some(v) => (v - 0.5).signum(),
+                            None => 1.0,
+                        };
+                        self.scratching.push(Scratching::Turn { deck, clicks });
+                    }
+                    _ => run_control(self.registry, &call)?,
+                }
             }
             _ => run_control(self.registry, &shifted(call, self.shift))?,
         }
@@ -186,6 +231,7 @@ impl ScriptRows {
             start: now,
             errors: Vec::new(),
             shift: 0,
+            scratching: Vec::new(),
         }
     }
 
@@ -220,8 +266,16 @@ impl ScriptRows {
         if !self.parsed.contains_key(line) {
             self.parsed.insert(line.to_string(), djsugar_script::parse(line).ok());
         }
-        let mut host =
-            RowHost { registry, vars: &mut self.vars, input, steps, shown: None, colors: &[], shift: self.shift };
+        let mut host = RowHost {
+            registry,
+            vars: &mut self.vars,
+            input,
+            steps,
+            shown: None,
+            colors: &[],
+            shift: self.shift,
+            scratching: &mut self.scratching,
+        };
         // Run where it is kept: neither the line nor what was read of it is copied for a message.
         let result = match &self.parsed[line] {
             Some(script) => script.run(&mut host).map_err(|e| format!("'{line}': {e}")),
@@ -330,6 +384,7 @@ impl ScriptRows {
                 shown: None,
                 colors: &light.output.colors,
                 shift: self.shift,
+                scratching: &mut self.scratching,
             };
             let o = &light.output;
             let (number, byte) = if light.level {
@@ -440,6 +495,29 @@ mod tests {
         rows.handle(&reg, &row("deck 1 play_pause", When::Press, &[]), 0x80, 0x0B, 0.0, t);
         rows.finish(0x80, 0x0B, 0, t);
         assert_eq!(reg.get("[Channel1]", "play").unwrap().get(), 1.0);
+    }
+
+    #[test]
+    fn a_vinyl_wheel_scratches_while_touched_and_bends_while_not() {
+        let reg = registry();
+        for d in 1..=2 {
+            reg.toggle(&format!("[Channel{d}]"), "scratch2_enable");
+            reg.create(&format!("[Channel{d}]"), "jog", 0.0, -1e9, 1e9, Behavior::Linear);
+        }
+        let mut rows = ScriptRows::new(&empty(), &mut Vec::new());
+        let t = Instant::now();
+        let mut turn = row("deck 1 scratch", When::Press, &[]);
+        turn.options = Options::new(Options::SELECT_KNOB);
+        rows.handle(&reg, &turn, 0xB0, 0x22, 2.0, t);
+        assert!(rows.scratching.is_empty(), "untouched, it turns as jog does");
+        assert_eq!(reg.get("[Channel1]", "jog").unwrap().get(), 50.0);
+        let touch = row("deck 1 touch 2048", When::Press, &[]);
+        rows.handle(&reg, &touch, 0x90, 0x36, 1.0, t);
+        assert_eq!(rows.scratching, [Scratching::Hold { deck: 1, ticks: 2048.0, rpm: 100.0 / 3.0 }]);
+        rows.scratching.clear();
+        reg.get("[Channel1]", "scratch2_enable").unwrap().set(1.0);
+        rows.handle(&reg, &turn, 0xB0, 0x22, -3.0, t);
+        assert_eq!(rows.scratching, [Scratching::Turn { deck: 1, clicks: -3.0 }]);
     }
 
     #[test]

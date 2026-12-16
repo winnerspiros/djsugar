@@ -4,6 +4,8 @@ mod classic;
 mod controllers;
 mod count;
 mod edit;
+pub mod editor;
+mod editor_ui;
 mod estimate;
 mod float;
 mod hub;
@@ -393,6 +395,18 @@ impl Ui {
     /// Every control on screen as its target name and x, y, w, h, for scripted tests.
     pub fn targets(&self) -> Vec<(String, [f32; 4])> {
         self.state.hits.iter().map(|h| (format!("{:?}", h.target), [h.rect.x, h.rect.y, h.rect.w, h.rect.h])).collect()
+    }
+
+    /// Opens the mapping editor on `mapping`, as if `port` were plugged in.
+    pub fn edit_mapping(&mut self, port: &str, mapping: djsugar_controllers::format::DjSugarMapping) {
+        self.state.editor = Some(Box::new(crate::editor_ui::Editor::new(port.to_owned(), None, mapping)));
+    }
+
+    /// What the editor heard, as if `port` had sent it.
+    pub fn editor_hears(&mut self, bytes: &[u8]) {
+        if let Some(e) = &mut self.state.editor {
+            e.heard(bytes);
+        }
     }
 
     /// Taps the topmost control named `name`; false when none is on screen.

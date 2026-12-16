@@ -592,6 +592,8 @@ pub enum Row {
     Mapping(u16, String, bool),
     /// Ends picking a mapping.
     Picked,
+    /// One of the DJ's own mappings, by its place: export or delete it.
+    Own(u16, String),
     Rescan,
     /// A key that can be moved: the key it shipped on and what it does.
     Bind(char, &'static str),
@@ -651,9 +653,11 @@ fn controllers(ports: &[(String, String)], known: usize) -> Vec<Row> {
     rows.push(Row::Look);
     rows.push(Row::Heading("BLUETOOTH"));
     rows.push(Row::Opt(Opt::BleAuto));
+    rows.push(Row::Action(Target::BleSearch, "Search for controllers".into()));
     rows.push(Row::Heading("VINYL CONTROL"));
     rows.extend([Opt::Vinyl, Opt::VinylRecord, Opt::VinylMode, Opt::VinylSwap].map(Row::Opt));
-    rows.push(Row::Heading("MAPPINGS"));
+    rows.push(Row::Heading("MY MAPPINGS"));
+    rows.push(Row::Action(Target::MapImport, "Import a mapping".into()));
     rows.push(Row::Info("Known controllers", known.to_string()));
     rows
 }

@@ -255,6 +255,11 @@ impl Controllers {
         bluetooth_now()
     }
 
+    /// Listens for Bluetooth controllers nearby now, leaving those open as they are.
+    pub fn search_bluetooth(&self) {
+        self.shared.rescan.store(true, Ordering::Relaxed);
+    }
+
     /// Lets Bluetooth scans start by themselves while no Bluetooth controller is connected.
     pub fn set_bluetooth_auto(&self, on: bool) {
         #[cfg(target_os = "android")]
@@ -461,11 +466,12 @@ pub(crate) fn load_mapping(path: &Path, own: Option<&Path>) -> Result<Mapping, S
     if is_own_file(&path.to_string_lossy()) {
         let mine = DjSugarMapping::read(path)?;
         let dir = crate::default_mappings_dir().unwrap_or_default();
-        let base = match &mine.based_on {
+        let base = match mine.based_on.as_deref().filter(|b| !b.is_empty()) {
             Some(b) => Some(Mapping::load(&dir.join(b))?),
             None => None,
         };
-        return Ok(mine.build(base.as_ref(), &dir));
+        let own_dir = path.parent().unwrap_or(Path::new("."));
+        return Ok(mine.build(base.as_ref(), &crate::share::scripts_for(&mine, &dir, own_dir)));
     }
     let base = Mapping::load(path)?;
     let Some(own) = own else {

@@ -126,6 +126,13 @@ pub fn run_control(reg: &ControlRegistry, call: &Call) -> Result<(), Error> {
         Kind::Reading(_) | Kind::Var | Kind::Input => {
             return Err(Error::new(format!("'{}' only asks, in a condition", call.verb.name)))
         }
+        // Without a host to scratch, a wheel's turning turns the deck as `jog` does; its touch does nothing.
+        Kind::Scratch => {
+            let size = call.args.first().map(|a| a.number()).filter(|n| !n.is_nan()).unwrap_or(25.0);
+            let c = control(reg, call, "jog")?;
+            c.set(c.get() + size * call.input.filter(|v| *v != 0.0).unwrap_or(1.0));
+        }
+        Kind::Touch => {}
         Kind::SetVar | Kind::ToggleVar | Kind::Light | Kind::App => {
             return Err(Error::new(format!("'{}' isn't available here", call.verb.name)))
         }
@@ -156,6 +163,8 @@ pub fn query_control(reg: &ControlRegistry, call: &Call) -> Result<bool, Error> 
         | Kind::PressNamed
         | Kind::Var
         | Kind::SetVar
+        | Kind::Touch
+        | Kind::Scratch
         | Kind::ToggleVar
         | Kind::Light
         | Kind::App => return Err(Error::new(format!("'{}' can't be asked in a condition", call.verb.name))),

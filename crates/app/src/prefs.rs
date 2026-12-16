@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use crate::settings::{self, Kind, Opt, Row};
-use crate::state::{SoundMenu, State, Target, View};
+use crate::state::{PageMenu, State, Target, View};
 use crate::sugar::{fade, hit};
 use crate::theme::{self, Line, Mark};
 
@@ -301,6 +301,7 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
         | Row::Mapping(..)
         | Row::Bind(..)
         | Row::Mic(..)
+        | Row::Own(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
         Row::Route(_) => 56.0,
@@ -341,6 +342,10 @@ fn controller_rows(s: &mut State, rows: &mut Vec<Row>) {
     if let Some(at) = rows.iter().position(|r| matches!(r, Row::Opt(settings::Opt::BleAuto))) {
         rows.splice(at + 1..at + 1, bt);
     }
+    let own: Vec<Row> = desk.own().into_iter().enumerate().map(|(i, m)| Row::Own(i as u16, m.name)).collect();
+    if let Some(at) = rows.iter().position(|r| matches!(r, Row::Heading("MY MAPPINGS"))) {
+        rows.splice(at + 1..at + 1, own);
+    }
     if s.settings.on(settings::Opt::Vinyl)
         && let Some(at) = rows.iter().position(|r| matches!(r, Row::Opt(settings::Opt::VinylSwap)))
     {
@@ -368,8 +373,44 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             34.0
         }
         Row::Device(i, label, value) => {
-            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::CtlDevice(*i));
-            info(p, r, title, small, label, value)
+            // Its name, the mapping it plays as a menu, and the editor for it.
+            let ew = 64.0;
+            let dw = (r.w * 0.45).min(300.0);
+            p.text_in(r.x, r.y + 27.0, r.w - dw - ew - 24.0, title, label);
+            let d = Rect::new(r.x + r.w - dw - ew - 8.0, r.y + 8.0, dw, 28.0);
+            dropdown(p, s, d, title, value, Target::CtlMenu(*i));
+            let e = Rect::new(r.x + r.w - ew, r.y + 8.0, ew, 28.0);
+            let fill = if s.pressed(Target::CtlEdit(*i)) { theme::PRESSED } else { theme::CONTROL };
+            p.outlined(e.x, e.y, e.w, e.h, 6.0, fill, 1.0, theme::ACCENT);
+            theme::centred(p, e, Style::new(12.0, Weight::Semibold, theme::TEXT), "Edit");
+            hit(s, e, Target::CtlEdit(*i));
+            p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+            44.0
+        }
+        Row::Own(i, name) => {
+            let sure = s.ctl_sure.is_some()
+                && s.desk.as_ref().and_then(|d| d.own().into_iter().nth(usize::from(*i))).map(|m| m.id) == s.ctl_sure;
+            let del = if sure { "Delete?" } else { "Delete" };
+            let st = Style::new(12.0, Weight::Semibold, theme::TEXT);
+            let bw = 72.0;
+            p.text_in(r.x, r.y + 27.0, r.w - 2.0 * bw - 24.0, title, name);
+            for (k, (label, t, on)) in
+                [("Export", Target::MapExport(*i), false), (del, Target::MapDelete(*i), sure)].into_iter().enumerate()
+            {
+                let b = Rect::new(r.x + r.w - (2 - k) as f32 * (bw + 6.0) + 6.0, r.y + 8.0, bw, 28.0);
+                let fill = if on {
+                    theme::ACCENT
+                } else if s.pressed(t) {
+                    theme::PRESSED
+                } else {
+                    theme::CONTROL
+                };
+                p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+                theme::centred(p, b, st, label);
+                hit(s, b, t);
+            }
+            p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+            44.0
         }
         Row::Bluetooth(label, value) => info(p, r, title, small, label, value),
         Row::Mapping(i, name, picked) => {
@@ -507,7 +548,7 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Sty
 
 /// A setting's choices, opened under its field.
 fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
-    sound_menu(p, s, w, h);
+    page_menu(p, s, w, h);
     let Some((o, x, y)) = s.pref_menu else { return };
     let Kind::Menu(names) = settings::spec(o).kind else { return };
     p.layer();
@@ -544,7 +585,7 @@ fn pads_row(p: &mut Painter, s: &mut State, r: Rect, small: Style, d: usize, ban
 
 /// A field showing what is picked, with a mark that it opens a menu.
 fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target) {
-    let open = s.sound_menu.is_some_and(|m| m.0 == menu_of(t));
+    let open = s.page_menu.is_some_and(|m| m.0 == menu_of(t));
     let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
     p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, if open { theme::ACCENT } else { theme::BORDER });
     p.text_in(b.x + 9.0, b.y + b.h / 2.0 + 4.5, b.w - 30.0, st, text);
@@ -554,21 +595,22 @@ fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: T
     hit(s, b, t);
 }
 
-fn menu_of(t: Target) -> SoundMenu {
+fn menu_of(t: Target) -> PageMenu {
     match t {
-        Target::RouteDevice(i) => SoundMenu::Device(i),
-        Target::RouteRole(i) => SoundMenu::Role(i),
-        _ => SoundMenu::Mic,
+        Target::RouteDevice(i) => PageMenu::Device(i),
+        Target::RouteRole(i) => PageMenu::Role(i),
+        Target::CtlMenu(i) => PageMenu::Mapping(i),
+        _ => PageMenu::Mic,
     }
 }
 
 /// The Sound page's open menu: an output's devices, what it may play (taking one another output plays swaps
 /// the two), or the microphones.
-fn sound_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
-    let Some((m, x, y)) = s.sound_menu else { return };
-    let pick = |n: usize| Target::SoundPick(n as u8);
+fn page_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    let Some((m, x, y)) = s.page_menu else { return };
+    let pick = |n: usize| Target::MenuPick(n as u8);
     let lines: Vec<Line> = match m {
-        SoundMenu::Device(i) => {
+        PageMenu::Device(i) => {
             let now = s.outs.get(usize::from(i)).map(|o| o.device.clone()).unwrap_or_default();
             let names = s.outputs.clone().unwrap_or_default();
             std::iter::once(("The system's output".to_owned(), now.is_empty()))
@@ -581,7 +623,7 @@ fn sound_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
                 .map(|(k, (n, on))| Line::item(n, pick(k)).mark(Mark::Check(on)))
                 .collect()
         }
-        SoundMenu::Role(i) => {
+        PageMenu::Role(i) => {
             let now = s.outs.get(usize::from(i)).map(|o| o.role);
             djsugar_engine::Role::ALL
                 .into_iter()
@@ -596,7 +638,13 @@ fn sound_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
                 })
                 .collect()
         }
-        SoundMenu::Mic => {
+        PageMenu::Mapping(_) => s
+            .ctl_menu
+            .iter()
+            .enumerate()
+            .map(|(k, (name, _, on, hint))| Line::item(name.clone(), pick(k)).mark(Mark::Check(*on)).hint(*hint))
+            .collect(),
+        PageMenu::Mic => {
             let now = crate::settings::mic_device();
             let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
             let mut lines = vec![

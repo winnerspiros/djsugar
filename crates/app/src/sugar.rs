@@ -279,6 +279,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     quit_ask(p, s, w, h);
     crate::prefs::app_menu(p, s, w, h);
     crate::prefs::overlay(p, s, w, h);
+    crate::editor_ui::draw(p, s, w, h);
 }
 
 /// The views as the narrow toolbar picks them, in the area under the top bar.

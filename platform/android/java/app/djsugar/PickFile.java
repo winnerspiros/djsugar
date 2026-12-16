@@ -12,9 +12,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-/// The phone's file chooser for a sound. The sound picked is copied into the folder the app names, as the app
-/// cannot read where the chooser found it, and its path written to the file the app waits for: empty when none.
-public class PickSound extends Activity {
+/// The phone's file chooser. To open: the file picked (of the kind `type` names) is copied into the folder `dir`,
+/// as the app cannot read where the chooser found it. To save: the file `save` is written where the DJ picks, under
+/// the name `name`. Either way the path, or "saved", is written to the file the app waits for: empty when none.
+public class PickFile extends Activity {
     private static final int ASK = 1;
 
     @Override
@@ -23,9 +24,14 @@ public class PickSound extends Activity {
         if (saved != null) {
             return;
         }
-        Intent ask = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        String save = getIntent().getStringExtra("save");
+        String type = getIntent().getStringExtra("type");
+        Intent ask = new Intent(save != null ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         ask.addCategory(Intent.CATEGORY_OPENABLE);
-        ask.setType("audio/*");
+        ask.setType(type != null ? type : "audio/*");
+        if (save != null) {
+            ask.putExtra(Intent.EXTRA_TITLE, getIntent().getStringExtra("name"));
+        }
         try {
             startActivityForResult(ask, ASK);
         } catch (Exception e) {
@@ -38,7 +44,19 @@ public class PickSound extends Activity {
         super.onActivityResult(request, result, data);
         String path = "";
         Uri uri = data != null ? data.getData() : null;
-        if (result == RESULT_OK && uri != null) {
+        String save = getIntent().getStringExtra("save");
+        if (result == RESULT_OK && uri != null && save != null) {
+            try (InputStream in = new java.io.FileInputStream(save);
+                 OutputStream out = getContentResolver().openOutputStream(uri)) {
+                byte[] buffer = new byte[1 << 16];
+                for (int n; out != null && (n = in.read(buffer)) > 0; ) {
+                    out.write(buffer, 0, n);
+                }
+                path = "saved";
+            } catch (Exception e) {
+                path = "";
+            }
+        } else if (result == RESULT_OK && uri != null) {
             File file = new File(getIntent().getStringExtra("dir"), name(uri));
             try (InputStream in = getContentResolver().openInputStream(uri);
                  OutputStream out = new FileOutputStream(file)) {
@@ -65,7 +83,7 @@ public class PickSound extends Activity {
             name = null;
         }
         if (name == null || name.isEmpty()) {
-            name = "sound";
+            name = "file";
         }
         return name.replaceAll("[\\\\/:*?\"<>|]", "_");
     }

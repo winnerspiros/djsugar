@@ -136,7 +136,7 @@ pub enum Target {
     /// An output's mix tapped, for the menu of what it may play.
     RouteRole(u8),
     /// The nth line of the open Sound menu picked.
-    SoundPick(u8),
+    MenuPick(u8),
     /// An output held back more, or less.
     RouteHold(u8, bool),
     /// An output taken away.
@@ -147,8 +147,20 @@ pub enum Target {
     Calibrate,
     /// The microphone's device tapped, for the menu: off, the system's, then each input.
     MicPick,
-    /// The nth controller on the controllers page, tapped to pick its mapping.
-    CtlDevice(u8),
+    /// The nth controller plugged in, its mapping opened in the editor.
+    CtlEdit(u8),
+    /// The nth controller plugged in, its mapping menu.
+    CtlMenu(u8),
+    /// A tap in the mapping editor.
+    Ed(crate::editor_ui::Ed),
+    /// Listens for Bluetooth controllers nearby.
+    BleSearch,
+    /// Takes in a mapping file.
+    MapImport,
+    /// The nth own mapping written to a file to hand on.
+    MapExport(u16),
+    /// The nth own mapping deleted: a first tap asks, the second deletes.
+    MapDelete(u16),
     /// A mapping picked for that controller: 0 Automatic, 1 none, then the nth mapping by name, from 2.
     CtlMapping(u16),
     /// Done picking a mapping.
@@ -629,10 +641,12 @@ pub const SOUND_KINDS: [&str; 7] = ["All", "Drums", "Hits & FX", "Horns", "Weapo
 /// Which of [`SOUND_KINDS`] the sound named `name` is under, by its name; `own` for the user's own sounds.
 /// A menu of the Sound page: an output's device or mix, or the microphone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SoundMenu {
+pub enum PageMenu {
     Device(u8),
     Role(u8),
     Mic,
+    /// The mapping of the nth controller plugged in.
+    Mapping(u8),
 }
 
 pub fn sound_kind(name: &str, own: bool) -> usize {
@@ -1073,6 +1087,10 @@ enum Job {
     Hearing(Option<(std::sync::Arc<std::path::Path>, String)>),
     /// A sound file chosen to import, None when the chooser was closed.
     Chosen(Result<Option<std::path::PathBuf>, String>),
+    /// A mapping file chosen to import.
+    MappingChosen(Result<Option<std::path::PathBuf>, String>),
+    /// A mapping saved to where the DJ picked, or not.
+    Exported(Result<bool, String>),
 }
 
 struct Drag {
@@ -1335,7 +1353,13 @@ pub struct State {
     /// The setting whose choices are open, and where.
     pub pref_menu: Option<(crate::settings::Opt, f32, f32)>,
     /// The Sound page's open menu, and where.
-    pub sound_menu: Option<(SoundMenu, f32, f32)>,
+    pub page_menu: Option<(PageMenu, f32, f32)>,
+    /// The lines of an open mapping menu: label, what it picks (None for every mapping), whether in use, a hint.
+    pub ctl_menu: Vec<(String, Option<djsugar_controllers::MappingChoice>, bool, &'static str)>,
+    /// The own mapping a delete was asked for, to be tapped again.
+    pub ctl_sure: Option<String>,
+    /// The mapping editor, while open.
+    pub editor: Option<Box<crate::editor_ui::Editor>>,
     pub app_menu: bool,
     /// How far the settings page is scrolled, and how far it can go.
     pub prefs_scroll: f32,
@@ -1611,7 +1635,10 @@ impl State {
             name_buf: String::new(),
             prefs: None,
             pref_menu: None,
-            sound_menu: None,
+            page_menu: None,
+            ctl_menu: Vec::new(),
+            ctl_sure: None,
+            editor: None,
             app_menu: false,
             prefs_scroll: 0.0,
             ctl_pick: None,
@@ -1833,6 +1860,7 @@ impl State {
     }
 
     pub fn tick(&mut self) {
+        self.editor_tick();
         self.calibrate_tick();
         self.carry_past_ends();
         self.rest_tick();
@@ -1947,6 +1975,15 @@ impl State {
                 (Job::Failed(why), _) => self.status = Some(why),
                 (Job::Hearing(now), _) => self.hearing = now,
                 (Job::Chosen(chosen), _) => self.imported(chosen),
+                (Job::MappingChosen(chosen), _) => self.mapping_chosen(chosen),
+                (Job::Exported(done), _) => {
+                    self.choosing = false;
+                    self.status = match done {
+                        Ok(true) => Some("Mapping exported".into()),
+                        Ok(false) => None,
+                        Err(why) => Some(why),
+                    };
+                }
                 (Job::Skips(d, path), _) => {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
@@ -3155,6 +3192,7 @@ impl State {
 
     pub fn typing(&self) -> bool {
         self.naming.is_some()
+            || self.editor.as_ref().is_some_and(|e| e.typing.is_some())
             || self.search_focus
             || self.browser.is_some()
             || self.hub_typing()
@@ -3216,7 +3254,9 @@ impl State {
 
     /// The text field typed into now; the library's search when none is.
     fn field(&self) -> Field {
-        if self.naming.is_some() {
+        if self.editor.as_ref().is_some_and(|e| e.typing.is_some()) {
+            Field::Ed
+        } else if self.naming.is_some() {
             Field::Name
         } else if self.hub_typing() {
             Field::Hub
@@ -3230,6 +3270,10 @@ impl State {
     fn field_text(&mut self, f: Field) -> &mut String {
         match f {
             Field::Name => &mut self.name_buf,
+            Field::Ed => match &mut self.editor {
+                Some(e) => &mut e.text,
+                None => &mut self.name_buf,
+            },
             Field::Hub => &mut self.hub.query,
             Field::Listen => &mut self.listen.words,
             Field::Query => &mut self.query,
@@ -3244,7 +3288,7 @@ impl State {
                     self.name_buf.truncate(cut);
                 }
             }
-            Field::Hub => {}
+            Field::Hub | Field::Ed => {}
             Field::Listen => self.listen.type_words(|_| {}),
             Field::Query => {
                 let q = std::mem::take(&mut self.query);
@@ -3260,6 +3304,7 @@ impl State {
     pub fn typed(&self) -> (String, usize, usize) {
         let text = match self.field() {
             Field::Name => &self.name_buf,
+            Field::Ed => self.editor.as_ref().map_or(&self.name_buf, |e| &e.text),
             Field::Hub => &self.hub.query,
             Field::Listen => &self.listen.words,
             Field::Query => &self.query,
@@ -3348,7 +3393,7 @@ impl State {
         if std::mem::take(&mut self.quit_ask) {
             return true;
         }
-        if self.pref_menu.take().is_some() || self.sound_menu.take().is_some() {
+        if self.pref_menu.take().is_some() || self.page_menu.take().is_some() {
             return true;
         }
         if self.picker.is_none() && self.wins.close_top() {
@@ -3455,6 +3500,18 @@ impl State {
         // In a text field the space bar types a space, whatever else it does.
         if key == Key::Space && self.typing() && !m.ctrl && self.binding.is_none() {
             self.type_text(" ");
+            return;
+        }
+        if let Some(e) = &mut self.editor {
+            match key {
+                Key::Enter if e.typing.is_some() => e.typed_end(true),
+                Key::Escape if e.typing.is_some() => e.typed_end(false),
+                Key::Backspace if e.typing.is_some() => {
+                    e.text.pop();
+                }
+                Key::Escape => self.close_editor(),
+                _ => {}
+            }
             return;
         }
         if self.naming.is_some() {
@@ -4073,19 +4130,200 @@ impl State {
     /// Output `i` to the next device: the system's, then each listed; on a device it was lined up on before,
     /// it is held back as it was then.
     /// Opens a Sound menu under what was tapped.
-    fn open_sound_menu(&mut self, m: SoundMenu, t: Target) {
+    fn open_page_menu(&mut self, m: PageMenu, t: Target) {
         let at = self.rect_of(t).map_or((0.0, 0.0), |r| (r.x, r.y + r.h + 2.0));
-        if matches!(m, SoundMenu::Device(_)) {
+        if matches!(m, PageMenu::Device(_)) {
             self.outputs = Some(djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
         }
-        self.sound_menu = Some((m, at.0, at.1));
+        if let PageMenu::Mapping(n) = m {
+            self.ctl_menu = self.mapping_lines(usize::from(n));
+        }
+        self.page_menu = Some((m, at.0, at.1));
     }
 
-    /// Takes the nth line of the open Sound menu.
-    fn sound_pick(&mut self, n: usize) {
-        let Some((m, ..)) = self.sound_menu.take() else { return };
+    /// A controller's mapping menu: Automatic, none, the DJ's own, those named like it, then a way to every one.
+    fn mapping_lines(&self, n: usize) -> Vec<(String, Option<djsugar_controllers::MappingChoice>, bool, &'static str)> {
+        use djsugar_controllers::MappingChoice;
+        let Some(desk) = &self.desk else { return Vec::new() };
+        let Some(port) = desk.port(n) else { return Vec::new() };
+        let now = desk.picked(&port);
+        let auto = desk.auto_mapping(&port).unwrap_or_else(|| "none matches".into());
+        let mut lines = vec![
+            (format!("Automatic ({auto})"), Some(MappingChoice::Auto), now == MappingChoice::Auto, ""),
+            ("None: not a controller".into(), Some(MappingChoice::Off), now == MappingChoice::Off, ""),
+        ];
+        if let Some(dir) = crate::controllers::Desk::own_dir() {
+            for m in desk.own() {
+                let c = MappingChoice::Own(djsugar_controllers::own::path(&dir, &m.id));
+                lines.push((m.name, Some(c.clone()), now == c, "Mine"));
+            }
+        }
+        // Shipped mappings sharing a word of the controller's name, the likeliest first.
+        let words: Vec<String> = port
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 2)
+            .map(str::to_owned)
+            .collect();
+        let mut near: Vec<(usize, String, String)> = desk
+            .mappings()
+            .into_iter()
+            .filter(|(_, f)| !djsugar_controllers::is_own_file(f))
+            .map(|(name, f)| (words.iter().filter(|w| name.to_lowercase().contains(w.as_str())).count(), name, f))
+            .filter(|(k, ..)| *k > 0)
+            .collect();
+        near.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, name, f) in near.into_iter().take(8) {
+            let c = MappingChoice::File(f);
+            lines.push((name, Some(c.clone()), now == c, ""));
+        }
+        if let MappingChoice::File(f) = &now
+            && !lines.iter().any(|l| l.2)
+        {
+            let name = desk.mappings().into_iter().find(|(_, file)| file == f).map_or(f.clone(), |(n, _)| n);
+            lines.push((name, Some(now.clone()), true, ""));
+        }
+        lines.push(("Every mapping…".into(), None, false, ""));
+        lines
+    }
+
+    /// Opens the editor on what the nth controller plugged in plays.
+    fn open_editor(&mut self, n: usize) {
+        let Some(desk) = &self.desk else { return };
+        let Some(port) = desk.port(n) else { return };
+        let id = match desk.picked(&port) {
+            djsugar_controllers::MappingChoice::Own(p) => p.file_stem().map(|s| s.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let mapping = desk.editable(&port);
+        desk.set_learning(false);
+        desk.watch(true);
+        self.page_menu = None;
+        self.editor = Some(Box::new(crate::editor_ui::Editor::new(port, id, mapping)));
+    }
+
+    /// What the controllers sent reaches the editor; while it waits for a control, they only teach.
+    fn editor_tick(&mut self) {
+        let (Some(desk), Some(e)) = (&self.desk, &mut self.editor) else { return };
+        for (port, bytes) in desk.heard() {
+            if port == e.port() {
+                e.heard(&bytes);
+            }
+        }
+        desk.set_learning(e.listening());
+    }
+
+    fn close_editor(&mut self) {
+        self.editor = None;
+        if let Some(d) = &self.desk {
+            d.set_learning(false);
+            d.watch(false);
+        }
+    }
+
+    /// A tap in the editor: its menus open under what was tapped; saving and files go through the controllers.
+    fn editor_tap(&mut self, e: crate::editor_ui::Ed, x: f32, y: f32) {
+        use crate::editor_ui::Ed;
+        if e == Ed::Close {
+            return self.close_editor();
+        }
+        if let Some(ed) = &mut self.editor
+            && ed.is_slider(e)
+        {
+            if let Some(r) = self.hits.iter().rev().find(|h| h.target == Target::Ed(e)).map(|h| h.rect) {
+                ed.slide(e, (x - r.x) / r.w);
+            }
+            return;
+        }
+        let at = self.rect_of(Target::Ed(e)).map_or((x, y), |r| (r.x, r.y + r.h + 2.0));
+        let (Some(desk), Some(ed)) = (&self.desk, &mut self.editor) else { return };
+        let mut host = crate::editor_ui::EditorHost { desk, status: None, import: false, export: None };
+        ed.tap(e, at, &mut host);
+        let (status, import, export) = (host.status, host.import, host.export);
+        if let Some(st) = status {
+            self.status = Some(st);
+        }
+        if import {
+            self.import_mapping();
+        }
+        if let Some(id) = export {
+            let n = self.desk.as_ref().and_then(|d| d.own().iter().position(|m| m.id == id));
+            if let Some(n) = n {
+                self.export_mapping(n);
+            }
+        }
+    }
+
+    /// Asks for a mapping file to take in.
+    fn import_mapping(&mut self) {
+        let Some(dir) = Self::import_dir() else { return };
+        if self.choosing {
+            return;
+        }
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let chosen = crate::choose::open(&dir, crate::choose::Kind::Mapping);
+            let _ = tx.send((Job::MappingChosen(chosen), None));
+        });
+    }
+
+    fn mapping_chosen(&mut self, chosen: Result<Option<std::path::PathBuf>, String>) {
+        self.choosing = false;
+        let (Some(desk), Ok(Some(file))) = (&self.desk, &chosen) else {
+            if let Err(why) = chosen {
+                self.status = Some(why);
+            }
+            return;
+        };
+        self.status = Some(match desk.import(file) {
+            Ok(name) => format!("Imported {name}: pick it for a controller"),
+            Err(why) => format!("Could not import it: {why}"),
+        });
+        if file.starts_with(Self::import_dir().unwrap_or_default()) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// Writes the nth own mapping to a file where the DJ picks.
+    fn export_mapping(&mut self, n: usize) {
+        let Some(desk) = &self.desk else { return };
+        let Some(m) = desk.own().into_iter().nth(n) else { return };
+        if self.choosing {
+            return;
+        }
+        let (file, name) = match desk.export(&m.id) {
+            Ok(x) => x,
+            Err(why) => {
+                self.status = Some(why);
+                return;
+            }
+        };
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let _ = tx.send((Job::Exported(crate::choose::save(&file, &name)), None));
+        });
+    }
+
+    /// Takes the nth line of the open page menu.
+    fn menu_pick(&mut self, n: usize) {
+        let Some((m, ..)) = self.page_menu.take() else { return };
         match m {
-            SoundMenu::Device(i) => {
+            PageMenu::Mapping(i) => {
+                let Some((_, pick, ..)) = self.ctl_menu.get(n).cloned() else { return };
+                let Some(desk) = &self.desk else { return };
+                let Some(port) = desk.port(usize::from(i)) else { return };
+                match pick {
+                    Some(c) => desk.pick(&port, c),
+                    // Every mapping: the long list, as before.
+                    None => {
+                        self.ctl_pick = Some(port);
+                        self.prefs_scroll = 0.0;
+                    }
+                }
+            }
+            PageMenu::Device(i) => {
                 let names = self.outputs.clone().unwrap_or_default();
                 let next = if n == 0 { String::new() } else { names.get(n - 1).cloned().unwrap_or_default() };
                 let Some(o) = self.outs.get_mut(usize::from(i)) else { return };
@@ -4093,7 +4331,7 @@ impl State {
                 o.device = next;
                 self.apply_outputs();
             }
-            SoundMenu::Role(i) => {
+            PageMenu::Role(i) => {
                 let (i, Some(role)) = (usize::from(i), djsugar_engine::Role::ALL.get(n).copied()) else { return };
                 let Some(was) = self.outs.get(i).map(|o| o.role) else { return };
                 // A mix another output plays changes places with this one's, so none is lost.
@@ -4103,7 +4341,7 @@ impl State {
                 self.outs[i].role = role;
                 self.apply_outputs();
             }
-            SoundMenu::Mic => {
+            PageMenu::Mic => {
                 let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
                 let next = match n {
                     0 => None,
@@ -4229,10 +4467,6 @@ impl State {
             Target::PrefPick(o, v) => {
                 self.pref_menu = None;
                 self.set_pref(o, v);
-            }
-            Target::CtlDevice(n) => {
-                self.ctl_pick = self.desk.as_ref().and_then(|d| d.port(usize::from(n)));
-                self.prefs_scroll = 0.0;
             }
             Target::CtlMapping(n) => {
                 use djsugar_controllers::MappingChoice;
@@ -5313,16 +5547,12 @@ impl State {
             Target::PrefsClose => {
                 self.binding = None;
                 self.ctl_pick = None;
-                if self.pref_menu.take().is_none() && self.sound_menu.take().is_none() {
+                if self.pref_menu.take().is_none() && self.page_menu.take().is_none() {
                     self.prefs = None;
                 }
             }
             // Settings rows act on release, so a drag over them scrolls instead.
-            Target::Pref(_)
-            | Target::PrefPick(..)
-            | Target::PrefsScroll
-            | Target::CtlDevice(_)
-            | Target::CtlMapping(_) => {}
+            Target::Pref(_) | Target::PrefPick(..) | Target::PrefsScroll | Target::CtlMapping(_) => {}
             Target::CtlPicked => {
                 self.ctl_pick = None;
                 self.prefs_scroll = 0.0;
@@ -5380,9 +5610,9 @@ impl State {
                 self.menu_at = (x, y);
                 self.fx_menu = Some((usize::from(d), usize::from(slot)));
             }
-            Target::RouteDevice(i) => self.open_sound_menu(SoundMenu::Device(i), t),
-            Target::RouteRole(i) => self.open_sound_menu(SoundMenu::Role(i), t),
-            Target::SoundPick(n) => self.sound_pick(usize::from(n)),
+            Target::RouteDevice(i) => self.open_page_menu(PageMenu::Device(i), t),
+            Target::RouteRole(i) => self.open_page_menu(PageMenu::Role(i), t),
+            Target::MenuPick(n) => self.menu_pick(usize::from(n)),
             Target::RouteHold(i, more) => {
                 if let Some(o) = self.outs.get_mut(usize::from(i)) {
                     let step = if more { 0.005 } else { -0.005 };
@@ -5407,7 +5637,30 @@ impl State {
                 }
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
-            Target::MicPick => self.open_sound_menu(SoundMenu::Mic, t),
+            Target::MicPick => self.open_page_menu(PageMenu::Mic, t),
+            Target::BleSearch => {
+                if let Some(d) = &self.desk {
+                    d.search_bluetooth();
+                }
+            }
+            Target::MapImport => self.import_mapping(),
+            Target::MapExport(n) => self.export_mapping(usize::from(n)),
+            Target::MapDelete(n) => {
+                let Some(desk) = &self.desk else { return };
+                let Some(m) = desk.own().into_iter().nth(usize::from(n)) else { return };
+                if self.ctl_sure.as_deref() == Some(m.id.as_str()) {
+                    self.ctl_sure = None;
+                    self.status = Some(match desk.delete(&m.id) {
+                        Ok(()) => format!("Deleted {}", m.name),
+                        Err(why) => why,
+                    });
+                } else {
+                    self.ctl_sure = Some(m.id);
+                }
+            }
+            Target::CtlEdit(n) => self.open_editor(usize::from(n)),
+            Target::CtlMenu(n) => self.open_page_menu(PageMenu::Mapping(n), t),
+            Target::Ed(e) => self.editor_tap(e, x, y),
             Target::Rescan => {
                 self.app_menu = false;
                 self.status = Some(if self.scan() { LOOKING.into() } else { "No music folders to look in".into() });
@@ -5944,8 +6197,7 @@ impl State {
                 crate::store::save_queue(&self.queue);
             }
         }
-        if let Some(t @ (Target::Pref(_) | Target::PrefPick(..) | Target::CtlDevice(_) | Target::CtlMapping(_))) =
-            d.target
+        if let Some(t @ (Target::Pref(_) | Target::PrefPick(..) | Target::CtlMapping(_))) = d.target
             && !d.moved
         {
             self.pref_tap(t);
@@ -6073,6 +6325,10 @@ impl State {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
+        if let Some(e) = &mut self.editor {
+            e.scroll_by(-dy);
+            return;
+        }
         if self.picker.is_some() {
             self.drag(Target::Picker, x, y, (0.0, dy));
             return;
@@ -6224,6 +6480,14 @@ impl State {
         // The XY pad may be on its page and in its window: the one on top is the one touched.
         let Some(r) = self.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect) else { return };
         let vertical = |r: Rect| (1.0 - (y - r.y) / r.h).clamp(0.0, 1.0);
+        if let (Target::Ed(e), Some(ed)) = (t, &mut self.editor) {
+            if ed.is_slider(e) {
+                ed.slide(e, (x - r.x) / r.w);
+            } else {
+                ed.scroll_by(-delta.1);
+            }
+            return;
+        }
         match t {
             Target::QueueRow(n) | Target::SideRow(n) => self.queue_drag = Some((n, y)),
             Target::Volume(d) => {
@@ -6358,9 +6622,7 @@ impl State {
                 self.listen.scroll[crate::listen::SCROLL_LIBRARY].drag(delta.1);
             }
             Target::Library => self.scroll_by(-delta.1),
-            Target::Pref(_) | Target::PrefsScroll | Target::CtlDevice(_) | Target::CtlMapping(_) => {
-                self.prefs_scroll_by(-delta.1)
-            }
+            Target::Pref(_) | Target::PrefsScroll | Target::CtlMapping(_) => self.prefs_scroll_by(-delta.1),
             Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll_by(-delta.1),
             Target::HubList if self.hub.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
@@ -6447,6 +6709,8 @@ const QUICK_FADE: f64 = 0.35;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Name,
+    /// A name or line typed in the mapping editor.
+    Ed,
     Hub,
     Listen,
     Query,

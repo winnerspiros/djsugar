@@ -1002,6 +1002,8 @@ impl DjSugarMapping {
                 when: row.when,
                 name: row.name.clone(),
                 description: row.description.clone(),
+                range: row.range,
+                jump: row.takeover.as_deref() == Some("jump"),
                 ..Default::default()
             };
             match &row.action {
