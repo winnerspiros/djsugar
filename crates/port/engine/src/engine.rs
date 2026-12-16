@@ -8689,13 +8689,16 @@ mod tests {
         reg.get("[Channel1]", "play").unwrap().set(1.0);
         let open = run(&mut engine, 0.3);
         reg.get("[EqualizerRack1_[Channel1]_Effect1]", "button_parameter1").unwrap().set(1.0);
+        run(&mut engine, 0.2);
         let killed = run(&mut engine, 0.3);
         assert!(killed < open * 0.3, "the kill takes the bass {killed} {open}");
         reg.get("[EqualizerRack1_[Channel1]_Effect1]", "enabled").unwrap().set(0.0);
+        run(&mut engine, 0.2);
         let off = run(&mut engine, 0.3);
         assert!(off > open * 0.8, "an EQ switched off is flat {off} {open}");
         reg.get("[EqualizerRack1_[Channel1]_Effect1]", "enabled").unwrap().set(1.0);
         reg.get("[EqualizerRack1_[Channel1]]", "mix").unwrap().set(0.0);
+        run(&mut engine, 0.2);
         let dry = run(&mut engine, 0.3);
         assert!(dry > open * 0.8, "an EQ mixed out is flat {dry} {open}");
     }
