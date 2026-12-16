@@ -287,7 +287,7 @@ HerculesMp3.loophold = function (deck) {
 HerculesMp3.loop = function (deck, control, value) {
     if(value) {
         is_hold_loop[deck] = false;
-        timerloopID[deck] = engine.beginTimer(700, HerculesMp3.loophold(deck),true);
+        timerloopID[deck] = engine.beginTimer(700, () => HerculesMp3.loophold(deck), true);
     }
     else {
         engine.stopTimer(timerloopID[deck]);

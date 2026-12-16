@@ -769,7 +769,7 @@ PioneerDDJRB.shiftKeyLockButton = function(channel, control, value, status, grou
         var currentTempoRange = engine.getValue(group, "rateRange");
         var deckIndex = status - 0x90 + 1;
 
-        PioneerDDJRB.deck[deckIndex].tempoFader.skipSoftTakeover();
+        engine.softTakeoverIgnoreNextValue(group, "rate");
 
         if (currentTempoRange < 0.081) {
             engine.setValue(group, "rateRange", 0.16);

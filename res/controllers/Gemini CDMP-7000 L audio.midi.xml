@@ -185,7 +185,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>cdmp7000.vinyl_mode</key>
+                <key>cdmp7000.vinyl_toggle_d1</key>
                 <status>0x80</status>
                 <midino>0x0E</midino>
                 <options>

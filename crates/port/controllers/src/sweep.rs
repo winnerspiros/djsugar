@@ -132,6 +132,10 @@ fn plays_every_control() {
             Ok(c) => c,
             Err(e) => return format!("does not start: {e}"),
         };
+        // SWEEP_EVAL=<code> runs in the started mapping, to look inside it.
+        if let Ok(code) = std::env::var("SWEEP_EVAL") {
+            c.eval(&code);
+        }
         let started = Instant::now();
         let mut sent = 0usize;
         let mut step = |c: &mut Controller, msg: &[u8]| {

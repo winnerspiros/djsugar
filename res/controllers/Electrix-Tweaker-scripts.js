@@ -515,7 +515,7 @@ ElectrixTweaker.arrowSide = function(channel, control, value, status, group) {
     if (value) {
         if (ElectrixTweaker.topShift) {
             engine.setValue(group, "eject", 1);
-            engine.beginTimer(250, () => engine.setValue(group, eject, 0), true);
+            engine.beginTimer(250, () => engine.setValue(group, "eject", 0), true);
         } else {
             engine.setValue(group, "LoadSelectedTrack", 1);
         }

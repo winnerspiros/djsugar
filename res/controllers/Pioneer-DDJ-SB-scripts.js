@@ -859,6 +859,12 @@ PioneerDDJSB.shiftedRotarySelector = function (channel, control, value, status) 
     engine.setValue('[Playlist]', f, Math.abs(delta));
 };
 
+PioneerDDJSB.rotarySelectorClick = function (channel, control, value, status) {
+    if (value) {
+        engine.setValue('[Playlist]', 'LoadSelectedIntoFirstStopped', 1);
+    }
+};
+
 PioneerDDJSB.rotarySelectorShiftedClick = function (channel, control, value, status) {
     if (value) {
         engine.setValue('[Playlist]', 'ToggleSelectedSidebarItem', 1);

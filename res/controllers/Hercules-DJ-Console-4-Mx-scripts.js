@@ -433,6 +433,13 @@ Hercules4Mx.allLedsOff = function() {
 
 // The jog wheel sensitivity setting has changed. This is reported in two scenarios:
 // when the setting is changed in the tray icon, and when the crossfader curve is changed to beatmix.
+// The controller sends its jog sensitivity setting as a message.
+Hercules4Mx.onSensitivityChange = function(channel, control, value) {
+    if (value > 0) {
+        Hercules4Mx.sensitivityChanged(value);
+    }
+};
+
 Hercules4Mx.sensitivityChanged = function(value, group, control, status) {
     Hercules4Mx.userSettings.sensitivity = 1 / value;
 };

@@ -1071,7 +1071,7 @@ MixtrackPlatinum.Deck = function(number, midi_chan, effects_unit) {
             if (this.isShifted) {
                 // manual loop
                 if (control == 0x0E) {
-                    self.manloop = self.alternate_manloop;
+                    self.manloop = self.cue_manloop;
                     self.manloop.reconnectComponents();
                 }
                 // auto loop

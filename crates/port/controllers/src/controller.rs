@@ -158,6 +158,12 @@ fn parameter_for_midi(midi: f64) -> f64 {
 }
 
 impl Controller {
+    /// Runs script code in the mapping, for tests that look inside it.
+    #[cfg(test)]
+    pub(crate) fn eval(&self, code: &str) {
+        self.script.eval(code);
+    }
+
     /// Loads the mapping's scripts and calls their `init` functions.
     pub fn new(name: &str, mapping: Mapping, registry: Arc<ControlRegistry>) -> Result<Self, String> {
         Self::with_device(name, mapping, registry, None)
@@ -400,7 +406,13 @@ impl Controller {
             }
             return;
         }
-        if input.options.has(Options::SCRIPT) {
+        // A script binding naming its group's control, as some stock mappings have, works that control.
+        let control_named = |k: &str| {
+            k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && self.host.borrow().registry.get(&input.group, k).is_some()
+                && !self.script.has_function(k)
+        };
+        if input.options.has(Options::SCRIPT) && !control_named(&input.key) {
             let channel = (status & 0x0F) as f64;
             self.script.call_binding(&input.key, (channel, control as f64, value as f64, status as f64, &input.group));
             return;
