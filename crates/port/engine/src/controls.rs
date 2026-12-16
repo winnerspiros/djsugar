@@ -5,7 +5,14 @@ use crate::beats::GridEdit;
 use djsugar_control::{Behavior, ConfigKey, ControlHandle, ControlRegistry};
 
 pub const NUM_DECKS: usize = 4;
-pub const NUM_HOTCUES: usize = 8;
+pub const NUM_HOTCUES: usize = 36;
+/// A hot cue's colour until it is given one: 1 red, 2 green, 3 blue, 4 yellow, 5 celeste, 6 purple, 7 pink, 8 white,
+/// then round again.
+pub const HOTCUE_COLORS: [u32; 8] = [0xc50a08, 0x32be44, 0x0044ff, 0xf8d200, 0x42d4f4, 0xaf00cc, 0xfca6d7, 0xf2f2ff];
+
+pub fn hotcue_default_color(h: usize) -> f64 {
+    f64::from(HOTCUE_COLORS[h % HOTCUE_COLORS.len()])
+}
 /// Units 1 to 4 are the decks' effects, 5 the Beat FX (see
 /// [`BEAT_FX_UNIT`]), 6 to 9 the decks' pad FX (see [`pad_fx_unit`]) and 10
 /// the microphone's (see [`MIC_FX_UNIT`]).
@@ -78,11 +85,15 @@ pub(crate) struct Hotcue {
     pub(crate) end_position: ControlHandle,
     /// hotcue_N_type: 0 empty, [`HOTCUE_CUE`] or [`HOTCUE_LOOP`].
     pub(crate) kind: ControlHandle,
+    /// hotcue_N_color: 0xRRGGBB.
+    pub(crate) color: ControlHandle,
     pub(crate) goto_play: ControlHandle,
     pub(crate) goto_stop: ControlHandle,
-    /// Presses of activate, goto_play, goto_stop and clear, so a press
+    /// hotcue_N_set: stores the cue here, over the one there was, without going to it.
+    pub(crate) set: ControlHandle,
+    /// Presses of activate, goto_play, goto_stop, clear and set, so a press
     /// shorter than a block still counts.
-    pub(crate) edges: [Edge; 4],
+    pub(crate) edges: [Edge; 5],
 }
 
 /// One stem's controls, `[ChannelN_StemM]`.
@@ -309,6 +320,9 @@ impl DeckControls {
         let eqg = eq_group(deck);
         let qg = quick_effect_group(deck);
         alias(reg, g, "peak_indicator", g, "PeakIndicator");
+        // A deck's meter is one: its left and right are it.
+        alias(reg, g, "peak_indicator_left", g, "PeakIndicator");
+        alias(reg, g, "peak_indicator_right", g, "PeakIndicator");
         alias(reg, g, "vu_meter", g, "VuMeter");
         alias(reg, g, "vu_meter_left", g, "VuMeterL");
         alias(reg, g, "vu_meter_right", g, "VuMeterR");
@@ -370,9 +384,18 @@ impl DeckControls {
                     Behavior::Indicator,
                 ),
                 kind: reg.indicator(g, &format!("hotcue_{n}_type"), 8.0),
+                color: reg.create(
+                    g,
+                    &format!("hotcue_{n}_color"),
+                    hotcue_default_color(n - 1),
+                    0.0,
+                    f64::from(0xFF_FF_FFu32),
+                    Behavior::Free,
+                ),
                 goto_play: reg.push(g, &format!("hotcue_{n}_gotoandplay")),
                 goto_stop: reg.push(g, &format!("hotcue_{n}_gotoandstop")),
-                edges: [Edge::default(); 4],
+                set: reg.push(g, &format!("hotcue_{n}_set")),
+                edges: [Edge::default(); 5],
             })
             .collect();
         let mut rolls: Vec<_> = BEATLOOP_SIZES
@@ -740,7 +763,23 @@ pub(crate) struct MasterControls {
     pub(crate) input_latency: ControlHandle,
 }
 
+/// Pads of Pad FX and the Beat FX selector, as controller mappings play them: `[PadFx_ChannelN],padK` held plays
+/// pad K's effect on deck N, `[BeatFx]` picks the Beat FX by `effect` and `beats`. The app does what they say.
+pub const PAD_FX_PADS: usize = 16;
+
+pub(crate) fn create_controller_fx_controls(reg: &ControlRegistry) {
+    for d in 1..=NUM_DECKS {
+        for k in 1..=PAD_FX_PADS {
+            reg.push(&format!("[PadFx_Channel{d}]"), &format!("pad{k}"));
+        }
+    }
+    reg.create("[BeatFx]", "effect", 0.0, 0.0, 64.0, Behavior::Free);
+    reg.create("[BeatFx]", "beats", 1.0, 1.0 / 16.0, 16.0, Behavior::Free);
+    reg.push("[BeatFx]", "load");
+}
+
 pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
+    create_controller_fx_controls(reg);
     for g in ["[Master]", "[App]"] {
         reg.indicator(g, "num_decks", 4.0).set(NUM_DECKS as f64);
         reg.indicator(g, "num_samplers", 64.0);

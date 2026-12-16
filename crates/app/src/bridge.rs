@@ -106,6 +106,8 @@ struct DeckSeen {
     looping: Seen,
     loop_start: Seen,
     loop_end: Seen,
+    /// The Pad FX pads a controller plays.
+    pad_fx: [Seen; 16],
 }
 
 impl DeckSeen {
@@ -139,6 +141,7 @@ impl DeckSeen {
                 (Seen::new(&g, format!("hotcue_{n}_enabled")), Seen::new(&g, format!("hotcue_{n}_position")))
             }),
             looping: deck("loop_enabled"),
+            pad_fx: std::array::from_fn(|k| Seen::new(&format!("[PadFx_Channel{}]", d + 1), format!("pad{}", k + 1))),
             loop_start: deck("loop_start_position"),
             loop_end: deck("loop_end_position"),
         }
@@ -151,6 +154,8 @@ pub struct Bridge {
     seen: [DeckSeen; DECKS],
     /// The crossfader, then the main meter's left and right.
     main_seen: [Seen; 3],
+    /// `[BeatFx]`'s effect, load and beats.
+    beat_fx: [Seen; 3],
     /// Frames per second of the track on each deck, to turn the screen's
     /// frame positions into the engine's fractions.
     rate: [f64; DECKS],
@@ -232,11 +237,15 @@ pub struct MixerDeck {
     pub looping: Option<(f64, f64)>,
     /// Counts the tracks loaded: hot cues change with a new one, not by a controller.
     pub loads: f64,
+    /// The Pad FX pad a controller holds down, from 0.
+    pub pad_fx: Option<u8>,
 }
 
 /// The mixer as the engine has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Mixer {
+    /// The Beat FX a controller picked: `[BeatFx]`'s effect and beats, and whether its load is pressed.
+    pub beat_fx: (f64, f64, bool),
     pub decks: [MixerDeck; DECKS],
     pub crossfader: f64,
 }
@@ -272,6 +281,7 @@ impl Bridge {
             reg,
             seen: std::array::from_fn(DeckSeen::new),
             main_seen: ["crossfader", "VuMeterL", "VuMeterR"].map(|item| Seen::new("[Master]", item)),
+            beat_fx: ["effect", "load", "beats"].map(|item| Seen::new("[BeatFx]", item)),
             rate: [44_100.0; DECKS],
             slots,
             next: 0,
@@ -664,6 +674,7 @@ impl Bridge {
     pub fn mixer(&self) -> Mixer {
         let reg = &*self.reg;
         Mixer {
+            beat_fx: (self.beat_fx[0].get(reg), self.beat_fx[2].get(reg), self.beat_fx[1].on(reg)),
             crossfader: self.main_seen[0].get(reg),
             decks: std::array::from_fn(|d| {
                 let c = &self.seen[d];
@@ -686,6 +697,7 @@ impl Bridge {
                     }),
                     looping: c.looping.on(reg).then(|| (c.loop_start.get(reg) / 2.0, c.loop_end.get(reg) / 2.0)),
                     loads: c.loads.get(reg),
+                    pad_fx: c.pad_fx.iter().position(|s| s.on(reg)).map(|p| p as u8),
                 }
             }),
         }

@@ -4619,6 +4619,30 @@ impl State {
             }
         }
         self.follow_hotcues(&now, &was);
+        // The controller's Beat FX pick goes into effect units 1 and 2, as on the fork: its 10 slots, in order.
+        let (n, w) = (now.beat_fx, was.beat_fx);
+        if n.0 != w.0 || n.1 != w.1 || n.2 && !w.2 {
+            const BEAT_FX: [u8; 10] = [0, 11, 1, 6, 3, 5, 7, 2, 4, 9];
+            let k = BEAT_FX[(n.0.round() as i64).rem_euclid(BEAT_FX.len() as i64) as usize];
+            for unit in 0..2 {
+                self.send(Command::Fx(unit, FxSet::Kind(0, k)));
+            }
+        }
+        // A controller's Pad FX pad plays the screen's pad of that place while it is held: pads 9 to 16 are 1 to 8
+        // again. Echoes stop on letting go; brake and spin run out by themselves.
+        for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
+            if n.pad_fx == w.pad_fx {
+                continue;
+            }
+            if let Some(p) = w.pad_fx.map(|p| usize::from(p) % 8)
+                && self.decks[d].echo == Some(p)
+            {
+                self.fx(d, p);
+            }
+            if let Some(p) = n.pad_fx.map(|p| usize::from(p) % 8) {
+                self.fx(d, p);
+            }
+        }
     }
 
     /// Keeps the deck's hot cues and the engine's the same: one the controller set or cleared is shown, one set on

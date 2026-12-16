@@ -149,7 +149,7 @@
         <status>0x90</status>
         <midino>0x0E</midino>
         <options>
-          <Script-Binding />
+          <Normal />
         </options>
       </control>
       <control>
@@ -169,7 +169,7 @@
         <status>0x91</status>
         <midino>0x0E</midino>
         <options>
-          <Script-Binding />
+          <Normal />
         </options>
       </control>
       <control>

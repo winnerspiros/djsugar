@@ -81,6 +81,10 @@ impl Script {
     /// Calls the function a `<key>` names, e.g. `XoneK2.decks[1].play.input`,
     /// with `this` bound as the expression implies.
     pub(crate) fn call_binding(&self, key: &str, args: (f64, f64, f64, f64, &str)) {
+        // A blank key binds nothing, as some stock mappings leave one.
+        if key.trim().is_empty() {
+            return;
+        }
         let cached = self.functions.borrow().get(key).cloned();
         let f = cached.unwrap_or_else(|| {
             let code = format!("(function (a1, a2, a3, a4, a5) {{ ({key})(a1, a2, a3, a4, a5); }})");

@@ -670,14 +670,16 @@ impl Deck {
             let goto_play = edges[1].pressed(&hc.goto_play);
             let goto_stop = edges[2].pressed(&hc.goto_stop);
             let clear = edges[3].pressed(&hc.clear);
-            let (set, position) = (hc.enabled.get_bool(), hc.position.get());
+            let store = edges[4].pressed(&hc.set);
+            // Storing over a cue is storing into an empty one.
+            let (set, position) = (hc.enabled.get_bool() && !store, hc.position.get());
             let saved_loop =
                 (set && hc.kind.get() == HOTCUE_LOOP).then(|| hc.end_position.get()).filter(|&end| end > position);
             self.c.hotcues[h].edges = edges;
             if activate || (set && (goto_play || goto_stop)) {
                 self.c.hotcue_focus.set((h + 1) as f64);
             }
-            if activate {
+            if activate || store {
                 match saved_loop {
                     // Pressing the loop that is playing turns it off.
                     Some(end)
@@ -733,6 +735,7 @@ impl Deck {
                 hc.enabled.set_bool(false);
                 hc.kind.set(0.0);
                 hc.end_position.set(-1.0);
+                hc.color.set(crate::controls::hotcue_default_color(h));
             }
             if self.slip_cue == Some(h) && !hc.activate.get_bool() {
                 self.slip_cue = None;
@@ -2192,10 +2195,11 @@ impl Engine {
                     d.c.loop_enabled.set_bool(false);
                     d.loop_in_pending = false;
                     d.c.loop_in_pending.set_bool(false);
-                    for h in &d.c.hotcues {
+                    for (n, h) in d.c.hotcues.iter().enumerate() {
                         h.enabled.set_bool(false);
                         h.kind.set(0.0);
                         h.end_position.set(-1.0);
+                        h.color.set(crate::controls::hotcue_default_color(n));
                     }
                     d.c.hotcue_focus.set(-1.0);
                     let [reset_fx, reset_eq, reset_gain, reset_tempo] =
@@ -2251,6 +2255,9 @@ impl Engine {
                                         h.kind.set(HOTCUE_LOOP);
                                     }
                                     None => h.kind.set(HOTCUE_CUE),
+                                }
+                                if let Some(c) = cue.color {
+                                    h.color.set(f64::from(c & 0xFF_FF_FF));
                                 }
                                 h.enabled.set_bool(true);
                             }
@@ -5974,15 +5981,36 @@ mod tests {
 
         // Saved loops come back with the track.
         let mut t = (*short_track(120.0, 10.0)).clone();
-        t.info.hotcues = vec![Hotcue { number: 4, seconds: 2.0, name: String::new(), end: Some(4.0), color: None }];
+        t.info.hotcues = vec![
+            Hotcue { number: 4, seconds: 2.0, name: String::new(), end: Some(4.0), color: None },
+            Hotcue { number: 20, seconds: 1.0, name: String::new(), end: None, color: Some(0x123456) },
+        ];
         load(&mut input, 0, Arc::new(t));
         run(&mut engine, 0.02);
         assert_eq!(c("hotcue_2_type").get(), 0.0);
         assert_eq!(c("hotcue_5_type").get(), HOTCUE_LOOP);
         assert_eq!(c("hotcue_5_endposition").get(), 4.0);
+        // Hot cues past 8, each with its colour: the saved one, else the palette's.
+        assert_eq!(c("hotcue_21_position").get(), 1.0);
+        assert_eq!(c("hotcue_21_color").get(), f64::from(0x123456));
+        assert_eq!(c("hotcue_2_color").get(), crate::controls::hotcue_default_color(1));
         press("hotcue_5_activate");
         run(&mut engine, 0.02);
         assert!(c("loop_enabled").get_bool());
+
+        // Set stores the cue where the deck is, over the one there was, and stays there.
+        c("loop_enabled").set_bool(false);
+        run(&mut engine, 0.02);
+        let here = c("playposition").get() * c("duration").get();
+        press("hotcue_21_set");
+        run(&mut engine, 0.02);
+        // Quantized, it lands on the nearest beat: within half a second at 120 BPM.
+        let stored = c("hotcue_21_position").get();
+        assert!(stored != 1.0 && (stored - here).abs() <= 0.5, "{stored} {here}");
+        assert!((c("playposition").get() * c("duration").get() - here).abs() < 0.1);
+        press("hotcue_21_clear");
+        run(&mut engine, 0.02);
+        assert_eq!(c("hotcue_21_color").get(), crate::controls::hotcue_default_color(20));
     }
 
     #[test]

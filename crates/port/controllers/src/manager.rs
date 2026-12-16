@@ -364,14 +364,16 @@ fn named(mappings: &[(String, PathBuf)]) -> Vec<(Vec<String>, &Path)> {
 
 fn match_named<'a>(port: &str, mappings: &[(Vec<String>, &'a Path)]) -> Option<&'a Path> {
     // Android names a port "<device> – <port> (#n)" and may put the maker first: the device's name is tried
-    // alone, dropping leading words while a model number is left.
+    // alone (a Bluetooth one may have no model number), then dropping leading words while a model number is left.
     match_words(port, mappings).or_else(|| {
         let device = port.split_once(" – ").map_or(port, |(device, _)| device);
         let words: Vec<&str> = device.split_whitespace().collect();
-        (0..words.len())
-            .map(|i| words[i..].join(" "))
-            .take_while(|rest| rest.chars().any(|c| c.is_ascii_digit()))
-            .find_map(|rest| match_words(&rest, mappings))
+        match_words(device, mappings).or_else(|| {
+            (1..words.len())
+                .map(|i| words[i..].join(" "))
+                .take_while(|rest| rest.chars().any(|c| c.is_ascii_digit()))
+                .find_map(|rest| match_words(&rest, mappings))
+        })
     })
 }
 
@@ -1204,6 +1206,16 @@ mod tests {
             ("DDJ-400 – Port (#1)", "Pioneer-DDJ-400.midi.xml"),
             ("AlphaTheta Corporation DDJ-FLX4 – DDJ-FLX4 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
             ("AlphaTheta Corporation DDJ-FLX4   (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
+            // Bluetooth controllers, by the names they advertise, as Android opens them.
+            ("DJControl Mix", "Hercules DJControl MIX.midi.xml"),
+            ("DJControl Mix – Bluetooth MIDI (#0)", "Hercules DJControl MIX.midi.xml"),
+            ("DJControl Mix Ultra", "Hercules DJControl Mix Ultra.midi.xml"),
+            ("DJControl Mix Ultra – Port 1 (#0)", "Hercules DJControl Mix Ultra.midi.xml"),
+            ("DDJ-200 – Bluetooth (#0)", "Pioneer DDJ-200.midi.xml"),
+            ("DDJ-FLX2", "Pioneer-DDJ-FLX2.midi.xml"),
+            ("DDJ-FLX2 – DDJ-FLX2 (#0)", "Pioneer-DDJ-FLX2.midi.xml"),
+            ("Mixtrack Go", "Numark-Mixtrack-Go.midi.xml"),
+            ("Numark Mixtrack Go – Port (#0)", "Numark-Mixtrack-Go.midi.xml"),
         ] {
             assert_eq!(name(port).as_deref(), Some(file), "{port}");
         }
