@@ -1850,6 +1850,8 @@ pub struct Engine {
     /// Each deck's `live_input` and Groove Box switch as last seen, to tell
     /// which one the DJ picked last.
     live_seen: [usize; NUM_DECKS],
+    /// Each deck's `passthrough` as last seen, and the input it picked.
+    through_seen: [Option<usize>; NUM_DECKS],
     /// Each deck's timecode reader while `vinylcontrol_enabled` is on.
     timecode: [Option<djsugar_timecode::Decoder>; NUM_DECKS],
     /// Timecode formats whose tables have been asked for, one bit each.
@@ -2181,6 +2183,7 @@ impl Engine {
                 duck_buf: vec![vec![1.0; BLOCK]; NUM_DECKS],
                 duck_env: [0.0; NUM_DECKS],
                 live_seen: [0; NUM_DECKS],
+                through_seen: [None; NUM_DECKS],
                 timecode: Default::default(),
                 timecode_asked: 0,
                 groove_seen: [false; NUM_DECKS],
@@ -2612,6 +2615,30 @@ impl Engine {
     /// deck takes it off the first; and a deck's track is ejected (its deck stopped) when an input takes it over.
     fn live_inputs(&mut self) {
         for deck in 0..NUM_DECKS {
+            let d = &self.decks[deck];
+            match (d.c.passthrough.get_bool(), self.through_seen[deck]) {
+                (true, None) => {
+                    let vinyl = d.c.vinylcontrol_input.get().round() as usize;
+                    let input = if (1..=NUM_INPUTS).contains(&vinyl) {
+                        vinyl
+                    } else {
+                        AUXILIARIES[deck % AUXILIARIES.len()] + 1
+                    };
+                    d.c.live_input.set(input as f64);
+                    self.through_seen[deck] = Some(input);
+                }
+                (true, Some(input)) if d.live_input() != input => {
+                    d.c.passthrough.set_bool(false);
+                    self.through_seen[deck] = None;
+                }
+                (false, Some(input)) => {
+                    if d.live_input() == input {
+                        d.c.live_input.set(0.0);
+                    }
+                    self.through_seen[deck] = None;
+                }
+                _ => {}
+            }
             // A Looper picked takes the deck from its track, input or
             // Groove Box; picking one of those takes it from the Looper.
             let looper = self.loopers.loopers[deck].enabled();
@@ -8072,6 +8099,30 @@ mod tests {
         ch("live_input").set(0.0);
         run(&mut engine, 0.1);
         assert!(run(&mut engine, 0.3) < 1e-4);
+    }
+
+    #[test]
+    fn passthrough_plays_the_decks_own_input_until_turned_off() {
+        let (reg, mut engine, _) = setup();
+        let ch = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let (feed, mut tx) = mic_feed();
+        engine.set_input(AUXILIARY, Some(feed));
+        ch("passthrough").set_bool(true);
+        let out = talk(&mut engine, &mut tx, 0.4, sine(500.0, 0.4));
+        assert_eq!(ch("live_input").get(), (AUXILIARY + 1) as f64);
+        assert!(level_at(&out[out.len() / 2..], 500.0) > 0.1);
+        ch("passthrough").set_bool(false);
+        talk(&mut engine, &mut tx, 0.1, sine(500.0, 0.4));
+        let out = talk(&mut engine, &mut tx, 0.3, sine(500.0, 0.4));
+        assert_eq!(ch("live_input").get(), 0.0);
+        assert!(peak(&out[out.len() / 2..]) < 1e-3);
+        // Another input picked for the deck turns it off.
+        ch("passthrough").set_bool(true);
+        talk(&mut engine, &mut tx, 0.05, sine(500.0, 0.4));
+        ch("live_input").set(1.0);
+        talk(&mut engine, &mut tx, 0.05, sine(500.0, 0.4));
+        assert!(!ch("passthrough").get_bool());
+        assert_eq!(ch("live_input").get(), 1.0);
     }
 
     #[test]
