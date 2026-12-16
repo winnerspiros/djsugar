@@ -50,10 +50,8 @@ NumarkNS7.Deck.prototype.scratchHandler = function(value) {
    if(value == ButtonState.pressed) {
       if(this.scratchMode) {
          this.scratchMode = false;
-         this.Buttons.Scratch.setLed(LedState.on);
       } else {
          this.scratchMode = true;
-         this.Buttons.Scratch.setLed(LedState.on);
       }
    }
 }

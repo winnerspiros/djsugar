@@ -1461,7 +1461,7 @@ StantonSCS1d.padRefresh = function () {     // Refresh the LEDs and LCDs in the 
 
 StantonSCS1d.pad = function (channel, control, value, status) {
     var deck = StantonSCS1d.padBank["deck"];
-    var bank = StantonSCS1d.padBank["bank"+deck];
+    var bank = StantonSCS1d.padBank["bank"+deck] || StantonSCS1d.padBank["default"];
     var hotCue = StantonSCS1d.hotCues[bank][control];
     var byte1 = 0x90 + channel;
 

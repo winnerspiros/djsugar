@@ -320,7 +320,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>THENEXTBEAT.wheelTouch</key>
+                <key>TheNextBeatSX1.wheelTouch</key>
                 <description>MIDI Learned from 2 messages.</description>
                 <status>0x80</status>
                 <midino>0x06</midino>
@@ -330,7 +330,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>THENEXTBEAT.wheelTouch</key>
+                <key>TheNextBeatSX1.wheelTouch</key>
                 <description>MIDI Learned from 2 messages.</description>
                 <status>0x81</status>
                 <midino>0x06</midino>
@@ -340,7 +340,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>THENEXTBEAT.wheelTouch</key>
+                <key>TheNextBeatSX1.wheelTouch</key>
                 <description>MIDI Learned from 2 messages.</description>
                 <status>0x90</status>
                 <midino>0x06</midino>
@@ -350,7 +350,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>THENEXTBEAT.wheelTurn</key>
+                <key>TheNextBeatSX1.wheelTurn</key>
                 <description>MIDI Learned from 2 messages.</description>
                 <status>0xB0</status>
                 <midino>0x06</midino>
@@ -360,7 +360,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>THENEXTBEAT.wheelTurn</key>
+                <key>TheNextBeatSX1.wheelTurn</key>
                 <description>MIDI Learned from 2 messages.</description>
                 <status>0xB1</status>
                 <midino>0x06</midino>
@@ -370,9 +370,9 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>THENEXTBEAT.wheelTouch</key>
+                <key>TheNextBeatSX1.wheelTouch</key>
                 <description>MIDI Learned from 2 messages.</description>
-                <status>0xB1</status>
+                <status>0x91</status>
                 <midino>0x06</midino>
                 <options>
                     <script-binding/>

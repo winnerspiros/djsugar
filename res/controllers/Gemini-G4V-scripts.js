@@ -477,7 +477,8 @@ g4v.OtherControls = function() {
             };
         },
         unshift: function() {
-            this.input = components.Component.input;
+            // Unshifted, the button does nothing.
+            this.input = function() {};
         },
     });
     this.libraryBackBtn = new components.Button({

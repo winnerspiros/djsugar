@@ -50,14 +50,6 @@
         return c;
     };
 
-    const toFunction = function(callback) {
-        if (typeof callback === "string") {
-            // Legacy scripts pass code to evaluate later.
-            return new Function(`return (${callback}).apply(this, arguments);`);
-        }
-        return callback;
-    };
-
     globalThis.engine = {
         getValue: (group, name) => native.get(String(group), String(name)),
         setValue(group, name, value) {
@@ -83,7 +75,19 @@
         makeConnection,
         makeUnbufferedConnection: makeConnection,
         connectControl(group, name, callback, disconnect) {
-            const fn = toFunction(callback);
+            let fn = callback;
+            // A name is looked up now, as the original engine does: one naming no function connects nothing.
+            if (typeof callback === "string") {
+                try {
+                    fn = new Function(`return (${callback});`)();
+                } catch (e) {
+                    fn = undefined;
+                }
+                if (typeof fn !== "function" && !disconnect) {
+                    native.log(`connectControl: ${callback} is not a function`);
+                    return false;
+                }
+            }
             if (disconnect) {
                 for (const c of Array.from(connections.values())) {
                     if (c.group === group && c.name === name &&

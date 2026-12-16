@@ -5,6 +5,8 @@ var IonDiscoverDjPro = function() {};
 IonDiscoverDjPro.init = function() {	// called when the MIDI device is opened & set up
     IonDiscoverDjPro.directoryMode = false;
     IonDiscoverDjPro.scratchMode = [false, false, false];
+    IonDiscoverDjPro.scratching = [false, false, false];
+    IonDiscoverDjPro.KeyIsLocked = [false, false, false];
     IonDiscoverDjPro.scratchTimer = [-1, -1, -1];
     IonDiscoverDjPro.manualLooping = [false, false, false];
 
@@ -210,7 +212,7 @@ IonDiscoverDjPro.WheelTouch = function(channel, control, value, status, group) {
         } else {
             engine.scratchDisable(deck);
             if (IonDiscoverDjPro.KeyIsLocked[deck-1]) {
-                engine.setValur(group, "keylock", 1);
+                engine.setValue(group, "keylock", 1);
             }
             IonDiscoverDjPro.scratching[deck-1] = false;
         }

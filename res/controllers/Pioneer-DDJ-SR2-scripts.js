@@ -898,8 +898,10 @@ DDJSR2.PadSection.prototype.setPadMode = function(control) {
 };
 
 DDJSR2.PadSection.prototype.padPressed = function(channel, control, value, status, group) {
-    if (this.currentMode) {
-        this.currentMode.pads[control].input(channel, control, value, status, group);
+    // A pad of another mode than the current one does nothing.
+    const pad = this.currentMode && this.currentMode.pads[control];
+    if (pad) {
+        pad.input(channel, control, value, status, group);
     }
 };
 
@@ -1277,9 +1279,10 @@ DDJSR2.PitchPlayMode = function(deck, offset) {
 };
 DDJSR2.PitchPlayMode.prototype = Object.create(components.ComponentContainer.prototype);
 
-// A mode without one of the PARAMETER buttons ignores it.
+// A mode without one of the PARAMETER, sampler stop or hot cue clear buttons ignores it.
 [DDJSR2.HotcueMode, DDJSR2.RollMode, DDJSR2.SamplerMode, DDJSR2.PitchPlayMode].forEach(function(Mode) {
-    ["paramMinusButton", "paramPlusButton", "param2MinusButton", "param2PlusButton"].forEach(function(name) {
+    ["paramMinusButton", "paramPlusButton", "param2MinusButton", "param2PlusButton", "stopSamplerButton",
+        "clearHotcueButton"].forEach(function(name) {
         Mode.prototype[name] = {input: function() {}};
     });
 });

@@ -353,7 +353,7 @@ VCI400 = new function () {
             // - normal scroll: 0.03 (or similar) increments
         };
 
-        this.pingPongValueStore = 0.3;
+        var pingPongValueStore = 0.3;
         this.echoPingPongToggle = function (channel, control, value, status) {
             if (value == ButtonState.pressed) {
                 var pingPongValue = engine.getValue(echoEffect, "parameter3");

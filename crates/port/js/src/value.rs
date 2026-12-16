@@ -642,6 +642,10 @@ impl Rt {
                     }
                     return self.call(&trap, handler.clone(), &[target.clone(), Value::str(name), v.clone()]);
                 }
+                // `__proto__` is the prototype, as an accessor on Object.prototype would give it.
+                if name == "__proto__" && o.props.borrow().get(name).is_none() {
+                    return Ok(o.proto.borrow().clone().map_or(Value::Null, Value::Obj));
+                }
                 if let Kind::Array(items) = &o.kind {
                     if name == "length" {
                         return Ok(Value::Num(items.borrow().len() as f64));
@@ -721,6 +725,14 @@ impl Rt {
             }
             return Ok(());
         };
+        if &**name == "__proto__" {
+            if let Value::Obj(p) = &value {
+                *o.proto.borrow_mut() = Some(p.clone());
+            } else if matches!(value, Value::Null) {
+                *o.proto.borrow_mut() = None;
+            }
+            return Ok(());
+        }
         if let Kind::Array(items) = &o.kind {
             if let Some(i) = index_of_name(name) {
                 set_item(items, i, value);

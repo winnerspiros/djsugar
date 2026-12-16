@@ -252,6 +252,14 @@ mod tests {
     }
 
     #[test]
+    fn proto_is_the_prototype() {
+        let v = crate::Engine::new()
+            .eval("var o = {}; o.__proto__ = {f: function () { return 7; }}; var p = {}; [o.f(), Object.getPrototypeOf(o) === o.__proto__, Object.keys(o).length, ({__proto__: {g: 1}}).g, p.__proto__ === Object.prototype].join()")
+            .unwrap();
+        assert!(matches!(v, crate::Value::Str(ref s) if &**s == "7,true,0,1,true"), "{v:?}");
+    }
+
+    #[test]
     fn integer_keys_list_first_in_order() {
         let v = crate::Engine::new()
             .eval("var o = {b: 0}; o[5] = 0; o[1] = 0; o.a = 0; o['01'] = 0; Object.keys(o).join()")

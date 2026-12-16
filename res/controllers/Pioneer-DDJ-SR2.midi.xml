@@ -2280,7 +2280,7 @@
 	    </control>
             <control>
                 <group>[Library]</group>
-                <key>DDJSR2.browser.loadPrepareButton</key>
+                <key>DDJSR2.browser.loadPrepareButton.input</key>
                 <description>AutoDJ Add to Bottom</description>
 				<status>0x96</status>
 				<midino>0x67</midino>

@@ -65,3 +65,21 @@ TheNextBeatSX1.shutdown = function() {
         midi.sendShortMsg(0x90, 69, 0x00);
     //}
 }
+// The jog wheels: touched, they scratch; turned untouched, they nudge.
+TheNextBeatSX1.wheelTouch = function (channel, control, value, status, group) {
+    var deck = script.deckFromGroup(group);
+    if ((status & 0xF0) === 0x90 && value > 0) {
+        engine.scratchEnable(deck, 128, 33 + 1 / 3, 1 / 8, 1 / 8 / 32);
+    } else {
+        engine.scratchDisable(deck);
+    }
+};
+TheNextBeatSX1.wheelTurn = function (channel, control, value, status, group) {
+    var deck = script.deckFromGroup(group);
+    var delta = value - 64;
+    if (engine.isScratching(deck)) {
+        engine.scratchTick(deck, delta);
+    } else {
+        engine.setValue(group, "jog", delta / 4);
+    }
+};

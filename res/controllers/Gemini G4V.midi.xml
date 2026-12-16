@@ -174,7 +174,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>g4v.rightDeck.pad6.input</key>
+                <key>g4v.rightDeck.pads.pad6.input</key>
                 <description>Autoloop 4, Hot Cue 6, Loop Roll 4 with shift button pressed</description>
                 <status>0x91</status>
                 <midino>0x16</midino>
@@ -374,7 +374,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>g4v.leftDeck.pad.pad3.input</key>
+                <key>g4v.leftDeck.pads.pad3.input</key>
                 <description>Autoloop 1/2, Sample 3, Hot Cue 3, Loop Roll 1/2 with shift button pressed</description>
                 <status>0x90</status>
                 <midino>0x13</midino>

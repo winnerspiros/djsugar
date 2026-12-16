@@ -36,7 +36,9 @@ StantonSCS1m.scratch = {    "rpm":(33+1/3)*StantonSCS1m.scratchFactor,
                             "resolution":30, "alpha":1.0/8, "beta":(1.0/8)/32 };
 StantonSCS1m.hotCueDeck = 1;    // Current hot cue page
 StantonSCS1m.hotCues =  {   1:{ 35:1, 36:2, 37:3, 38:4 },
-                            2:{ 35:1, 36:2, 37:3, 38:4 }    };
+                            2:{ 35:1, 36:2, 37:3, 38:4 },
+                            3:{ 35:1, 36:2, 37:3, 38:4 },
+                            4:{ 35:1, 36:2, 37:3, 38:4 }    };
 
 // Signals to (dis)connect: Group, Key, Function name
 StantonSCS1m.hotcueSignals = [  ["CurrentChannel", "hotcue_1_enabled", "StantonSCS1m.Preset1LED"],
