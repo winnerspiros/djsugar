@@ -247,7 +247,33 @@ fn demucs_at(
     native: [&[f32]; 2],
     rate: u32,
     from: usize,
+    ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
+) -> bool {
+    at_rate(native, rate, from, ready, |len, read, start, fine, back| {
+        htdemucs::separate_in_chunks(net, len, read, start, fine, 0, back)
+    })
+}
+
+/// Spleeter on a track at another rate, chunk by chunk like [`demucs_at`] rather than all before any plays.
+fn spleeter_at(net: &impl spleeter::Net, native: [&[f32]; 2], rate: u32, from: usize, ready: Ready<'_>) -> bool {
+    let model_rate = djsugar_separation::SAMPLE_RATE;
+    let Ok(l) = djsugar_separation::resample(native[0], rate, model_rate) else { return false };
+    let Ok(r) = djsugar_separation::resample(native[1], rate, model_rate) else { return false };
+    at_rate(native, rate, from, ready, |len, _, start, fine, back| {
+        spleeter::separate_in_chunks(net, [&l[..len.min(l.len())], &r[..len.min(r.len())]], start, fine, 0, back)
+    })
+}
+
+type Ready<'a> = &'a mut dyn FnMut(usize, Vec<[&[f32]; 2]>) -> bool;
+
+/// Runs a model at its own rate over a track at `rate`, each chunk of ours brought back as soon as the
+/// model's slices under it are done. `model(len, read, start, slice, back)` separates `len` frames.
+fn at_rate(
+    native: [&[f32]; 2],
+    rate: u32,
+    from: usize,
     mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
+    model: impl FnOnce(usize, &dyn Fn(usize, usize) -> [Vec<f32>; 2], usize, usize, Ready<'_>) -> bool,
 ) -> bool {
     // The model's stems come in slices this long, so a chunk of ours waits on no more pieces than it is under.
     const FINE: usize = 4096;
@@ -282,7 +308,7 @@ fn demucs_at(
     let mut failed = false;
     // Pieces laid from where the chunk at the playhead is brought back from.
     let start = need[(from / CHUNK).min(chunks - 1)].2;
-    let complete = htdemucs::separate_in_chunks(net, model_len, read, start, FINE, 0, |j, parts| {
+    let complete = model(model_len, &read, start, FINE, &mut |j, parts| {
         have.insert(j, parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect());
         for k in 0..chunks {
             let (s, a0, m0, m1) = need[k];
@@ -456,31 +482,12 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
             return Ok(());
         }
     }
-    // Spleeter separates at the model's rate and brings the stems back, all at once.
-    let resample = |x: &[f32], from_rate, to_rate| djsugar_separation::resample(x, from_rate, to_rate);
-    let (l, r) = (resample(&l, rate, model_rate)?, resample(&r, rate, model_rate)?);
-    let from = (from as f64 * model_rate as f64 / rate as f64) as usize;
-    let separated = spleeter::separate(&*net, [&l, &r], from, |_, _| {});
-    if !keep_going() {
+    let complete = spleeter_at(&*net, [&l, &r], rate, from, &mut |k, parts| {
+        fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
+        keep_going()
+    });
+    if !complete {
         return Ok(());
-    }
-    let back: Vec<[Vec<f32>; 2]> = separated
-        .iter()
-        .map(|[sl, sr]| {
-            let fit = |x: &[f32]| -> Result<Vec<f32>, String> {
-                let mut y = resample(x, model_rate, rate)?;
-                y.resize(audio.len(), 0.0);
-                Ok(y)
-            };
-            Ok([fit(sl)?, fit(sr)?])
-        })
-        .collect::<Result<_, String>>()?;
-    for (k, start) in (0..audio.len()).step_by(CHUNK).enumerate() {
-        let end = (start + CHUNK).min(audio.len());
-        let lead = start.min(SPLIT_LEAD);
-        let parts: Vec<[&[f32]; 2]> =
-            back.iter().map(|[sl, sr]| [&sl[start - lead..end], &sr[start - lead..end]]).collect();
-        fill(k, frames(&parts, lead));
     }
     stems.finish();
     took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
@@ -610,5 +617,39 @@ mod demucs_at_tests {
         assert_eq!(seen, len.div_ceil(CHUNK));
         let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(err < 1e-4, "{err}");
+    }
+
+    /// Every bin to the vocals.
+    struct AllVocals;
+
+    impl spleeter::Net for AllVocals {
+        fn estimate(&self, m: Vec<f32>) -> Vec<f32> {
+            let mut out = vec![0.0; m.len() * spleeter::STEMS.len()];
+            out[..m.len()].copy_from_slice(&m);
+            out
+        }
+    }
+
+    #[test]
+    fn spleeter_at_another_rate_comes_chunk_by_chunk_as_the_whole() {
+        let (rate, model_rate) = (48_000, djsugar_separation::SAMPLE_RATE);
+        let len = 5 * CHUNK + 12_345;
+        let native: Vec<f32> = (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5).collect();
+        let model = djsugar_separation::resample(&native, rate, model_rate).unwrap();
+        let whole = spleeter::separate(&AllVocals, [&model, &model], 0, |_, _| {});
+        let mut want = djsugar_separation::resample(&whole[0][0], model_rate, rate).unwrap();
+        want.resize(len, 0.0);
+        let mut got = vec![0.0f32; len];
+        let mut seen = 0;
+        let done = spleeter_at(&AllVocals, [&native, &native], rate, 3 * CHUNK + 999, &mut |k, parts| {
+            let lead = (k * CHUNK).min(SPLIT_LEAD);
+            got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
+            seen += 1;
+            true
+        });
+        assert!(done);
+        assert_eq!(seen, len.div_ceil(CHUNK));
+        let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(err < 1e-3, "{err}");
     }
 }

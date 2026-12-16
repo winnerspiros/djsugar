@@ -859,10 +859,16 @@ fn windows(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &m
 fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     ui.key(Key::Escape, Mods::default());
     ui.render(r);
-    let steps: [(&str, &str); 12] = [
+    let steps: [(&str, &str); 18] = [
         ("AppMenu", ""),
         ("Submenu(1)", "appmenu"),
         ("Prefs(0)", "settings-audio"),
+        ("RouteRole(0)", "settings-output-mix"),
+        ("PrefsClose", ""),
+        ("RouteDevice(0)", "settings-output-device"),
+        ("PrefsClose", ""),
+        ("MicPick", "settings-mic"),
+        ("PrefsClose", ""),
         ("Prefs(1)", ""),
         ("Pref(RateRange)", "settings"),
         ("PrefsClose", ""),

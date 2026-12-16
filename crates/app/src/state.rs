@@ -131,8 +131,12 @@ pub enum Target {
     Pref(crate::settings::Opt),
     /// A choice picked for a setting.
     PrefPick(crate::settings::Opt, u8),
-    /// An output's device tapped: the next one is taken.
+    /// An output's device tapped, for the menu of devices.
     RouteDevice(u8),
+    /// An output's mix tapped, for the menu of what it may play.
+    RouteRole(u8),
+    /// The nth line of the open Sound menu picked.
+    SoundPick(u8),
     /// An output held back more, or less.
     RouteHold(u8, bool),
     /// An output taken away.
@@ -141,7 +145,7 @@ pub enum Target {
     RouteAdd,
     /// Lines every output up with the slowest, by the microphone or by what the devices report.
     Calibrate,
-    /// The microphone's device tapped: off, the system's, then each input.
+    /// The microphone's device tapped, for the menu: off, the system's, then each input.
     MicPick,
     /// The nth controller on the controllers page, tapped to pick its mapping.
     CtlDevice(u8),
@@ -623,6 +627,14 @@ pub const BANKS: usize = 4;
 pub const SOUND_KINDS: [&str; 7] = ["All", "Drums", "Hits & FX", "Horns", "Weapons", "Voices", "Yours"];
 
 /// Which of [`SOUND_KINDS`] the sound named `name` is under, by its name; `own` for the user's own sounds.
+/// A menu of the Sound page: an output's device or mix, or the microphone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SoundMenu {
+    Device(u8),
+    Role(u8),
+    Mic,
+}
+
 pub fn sound_kind(name: &str, own: bool) -> usize {
     const KINDS: [(usize, &[&str]); 4] = [
         (4, &["gun", "pistol", "rifle", "shotgun", "ak47", "9mm", "uzi", "explosion", "bomb", "cannon", "kill"]),
@@ -1322,6 +1334,8 @@ pub struct State {
     pub prefs: Option<usize>,
     /// The setting whose choices are open, and where.
     pub pref_menu: Option<(crate::settings::Opt, f32, f32)>,
+    /// The Sound page's open menu, and where.
+    pub sound_menu: Option<(SoundMenu, f32, f32)>,
     pub app_menu: bool,
     /// How far the settings page is scrolled, and how far it can go.
     pub prefs_scroll: f32,
@@ -1597,6 +1611,7 @@ impl State {
             name_buf: String::new(),
             prefs: None,
             pref_menu: None,
+            sound_menu: None,
             app_menu: false,
             prefs_scroll: 0.0,
             ctl_pick: None,
@@ -3333,7 +3348,7 @@ impl State {
         if std::mem::take(&mut self.quit_ask) {
             return true;
         }
-        if self.pref_menu.take().is_some() {
+        if self.pref_menu.take().is_some() || self.sound_menu.take().is_some() {
             return true;
         }
         if self.picker.is_none() && self.wins.close_top() {
@@ -4057,18 +4072,55 @@ impl State {
 
     /// Output `i` to the next device: the system's, then each listed; on a device it was lined up on before,
     /// it is held back as it was then.
-    fn next_route_device(&mut self, i: usize) {
-        let names =
-            self.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
-        let Some(o) = self.outs.get_mut(i) else { return };
-        let next = if o.device.is_empty() {
-            names.first().cloned().unwrap_or_default()
-        } else {
-            names.iter().skip_while(|n| **n != o.device).nth(1).cloned().unwrap_or_default()
-        };
-        o.hold = crate::settings::known_hold(&next).unwrap_or(o.hold);
-        o.device = next;
-        self.apply_outputs();
+    /// Opens a Sound menu under what was tapped.
+    fn open_sound_menu(&mut self, m: SoundMenu, t: Target) {
+        let at = self.rect_of(t).map_or((0.0, 0.0), |r| (r.x, r.y + r.h + 2.0));
+        if matches!(m, SoundMenu::Device(_)) {
+            self.outputs = Some(djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
+        }
+        self.sound_menu = Some((m, at.0, at.1));
+    }
+
+    /// Takes the nth line of the open Sound menu.
+    fn sound_pick(&mut self, n: usize) {
+        let Some((m, ..)) = self.sound_menu.take() else { return };
+        match m {
+            SoundMenu::Device(i) => {
+                let names = self.outputs.clone().unwrap_or_default();
+                let next = if n == 0 { String::new() } else { names.get(n - 1).cloned().unwrap_or_default() };
+                let Some(o) = self.outs.get_mut(usize::from(i)) else { return };
+                o.hold = crate::settings::known_hold(&next).unwrap_or(o.hold);
+                o.device = next;
+                self.apply_outputs();
+            }
+            SoundMenu::Role(i) => {
+                let (i, Some(role)) = (usize::from(i), djsugar_engine::Role::ALL.get(n).copied()) else { return };
+                let Some(was) = self.outs.get(i).map(|o| o.role) else { return };
+                // A mix another output plays changes places with this one's, so none is lost.
+                if let Some(other) = self.outs.iter_mut().find(|o| o.role == role) {
+                    other.role = was;
+                }
+                self.outs[i].role = role;
+                self.apply_outputs();
+            }
+            SoundMenu::Mic => {
+                let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
+                let next = match n {
+                    0 => None,
+                    1 => Some(String::new()),
+                    _ => names.get(n - 2).cloned(),
+                };
+                #[cfg(target_os = "android")]
+                if next.is_some() && !crate::android::mic() {
+                    self.status = Some("Allow the microphone, then pick it again".into());
+                    return;
+                }
+                crate::settings::set_mic_device(next.as_deref());
+                if let Some(c) = &self.control {
+                    c.set_mic(next);
+                }
+            }
+        }
     }
 
     /// Times every output at once: by the microphone (opened for it if off), or by what each device reports
@@ -5261,7 +5313,7 @@ impl State {
             Target::PrefsClose => {
                 self.binding = None;
                 self.ctl_pick = None;
-                if self.pref_menu.take().is_none() {
+                if self.pref_menu.take().is_none() && self.sound_menu.take().is_none() {
                     self.prefs = None;
                 }
             }
@@ -5328,7 +5380,9 @@ impl State {
                 self.menu_at = (x, y);
                 self.fx_menu = Some((usize::from(d), usize::from(slot)));
             }
-            Target::RouteDevice(i) => self.next_route_device(usize::from(i)),
+            Target::RouteDevice(i) => self.open_sound_menu(SoundMenu::Device(i), t),
+            Target::RouteRole(i) => self.open_sound_menu(SoundMenu::Role(i), t),
+            Target::SoundPick(n) => self.sound_pick(usize::from(n)),
             Target::RouteHold(i, more) => {
                 if let Some(o) = self.outs.get_mut(usize::from(i)) {
                     let step = if more { 0.005 } else { -0.005 };
@@ -5353,25 +5407,7 @@ impl State {
                 }
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
-            Target::MicPick => {
-                let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
-                let now = crate::settings::mic_device();
-                let next = match &now {
-                    None => Some(String::new()),
-                    Some(d) => {
-                        names.iter().skip_while(|n| *n != d).nth(1).or(names.first().filter(|_| d.is_empty())).cloned()
-                    }
-                };
-                #[cfg(target_os = "android")]
-                if next.is_some() && !crate::android::mic() {
-                    self.status = Some("Allow the microphone, then pick it again".into());
-                    return;
-                }
-                crate::settings::set_mic_device(next.as_deref());
-                if let Some(c) = &self.control {
-                    c.set_mic(next);
-                }
-            }
+            Target::MicPick => self.open_sound_menu(SoundMenu::Mic, t),
             Target::Rescan => {
                 self.app_menu = false;
                 self.status = Some(if self.scan() { LOOKING.into() } else { "No music folders to look in".into() });

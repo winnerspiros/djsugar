@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use crate::settings::{self, Kind, Opt, Row};
-use crate::state::{State, Target, View};
+use crate::state::{SoundMenu, State, Target, View};
 use crate::sugar::{fade, hit};
 use crate::theme::{self, Line, Mark};
 
@@ -251,7 +251,7 @@ pub fn role_label(role: djsugar_engine::Role) -> &'static str {
 /// An output's row: its mix and device, tapped to change the device; its hold-back with buttons to nudge it,
 /// and one to take it away.
 fn route_row(p: &mut Painter, s: &mut State, r: Rect, i: usize, (title, small): (Style, Style)) -> f32 {
-    let h = 52.0;
+    let h = 56.0;
     let Some(o) = s.outs.get(i).cloned() else { return h };
     let device = if o.device.is_empty() { "The system's output" } else { &o.device };
     let status = s.route_status.get(i).cloned().unwrap_or_default();
@@ -275,10 +275,14 @@ fn route_row(p: &mut Painter, s: &mut State, r: Rect, i: usize, (title, small): 
     x -= mw;
     p.text_in(x + 4.0, r.y + 31.0, mw, small, &ms);
     square(p, s, &mut x, Target::RouteHold(i as u8, false), "−");
-    let left = Rect::new(r.x, r.y, x - r.x - 8.0, h);
-    hit(s, left, Target::RouteDevice(i as u8));
-    p.text_in(r.x, r.y + 22.0, left.w, title, &format!("{} · {device}", role_label(o.role)));
-    p.text_in(r.x, r.y + 40.0, left.w, small, &status);
+    // Two dropdowns: what it plays, then where.
+    let role = role_label(o.role);
+    let rw = (p.text_width(title, role) + 34.0).min((x - r.x) * 0.4);
+    let pill = Rect::new(r.x, r.y + 4.0, rw, 26.0);
+    dropdown(p, s, pill, title, role, Target::RouteRole(i as u8));
+    let field = Rect::new(pill.x + rw + 6.0, pill.y, (x - 8.0 - pill.x - rw - 6.0).max(40.0), 26.0);
+    dropdown(p, s, field, title, device, Target::RouteDevice(i as u8));
+    p.text_in(r.x + 2.0, r.y + 44.0, x - r.x - 8.0, small, &status);
     p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     h
 }
@@ -299,7 +303,8 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
         | Row::Mic(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
-        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Opt(_) | Row::Route(_) | Row::Action(..) => 52.0,
+        Row::Route(_) => 56.0,
+        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Opt(_) | Row::Action(..) => 52.0,
     }
 }
 
@@ -386,8 +391,11 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         Row::Route(i) => route_row(p, s, r, usize::from(*i), (title, small)),
         Row::Action(t, label) => button(p, s, r, *t, label),
         Row::Mic(device) => {
-            hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::MicPick);
-            info(p, r, title, small, "Microphone", device)
+            let w = (r.w * 0.55).min(300.0);
+            p.text_in(r.x, r.y + 27.0, r.w - w - 12.0, title, "Microphone");
+            dropdown(p, s, Rect::new(r.x + r.w - w, r.y + 8.0, w, 28.0), title, device, Target::MicPick);
+            p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+            44.0
         }
 
         Row::Bind(shipped, what) => {
@@ -499,6 +507,7 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Sty
 
 /// A setting's choices, opened under its field.
 fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    sound_menu(p, s, w, h);
     let Some((o, x, y)) = s.pref_menu else { return };
     let Kind::Menu(names) = settings::spec(o).kind else { return };
     p.layer();
@@ -531,4 +540,77 @@ fn pads_row(p: &mut Painter, s: &mut State, r: Rect, small: Style, d: usize, ban
         hit(s, b, t);
     }
     h
+}
+
+/// A field showing what is picked, with a mark that it opens a menu.
+fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target) {
+    let open = s.sound_menu.is_some_and(|m| m.0 == menu_of(t));
+    let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, if open { theme::ACCENT } else { theme::BORDER });
+    p.text_in(b.x + 9.0, b.y + b.h / 2.0 + 4.5, b.w - 30.0, st, text);
+    let (cx, cy) = (b.x + b.w - 13.0, b.y + b.h / 2.0);
+    p.line((cx - 4.0, cy - 2.0), (cx, cy + 2.0), 1.4, theme::DIM);
+    p.line((cx, cy + 2.0), (cx + 4.0, cy - 2.0), 1.4, theme::DIM);
+    hit(s, b, t);
+}
+
+fn menu_of(t: Target) -> SoundMenu {
+    match t {
+        Target::RouteDevice(i) => SoundMenu::Device(i),
+        Target::RouteRole(i) => SoundMenu::Role(i),
+        _ => SoundMenu::Mic,
+    }
+}
+
+/// The Sound page's open menu: an output's devices, what it may play (taking one another output plays swaps
+/// the two), or the microphones.
+fn sound_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    let Some((m, x, y)) = s.sound_menu else { return };
+    let pick = |n: usize| Target::SoundPick(n as u8);
+    let lines: Vec<Line> = match m {
+        SoundMenu::Device(i) => {
+            let now = s.outs.get(usize::from(i)).map(|o| o.device.clone()).unwrap_or_default();
+            let names = s.outputs.clone().unwrap_or_default();
+            std::iter::once(("The system's output".to_owned(), now.is_empty()))
+                .chain(names.into_iter().map(|n| {
+                    let on = n == now;
+                    (n, on)
+                }))
+                .take(250)
+                .enumerate()
+                .map(|(k, (n, on))| Line::item(n, pick(k)).mark(Mark::Check(on)))
+                .collect()
+        }
+        SoundMenu::Role(i) => {
+            let now = s.outs.get(usize::from(i)).map(|o| o.role);
+            djsugar_engine::Role::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(k, r)| {
+                    let other = s.outs.iter().enumerate().find(|(j, o)| *j != usize::from(i) && o.role == r);
+                    let line = Line::item(role_label(r), pick(k)).mark(Mark::Check(Some(r) == now));
+                    match other {
+                        Some(_) => line.hint("swaps"),
+                        None => line,
+                    }
+                })
+                .collect()
+        }
+        SoundMenu::Mic => {
+            let now = crate::settings::mic_device();
+            let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
+            let mut lines = vec![
+                Line::item("Off", pick(0)).mark(Mark::Check(now.is_none())),
+                Line::item("The system's", pick(1)).mark(Mark::Check(now.as_deref() == Some(""))),
+            ];
+            lines.extend(names.into_iter().take(250).enumerate().map(|(k, n)| {
+                let on = now.as_deref() == Some(n.as_str());
+                Line::item(n, pick(k + 2)).mark(Mark::Check(on))
+            }));
+            lines
+        }
+    };
+    p.layer();
+    hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
+    theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
 }
