@@ -28,7 +28,7 @@ pub const fn pad_fx_unit(deck: usize) -> usize {
 /// so effects on the voice leave the decks' alone. The other units can't be routed to the inputs,
 /// nor this one to the decks. The UI reads its number from `EffectList.mic-unit`.
 pub const MIC_FX_UNIT: usize = NUM_EFFECT_UNITS - 1;
-pub const EFFECTS_PER_UNIT: usize = 3;
+pub const EFFECTS_PER_UNIT: usize = 4;
 
 pub fn deck_group(deck: usize) -> String {
     format!("[Channel{}]", deck + 1)
@@ -45,6 +45,11 @@ pub fn default_orientation(deck: usize) -> f64 {
 
 pub fn eq_group(deck: usize) -> String {
     format!("[EqualizerRack1_[Channel{}]_Effect1]", deck + 1)
+}
+
+/// The EQ's rack, `[EqualizerRack1_[ChannelN]]`.
+pub fn eq_rack_group(deck: usize) -> String {
+    format!("[EqualizerRack1_[Channel{}]]", deck + 1)
 }
 
 pub fn quick_effect_group(deck: usize) -> String {
@@ -212,7 +217,12 @@ pub(crate) struct DeckControls {
     pub(crate) beat_next: ControlHandle,
     pub(crate) eq: [ControlHandle; 3],
     pub(crate) eq_kill: [ControlHandle; 3],
+    /// The EQ's `enabled` and its rack's `mix`: off or at 0 the EQ is flat.
+    pub(crate) eq_on: ControlHandle,
+    pub(crate) eq_mix: ControlHandle,
     pub(crate) filter: ControlHandle,
+    /// The quick effect's `mix`: how far the filter knob reaches from its centre.
+    pub(crate) quick_mix: ControlHandle,
     pub(crate) quick_enabled: ControlHandle,
     /// The Color FX the filter knob plays (`loaded_chain_preset`), and the
     /// pushes that step it.
@@ -417,6 +427,24 @@ impl DeckControls {
         // mappings that build their EQ knobs from these find none otherwise.
         reg.indicator(&eqg, "num_parameters", 3.0).set(3.0);
         reg.indicator(&eqg, "num_button_parameters", 3.0).set(3.0);
+        // Stored only: knobs and modes the EQ and quick effect have no use for.
+        let eqr = eq_rack_group(deck);
+        reg.create(&eqr, "super1", 0.5, 0.0, 1.0, Behavior::Linear);
+        reg.create(&eqg, "meta", 0.5, 0.0, 1.0, Behavior::Linear);
+        reg.toggle(&qg, "mix_mode");
+        let qeg = format!("[QuickEffectRack1_{g}_Effect1]");
+        for k in 1..=5 {
+            reg.create(&qeg, &format!("parameter{k}"), 0.5, 0.0, 1.0, Behavior::Linear);
+        }
+        // A stem's quick effect is the deck's stem effect (`stem_fx`), shared by its stems.
+        for s in 0..crate::stems::MAX_STEMS {
+            let sfg = stem_fx_group(deck, s);
+            alias(reg, &sfg, "loaded_chain_preset", g, "stem_fx");
+            alias(reg, &sfg, "volume", &stem_group(deck, s), "volume");
+            let n = crate::effects::STEM_FX.len() as f64;
+            reg.indicator(&sfg, "num_chain_presets", n + 1.0).set(n + 1.0);
+            reg.create(&sfg, "super1", 0.5, 0.0, 1.0, Behavior::Linear);
+        }
         let hotcues = (1..=NUM_HOTCUES)
             .map(|n| Hotcue {
                 activate: reg.push(g, &format!("hotcue_{n}_activate")),
@@ -542,7 +570,14 @@ impl DeckControls {
             eq: [1, 2, 3]
                 .map(|n| reg.create(&eqg, &format!("parameter{n}"), 1.0, 0.0, 4.0, Behavior::CenteredOnDefault)),
             eq_kill: [1, 2, 3].map(|n| reg.toggle(&eqg, &format!("button_parameter{n}"))),
+            eq_on: {
+                let e = reg.toggle(&eqg, "enabled");
+                e.set_bool(true);
+                e
+            },
+            eq_mix: reg.create(&eq_rack_group(deck), "mix", 1.0, 0.0, 1.0, Behavior::Linear),
             filter: reg.create(&qg, "super1", 0.5, 0.0, 1.0, Behavior::Linear),
+            quick_mix: reg.create(&qg, "mix", 1.0, 0.0, 1.0, Behavior::Linear),
             sculpt: {
                 let sg = sculpt_group(deck);
                 let keys = ["hpf", "freq", "gain", "lpf"];
