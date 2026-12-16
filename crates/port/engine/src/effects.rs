@@ -60,9 +60,20 @@ const KNOBS: usize = 4;
 pub const MAX_BUTTON_PARAMETERS: usize = 2;
 
 /// The effects each slot starts with, as `loaded_effect` values.
-/// Each deck's own unit starts with Reverb, Echo and Gate (a beat-synced cut).
-pub const DEFAULT_EFFECTS: [[usize; EFFECTS_PER_UNIT]; NUM_EFFECT_UNITS] =
-    [[2, 1, 7], [2, 1, 7], [2, 1, 7], [2, 1, 7], [1, 0, 0], [0; 3], [0; 3], [0; 3], [0; 3], [2, 1, 3]];
+/// Each deck's own unit starts with Reverb, Echo and Gate (a beat-synced cut); the fourth slot
+/// starts empty.
+pub const DEFAULT_EFFECTS: [[usize; EFFECTS_PER_UNIT]; NUM_EFFECT_UNITS] = [
+    [2, 1, 7, 0],
+    [2, 1, 7, 0],
+    [2, 1, 7, 0],
+    [2, 1, 7, 0],
+    [1, 0, 0, 0],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [2, 1, 3, 0],
+];
 
 /// How long a released effect's tail rings on, in beats (see `release`).
 const RELEASE_BEATS: f32 = 8.0;
@@ -540,6 +551,9 @@ impl SlotControls {
             reg.toggle(g, &format!("button_parameter{k}"));
         }
         reg.indicator(g, "num_button_parameters", MAX_BUTTON_PARAMETERS as f64);
+        // Stored only: a third button some mappings light, and a slot slip no effect here has.
+        reg.toggle(g, "button_parameter3");
+        reg.toggle(g, "slip_enabled");
         let mut s = Self {
             enabled: reg.toggle(g, "enabled"),
             // The Beat FX and the mic's effects start half way, so turning
@@ -757,6 +771,13 @@ impl UnitControls {
             }
         });
         let super1 = reg.create(g, "super1", 0.0, 0.0, 1.0, Behavior::Linear);
+        // Some mappings name the main mix `[Global]`, or the units a second rack's; both are these.
+        crate::controls::alias(reg, g, "group_[Global]_enable", g, &route_name(MAIN));
+        let rack2 = format!("[EffectRack2_EffectUnit{}]", unit + 1);
+        crate::controls::alias(reg, &rack2, "enabled", g, "enabled");
+        for t in 0..NUM_DECKS {
+            crate::controls::alias(reg, &rack2, &route_name(t), g, &route_name(t));
+        }
         Self {
             enabled: {
                 let e = reg.toggle(g, "enabled");

@@ -3547,17 +3547,20 @@ impl Engine {
         let plans: [Plan; NUM_DECKS] = std::array::from_fn(|i| {
             let d = &mut self.decks[i];
             let sr = d.source_rate();
+            let eq_mix = if d.c.eq_on.get_bool() { d.c.eq_mix.get() as f32 } else { 0.0 };
             let eq_to = std::array::from_fn(|k| {
-                if external {
+                let g = if external {
                     1.0
                 } else if d.c.eq_kill[k].get_bool() {
                     0.0
                 } else {
                     d.c.eq[k].get() as f32
-                }
+                };
+                1.0 + (g - 1.0) * eq_mix
             });
             let beat = d.beat_seconds();
-            d.filter.prepare(d.c.cfx_preset.get(), d.c.filter.get(), beat);
+            let knob = 0.5 + (d.c.filter.get() - 0.5) * d.c.quick_mix.get();
+            d.filter.prepare(d.c.cfx_preset.get(), knob, beat);
             let k = d.c.sculpt.each_ref().map(|c| c.get());
             d.sculpt.set(k[0], k[1], k[2], k[3]);
             let loop_frames = (d.c.loop_enabled.get_bool() && d.loop_end > d.loop_start)
@@ -8675,6 +8678,55 @@ mod tests {
         let mut buf = vec![0.0f32; 480 * 2];
         for _ in 0..50 {
             crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, 2));
+        }
+    }
+
+    #[test]
+    fn eq_enabled_and_rack_mix_flatten_the_eq() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, tone_track(60.0, "A"));
+        run(&mut engine, 0.05);
+        reg.get("[Channel1]", "play").unwrap().set(1.0);
+        let open = run(&mut engine, 0.3);
+        reg.get("[EqualizerRack1_[Channel1]_Effect1]", "button_parameter1").unwrap().set(1.0);
+        let killed = run(&mut engine, 0.3);
+        assert!(killed < open * 0.3, "the kill takes the bass {killed} {open}");
+        reg.get("[EqualizerRack1_[Channel1]_Effect1]", "enabled").unwrap().set(0.0);
+        let off = run(&mut engine, 0.3);
+        assert!(off > open * 0.8, "an EQ switched off is flat {off} {open}");
+        reg.get("[EqualizerRack1_[Channel1]_Effect1]", "enabled").unwrap().set(1.0);
+        reg.get("[EqualizerRack1_[Channel1]]", "mix").unwrap().set(0.0);
+        let dry = run(&mut engine, 0.3);
+        assert!(dry > open * 0.8, "an EQ mixed out is flat {dry} {open}");
+    }
+
+    #[test]
+    fn effect_rack_controls_mappings_use_exist() {
+        let (reg, _engine, _input) = setup();
+        let get = |g: &str, k: &str| reg.get(g, k).unwrap_or_else(|| panic!("{g},{k}"));
+        let slot4 = "[EffectRack1_EffectUnit1_Effect4]";
+        assert_eq!(get(slot4, "loaded_effect").get(), 0.0, "the fourth slot starts empty");
+        for k in ["enabled", "loaded", "next_effect", "parameter8", "meta", "button_parameter3", "slip_enabled"] {
+            get(slot4, k);
+        }
+        assert_eq!(get("[EffectRack1_EffectUnit1]", "num_effectslots").get(), 4.0);
+        get("[EffectRack1_EffectUnit2]", "group_[Global]_enable").set(1.0);
+        assert!(get("[EffectRack1_EffectUnit2]", "group_[Master]_enable").get_bool());
+        get("[EffectRack2_EffectUnit2]", "group_[Channel1]_enable").set(1.0);
+        assert!(get("[EffectRack1_EffectUnit2]", "group_[Channel1]_enable").get_bool());
+        assert!(get("[EffectRack2_EffectUnit2]", "enabled").get_bool());
+        for d in 1..=4 {
+            let (q, eq) = (format!("[QuickEffectRack1_[Channel{d}]]"), format!("[EqualizerRack1_[Channel{d}]]"));
+            for (g, k) in [(&q, "mix"), (&q, "mix_mode"), (&eq, "super1"), (&eq, "mix")] {
+                get(g, k);
+            }
+            get(&format!("[QuickEffectRack1_[Channel{d}]_Effect1]"), "parameter5");
+            get(&format!("[EqualizerRack1_[Channel{d}]_Effect1]"), "meta");
+            let s = format!("[QuickEffectRack1_[Channel{d}_Stem2]]");
+            assert_eq!(get(&s, "num_chain_presets").get(), 3.0);
+            get(&s, "super1");
+            get(&s, "loaded_chain_preset").set(2.0);
+            assert_eq!(get(&format!("[Channel{d}]"), "stem_fx").get(), 2.0);
         }
     }
 }
