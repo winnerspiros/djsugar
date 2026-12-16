@@ -554,7 +554,7 @@ ElectrixTweaker.oneShot = function(channel, control, value, status, group) {
                 engine.setValue(group, "repeat", 0);
                 engine.setValue(group, "play", 0);
                 engine.setValue(group, "eject", 1);
-                engine.beginTimer(250, () => engine.setValue(group, eject, 0), true);
+                engine.beginTimer(250, () => engine.setValue(group, "eject", 0), true);
             } else {
                 if (ElectrixTweaker.samplerVelocityAsVolume) {
                     engine.setValue(group, "volume", script.absoluteNonLin(value * ElectrixTweaker.samplerSensitivity, 0, .25, 1));

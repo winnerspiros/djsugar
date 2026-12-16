@@ -91,9 +91,12 @@ pub(crate) struct Hotcue {
     pub(crate) goto_stop: ControlHandle,
     /// hotcue_N_set: stores the cue here, over the one there was, without going to it.
     pub(crate) set: ControlHandle,
-    /// Presses of activate, goto_play, goto_stop, clear and set, so a press
+    /// hotcue_N_goto: there, playing or not as before; hotcue_N_cueloop: a beat loop from the cue.
+    pub(crate) goto: ControlHandle,
+    pub(crate) cueloop: ControlHandle,
+    /// Presses of activate, goto_play, goto_stop, clear, set, goto and cueloop, so a press
     /// shorter than a block still counts.
-    pub(crate) edges: [Edge; 5],
+    pub(crate) edges: [Edge; 7],
 }
 
 /// One stem's controls, `[ChannelN_StemM]`.
@@ -277,6 +280,11 @@ pub(crate) struct DeckControls {
     /// Moves the loop by that many beats (loop_move), or by that many
     /// of its own lengths (as loop_move_loops).
     pub(crate) loop_move: [ControlHandle; 2],
+    /// beatloop: set to a size in beats, it loops that many from here.
+    pub(crate) beatloop: ControlHandle,
+    /// Whether CUE is playing a stopped deck while held, and the speed played at.
+    pub(crate) cue_preview: ControlHandle,
+    pub(crate) rate_ratio: ControlHandle,
     /// Set to N to move the beat grid N seconds later (negative: earlier),
     /// as a drag of the waveform does; the engine zeroes it.
     pub(crate) grid_move: ControlHandle,
@@ -418,7 +426,14 @@ impl DeckControls {
                 goto_play: reg.push(g, &format!("hotcue_{n}_gotoandplay")),
                 goto_stop: reg.push(g, &format!("hotcue_{n}_gotoandstop")),
                 set: reg.push(g, &format!("hotcue_{n}_set")),
-                edges: [Edge::default(); 5],
+                goto: reg.push(g, &format!("hotcue_{n}_goto")),
+                cueloop: {
+                    // The press names of a cue played as a cue, or as a loop.
+                    alias(reg, g, &format!("hotcue_{n}_activatecue"), g, &format!("hotcue_{n}_activate"));
+                    alias(reg, g, &format!("hotcue_{n}_activateloop"), g, &format!("hotcue_{n}_cueloop"));
+                    reg.push(g, &format!("hotcue_{n}_cueloop"))
+                },
+                edges: [Edge::default(); 7],
             })
             .collect();
         let mut rolls: Vec<_> = BEATLOOP_SIZES
@@ -568,6 +583,9 @@ impl DeckControls {
             beatjump: reg.create(g, "beatjump", 0.0, -512.0, 512.0, Behavior::Free),
             loop_scale: reg.create(g, "loop_scale", 0.0, 0.0, 64.0, Behavior::Free),
             loop_move: ["loop_move", "loop_move_loops"].map(|k| reg.create(g, k, 0.0, -512.0, 512.0, Behavior::Free)),
+            beatloop: reg.create(g, "beatloop", 0.0, 0.0, 512.0, Behavior::Free),
+            cue_preview: reg.indicator(g, "cue_preview", 1.0),
+            rate_ratio: reg.indicator(g, "rate_ratio", 4.0),
             grid_move: reg.create(g, "beats_translate_by", 0.0, -60.0, 60.0, Behavior::Free),
             eject: reg.push(g, "eject"),
             beatsync: reg.push(g, "beatsync"),
@@ -661,6 +679,8 @@ pub(crate) enum Action {
     Mark(usize, MarkOp),
     /// Steps the focused hot cue's colour along the palette.
     CueColor(i8),
+    /// Forgets the loop.
+    LoopRemove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -730,6 +750,7 @@ pub(crate) fn deck_pushes(reg: &ControlRegistry, g: &str) -> Vec<Push> {
         ("pitch_down_small".into(), Action::KeyStep(-0.1)),
         ("reset_key".into(), Action::KeyReset),
         ("loop_in_goto".into(), Action::LoopGoto(false)),
+        ("loop_remove".into(), Action::LoopRemove),
         ("loop_out_goto".into(), Action::LoopGoto(true)),
         ("hotcue_focus_color_next".into(), Action::CueColor(1)),
         ("hotcue_focus_color_prev".into(), Action::CueColor(-1)),

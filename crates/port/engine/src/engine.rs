@@ -641,6 +641,11 @@ impl Deck {
                 }
             }
         }
+        // Written only on a change, as anything watching controls is told of every write.
+        let ratio = self.speed();
+        if self.c.rate_ratio.get() != ratio {
+            self.c.rate_ratio.set(ratio);
+        }
         if let Some(version) = self.previewing {
             if self.c.play.version() != version {
                 // Play pressed (or stopped) during the preview: leave it so.
@@ -651,6 +656,9 @@ impl Deck {
                 let cue = self.c.cue_point.get();
                 self.set_seconds(cue);
             }
+        }
+        if self.c.cue_preview.get_bool() != self.previewing.is_some() {
+            self.c.cue_preview.set_bool(self.previewing.is_some());
         }
         if self.cup_edge.pressed(&self.c.cue_play) {
             if playing {
@@ -674,6 +682,8 @@ impl Deck {
             let goto_stop = edges[2].pressed(&hc.goto_stop);
             let clear = edges[3].pressed(&hc.clear);
             let store = edges[4].pressed(&hc.set);
+            let goto = edges[5].pressed(&hc.goto);
+            let cueloop = edges[6].pressed(&hc.cueloop);
             // Storing over a cue is storing into an empty one.
             let (set, position) = (hc.enabled.get_bool() && !store, hc.position.get());
             let saved_loop =
@@ -733,6 +743,19 @@ impl Deck {
                 self.set_seconds(position);
                 self.c.play.set_bool(goto_play);
             }
+            if set && goto {
+                self.set_seconds(position);
+            }
+            // A loop cue plays its loop; a plain one loops the beat loop size from it.
+            if set && cueloop && track.bpm > 0.0 {
+                let end = saved_loop.unwrap_or_else(|| track.beats_from(position, self.c.beatloop_size.get()));
+                self.loop_in_pending = false;
+                self.loop_start = position;
+                self.loop_end = end;
+                self.c.loop_enabled.set_bool(true);
+                self.set_seconds(position);
+                self.c.play.set_bool(true);
+            }
             let hc = &self.c.hotcues[h];
             if clear {
                 hc.enabled.set_bool(false);
@@ -769,6 +792,10 @@ impl Deck {
                 actions[n] = Some(p.action);
                 n += 1;
             }
+        }
+        let size = take_value(&self.c.beatloop);
+        if size > 0.0 && n < actions.len() {
+            actions[n] = Some(Action::BeatLoop(size));
         }
         // beatjump and loop_scale are set to a value, which is used once.
         let jump = self.c.beatjump.get();
@@ -852,6 +879,11 @@ impl Deck {
                             self.set_seconds(start);
                         }
                     }
+                }
+                Action::LoopRemove => {
+                    self.c.loop_enabled.set_bool(false);
+                    (self.loop_start, self.loop_end) = (0.0, 0.0);
+                    self.loop_in_pending = false;
                 }
                 Action::ReloopAndStop => {
                     if self.loop_end > self.loop_start {
@@ -4084,7 +4116,9 @@ impl Engine {
             let preview = self.preview.next();
             cue[0] += preview[0];
             cue[1] += preview[1];
-            let samples = self.samplers.next();
+            let (samples, cued) = self.samplers.next();
+            cue[0] += cued[0];
+            cue[1] += cued[1];
             if !external {
                 main[0] += samples[0];
                 main[1] += samples[1];
@@ -6968,6 +7002,45 @@ mod tests {
         // The newer meter names reach the same controls.
         assert!(reg.get("[Channel1]", "vu_meter").unwrap().get() > 0.0);
         assert!(reg.get("[Main]", "vu_meter_left").unwrap().get() > 0.0);
+    }
+
+    #[test]
+    fn hot_cue_goto_cueloop_beatloop_value_and_loop_remove() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 10.0));
+        run(&mut engine, 0.01);
+        let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+        ctl("quantize").set(0.0);
+        ctl("playposition").set(0.2);
+        run(&mut engine, 0.01);
+        ctl("hotcue_1_set").set(1.0);
+        run(&mut engine, 0.01);
+        ctl("hotcue_1_set").set(0.0);
+        ctl("playposition").set(0.6);
+        run(&mut engine, 0.01);
+        // goto moves there and leaves play alone.
+        ctl("hotcue_1_goto").set(1.0);
+        run(&mut engine, 0.01);
+        ctl("hotcue_1_goto").set(0.0);
+        assert!((ctl("playposition").get() - 0.2).abs() < 0.01);
+        assert!(!ctl("play").get_bool());
+        // activateloop loops beatloop_size beats (4 at 120 BPM: 2 s) from the cue, playing.
+        ctl("beatloop_size").set(4.0);
+        ctl("hotcue_1_activateloop").set(1.0);
+        run(&mut engine, 0.01);
+        ctl("hotcue_1_activateloop").set(0.0);
+        assert!(ctl("play").get_bool() && ctl("loop_enabled").get_bool());
+        let (a, b) = (ctl("loop_start_position").get(), ctl("loop_end_position").get());
+        assert!(b > a, "{a} {b}");
+        assert!(ctl("cue_preview").get() == 0.0 && (ctl("rate_ratio").get() - 1.0).abs() < 1e-9);
+        ctl("loop_remove").set(1.0);
+        run(&mut engine, 0.01);
+        ctl("loop_remove").set(0.0);
+        assert!(!ctl("loop_enabled").get_bool());
+        // beatloop set to a size loops that many beats.
+        ctl("beatloop").set(2.0);
+        run(&mut engine, 0.01);
+        assert!(ctl("loop_enabled").get_bool() && ctl("beatloop").get() == 0.0);
     }
 
     #[test]

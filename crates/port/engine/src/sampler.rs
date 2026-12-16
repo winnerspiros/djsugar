@@ -27,6 +27,22 @@ pub const HOLD: u8 = 1;
 pub const ON_OFF: u8 = 2;
 pub const LOOP: u8 = 3;
 
+/// Deck switches mappings set on a sample slot, kept as state only.
+const DECK_ONLY: [&str; 12] = [
+    "beatsync",
+    "sync_enabled",
+    "sync_mode",
+    "keylock",
+    "quantize",
+    "slip_enabled",
+    "loop_enabled",
+    "loop_in",
+    "loop_out",
+    "reloop_exit",
+    "beat_active",
+    "track_color",
+];
+
 /// Frames over which a cut-off sample fades out, so it doesn't click.
 const FADE_FRAMES: usize = 96;
 
@@ -140,7 +156,8 @@ impl SamplerInput {
 
 struct Player {
     sample: Option<Arc<Sample>>,
-    pos: usize,
+    /// Where it plays, in frames; fractional once the rate or direction changes.
+    pos: f64,
     playing: bool,
     /// The sound that was cut off, fading out: its position and the frames
     /// of fade left.
@@ -158,6 +175,23 @@ struct Player {
     duration: ControlHandle,
     volume: ControlHandle,
     pregain: ControlHandle,
+    /// Headphone cue, speed (8% either way) and direction, as a deck's.
+    pfl: ControlHandle,
+    rate: ControlHandle,
+    reverse: ControlHandle,
+    /// CUE: held while stopped, it plays from the start and stops on release.
+    cue: ControlHandle,
+    cueing: bool,
+    fwd: ControlHandle,
+    back: ControlHandle,
+    /// Frames moved per frame played, set once per buffer.
+    speed: f64,
+    position: ControlHandle,
+    /// The position last written, so one a mapping sets is seen as a seek.
+    shown: f64,
+    samples: ControlHandle,
+    vu: ControlHandle,
+    peak: f32,
     /// The level being played (volume x pregain), gliding to `target`, so
     /// turning a pad's level while it plays doesn't zip.
     gain: f32,
@@ -174,11 +208,23 @@ impl Player {
     fn cut(&mut self) {
         if self.playing {
             if let Some(s) = &self.sample {
-                self.tail = Some((s.clone(), self.pos, FADE_FRAMES));
+                self.tail = Some((s.clone(), self.pos as usize, FADE_FRAMES));
             }
         }
         self.playing = false;
-        self.pos = 0;
+        self.pos = self.start_pos();
+    }
+
+    /// The start: the end when playing backwards.
+    fn start_pos(&self) -> f64 {
+        match &self.sample {
+            Some(s) if self.reverse.get_bool() => s.len().saturating_sub(1) as f64,
+            _ => 0.0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.sample.as_ref().map_or(0, |s| s.len())
     }
 
     fn start(&mut self) {
@@ -221,9 +267,20 @@ impl Samplers {
                 reg.push(g, "LoadSelectedTrack");
                 reg.push(g, "eject");
                 duration.set(sample.as_ref().map_or(0.0, |s| s.seconds()));
+                let samples = reg.indicator(g, "track_samples", f64::MAX);
+                samples.set(sample.as_ref().map_or(0.0, |s| s.len() as f64 * 2.0));
+                reg.indicator(g, "track_samplerate", 384_000.0).set(sample_rate);
+                // Deck controls a sample slot holds but has no use for: pads play at their own tempo, unlooped.
+                for k in DECK_ONLY {
+                    reg.toggle(g, k);
+                }
+                for k in ["bpm", "file_bpm", "beatloop_size"] {
+                    reg.create(g, k, 0.0, 0.0, 512.0, Behavior::Free);
+                }
+                reg.create(g, "orientation", 1.0, 0.0, 2.0, Behavior::Free);
                 Player {
                     sample,
-                    pos: 0,
+                    pos: 0.0,
                     playing: false,
                     tail: None,
                     down: false,
@@ -233,6 +290,7 @@ impl Samplers {
                             ("start_play", "cue_gotoandplay"),
                             ("start_stop", "cue_gotoandstop"),
                             ("stop", "cue_gotoandstop"),
+                            ("play_stutter", "cue_gotoandplay"),
                         ] {
                             crate::controls::alias(reg, g, old, g, new);
                         }
@@ -249,6 +307,22 @@ impl Samplers {
                     duration,
                     volume: reg.create(g, "volume", 1.0, 0.0, 1.0, Behavior::Linear),
                     pregain: reg.create(g, "pregain", 1.0, 0.0, 2.0, Behavior::CenteredOnDefault),
+                    pfl: reg.toggle(g, "pfl"),
+                    rate: reg.create(g, "rate", 0.0, -1.0, 1.0, Behavior::Linear),
+                    reverse: reg.toggle(g, "reverse"),
+                    cue: {
+                        reg.indicator(g, "cue_indicator", 1.0);
+                        reg.push(g, "cue_default")
+                    },
+                    cueing: false,
+                    fwd: reg.push(g, "fwd"),
+                    back: reg.push(g, "back"),
+                    speed: 1.0,
+                    position: reg.create(g, "playposition", 0.0, 0.0, 1.0, Behavior::Linear),
+                    shown: 0.0,
+                    samples,
+                    vu: reg.indicator(g, "vu_meter", 1.0),
+                    peak: 0.0,
                     gain: 1.0,
                     target: 1.0,
                 }
@@ -281,6 +355,7 @@ impl Samplers {
             p.cut();
             p.loaded.set_bool(sample.is_some());
             p.duration.set(sample.as_ref().map_or(0.0, |s| s.seconds()));
+            p.samples.set(sample.as_ref().map_or(0.0, |s| s.len() as f64 * 2.0));
             let old = std::mem::replace(&mut p.sample, sample);
             // The fading tail keeps its own reference; return both.
             for s in old.into_iter().chain(p.tail.take().map(|t| t.0)) {
@@ -294,6 +369,28 @@ impl Samplers {
             let released = p.down && !down;
             p.down = down;
             let mode = p.mode.get() as u8;
+            // A position a mapping set moves the play head.
+            let at = p.position.get();
+            if (at - p.shown).abs() > 1e-9 {
+                p.pos = at.clamp(0.0, 1.0) * p.len().saturating_sub(1) as f64;
+                p.shown = at;
+            }
+            let cue = p.cue.get_bool();
+            if cue && !p.cueing {
+                if p.playing {
+                    p.cut();
+                    p.pos = p.start_pos();
+                } else {
+                    p.start();
+                    p.cueing = true;
+                }
+            } else if !cue && p.cueing {
+                p.cueing = false;
+                p.cut();
+            }
+            let dir = if p.reverse.get_bool() { -1.0 } else { 1.0 };
+            let seek = 3.0 * (p.fwd.get_bool() as i8 - p.back.get_bool() as i8) as f64;
+            p.speed = dir * (1.0 + 0.08 * p.rate.get()) + seek;
             if p.stop_edge.pressed(&p.stop) {
                 p.cut();
             } else if pressed {
@@ -309,8 +406,8 @@ impl Samplers {
             } else if p.play.get_bool() != p.playing {
                 // Play starts it from wherever it stopped (the start once played out).
                 if p.play.get_bool() {
-                    let at_end = p.sample.as_ref().is_none_or(|s| p.pos >= s.len());
-                    let pos = if at_end { 0 } else { p.pos };
+                    let at_end = p.pos < 0.0 || p.pos >= p.len() as f64;
+                    let pos = if at_end { p.start_pos() } else { p.pos };
                     p.playing = p.sample.is_some();
                     p.pos = pos;
                 } else {
@@ -349,15 +446,17 @@ impl Samplers {
     }
 
     /// The samplers' next frame, mixed.
-    pub(crate) fn next(&mut self) -> [f32; 2] {
+    /// The samplers' next frame for the main mix, and what of it is cued in the headphones.
+    pub(crate) fn next(&mut self) -> ([f32; 2], [f32; 2]) {
         let mut sum = [0.0f32; 2];
+        let mut cue = [0.0f32; 2];
         while let Some(&(_, k)) = self.seq.hits().get(self.hit).filter(|h| h.0 <= self.frame) {
             self.players[crate::pad_seq::FIRST_SLOT + k].start();
             self.hit += 1;
         }
         self.frame += 1;
         if !self.active {
-            return sum;
+            return (sum, cue);
         }
         for p in &mut self.players {
             if !p.playing && p.tail.is_none() {
@@ -365,11 +464,13 @@ impl Samplers {
             }
             p.gain += (p.target - p.gain) * self.glide;
             let gain = p.gain;
+            let pfl = p.pfl.get_bool();
+            let mut out = [0.0f32; 2];
             if let Some((s, pos, left)) = &mut p.tail {
                 let g = gain * *left as f32 / FADE_FRAMES as f32;
                 let v = s.frame(*pos);
-                sum[0] += v[0] * g;
-                sum[1] += v[1] * g;
+                out[0] += v[0] * g;
+                out[1] += v[1] * g;
                 *pos += 1;
                 *left -= 1;
                 if *left == 0 {
@@ -378,27 +479,34 @@ impl Samplers {
                     }
                 }
             }
-            if !p.playing {
-                continue;
-            }
-            let Some(s) = &p.sample else {
-                p.playing = false;
-                continue;
-            };
-            if p.pos >= s.len() {
-                if p.looping() && !s.is_empty() {
-                    p.pos = 0;
-                } else {
-                    p.playing = false;
-                    continue;
+            if let Some(s) = p.sample.as_ref().filter(|_| p.playing) {
+                let len = s.len() as f64;
+                if p.pos < 0.0 || p.pos >= len {
+                    if p.looping() && len > 0.0 {
+                        p.pos = p.pos.rem_euclid(len);
+                    } else {
+                        p.playing = false;
+                    }
                 }
+                if p.playing {
+                    let (i, t) = (p.pos as usize, p.pos.fract() as f32);
+                    let (a, b) = (s.frame(i), s.frame(i + 1));
+                    out[0] += (a[0] + (b[0] - a[0]) * t) * gain;
+                    out[1] += (a[1] + (b[1] - a[1]) * t) * gain;
+                    p.pos += p.speed;
+                }
+            } else if p.playing && p.sample.is_none() {
+                p.playing = false;
             }
-            let v = s.frame(p.pos);
-            sum[0] += v[0] * gain;
-            sum[1] += v[1] * gain;
-            p.pos += 1;
+            p.peak = p.peak.max(out[0].abs()).max(out[1].abs());
+            sum[0] += out[0];
+            sum[1] += out[1];
+            if pfl {
+                cue[0] += out[0];
+                cue[1] += out[1];
+            }
         }
-        sum
+        (sum, cue)
     }
 
     /// Writes the controls after a buffer.
@@ -408,6 +516,18 @@ impl Samplers {
                 p.play.set_bool(false);
             }
             p.play_indicator.set_bool(p.playing);
+            // Written only on a change, as anything watching controls is told of every write.
+            let len = p.len().saturating_sub(1).max(1) as f64;
+            let at = (p.pos / len).clamp(0.0, 1.0);
+            if at != p.shown {
+                p.shown = at;
+                p.position.set(at);
+            }
+            let vu = p.peak.min(1.0) as f64;
+            if vu != p.vu.get() {
+                p.vu.set(vu);
+            }
+            p.peak = 0.0;
         }
     }
 }
@@ -528,7 +648,7 @@ mod tests {
     }
 
     fn run(s: &mut Samplers, frames: usize) -> f32 {
-        let loud = (0..frames).map(|_| s.next()[0].abs()).fold(0.0, f32::max);
+        let loud = (0..frames).map(|_| s.next().0[0].abs()).fold(0.0, f32::max);
         s.publish();
         loud
     }
@@ -635,11 +755,11 @@ mod tests {
         assert!(input.send(0, Some(Arc::new(Sample::from_audio(&tone, RATE)))));
         s.update();
         press(&reg, &mut s, 0, true);
-        assert!((s.next()[0] - 0.5).abs() < 0.01, "starts at its level");
+        assert!((s.next().0[0] - 0.5).abs() < 0.01, "starts at its level");
         run(&mut s, 100);
         reg.get("[Sampler1]", "pregain").unwrap().set(0.0);
         s.update();
-        let frames: Vec<f32> = (0..2_000).map(|_| s.next()[0]).collect();
+        let frames: Vec<f32> = (0..2_000).map(|_| s.next().0[0]).collect();
         let step = frames.windows(2).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
         assert!(step < 0.01, "no jump: {step}");
         assert!(frames[1_999].abs() < 1e-3, "down to silence");
@@ -650,7 +770,7 @@ mod tests {
         let (_, mut s, _) = samplers();
         s.update();
         assert!(!s.active);
-        assert_eq!(s.next(), [0.0; 2]);
+        assert_eq!(s.next().0, [0.0; 2]);
     }
 
     #[test]
@@ -665,7 +785,7 @@ mod tests {
         assert!(reg.get(&g, "track_loaded").unwrap().get_bool());
         assert!((reg.get(&g, "duration").unwrap().get() - 1.0).abs() < 0.01);
         press(&reg, &mut s, 9, true);
-        let v = s.next();
+        let v = s.next().0;
         assert!((v[0] - 0.5).abs() < 0.01 && (v[1] + 0.5).abs() < 0.01);
         assert!(input.send(9, None));
         s.update();
@@ -685,5 +805,42 @@ mod tests {
         let err = Sample::load(&path, RATE).err().unwrap();
         assert!(err.contains("longer than a minute"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cue_rate_reverse_and_position_play_as_a_deck_has_them() {
+        let (reg, mut s, _) = samplers();
+        let g = "[Sampler1]";
+        // Cued, a pad is heard in the headphones as well as the main mix.
+        reg.get(g, "pfl").unwrap().set(1.0);
+        press(&reg, &mut s, 0, true);
+        s.update();
+        let (main, cue) = s.next();
+        assert_eq!(main, cue);
+        // Reversed, it starts from the end; the position follows.
+        press(&reg, &mut s, 0, false);
+        reg.get(g, "reverse").unwrap().set(1.0);
+        reg.get(g, "cue_gotoandstop").unwrap().set(1.0);
+        s.update();
+        reg.get(g, "cue_gotoandstop").unwrap().set(0.0);
+        reg.get(g, "play").unwrap().set(1.0);
+        s.update();
+        run(&mut s, 100);
+        s.publish();
+        let at = reg.get(g, "playposition").unwrap().get();
+        assert!(at > 0.9 && at < 1.0, "{at}");
+        // A position set is a seek; CUE held from stopped plays and stops on release.
+        reg.get(g, "play").unwrap().set(0.0);
+        reg.get(g, "reverse").unwrap().set(0.0);
+        reg.get(g, "playposition").unwrap().set(0.5);
+        s.update();
+        reg.get(g, "cue_default").unwrap().set(1.0);
+        s.update();
+        assert!(playing(&reg, 0));
+        reg.get(g, "cue_default").unwrap().set(0.0);
+        s.update();
+        s.publish();
+        assert!(!playing(&reg, 0));
+        assert!(reg.get(g, "track_samples").unwrap().get() > 0.0);
     }
 }

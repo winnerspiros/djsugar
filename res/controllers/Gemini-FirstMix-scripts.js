@@ -79,11 +79,11 @@ firstmix.init = function (channel, control, value, status, group) {
     engine.softTakeover("[Master]","headMix",true);
     engine.softTakeover("[Channel1]","pregain",true);
     engine.softTakeover("[Channel1]","filterHigh",true);
-    engine.softTakeover("[Channel1]","filterMed",true);
+    engine.softTakeover("[Channel1]","filterMid",true);
     engine.softTakeover("[Channel1]","filterLow",true);
     engine.softTakeover("[Channel2]","pregain",true);
     engine.softTakeover("[Channel2]","filterHigh",true);
-    engine.softTakeover("[Channel2]","filterMed",true);
+    engine.softTakeover("[Channel2]","filterMid",true);
     engine.softTakeover("[Channel2]","filterLow",true);
 }
 

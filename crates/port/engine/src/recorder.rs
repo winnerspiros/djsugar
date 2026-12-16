@@ -2,6 +2,7 @@
 //! before they reach 4 GB. A logger thread writes `<name>.controls.jsonl`: one line per control change (`[Channel1],volume` and so on), stamped with the time in the recording, plus a line for each track loaded on a deck, and `pos` lines with each loaded deck's place in its track: one a second, and one whenever the deck jumps (a hot cue, a seek on the waveform, a loop going round). That is enough to
 //! rebuild the set later, e.g. as a music-production project. When the recording stops it also writes `<name>.cue`, listing each track from the moment it became audible, and `<name>.tracklist.txt`, the same as `0:00 Artist - Title` lines. The controls: `[Recording],toggle_recording` starts and stops, `[Recording],status` is 0 (off) or 2 (recording). `[Recording],duration` counts the seconds recorded.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -742,18 +743,19 @@ struct Watched {
     version: u32,
 }
 
-fn watched(registry: &ControlRegistry, known: &mut Vec<Watched>) -> Vec<usize> {
+fn watched(registry: &ControlRegistry, known: &mut Vec<Watched>, seen: &mut HashSet<String>) -> Vec<usize> {
     let mut added = Vec::new();
     let keys = registry.keys();
-    if keys.len() == known.len() {
+    // Every key looked at, logged or not, so a rescan only visits new ones.
+    if keys.len() == seen.len() {
         return added;
     }
     for key in keys {
-        if key.group == "[Recording]" || NOT_LOGGED.contains(&key.item.as_str()) {
+        let name = key.to_string();
+        if !seen.insert(name.clone()) {
             continue;
         }
-        let name = key.to_string();
-        if known.iter().any(|w| w.name == name) {
+        if key.group == "[Recording]" || NOT_LOGGED.contains(&key.item.as_str()) {
             continue;
         }
         let Some(handle) = registry.get(&key.group, &key.item) else {
@@ -817,7 +819,8 @@ fn log_controls(
         }),
     );
     let mut known = Vec::new();
-    watched(&registry, &mut known);
+    let mut seen = HashSet::new();
+    watched(&registry, &mut known, &mut seen);
     let snapshot: serde_json::Map<String, Value> =
         known.iter().map(|w| (w.name.clone(), json!(w.handle.get()))).collect();
     line(&mut out, json!({ "t": 0.0, "snapshot": snapshot }));
@@ -866,7 +869,7 @@ fn log_controls(
         }
         if last_rescan.elapsed() >= Duration::from_secs(1) {
             last_rescan = Instant::now();
-            for i in watched(&registry, &mut known) {
+            for i in watched(&registry, &mut known, &mut seen) {
                 let w = &known[i];
                 line(&mut out, json!({ "t": t, "c": w.name, "v": w.handle.get() }));
             }

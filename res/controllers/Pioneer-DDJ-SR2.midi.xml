@@ -2290,7 +2290,7 @@
             </control>
             <control>
                 <group>[Library]</group>
-                <key>DDJSR2.browser.loadPrepareButtonShifted</key>
+                <key>DDJSR2.browser.loadPrepareButtonShifted.input</key>
                 <description>AutoDJ Add to top</description>
 				<status>0x96</status>
 				<midino>0x68</midino>
