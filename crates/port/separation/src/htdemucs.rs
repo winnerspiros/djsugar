@@ -142,18 +142,30 @@ fn weight(i: usize) -> f32 {
     }
 }
 
-/// The stems of one piece of a track (zero-padded to `seg`), in [`crate::spleeter::STEMS`] order, `n` frames.
-fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2], seg: usize) -> Option<Vec<[Vec<f32>; 2]>> {
+/// One piece ready for the network: its frames (silence before frame 0 counted in `skip`), the mix laid out
+/// channel after channel, zero-padded to [`SEGMENT`], and its spectrum.
+struct Prepared {
+    p: usize,
+    skip: usize,
+    channels: [Vec<f32>; 2],
+    mix: Vec<f32>,
+    spectrum: Vec<f32>,
+}
+
+fn prepare(tf: &Transform, p: usize, skip: usize, channels: [Vec<f32>; 2]) -> Prepared {
     let n = channels[0].len();
-    let mut mix = vec![0.0; 2 * seg];
-    mix[..n].copy_from_slice(channels[0]);
-    mix[seg..seg + n].copy_from_slice(channels[1]);
-    let spectrum = tf.spectrum([&mix[..seg], &mix[seg..]]);
-    let (spec, wave) = net.run(&mix, &spectrum)?;
-    if spec.len() != 16 * BINS * Transform::steps(seg) || wave.len() != 8 * seg {
-        return None;
-    }
-    let mut stems = tf.stems(&spec, &wave, seg);
+    let mut mix = vec![0.0; 2 * SEGMENT];
+    mix[..n].copy_from_slice(&channels[0]);
+    mix[SEGMENT..SEGMENT + n].copy_from_slice(&channels[1]);
+    let spectrum = tf.spectrum([&mix[..SEGMENT], &mix[SEGMENT..]]);
+    Prepared { p, skip, channels, mix, spectrum }
+}
+
+/// A piece's stems from the network's two outputs, in [`crate::spleeter::STEMS`] order, its silence before frame 0
+/// dropped.
+fn finish(tf: &Transform, channels: &[Vec<f32>; 2], skip: usize, spec: &[f32], wave: &[f32]) -> Vec<[Vec<f32>; 2]> {
+    let n = channels[0].len();
+    let mut stems = tf.stems(spec, wave, SEGMENT);
     // "Other" is what the rest leave: the stems add up to the mix exactly, its highs above the model's included.
     for c in 0..2 {
         for i in 0..n {
@@ -161,16 +173,15 @@ fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2], seg: usize) 
         }
     }
     // Ours are drums, bass, other, vocals; Spleeter's order puts vocals first.
-    Some(
-        [3, 0, 1, 2]
-            .map(|s| {
-                std::mem::take(&mut stems[s]).map(|mut c| {
-                    c.truncate(n);
-                    c
-                })
+    [3, 0, 1, 2]
+        .map(|s| {
+            std::mem::take(&mut stems[s]).map(|mut c| {
+                c.truncate(n);
+                c.drain(..skip);
+                c
             })
-            .into(),
-    )
+        })
+        .into()
 }
 
 /// Separates a 44.1 kHz stereo track (`len` frames, got by `read(start, end)`) in pieces from frame `from`: that one,
@@ -179,7 +190,7 @@ fn piece(net: &impl Network, tf: &Transform, channels: [&[f32]; 2], seg: usize) 
 pub fn separate_in_chunks(
     net: &impl Network,
     len: usize,
-    read: impl Fn(usize, usize) -> [Vec<f32>; 2],
+    read: impl Fn(usize, usize) -> [Vec<f32>; 2] + Sync,
     from: usize,
     chunk: usize,
     lead: usize,
@@ -211,19 +222,9 @@ pub fn separate_in_chunks(
         .chain(here.checked_sub(1))
         .chain(here + 1..pieces)
         .chain((0..here.saturating_sub(1)).rev());
-    for p in order {
-        let (s, e) = span(p);
-        let [l, r] = read(s, e);
-        // A piece reaching before frame 0 has silence there.
-        let skip = (-start(p)).max(0) as usize;
-        let pad = |x: Vec<f32>| if skip == 0 { x } else { std::iter::repeat_n(0.0, skip).chain(x).collect() };
-        let (l, r) = (pad(l), pad(r));
-        let Some(mut stems) = piece(net, &tf, [&l, &r], SEGMENT) else { return false };
-        for stem in &mut stems {
-            for c in stem.iter_mut() {
-                c.drain(..skip);
-            }
-        }
+    let steps = Transform::steps(SEGMENT);
+    // A piece's stems laid in, and every chunk they complete handed over.
+    let mut take = |p: usize, stems: Vec<[Vec<f32>; 2]>| -> bool {
         local[p] = Some(stems);
         finished[p] = true;
         for (k, sent) in sent.iter_mut().enumerate() {
@@ -268,8 +269,48 @@ pub fn separate_in_chunks(
                 *l = None;
             }
         }
-    }
-    true
+        true
+    };
+    // The NPU runs one piece while one thread readies the next and another brings the last back to sound.
+    std::thread::scope(|scope| {
+        let (to_net, prepared) = std::sync::mpsc::sync_channel::<Prepared>(1);
+        let (to_back, ran) = std::sync::mpsc::sync_channel::<(Prepared, Vec<f32>, Vec<f32>)>(1);
+        let (to_take, back) = std::sync::mpsc::sync_channel::<(usize, Vec<[Vec<f32>; 2]>)>(pieces);
+        let (tf, read) = (&tf, &read);
+        scope.spawn(move || {
+            for p in order {
+                let (s, e) = span(p);
+                let [l, r] = read(s, e);
+                // A piece reaching before frame 0 has silence there.
+                let skip = (-start(p)).max(0) as usize;
+                let pad = |x: Vec<f32>| if skip == 0 { x } else { std::iter::repeat_n(0.0, skip).chain(x).collect() };
+                if to_net.send(prepare(tf, p, skip, [pad(l), pad(r)])).is_err() {
+                    return;
+                }
+            }
+        });
+        scope.spawn(move || {
+            for (x, spec, wave) in ran {
+                let stems = finish(tf, &x.channels, x.skip, &spec, &wave);
+                if to_take.send((x.p, stems)).is_err() {
+                    return;
+                }
+            }
+        });
+        for x in prepared {
+            let Some((spec, wave)) = net.run(&x.mix, &x.spectrum) else { return false };
+            if spec.len() != 16 * BINS * steps || wave.len() != 8 * SEGMENT || to_back.send((x, spec, wave)).is_err() {
+                return false;
+            }
+            while let Ok((p, stems)) = back.try_recv() {
+                if !take(p, stems) {
+                    return false;
+                }
+            }
+        }
+        drop(to_back);
+        back.iter().all(|(p, stems)| take(p, stems))
+    })
 }
 
 #[cfg(test)]

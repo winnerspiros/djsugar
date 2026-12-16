@@ -273,7 +273,7 @@ fn at_rate(
     rate: u32,
     from: usize,
     mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
-    model: impl FnOnce(usize, &dyn Fn(usize, usize) -> [Vec<f32>; 2], usize, usize, Ready<'_>) -> bool,
+    model: impl FnOnce(usize, &(dyn Fn(usize, usize) -> [Vec<f32>; 2] + Sync), usize, usize, Ready<'_>) -> bool,
 ) -> bool {
     // The model's stems come in slices this long, so a chunk of ours waits on no more pieces than it is under.
     const FINE: usize = 4096;
