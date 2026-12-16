@@ -5365,7 +5365,7 @@ impl State {
                 #[cfg(target_os = "android")]
                 if next.is_some() && !crate::android::mic() {
                     self.status = Some("Allow the microphone, then pick it again".into());
-                    return true;
+                    return;
                 }
                 crate::settings::set_mic_device(next.as_deref());
                 if let Some(c) = &self.control {

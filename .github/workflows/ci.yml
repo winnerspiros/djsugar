@@ -108,7 +108,10 @@ jobs:
             pkg: windows
           - os: macos-latest
             pkg: macos
+            # GitHub's Apple runners are often not handed out at all; iOS covers the Apple build meanwhile.
+            spare: true
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.spare == true }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7

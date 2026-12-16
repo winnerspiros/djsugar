@@ -103,6 +103,37 @@ class OneGroupNorm(torch.nn.Module):
         return y * self.g.weight.view(sh) + self.g.bias.view(sh)
 
 
+class TiledConv1d(torch.nn.Module):
+    """A Conv1d run on pieces of its output, each from exactly the input it reads: same numbers, but no one op so
+    long it needs more than the HTP's 8 MB of TCM (tencoder.0 at 3.9 s asked 10.5 MB)."""
+
+    def __init__(self, c, tile):
+        super().__init__()
+        self.c, self.tile = c, tile
+
+    def forward(self, x):
+        c = self.c
+        (p,), (s,), (d,), (k,) = c.padding, c.stride, c.dilation, c.kernel_size
+        x = torch.nn.functional.pad(x, (p, p))
+        n = (x.shape[-1] - d * (k - 1) - 1) // s + 1
+        if n <= self.tile:
+            return torch.nn.functional.conv1d(x, c.weight, c.bias, s, 0, d, c.groups)
+        outs = []
+        for a in range(0, n, self.tile):
+            b = min(n, a + self.tile)
+            piece = x[..., a * s:(b - 1) * s + d * (k - 1) + 1]
+            outs.append(torch.nn.functional.conv1d(piece, c.weight, c.bias, s, 0, d, c.groups))
+        return torch.cat(outs, -1)
+
+
+def tile_convs(mod, tile):
+    for k, c in mod.named_children():
+        if type(c) is torch.nn.Conv1d and isinstance(c.padding, tuple):
+            setattr(mod, k, TiledConv1d(c, tile))
+        else:
+            tile_convs(c, tile)
+
+
 def swap_group_norms(mod):
     for k, c in mod.named_children():
         if type(c) is torch.nn.GroupNorm and c.num_groups == 1:
@@ -132,6 +163,9 @@ def pieces(song, n):
 model = get_model("htdemucs").models[0].eval()
 model.use_train_segment = False  # 2.6 s as is, not padded to the 7.8 s it trained on
 swap_group_norms(model)
+# Only the time branch's convs run over the whole piece; 16384 output samples each at most.
+tile_convs(model.tencoder, int(os.environ.get("TILE", 16384)))
+tile_convs(model.tdecoder, int(os.environ.get("TILE", 16384)))
 core = Core(model).eval()
 mixes = [p for s in SONGS for p in pieces(s, 8)]
 inputs = [(mx, spec(model, mx)) for mx in mixes]
