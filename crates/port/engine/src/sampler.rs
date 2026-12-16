@@ -28,20 +28,28 @@ pub const ON_OFF: u8 = 2;
 pub const LOOP: u8 = 3;
 
 /// Deck switches mappings set on a sample slot, kept as state only.
-const DECK_ONLY: [&str; 12] = [
+const DECK_ONLY: [&str; 14] = [
     "beatsync",
     "sync_enabled",
     "sync_mode",
     "keylock",
     "quantize",
     "slip_enabled",
-    "loop_enabled",
+    "filterLowKill",
+    "filterMidKill",
+    "filterHighKill",
     "loop_in",
     "loop_out",
     "reloop_exit",
     "beat_active",
     "track_color",
 ];
+
+/// Deck buttons with nothing to do on a sample, which has no beat grid or waveform view.
+const DECK_ONLY_PUSH: [&str; 2] = ["beats_translate_earlier", "beats_translate_later"];
+
+/// Hot cues on each sample slot.
+pub const SAMPLE_HOTCUES: usize = 8;
 
 /// Frames over which a cut-off sample fades out, so it doesn't click.
 const FADE_FRAMES: usize = 96;
@@ -197,6 +205,119 @@ struct Player {
     gain: f32,
     /// The level the controls ask for, read once per buffer.
     target: f32,
+    moves: Moves,
+}
+
+/// A hot cue on a sample slot: where it is (negative when unset), and its buttons.
+struct SampleCue {
+    at: f64,
+    /// activate, gotoandplay, goto, gotoandstop, set, clear, cueloop.
+    buttons: [ControlHandle; 7],
+    edges: [Edge; 7],
+    status: ControlHandle,
+    position: ControlHandle,
+}
+
+/// A slot's hot cues, loop, jumps and temporary speed change, as a deck's.
+struct Moves {
+    cues: Vec<SampleCue>,
+    /// The loop, in frames, and whether it plays.
+    loop_start: ControlHandle,
+    loop_end: ControlHandle,
+    looping: ControlHandle,
+    size: ControlHandle,
+    /// beatloop_activate, beatloop_toggle, loop_double, loop_halve, reloop_toggle, loop_remove,
+    /// beatjump_forward, beatjump_backward, beatjump_size_double, beatjump_size_halve.
+    pushes: [ControlHandle; 10],
+    edges: [Edge; 10],
+    /// beatloop_N_activate and _toggle per size, and _enabled, lit while that loop plays.
+    sized: Vec<([ControlHandle; 2], [Edge; 2], ControlHandle)>,
+    jump: ControlHandle,
+    temp: [ControlHandle; 2],
+    bpm: ControlHandle,
+}
+
+impl Moves {
+    fn new(reg: &ControlRegistry, g: &str) -> Moves {
+        for k in DECK_ONLY_PUSH {
+            reg.push(g, k);
+        }
+        reg.create(g, "key", 0.0, 0.0, 24.0, Behavior::Free);
+        reg.create(g, "waveform_zoom", 3.0, 1.0, 10.0, Behavior::Free);
+        let cues = (1..=SAMPLE_HOTCUES)
+            .map(|n| {
+                let k = |s: &str| format!("hotcue_{n}_{s}");
+                crate::controls::alias(reg, g, &k("enabled"), g, &k("status"));
+                crate::controls::alias(reg, g, &k("gotoandloop"), g, &k("cueloop"));
+                SampleCue {
+                    at: -1.0,
+                    buttons: ["activate", "gotoandplay", "goto", "gotoandstop", "set", "clear", "cueloop"]
+                        .map(|s| reg.push(g, &k(s))),
+                    edges: Default::default(),
+                    status: reg.indicator(g, &k("status"), 2.0),
+                    position: reg.indicator(g, &k("position"), f64::MAX),
+                }
+            })
+            .collect();
+        let sized = crate::controls::BEATLOOP_SIZES
+            .iter()
+            .map(|s| {
+                let k = |e: &str| format!("beatloop_{s}_{e}");
+                (
+                    [reg.push(g, &k("activate")), reg.push(g, &k("toggle"))],
+                    Default::default(),
+                    reg.indicator(g, &k("enabled"), 1.0),
+                )
+            })
+            .collect();
+        Moves {
+            cues,
+            loop_start: reg.create(g, "loop_start_position", -1.0, -1.0, f64::MAX, Behavior::Free),
+            loop_end: reg.create(g, "loop_end_position", -1.0, -1.0, f64::MAX, Behavior::Free),
+            looping: reg.toggle(g, "loop_enabled"),
+            size: reg.create(g, "beatloop_size", 4.0, 0.03125, 512.0, Behavior::Free),
+            pushes: [
+                "beatloop_activate",
+                "beatloop_toggle",
+                "loop_double",
+                "loop_halve",
+                "reloop_toggle",
+                "loop_remove",
+                "beatjump_forward",
+                "beatjump_backward",
+                "beatjump_size_double",
+                "beatjump_size_halve",
+            ]
+            .map(|k| reg.push(g, k)),
+            edges: Default::default(),
+            sized,
+            jump: reg.create(g, "beatjump_size", 4.0, 0.03125, 512.0, Behavior::Free),
+            temp: [reg.push(g, "rate_temp_up"), reg.push(g, "rate_temp_down")],
+            bpm: reg.create(g, "bpm", 0.0, 0.0, 512.0, Behavior::Free),
+        }
+    }
+
+    /// Frames in a beat: from the slot's tempo when it has one, else the sample is taken as one bar.
+    fn beat(&self, len: usize, rate: f64) -> f64 {
+        let bpm = self.bpm.get();
+        if bpm > 0.0 {
+            60.0 / bpm * rate
+        } else {
+            len as f64 / 4.0
+        }
+    }
+
+    /// The loop playing, in frames, if one is.
+    fn region(&self) -> Option<(f64, f64)> {
+        let (s, e) = (self.loop_start.get(), self.loop_end.get());
+        (self.looping.get_bool() && s >= 0.0 && e > s).then_some((s, e))
+    }
+
+    fn set_loop(&self, start: f64, end: f64) {
+        self.loop_start.set(start);
+        self.loop_end.set(end);
+        self.looping.set_bool(true);
+    }
 }
 
 impl Player {
@@ -231,10 +352,124 @@ impl Player {
         self.cut();
         self.playing = self.sample.is_some();
     }
+
+    /// Plays from `at`, or moves there and stops.
+    fn jump_to(&mut self, at: f64, play: bool) {
+        if play {
+            self.start();
+        } else {
+            self.cut();
+        }
+        self.pos = at.clamp(0.0, self.len().saturating_sub(1) as f64);
+        // So the play switch, read after, agrees.
+        self.play.set_bool(self.playing);
+    }
+
+    /// Hot cues, loops and jumps, before a buffer.
+    fn moves_update(&mut self, rate: f64) {
+        let len = self.len();
+        let beat = self.moves.beat(len, rate);
+        for c in 0..self.moves.cues.len() {
+            let cue = &mut self.moves.cues[c];
+            let mut hit = [false; 7];
+            for (k, h) in hit.iter_mut().enumerate() {
+                *h = cue.edges[k].pressed(&cue.buttons[k]);
+            }
+            let at = cue.at;
+            let [activate, play, goto, stop, set, clear, cueloop] = hit;
+            if clear {
+                self.moves.cues[c].at = -1.0;
+            } else if set || (activate && at < 0.0) {
+                self.moves.cues[c].at = self.pos;
+            } else if at >= 0.0 && (activate || play) {
+                self.jump_to(at, true);
+            } else if at >= 0.0 && (goto || stop) {
+                let playing = self.playing && goto;
+                self.jump_to(at, playing);
+            } else if at >= 0.0 && cueloop {
+                self.moves.set_loop(at, at + beat * self.moves.size.get());
+                self.jump_to(at, true);
+            }
+            let cue = &self.moves.cues[c];
+            let status = if cue.at < 0.0 { 0.0 } else { 1.0 };
+            if cue.status.get() != status {
+                cue.status.set(status);
+                cue.position.set(if cue.at < 0.0 { -1.0 } else { cue.at * 2.0 });
+            }
+        }
+        let m = &mut self.moves;
+        let mut hit = [false; 10];
+        for (k, h) in hit.iter_mut().enumerate() {
+            *h = m.edges[k].pressed(&m.pushes[k]);
+        }
+        let [activate, toggle, double, halve, reloop, remove, fwd, back, jdouble, jhalve] = hit;
+        let mut sized = None;
+        for (n, (b, e, _)) in m.sized.iter_mut().enumerate() {
+            let size = crate::controls::BEATLOOP_SIZES[n];
+            if e[0].pressed(&b[0]) {
+                sized = Some((size, false));
+            }
+            if e[1].pressed(&b[1]) {
+                sized = Some((size, true));
+            }
+        }
+        let playing_size = m.region().map(|(a, b)| (b - a) / beat);
+        let wanted = match sized {
+            Some((size, true)) if playing_size.is_some_and(|s| (s - size).abs() < 1e-6) => {
+                m.looping.set_bool(false);
+                None
+            }
+            Some((size, _)) => {
+                m.size.set(size);
+                Some(m.size.get())
+            }
+            None if toggle && m.region().is_some() => {
+                m.looping.set_bool(false);
+                None
+            }
+            None => (activate || toggle).then(|| m.size.get()),
+        };
+        if let Some(size) = wanted {
+            let start = self.pos.min(len.saturating_sub(1) as f64);
+            m.set_loop(start, start + beat * size);
+        }
+        if double || halve {
+            let f = if double { 2.0 } else { 0.5 };
+            m.size.set((m.size.get() * f).clamp(0.03125, 512.0));
+            if let Some((a, b)) = m.region() {
+                m.loop_end.set(a + (b - a) * f);
+            }
+        }
+        if reloop {
+            let (a, b) = (m.loop_start.get(), m.loop_end.get());
+            m.looping.set_bool(!m.looping.get_bool() && a >= 0.0 && b > a);
+        }
+        if remove {
+            m.looping.set_bool(false);
+            m.loop_start.set(-1.0);
+            m.loop_end.set(-1.0);
+        }
+        if jdouble || jhalve {
+            let f = if jdouble { 2.0 } else { 0.5 };
+            m.jump.set((m.jump.get() * f).clamp(0.03125, 512.0));
+        }
+        let size = m.region().map(|(a, b)| (b - a) / beat);
+        for (n, (_, _, lit)) in m.sized.iter().enumerate() {
+            let on = size.is_some_and(|s| (s - crate::controls::BEATLOOP_SIZES[n]).abs() < 1e-6);
+            if lit.get_bool() != on {
+                lit.set_bool(on);
+            }
+        }
+        if fwd || back {
+            let by = beat * m.jump.get() * if fwd { 1.0 } else { -1.0 };
+            self.pos = (self.pos + by).clamp(0.0, len.saturating_sub(1) as f64);
+        }
+    }
 }
 
 pub(crate) struct Samplers {
     players: Vec<Player>,
+    rate: f64,
     /// How far a level glides towards its target each frame.
     glide: f32,
     /// Whether any player is sounding (playing or fading), so a buffer
@@ -276,9 +511,7 @@ impl Samplers {
                 for k in DECK_ONLY {
                     reg.toggle(g, k);
                 }
-                for k in ["bpm", "file_bpm", "beatloop_size"] {
-                    reg.create(g, k, 0.0, 0.0, 512.0, Behavior::Free);
-                }
+                reg.create(g, "file_bpm", 0.0, 0.0, 512.0, Behavior::Free);
                 reg.create(g, "orientation", 1.0, 0.0, 2.0, Behavior::Free);
                 Player {
                     sample,
@@ -327,6 +560,7 @@ impl Samplers {
                     peak: 0.0,
                     gain: 1.0,
                     target: 1.0,
+                    moves: Moves::new(reg, g),
                 }
             })
             .collect();
@@ -335,6 +569,7 @@ impl Samplers {
         (
             Self {
                 players,
+                rate: sample_rate,
                 // About 5 ms to settle.
                 glide: (1.0 / (0.005 * sample_rate)).min(1.0) as f32,
                 active: false,
@@ -393,7 +628,9 @@ impl Samplers {
             }
             let dir = if p.reverse.get_bool() { -1.0 } else { 1.0 };
             let seek = 3.0 * (p.fwd.get_bool() as i8 - p.back.get_bool() as i8) as f64;
-            p.speed = dir * (1.0 + 0.08 * p.rate.get()) + seek;
+            let temp = 0.04 * (p.moves.temp[0].get_bool() as i8 - p.moves.temp[1].get_bool() as i8) as f64;
+            p.speed = dir * (1.0 + 0.08 * p.rate.get() + temp) + seek;
+            p.moves_update(self.rate);
             if p.stop_edge.pressed(&p.stop) {
                 p.cut();
             } else if pressed {
@@ -505,6 +742,12 @@ impl Samplers {
                     out[0] += (a[0] + (b[0] - a[0]) * t) * gain;
                     out[1] += (a[1] + (b[1] - a[1]) * t) * gain;
                     p.pos += p.speed;
+                    if let Some((a, b)) = p.moves.region() {
+                        let span = b.min(len) - a;
+                        if span > 0.0 && (p.pos >= a + span || (p.speed < 0.0 && p.pos < a)) {
+                            p.pos = a + (p.pos - a).rem_euclid(span);
+                        }
+                    }
                 }
             } else if p.playing && p.sample.is_none() {
                 p.playing = false;
@@ -684,6 +927,47 @@ mod tests {
         s.set_sends(0);
         let (dry, send, _) = s.next();
         assert!(dry != [0.0; 2] && send == [0.0; 2], "{dry:?} {send:?}");
+    }
+
+    #[test]
+    fn hot_cues_loops_and_jumps_on_a_sample_slot() {
+        let (reg, mut s, _) = samplers();
+        let c = |k: &str| reg.get(&sampler_group(0), k).unwrap();
+        let tap = |s: &mut Samplers, k: &str| {
+            c(k).set_bool(true);
+            s.update();
+            c(k).set_bool(false);
+            s.update();
+        };
+        let len = s.players[0].len() as f64;
+        // Hot cue 1 is set where the slot stands, then plays from there.
+        s.players[0].pos = 100.0;
+        tap(&mut s, "hotcue_1_activate");
+        assert_eq!(c("hotcue_1_enabled").get(), 1.0);
+        s.players[0].pos = 0.0;
+        tap(&mut s, "hotcue_1_activate");
+        assert!(s.players[0].playing && s.players[0].pos == 100.0);
+        tap(&mut s, "hotcue_1_clear");
+        assert_eq!(c("hotcue_1_status").get(), 0.0);
+        // A one-beat loop (the sample is a bar) keeps the head inside it.
+        tap(&mut s, "beatloop_1_activate");
+        assert!(c("beatloop_1_enabled").get_bool() && c("loop_enabled").get_bool());
+        let (a, b) = (c("loop_start_position").get(), c("loop_end_position").get());
+        assert!((b - a - len / 4.0).abs() < 1.0, "{a} {b}");
+        run(&mut s, (len / 2.0) as usize);
+        assert!(
+            s.players[0].pos >= a && s.players[0].pos < b && s.players[0].playing,
+            "{a} {b} {} {}",
+            s.players[0].pos,
+            s.players[0].playing
+        );
+        tap(&mut s, "loop_halve");
+        assert!(c("beatloop_0.5_enabled").get_bool());
+        tap(&mut s, "beatloop_0.5_toggle");
+        assert!(!c("loop_enabled").get_bool());
+        let at = s.players[0].pos;
+        tap(&mut s, "beatjump_backward");
+        assert!(s.players[0].pos < at);
     }
 
     #[test]
