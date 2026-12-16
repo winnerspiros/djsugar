@@ -275,6 +275,7 @@ struct Deck {
     eject_edge: Edge,
     sync_edge: Edge,
     sync_tempo_edge: Edge,
+    align_edge: Edge,
     was_synced: bool,
     /// Followed a synced leader last buffer.
     following: bool,
@@ -835,6 +836,12 @@ impl Deck {
             let now = self.seconds();
             match action {
                 Action::BeatLoop(n) if enabled && (size - n).abs() < 1e-9 => self.c.loop_enabled.set_bool(false),
+                Action::BeatLoop(n) if !enabled && self.c.loop_anchor.get() >= 0.5 => {
+                    self.c.beatloop_size.set(n);
+                    self.loop_end = snap(now, true);
+                    self.loop_start = self.loop_end + beats_from(self.loop_end, -n);
+                    self.c.loop_enabled.set_bool(true);
+                }
                 Action::BeatLoop(n) => {
                     if !enabled {
                         self.loop_start = snap(now, true);
@@ -844,6 +851,12 @@ impl Deck {
                     self.c.loop_enabled.set_bool(true);
                 }
                 Action::BeatLoopToggle if enabled => self.c.loop_enabled.set_bool(false),
+                // loop_anchor 1: the loop ends here and reaches back.
+                Action::BeatLoopToggle if self.c.loop_anchor.get() >= 0.5 => {
+                    self.loop_end = snap(now, true);
+                    self.loop_start = self.loop_end + beats_from(self.loop_end, -size);
+                    self.c.loop_enabled.set_bool(true);
+                }
                 Action::BeatLoopToggle => {
                     self.loop_start = snap(now, true);
                     self.loop_end = self.loop_start + beats_from(self.loop_start, size);
@@ -1075,6 +1088,7 @@ impl Deck {
         let beat = track.beat_at(now);
         self.c.beat_closest.set(track.seconds_at(beat.round()).max(0.0) * samples);
         self.c.beat_next.set(track.seconds_at((beat + 1e-6).floor() + 1.0).max(0.0) * samples);
+        self.c.beat_prev.set(track.seconds_at((beat + 1e-6).floor()).max(0.0) * samples);
         let asked = self.c.sync_mode.get();
         if asked != self.sync_mode_seen {
             self.c.sync_enabled.set_bool(asked >= 1.0);
@@ -2053,6 +2067,7 @@ impl Engine {
             eject_edge: Edge::default(),
             sync_edge: Edge::default(),
             sync_tempo_edge: Edge::default(),
+            align_edge: Edge::default(),
             was_synced: false,
             following: false,
             sync_speed: None,
@@ -2775,6 +2790,7 @@ impl Engine {
             let was_following = std::mem::replace(&mut d.following, following);
             let once = d.sync_edge.pressed(&d.c.beatsync);
             let tempo_once = d.sync_tempo_edge.pressed(&d.c.beatsync_tempo);
+            let align = d.align_edge.pressed(&d.c.beats_align);
             // Set again below while following.
             d.sync_speed = None;
             d.sync_bend = 0.0;
@@ -2803,6 +2819,13 @@ impl Engine {
             };
             if mine.bpm <= 0.0 || leader.bpm <= 0.0 {
                 continue;
+            }
+            if align {
+                // Moving the grid later lowers the beat here by as much.
+                let d = &mut self.decks[i];
+                let now = d.seconds();
+                let off = phase_error(mine.beat_at(now), leader.beat);
+                d.grid_edit = Some((GridEdit::Shift(off * 60.0 / mine.bpm_at(now)), now));
             }
             if tempo_once && !following {
                 let d = &self.decks[i];
@@ -3310,6 +3333,10 @@ impl Engine {
         // Positions published below are where the decks are at the end of
         // this buffer, which starts playing after the current one.
         let buffer_end = Instant::now() + Duration::from_secs_f64(dt);
+        let latency = dt * 1000.0;
+        if self.master.output_latency.get() != latency {
+            self.master.output_latency.set(latency);
+        }
         self.apply_commands();
         self.eject();
         self.live_inputs();
@@ -6324,6 +6351,68 @@ mod tests {
         assert_eq!(edits.len(), 1);
         assert_eq!((edits[0].0, edits[0].1), (0, GridEdit::AddSection));
         assert!((edits[0].2 - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn mapping_controls_beat_prev_loop_anchor_and_match_alignment() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 20.0));
+        load(&mut input, 1, short_track(120.0, 20.0));
+        run(&mut engine, 0.02);
+        let ctl = |g: &str, k: &str| reg.get(g, k).unwrap();
+        let press = |g: &str, k: &str| {
+            ctl(g, k).set_bool(true);
+            ctl(g, k).set_bool(false);
+        };
+        assert!((ctl("[Channel1]", "visual_bpm").get() - 120.0).abs() < 0.01);
+        assert!(ctl("[App]", "output_latency_ms").get() > 0.0);
+        for (g, k) in [
+            ("[InternalClock]", "bpm"),
+            ("[Microphone2]", "talkover"),
+            ("[Microphone2]", "vu_meter"),
+            ("[Master]", "talkoverDucking"),
+            ("[Shoutcast]", "status"),
+            ("[Tab]", "library"),
+            ("[Channel1]", "vinylcontrol_cueing"),
+            ("[Channel1]", "keyboard_16_activate"),
+        ] {
+            assert!(reg.get(g, k).is_some(), "{g},{k}");
+        }
+        // Beats fall at 0.1 s and every 0.5 s on: at 1.3 s the last was at 1.1 s.
+        ctl("[Channel1]", "playposition").set(1.3 / 20.0);
+        run(&mut engine, 0.02);
+        let samples = engine.decks[0].source_rate() * 2.0;
+        let prev = ctl("[Channel1]", "beat_prev").get() / samples;
+        assert!((prev - 1.1).abs() < 0.01, "{prev}");
+        // loop_anchor 1: the loop ends here, reaching back.
+        ctl("[Channel1]", "quantize").set_bool(false);
+        ctl("[Channel1]", "loop_anchor").set(1.0);
+        let now = engine.decks[0].seconds();
+        press("[Channel1]", "beatloop_2_activate");
+        run(&mut engine, 0.01);
+        let end = engine.decks[0].loop_end;
+        assert!((end - now).abs() < 0.03, "{end} {now}");
+        assert!((end - engine.decks[0].loop_start - 1.0).abs() < 1e-6);
+        ctl("[Channel1]", "loop_enabled").set_bool(false);
+        // Deck 2 playing a quarter beat off deck 1's beat: matching
+        // alignment shifts deck 1's grid by that quarter beat.
+        ctl("[Channel1]", "playposition").set(1.0 / 20.0);
+        ctl("[Channel2]", "playposition").set(1.125 / 20.0);
+        ctl("[Channel2]", "play").set_bool(true);
+        run(&mut engine, 0.01);
+        input.collect_garbage();
+        press("[Channel1]", "beats_translate_match_alignment");
+        run(&mut engine, 0.01);
+        let edits: Vec<_> = input
+            .collect_garbage()
+            .into_iter()
+            .filter_map(|r| match r {
+                Returned::GridEdit { deck: 0, edit: GridEdit::Shift(by), .. } => Some(by),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits.len(), 1);
+        assert!((edits[0] + 0.135).abs() < 0.04, "{}", edits[0]);
     }
 
     #[test]

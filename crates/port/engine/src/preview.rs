@@ -6,9 +6,14 @@ use std::sync::Arc;
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
+use crate::controls::Edge;
 use crate::track::Audio;
 
 pub const PREVIEW_GROUP: &str = "[PreviewDeck1]";
+/// Beat jumps the player has buttons for; it has no beat grid, so a beat is
+/// taken as half a second (120 BPM).
+const JUMPS: [f64; 2] = [1.0, 4.0];
+const BEAT_SECONDS: f64 = 0.5;
 
 /// The other side of the player's queues, for [`crate::AudioEngine::preview`].
 pub(crate) struct PreviewInput {
@@ -38,6 +43,10 @@ pub(crate) struct Preview {
     loaded: ControlHandle,
     volume: ControlHandle,
     stop: ControlHandle,
+    pregain: ControlHandle,
+    eject: (ControlHandle, Edge),
+    /// `beatjump_N_forward` and `_backward` for each of [`JUMPS`].
+    jumps: [[(ControlHandle, Edge); 2]; 2],
     /// The position this player last published, so a different one is a seek.
     written: f64,
     gain: f32,
@@ -50,6 +59,8 @@ impl Preview {
         let g = PREVIEW_GROUP;
         let (audio_tx, incoming) = rtrb::RingBuffer::new(8);
         let (done, done_rx) = rtrb::RingBuffer::new(16);
+        // Stored only: with no beat grid there is nothing to snap to.
+        reg.toggle(g, "quantize");
         (
             Preview {
                 audio: None,
@@ -62,6 +73,11 @@ impl Preview {
                 loaded: reg.indicator(g, "track_loaded", 1.0),
                 volume: reg.create(g, "volume", 1.0, 0.0, 1.0, Behavior::Linear),
                 stop: reg.push(g, "stop"),
+                pregain: reg.create(g, "pregain", 1.0, 0.0, 4.0, Behavior::CenteredOnDefault),
+                eject: (reg.push(g, "eject"), Edge::default()),
+                jumps: JUMPS.map(|n| {
+                    ["forward", "backward"].map(|d| (reg.push(g, &format!("beatjump_{n}_{d}")), Edge::default()))
+                }),
                 written: 0.0,
                 gain: 0.0,
                 incoming,
@@ -88,6 +104,23 @@ impl Preview {
             self.play.set_bool(play && self.audio.is_some());
             self.step = self.audio.as_ref().map_or(1.0, |a| a.sample_rate as f64 / self.rate);
         }
+        if self.eject.1.pressed(&self.eject.0) {
+            if let Some(old) = self.audio.take() {
+                let _ = self.done.push(old);
+            }
+            self.pos = 0.0;
+        }
+        let rate = self.audio.as_ref().map_or(1.0, |a| a.sample_rate as f64);
+        let len = self.len();
+        for (n, pair) in JUMPS.iter().zip(self.jumps.iter_mut()) {
+            for (dir, (c, edge)) in [1.0, -1.0].iter().zip(pair.iter_mut()) {
+                if edge.pressed(c) {
+                    self.pos = (self.pos + dir * n * BEAT_SECONDS * rate).clamp(0.0, len);
+                    self.written = self.pos / len.max(1.0);
+                    self.position.set(self.written);
+                }
+            }
+        }
         self.loaded.set_bool(self.audio.is_some());
         self.duration.set(self.audio.as_ref().map_or(0.0, |a| a.duration()));
         let wanted = self.position.get();
@@ -105,7 +138,7 @@ impl Preview {
     pub(crate) fn next(&mut self) -> [f32; 2] {
         let playing = self.play.get_bool();
         // A short ramp, so starting and stopping don't click.
-        let target = if playing { self.volume.get() as f32 } else { 0.0 };
+        let target = if playing { (self.volume.get() * self.pregain.get()) as f32 } else { 0.0 };
         self.gain += (target - self.gain) * 0.002;
         let Some(audio) = &self.audio else {
             return [0.0; 2];
@@ -175,5 +208,28 @@ mod tests {
         input.send(None, true);
         p.update();
         assert!(!reg.get(PREVIEW_GROUP, "track_loaded").unwrap().get_bool());
+    }
+
+    #[test]
+    fn beat_jumps_move_by_half_a_second_a_beat_and_eject_empties_it() {
+        let reg = ControlRegistry::new();
+        let (mut p, mut input) = Preview::new(&reg, 100.0);
+        input.send(Some(Arc::new(Audio::from_frames(100, vec![[0.5; 2]; 1000]))), false);
+        p.update();
+        let c = |k: &str| reg.get(PREVIEW_GROUP, k).unwrap();
+        let press = |k: &str| {
+            c(k).set_bool(true);
+            c(k).set_bool(false);
+        };
+        press("beatjump_4_forward");
+        p.update();
+        assert!((c("playposition").get() - 0.2).abs() < 1e-9);
+        press("beatjump_1_backward");
+        p.update();
+        assert!((c("playposition").get() - 0.15).abs() < 1e-9);
+        assert!(reg.get(PREVIEW_GROUP, "quantize").is_some());
+        press("eject");
+        p.update();
+        assert!(!c("track_loaded").get_bool());
     }
 }

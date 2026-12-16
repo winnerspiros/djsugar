@@ -210,6 +210,12 @@ pub(crate) struct DeckControls {
     /// Where the beat nearest the deck is, and the next one, in samples.
     pub(crate) beat_closest: ControlHandle,
     pub(crate) beat_next: ControlHandle,
+    /// The beat at or before the play position, in samples as `beat_next`.
+    pub(crate) beat_prev: ControlHandle,
+    /// Where a new beat loop is set from: 0 its start here, 1 its end here.
+    pub(crate) loop_anchor: ControlHandle,
+    /// Shifts the grid so its nearest beat lands on the other deck's beat.
+    pub(crate) beats_align: ControlHandle,
     pub(crate) eq: [ControlHandle; 3],
     pub(crate) eq_kill: [ControlHandle; 3],
     pub(crate) filter: ControlHandle,
@@ -388,6 +394,9 @@ impl DeckControls {
         // 1 slots 9-16.
         reg.create(g, "sampler_page", 0.0, 0.0, 1.0, Behavior::Free);
         alias(reg, g, "pitch_adjust", g, "pitch");
+        alias(reg, g, "visual_bpm", g, "bpm");
+        // Timecode cueing mode (off, one cue, hot cues): stored for mappings.
+        reg.create(g, "vinylcontrol_cueing", 0.0, 0.0, 2.0, Behavior::Free);
         // The EQ's old names, which most older mappings use, and the sync leader's.
         for (n, place) in ["Low", "Mid", "High"].into_iter().enumerate() {
             alias(reg, g, &format!("filter{place}"), &eqg, &format!("parameter{}", n + 1));
@@ -539,6 +548,9 @@ impl DeckControls {
             end_of_track: reg.indicator(g, "end_of_track", 1.0),
             beat_closest: reg.indicator(g, "beat_closest", 1e12),
             beat_next: reg.indicator(g, "beat_next", 1e12),
+            beat_prev: reg.indicator(g, "beat_prev", 1e12),
+            loop_anchor: reg.create(g, "loop_anchor", 0.0, 0.0, 1.0, Behavior::Free),
+            beats_align: reg.push(g, "beats_translate_match_alignment"),
             eq: [1, 2, 3]
                 .map(|n| reg.create(&eqg, &format!("parameter{n}"), 1.0, 0.0, 4.0, Behavior::CenteredOnDefault)),
             eq_kill: [1, 2, 3].map(|n| reg.toggle(&eqg, &format!("button_parameter{n}"))),
@@ -635,10 +647,11 @@ impl DeckControls {
 /// 1/16-beat loop rolls up.
 pub const BEATLOOP_SIZES: [f64; 15] =
     [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
-/// The KEYBOARD pads, `keyboard_N_activate`: the hot cue played this many
-/// semitones up or down, as on keyboard pads of DJ controllers.
-/// The top row climbs from the cue's own key, the bottom row goes below it.
-pub const KEYBOARD_SEMITONES: [f64; 8] = [0.0, 1.0, 2.0, 3.0, -4.0, -3.0, -2.0, -1.0];
+/// The KEYBOARD pads, `keyboard_N_activate`: the hot cue played this many semitones
+/// up or down. The top row climbs from the cue's key, the bottom row goes below it;
+/// pads 9-16 (a second page) reach on to the key range's ends.
+pub const KEYBOARD_SEMITONES: [f64; 16] =
+    [0.0, 1.0, 2.0, 3.0, -4.0, -3.0, -2.0, -1.0, 4.0, 5.0, 6.0, 0.0, -6.0, -5.0, -4.0, 0.0];
 /// Beat jump sizes with their own buttons (`beatjump_N_forward` / `_backward`).
 pub const BEATJUMP_SIZES: [f64; 15] = BEATLOOP_SIZES;
 /// The intro and outro marks: `intro_start`, `intro_end`, `outro_start`, `outro_end`.
@@ -849,6 +862,8 @@ pub(crate) struct MasterControls {
     /// headphones and takes the other decks out of the cue. On to start;
     /// automix loads leave the cue alone.
     pub(crate) pfl_on_load: ControlHandle,
+    /// `[App],output_latency_ms`: one audio buffer's length, in ms.
+    pub(crate) output_latency: ControlHandle,
     /// `[Master] test_tone`: beeps for checking the outputs, 1 in the
     /// master mix, 2 in the headphones, 0 off. The guided tour plays it.
     pub(crate) test_tone: ControlHandle,
@@ -935,6 +950,19 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
     reg.create("[Mixer]", "knob_mode", 0.0, 0.0, 2.0, Behavior::Free);
     // Off: a track can't be loaded onto a deck that is playing.
     reg.create("[Controls]", "AllowTrackLoadToPlayingDeck", 0.0, 0.0, 1.0, Behavior::Free);
+    // No broadcasting here: always disconnected.
+    reg.indicator("[Shoutcast]", "status", 2.0);
+    // Library tab switches; the library is always one view, so nothing to do.
+    for k in ["library", "overview"] {
+        reg.push("[Tab]", k);
+    }
+    // The internal clock is the pad studio's tempo.
+    alias(reg, "[InternalClock]", "bpm", crate::pad_seq::GROUP, "bpm");
+    // One microphone: a second's controls are the first's, and the old ducking name.
+    for (from, to) in [("talkover", "talkover"), ("vu_meter", "VuMeter")] {
+        alias(reg, "[Microphone2]", from, "[Microphone]", to);
+    }
+    alias(reg, "[Master]", "talkoverDucking", "[Master]", "talkover_ducking");
     MasterControls {
         balance: reg.create("[Master]", "balance", 0.0, -1.0, 1.0, Behavior::Linear),
         vu: reg.indicator("[Master]", "VuMeter", 1.0),
@@ -1008,6 +1036,7 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
             c.set_bool(true);
             c
         },
+        output_latency: reg.indicator("[App]", "output_latency_ms", 1000.0),
     }
 }
 
