@@ -1284,15 +1284,6 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>VestaxVCI400.beatLoop</key>
-                <status>0xB2</status>
-                <midino>0x14</midino>
-                <options>
-                    <script-binding/>
-                </options>
-            </control>
-            <control>
-                <group>[Channel1]</group>
                 <key>VestaxVCI400.modeHotcue</key>
                 <status>0x92</status>
                 <midino>0x15</midino>

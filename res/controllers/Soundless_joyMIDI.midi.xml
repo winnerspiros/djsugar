@@ -67,42 +67,6 @@
                     <script-binding/>
                 </options>
             </control>
-            <control> <!-- G-Sensor left -->
-                <group>[Master]</group>
-                <key>joyMIDI.gsensor</key>
-                <status>0xB0</status>
-                <midino>0x14</midino>
-                <options>
-                    <script-binding/>
-                </options>
-            </control>
-            <control> <!-- G-Sensor right -->
-                <group>[Master]</group>
-                <key>joyMIDI.gsensor</key>
-                <status>0xB0</status>
-                <midino>0x15</midino>
-                <options>
-                    <script-binding/>
-                </options>
-            </control>
-            <control> <!-- G-Sensor down -->
-                <group>[Master]</group>
-                <key>joyMIDI.gsensor</key>
-                <status>0xB0</status>
-                <midino>0x16</midino>
-                <options>
-                    <script-binding/>
-                </options>
-            </control>
-            <control> <!-- G-Sensor up -->
-                <group>[Master]</group>
-                <key>joyMIDI.gsensor</key>
-                <status>0xB0</status>
-                <midino>0x17</midino>
-                <options>
-                    <script-binding/>
-                </options>
-            </control>
 
             <!-- Deck A -->
             <control> <!-- wheel left -->

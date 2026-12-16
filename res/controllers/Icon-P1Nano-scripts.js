@@ -530,7 +530,7 @@ var P1Nano;
             });
 
             // Transport buttons
-            this.recordButton = new components.Button({
+            this.transportRecordButton = new components.Button({
                 group: "[Recording]",
                 midi: [0x90, 0x5F],
                 inKey: "toggle_recording",

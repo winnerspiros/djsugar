@@ -377,6 +377,9 @@ VMS2.keylock = function(channel, control, value, status, group) {
 VMS2.hotCue = function(channel, control, value, status, group) {
     var deck = VMS2.getDeck(group);
     var hotCue = VMS2.hotCues[control];
+    if (hotCue === undefined) {
+        return; // pad has no hotcue assigned
+    }
     if(value === ButtonState.pressed) {
         deck.hotCuePressed = true;
         if (deck.vinylButton || deck.keylockButton) {

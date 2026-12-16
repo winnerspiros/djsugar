@@ -147,7 +147,8 @@ MPKmini.effectSelectEnable = function(group, value, unit, effect) {
 };
 
 MPKmini.samplerPlay = function(channel, control, value, status, group) {
-    group = "[Sampler" + (control - 0x30 + 1) + "]";
+    // Pads past the last sampler slot wrap around.
+    group = "[Sampler" + ((control - 0x30) % engine.getValue("[App]", "num_samplers") + 1) + "]";
 
     var pregain = value / 127.0;
     engine.setValue(group, "pregain", pregain);

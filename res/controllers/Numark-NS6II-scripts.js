@@ -1256,7 +1256,7 @@ NS6II.Channel = function(channelOffset) {
             case 1: return 0;
             case 0: return 1;
             case 2: return 2;
-            default: throw "unreachable!";
+            default: return this.inGetValue(); // ignore out-of-range values
             }
         },
     });

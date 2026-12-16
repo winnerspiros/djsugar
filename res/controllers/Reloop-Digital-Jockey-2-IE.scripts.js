@@ -645,6 +645,9 @@ RDJ2.HighKillQuickEffectButton = function(options) {
 RDJ2.HighKillQuickEffectButton.prototype = new components.Button({
     type: components.Button.prototype.types.powerWindow,
     unshift: function() {
+        if (this.channelNr === undefined) {
+            return; // shared prototype has no channel yet
+        }
         this.disconnect();
         this.group = "[EqualizerRack1_[Channel" + this.channelNr + "]_Effect1]";
         this.inKey = "button_parameter3";
@@ -653,6 +656,9 @@ RDJ2.HighKillQuickEffectButton.prototype = new components.Button({
         this.trigger();
     },
     shift: function() {
+        if (this.channelNr === undefined) {
+            return;
+        }
         this.disconnect();
         this.group = "[QuickEffectRack1_[Channel" + this.channelNr + "]_Effect1]";
         this.inKey = "enabled";

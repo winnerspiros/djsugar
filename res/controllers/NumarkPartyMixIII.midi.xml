@@ -723,7 +723,7 @@
             </control>
             <control>
                 <group>[Master]</group>
-                <key>NumarkPartyMixIII.rightDeck.scratchSwitcher.input</key>
+                <key>NumarkPartyMixIII.rightDeck.filterLowSwitcher.input</key>
                 <description>load_shift</description>
                 <status>0x9F</status>
                 <midino>0x49</midino>

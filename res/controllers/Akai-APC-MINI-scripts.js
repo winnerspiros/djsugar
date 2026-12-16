@@ -11,7 +11,8 @@ var APC = {};
 APC.init = function(id) { // called when the MIDI device is opened & set up
     APC.id = id; // store the ID of this device for later use
 
-    for (var i = 1; i <= 64; i++) {
+    // Only as many pads as the engine has sampler slots.
+    for (var i = 1; i <= engine.getValue("[App]", "num_samplers"); i++) {
         var g = "[Sampler" + i + "]";
 
         engine.connectControl(g, "play", "APC.deckButtonPlay");

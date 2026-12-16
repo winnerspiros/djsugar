@@ -482,7 +482,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler33]</group>
+				<group>[Sampler1]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x18</midino>
@@ -491,7 +491,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler34]</group>
+				<group>[Sampler2]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x19</midino>
@@ -500,7 +500,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler35]</group>
+				<group>[Sampler3]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x1a</midino>
@@ -509,7 +509,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler36]</group>
+				<group>[Sampler4]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x1b</midino>
@@ -518,7 +518,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler37]</group>
+				<group>[Sampler5]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x1c</midino>
@@ -527,7 +527,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler38]</group>
+				<group>[Sampler6]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x1d</midino>
@@ -536,7 +536,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler39]</group>
+				<group>[Sampler7]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x1e</midino>
@@ -545,7 +545,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler40]</group>
+				<group>[Sampler8]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x1f</midino>
@@ -554,7 +554,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler41]</group>
+				<group>[Sampler9]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x10</midino>
@@ -563,7 +563,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler42]</group>
+				<group>[Sampler10]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x11</midino>
@@ -572,7 +572,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler43]</group>
+				<group>[Sampler11]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x12</midino>
@@ -581,7 +581,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler44]</group>
+				<group>[Sampler12]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x13</midino>
@@ -590,7 +590,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler45]</group>
+				<group>[Sampler13]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x14</midino>
@@ -599,7 +599,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler46]</group>
+				<group>[Sampler14]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x15</midino>
@@ -608,7 +608,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler47]</group>
+				<group>[Sampler15]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x16</midino>
@@ -617,7 +617,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler48]</group>
+				<group>[Sampler16]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x17</midino>
@@ -626,7 +626,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler49]</group>
+				<group>[Sampler17]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x08</midino>
@@ -635,7 +635,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler50]</group>
+				<group>[Sampler18]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x09</midino>
@@ -644,7 +644,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler51]</group>
+				<group>[Sampler19]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x0a</midino>
@@ -653,7 +653,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler52]</group>
+				<group>[Sampler20]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x0b</midino>
@@ -662,7 +662,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler53]</group>
+				<group>[Sampler21]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x0c</midino>
@@ -671,7 +671,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler54]</group>
+				<group>[Sampler22]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x0d</midino>
@@ -680,7 +680,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler55]</group>
+				<group>[Sampler23]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x0e</midino>
@@ -689,7 +689,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler56]</group>
+				<group>[Sampler24]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x0f</midino>
@@ -698,7 +698,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler57]</group>
+				<group>[Sampler25]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x00</midino>
@@ -707,7 +707,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler58]</group>
+				<group>[Sampler26]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x01</midino>
@@ -716,7 +716,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler59]</group>
+				<group>[Sampler27]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x02</midino>
@@ -725,7 +725,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler60]</group>
+				<group>[Sampler28]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x03</midino>
@@ -734,7 +734,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler61]</group>
+				<group>[Sampler29]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x04</midino>
@@ -743,7 +743,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler62]</group>
+				<group>[Sampler30]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x05</midino>
@@ -752,7 +752,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler63]</group>
+				<group>[Sampler31]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x06</midino>
@@ -761,7 +761,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler64]</group>
+				<group>[Sampler32]</group>
 				<key>start_play</key>
 				<status>0x90</status>
 				<midino>0x07</midino>
@@ -1059,7 +1059,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler33]</group>
+				<group>[Sampler1]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1068,7 +1068,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler34]</group>
+				<group>[Sampler2]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1077,7 +1077,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler35]</group>
+				<group>[Sampler3]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1086,7 +1086,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler36]</group>
+				<group>[Sampler4]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1095,7 +1095,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler37]</group>
+				<group>[Sampler5]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1104,7 +1104,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler38]</group>
+				<group>[Sampler6]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1113,7 +1113,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler39]</group>
+				<group>[Sampler7]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1122,7 +1122,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler40]</group>
+				<group>[Sampler8]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1131,7 +1131,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler41]</group>
+				<group>[Sampler9]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1140,7 +1140,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler42]</group>
+				<group>[Sampler10]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1149,7 +1149,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler43]</group>
+				<group>[Sampler11]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1158,7 +1158,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler44]</group>
+				<group>[Sampler12]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1167,7 +1167,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler45]</group>
+				<group>[Sampler13]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1176,7 +1176,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler46]</group>
+				<group>[Sampler14]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1185,7 +1185,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler47]</group>
+				<group>[Sampler15]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1194,7 +1194,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler48]</group>
+				<group>[Sampler16]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1203,7 +1203,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler49]</group>
+				<group>[Sampler17]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1212,7 +1212,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler50]</group>
+				<group>[Sampler18]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1221,7 +1221,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler51]</group>
+				<group>[Sampler19]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1230,7 +1230,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler52]</group>
+				<group>[Sampler20]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1239,7 +1239,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler53]</group>
+				<group>[Sampler21]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1248,7 +1248,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler54]</group>
+				<group>[Sampler22]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1257,7 +1257,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler55]</group>
+				<group>[Sampler23]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1266,7 +1266,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler56]</group>
+				<group>[Sampler24]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1275,7 +1275,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler57]</group>
+				<group>[Sampler25]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1284,7 +1284,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler58]</group>
+				<group>[Sampler26]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1293,7 +1293,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler59]</group>
+				<group>[Sampler27]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1302,7 +1302,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler60]</group>
+				<group>[Sampler28]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1311,7 +1311,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler61]</group>
+				<group>[Sampler29]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1320,7 +1320,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler62]</group>
+				<group>[Sampler30]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1329,7 +1329,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler63]</group>
+				<group>[Sampler31]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>
@@ -1338,7 +1338,7 @@
 				</options>
 			</control>
 			<control>
-				<group>[Sampler64]</group>
+				<group>[Sampler32]</group>
 				<key>start_stop</key>
 				<status>0x90</status>
 				<midino>0x59</midino>

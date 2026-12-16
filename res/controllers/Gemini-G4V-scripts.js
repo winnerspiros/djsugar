@@ -111,7 +111,7 @@ g4v.Deck = function(deckNumbers, midiChannel) {
     this.sampleVolPot = new components.Component({
         key: "loop_move",
         input: function(_channel, _control, value, _status, _group) {
-            for (let i = 1; i < 65; i++) {
+            for (let i = 1; i <= engine.getValue("[App]", "num_samplers"); i++) {
                 engine.setValue("[Sampler"+i+"]", "volume", value/0x7f);
             }
         },
