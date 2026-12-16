@@ -513,6 +513,8 @@ struct SlotControls {
     loaded_effect: ControlHandle,
     loaded: ControlHandle,
     num_parameters: ControlHandle,
+    /// parameterN_loaded: whether the loaded effect has knob N.
+    param_loaded: [ControlHandle; MAX_PARAMETERS],
     #[allow(dead_code)] // read by the plugin host through the registry
     show_editor: ControlHandle,
     effect_selector: ControlHandle,
@@ -558,6 +560,7 @@ impl SlotControls {
             loaded_effect: reg.create(g, "loaded_effect", DEFAULT_EFFECTS[unit][slot] as f64, 0.0, n, Behavior::Linear),
             loaded: reg.indicator(g, "loaded", 1.0),
             num_parameters: reg.indicator(g, "num_parameters", MAX_PARAMETERS as f64),
+            param_loaded: std::array::from_fn(|k| reg.indicator(g, &format!("parameter{}_loaded", k + 1), 1.0)),
             // A plugin's own window: the plugin host opens it while this is
             // on, and turns it off when the window closes.
             show_editor: reg.toggle(g, "show_editor"),
@@ -642,6 +645,10 @@ impl SlotControls {
                 self.beats_seen = f64::NAN;
             }
             self.meta_seen = f64::NAN;
+            let n = self.num_parameters.get() as usize;
+            for (k, l) in self.param_loaded.iter().enumerate() {
+                l.set_bool(k < n);
+            }
         }
         let meta = self.meta.get();
         if meta != self.meta_seen {

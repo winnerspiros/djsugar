@@ -392,6 +392,8 @@ impl DeckControls {
             alias(reg, g, &format!("filter{place}Kill"), &eqg, &format!("button_parameter{}", n + 1));
         }
         alias(reg, g, "sync_master", g, "sync_leader");
+        // The old name for switching the deck's Quick Effect (its filter) on and off.
+        alias(reg, g, "filter", &qg, "enabled");
         // The old name for reloop_toggle, which many mappings still use.
         alias(reg, g, "reloop_exit", g, "reloop_toggle");
         // The chain presets are the Color FX (see `crate::effects::COLOR_FX`):
@@ -937,7 +939,11 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
         crossfader: reg.create("[Master]", "crossfader", 0.0, -1.0, 1.0, Behavior::Linear),
         gain: reg.create("[Master]", "gain", 0.5, 0.0, 1.0, Behavior::Linear),
         head_gain: reg.create("[Master]", "headGain", 0.25, 0.0, 1.0, Behavior::Linear),
-        head_mix: reg.create("[Master]", "headMix", -1.0, -1.0, 1.0, Behavior::Linear),
+        head_mix: {
+            let m = reg.create("[Master]", "headMix", -1.0, -1.0, 1.0, Behavior::Linear);
+            alias(reg, "[Master]", "head_mix", "[Master]", "headMix");
+            m
+        },
         booth_gain: reg.create("[Master]", "booth_gain", 1.0, 0.0, 1.0, Behavior::Linear),
         head_split: reg.toggle("[Master]", "headSplit"),
         xfader_shape: reg.create("[Mixer Profile]", "xFaderShape", 0.0, 0.0, 2.0, Behavior::Free),
