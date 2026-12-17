@@ -113,12 +113,15 @@ pub fn write(lib: &Library, dir: &Path, pls: bool) -> Result<Written, String> {
 mod tests {
     use super::*;
 
+    /// A path with no relative part on this system: Windows puts a root-only path on the playlist's drive.
+    const ROOT: &str = if cfg!(windows) { "C:/m" } else { "/m" };
+
     #[test]
     fn round_trips_both_kinds() {
         for pls in [false, true] {
             let dir = std::env::temp_dir().join(format!("sugar-interop-playlists-{pls}"));
             let _ = std::fs::remove_dir_all(&dir);
-            let lib = crate::tests::sample(Path::new("/m"));
+            let lib = crate::tests::sample(Path::new(ROOT));
             write(&lib, &dir, pls).unwrap();
             let back = read(&dir).unwrap();
             let names: Vec<_> = back.lists.iter().map(|l| (l.folders.clone(), l.name.clone())).collect();
@@ -126,7 +129,7 @@ mod tests {
             let b = &back.tracks[back.lists[1].tracks[0]];
             assert_eq!(
                 (b.path.as_path(), b.artist.as_str(), b.title.as_str(), b.secs),
-                (Path::new("/m/b.flac"), "Someone", "B", 90.0)
+                (Path::new(ROOT).join("b.flac").as_path(), "Someone", "B", 90.0)
             );
             assert_eq!(back.lists[1].tracks.len(), 2);
             let _ = std::fs::remove_dir_all(dir);
@@ -138,11 +141,12 @@ mod tests {
         let dir = std::env::temp_dir().join("sugar-interop-m3u-relative");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("Set.m3u");
-        std::fs::write(&file, "#EXTM3U\r\n#EXTINF:61,X - Y\r\nsub\\a.mp3\r\nfile:///m/b%20c.mp3\r\n").unwrap();
+        std::fs::write(&file, format!("#EXTM3U\r\n#EXTINF:61,X - Y\r\nsub\\a.mp3\r\nfile:///{ROOT}/b%20c.mp3\r\n"))
+            .unwrap();
         let lib = read(&file).unwrap();
         assert_eq!(lib.tracks[0].path, dir.join("sub/a.mp3"));
         assert_eq!((lib.tracks[0].artist.as_str(), lib.tracks[0].secs), ("X", 61.0));
-        assert_eq!(lib.tracks[1].path, Path::new("/m/b c.mp3"));
+        assert_eq!(lib.tracks[1].path, Path::new(ROOT).join("b c.mp3"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
