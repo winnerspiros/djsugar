@@ -1,7 +1,6 @@
-//! A video read as it plays rather than downloaded first: its bytes are fetched in pieces a little ahead of where
-//! the decoder reads and dropped once behind it, so only a window of it is ever held, in memory. The decoder
-//! reads it over HTTP from a server on this device alone, the same way on phones (the media extractor) and
-//! computers (FFmpeg), its seeks asking for the ranges they need.
+//! A video read as it plays: pieces are fetched a little ahead of the decoder and dropped once behind it. The
+//! decoder reads them over HTTP from a server on this device, on phones and computers alike, seeks asking for
+//! the ranges they need.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
