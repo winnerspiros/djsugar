@@ -192,8 +192,12 @@ pub enum Target {
     PickerClose,
     /// Starts a take from the microphone for the pad being picked, or ends the one running.
     SoundRec,
-    /// Opens the picked pad's own sound for cutting.
+    /// Opens the picked pad's sound, built-in or the user's own, for editing.
     CutOpen,
+    /// Brings the edited sound being picked back to its original.
+    CutReset,
+    /// Steps the gain of the sound being edited down or up.
+    CutGain(bool),
     /// Asks the system for a sound file to cut a pad's sound from.
     SoundImport,
     /// The outline of the sound being cut: a drag moves the nearer end.
@@ -1521,7 +1525,7 @@ impl State {
             decks: std::array::from_fn(|_| DeckUi::new()),
             crossfader: 0.0,
             samples: vec![false; SAMPLES.len()],
-            pads: crate::store::load_pads(SAMPLES.len(), &sounds).unwrap_or(pads),
+            pads: crate::store::load_pads(SAMPLES, &sounds).unwrap_or(pads),
             sounds,
             bank: [0; 2],
             picker: None,
@@ -4900,6 +4904,18 @@ impl State {
             self.status = Some(format!("Could not keep the sound: {e}"));
             return;
         }
+        self.put_sound(&path);
+    }
+
+    /// Drops what the sampler holds of the sound in file `path`, so its next play reads the file as it is now.
+    fn forget(&mut self, path: &std::path::Path) {
+        if let (Some(c), Some(name)) = (&mut self.control, path.file_stem().and_then(|n| n.to_str())) {
+            c.forget(name);
+        }
+    }
+
+    /// Puts the user's sound in file `path` on the pad being picked and readies it.
+    fn put_sound(&mut self, path: &std::path::Path) {
         self.find_sounds();
         let Some(i) = self.sounds.iter().position(|s| s.1 == path).map(|n| SAMPLES.len() + n) else { return };
         match self.picker {
@@ -4909,7 +4925,7 @@ impl State {
             }
             Some((d, p)) => {
                 self.pads[d % 2][p] = i;
-                crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+                crate::store::save_pads(&self.pads, SAMPLES, &self.sounds);
             }
             None => {}
         }
@@ -4959,12 +4975,59 @@ impl State {
         }
     }
 
+    /// Opens the picked pad's sound, built-in or the user's own, for editing.
     fn cut_open(&mut self) {
-        let Some((_, path)) = self.picked_sound().cloned() else { return };
+        use crate::sounds::Of;
+        let of = match self.picked_sound() {
+            Some((_, path)) => Of::Own(path.clone()),
+            None => match self.picked().and_then(|i| SAMPLES.get(i)) {
+                Some(name) => Of::Built(name),
+                None => return,
+            },
+        };
+        let path = match &of {
+            Of::Own(path) => Some(path.clone()),
+            Of::Built(name) => self.on_disk(&Source::Sample(name)),
+        };
+        let Some(path) = path else { return };
         match crate::sounds::Cut::open(&path) {
-            Ok(cut) => self.cut = Some(cut),
+            Ok(mut cut) => {
+                cut.restorable = matches!(of, Of::Own(_)) && crate::sounds::original(&path).is_some();
+                cut.of = Some(of);
+                self.cut = Some(cut);
+            }
             Err(why) => self.status = Some(why),
         }
+    }
+
+    /// Brings the picked pad's edited sound back to its original, a built-in sample or the file as it was.
+    fn cut_reset(&mut self) {
+        use crate::sounds::Of;
+        self.cut_close();
+        let Some(i) = self.picked() else { return };
+        let Some((_, path)) = self.picked_sound().cloned() else { return };
+        match crate::sounds::reset(&path) {
+            Ok(Some(Of::Built(name))) => {
+                let back = SAMPLES.iter().position(|s| *s == name).unwrap_or(0);
+                for pad in self.pads.iter_mut().flatten().chain(self.studio.sounds.iter_mut()) {
+                    if *pad == i {
+                        *pad = back;
+                    }
+                }
+                self.find_sounds();
+                self.ready_sample(back);
+            }
+            Ok(Some(Of::Own(to))) => {
+                if let Some(n) = i.checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get_mut(n)) {
+                    n.1 = to.clone();
+                }
+                self.forget(&to);
+                self.find_sounds();
+            }
+            Ok(None) => return,
+            Err(e) => self.status = Some(format!("Could not bring the original back: {e}")),
+        }
+        crate::store::save_pads(&self.pads, SAMPLES, &self.sounds);
     }
 
     /// Where the chosen part is written to be heard before it is kept.
@@ -4988,10 +5051,34 @@ impl State {
     }
 
     fn cut_save(&mut self) {
-        if let Some(cut) = self.cut.take() {
-            self.keep_sound(&cut.name, 2, cut.rate, &cut.part());
+        match self.cut.take() {
+            Some(cut @ crate::sounds::Cut { of: Some(_), .. }) => self.keep_edit(&cut),
+            Some(cut) => self.keep_sound(&cut.name, 2, cut.rate, &cut.part()),
+            None => {}
         }
         self.cut_close();
+    }
+
+    /// Keeps an edit of a sound: a built-in's as a copy among the user's own, the user's own in its place, and
+    /// puts it on the pad being picked.
+    fn keep_edit(&mut self, cut: &crate::sounds::Cut) {
+        let (Some(of), Some(dir)) = (&cut.of, crate::store::dir().map(|d| d.join("samples"))) else { return };
+        let wav = crate::sounds::wav(2, cut.rate, &cut.part());
+        let path = match crate::sounds::save(&dir, &cut.name, of, &wav) {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = Some(format!("Could not keep the sound: {e}"));
+                return;
+            }
+        };
+        // The user's file may have moved to a new name: the pads on it follow it.
+        if let crate::sounds::Of::Own(old) = of
+            && let Some(n) = self.sounds.iter_mut().find(|n| n.1 == *old)
+        {
+            n.1 = path.clone();
+        }
+        self.forget(&path);
+        self.put_sound(&path);
     }
 
     fn cut_close(&mut self) {
@@ -5443,6 +5530,12 @@ impl State {
             Target::SoundImport => self.import(),
             Target::CutPlay => self.cut_play(),
             Target::CutSave => self.cut_save(),
+            Target::CutReset => self.cut_reset(),
+            Target::CutGain(up) => {
+                if let Some(c) = &mut self.cut {
+                    c.louder(if up { crate::sounds::GAIN_STEP } else { -crate::sounds::GAIN_STEP });
+                }
+            }
             Target::CutClose => self.cut_close(),
             Target::AutoDj => self.toggle_auto(),
             Target::MenuQueue => {
@@ -6494,7 +6587,7 @@ impl State {
                         } else {
                             self.pads[deck % 2][pad] = i;
                             self.ready_sample(i);
-                            crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+                            crate::store::save_pads(&self.pads, SAMPLES, &self.sounds);
                         }
                     }
                 }
@@ -7973,11 +8066,10 @@ impl State {
 
     /// What the studio and the mic window kept, or the studio's starting kit.
     fn studio_load(&mut self) {
-        let built = SAMPLES.len();
         let kit =
             crate::float::KIT.map(|name| SAMPLES.iter().position(|s| s.rsplit('/').next() == Some(name)).unwrap_or(0));
         self.studio.sounds = kit;
-        let kept = crate::store::load_float(built, &self.sounds);
+        let kept = crate::store::load_float(SAMPLES, &self.sounds);
         let (sounds, values) = kept.unwrap_or_default();
         for (pad, i) in sounds.into_iter().enumerate().take(djsugar_engine::pad_seq::PADS) {
             self.studio.sounds[pad] = i;
@@ -8031,7 +8123,7 @@ impl State {
                 (g, i, v)
             })
             .collect();
-        crate::store::save_float(&self.studio.sounds, SAMPLES.len(), &self.sounds, &values);
+        crate::store::save_float(&self.studio.sounds, SAMPLES, &self.sounds, &values);
     }
 
     /// Puts studio pad `pad`'s sound on its sampler slot, ready for its steps.

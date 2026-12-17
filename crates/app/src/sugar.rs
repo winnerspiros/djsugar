@@ -2817,8 +2817,8 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if taking.is_none() {
         button(p, s, Rect::new(foot.x + 208.0, foot.y, 88.0, foot.h), "PREVIEW", false, tint, Target::PickerPreview);
     }
-    if s.picked_sound().is_some() && taking.is_none() {
-        button(p, s, Rect::new(foot.x + 304.0, foot.y, 72.0, foot.h), "TRIM", false, tint, Target::CutOpen);
+    if s.picked().is_some() && taking.is_none() {
+        button(p, s, Rect::new(foot.x + 304.0, foot.y, 72.0, foot.h), "EDIT", false, tint, Target::CutOpen);
     }
     let tabs = Rect::new(list.x, list.y, list.w, 30.0);
     let mut tx = tabs.x;
@@ -2901,8 +2901,9 @@ fn picker(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 /// The sound being cut, in the picker: its outline with the chosen part lit, and what to do with the part.
 fn cut(p: &mut Painter, s: &mut State, w: f32, h: f32, colour: u32) {
     let Some(c) = &s.cut else { return };
-    let (from, to, len) = (c.from, c.to, c.seconds());
+    let (from, to, len, gain, restorable) = (c.from, c.to, c.seconds(), c.gain, c.restorable);
     let (name, outline) = (c.name.clone(), c.outline.clone());
+    let level = 10f32.powf(gain / 20.0);
     p.layer();
     p.rect(0.0, 0.0, w, h, 0.0, fade(rgb(0x000000), 0x90));
     let screen = Rect::new(0.0, 0.0, w, h);
@@ -2916,12 +2917,24 @@ fn cut(p: &mut Painter, s: &mut State, w: f32, h: f32, colour: u32) {
     let mmss = |t: f32| format!("{}:{:04.1}", t as u32 / 60, t % 60.0);
     let kept = format!("{}  –  {}   ·   {:.1} s", mmss(from * len), mmss(to * len), (to - from) * len);
     p.text(card.x + 18.0, card.y + 48.0, Style { colour: GREY, ..SMALL }, &kept);
+    // The gain, stepped from the card's corner; the outline grows and shrinks with it.
+    let gx = card.x + card.w - 18.0 - 2.0 * 34.0 - 64.0;
+    button(p, s, Rect::new(gx, card.y + 16.0, 34.0, 28.0), "-", false, colour, Target::CutGain(false));
+    let db = if gain.abs() < 0.05 { "0 dB".to_string() } else { format!("{gain:+.0} dB") };
+    let dw = p.text_width(SMALL, &db);
+    p.text(
+        gx + 34.0 + (64.0 - dw) * 0.5,
+        card.y + 35.0,
+        Style { colour: if gain == 0.0 { GREY } else { TEXT }, ..SMALL },
+        &db,
+    );
+    button(p, s, Rect::new(gx + 98.0, card.y + 16.0, 34.0, 28.0), "+", false, colour, Target::CutGain(true));
     let wave = Rect::new(card.x + 18.0, card.y + 66.0, card.w - 36.0, 84.0);
     let bars = (wave.w / 5.0) as usize;
     for i in 0..bars {
         let at = (i as f32 + 0.5) / bars as f32;
-        let v = outline.get((at * outline.len() as f32) as usize).copied().unwrap_or(0.0);
-        let bh = (v * (wave.h - 16.0)).max(3.0);
+        let v = outline.get((at * outline.len() as f32) as usize).copied().unwrap_or(0.0) * level;
+        let bh = (v.min(1.0) * (wave.h - 16.0)).max(3.0);
         let lit = at >= from && at < to;
         let x = wave.x + i as f32 * 5.0;
         p.rect(x, wave.y + (wave.h - bh) * 0.5, 3.0, bh, 1.5, if lit { TEXT } else { fade(GREY, 0x70) });
@@ -2930,11 +2943,16 @@ fn cut(p: &mut Painter, s: &mut State, w: f32, h: f32, colour: u32) {
     p.outlined(x0, wave.y, (x1 - x0).max(6.0), wave.h, 10.0, fade(colour, 0x28), 3.0, colour);
     hit(s, wave, Target::Cut);
     let row = card.y + card.h - 50.0;
-    let bw = (card.w - 36.0 - 16.0) / 3.0;
+    // An edit already kept can be undone: the built-in sample, or the file as it first was, comes back.
+    let n = if restorable { 4.0 } else { 3.0 };
+    let bw = (card.w - 36.0 - 8.0 * (n - 1.0)) / n;
     let at = |k: f32| Rect::new(card.x + 18.0 + k * (bw + 8.0), row, bw, 34.0);
     button(p, s, at(0.0), "PLAY", false, colour, Target::CutPlay);
     button(p, s, at(1.0), "CANCEL", false, colour, Target::CutClose);
-    button(p, s, at(2.0), "SAVE", true, colour, Target::CutSave);
+    if restorable {
+        button(p, s, at(2.0), "RESET", false, colour, Target::CutReset);
+    }
+    button(p, s, at(n - 1.0), "SAVE", true, colour, Target::CutSave);
 }
 
 pub const HUB_ROW: f32 = 44.0;

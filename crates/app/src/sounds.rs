@@ -10,6 +10,9 @@ pub const FIRST: f32 = 10.0;
 const SHORTEST: f32 = 0.05;
 /// The fade at each end of a cut, in seconds, so a cut in the middle of a sound never clicks.
 const FADE: f32 = 0.004;
+/// How far the gain of an edit goes either way, in dB, and the step of one press.
+pub const GAIN: f32 = 12.0;
+pub const GAIN_STEP: f32 = 1.0;
 
 /// Makes a take ready to be a pad: the quiet before and after it goes (under -45 dB of its peak, keeping 5 ms of
 /// lead-in), it is brought to -1 dB and its last 10 ms fade out. A take of silence comes back empty.
@@ -74,6 +77,21 @@ pub struct Cut {
     pub outline: Vec<f32>,
     pub from: f32,
     pub to: f32,
+    /// Brought up or down by this, in dB.
+    pub gain: f32,
+    /// The sound this edit is of, when it is one already in the list: saving keeps the original aside.
+    pub of: Option<Of>,
+    /// The sound opened is an edit whose original can be brought back.
+    pub restorable: bool,
+}
+
+/// What an edit was opened on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Of {
+    /// A built-in sample, by its name: the edit is saved as a copy among the user's own.
+    Built(&'static str),
+    /// One of the user's own sounds, by its file.
+    Own(PathBuf),
 }
 
 impl Cut {
@@ -85,7 +103,7 @@ impl Cut {
         if top > 0.0 {
             outline.iter_mut().for_each(|v| *v /= top);
         }
-        Self { name, rate, frames, outline, from: 0.0, to: 1.0 }
+        Self { name, rate, frames, outline, from: 0.0, to: 1.0, gain: 0.0, of: None, restorable: false }
     }
 
     /// Reads the sound in the file at `path`, whatever kind of audio it is.
@@ -119,6 +137,11 @@ impl Cut {
         self.to += by;
     }
 
+    /// Steps the gain by `by` dB, within its range.
+    pub fn louder(&mut self, by: f32) {
+        self.gain = (self.gain + by).clamp(-GAIN, GAIN);
+    }
+
     pub fn set_to(&mut self, v: f32) {
         self.to = v.clamp(self.from + self.least(), 1.0).min(1.0);
     }
@@ -130,15 +153,96 @@ impl Cut {
         let last = ((self.to * len as f32).ceil() as usize).clamp(first, len);
         let frames = last - first;
         let fade = ((FADE * self.rate as f32) as usize).min(frames / 4).max(1);
+        let level = 10f32.powf(self.gain / 20.0);
         self.frames[first..last]
             .iter()
             .enumerate()
             .flat_map(|(i, f)| {
-                let gain = (i.min(frames - 1 - i) as f32 / fade as f32).min(1.0);
+                let gain = level * (i.min(frames - 1 - i) as f32 / fade as f32).min(1.0);
                 [f[0] * gain, f[1] * gain]
             })
             .collect()
     }
+}
+
+/// Where the original of each edited sound is kept, in a folder named after the edit's file: a file `built-in`
+/// naming the built-in sample it was copied from, or the user's own file as it was before its first edit.
+fn originals(samples: &Path) -> PathBuf {
+    samples.with_file_name("originals")
+}
+
+/// What the edit in file `path` was made from, when it was; see [`originals`].
+pub fn original(path: &Path) -> Option<Of> {
+    let kept = originals(path.parent()?).join(path.file_name()?);
+    if let Ok(name) = std::fs::read_to_string(kept.join(BUILT)) {
+        return built_in(name.trim()).map(Of::Built);
+    }
+    let first = std::fs::read_dir(&kept).ok()?.flatten().map(|e| e.path()).find(|p| p.is_file())?;
+    Some(Of::Own(first))
+}
+
+const BUILT: &str = "built-in";
+
+fn built_in(name: &str) -> Option<&'static str> {
+    crate::state::SAMPLES.iter().find(|s| **s == name).copied()
+}
+
+/// Writes an edit of `of` into the folder `samples` and returns its file. A built-in sample's edit is a new copy;
+/// the user's own file is replaced, its original kept aside the first time so it can be brought back.
+pub fn save(samples: &Path, name: &str, of: &Of, sound: &[u8]) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(samples)?;
+    let wav = |p: &Path| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav"));
+    let path = match of {
+        Of::Own(file) if wav(file) && file.parent() == Some(samples) => file.clone(),
+        _ => free(samples, name),
+    };
+    let kept = originals(samples).join(path.file_name().unwrap_or_default());
+    match of {
+        Of::Built(b) => {
+            std::fs::create_dir_all(&kept)?;
+            std::fs::write(kept.join(BUILT), b)?;
+        }
+        Of::Own(file) if file.parent() == Some(samples) => {
+            // An edit of an edit keeps the first original; the file it moved from is the edit's own.
+            let had = originals(samples).join(file.file_name().unwrap_or_default());
+            if had.is_dir() {
+                if had != kept {
+                    std::fs::rename(&had, &kept)?;
+                }
+            } else {
+                std::fs::create_dir_all(&kept)?;
+                std::fs::rename(file, kept.join(file.file_name().unwrap_or_default()))?;
+            }
+            if *file != path {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        Of::Own(_) => {}
+    }
+    std::fs::write(&path, sound)?;
+    Ok(path)
+}
+
+/// Undoes every edit of the sound in file `path`: an edited copy of a built-in sample goes and the built-in is
+/// named back, the user's own file comes back as it was. What is back: the built-in, or the file the original is in.
+pub fn reset(path: &Path) -> std::io::Result<Option<Of>> {
+    let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else { return Ok(None) };
+    let kept = originals(dir).join(file);
+    let back = match original(path) {
+        Some(Of::Own(first)) => {
+            let to = dir.join(first.file_name().unwrap_or_default());
+            std::fs::remove_file(path)?;
+            std::fs::rename(&first, &to)?;
+            Of::Own(to)
+        }
+        Some(built) => {
+            std::fs::remove_file(path)?;
+            built
+        }
+        None => return Ok(None),
+    };
+    std::fs::remove_dir_all(kept)?;
+    Ok(Some(back))
 }
 
 #[cfg(test)]
@@ -219,6 +323,43 @@ mod tests {
         assert!(part[part.len() - 2].abs() < 1e-6, "and closes to nothing");
         assert_eq!(part[2 * 6000], 0.5);
         assert!((part[2 * 6000 + 1] + 18_000.0 / 48_000.0).abs() < 1e-4, "the right channel, from the right place");
+    }
+
+    #[test]
+    fn an_edit_keeps_its_original_and_a_reset_brings_it_back() {
+        let root = std::env::temp_dir().join(format!("djsugar-edits-{}", std::process::id()));
+        let dir = root.join("samples");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A built-in's edit is a copy that knows what it was copied from, and goes on a reset.
+        let built = crate::state::SAMPLES[0];
+        let copy = save(&dir, "kick", &Of::Built(built), b"edit").unwrap();
+        assert_eq!(copy, dir.join("kick.wav"));
+        assert_eq!(original(&copy), Some(Of::Built(built)));
+        save(&dir, "kick", &Of::Own(copy.clone()), b"again").unwrap();
+        assert_eq!(original(&copy), Some(Of::Built(built)), "an edit of an edit keeps the first original");
+        assert_eq!(reset(&copy).unwrap(), Some(Of::Built(built)));
+        assert!(!copy.exists() && original(&copy).is_none());
+        // The user's own file is edited in its place as a WAV and comes back as it was.
+        let mine = dir.join("horn.mp3");
+        std::fs::write(&mine, b"mp3").unwrap();
+        let edit = save(&dir, "horn", &Of::Own(mine.clone()), b"wav").unwrap();
+        assert_eq!(edit, dir.join("horn.wav"));
+        assert!(!mine.exists());
+        assert!(matches!(original(&edit), Some(Of::Own(_))));
+        assert_eq!(reset(&edit).unwrap(), Some(Of::Own(mine.clone())));
+        assert_eq!(std::fs::read(&mine).unwrap(), b"mp3");
+        assert!(!edit.exists());
+        assert_eq!(reset(&mine).unwrap(), None, "a sound never edited has nothing to go back to");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gain_scales_the_part_within_its_range() {
+        let mut cut = Cut::new("x".into(), 48_000, vec![[0.1; 2]; 48_000]);
+        cut.louder(6.0);
+        assert!((cut.part()[2 * 24_000] - 0.1995).abs() < 1e-3);
+        cut.louder(40.0);
+        assert_eq!(cut.gain, GAIN);
     }
 
     #[test]

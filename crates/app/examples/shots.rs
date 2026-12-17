@@ -200,6 +200,7 @@ fn main() {
         settings(&mut ui, &mut r, &out, name, &mut faults);
         editor(&mut ui, &mut r, &out, name, &mut faults);
         windows(&mut ui, &mut r, &out, name, &mut faults);
+        edit_sounds(&mut ui, &mut r, &out, name, &mut faults);
         four(&mut ui, &mut r, &out, name, &mut faults);
         // The same moment on the old GPU, the new one, the old again: only where the old drew it the same both
         // times (nothing moving) must the new agree.
@@ -888,6 +889,51 @@ fn four(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut 
         ui.tap("View(Lib)");
         ui.render(r);
     }
+}
+
+/// The pad studio's sound list: a built-in sample is edited (its gain stepped up) and saved as a copy of the DJ's
+/// own, which opens again with a reset that brings the built-in back.
+fn edit_sounds(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    ui.tap("View(Dj)");
+    ui.render(r);
+    if !ui.hold("ToggleSamplers") {
+        return;
+    }
+    ui.render(r);
+    if !ui.tap("StudioPick") {
+        faults.push(format!("{name}: the pad studio has no sound list"));
+        return;
+    }
+    ui.render(r);
+    if ui.tap("CutOpen") {
+        ui.tap("CutGain(true)");
+        ui.tap("CutGain(true)");
+        ui.render(r);
+        save(r, &out.join(format!("{name}-edit.png")));
+        ui.tap("CutSave");
+        ui.render(r);
+        save(r, &out.join(format!("{name}-edit-saved.png")));
+        if ui.tap("CutOpen") {
+            ui.render(r);
+            save(r, &out.join(format!("{name}-edit-copy.png")));
+            if !ui.tap("CutReset") {
+                faults.push(format!("{name}: an edited built-in sample has no reset"));
+            }
+            ui.render(r);
+            if ui.targets().iter().any(|(t, _)| t == "Cut") {
+                faults.push(format!("{name}: a reset left the editor open"));
+            }
+            save(r, &out.join(format!("{name}-edit-reset.png")));
+        } else {
+            faults.push(format!("{name}: a saved edit cannot be opened again"));
+        }
+    } else {
+        faults.push(format!("{name}: a built-in sample cannot be edited"));
+    }
+    ui.tap("PickerClose");
+    ui.render(r);
+    ui.tap("WinClose(Pads)");
+    ui.render(r);
 }
 
 /// The app menu with its View submenu, then the Decks settings page with a menu open.

@@ -551,6 +551,13 @@ impl Bridge {
         });
     }
 
+    /// Makes the next play of the sound `name` read its file again, as after the file was edited.
+    pub fn forget(&mut self, name: &str) {
+        for slot in self.slots.iter_mut().filter(|s| s.name == name) {
+            slot.name.clear();
+        }
+    }
+
     pub fn send(&mut self, c: Command) -> bool {
         match c {
             Command::Load(..) | Command::Sample(..) | Command::Station(_) | Command::Echo(..) => {}
