@@ -2,6 +2,7 @@
 //! a small picture first to start at once, a sharper one after, decoded by the device's video hardware where it
 //! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
 
+pub mod stream;
 pub mod sync;
 
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ pub use sync::Map;
 
 /// How long a change of song takes to fade from one video to the next.
 const BLEND: f32 = 0.9;
+/// Seconds of video held ahead of the one playing, and of the others, so they start at once.
+const AHEAD: f64 = 30.0;
+const START: f64 = 5.0;
 /// Lines of picture fetched first, to start at once, and then to keep.
 pub const QUICK: u32 = 360;
 pub const SHARP: u32 = 720;
@@ -44,6 +48,8 @@ pub struct Got {
     pub secs: Option<f64>,
     pub marked: Vec<(f64, f64)>,
     pub onsets: Option<Vec<f32>>,
+    /// The video streamed as it plays, when it is: `file` is then where its decoder reads it.
+    pub stream: Option<Arc<stream::Stream>>,
 }
 
 pub type Fetch = Arc<dyn Fn(&Ask) -> Option<Got> + Send + Sync>;
@@ -101,6 +107,8 @@ pub struct Videos {
     since: Option<Instant>,
     /// Whether each decoder's video has had a frame since it was shown, so the first is told of once.
     framed: [bool; 2],
+    /// When each decoder was given its video, to tell how long its first frame took.
+    opened: [Instant; 2],
     /// Handed to every fetch asked, and set when these videos are done with.
     off: Arc<AtomicBool>,
 }
@@ -125,6 +133,7 @@ impl Videos {
             front: 0,
             since: None,
             framed: [false; 2],
+            opened: [Instant::now(); 2],
             off: Arc::default(),
         }
     }
@@ -172,6 +181,13 @@ impl Videos {
             }
         }
         self.ask(songs);
+        // The video playing is held well ahead; the others only their start, to show at once when their turn comes.
+        for k in &self.kept {
+            let Some(s) = k.got.as_ref().and_then(|g| g.stream.as_ref()) else { continue };
+            let secs = clock(&k.key).map(|c| c.2).or(k.got.as_ref().and_then(|g| g.secs)).unwrap_or(240.0);
+            let playing = self.shown[self.front].as_deref() == Some(&k.key);
+            s.hold(if playing { AHEAD } else { START }, secs);
+        }
         self.match_up(songs, &clock, onsets);
         self.show(painter, songs);
         for n in 0..2 {
@@ -200,7 +216,13 @@ impl Videos {
             if let Some(f) = self.decoders[n].take() {
                 if !self.framed[n] {
                     self.framed[n] = true;
-                    crate::log::note(&format!("video for {key}: first frame in, {}x{}", f.width, f.height));
+                    let ms = self.opened[n].elapsed().as_millis();
+                    let got = self.kept.iter().find(|k| k.key == key).and_then(|k| k.got.as_ref());
+                    let kb = got.and_then(|g| g.stream.as_ref()).map_or(0, |s| s.fetched() / 1000);
+                    crate::log::note(&format!(
+                        "video for {key}: first frame in after {ms} ms, {}x{}, {kb} kB streamed",
+                        f.width, f.height
+                    ));
                 }
                 let old = painter.videos[n].replace(f);
                 self.decoders[n].spare(old);
@@ -228,6 +250,7 @@ impl Videos {
             if let Some(got) = k.sharpening.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 k.sharpening = None;
                 if let (Some(new), Some(old)) = (got, k.got.as_mut()) {
+                    old.stream = new.stream;
                     let was = std::mem::replace(&mut old.file, new.file);
                     if was.starts_with(&self.dir) && was != old.file {
                         let _ = std::fs::remove_file(was);
@@ -356,6 +379,7 @@ impl Videos {
                 crate::log::note(&format!("video for {}: shown from {}", now.key, file.display()));
                 self.front = 1 - self.front;
                 self.framed[self.front] = false;
+                self.opened[self.front] = Instant::now();
                 self.decoders[self.front].open(Some(file));
                 self.shown[self.front] = Some(now.key.clone());
                 self.pace[self.front] = (0.0, Instant::now(), 1.0);
@@ -542,7 +566,10 @@ fn run(link: &Link) {
             (s.file.clone().unwrap_or_default(), s.round)
         };
         if let Err(why) = play(link, &file, round) {
-            crate::log::note(&format!("video {}: {why}", file.display()));
+            // Given another meanwhile, the last one's end is no news.
+            if lock(link).round == round {
+                crate::log::note(&format!("video {}: {why}", file.display()));
+            }
             // A file that will not play is not tried again until another is given.
             let mut s = lock(link);
             while !s.quit && s.round == round {
@@ -723,7 +750,10 @@ mod droid {
     use super::{LATE, Link, far, hand, lock, wait_for, wanted};
 
     /// The track of video in a file, read sample by sample.
-    struct Extractor(NonNull<ndk_sys::AMediaExtractor>, std::fs::File);
+    struct Extractor(
+        NonNull<ndk_sys::AMediaExtractor>,
+        #[allow(dead_code, reason = "kept open for the extractor")] Option<std::fs::File>,
+    );
 
     impl Drop for Extractor {
         fn drop(&mut self) {
@@ -735,13 +765,23 @@ mod droid {
     impl Extractor {
         fn open(file: &Path) -> Result<(Self, MediaFormat, String), String> {
             use std::os::fd::AsRawFd;
-            let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
-            let len = f.metadata().map_err(|e| e.to_string())?.len();
             // SAFETY: a new extractor, owned by the value returned.
             let ptr = NonNull::new(unsafe { ndk_sys::AMediaExtractor_new() }).ok_or("no extractor")?;
-            let x = Self(ptr, f);
-            // SAFETY: the file is open for as long as the extractor, which keeps it.
-            let ok = unsafe { ndk_sys::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), x.1.as_raw_fd(), 0, len as i64) };
+            let place = file.to_string_lossy();
+            let (x, ok) = if place.starts_with("http://") {
+                // Streamed: read from this device's own server as it comes.
+                let x = Self(ptr, None);
+                let url = std::ffi::CString::new(place.as_bytes()).map_err(|e| e.to_string())?;
+                // SAFETY: the extractor is valid and the link a string it copies.
+                (x, unsafe { ndk_sys::AMediaExtractor_setDataSource(ptr.as_ptr(), url.as_ptr()) })
+            } else {
+                let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
+                let len = f.metadata().map_err(|e| e.to_string())?.len();
+                let fd = f.as_raw_fd();
+                let x = Self(ptr, Some(f));
+                // SAFETY: the file is open for as long as the extractor, which keeps it.
+                (x, unsafe { ndk_sys::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), fd, 0, len as i64) })
+            };
             if ok.0 != 0 {
                 return Err(format!("not readable ({})", ok.0));
             }
@@ -935,7 +975,7 @@ mod tests {
     }
 
     /// A song got from Deezer whose sound is a YouTube video's (its file named by that video), its video fetched,
-    /// matched and decoded: a frame reaches the painter.
+    /// streamed from a slow line, matched and decoded: a frame reaches the painter long before the whole file is in.
     #[test]
     fn a_fetched_video_reaches_the_painter() {
         if !possible() {
@@ -947,22 +987,27 @@ mod tests {
         std::fs::create_dir_all(&root).expect("folder");
         let made = root.join("made.mp4");
         let ok = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=4"])
-            .args(["-pix_fmt", "yuv420p"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=10"])
+            .args(["-pix_fmt", "yuv420p", "-b:v", "2M", "-movflags", "+faststart"])
             .arg(&made)
             .status()
             .is_ok_and(|s| s.success());
         assert!(ok, "FFmpeg made no video");
+        let bytes = std::fs::read(&made).expect("video");
+        let size = bytes.len() as u64;
         let asked = Arc::new(Mutex::new(Vec::new()));
+        let streams = Arc::new(Mutex::new(Vec::new()));
         let fetch: Fetch = {
-            let (made, asked) = (made.clone(), asked.clone());
+            let (asked, streams) = (asked.clone(), streams.clone());
             Arc::new(move |ask: &Ask| {
                 asked.lock().expect("asked").push((ask.id.clone(), ask.lines, ask.sound));
                 let id = ask.id.clone()?;
-                std::fs::create_dir_all(&ask.dir).ok()?;
-                let file = ask.dir.join(format!("{id}-{}.mp4", ask.lines));
-                std::fs::copy(&made, &file).ok()?;
-                Some(Got { secs: length(&file), file, id, ..Got::default() })
+                // A slow line: the whole file takes some seconds to come.
+                let slow = stream::Slow { bytes: bytes.clone(), wait: std::time::Duration::from_millis(150) };
+                let s = Arc::new(stream::Stream::new(Box::new(slow), 64 << 10, 64 << 10).ok()?);
+                streams.lock().expect("streams").push(s.clone());
+                let file = PathBuf::from(s.url());
+                Some(Got { secs: Some(10.0), file, id, stream: Some(s), ..Got::default() })
             })
         };
         let mut videos = Videos::new(root.join("cache"), fetch);
@@ -977,14 +1022,16 @@ mod tests {
             let clock = |k: &str| (k == key).then_some((at, true, 200.0));
             videos.step(&mut painter, &songs, clock, |_| None);
             if let Some(f) = painter.videos.iter().flatten().next() {
-                frame = Some((f.width, f.height, f.luma.len(), f.chroma.len()));
+                let fetched = streams.lock().expect("streams").first().map_or(0, |s| s.fetched());
+                frame = Some((f.width, f.height, f.luma.len(), f.chroma.len(), fetched));
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         videos.clear();
         let _ = std::fs::remove_dir_all(&root);
-        let (w, h, luma, chroma) = frame.expect("no frame reached the painter");
+        let (w, h, luma, chroma, fetched) = frame.expect("no frame reached the painter");
+        assert!(fetched < size / 2, "{fetched} of {size} bytes in before the first frame");
         assert_eq!((w, h), (320, 180));
         assert!(luma >= 320 * 180 && chroma >= 320 * 90, "planes short: {luma} {chroma}");
         let asked = asked.lock().expect("asked").clone();

@@ -1156,14 +1156,26 @@ impl Hub {
             });
             // Turned off meanwhile, the fetch stops: the folder it writes in is deleted.
             let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
-            let file = match c.youtube.fetch_video(&id, ask.lines, &ask.dir, &going) {
-                Ok(f) => f,
-                Err(sugar_net::Error::Stopped) => return None,
+            // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
+            let remote = match c.youtube.stream_video(&id, ask.lines) {
+                Ok(r) => r,
                 Err(e) => {
                     crate::log::note(&format!("video {id}: {e}"));
                     return None;
                 }
             };
+            let start = (remote.size / 20).max(crate::video::stream::PIECE);
+            let stream = match crate::video::stream::Stream::new(Box::new(remote), crate::video::stream::PIECE, start) {
+                Ok(s) => Arc::new(s),
+                Err(e) => {
+                    crate::log::note(&format!("video {id}: no stream: {e}"));
+                    return None;
+                }
+            };
+            if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            let file = std::path::PathBuf::from(stream.url());
             let onsets = ask.sound.then(|| {
                 let dir = ask.dir.join("sound");
                 let heard = c.youtube.fetch(&id, &dir, &going).ok().and_then(|f| {
@@ -1183,6 +1195,7 @@ impl Hub {
                 secs,
                 marked: marked.join().unwrap_or_default(),
                 onsets: onsets.flatten(),
+                stream: Some(stream),
             })
         })
     }

@@ -106,6 +106,70 @@ fn note_unreached(url: &str) {
         .push((machine(url).to_owned(), std::time::Instant::now()));
 }
 
+/// A file held by one or more servers, read a range at a time as it is wanted rather than all at once.
+#[derive(Clone, Debug)]
+pub struct Remote {
+    /// Its link on each server that holds it, the nearest first.
+    pub links: Vec<String>,
+    pub headers: Vec<(String, String)>,
+    pub size: u64,
+    /// What it is: "mp4" or "webm".
+    pub kind: &'static str,
+}
+
+impl Remote {
+    /// Bytes `from` to `end`, both kept, from the first server that answers: one out of reach is left for the next
+    /// and remembered so, as [`download_any`] does.
+    pub fn read(&self, from: u64, end: u64) -> Result<Vec<u8>> {
+        let mut links: Vec<&str> = self.links.iter().map(String::as_str).filter(|u| !unreached(u)).collect();
+        links.extend(self.links.iter().map(String::as_str).filter(|u| unreached(u)));
+        let mut last = Error::Parse("no link");
+        for (n, url) in links.iter().enumerate() {
+            let reaching = if n + 1 < links.len() { REACHING } else { REACHING_LAST };
+            let mut req = agent().get(*url).header("Range", &format!("bytes={from}-{end}"));
+            for (k, v) in &self.headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            let timed = req
+                .config()
+                .timeout_connect(Some(reaching))
+                .timeout_recv_response(Some(ANSWER))
+                .timeout_recv_body(Some(SENDING))
+                .build();
+            let mut resp = match timed.call() {
+                Ok(r) => r,
+                Err(
+                    ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve)
+                    | ureq::Error::HostNotFound
+                    | ureq::Error::ConnectionFailed,
+                ) => {
+                    note_unreached(url);
+                    last = Error::Unreachable;
+                    continue;
+                }
+                Err(e) => return Err(net(e)),
+            };
+            let status = resp.status().as_u16();
+            if status >= 400 {
+                return Err(Error::Status(status));
+            }
+            if status == 200 && from > 0 {
+                return Err(Error::Parse("the server ignored the range"));
+            }
+            let mut body = Vec::with_capacity((end + 1 - from) as usize);
+            resp.body_mut()
+                .with_config()
+                .limit(end + 1 - from)
+                .reader()
+                .take(end + 1 - from)
+                .read_to_end(&mut body)
+                .map_err(net)?;
+            return Ok(body);
+        }
+        Err(last)
+    }
+}
+
 /// The most one request asks for; streaming hosts cut longer replies short.
 pub const PIECE: u64 = 1 << 20;
 /// A server is judged on its speed once it has had this long, in ms.

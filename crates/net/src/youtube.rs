@@ -849,6 +849,47 @@ impl YouTube {
         })
     }
 
+    /// A video's picture alone to be read as it plays, not downloaded first: the least at least `lines` tall
+    /// within `VIDEO_LINES` (else the tallest there is), from the first client whose link answers.
+    pub fn stream_video(&self, video: &str, lines: u32) -> Result<crate::http::Remote> {
+        let tokens = self.mint(video).ok();
+        self.each_source(video, tokens.as_ref(), |formats, ua| {
+            let mut v: Vec<Format> = formats.into_iter().filter(|f| f.height > 0 && !f.pieces).collect();
+            v.sort_by_key(|f| (f.height < lines.min(VIDEO_LINES.1), f.height.abs_diff(lines)));
+            let mut last = Error::Refused("No picture stream for this video".into());
+            for f in v {
+                let headers: Vec<(String, String)> =
+                    if ua.is_empty() { Vec::new() } else { vec![("User-Agent".into(), ua.into())] };
+                let url = match &tokens {
+                    Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
+                        format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
+                    }
+                    _ => f.url.clone(),
+                };
+                let links: Vec<String> = std::iter::once(url.clone()).chain(elsewhere(&url)).collect();
+                let size = match f.size {
+                    Some(n) => Some(n),
+                    None => {
+                        let h: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                        crate::http::length(&url, &h).ok().flatten()
+                    }
+                };
+                let Some(size) = size.filter(|&n| n > 0) else { continue };
+                let remote = crate::http::Remote { links, headers, size, kind: f.ext() };
+                // Its first bytes are asked for at once: a link that won't give them is passed over now.
+                match remote.read(0, 0) {
+                    Ok(_) => {
+                        crate::note(&format!("youtube {video}: picture {} lines, streamed", f.height));
+                        return Ok(remote);
+                    }
+                    Err(e @ (Error::Status(403) | Error::Unreachable)) => return Err(e),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        })
+    }
+
     /// Mints tokens for one download; a fresh visitor ID from the mint is kept.
     fn mint(&self, video: &str) -> std::result::Result<PoTokens, String> {
         let source = PO_TOKEN_SOURCE.get().ok_or("no token source")?;
