@@ -213,6 +213,14 @@ pub enum Target {
     SearchFocus,
     HubFocus,
     SearchClear,
+    /// The search box under the top bar: all of it, its list, back, grow, its resizing edge and the way to its
+    /// first size.
+    FindBox,
+    FindList,
+    FindBack,
+    FindGrow,
+    FindEdge,
+    FindReset,
     HubClear,
     Lyrics,
     HubSearch,
@@ -623,6 +631,8 @@ pub enum Carried {
     Hit(usize),
     /// A row of what the streaming service suggests on the Related tab.
     Suggested(usize),
+    /// A song the search box found online, or on the page open in it.
+    Found(usize),
 }
 /// How long a message stays on screen.
 /// Fewer songs than this lined up on the player's station, and it is topped up from the song playing.
@@ -1236,6 +1246,8 @@ pub struct State {
     pub listen_full: bool,
     /// What the player's pages keep between frames.
     pub listen: crate::listen::Player,
+    /// The search box of the top bar, over the decks.
+    pub find: crate::find::Find,
     pub view: View,
     /// When the view last changed, for its fade in.
     pub view_at: Option<std::time::Instant>,
@@ -1564,6 +1576,7 @@ impl State {
             listen_vis_bare: false,
             listen_full: false,
             listen: crate::listen::Player::default(),
+            find: crate::find::Find::default(),
             view: View::last(),
             view_kept: View::last(),
             hidden: false,
@@ -1776,6 +1789,7 @@ impl State {
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE)
             || self.toast.as_ref().is_some_and(|t| t.1.elapsed() < TOAST)
             || self.hub.busy()
+            || self.find.busy()
             || crate::estimate::pending()
             || self.hearing.is_some()
             || crate::models::getting().is_some()
@@ -1792,7 +1806,13 @@ impl State {
 
     /// Whether the refresh a pull asked for is still under way. It shows for a moment even when done at once.
     pub fn refreshing(&self) -> bool {
-        let busy = if self.streaming() { self.hub.searching } else { self.scans > 0 };
+        let busy = if self.find.pulled {
+            self.find.online.waiting()
+        } else if self.streaming() {
+            self.hub.searching
+        } else {
+            self.scans > 0
+        };
         self.refresh.is_some_and(|t| busy || t.elapsed() < REFRESH_SHOWN)
     }
 
@@ -1812,6 +1832,9 @@ impl State {
         self.gap += (to - self.gap) * (1.0 - (-dt * 14.0).exp());
         if (self.gap - to).abs() < 0.5 {
             self.gap = to;
+        }
+        if self.gap == 0.0 {
+            self.find.pulled = false;
         }
     }
 
@@ -1888,6 +1911,9 @@ impl State {
             self.send(Command::Pausing(how));
         }
         self.media_tick();
+        if self.view != View::Lib && self.find.due(std::time::Instant::now(), &self.query) {
+            self.find_ask();
+        }
         if self.take.as_ref().is_some_and(|t| self.picker.is_none() || t.seconds() >= djsugar_engine::capture::LONGEST)
         {
             self.sound_rec();
@@ -2084,6 +2110,15 @@ impl State {
         }
         for ask in self.desk.as_ref().map(|d| d.poll()).unwrap_or_default() {
             match ask {
+                // With the search box open the knob walks its results, and a deck's load takes the one it is on.
+                crate::controllers::Ask::Move(by) | crate::controllers::Ask::Shelf(by) if self.find.open => {
+                    self.find.step_pick(by)
+                }
+                crate::controllers::Ask::Load(d) if self.find.open => {
+                    if let Some(item) = self.find.picked() {
+                        self.find_play(item, d);
+                    }
+                }
                 // On a streaming list the knob walks its hits: it has no side list of its own.
                 crate::controllers::Ask::Move(by) | crate::controllers::Ask::Shelf(by) if self.streaming() => {
                     self.hit_by(by)
@@ -3333,6 +3368,7 @@ impl State {
             Field::Query => {
                 let q = std::mem::take(&mut self.query);
                 self.search(q);
+                self.find.typed(std::time::Instant::now());
             }
         }
         let text = self.field_text(f).clone();
@@ -4013,6 +4049,11 @@ impl State {
                 }
                 Some(Target::RelatedRow(n)) => self.related_rows().get(n).copied().map(Carried::Track),
                 Some(Target::SuggestRow(n)) => Some(Carried::Suggested(n)),
+                Some(Target::FindList) => match self.find.item_at(g.start.1) {
+                    Some(crate::find::Item::Track(i)) => Some(Carried::Track(i)),
+                    Some(crate::find::Item::Song(n)) => Some(Carried::Found(n)),
+                    _ => None,
+                },
                 Some(Target::HubList) => {
                     let row = ((g.start.1 - self.hub_area.y + self.hub.scroll) / crate::sugar::HUB_ROW) as usize;
                     (row < self.hub.hits.len()).then_some(Carried::Hit(row))
@@ -5202,6 +5243,11 @@ impl State {
         if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
             self.end_naming(true);
         }
+        // A touch away from the search box retracts it; it keeps all it showed for when the field is touched again.
+        let menus = self.track_menu.is_some() || self.carry.is_some();
+        if !menus && !matches!(target, Some(t) if crate::find::owns(t)) {
+            self.find.open = false;
+        }
         let was = (self.typing(), self.field());
         self.search_focus = matches!(target, Some(Target::SearchFocus | Target::SearchClear));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
@@ -5774,8 +5820,13 @@ impl State {
                 self.grid_menu = None;
                 self.submenu = None;
             }
-            Target::SearchFocus | Target::HubFocus | Target::Lyrics => {}
+            Target::SearchFocus => self.find.open = !self.query.trim().is_empty(),
+            Target::HubFocus | Target::Lyrics => {}
             Target::SearchClear => self.search(String::new()),
+            Target::FindBack => self.find.back(),
+            Target::FindGrow => self.find.grow(),
+            Target::FindReset => self.find.reset(),
+            Target::FindBox | Target::FindList | Target::FindEdge => {}
             Target::HubClear => self.hub.query.clear(),
             Target::HubService(sv) => self.hub.switch(sv),
             Target::Filter(n) => {
@@ -6270,11 +6321,26 @@ impl State {
                     self.hub_pick = None;
                     self.hub.search()
                 }
+                Some(Target::FindList) => {
+                    self.find.online.forget();
+                    self.find_ask();
+                }
                 _ => {}
             }
         }
         if let Some(Target::Cue(deck)) = d.target {
             self.end_preview(deck);
+        }
+        match d.target {
+            Some(Target::FindList) if !d.moved => {
+                if let Some(item) = self.find.item_at(d.start.1) {
+                    let deck = self.free_deck();
+                    self.find_play(item, deck);
+                }
+            }
+            Some(Target::FindList) => self.find.scroll.release(),
+            Some(Target::FindEdge) if std::mem::take(&mut self.find.resizing) => self.find.keep(),
+            _ => {}
         }
         let aside = matches!(d.target, Some(Target::SideRow(_)));
         if let Some((from, at)) = self.queue_drag.take()
@@ -6373,11 +6439,7 @@ impl State {
                         _ if self.view == View::Lib => self.listen_play(index as usize),
                         Some(d) => self.load_deck(d, index as usize),
                         None if self.selected == Some(index) => {
-                            let d = if self.telemetry.decks[self.focus].playing {
-                                1 - self.focus.min(1)
-                            } else {
-                                self.focus
-                            };
+                            let d = self.free_deck();
                             self.load_deck(d, index as usize);
                         }
                         None => self.selected = Some(index),
@@ -6435,6 +6497,8 @@ impl State {
         }
         if self.prefs.is_some() {
             self.prefs_scroll_by(-dy);
+        } else if self.find.seen() && self.find.list.hit(x, y) {
+            self.find.scroll.nudge(-dy);
         } else if self.view == View::Stream || (self.streaming() && self.hub_area.hit(x, y)) {
             self.hub_scroll(-dy);
         } else if self.view == View::Lib && self.listen_wheel(x, y, -dy) {
@@ -6513,6 +6577,7 @@ impl State {
                 Carried::Track(i) => self.list_add(aside, i as usize, at),
                 Carried::Hit(i) => self.hub.fetch(i, to),
                 Carried::Suggested(i) => self.hub.fetch_suggested(i, to),
+                Carried::Found(n) => self.find_get(n, to),
             }
             return;
         }
@@ -6525,6 +6590,7 @@ impl State {
             (Carried::Track(i), Some(d)) => self.load_deck(d, i as usize),
             (Carried::Hit(i), Some(d)) if moved => self.hub.fetch(i, d),
             (Carried::Suggested(i), Some(d)) if moved => self.hub.fetch_suggested(i, d),
+            (Carried::Found(n), Some(d)) if moved => self.find_get(n, d),
             (Carried::Track(i), None) => {
                 let list = self.hits.iter().rev().find_map(|h| match h.target {
                     Target::Shelf(Shelf::Playlist(n)) if h.rect.hit(x, y) => Some(n),
@@ -6541,7 +6607,7 @@ impl State {
                     crate::store::save_playlists(&self.playlists);
                 }
             }
-            (Carried::Hit(_) | Carried::Suggested(_), _) => {}
+            (Carried::Hit(_) | Carried::Suggested(_) | Carried::Found(_), _) => {}
         }
     }
 
@@ -6728,6 +6794,15 @@ impl State {
                 self.pull = (self.pull + delta.1).max(0.0);
             }
             Target::HubList => self.hub_scroll(-delta.1),
+            Target::FindList if self.find.scroll.at <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
+                self.find.pulled = true;
+                self.pull = (self.pull + delta.1).max(0.0);
+            }
+            Target::FindList => self.find.scroll.drag(delta.1),
+            Target::FindEdge => {
+                let room = self.find.room;
+                self.find.resize(delta.1, room);
+            }
             Target::RelatedRow(_) | Target::SuggestRow(_) => self.related_scroll_by(-delta.1),
             Target::Lyrics => self.lyrics_pull -= delta.1,
             Target::Picker => {
@@ -7715,6 +7790,51 @@ impl State {
             None => "The music plays on".into(),
         };
         self.toast = Some((said, now));
+    }
+
+    /// The deck a track picked without naming one loads on: the deck in focus, or the other one while it plays.
+    fn free_deck(&self) -> usize {
+        if self.telemetry.decks[self.focus].playing { 1 - self.focus.min(1) } else { self.focus }
+    }
+
+    /// Asks the library and every service for the words of the top bar's search.
+    fn find_ask(&mut self) {
+        let search = self.hub.searcher();
+        self.find.online.find(&self.query, search);
+        self.find.online.albums();
+    }
+
+    /// Gets the search box's song `n` for `deck`, or for one of the lists.
+    fn find_get(&mut self, n: usize, deck: usize) {
+        if let Some((hit, from)) = self.find.song(n) {
+            self.hub.fetch_hit(&hit, from, deck);
+        }
+    }
+
+    /// What a line of the search box does when picked: a track or song loads on `deck`, an artist or album
+    /// opens in the box.
+    fn find_play(&mut self, item: crate::find::Item, deck: usize) {
+        use crate::find::Item;
+        let from = self.find.scroll.at;
+        match item {
+            Item::Track(i) => self.load_deck(deck, i as usize),
+            Item::Song(n) => self.find_get(n, deck),
+            Item::Artist(n) => {
+                if let Some(who) = self.find.online.artists(crate::listen::browse::FOUND).get(n).cloned() {
+                    self.find.online.open(who, from);
+                    self.find.opened();
+                }
+            }
+            Item::Album(n) if self.find.online.page().is_some() => {
+                self.find.online.open_album(n, from);
+                self.find.opened();
+            }
+            Item::Album(n) => {
+                self.find.online.open_record(crate::listen::browse::FOUND, n, from);
+                self.find.opened();
+            }
+            Item::Head(_) => {}
+        }
     }
 
     /// Goes back from the artist's or album's page shown, to where the one under it was left.

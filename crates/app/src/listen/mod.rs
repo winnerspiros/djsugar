@@ -5,9 +5,9 @@
 pub(crate) mod browse;
 pub(crate) mod glass;
 mod liquid;
-mod motion;
+pub(crate) mod motion;
 pub(crate) mod now;
-mod online;
+pub(crate) mod online;
 mod pages;
 
 use std::collections::HashMap;
@@ -25,6 +25,7 @@ use crate::sugar::fade;
 use glass::{BLACK, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mark, mix};
 use motion::{GLIDE, SETTLE, SNAP, Scroll, Springs, key};
 pub use pages::LIKED;
+pub(crate) use pages::ranked;
 
 /// The glass bar of pages at the foot.
 const NAV: f32 = 66.0;
@@ -1012,7 +1013,7 @@ fn round(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), rad: f32, strengt
 }
 
 /// A song with no cover: a colour of its own, and a note.
-fn blank(p: &mut Painter, r: Rect, radius: f32, name: &str) {
+pub(crate) fn blank(p: &mut Painter, r: Rect, radius: f32, name: &str) {
     // Clear glass with only a breath of its own colour, lit at its rim, and the note etched faintly in it.
     let c = glass::named(name);
     p.gradient(r.x, r.y, r.w, r.h, radius, fade(c, 0x22), fade(c, 0x08), 1.0, 0);
@@ -1021,7 +1022,7 @@ fn blank(p: &mut Painter, r: Rect, radius: f32, name: &str) {
 }
 
 /// The cover of the library's song `i`, or its stand-in until there is one.
-fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32) {
+pub(crate) fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32) {
     let Some(e) = s.entries.get(i as usize) else { return };
     match s.listen.covers.of(e) {
         Some(a) => a.draw(p, r, radius),

@@ -258,6 +258,9 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         }
     }
     browser(p, s, w, h, bar);
+    if s.view != View::Lib {
+        crate::find::draw(p, s, w, h);
+    }
     crate::float::windows(p, s, w, h);
     cue_menu(p, s, w, h);
     grid_menu(p, s, w, h);
@@ -1092,6 +1095,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// The search field, with its magnifier, the query and its count of matches.
 pub(crate) fn search_box(p: &mut Painter, s: &mut State, r: Rect) {
+    s.find.field = r;
     let focus = s.search_focus || !s.query.is_empty();
     let edge = if focus { ACCENT } else { theme::BORDER };
     p.outlined(r.x, r.y, r.w, r.h, 6.0, theme::WELL, 1.0, edge);
@@ -1102,7 +1106,7 @@ pub(crate) fn search_box(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, r, Target::SearchFocus);
     let (tx, base) = (r.x + 28.0, r.y + r.h * 0.5 + 4.0);
     if s.query.is_empty() {
-        let hint = s.status.as_deref().unwrap_or("Search tracks");
+        let hint = s.status.as_deref().unwrap_or("Songs, artists, albums");
         p.text_in(tx, base, r.w - 36.0, Style { colour: theme::FAINT, ..ARTIST }, hint);
     } else {
         let x = clear_x(p, s, r, Target::SearchClear);
@@ -1849,7 +1853,13 @@ fn pulled(p: &mut Painter, s: &State) {
     if s.gap <= 0.0 {
         return;
     }
-    let (area, top) = if s.streaming() { (s.hub_area, 0.0) } else { (s.library, 30.0) };
+    let (area, top) = if s.find.pulled {
+        (s.find.list, 0.0)
+    } else if s.streaming() {
+        (s.hub_area, 0.0)
+    } else {
+        (s.library, 30.0)
+    };
     let turning = s.pull <= 0.0 && s.refresh.is_some();
     let armed = s.pull > 0.0 && s.gap >= crate::state::PULL;
     let near = (s.gap / crate::state::PULL).min(1.0);
@@ -1898,6 +1908,9 @@ fn carried(p: &mut Painter, s: &State) {
         crate::state::Carried::Track(i) => s.entries.get(i as usize).map(|e| (&*e.artist, &*e.title)),
         crate::state::Carried::Hit(i) => s.hub.hits.get(i).map(|h| (h.artist.as_str(), h.title.as_str())),
         crate::state::Carried::Suggested(i) => s.hub.suggested.get(i).map(|h| (h.artist.as_str(), h.title.as_str())),
+        crate::state::Carried::Found(n) => {
+            s.find.online.songs(s.find.shelf()).get(n).map(|h| (h.artist.as_str(), h.title.as_str()))
+        }
     };
     let Some((artist, title)) = name else { return };
     let label = if artist.is_empty() { title.to_string() } else { format!("{artist} - {title}") };

@@ -29,6 +29,7 @@ enum Got {
     /// Songs picked for one who plays the artists named.
     Picks(Vec<String>, Vec<Hit>),
     Artists(String, Vec<Artist>),
+    Albums(String, Vec<Album>),
     /// For the words, a page from each source asked: which, and the page or nothing when it failed.
     Songs(String, Vec<(usize, Option<crate::hub::Page>)>),
     /// A page's songs and the rest, by the page's key.
@@ -68,6 +69,8 @@ pub struct Found {
     pub songs: Vec<Hit>,
     pub from: Vec<Service>,
     pub artists: Vec<Artist>,
+    /// The albums, asked for only by [`Online::albums`].
+    pub albums: Vec<Album>,
     /// Each source's next page: where it starts, or `None` once the source has no more.
     next: Vec<Option<Option<String>>>,
     seen: std::collections::HashSet<String>,
@@ -211,7 +214,8 @@ impl Online {
                 Got::Picks(seeds, songs) => self.picks = (seeds, songs),
                 Got::Artists(words, artists) if words == self.found.words => self.found.artists = artists,
                 Got::Songs(words, pages) if words == self.found.words => self.dealt(pages),
-                Got::Artists(..) | Got::Songs(..) => {}
+                Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
+                Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
                 Got::Page(key, got) => {
                     if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
                         open.loading = false;
@@ -290,6 +294,7 @@ impl Online {
         match shelf {
             super::browse::LOCAL => &self.local.1.albums,
             super::browse::CHART => &self.chart.0.albums,
+            super::browse::FOUND => &self.found.albums,
             _ => &[],
         }
     }
@@ -322,6 +327,22 @@ impl Online {
             Got::Artists(words, artists)
         });
         self.more();
+    }
+
+    /// Asks for the albums the words last searched for name.
+    pub fn albums(&mut self) {
+        let words = self.found.words.clone();
+        if !words.is_empty() {
+            self.ask(move || {
+                let albums = catalog::albums(&words).unwrap_or_default();
+                Got::Albums(words, albums)
+            });
+        }
+    }
+
+    /// Forgets what was found, so the same words are asked for again.
+    pub fn forget(&mut self) {
+        self.found = Found::default();
     }
 
     /// Asks each service that has more for its next page of what was searched for.

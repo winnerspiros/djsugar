@@ -218,6 +218,7 @@ fn main() {
             faults.push(format!("{name}: frame changes when the GPU is recreated, as after leaving the app"));
         }
         typing(&mut ui, &mut r, name, &out, &mut faults);
+        searching(&mut ui, &mut r, name, &out, &mut faults);
         save(&r, &out.join(format!("{name}-typed.png")));
         ui.tap("View(Lib)");
         ui.key(Key::Escape, Mods::default());
@@ -613,6 +614,67 @@ fn typing(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: &mu
     if ui.query() != "daft punk" {
         faults.push(format!("{name}: typed \"{}\", wanted \"daft punk\"", ui.query()));
     }
+}
+
+/// The top bar's search on the decks: its box at the size it opens at, growing, grown, dragged and reset, and
+/// retracted by a touch outside and brought back by the field.
+fn searching(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: &mut Vec<String>) {
+    let settle = |ui: &mut Ui, r: &mut Renderer<'_>| {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            ui.render(r);
+        }
+    };
+    let has = |ui: &Ui, t: &str| ui.targets().iter().any(|h| h.0 == t);
+    if !ui.tap("View(Dj)") {
+        ui.key(Key::Char('1'), Mods { ctrl: true, alt: true, shift: false });
+    }
+    ui.render(r);
+    if !ui.tap("SearchFocus") {
+        faults.push(format!("{name}: no search field on the decks"));
+        return;
+    }
+    ui.text("tone");
+    settle(ui, r);
+    if !has(ui, "FindList") {
+        faults.push(format!("{name}: typing in the top bar opens no search box"));
+        return;
+    }
+    save(r, &out.join(format!("{name}-search.png")));
+    ui.tap("FindGrow");
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        ui.render(r);
+    }
+    save(r, &out.join(format!("{name}-search-growing.png")));
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-search-tall.png")));
+    if !has(ui, "FindReset") {
+        faults.push(format!("{name}: the grown search box has no way back to its size"));
+    }
+    ui.tap("FindReset");
+    ui.render(r);
+    ui.drag("FindEdge", 0.0, 90.0);
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-search-dragged.png")));
+    ui.tap("FindReset");
+    settle(ui, r);
+    if has(ui, "FindReset") {
+        faults.push(format!("{name}: the search box at its first size still offers to reset it"));
+    }
+    ui.tap("Play(0)");
+    settle(ui, r);
+    if has(ui, "FindList") {
+        faults.push(format!("{name}: a touch outside the search box leaves it open"));
+    }
+    ui.tap("SearchFocus");
+    settle(ui, r);
+    if !has(ui, "FindList") {
+        faults.push(format!("{name}: the search field does not bring its box back"));
+    }
+    ui.tap("SearchClear");
+    ui.key(Key::Escape, Mods::default());
+    settle(ui, r);
 }
 
 /// The player's other faces: its library page, the song playing as a page of its own, and what plays next.
