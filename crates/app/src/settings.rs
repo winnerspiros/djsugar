@@ -60,6 +60,7 @@ pub enum Opt {
     VinylRecord,
     VinylMode,
     VinylSwap,
+    DeckEq,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -109,7 +110,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 54] = [
+pub const OPTIONS: [Spec; 55] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -543,6 +544,15 @@ pub const OPTIONS: [Spec; 54] = [
         kind: Kind::Segmented(&["A 1-2  B 3-4", "A 3-4  B 1-2"]),
         default: 0,
     },
+    Spec {
+        opt: Opt::DeckEq,
+        key: "deck_eq",
+        title: "EQ",
+        detail: "The decks' three-band EQ. Isolator and Linkwitz-Riley split cleanly and kill fully; Bessel keeps the \
+                 phase straight; Biquad colours like an analog mixer, full kill reaching silence.",
+        kind: Kind::Menu(&djsugar_engine::DECK_EQS),
+        default: 0,
+    },
 ];
 
 /// The timecode records and CDs, as the decoder lists them.
@@ -736,6 +746,8 @@ pub fn page(
             Row::Opt(Opt::FaderCurve),
             Row::Opt(Opt::CutIn),
             Row::Opt(Opt::ReverseFader),
+            Row::Heading("EQ"),
+            Row::Opt(Opt::DeckEq),
             Row::Heading("LOUDNESS"),
             Row::Opt(Opt::AutoGain),
             Row::Opt(Opt::GainTarget),

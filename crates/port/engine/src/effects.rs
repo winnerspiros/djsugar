@@ -18,7 +18,7 @@ use crate::inputs::{input_group, MICROPHONE, NUM_INPUTS};
 use crate::sampler::NUM_SAMPLERS;
 
 /// The built-in effects, in `loaded_effect` order.
-pub const AVAILABLE_EFFECTS: [&str; 32] = [
+pub const AVAILABLE_EFFECTS: [&str; 40] = [
     "Echo",
     "Reverb",
     "Filter",
@@ -51,6 +51,14 @@ pub const AVAILABLE_EFFECTS: [&str; 32] = [
     "Param EQ",
     "Auto Gain",
     "Autotune",
+    "Pump",
+    "Sweep",
+    "Shimmer",
+    "Tape Stop",
+    "White Noise",
+    "Gain",
+    "Key Comparison",
+    "Auto Filter",
 ];
 
 /// Parameter knobs (`parameterK`) and buttons (`button_parameterK`) per slot.
@@ -199,7 +207,7 @@ enum Memory {
 /// Floats in a long buffer: Echo's stereo delay line, which Roll, Brake,
 /// Echo Out and Spiral use too.
 fn long_size(sample_rate: f32) -> usize {
-    2 * Echo::new(sample_rate).len
+    (2 * Echo::new(sample_rate).len).max(pro::Shimmer::size(sample_rate))
 }
 
 /// Floats in a short buffer: the reverb's tank, or the flanger's lines.
@@ -293,9 +301,17 @@ enum Kind {
     ParamEq,
     AutoGain,
     Autotune,
+    Pump,
+    BandSweep,
+    Shimmer,
+    TapeStop,
+    WhiteNoise,
+    Gain,
+    KeyComparison,
+    AutoFilter,
 }
 
-const KINDS: [Kind; 32] = [
+const KINDS: [Kind; 40] = [
     Kind::Echo,
     Kind::Reverb,
     Kind::Filter,
@@ -328,6 +344,14 @@ const KINDS: [Kind; 32] = [
     Kind::ParamEq,
     Kind::AutoGain,
     Kind::Autotune,
+    Kind::Pump,
+    Kind::BandSweep,
+    Kind::Shimmer,
+    Kind::TapeStop,
+    Kind::WhiteNoise,
+    Kind::Gain,
+    Kind::KeyComparison,
+    Kind::AutoFilter,
 ];
 
 impl Kind {
@@ -351,7 +375,9 @@ impl Kind {
             | Kind::Glitch
             | Kind::Backspin
             | Kind::PitchShift
-            | Kind::Autotune => Memory::Long,
+            | Kind::Autotune
+            | Kind::Shimmer
+            | Kind::TapeStop => Memory::Long,
             Kind::Reverb | Kind::Flanger | Kind::Chorus => Memory::Short,
             Kind::Filter
             | Kind::Bitcrusher
@@ -368,7 +394,13 @@ impl Kind {
             | Kind::Balance
             | Kind::GraphicEq
             | Kind::ParamEq
-            | Kind::AutoGain => Memory::None,
+            | Kind::AutoGain
+            | Kind::Pump
+            | Kind::BandSweep
+            | Kind::WhiteNoise
+            | Kind::Gain
+            | Kind::KeyComparison
+            | Kind::AutoFilter => Memory::None,
         }
     }
 }
@@ -379,7 +411,7 @@ struct Manifest {
     defaults: &'static [f64],
 }
 
-const MANIFESTS: [Manifest; 32] = [
+const MANIFESTS: [Manifest; 40] = [
     Manifest { names: &["Time", "Feedback", "Ping Pong", "Send"], defaults: &[0.5, 0.5, 0.0, 1.0] },
     Manifest { names: &["Decay", "Bandwidth", "Damping", "Send"], defaults: &[0.5, 0.75, 0.5, 1.0] },
     Manifest { names: &["Low Pass", "Resonance", "High Pass"], defaults: &[1.0, 0.25, 0.0] },
@@ -421,6 +453,23 @@ const MANIFESTS: [Manifest; 32] = [
         defaults: &[0.4286, 0.5, 0.487, 0.4167, 0.2943, 0.3329],
     },
     Manifest { names: &["Speed", "Key", "Scale", "Mix"], defaults: &[0.1, 0.0, 0.0, 1.0] },
+    Manifest { names: &["Rate", "Depth", "Release", "Band"], defaults: &[0.5, 0.6, 0.5556, 0.0] },
+    Manifest { names: &["Sweep", "Resonance"], defaults: &[0.5, 0.5] },
+    Manifest {
+        names: &["Amount", "Decay", "Shimmer", "Interval", "Tone", "Freeze"],
+        defaults: &[1.0, 0.5268, 0.5, 0.0, 0.6, 0.0],
+    },
+    Manifest { names: &["Time", "Mix", "Curve", "Quantize"], defaults: &[0.5, 1.0, 0.6, 1.0] },
+    Manifest { names: &["Amount", "Color", "Resonance", "Follow"], defaults: &[0.0, 0.5, 0.3, 0.5] },
+    Manifest { names: &["Gain", "Clip"], defaults: &[0.5, 0.0] },
+    Manifest {
+        names: &["Key", "Tuning", "BPM", "Measure", "Sync", "Gain", "Chord"],
+        defaults: &[0.75, 0.4902, 0.4286, 0.4286, 1.0, 0.7037, 0.0],
+    },
+    Manifest {
+        names: &["Rate", "Amount", "Cutoff", "Resonance", "Shape", "Drive"],
+        defaults: &[0.625, 1.0, 0.25, 0.55, 0.0, 0.3],
+    },
 ];
 
 /// The beat switch's range: 1/16 to 4 beats, as powers of two.
@@ -445,6 +494,9 @@ fn time_parameter(kind: Kind) -> Option<(usize, i32, i32, bool)> {
         Kind::Autopan => Some((0, -2, 2, false)),
         Kind::Glitch => Some((0, -4, 0, false)),
         Kind::Backspin => Some((0, -2, 3, false)),
+        Kind::Pump => Some((0, -3, 3, false)),
+        Kind::TapeStop => Some((0, -2, 4, false)),
+        Kind::AutoFilter => Some((0, -3, 5, false)),
         Kind::Reverb
         | Kind::Filter
         | Kind::Bitcrusher
@@ -460,7 +512,12 @@ fn time_parameter(kind: Kind) -> Option<(usize, i32, i32, bool)> {
         | Kind::Balance
         | Kind::GraphicEq
         | Kind::ParamEq
-        | Kind::AutoGain => None,
+        | Kind::AutoGain
+        | Kind::BandSweep
+        | Kind::Shimmer
+        | Kind::WhiteNoise
+        | Kind::Gain
+        | Kind::KeyComparison => None,
     }
 }
 
@@ -480,6 +537,16 @@ fn link(kind: Kind, meta: f64) -> [Option<f64>; MAX_PARAMETERS] {
         }
         // How much gain it may add.
         Kind::AutoGain => [None, None, Some(meta), None],
+        // The note's level, up to 0 dB.
+        Kind::KeyComparison => {
+            let mut all = [None; MAX_PARAMETERS];
+            all[5] = Some(meta * 24.0 / 27.0);
+            return all;
+        }
+        // Turning up opens the band-pass side of the sweep, or adds gain.
+        Kind::BandSweep | Kind::Gain => [Some(0.5 + 0.5 * meta), None, None, None],
+        Kind::Shimmer | Kind::WhiteNoise => [Some(meta), None, None, None],
+        Kind::Pump | Kind::TapeStop | Kind::AutoFilter => [None, Some(meta), None, None],
         Kind::Echo | Kind::Reverb | Kind::Hall | Kind::TapeEcho => [None, None, None, Some(meta)],
         Kind::Filter => [Some(1.0), None, Some(meta), None],
         Kind::Flanger | Kind::Phaser | Kind::Gate | Kind::Tremolo | Kind::Autopan | Kind::Glitch => {
@@ -906,6 +973,14 @@ struct Instance {
     auto_gain: utility::AutoGain,
     hall: extra::Hall,
     filter_echo: extra::FilterEcho,
+    pump: pro::Pump,
+    band_sweep: pro::BandSweep,
+    shimmer: Box<pro::Shimmer>,
+    tape_stop: pro::TapeStop,
+    white_noise: pro::WhiteNoise,
+    gain_fx: pro::Gain,
+    key_comparison: pro::KeyComparison,
+    auto_filter: pro::AutoFilter,
 }
 
 impl Instance {
@@ -953,6 +1028,14 @@ impl Instance {
             autotune: Box::new(extra::Autotune::new(sample_rate)),
             hall: extra::Hall::new(sample_rate),
             filter_echo: extra::FilterEcho::new(sample_rate),
+            pump: pro::Pump::new(sample_rate),
+            band_sweep: pro::BandSweep::new(sample_rate),
+            shimmer: Box::new(pro::Shimmer::new(sample_rate)),
+            tape_stop: pro::TapeStop::new(echo_len),
+            white_noise: pro::WhiteNoise::new(sample_rate),
+            gain_fx: pro::Gain::default(),
+            key_comparison: pro::KeyComparison::new(sample_rate),
+            auto_filter: pro::AutoFilter::new(sample_rate),
         }
     }
 
@@ -1015,6 +1098,14 @@ impl Instance {
             Some(Kind::Autotune) => self.autotune.reset(&mut self.mem),
             Some(Kind::Hall) => self.hall.reset(&mut self.mem),
             Some(Kind::FilterEcho) => self.filter_echo.reset(&mut self.mem),
+            Some(Kind::Pump) => self.pump.reset(),
+            Some(Kind::BandSweep) => self.band_sweep.reset(),
+            Some(Kind::Shimmer) => self.shimmer.reset(&mut self.mem),
+            Some(Kind::TapeStop) => self.tape_stop.reset(&mut self.mem),
+            Some(Kind::WhiteNoise) => self.white_noise.reset(),
+            Some(Kind::Gain) => self.gain_fx.reset(),
+            Some(Kind::KeyComparison) => self.key_comparison.reset(),
+            Some(Kind::AutoFilter) => self.auto_filter.reset(),
             None => {}
         }
     }
@@ -1061,6 +1152,14 @@ impl Instance {
             Some(Kind::Autotune) => self.autotune.prepare(p),
             Some(Kind::Hall) => self.hall.prepare(p),
             Some(Kind::FilterEcho) => self.filter_echo.prepare(p, ctx),
+            Some(Kind::Pump) => self.pump.prepare(all, ctx),
+            Some(Kind::BandSweep) => self.band_sweep.prepare(all),
+            Some(Kind::Shimmer) => self.shimmer.prepare(all),
+            Some(Kind::TapeStop) => self.tape_stop.prepare(all, ctx),
+            Some(Kind::WhiteNoise) => self.white_noise.prepare(all),
+            Some(Kind::Gain) => self.gain_fx.prepare(all),
+            Some(Kind::KeyComparison) => self.key_comparison.prepare(all, ctx),
+            Some(Kind::AutoFilter) => self.auto_filter.prepare(all, ctx),
             None => {}
         }
     }
@@ -1099,6 +1198,14 @@ impl Instance {
             Some(Kind::Autotune) => self.autotune.process(&mut self.mem, x),
             Some(Kind::Hall) => self.hall.process(&mut self.mem, x),
             Some(Kind::FilterEcho) => self.filter_echo.process(&mut self.mem, x),
+            Some(Kind::Pump) => self.pump.process(x),
+            Some(Kind::BandSweep) => self.band_sweep.process(x),
+            Some(Kind::Shimmer) => self.shimmer.process(&mut self.mem, x),
+            Some(Kind::TapeStop) => self.tape_stop.process(&mut self.mem, x),
+            Some(Kind::WhiteNoise) => self.white_noise.process(x),
+            Some(Kind::Gain) => self.gain_fx.process(x),
+            Some(Kind::KeyComparison) => self.key_comparison.process(x),
+            Some(Kind::AutoFilter) => self.auto_filter.process(x),
             None => x,
         }
     }
@@ -3187,6 +3294,7 @@ impl StemFx {
 }
 
 mod extra;
+mod pro;
 mod utility;
 
 #[cfg(test)]

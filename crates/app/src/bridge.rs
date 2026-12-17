@@ -278,6 +278,7 @@ impl Bridge {
         setup.inputs = audio.inputs();
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
         djsugar_engine::set_air(s.on(Opt::Air));
+        djsugar_engine::set_deck_eq(usize::from(s.get(Opt::DeckEq)));
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..ALL_SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();

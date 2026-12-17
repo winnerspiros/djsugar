@@ -13,7 +13,8 @@ use crate::controls::{
     create_global_controls, Action, DeckControls, Edge, MarkOp, MasterControls, HOTCUE_COLORS, HOTCUE_CUE, HOTCUE_LOOP,
     SCULPT_DEFAULTS,
 };
-use crate::dsp::{soft_clip, Air, Isolator, Limiter, Sculpt};
+use crate::deck_eq::DeckEq;
+use crate::dsp::{soft_clip, Air, Limiter, Sculpt};
 use crate::effects::{
     fade, fade_step, input_target, ColorFx, EffectRack, StemFx, BLOCK, COLOR_FX, MAIN, SAMPLERS, TAPS, TAP_GAP, TARGETS,
 };
@@ -294,7 +295,7 @@ struct Deck {
     phase_offset: f64,
     /// The rate sync last wrote, to tell a fader move from it.
     rate_written: f64,
-    eq: Isolator,
+    eq: DeckEq,
     /// The filter knob's Color FX.
     filter: ColorFx,
     sculpt: Sculpt,
@@ -2077,7 +2078,7 @@ impl Engine {
             sync_pair: (0, 0),
             phase_offset: 0.0,
             rate_written: 0.0,
-            eq: Isolator::new(sample_rate),
+            eq: DeckEq::new(sample_rate),
             filter: ColorFx::new(sample_rate),
             sculpt: Sculpt::new(sample_rate),
             air: Air::new(sample_rate),
@@ -4500,7 +4501,7 @@ impl Engine {
 /// Mixer's strips with FX off: they sound through the deck as the rest do,
 /// but skip its effect units.
 struct DryChain {
-    eq: Isolator,
+    eq: DeckEq,
     filter: ColorFx,
     sculpt: Sculpt,
     limiter: Limiter,
@@ -4509,7 +4510,7 @@ struct DryChain {
 impl DryChain {
     fn new(sample_rate: f64) -> Self {
         Self {
-            eq: Isolator::new(sample_rate),
+            eq: DeckEq::new(sample_rate),
             filter: ColorFx::new(sample_rate),
             sculpt: Sculpt::new(sample_rate),
             limiter: Limiter::new(sample_rate, LIVE_CEILING),

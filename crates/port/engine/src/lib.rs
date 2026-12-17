@@ -14,10 +14,12 @@ pub mod capture;
 pub mod clock_in;
 mod controls;
 pub mod cover;
+pub mod deck_eq;
 pub mod decode;
 pub mod dsp;
 #[cfg(target_os = "android")]
 mod phone_aac;
+pub use deck_eq::{set_deck_eq, DECK_EQS};
 pub use dsp::set_air;
 mod effects;
 pub mod engine;
