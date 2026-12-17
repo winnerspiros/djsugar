@@ -14,6 +14,8 @@ pub const PREVIEW_GROUP: &str = "[PreviewDeck1]";
 /// taken as half a second (120 BPM).
 const JUMPS: [f64; 2] = [1.0, 4.0];
 const BEAT_SECONDS: f64 = 0.5;
+/// How many times its own speed a held fwd or back scans through the track.
+const SEARCH_SPEED: f64 = 3.0;
 
 /// The other side of the player's queues, for [`crate::AudioEngine::preview`].
 pub(crate) struct PreviewInput {
@@ -38,6 +40,11 @@ pub(crate) struct Preview {
     step: f64,
     rate: f64,
     play: ControlHandle,
+    play_indicator: ControlHandle,
+    /// fwd and back: held, they scan through the track at three times its speed, playing or not, as a deck's do.
+    search: [ControlHandle; 2],
+    /// Speed added by a held fwd or back, read once per buffer.
+    seek: f64,
     position: ControlHandle,
     duration: ControlHandle,
     loaded: ControlHandle,
@@ -68,6 +75,9 @@ impl Preview {
                 step: 1.0,
                 rate: sample_rate,
                 play: reg.toggle(g, "play"),
+                play_indicator: reg.indicator(g, "play_indicator", 1.0),
+                search: [reg.push(g, "fwd"), reg.push(g, "back")],
+                seek: 0.0,
                 position: reg.create(g, "playposition", 0.0, 0.0, 1.0, Behavior::Linear),
                 duration: reg.indicator(g, "duration", 86_400.0),
                 loaded: reg.indicator(g, "track_loaded", 1.0),
@@ -131,27 +141,28 @@ impl Preview {
         if self.audio.is_none() || self.stop.get_bool() {
             self.play.set_bool(false);
         }
+        self.seek = SEARCH_SPEED * (self.search[0].get_bool() as i8 - self.search[1].get_bool() as i8) as f64;
+        self.play_indicator.set_bool(self.play.get_bool());
     }
 
     /// The next frame of the preview, for the cue mix.
     #[inline]
     pub(crate) fn next(&mut self) -> [f32; 2] {
         let playing = self.play.get_bool();
+        let moving = playing || self.seek != 0.0;
         // A short ramp, so starting and stopping don't click.
-        let target = if playing { (self.volume.get() * self.pregain.get()) as f32 } else { 0.0 };
+        let target = if moving { (self.volume.get() * self.pregain.get()) as f32 } else { 0.0 };
         self.gain += (target - self.gain) * 0.002;
         let Some(audio) = &self.audio else {
             return [0.0; 2];
         };
-        if self.gain < 1e-4 && !playing {
+        if self.gain < 1e-4 && !moving {
             return [0.0; 2];
         }
         let i = self.pos as usize;
         let t = (self.pos - i as f64) as f32;
         let (a, b) = (audio.frame(i), audio.frame(i + 1));
-        if playing {
-            self.pos += self.step;
-        }
+        self.pos = (self.pos + self.step * (f64::from(u8::from(playing)) + self.seek)).max(0.0);
         let g = self.gain;
         [(a[0] + (b[0] - a[0]) * t) * g, (a[1] + (b[1] - a[1]) * t) * g]
     }
@@ -165,6 +176,7 @@ impl Preview {
         if self.pos >= len {
             self.pos = 0.0;
             self.play.set_bool(false);
+            self.play_indicator.set_bool(false);
         }
         self.written = self.pos / len;
         self.position.set(self.written);
@@ -231,5 +243,37 @@ mod tests {
         press("eject");
         p.update();
         assert!(!c("track_loaded").get_bool());
+    }
+
+    #[test]
+    fn fwd_and_back_scan_three_times_as_fast_and_the_indicator_follows_play() {
+        let reg = ControlRegistry::new();
+        let (mut p, mut input) = Preview::new(&reg, 100.0);
+        input.send(Some(Arc::new(Audio::from_frames(100, vec![[0.5; 2]; 1000]))), false);
+        p.update();
+        let c = |k: &str| reg.get(PREVIEW_GROUP, k).unwrap();
+        // Stopped, fwd held still moves it, three frames a frame.
+        c("fwd").set_bool(true);
+        p.update();
+        for _ in 0..10 {
+            p.next();
+        }
+        p.publish();
+        assert!((c("playposition").get() - 0.03).abs() < 1e-9);
+        c("fwd").set_bool(false);
+        // Playing with back held goes back twice as fast as it plays.
+        c("play").set_bool(true);
+        c("back").set_bool(true);
+        p.update();
+        assert!(c("play_indicator").get_bool());
+        for _ in 0..10 {
+            p.next();
+        }
+        p.publish();
+        assert!((c("playposition").get() - 0.01).abs() < 1e-9);
+        c("back").set_bool(false);
+        c("play").set_bool(false);
+        p.update();
+        assert!(!c("play_indicator").get_bool());
     }
 }

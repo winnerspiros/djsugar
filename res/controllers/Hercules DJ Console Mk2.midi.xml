@@ -37,8 +37,8 @@
         </options>
       </control>
       <control>
-        <group>[Channel1]</group>
-        <key>PrevTrack</key>
+        <group>[Playlist]</group>
+        <key>SelectPrevTrack</key>
         <status>0xB0</status>
         <midino>0x0B</midino>
         <options>
@@ -46,8 +46,8 @@
         </options>
       </control>
       <control>
-        <group>[Channel1]</group>
-        <key>NextTrack</key>
+        <group>[Playlist]</group>
+        <key>SelectNextTrack</key>
         <status>0xB0</status>
         <midino>0x0C</midino>
         <options>
@@ -182,8 +182,8 @@
         </options>
       </control>
       <control>
-        <group>[Channel2]</group>
-        <key>PrevTrack</key>
+        <group>[Playlist]</group>
+        <key>SelectPrevTrack</key>
         <status>0xB0</status>
         <midino>0x05</midino>
         <options>
@@ -191,8 +191,8 @@
         </options>
       </control>
       <control>
-        <group>[Channel2]</group>
-        <key>NextTrack</key>
+        <group>[Playlist]</group>
+        <key>SelectNextTrack</key>
         <status>0xB0</status>
         <midino>0x06</midino>
         <options>

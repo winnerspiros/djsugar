@@ -58,7 +58,7 @@ const RELATIVE: [&str; 11] = [
 /// One-shot library actions. Each press is counted, so presses arriving
 /// faster than the UI polls are not lost; the UI performs them and subtracts
 /// what it handled. Only applies to the free controls the UI creates.
-const ACTIONS: [&str; 18] = [
+const ACTIONS: [&str; 20] = [
     "LoadSelectedTrack",
     "LoadSelectedTrackAndPlay",
     "LoadSelectedIntoFirstStopped",
@@ -78,6 +78,9 @@ const ACTIONS: [&str; 18] = [
     "ToggleSelectedSidebarItem",
     // DJ Sugar's own: opens the Linked tab of the side panel.
     "ShowLinked",
+    // Automix: mix into the next track now, or load the one after it in its place.
+    "fade_now",
+    "skip_next",
 ];
 
 /// Whether the app, not the engine, makes `key`: library steps and one-shot actions.

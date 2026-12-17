@@ -263,7 +263,7 @@
             </control>
             <control>
                 <group>[Master]</group>
-                <key>vcm600.gain</key>
+                <key>gain</key>
                 <description>MIDI Learned from 21 messages.</description>
                 <status>0xB0</status>
                 <midino>0x17</midino>
@@ -273,7 +273,7 @@
             </control>
             <control>
                 <group>[Master]</group>
-                <key>headvcm600.gain</key>
+                <key>headGain</key>
                 <description>MIDI Learned from 96 messages.</description>
                 <status>0xB1</status>
                 <midino>0x17</midino>
@@ -368,15 +368,6 @@
                 <midino>0x3C</midino>
                 <options>
                     <script-binding/>
-                </options>
-            </control>
-            <control>
-                <group>[Channel3]</group>
-                <key>vcm600.pfl</key>
-                <status>0x93</status>
-                <midino>0x3C</midino>
-                <options>
-                    <normal/>
                 </options>
             </control>
             <control>

@@ -235,6 +235,14 @@ struct Moves {
     jump: ControlHandle,
     temp: [ControlHandle; 2],
     bpm: ControlHandle,
+    /// loop_move_N_forward and _backward per beat jump size.
+    shifts: Vec<([ControlHandle; 2], [Edge; 2])>,
+    /// Beats, and loop lengths, to move the loop by (loop_move, loop_move_loops).
+    shift_by: [ControlHandle; 2],
+    /// Semitones the slot plays above its own key; pitch_up, pitch_down and reset_key step it.
+    pitch: ControlHandle,
+    key_steps: [ControlHandle; 3],
+    key_edges: [Edge; 3],
 }
 
 impl Moves {
@@ -294,7 +302,23 @@ impl Moves {
             jump: reg.create(g, "beatjump_size", 4.0, 0.03125, 512.0, Behavior::Free),
             temp: [reg.push(g, "rate_temp_up"), reg.push(g, "rate_temp_down")],
             bpm: reg.create(g, "bpm", 0.0, 0.0, 512.0, Behavior::Free),
+            shifts: crate::controls::BEATJUMP_SIZES
+                .iter()
+                .map(|&s| {
+                    let k = |e: &str| format!("loop_move_{}_{e}", crate::controls::size_name(s));
+                    ([reg.push(g, &k("forward")), reg.push(g, &k("backward"))], Default::default())
+                })
+                .collect(),
+            shift_by: ["loop_move", "loop_move_loops"].map(|k| reg.create(g, k, 0.0, -512.0, 512.0, Behavior::Free)),
+            pitch: reg.create(g, "pitch_adjust", 0.0, -12.0, 12.0, Behavior::Free),
+            key_steps: ["pitch_up", "pitch_down", "reset_key"].map(|k| reg.push(g, k)),
+            key_edges: Default::default(),
         }
+    }
+
+    /// How much faster the slot plays for its pitch: a semitone up is 2^(1/12) times as fast.
+    fn pitch_ratio(&self) -> f64 {
+        2f64.powf(self.pitch.get() / 12.0)
     }
 
     /// Frames in a beat: from the slot's tempo when it has one, else the sample is taken as one bar.
@@ -464,6 +488,38 @@ impl Player {
             let by = beat * m.jump.get() * if fwd { 1.0 } else { -1.0 };
             self.pos = (self.pos + by).clamp(0.0, len.saturating_sub(1) as f64);
         }
+        let mut beats: f64 = m.shift_by[0].get();
+        let loops = m.shift_by[1].get();
+        for h in &m.shift_by {
+            if h.get() != 0.0 {
+                h.set(0.0);
+            }
+        }
+        for (n, (b, e)) in m.shifts.iter_mut().enumerate() {
+            let size = crate::controls::BEATJUMP_SIZES[n];
+            beats += size * (e[0].pressed(&b[0]) as i8 - e[1].pressed(&b[1]) as i8) as f64;
+        }
+        let (a, b) = (m.loop_start.get(), m.loop_end.get());
+        if (beats != 0.0 || loops != 0.0) && a >= 0.0 && b > a {
+            // A playing loop takes the position with it, as a deck's does.
+            let by = beat * beats + (b - a) * loops;
+            if m.region().is_some() {
+                self.pos = (self.pos + by).clamp(0.0, len.saturating_sub(1) as f64);
+            }
+            m.loop_start.set(a + by);
+            m.loop_end.set(b + by);
+        }
+        let mut hit = [false; 3];
+        for (k, h) in hit.iter_mut().enumerate() {
+            *h = m.key_edges[k].pressed(&m.key_steps[k]);
+        }
+        let [up, down, reset] = hit;
+        if up || down {
+            m.pitch.set(m.pitch.get() + if up { 1.0 } else { -1.0 });
+        }
+        if reset {
+            m.pitch.set(0.0);
+        }
     }
 }
 
@@ -629,8 +685,8 @@ impl Samplers {
             let dir = if p.reverse.get_bool() { -1.0 } else { 1.0 };
             let seek = 3.0 * (p.fwd.get_bool() as i8 - p.back.get_bool() as i8) as f64;
             let temp = 0.04 * (p.moves.temp[0].get_bool() as i8 - p.moves.temp[1].get_bool() as i8) as f64;
-            p.speed = dir * (1.0 + 0.08 * p.rate.get() + temp) + seek;
             p.moves_update(self.rate);
+            p.speed = dir * (1.0 + 0.08 * p.rate.get() + temp) * p.moves.pitch_ratio() + seek;
             if p.stop_edge.pressed(&p.stop) {
                 p.cut();
             } else if pressed {
@@ -968,6 +1024,40 @@ mod tests {
         let at = s.players[0].pos;
         tap(&mut s, "beatjump_backward");
         assert!(s.players[0].pos < at);
+    }
+
+    #[test]
+    fn a_sample_slot_moves_its_loop_and_steps_its_pitch() {
+        let (reg, mut s, _) = samplers();
+        let c = |k: &str| reg.get(&sampler_group(0), k).unwrap();
+        let tap = |s: &mut Samplers, k: &str| {
+            c(k).set_bool(true);
+            s.update();
+            c(k).set_bool(false);
+            s.update();
+        };
+        let beat = s.players[0].len() as f64 / 4.0;
+        // A playing one-beat loop moved a beat on takes the head with it.
+        tap(&mut s, "beatloop_1_activate");
+        let (a, at) = (c("loop_start_position").get(), s.players[0].pos);
+        tap(&mut s, "loop_move_1_forward");
+        assert!((c("loop_start_position").get() - a - beat).abs() < 1e-6);
+        assert!((s.players[0].pos - at - beat).abs() < 1e-6);
+        // Off, it moves alone; loop_move counts beats as the buttons do.
+        c("loop_enabled").set_bool(false);
+        let at = s.players[0].pos;
+        c("loop_move").set(-0.5);
+        s.update();
+        assert!((c("loop_start_position").get() - a - beat / 2.0).abs() < 1e-6);
+        assert_eq!(s.players[0].pos, at);
+        // A semitone up plays 2^(1/12) times as fast; reset_key puts it back.
+        tap(&mut s, "pitch_up");
+        tap(&mut s, "pitch_up");
+        tap(&mut s, "pitch_down");
+        assert_eq!(c("pitch_adjust").get(), 1.0);
+        assert!((s.players[0].speed - 2f64.powf(1.0 / 12.0)).abs() < 1e-9);
+        tap(&mut s, "reset_key");
+        assert_eq!(s.players[0].speed, 1.0);
     }
 
     #[test]
