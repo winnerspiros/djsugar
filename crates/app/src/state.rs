@@ -1858,6 +1858,7 @@ impl State {
         let held = self.recorder.is_some()
             || !self.drags.is_empty()
             || self.settling()
+            || self.find.moving()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
         if self.view != View::Lib {
             return if held || playing { Duration::ZERO } else { Duration::from_millis(100) };
@@ -5269,7 +5270,10 @@ impl State {
             self.find.open = false;
         }
         let was = (self.typing(), self.field());
-        self.search_focus = matches!(target, Some(Target::SearchFocus | Target::SearchClear));
+        // A touch on the results keeps the keyboard up until it lifts: hidden at once, the window would resize
+        // under the finger and the song it held would be lost, wanting a second touch.
+        let results = self.search_focus && matches!(target, Some(Target::FindList | Target::FindBox));
+        self.search_focus = results || matches!(target, Some(Target::SearchFocus | Target::SearchClear));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
         self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe))
             || target == Some(Target::ListenTab(LISTEN_SEARCH)) && self.listen_tab == LISTEN_SEARCH;
@@ -6305,6 +6309,9 @@ impl State {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
         self.listen.liquid.lift(id);
+        if matches!(d.target, Some(Target::FindList | Target::FindBox)) {
+            self.search_focus = false;
+        }
         // Held on the visualizer's button and slid onto one of its ways, it is chosen as the finger lifts.
         if d.target == Some(Target::ListenVis)
             && self.listen.vis_pick.is_some()

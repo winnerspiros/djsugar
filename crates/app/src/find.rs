@@ -182,13 +182,18 @@ impl Find {
 
     /// Whether frames are wanted: words waiting, answers or pictures on their way, or the box moving.
     pub fn busy(&self) -> bool {
+        self.typed.is_some() || (self.shown.at > 0.0 && self.online.waiting()) || self.moving()
+    }
+
+    /// Whether the box itself moves: opening, closing, growing, a page sliding in or the list gliding. These
+    /// want every frame the screen has, as a resting DJ view draws only a few a second.
+    pub fn moving(&self) -> bool {
         let moving = |s: &Spring, to: f32| (s.at - to).abs() > 0.001;
         let to = if self.open { 1.0 } else { 0.0 };
-        self.typed.is_some()
-            || (self.shown.at > 0.0 && self.online.waiting())
-            || moving(&self.shown, to)
+        moving(&self.shown, to)
             || moving(&self.slide, 0.0)
             || self.scroll.moving()
+            || self.resizing
             || (self.shown.at > 0.0 && (self.height.at - self.target).abs() > 0.5)
     }
 
