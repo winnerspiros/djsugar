@@ -16,11 +16,14 @@ pub struct Biquad {
 
 impl Default for Biquad {
     fn default() -> Self {
-        Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, z1: [0.0; 2], z2: [0.0; 2] }
+        Self::FLAT
     }
 }
 
 impl Biquad {
+    /// Passes everything unchanged.
+    pub const FLAT: Self = Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, z1: [0.0; 2], z2: [0.0; 2] };
+
     pub fn lowpass(sample_rate: f64, freq: f64, q: f64) -> Self {
         let mut f = Self::default();
         f.set_lowpass(sample_rate, freq, q);

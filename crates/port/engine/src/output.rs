@@ -1,5 +1,5 @@
 //! Sends the engine's mixes to output devices with cpal, as a list of routes: each route takes the master, headphone (cue) or booth mix, or one deck or the sampler on its own, to a pair of channels on a device. Without a usable device (a headless machine, CI) the engine runs on a timer instead, so everything except the sound itself keeps working. The master route's
-//! device runs the engine in its callback. Other devices are fed through ring buffers; as their clocks drift from the master device's, they drop or pad a little audio to keep the delay short. The microphone and auxiliary inputs come in the same way, from input devices: each device is opened once, with every channel its inputs take, and its callback queues each input's
+//! device runs the engine in its callback. Other devices are fed through ring buffers; each plays its ring through a resampler bent by a few parts per million to hold the ring's fill steady (see [`crate::drift`]), so devices with their own crystals stay together to the sample, nothing dropped or doubled. A device other than the clock's that goes away leaves the rest playing, and joins in again once it is back. The microphone and auxiliary inputs come in the same way, from input devices: each device is opened once, with every channel its inputs take, and its callback queues each input's
 //! frames for the engine (see [`crate::inputs`]). Some drivers (ASIO, ALSA `hw:`) refuse a second stream on a device, and two streams on one device drift apart. [`Health`] keeps watch: how much of each buffer the engine takes, the dropouts the device reports or that show as late callbacks, and a device that goes away, which is reopened once it is back.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -11,7 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
 use djsugar_control::{ControlHandle, ControlRegistry};
 
-use crate::engine::{Engine, MIX_CHANNELS, OUTPUT_CHANNELS};
+use crate::engine::{Engine, MIX_CHANNELS};
 use crate::inputs::{InputFeed, AUXILIARIES, GROOVE_BOX, MICROPHONE, NUM_AUXILIARIES, NUM_INPUTS};
 
 /// What an output plays, each a stereo pair of the buffer the engine
@@ -205,6 +205,8 @@ pub struct AudioSetup {
     /// master and booth routes are left out, as they would be silent, so
     /// their channels are free for decks.
     pub external_mixer: bool,
+    /// The device whose crystal the others follow; `None` picks one (see [`clock_device`]).
+    pub clock: Option<String>,
 }
 
 impl AudioSetup {
@@ -224,6 +226,7 @@ impl Default for AudioSetup {
             sample_rate: None,
             buffer_frames: None,
             external_mixer: false,
+            clock: None,
         }
     }
 }
@@ -309,13 +312,13 @@ impl Health {
         self.overload.set_bool(true);
     }
 
-    /// An output stream's error callback.
-    fn stream_error(&self, err: &cpal::Error) {
+    /// An output stream's error callback; `lost` is set when its device went away.
+    fn stream_error(&self, err: &cpal::Error, lost: &AtomicBool) {
         match err.kind() {
             // Counted, not logged: this can come from the audio thread.
             ErrorKind::Xrun => self.count_overload(Some(&self.device)),
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
-                self.lost.store(true, Ordering::Release);
+                lost.store(true, Ordering::Release);
                 crate::note(&format!("audio output lost: {err}"));
             }
             ErrorKind::RealtimeDenied => {
@@ -540,12 +543,22 @@ fn find(name: &str) -> Option<cpal::Device> {
     cpal::default_host().output_devices().ok()?.find(|d| device_name(d) == name)
 }
 
-/// The device whose callback runs the engine: the first master route's,
-/// else the first route's, else the system default.
-fn clock_device(setup: &AudioSetup) -> &str {
-    let mut used = setup.routes.iter().filter(|r| setup.in_use(r));
-    let first = used.clone().next();
-    used.find(|r| r.role == Role::Master).or(first).map_or("", |r| r.device.as_str())
+/// The device whose callback runs the engine and whose crystal the others follow: the one picked if a route
+/// uses it, else the first wired one a main output plays on (Bluetooth queues a fifth of a second and its clock
+/// wanders), else the first main output's, else the first route's, else the system default.
+pub fn clock_device(setup: &AudioSetup) -> &str {
+    let used = || setup.routes.iter().filter(|r| setup.in_use(r));
+    if let Some(r) = setup.clock.as_deref().and_then(|c| used().find(|r| r.device == c)) {
+        return &r.device;
+    }
+    let main = || used().filter(|r| r.role == Role::Master);
+    main().find(|r| !wireless(&r.device)).or_else(|| main().next()).or_else(|| used().next()).map_or("", |r| &r.device)
+}
+
+/// Whether a device's name says it is wireless, so slow to hear and on a clock of its own.
+fn wireless(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["bluetooth", "airpods", "a2dp", "buds", "wireless", "bt "].iter().any(|w| name.contains(w))
 }
 
 /// Whether a deck or sampler output goes to another device than the
@@ -581,10 +594,10 @@ fn config_at(device: &cpal::Device, rate: f64, channels: u16) -> Option<cpal::Su
     ranges.into_iter().find_map(|r| r.try_with_sample_rate(rate as u32))
 }
 
-/// The routes going to one device: (engine pair, device pair, route index).
+/// The routes going to one device: (engine pair, device pair, route index). The device is `None` while away.
 struct DeviceRoutes {
     name: String,
-    device: cpal::Device,
+    device: Option<cpal::Device>,
     routes: Vec<(usize, usize, usize)>,
 }
 
@@ -698,6 +711,8 @@ struct Line {
     ring: Box<[[f32; 2]]>,
     at: usize,
     route: usize,
+    /// The loudest sample since the meter last took it.
+    peak: f32,
     per_us: f64,
     probe: Option<Probe>,
 }
@@ -736,7 +751,7 @@ impl Line {
     fn new(route: usize, rate: f64, probed: bool) -> Self {
         let n = (rate * MAX_ROUTE_DELAY) as usize + 1;
         let probe = probed.then(|| Probe::new(route, rate));
-        Line { ring: vec![[0.0; 2]; n].into(), at: 0, route, per_us: rate / 1e6, probe }
+        Line { ring: vec![[0.0; 2]; n].into(), at: 0, route, peak: 0.0, per_us: rate / 1e6, probe }
     }
 
     fn pass(&mut self, v: [f32; 2]) -> [f32; 2] {
@@ -746,8 +761,29 @@ impl Line {
         self.ring[self.at] = v;
         let out = self.ring[(self.at + n - late) % n];
         self.at = (self.at + 1) % n;
+        self.peak = self.peak.max(out[0].abs()).max(out[1].abs());
         out
     }
+}
+
+/// Each route's loudest sample since [`route_levels`] last took it, as f32 bits.
+static PEAKS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+/// The engine device's callback size in frames, for the rings to the others.
+static CLOCK_FRAMES: AtomicU32 = AtomicU32::new(0);
+
+/// Hands the routes' peaks to their meters.
+fn publish_peaks(pairs: &mut [(usize, usize, Line)]) {
+    for (_, _, l) in pairs {
+        if let Some(p) = PEAKS.get(l.route) {
+            // Bits of non-negative floats order as the floats do.
+            p.fetch_max(std::mem::take(&mut l.peak).to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+/// Each route's loudest sample since the last call, by place in the setup: its level meter.
+pub fn route_levels() -> Vec<f32> {
+    PEAKS.iter().map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed))).collect()
 }
 
 /// Copies `pairs` of `mix` (one frame of the engine's buffer) into `out`, each through its route's hold-back.
@@ -761,6 +797,50 @@ fn write_pairs(out: &mut [f32], mix: &[f32], pairs: &mut [(usize, usize, Line)],
                 *o = v;
             }
         }
+    }
+}
+
+/// A device other than the clock's: its routes and ring, kept while it is away so it joins in again once back.
+struct Other {
+    name: String,
+    routes: Vec<(usize, usize, usize)>,
+    /// What its callback works with; only that callback locks it while the stream runs.
+    side: Arc<Mutex<Side>>,
+    /// Set from its error callback when the device went away.
+    lost: Arc<AtomicBool>,
+    stream: Option<Playing>,
+    /// When to look for it again, while it is away.
+    retry_at: Option<Instant>,
+    /// The person was told it went away.
+    away: bool,
+}
+
+/// The far end of a device's ring, the resampler that keeps it in step, and its routes' hold-backs.
+struct Side {
+    rx: rtrb::Consumer<f32>,
+    follower: crate::drift::Follower,
+    pairs: Vec<(usize, usize, Line)>,
+}
+
+impl Side {
+    /// Fills `data` (frames of `channels`) from the ring, in step with the clock device.
+    fn fill(&mut self, data: &mut [f32], channels: usize, rate: f64) {
+        let frames = data.len() / channels;
+        let clock = CLOCK_FRAMES.load(Ordering::Relaxed) as usize;
+        let Side { rx, follower, pairs } = self;
+        let mut outs = data.chunks_exact_mut(channels);
+        follower.play(rx, frames, clock, rate, |frame| {
+            if let Some(out) = outs.next() {
+                write_pairs(out, frame, pairs, 0);
+            }
+        });
+        let queued = follower.delay(rx).max(0.0) as u32;
+        for (_, _, l) in pairs.iter() {
+            if let Some(q) = QUEUED.get(l.route) {
+                q.store(queued, Ordering::Relaxed);
+            }
+        }
+        publish_peaks(pairs);
     }
 }
 
@@ -783,6 +863,8 @@ pub(crate) struct Outputs {
     engine: Arc<Mutex<Engine>>,
     rate: f64,
     streams: Vec<Playing>,
+    /// The devices other than the clock's.
+    others: Vec<Other>,
     timer: Option<Timer>,
     /// The clock device and rate, or why there is no sound.
     pub(crate) main_status: String,
@@ -828,6 +910,7 @@ impl Outputs {
             engine: Arc::new(Mutex::new(engine)),
             rate,
             streams: Vec::new(),
+            others: Vec::new(),
             timer: None,
             main_status: String::new(),
             route_status: Vec::new(),
@@ -1068,6 +1151,7 @@ impl Outputs {
         }
         self.resting = on;
         if on {
+            self.others.clear();
             self.streams.clear();
             self.timer = None;
         } else {
@@ -1084,7 +1168,8 @@ impl Outputs {
             return None;
         }
         if !self.health.lost.load(Ordering::Acquire) {
-            return self.recover_inputs();
+            let others = self.recover_others();
+            return self.recover_inputs().or(others);
         }
         let now = Instant::now();
         if self.retry_at.is_some_and(|t| now < t) {
@@ -1100,6 +1185,7 @@ impl Outputs {
             // The engine ran in the lost stream's callback. Run it on the timer instead, so
             // the app keeps answering (load, seek, cue) while the decks stand still: frozen,
             // a playing deck's waveform jumps back and forth as the screen guesses ahead.
+            self.others.clear();
             self.streams.clear();
             if let Ok(mut engine) = self.engine.lock() {
                 engine.pause_decks();
@@ -1161,6 +1247,7 @@ impl Outputs {
     }
 
     fn configure_outputs(&mut self, setup: &AudioSetup) {
+        self.others.clear();
         self.streams.clear();
         self.timer = None;
         self.resting = false;
@@ -1199,7 +1286,7 @@ impl Outputs {
 
         // Group the routes by device, the clock device first. A route to
         // channels another route already uses is left out.
-        let mut devices = vec![DeviceRoutes { name: clock_name.clone(), device: clock, routes: Vec::new() }];
+        let mut devices = vec![DeviceRoutes { name: clock_name.clone(), device: Some(clock), routes: Vec::new() }];
         for (i, r) in setup.routes.iter().enumerate() {
             if !setup.in_use(r) {
                 self.route_status[i] = "Not used with an external mixer".into();
@@ -1212,16 +1299,10 @@ impl Outputs {
             };
             let at = match devices.iter().position(|d| d.name == name) {
                 Some(at) => at,
-                None => match find(&name) {
-                    Some(device) => {
-                        devices.push(DeviceRoutes { name: name.clone(), device, routes: Vec::new() });
-                        devices.len() - 1
-                    }
-                    None => {
-                        self.route_status[i] = format!("{name} unavailable");
-                        continue;
-                    }
-                },
+                None => {
+                    devices.push(DeviceRoutes { device: find(&name), name: name.clone(), routes: Vec::new() });
+                    devices.len() - 1
+                }
             };
             let pair = r.pair as usize;
             if let Some(&(_, _, other)) = devices[at].routes.iter().find(|x| x.1 == pair) {
@@ -1231,81 +1312,41 @@ impl Outputs {
             devices[at].routes.push((r.role.source(), pair, i));
         }
 
-        // Open the other devices first, so the clock knows where to feed.
+        // The other devices, each behind its ring; one not there now waits for its device to come back.
         let mut feeds = Vec::new();
         for d in devices.drain(1..).collect::<Vec<_>>() {
             if d.routes.is_empty() {
                 continue;
             }
-            let needed = d.routes.iter().map(|r| r.1 as u16 * 2 + 2).max().unwrap_or(2);
-            let Some(config) = config_at(&d.device, self.rate, needed) else {
-                for &(_, pair, i) in &d.routes {
-                    self.route_status[i] =
-                        format!("{} unavailable at {khz} kHz with ch {} & {}", d.name, 2 * pair + 1, 2 * pair + 2);
-                }
-                continue;
-            };
-            let channels = config.channels() as usize;
             let width = d.routes.len() * 2;
-            // A quarter second of audio in flight at most.
-            let (tx, mut rx) = rtrb::RingBuffer::<f32>::new((self.rate * 0.5) as usize * width);
+            // Half a second of audio in flight at most: room for a device gone a moment to catch up.
+            let (tx, rx) = rtrb::RingBuffer::<f32>::new((self.rate * 0.5) as usize * width);
             let rate = self.rate;
-            let mut pairs: Vec<_> =
-                d.routes.iter().enumerate().map(|(k, r)| (k, r.1, Line::new(r.2, rate, false))).collect();
-            let mut frame = [0.0f32; OUTPUT_CHANNELS];
-            let routes: Vec<usize> = d.routes.iter().map(|r| r.2).collect();
-            let queued = routes.clone();
-            match stream(&d.device, &config, buffer, &self.health, routes, move |data: &mut [f32]| {
-                let frames = data.len() / channels;
-                for &r in &queued {
-                    if let Some(q) = QUEUED.get(r) {
-                        q.store((rx.slots() / width) as u32, Ordering::Relaxed);
-                    }
-                }
-                // Keep at most two buffers queued: drop the oldest beyond that.
-                let excess = rx.slots().saturating_sub(frames * width * 2) / width * width;
-                if let Ok(old) = rx.read_chunk(excess) {
-                    old.commit_all();
-                }
-                // What is waiting is taken in one piece; what the buffer lacks is silence.
-                let have = (rx.slots() / width).min(frames);
-                let mut outs = data.chunks_exact_mut(channels);
-                if let Ok(chunk) = rx.read_chunk(have * width) {
-                    let (a, b) = chunk.as_slices();
-                    let mut waiting = a.iter().chain(b).copied();
-                    for out in outs.by_ref().take(have) {
-                        for v in &mut frame[..width] {
-                            *v = waiting.next().unwrap_or(0.0);
-                        }
-                        write_pairs(out, &frame, &mut pairs, 0);
-                    }
-                    chunk.commit_all();
-                }
-                for out in outs {
-                    out.fill(0.0);
-                }
-            }) {
-                Ok(s) => {
-                    self.streams.push(s);
-                    for &(_, _, i) in &d.routes {
-                        self.route_status[i] = format!("{khz} kHz · {channels} out");
-                    }
-                    let sources: Vec<_> = d.routes.iter().map(|r| (r.0, Probe::new(r.2, rate))).collect();
-                    feeds.push((tx, sources));
-                }
-                Err(e) => {
-                    for &(_, _, i) in &d.routes {
-                        self.route_status[i] = format!("{}: {e}", d.name);
-                    }
-                }
-            }
+            let pairs = d.routes.iter().enumerate().map(|(k, r)| (k, r.1, Line::new(r.2, rate, false))).collect();
+            let side = Side { rx, follower: crate::drift::Follower::new(width), pairs };
+            let sources: Vec<_> = d.routes.iter().map(|r| (r.0, Probe::new(r.2, rate))).collect();
+            feeds.push((tx, sources));
+            let other = Other {
+                name: d.name,
+                routes: d.routes,
+                side: Arc::new(Mutex::new(side)),
+                lost: Arc::new(AtomicBool::new(false)),
+                stream: None,
+                retry_at: None,
+                away: false,
+            };
+            self.others.push(other);
+            let at = self.others.len() - 1;
+            self.open_other(at, d.device);
         }
 
         // The clock device runs the engine and feeds the others.
         let d = devices.pop().expect("clock device");
         let needed = d.routes.iter().map(|r| r.1 as u16 * 2 + 2).max().unwrap_or(2);
-        let config = config_at(&d.device, self.rate, needed)
-            .or_else(|| config_at(&d.device, self.rate, 1))
+        let config = d
+            .device
+            .as_ref()
+            .and_then(|dev| config_at(dev, self.rate, needed).or_else(|| config_at(dev, self.rate, 1)))
             .ok_or_else(|| format!("{clock_name} can't play at {khz} kHz"))?;
         let channels = config.channels() as usize;
         let mut pairs: Vec<_> = d.routes.iter().map(|r| (r.0, r.1, Line::new(r.2, self.rate, true))).collect();
@@ -1324,9 +1365,11 @@ impl Outputs {
         let mut meter = Meter::new(self.health.clone());
         let rate = self.rate;
         let routes = d.routes.iter().map(|r| r.2).collect();
-        self.streams.push(stream(&d.device, &config, buffer, &self.health, routes, move |data: &mut [f32]| {
+        let device = d.device.expect("the clock device is there");
+        self.streams.push(stream(&device, &config, buffer, &self.health, None, routes, move |data: &mut [f32]| {
             let start = Instant::now();
             let frames = data.len() / channels;
+            CLOCK_FRAMES.store(frames as u32, Ordering::Relaxed);
             if mix.len() < frames * width {
                 mix.resize(frames * width, 0.0);
             }
@@ -1339,6 +1382,7 @@ impl Outputs {
             for (f, (out, m)) in data.chunks_exact_mut(channels).zip(mix.chunks_exact(width)).enumerate() {
                 write_pairs(out, m, &mut pairs, made + f as u64);
             }
+            publish_peaks(&mut pairs);
             // Each other device is handed the whole buffer in one piece, as many frames as it has room for.
             for (tx, sources) in &mut feeds {
                 let per = sources.len() * 2;
@@ -1366,6 +1410,92 @@ impl Outputs {
             BufferSize::Default => format!("{clock_name} · {khz} kHz"),
         };
         Ok(())
+    }
+
+    /// Opens device `at` of [`Outputs::others`] (`device`, found already, or looked for), fed by its ring;
+    /// true if it plays.
+    fn open_other(&mut self, at: usize, device: Option<cpal::Device>) -> bool {
+        let khz = self.rate / 1000.0;
+        let o = &mut self.others[at];
+        o.lost.store(false, Ordering::Release);
+        let Some(device) = device.or_else(|| find(&o.name)) else {
+            for &(_, _, i) in &o.routes {
+                self.route_status[i] = format!("{} unavailable; it plays once it is back", o.name);
+            }
+            o.retry_at = Some(Instant::now() + RETRY);
+            return false;
+        };
+        let needed = o.routes.iter().map(|r| r.1 as u16 * 2 + 2).max().unwrap_or(2);
+        let Some(config) = config_at(&device, self.rate, needed) else {
+            for &(_, pair, i) in &o.routes {
+                self.route_status[i] =
+                    format!("{} unavailable at {khz} kHz with ch {} & {}", o.name, 2 * pair + 1, 2 * pair + 2);
+            }
+            o.retry_at = None;
+            return false;
+        };
+        let channels = config.channels() as usize;
+        let rate = self.rate;
+        if let Ok(mut side) = o.side.lock() {
+            side.follower.restart();
+        }
+        let side = o.side.clone();
+        let routes = o.routes.iter().map(|r| r.2).collect();
+        let fill = move |data: &mut [f32]| match side.try_lock() {
+            Ok(mut side) => side.fill(data, channels, rate),
+            Err(_) => data.fill(0.0),
+        };
+        match stream(&device, &config, self.setup.buffer_frames, &self.health, Some(o.lost.clone()), routes, fill) {
+            Ok(s) => {
+                o.stream = Some(s);
+                o.retry_at = None;
+                for &(_, _, i) in &o.routes {
+                    self.route_status[i] = format!("{khz} kHz · {channels} out · in step with the main clock");
+                }
+                true
+            }
+            Err(e) => {
+                for &(_, _, i) in &o.routes {
+                    self.route_status[i] = format!("{}: {e}", o.name);
+                }
+                o.retry_at = Some(Instant::now() + RETRY);
+                false
+            }
+        }
+    }
+
+    /// Lets a device other than the clock's that went away go, the rest playing on, and opens it again once
+    /// it is back; says so.
+    fn recover_others(&mut self) -> Option<String> {
+        let now = Instant::now();
+        let mut said = None;
+        for at in 0..self.others.len() {
+            let o = &mut self.others[at];
+            if o.stream.is_some() {
+                if !o.lost.load(Ordering::Acquire) {
+                    continue;
+                }
+                o.stream = None;
+                o.away = true;
+                o.retry_at = Some(now + RETRY);
+                for &(_, _, i) in &o.routes {
+                    self.route_status[i] = format!("{} went away; it plays once it is back", o.name);
+                }
+                said = Some(format!("{} went away; the other outputs play on.", o.name));
+                continue;
+            }
+            if o.retry_at.is_none_or(|t| now < t) {
+                continue;
+            }
+            let back = std::mem::take(&mut o.away);
+            let name = o.name.clone();
+            if self.open_other(at, None) {
+                said = Some(format!("{name} is back."));
+            } else {
+                self.others[at].away = back;
+            }
+        }
+        said
     }
 
     fn start_timer(&self) -> Timer {
@@ -1669,12 +1799,13 @@ fn stream(
     config: &cpal::SupportedStreamConfig,
     frames: Option<u32>,
     health: &Arc<Health>,
+    lost: Option<Arc<AtomicBool>>,
     routes: Vec<usize>,
     fill: impl FnMut(&mut [f32]) + Send + 'static,
 ) -> Result<Playing, String> {
     #[cfg(target_os = "android")]
     if PHONE_EFFECTS.load(Ordering::Relaxed) {
-        return shared::open(config, health.clone(), fill).map(Playing::Shared);
+        return shared::open(config, health.clone(), lost, fill).map(Playing::Shared);
     }
     let fill = Arc::new(Mutex::new(fill));
     let open = |size: BufferSize| {
@@ -1699,7 +1830,8 @@ fn stream(
             }
         };
         let health = health.clone();
-        let error = move |err: cpal::Error| health.stream_error(&err);
+        let lost = lost.clone();
+        let error = move |err: cpal::Error| health.stream_error(&err, lost.as_deref().unwrap_or(&health.lost));
         match config.sample_format() {
             // Sound the device takes as it is made is made where the device reads it.
             SampleFormat::F32 => device
@@ -1763,6 +1895,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::OUTPUT_CHANNELS;
 
     #[test]
     fn outputs_calibrate_together_and_line_up() {
@@ -1788,6 +1921,48 @@ mod tests {
         let secs: Vec<_> = found.iter().map(|f| f.map(|f| f as f64 / f64::from(rate))).collect();
         let hold = aligned(&secs, &[0.0; 16]);
         assert!((hold[0] - 0.24).abs() < 1e-9 && (hold[2] - 0.1625).abs() < 1e-9 && hold[5] == 0.0, "{hold:?}");
+    }
+
+    #[test]
+    fn the_first_wired_main_output_keeps_the_time_unless_one_is_picked() {
+        let r = |role, device: &str| Route { role, device: device.into(), pair: 0 };
+        let mut setup = AudioSetup {
+            routes: vec![
+                r(Role::Headphones, "Phone speaker"),
+                r(Role::Master, "JBL Flip Bluetooth"),
+                r(Role::Master, "USB Audio CODEC"),
+                r(Role::Master, "Scarlett 2i2"),
+            ],
+            ..AudioSetup::default()
+        };
+        assert_eq!(clock_device(&setup), "USB Audio CODEC");
+        setup.clock = Some("Scarlett 2i2".into());
+        assert_eq!(clock_device(&setup), "Scarlett 2i2");
+        // One picked that no output plays on any more is passed over.
+        setup.clock = Some("Gone".into());
+        assert_eq!(clock_device(&setup), "USB Audio CODEC");
+        setup.routes.truncate(2);
+        assert_eq!(clock_device(&setup), "JBL Flip Bluetooth");
+    }
+
+    #[test]
+    fn faster_outputs_wait_for_the_slowest_by_what_they_report() {
+        // The clock device 10 ms, a USB interface behind its ring 25 ms, Bluetooth 180 ms: the first two are held
+        // back to the Bluetooth speaker; lined up, they stay so when measured again.
+        let held = aligned(&[Some(0.010), Some(0.025), Some(0.180)], &[0.0, 0.0, 0.0]);
+        assert!((held[0] - 0.170).abs() < 1e-9 && (held[1] - 0.155).abs() < 1e-9 && held[2] == 0.0, "{held:?}");
+        let again = aligned(&[Some(0.180), Some(0.180), Some(0.180)], &held);
+        assert!(again.iter().zip(&held).all(|(a, h)| (a - h).abs() < 1e-9), "{again:?}");
+    }
+
+    #[test]
+    fn a_device_going_away_beside_the_main_one_leaves_the_main_playing() {
+        let reg = ControlRegistry::new();
+        let health = Health::new(&reg);
+        let other = AtomicBool::new(false);
+        health.stream_error(&ErrorKind::DeviceNotAvailable.into(), &other);
+        assert!(other.load(Ordering::Acquire));
+        assert!(!health.lost.load(Ordering::Acquire), "the clock device is still there");
     }
 
     #[test]
@@ -2050,12 +2225,12 @@ mod tests {
     fn device_errors_count_dropouts_and_losses() {
         let reg = ControlRegistry::new();
         let health = Health::new(&reg);
-        health.stream_error(&ErrorKind::Xrun.into());
+        health.stream_error(&ErrorKind::Xrun.into(), &health.lost);
         assert_eq!(app(&reg, "audio_latency_overload_count"), 1.0);
         assert!(!health.lost.load(Ordering::Acquire));
-        health.stream_error(&ErrorKind::DeviceNotAvailable.into());
+        health.stream_error(&ErrorKind::DeviceNotAvailable.into(), &health.lost);
         assert!(health.lost.load(Ordering::Acquire));
-        health.stream_error(&ErrorKind::RealtimeDenied.into());
+        health.stream_error(&ErrorKind::RealtimeDenied.into(), &health.lost);
         assert!(health.realtime_denied.load(Ordering::Relaxed));
     }
 }
@@ -2080,6 +2255,7 @@ mod shared {
     pub(super) fn open(
         config: &cpal::SupportedStreamConfig,
         health: Arc<Health>,
+        lost: Option<Arc<std::sync::atomic::AtomicBool>>,
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         let channels = config.channels() as usize;
@@ -2120,7 +2296,7 @@ mod shared {
                 let now = stream.x_run_count();
                 if now > xruns {
                     xruns = now;
-                    health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun));
+                    health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun), &health.lost);
                     // Run dry, the queue is too short for what the phone is busy with: a burst more each time.
                     let more = short.unwrap_or(stream.frames_per_burst() * 2) + stream.frames_per_burst();
                     if more <= stream.buffer_capacity_in_frames() {
@@ -2155,7 +2331,7 @@ mod shared {
                     AudioError::Disconnected => cpal::ErrorKind::DeviceNotAvailable,
                     _ => cpal::ErrorKind::Other,
                 };
-                told.stream_error(&cpal::Error::new(kind));
+                told.stream_error(&cpal::Error::new(kind), lost.as_deref().unwrap_or(&told.lost));
             }))
             .open_stream()
             .map_err(|e| e.to_string())?;

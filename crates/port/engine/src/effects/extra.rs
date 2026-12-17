@@ -697,14 +697,14 @@ impl FilterEcho {
 
 /// A beat-locked sweep from 0 to 1, shared by the two effects below.
 #[derive(Default)]
-struct Sweep {
+pub(super) struct Sweep {
     phase: f32,
     step: f32,
     locked: bool,
 }
 
 impl Sweep {
-    fn prepare(&mut self, cycle: f32, ctx: Ctx) {
+    pub(super) fn prepare(&mut self, cycle: f32, ctx: Ctx) {
         self.step = 1.0 / (cycle * ctx.beat_seconds * ctx.sample_rate);
         let mut fresh = !self.locked;
         super::lock_to_beat(&mut self.phase, &mut self.step, &mut fresh, ctx.beat, cycle);
@@ -712,7 +712,7 @@ impl Sweep {
     }
 
     #[inline]
-    fn tick(&mut self) -> f32 {
+    pub(super) fn tick(&mut self) -> f32 {
         let at = self.phase;
         self.phase += self.step;
         if self.phase >= 1.0 {

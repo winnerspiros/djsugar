@@ -60,6 +60,7 @@ pub enum Opt {
     VinylRecord,
     VinylMode,
     VinylSwap,
+    DeckEq,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -109,7 +110,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 54] = [
+pub const OPTIONS: [Spec; 55] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -543,6 +544,15 @@ pub const OPTIONS: [Spec; 54] = [
         kind: Kind::Segmented(&["A 1-2  B 3-4", "A 3-4  B 1-2"]),
         default: 0,
     },
+    Spec {
+        opt: Opt::DeckEq,
+        key: "deck_eq",
+        title: "EQ",
+        detail: "The decks' three-band EQ. Isolator and Linkwitz-Riley split cleanly and kill fully; Bessel keeps the \
+                 phase straight; Biquad colours like an analog mixer, full kill reaching silence.",
+        kind: Kind::Menu(&djsugar_engine::DECK_EQS),
+        default: 0,
+    },
 ];
 
 /// The timecode records and CDs, as the decoder lists them.
@@ -577,6 +587,8 @@ pub enum Row {
     Action(Target, String),
     /// The microphone's device, tapped to change.
     Mic(String),
+    /// The device the other outputs keep in step with, tapped to change.
+    Clock(String),
     /// A deck's bank of eight sample pads.
     Pads(u8, u8),
     /// One of a deck's effect slots.
@@ -736,6 +748,8 @@ pub fn page(
             Row::Opt(Opt::FaderCurve),
             Row::Opt(Opt::CutIn),
             Row::Opt(Opt::ReverseFader),
+            Row::Heading("EQ"),
+            Row::Opt(Opt::DeckEq),
             Row::Heading("LOUDNESS"),
             Row::Opt(Opt::AutoGain),
             Row::Opt(Opt::GainTarget),
@@ -1089,6 +1103,20 @@ pub fn set_outputs(outs: &[Out]) {
     if let Some(main) = outs.first() {
         set_output_device(&main.device);
     }
+}
+
+/// The device whose crystal the other outputs follow, if one was picked; else it is picked for them.
+pub fn clock_output() -> Option<String> {
+    crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("audio_clock")).ok())
+}
+
+/// Keeps `name` as the device the others follow; `None` lets it be picked.
+pub fn set_clock_output(name: Option<&str>) {
+    let Some(d) = crate::store::dir() else { return };
+    let _ = match name {
+        Some(n) => std::fs::write(d.join("audio_clock"), n),
+        None => std::fs::remove_file(d.join("audio_clock")),
+    };
 }
 
 /// The hold-back last found for the device called `name`: a speaker heard again is lined up without a

@@ -21,6 +21,8 @@ pub enum Tap {
     Open(bool),
     /// The nth library listed.
     Row(u8),
+    /// The list, between its rows, for scrolling it.
+    List,
     /// What to bring in, by its place in [`PARTS`].
     Part(u8),
     /// A library file picked by hand.
@@ -32,7 +34,7 @@ pub enum Tap {
 }
 
 /// What an import may bring in.
-pub const PARTS: [&str; 4] = ["Playlists", "Hot cues", "Beat grids", "Ratings & colours"];
+pub const PARTS: [&str; 4] = ["Playlists", "Cues & loops", "Grids & keys", "Ratings & colours"];
 
 /// A library listed: its app, where it is, and what was counted in it (or why it could not be read).
 pub struct Place {
@@ -50,6 +52,9 @@ pub struct Dialog {
     pub busy: bool,
     /// What the last run did.
     pub said: Option<String>,
+    /// How far the list is scrolled, and the most it can be.
+    pub scroll: f32,
+    pub scroll_max: f32,
 }
 
 /// What the thread sends back.
@@ -146,7 +151,16 @@ impl State {
                 }
             });
         }
-        self.interop = Some(Dialog { export, places, picked, parts: [true; 4], busy: false, said: None });
+        self.interop = Some(Dialog {
+            export,
+            places,
+            picked,
+            parts: [true; 4],
+            busy: false,
+            said: None,
+            scroll: 0.0,
+            scroll_max: 0.0,
+        });
     }
 
     fn interop_dialog_tap(&mut self, tap: Tap) {
@@ -199,7 +213,13 @@ impl State {
                     tx(reply);
                 });
             }
-            Tap::Open(_) | Tap::Sync => {}
+            Tap::Open(_) | Tap::Sync | Tap::List => {}
+        }
+    }
+
+    pub(crate) fn interop_scroll(&mut self, dy: f32) {
+        if let Some(d) = &mut self.interop {
+            d.scroll = (d.scroll + dy).clamp(0.0, d.scroll_max);
         }
     }
 
@@ -299,17 +319,25 @@ impl State {
             let old = self.store.get(&key).unwrap_or_default();
             let mut s = old;
             if let Some(rate) = rate.map(f64::from) {
-                if cues && t.marks.iter().any(|m| m.pad.is_some_and(|p| p < 8) && m.end.is_none()) {
-                    s.cues = [None; 8];
-                    for m in t.marks.iter().filter(|m| m.end.is_none()) {
-                        let Some(p) = m.pad.map(usize::from).filter(|&p| p < 8) else { continue };
+                if cues && t.marks.iter().any(|m| m.pad.is_some_and(|p| p < 8) || m.end.is_some()) {
+                    (s.cues, s.ends) = ([None; 8], [None; 8]);
+                    // Hot cues and loops on their pads, then memory loops on the pads left.
+                    let on_pad = |m: &&sugar_interop::Mark| m.pad.is_some_and(|p| p < 8);
+                    let loose = |m: &&sugar_interop::Mark| !on_pad(m) && m.end.is_some();
+                    for m in t.marks.iter().filter(on_pad).chain(t.marks.iter().filter(loose)) {
+                        let free = s.cues.iter().position(Option::is_none);
+                        let Some(p) = m.pad.map(usize::from).filter(|&p| p < 8).or(free) else { continue };
                         s.cues[p] = Some((m.start * rate).round());
+                        s.ends[p] = m.end.map(|e| (e * rate).round());
                         s.colours[p] = m.colour.map_or(p as u8, |c| crate::state::nearest_colour(i64::from(c)) - 1);
                     }
                 }
                 if let Some(g) = t.grid.filter(|_| grids && !old.locked) {
                     s.grid = Some((g.bpm, g.first * rate));
                 }
+            }
+            if grids && let Some(k) = t.key {
+                s.key = Some(sugar_analysis::Key { tonic: k.tonic, minor: k.minor });
             }
             if looks {
                 s.rating = if t.rating > 0 { t.rating } else { old.rating };
@@ -318,6 +346,11 @@ impl State {
             if s != old {
                 changed += 1;
                 kept.push((key, s));
+            }
+        }
+        for (key, s) in &kept {
+            if let Some(k) = s.key {
+                self.know_key(key, k);
             }
         }
         self.store.put_all(kept);
@@ -376,6 +409,9 @@ fn library_of(ours: Vec<Ours>, lists: &[(String, Vec<String>)]) -> Library {
             t.key = m.key.map(|k| sugar_interop::Key::new(k.tonic, k.minor));
         }
         let Some(s) = o.saved else { continue };
+        if let Some(k) = s.key {
+            t.key = Some(sugar_interop::Key::new(k.tonic, k.minor));
+        }
         t.rating = s.rating;
         t.colour = s.colour.checked_sub(1).map(|c| crate::sugar::CUE_RGB[usize::from(c)]);
         let Some(rate) = rate.map(f64::from) else { continue };
@@ -388,6 +424,7 @@ fn library_of(ours: Vec<Ours>, lists: &[(String, Vec<String>)]) -> Library {
             t.marks.push(sugar_interop::Mark {
                 pad: Some(p as u8),
                 start: frame / rate,
+                end: s.ends[p].map(|e| e / rate),
                 colour: Some(crate::sugar::CUE_RGB[usize::from(s.colours[p]) % 8]),
                 ..sugar_interop::Mark::default()
             });
@@ -444,12 +481,19 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     };
     p.text(x, r.y + 34.0, TITLE, title);
     p.text_in(x, r.y + 56.0, iw, SMALL, sub);
-    let mut y = r.y + 76.0;
-    let Some(d) = &s.interop else { return };
-    let mut row_hits = Vec::new();
+    let (top, bottom) = (r.y + 76.0, r.y + 76.0 + list_h);
+    let max = (rows as f32 * ROW - list_h).max(0.0);
+    let Some(d) = &mut s.interop else { return };
+    d.scroll_max = max;
+    d.scroll = d.scroll.min(max);
+    let mut y = top - d.scroll;
+    let mut row_hits = vec![(Rect::new(x, top, iw, list_h), Target::Interop(Tap::List))];
+    // Only rows wholly inside the list are drawn, so none spills over its edge.
+    let inside = |y: f32| y >= top - 0.5 && y + ROW - 6.0 <= bottom + 0.5;
     for (i, place) in d.places.iter().enumerate() {
-        if y + ROW > r.y + 76.0 + list_h + 1.0 {
-            break;
+        if !inside(y) {
+            y += ROW;
+            continue;
         }
         let on = d.picked.contains(&i);
         let b = Rect::new(x, y, iw, ROW - 6.0);
@@ -504,7 +548,7 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         row_hits.push((b, Target::Interop(Tap::Row(i as u8))));
         y += ROW;
     }
-    if !export {
+    if !export && inside(y) {
         let b = Rect::new(x, y, iw, ROW - 6.0);
         p.outlined(b.x, b.y, b.w, b.h, 8.0, theme::WELL, 1.0, theme::BORDER);
         let label =
@@ -512,6 +556,12 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         p.text_in(b.x + 36.0, b.y + 25.0, b.w - 48.0, Style { colour: theme::TEXT, ..SMALL }, label);
         p.text(b.x + 13.0, b.y + 26.0, Style::new(16.0, Weight::Bold, theme::DIM), "+");
         row_hits.push((b, Target::Interop(Tap::File)));
+    }
+    if max > 0.0 {
+        // Where the list is scrolled to.
+        let th = (list_h * list_h / (rows as f32 * ROW)).max(24.0);
+        let ty = top + (list_h - th) * d.scroll / max;
+        p.rect(r.x + r.w - 12.0, ty, 4.0, th, 2.0, fade(theme::TEXT, 0x50));
     }
     let parts = d.parts;
     let said = d.said.clone();

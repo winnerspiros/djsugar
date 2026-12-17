@@ -10,6 +10,7 @@ use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
 use crate::controls::Edge;
 use crate::decode::Decoder;
+use crate::keyshift::{KeyShifter, MAX_RATE};
 use crate::track::Audio;
 
 /// The decks' pads have the first sixteen, the pad studio the rest (see [`crate::pad_seq`]).
@@ -17,6 +18,12 @@ pub const NUM_SAMPLERS: usize = 32;
 
 /// The built-in sounds, in pad order.
 pub const SAMPLE_NAMES: [&str; 8] = ["Kick", "Snare", "Clap", "Hat", "Horn", "Siren", "Laser", "Crash"];
+
+/// How many slots may play shifted in key at once, each through a time-stretcher of its own, made with the
+/// sampler; one more plays faster or slower for its key instead, as a record would.
+const KEY_SHIFTED: usize = 4;
+/// Frames a stretcher renders for a slot at a time.
+const SHIFT_CHUNK: usize = 32;
 
 /// The longest sample a pad takes; longer files belong on a deck.
 pub const MAX_SAMPLE_SECONDS: f64 = 60.0;
@@ -140,6 +147,20 @@ impl Sample {
     }
 }
 
+impl crate::engine::Frames for Sample {
+    fn frame(&self, i: usize) -> [f32; 2] {
+        Sample::frame(self, i)
+    }
+}
+
+/// A time-stretcher a slot shifted in key plays through: the slot it is lent to, and what it rendered last.
+struct Shift {
+    stretch: KeyShifter,
+    owner: Option<usize>,
+    out: [[f32; 2]; SHIFT_CHUNK],
+    at: usize,
+}
+
 fn too_long(path: &Path) -> String {
     format!(
         "{} is longer than a minute, so it can't go on a sampler pad. Load it on a deck instead.",
@@ -194,6 +215,9 @@ struct Player {
     back: ControlHandle,
     /// Frames moved per frame played, set once per buffer.
     speed: f64,
+    /// The frequency factor of its key (1 as recorded), and the stretcher it plays through for it, if any.
+    transpose: f64,
+    shift: Option<usize>,
     position: ControlHandle,
     /// The position last written, so one a mapping sets is seen as a seek.
     shown: f64,
@@ -525,6 +549,7 @@ impl Player {
 
 pub(crate) struct Samplers {
     players: Vec<Player>,
+    shifts: Vec<Shift>,
     rate: f64,
     /// How far a level glides towards its target each frame.
     glide: f32,
@@ -609,6 +634,8 @@ impl Samplers {
                     fwd: reg.push(g, "fwd"),
                     back: reg.push(g, "back"),
                     speed: 1.0,
+                    transpose: 1.0,
+                    shift: None,
                     position: reg.create(g, "playposition", 0.0, 0.0, 1.0, Behavior::Linear),
                     shown: 0.0,
                     samples,
@@ -625,6 +652,14 @@ impl Samplers {
         (
             Self {
                 players,
+                shifts: (0..KEY_SHIFTED)
+                    .map(|_| Shift {
+                        stretch: KeyShifter::new(sample_rate),
+                        owner: None,
+                        out: [[0.0; 2]; SHIFT_CHUNK],
+                        at: SHIFT_CHUNK,
+                    })
+                    .collect(),
                 rate: sample_rate,
                 // About 5 ms to settle.
                 glide: (1.0 / (0.005 * sample_rate)).min(1.0) as f32,
@@ -686,7 +721,8 @@ impl Samplers {
             let seek = 3.0 * (p.fwd.get_bool() as i8 - p.back.get_bool() as i8) as f64;
             let temp = 0.04 * (p.moves.temp[0].get_bool() as i8 - p.moves.temp[1].get_bool() as i8) as f64;
             p.moves_update(self.rate);
-            p.speed = dir * (1.0 + 0.08 * p.rate.get() + temp) * p.moves.pitch_ratio() + seek;
+            p.speed = dir * (1.0 + 0.08 * p.rate.get() + temp) + seek;
+            p.transpose = p.moves.pitch_ratio();
             if p.stop_edge.pressed(&p.stop) {
                 p.cut();
             } else if pressed {
@@ -720,7 +756,34 @@ impl Samplers {
                 p.gain = p.target;
             }
         }
+        self.lend_shifts();
         self.active = self.players.iter().any(|p| p.playing || p.tail.is_some());
+    }
+
+    /// Lends the time-stretchers to the slots playing forwards in another key, and takes them back from the
+    /// rest. A slot with none plays faster or slower for its key.
+    fn lend_shifts(&mut self) {
+        for (i, p) in self.players.iter_mut().enumerate() {
+            let wants = p.playing && (p.transpose - 1.0).abs() > 1e-9 && p.speed > 0.0 && p.speed <= MAX_RATE;
+            match p.shift {
+                Some(k) if !wants => {
+                    self.shifts[k].owner = None;
+                    p.shift = None;
+                }
+                None if wants => {
+                    if let Some(k) = self.shifts.iter().position(|s| s.owner.is_none()) {
+                        let s = &mut self.shifts[k];
+                        s.stretch.stop();
+                        (s.owner, s.at) = (Some(i), SHIFT_CHUNK);
+                        p.shift = Some(k);
+                    }
+                }
+                _ => {}
+            }
+            if p.shift.is_none() {
+                p.speed *= p.transpose;
+            }
+        }
     }
 
     /// The pad studio's own tempo.
@@ -792,11 +855,23 @@ impl Samplers {
                         p.playing = false;
                     }
                 }
-                if p.playing {
+                if let Some(sh) = p.shift.filter(|_| p.playing).and_then(|k| self.shifts.get_mut(k)) {
+                    if sh.at == SHIFT_CHUNK {
+                        let looping = p.moves.region().or(p.looping().then_some((0.0, len)));
+                        sh.stretch.render(&**s, p.pos, p.speed, 1.0, p.transpose, looping, &mut sh.out);
+                        sh.at = 0;
+                    }
+                    let v = sh.out[sh.at];
+                    sh.at += 1;
+                    out[0] += v[0] * gain;
+                    out[1] += v[1] * gain;
+                } else if p.playing {
                     let (i, t) = (p.pos as usize, p.pos.fract() as f32);
                     let (a, b) = (s.frame(i), s.frame(i + 1));
                     out[0] += (a[0] + (b[0] - a[0]) * t) * gain;
                     out[1] += (a[1] + (b[1] - a[1]) * t) * gain;
+                }
+                if p.playing {
                     p.pos += p.speed;
                     if let Some((a, b)) = p.moves.region() {
                         let span = b.min(len) - a;
@@ -1050,14 +1125,44 @@ mod tests {
         s.update();
         assert!((c("loop_start_position").get() - a - beat / 2.0).abs() < 1e-6);
         assert_eq!(s.players[0].pos, at);
-        // A semitone up plays 2^(1/12) times as fast; reset_key puts it back.
+        // A semitone up is 2^(1/12) times the frequency at the same speed; reset_key puts it back.
         tap(&mut s, "pitch_up");
         tap(&mut s, "pitch_up");
         tap(&mut s, "pitch_down");
         assert_eq!(c("pitch_adjust").get(), 1.0);
-        assert!((s.players[0].speed - 2f64.powf(1.0 / 12.0)).abs() < 1e-9);
+        assert!((s.players[0].transpose - 2f64.powf(1.0 / 12.0)).abs() < 1e-9);
         tap(&mut s, "reset_key");
-        assert_eq!(s.players[0].speed, 1.0);
+        assert_eq!(s.players[0].transpose, 1.0);
+    }
+
+    /// Crossings of zero going up, a second, in what slot 9 plays.
+    fn pitch_heard(s: &mut Samplers, frames: usize) -> f64 {
+        let out: Vec<f32> = (0..frames).map(|_| s.next().0[0]).collect();
+        let ups = out.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        ups as f64 * RATE / frames as f64
+    }
+
+    #[test]
+    fn a_key_shifted_slot_keeps_its_speed() {
+        let (reg, mut s, mut input) = samplers();
+        let tone: Vec<f32> =
+            (0..2 * RATE as usize).map(|i| 0.5 * (TAU * 440.0 * i as f32 / RATE as f32).sin()).collect();
+        assert!(input.send(9, Some(Arc::new(Sample::from_mono(&tone, RATE)))));
+        let g = sampler_group(9);
+        reg.get(&g, "play_mode").unwrap().set(LOOP as f64);
+        for _ in 0..12 {
+            reg.get(&g, "pitch_up").unwrap().set_bool(true);
+            s.update();
+            reg.get(&g, "pitch_up").unwrap().set_bool(false);
+            s.update();
+        }
+        press(&reg, &mut s, 9, true);
+        // Past the stretcher's start, an octave up: twice the frequency, the head moving at the usual speed.
+        pitch_heard(&mut s, RATE as usize / 4);
+        let at = s.players[9].pos;
+        let heard = pitch_heard(&mut s, RATE as usize / 2);
+        assert!((heard - 880.0).abs() < 15.0, "{heard}");
+        assert!((s.players[9].pos - at - RATE / 2.0).abs() < 1.0, "{}", s.players[9].pos - at);
     }
 
     #[test]

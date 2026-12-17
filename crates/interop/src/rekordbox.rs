@@ -9,7 +9,7 @@ use crate::xml::{self, Node};
 use crate::{Grid, Key, Library, List, Mark, Written};
 
 /// rekordbox's track colours, in its order.
-const COLOURS: [u32; 8] = [0xff007f, 0xff0000, 0xffa500, 0xffff00, 0x00ff00, 0x25fde9, 0x0000ff, 0x660099];
+pub(crate) const COLOURS: [u32; 8] = [0xff007f, 0xff0000, 0xffa500, 0xffff00, 0x00ff00, 0x25fde9, 0x0000ff, 0x660099];
 
 pub fn read(path: &Path) -> Result<Library, String> {
     let root = xml::parse(&xml::read_text(path)?)?;

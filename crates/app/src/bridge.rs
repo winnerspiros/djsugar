@@ -274,10 +274,12 @@ impl Bridge {
         for (i, o) in outs.iter().enumerate() {
             djsugar_engine::set_route_delay(i, o.hold);
         }
+        setup.clock = crate::settings::clock_output();
         let audio = Audio { base: setup.clone(), mic: crate::settings::mic_device(), vinyl: Vec::new() };
         setup.inputs = audio.inputs();
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
         djsugar_engine::set_air(s.on(Opt::Air));
+        djsugar_engine::set_deck_eq(usize::from(s.get(Opt::DeckEq)));
         let engine = AudioEngine::start(reg.clone(), &setup);
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..ALL_SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
@@ -312,6 +314,7 @@ impl Bridge {
         for (i, o) in outs.iter().enumerate() {
             djsugar_engine::set_route_delay(i, o.hold);
         }
+        a.base.clock = crate::settings::clock_output();
         let setup = AudioSetup { inputs: a.inputs(), ..a.base.clone() };
         self.engine.set_outputs(&setup);
     }
@@ -549,6 +552,13 @@ impl Bridge {
                 c.set(0.0);
             }
         });
+    }
+
+    /// Makes the next play of the sound `name` read its file again, as after the file was edited.
+    pub fn forget(&mut self, name: &str) {
+        for slot in self.slots.iter_mut().filter(|s| s.name == name) {
+            slot.name.clear();
+        }
     }
 
     pub fn send(&mut self, c: Command) -> bool {

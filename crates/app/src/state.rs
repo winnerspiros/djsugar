@@ -135,13 +135,17 @@ pub enum Target {
     RouteDevice(u8),
     /// An output's mix tapped, for the menu of what it may play.
     RouteRole(u8),
+    /// An output's channels tapped, for the menu of its device's pairs.
+    RouteChannels(u8),
+    /// The device the others keep in step with tapped, for the menu of those in use.
+    ClockPick,
     /// The nth line of the open Sound menu picked.
     MenuPick(u8),
     /// An output held back more, or less.
     RouteHold(u8, bool),
     /// An output taken away.
     RouteDrop(u8),
-    /// Another output, for the next mix not yet played.
+    /// Another output: the headphones if none plays them yet, else another main, on a device not yet used.
     RouteAdd,
     /// Lines every output up with the slowest, by the microphone or by what the devices report.
     Calibrate,
@@ -192,8 +196,12 @@ pub enum Target {
     PickerClose,
     /// Starts a take from the microphone for the pad being picked, or ends the one running.
     SoundRec,
-    /// Opens the picked pad's own sound for cutting.
+    /// Opens the picked pad's sound, built-in or the user's own, for editing.
     CutOpen,
+    /// Brings the edited sound being picked back to its original.
+    CutReset,
+    /// Steps the gain of the sound being edited down or up.
+    CutGain(bool),
     /// Asks the system for a sound file to cut a pad's sound from.
     SoundImport,
     /// The outline of the sound being cut: a drag moves the nearer end.
@@ -667,9 +675,28 @@ pub const SOUND_KINDS: [&str; 7] = ["All", "Drums", "Hits & FX", "Horns", "Weapo
 pub enum PageMenu {
     Device(u8),
     Role(u8),
+    Channels(u8),
+    Clock,
     Mic,
     /// The mapping of the nth controller plugged in.
     Mapping(u8),
+}
+
+/// Whether several outputs may play `role`: the mixes may, a deck or the sampler plays on one.
+pub fn shared_role(role: djsugar_engine::Role) -> bool {
+    use djsugar_engine::Role;
+    matches!(role, Role::Master | Role::Headphones | Role::Booth)
+}
+
+/// The devices the outputs play on, each once, in their order: those the others may keep in step with.
+pub fn clock_choices(outs: &[crate::settings::Out]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for o in outs {
+        if !v.contains(&o.device) {
+            v.push(o.device.clone());
+        }
+    }
+    v
 }
 
 pub fn sound_kind(name: &str, own: bool) -> usize {
@@ -868,6 +895,8 @@ pub struct DeckUi {
     pub cue: f64,
     pub mode: Mode,
     pub cues: [Option<f64>; 8],
+    /// Where each hot cue's loop ends, for one that is a saved loop.
+    pub cue_ends: [Option<f64>; 8],
     pub cue_colours: [u8; 8],
     pub grid_undo: Vec<sugar_analysis::Grid>,
     pub grid_locked: bool,
@@ -1397,6 +1426,10 @@ pub struct State {
     /// The outputs as kept, and how each stands.
     pub outs: Vec<crate::settings::Out>,
     pub route_status: Vec<String>,
+    /// Each output's level meter, falling back slowly from its peaks.
+    pub route_levels: Vec<f32>,
+    /// The channels of the device whose pairs the open menu lists; 0 not known.
+    pub out_channels: u16,
     /// While the outputs are being timed: since when, and the microphone to go back to after.
     pub calibrating: Option<(std::time::Instant, Option<Option<String>>)>,
     /// How the last lining up went.
@@ -1521,7 +1554,7 @@ impl State {
             decks: std::array::from_fn(|_| DeckUi::new()),
             crossfader: 0.0,
             samples: vec![false; SAMPLES.len()],
-            pads: crate::store::load_pads(SAMPLES.len(), &sounds).unwrap_or(pads),
+            pads: crate::store::load_pads(SAMPLES, &sounds).unwrap_or(pads),
             sounds,
             bank: [0; 2],
             picker: None,
@@ -1675,6 +1708,8 @@ impl State {
             outputs: None,
             outs: crate::settings::outputs(),
             route_status: Vec::new(),
+            route_levels: Vec::new(),
+            out_channels: 0,
             calibrating: None,
             calibrated: None,
             back_to_prefs: None,
@@ -2001,6 +2036,7 @@ impl State {
                     self.decks[d].loading = false;
                     self.decks[d].cue = 0.0;
                     self.decks[d].cues = [None; 8];
+                    self.decks[d].cue_ends = [None; 8];
                     self.decks[d].muted = [false; 4];
                     self.decks[d].grid_undo.clear();
                     self.decks[d].grid_locked = false;
@@ -2090,7 +2126,11 @@ impl State {
                     if generation == self.analysis.load(Relaxed)
                         && let Some(slot) = self.meta.get_mut(i as usize)
                     {
-                        *slot = Some(m);
+                        let kept = match self.entries.get(i as usize).map(|e| &e.source) {
+                            Some(Source::File(p)) => self.store.get(&p.to_string_lossy()).and_then(|s| s.key),
+                            _ => None,
+                        };
+                        *slot = Some(library::Meta { key: kept.or(m.key), ..m });
                         if !matches!(
                             self.sort.0,
                             library::Column::Index | library::Column::Title | library::Column::Artist
@@ -2920,10 +2960,25 @@ impl State {
         let Some(saved) = self.store.get(&key) else { return };
         let deck = &mut self.decks[d];
         deck.cues = saved.cues;
+        deck.cue_ends = saved.ends;
         deck.cue_colours = saved.colours;
         deck.grid_locked = saved.locked;
         if let (Some((bpm, first_beat)), Some(l)) = (saved.grid, &mut deck.loaded) {
             l.grid = Some(sugar_analysis::Grid { bpm, first_beat });
+        }
+        if let (Some(key), Some(l)) = (saved.key, &mut deck.loaded) {
+            l.key = Some(key);
+        }
+    }
+
+    /// Shows the key kept for the file `key` in the library, over the one measured.
+    pub(crate) fn know_key(&mut self, key: &str, tone: sugar_analysis::Key) {
+        for (e, m) in self.entries.iter().zip(&mut self.meta) {
+            if let (Source::File(p), Some(m)) = (&e.source, m)
+                && p.to_string_lossy() == key
+            {
+                m.key = Some(tone);
+            }
         }
     }
 
@@ -2937,6 +2992,7 @@ impl State {
                 grid,
                 locked: deck.grid_locked,
                 cues: deck.cues,
+                ends: deck.cue_ends,
                 colours: deck.cue_colours,
                 ..old
             };
@@ -3773,7 +3829,10 @@ impl State {
                 self.send(Command::Seek(d, self.decks[d].cue));
             }
             Target::Jump(d, dir) => self.beat_jump(d, f64::from(dir)),
-            Target::Pad(d, p) => self.decks[d].cues[p] = None,
+            Target::Pad(d, p) => {
+                self.decks[d].cues[p] = None;
+                self.decks[d].cue_ends[p] = None;
+            }
             Target::LoopIn(d) | Target::LoopOut(d) => {
                 if let Some((a, b)) = self.decks[d].loop_range {
                     self.send(Command::Seek(d, if matches!(t, Target::LoopIn(_)) { a } else { b }));
@@ -4255,9 +4314,15 @@ impl State {
         self.send(Command::Ducking(mode, depth));
     }
 
-    /// The engine's route states, for the Sound page.
-    pub fn control_route_status(&self) -> Vec<String> {
-        self.control.as_ref().map(Control::route_status).unwrap_or_default()
+    /// The engine's route states and level meters, for the Sound page; left as they are without an engine.
+    pub fn take_route_states(&mut self) {
+        let Some(c) = &self.control else { return };
+        self.route_status = c.route_status();
+        let peaks = djsugar_engine::route_levels();
+        self.route_levels.resize(self.outs.len(), 0.0);
+        for (l, p) in self.route_levels.iter_mut().zip(peaks) {
+            *l = p.max(*l * 0.85);
+        }
     }
 
     /// Plays from the outputs as they stand now, and keeps them.
@@ -4275,6 +4340,13 @@ impl State {
         let at = self.rect_of(t).map_or((0.0, 0.0), |r| (r.x, r.y + r.h + 2.0));
         if matches!(m, PageMenu::Device(_)) {
             self.outputs = Some(djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
+        }
+        if let PageMenu::Channels(i) = m {
+            let device = self.outs.get(usize::from(i)).map(|o| o.device.clone()).unwrap_or_default();
+            let device =
+                if device.is_empty() { djsugar_engine::default_output_device().unwrap_or_default() } else { device };
+            self.out_channels =
+                djsugar_engine::output_devices().into_iter().find(|d| d.name == device).map_or(0, |d| d.channels);
         }
         if let PageMenu::Mapping(n) = m {
             self.ctl_menu = self.mapping_lines(usize::from(n));
@@ -4475,11 +4547,23 @@ impl State {
             PageMenu::Role(i) => {
                 let (i, Some(role)) = (usize::from(i), djsugar_engine::Role::ALL.get(n).copied()) else { return };
                 let Some(was) = self.outs.get(i).map(|o| o.role) else { return };
-                // A mix another output plays changes places with this one's, so none is lost.
-                if let Some(other) = self.outs.iter_mut().find(|o| o.role == role) {
+                // The mixes play on as many outputs as wanted. A deck or the sampler plays on one: taking one
+                // another output plays swaps the two, as does the first output, which stays a main one.
+                let swaps = !shared_role(role) || i == 0;
+                if let Some(other) = self.outs.iter_mut().find(|o| o.role == role).filter(|_| swaps) {
                     other.role = was;
                 }
                 self.outs[i].role = role;
+                self.apply_outputs();
+            }
+            PageMenu::Channels(i) => {
+                let Some(o) = self.outs.get_mut(usize::from(i)) else { return };
+                o.pair = n as u16;
+                self.apply_outputs();
+            }
+            PageMenu::Clock => {
+                let used = clock_choices(&self.outs);
+                crate::settings::set_clock_output(if n == 0 { None } else { used.get(n - 1).map(String::as_str) });
                 self.apply_outputs();
             }
             PageMenu::Mic => {
@@ -4650,6 +4734,7 @@ impl State {
         match o {
             Opt::SampleRate | Opt::Buffer | Opt::LowLatency => self.restart_note(),
             Opt::Air => djsugar_engine::set_air(v != 0),
+            Opt::DeckEq => djsugar_engine::set_deck_eq(usize::from(v)),
             Opt::BleAuto => {
                 if let Some(d) = &self.desk {
                     d.set_bluetooth_auto(v != 0);
@@ -4814,6 +4899,7 @@ impl State {
                 }
                 if !fresh && n.cues[p] != w.cues[p] {
                     ui.cues[p] = engine;
+                    ui.cue_ends[p] = None;
                 } else {
                     c.set_hotcue(d, p, ui.cues[p].map(|f| f / rate));
                 }
@@ -4908,6 +4994,18 @@ impl State {
             self.status = Some(format!("Could not keep the sound: {e}"));
             return;
         }
+        self.put_sound(&path);
+    }
+
+    /// Drops what the sampler holds of the sound in file `path`, so its next play reads the file as it is now.
+    fn forget(&mut self, path: &std::path::Path) {
+        if let (Some(c), Some(name)) = (&mut self.control, path.file_stem().and_then(|n| n.to_str())) {
+            c.forget(name);
+        }
+    }
+
+    /// Puts the user's sound in file `path` on the pad being picked and readies it.
+    fn put_sound(&mut self, path: &std::path::Path) {
         self.find_sounds();
         let Some(i) = self.sounds.iter().position(|s| s.1 == path).map(|n| SAMPLES.len() + n) else { return };
         match self.picker {
@@ -4917,7 +5015,7 @@ impl State {
             }
             Some((d, p)) => {
                 self.pads[d % 2][p] = i;
-                crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+                crate::store::save_pads(&self.pads, SAMPLES, &self.sounds);
             }
             None => {}
         }
@@ -4967,12 +5065,59 @@ impl State {
         }
     }
 
+    /// Opens the picked pad's sound, built-in or the user's own, for editing.
     fn cut_open(&mut self) {
-        let Some((_, path)) = self.picked_sound().cloned() else { return };
+        use crate::sounds::Of;
+        let of = match self.picked_sound() {
+            Some((_, path)) => Of::Own(path.clone()),
+            None => match self.picked().and_then(|i| SAMPLES.get(i)) {
+                Some(name) => Of::Built(name),
+                None => return,
+            },
+        };
+        let path = match &of {
+            Of::Own(path) => Some(path.clone()),
+            Of::Built(name) => self.on_disk(&Source::Sample(name)),
+        };
+        let Some(path) = path else { return };
         match crate::sounds::Cut::open(&path) {
-            Ok(cut) => self.cut = Some(cut),
+            Ok(mut cut) => {
+                cut.restorable = matches!(of, Of::Own(_)) && crate::sounds::original(&path).is_some();
+                cut.of = Some(of);
+                self.cut = Some(cut);
+            }
             Err(why) => self.status = Some(why),
         }
+    }
+
+    /// Brings the picked pad's edited sound back to its original, a built-in sample or the file as it was.
+    fn cut_reset(&mut self) {
+        use crate::sounds::Of;
+        self.cut_close();
+        let Some(i) = self.picked() else { return };
+        let Some((_, path)) = self.picked_sound().cloned() else { return };
+        match crate::sounds::reset(&path) {
+            Ok(Some(Of::Built(name))) => {
+                let back = SAMPLES.iter().position(|s| *s == name).unwrap_or(0);
+                for pad in self.pads.iter_mut().flatten().chain(self.studio.sounds.iter_mut()) {
+                    if *pad == i {
+                        *pad = back;
+                    }
+                }
+                self.find_sounds();
+                self.ready_sample(back);
+            }
+            Ok(Some(Of::Own(to))) => {
+                if let Some(n) = i.checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get_mut(n)) {
+                    n.1 = to.clone();
+                }
+                self.forget(&to);
+                self.find_sounds();
+            }
+            Ok(None) => return,
+            Err(e) => self.status = Some(format!("Could not bring the original back: {e}")),
+        }
+        crate::store::save_pads(&self.pads, SAMPLES, &self.sounds);
     }
 
     /// Where the chosen part is written to be heard before it is kept.
@@ -4996,10 +5141,34 @@ impl State {
     }
 
     fn cut_save(&mut self) {
-        if let Some(cut) = self.cut.take() {
-            self.keep_sound(&cut.name, 2, cut.rate, &cut.part());
+        match self.cut.take() {
+            Some(cut @ crate::sounds::Cut { of: Some(_), .. }) => self.keep_edit(&cut),
+            Some(cut) => self.keep_sound(&cut.name, 2, cut.rate, &cut.part()),
+            None => {}
         }
         self.cut_close();
+    }
+
+    /// Keeps an edit of a sound: a built-in's as a copy among the user's own, the user's own in its place, and
+    /// puts it on the pad being picked.
+    fn keep_edit(&mut self, cut: &crate::sounds::Cut) {
+        let (Some(of), Some(dir)) = (&cut.of, crate::store::dir().map(|d| d.join("samples"))) else { return };
+        let wav = crate::sounds::wav(2, cut.rate, &cut.part());
+        let path = match crate::sounds::save(&dir, &cut.name, of, &wav) {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = Some(format!("Could not keep the sound: {e}"));
+                return;
+            }
+        };
+        // The user's file may have moved to a new name: the pads on it follow it.
+        if let crate::sounds::Of::Own(old) = of
+            && let Some(n) = self.sounds.iter_mut().find(|n| n.1 == *old)
+        {
+            n.1 = path.clone();
+        }
+        self.forget(&path);
+        self.put_sound(&path);
     }
 
     fn cut_close(&mut self) {
@@ -5053,16 +5222,32 @@ impl State {
         let Some(l) = &self.decks[d].loaded else { return };
         let rate = l.rate;
         let grid = l.grid;
-        match self.decks[d].cues[p] {
-            Some(at) => {
+        match (self.decks[d].cues[p], self.decks[d].cue_ends[p]) {
+            // A saved loop plays from its start, looping; pressed again, the loop is let go.
+            (Some(at), Some(end)) if self.decks[d].loop_range == Some((at, end)) => {
+                self.decks[d].loop_range = None;
+                self.send(Command::Loop(d, None));
+            }
+            (Some(at), Some(end)) => {
+                self.decks[d].looping = None;
+                self.decks[d].loop_range = Some((at, end));
+                self.send(Command::Loop(d, Some((at, end))));
                 self.send(Command::Seek(d, at));
                 self.send(Command::Play(d, true));
                 self.telemetry.decks[d].position = at;
             }
-            None => {
+            (Some(at), None) => {
+                self.send(Command::Seek(d, at));
+                self.send(Command::Play(d, true));
+                self.telemetry.decks[d].position = at;
+            }
+            // A pad set while a loop plays keeps the loop.
+            (None, _) => {
                 let pos = self.telemetry.decks[d].position;
                 let at = if self.decks[d].quantize { grid.map_or(pos, |g| g.snap(rate, pos)).max(0.0) } else { pos };
+                let (at, end) = self.decks[d].loop_range.map_or((at, None), |(a, b)| (a, Some(b)));
                 self.decks[d].cues[p] = Some(at);
+                self.decks[d].cue_ends[p] = end;
                 self.decks[d].cue_colours[p] = p as u8;
             }
         }
@@ -5451,6 +5636,12 @@ impl State {
             Target::SoundImport => self.import(),
             Target::CutPlay => self.cut_play(),
             Target::CutSave => self.cut_save(),
+            Target::CutReset => self.cut_reset(),
+            Target::CutGain(up) => {
+                if let Some(c) = &mut self.cut {
+                    c.louder(if up { crate::sounds::GAIN_STEP } else { -crate::sounds::GAIN_STEP });
+                }
+            }
             Target::CutClose => self.cut_close(),
             Target::AutoDj => self.toggle_auto(),
             Target::MenuQueue => {
@@ -5790,6 +5981,8 @@ impl State {
             }
             Target::RouteDevice(i) => self.open_page_menu(PageMenu::Device(i), t),
             Target::RouteRole(i) => self.open_page_menu(PageMenu::Role(i), t),
+            Target::RouteChannels(i) => self.open_page_menu(PageMenu::Channels(i), t),
+            Target::ClockPick => self.open_page_menu(PageMenu::Clock, t),
             Target::MenuPick(n) => self.menu_pick(usize::from(n)),
             Target::RouteHold(i, more) => {
                 if let Some(o) = self.outs.get_mut(usize::from(i)) {
@@ -5805,14 +5998,18 @@ impl State {
                 self.apply_outputs();
             }
             Target::RouteAdd => {
-                let free = djsugar_engine::Role::ALL.into_iter().find(|r| self.outs.iter().all(|o| o.role != *r));
-                if let Some(role) = free {
-                    let device = self.outs[0].device.clone();
-                    let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
-                    let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
-                    self.outs.push(crate::settings::Out { role, device, pair, hold });
-                    self.apply_outputs();
-                }
+                use djsugar_engine::Role;
+                let role =
+                    if self.outs.iter().any(|o| o.role == Role::Headphones) { Role::Master } else { Role::Headphones };
+                let names: Vec<String> = djsugar_engine::output_devices().into_iter().map(|d| d.name).collect();
+                let device = match names.into_iter().find(|n| self.outs.iter().all(|o| &o.device != n)) {
+                    Some(free) => free,
+                    None => self.outs[0].device.clone(),
+                };
+                let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
+                let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
+                self.outs.push(crate::settings::Out { role, device, pair, hold });
+                self.apply_outputs();
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
             Target::MicPick => self.open_page_menu(PageMenu::Mic, t),
@@ -5825,6 +6022,8 @@ impl State {
                 self.app_menu = false;
                 self.import_mapping();
             }
+            // The list's rows act on release, so a drag over them scrolls instead.
+            Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {}
             Target::Interop(tap) => self.interop_tap(tap),
             Target::MapExport(n) => self.export_mapping(usize::from(n)),
             Target::MapDelete(n) => {
@@ -6161,6 +6360,7 @@ impl State {
             Target::CueClear => {
                 if let Some((d, p, ..)) = self.cue_menu.take() {
                     self.decks[d].cues[p] = None;
+                    self.decks[d].cue_ends[p] = None;
                 }
             }
             Target::View(v) => {
@@ -6407,6 +6607,11 @@ impl State {
         {
             self.pref_tap(t);
         }
+        if let Some(Target::Interop(tap @ (crate::interop::Tap::Row(_) | crate::interop::Tap::File))) = d.target
+            && !d.moved
+        {
+            self.interop_tap(tap);
+        }
         // The drop of the bar of pages, slid along and let go, opens the page it is over.
         if let Some(Target::ListenTab(_)) = d.target
             && d.moved
@@ -6502,7 +6707,7 @@ impl State {
                         } else {
                             self.pads[deck % 2][pad] = i;
                             self.ready_sample(i);
-                            crate::store::save_pads(&self.pads, SAMPLES.len(), &self.sounds);
+                            crate::store::save_pads(&self.pads, SAMPLES, &self.sounds);
                         }
                     }
                 }
@@ -6532,6 +6737,10 @@ impl State {
         }
         if self.picker.is_some() {
             self.drag(Target::Picker, x, y, (0.0, dy));
+            return;
+        }
+        if self.interop.is_some() {
+            self.interop_scroll(-dy);
             return;
         }
         if self.prefs.is_some() {
@@ -6828,6 +7037,9 @@ impl State {
             }
             Target::Library => self.scroll_by(-delta.1),
             Target::Pref(_) | Target::PrefsScroll | Target::CtlMapping(_) => self.prefs_scroll_by(-delta.1),
+            Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {
+                self.interop_scroll(-delta.1);
+            }
             Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll_by(-delta.1),
             Target::HubList if self.hub.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
@@ -7981,11 +8193,10 @@ impl State {
 
     /// What the studio and the mic window kept, or the studio's starting kit.
     fn studio_load(&mut self) {
-        let built = SAMPLES.len();
         let kit =
             crate::float::KIT.map(|name| SAMPLES.iter().position(|s| s.rsplit('/').next() == Some(name)).unwrap_or(0));
         self.studio.sounds = kit;
-        let kept = crate::store::load_float(built, &self.sounds);
+        let kept = crate::store::load_float(SAMPLES, &self.sounds);
         let (sounds, values) = kept.unwrap_or_default();
         for (pad, i) in sounds.into_iter().enumerate().take(djsugar_engine::pad_seq::PADS) {
             self.studio.sounds[pad] = i;
@@ -8039,7 +8250,7 @@ impl State {
                 (g, i, v)
             })
             .collect();
-        crate::store::save_float(&self.studio.sounds, SAMPLES.len(), &self.sounds, &values);
+        crate::store::save_float(&self.studio.sounds, SAMPLES, &self.sounds, &values);
     }
 
     /// Puts studio pad `pad`'s sound on its sampler slot, ready for its steps.

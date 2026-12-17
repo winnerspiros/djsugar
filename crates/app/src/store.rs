@@ -1,4 +1,4 @@
-//! Per-track memory: beat grid, lock, hot cues and their colours, kept in one
+//! Per-track memory: beat grid, lock, hot cues (saved loops among them), their colours and the key, kept in one
 //! tab separated file in the app data folder and rewritten on change.
 
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ pub struct Saved {
     pub grid: Option<(f64, f64)>,
     pub locked: bool,
     pub cues: [Option<f64>; 8],
+    /// Where each hot cue's loop ends, for one that is a saved loop.
+    pub ends: [Option<f64>; 8],
     pub colours: [u8; 8],
     /// Stars, 0 to 5.
     pub rating: u8,
@@ -41,21 +43,27 @@ pub struct Saved {
     pub colour: u8,
     /// Where the track is in preparation: 0 none, then Inbox, In Prep, Play Ready.
     pub stage: u8,
+    /// The key another app or the DJ gave the track, over the one measured.
+    pub key: Option<sugar_analysis::Key>,
 }
 
 impl Saved {
     fn line(&self, key: &str) -> String {
         let grid = self.grid.map_or_else(|| "-\t-".to_string(), |(b, f)| format!("{b}\t{f}"));
-        let cues: Vec<String> = self.cues.iter().map(|c| c.map_or_else(|| "-".into(), |v| format!("{v:.0}"))).collect();
+        let frames = |v: &[Option<f64>; 8]| -> String {
+            v.iter().map(|c| c.map_or_else(|| "-".into(), |v| format!("{v:.0}"))).collect::<Vec<_>>().join(",")
+        };
         let colours: Vec<String> = self.colours.iter().map(u8::to_string).collect();
+        let tone = self.key.map_or_else(|| "-".into(), |k| format!("{}{}", k.tonic, if k.minor { "m" } else { "" }));
         format!(
-            "{key}\t{grid}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{key}\t{grid}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{tone}\n",
             u8::from(self.locked),
-            cues.join(","),
+            frames(&self.cues),
             colours.join(","),
             self.rating,
             self.colour,
-            self.stage
+            self.stage,
+            frames(&self.ends),
         )
     }
 
@@ -76,6 +84,14 @@ impl Saved {
         s.rating = f.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(5);
         s.colour = f.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(8);
         s.stage = f.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(3);
+        for (slot, v) in s.ends.iter_mut().zip(f.next().unwrap_or("").split(',')) {
+            *slot = v.parse().ok();
+        }
+        s.key = f.next().and_then(|v| {
+            let minor = v.ends_with('m');
+            let tonic: u8 = v.trim_end_matches('m').parse().ok().filter(|&t| t < 12)?;
+            Some(sugar_analysis::Key { tonic, minor })
+        });
         Some((key, s))
     }
 }
@@ -160,32 +176,54 @@ pub fn sounds() -> Vec<(String, PathBuf)> {
     found
 }
 
-/// What a pad's sample is written as: a built-in one its number, one of the user's (`built` and up) its file's name
-/// after a `/`, which no number and no file name starts with.
-fn pad_word(i: usize, built: usize, sounds: &[(String, PathBuf)]) -> String {
-    let file = i.checked_sub(built).and_then(|n| sounds.get(n)).and_then(|(_, p)| p.file_name()?.to_str());
+/// What a pad's sample is written as: a built-in one its file's name after a `=`, one of the user's (past the
+/// built-in ones) its file's name after a `/`. Neither mark starts a number, which older lists wrote built-ins as.
+fn pad_word(i: usize, built: &[&str], sounds: &[(String, PathBuf)]) -> String {
+    let file = i.checked_sub(built.len()).and_then(|n| sounds.get(n)).and_then(|(_, p)| p.file_name()?.to_str());
     match file {
         Some(f) if !f.contains([',', '\n']) => format!("/{f}"),
-        Some(_) => "0".into(),
-        None => i.min(built.saturating_sub(1)).to_string(),
+        Some(_) => format!("={}", built[0]),
+        None => format!("={}", built[i.min(built.len() - 1)]),
     }
 }
 
-fn pad_of(word: &str, built: usize, sounds: &[(String, PathBuf)]) -> Option<usize> {
-    match word.strip_prefix('/') {
+fn pad_of(word: &str, built: &[&str], sounds: &[(String, PathBuf)]) -> Option<usize> {
+    if let Some(file) = word.strip_prefix('/') {
         // A sound since taken away leaves the pad on the first sample.
-        Some(file) => Some(
+        return Some(
             sounds
                 .iter()
                 .position(|(_, p)| p.file_name().and_then(|f| f.to_str()) == Some(file))
-                .map_or(0, |n| built + n),
-        ),
-        None => word.parse().ok().filter(|i| *i < built),
+                .map_or(0, |n| built.len() + n),
+        );
     }
+    let name = match word.strip_prefix('=') {
+        Some(name) => name,
+        None => *was(built).get(word.parse::<usize>().ok()?)?,
+    };
+    let name = REMOVED.iter().find(|r| r.0 == name).map_or(name, |r| r.1);
+    Some(built.iter().position(|b| *b == name).unwrap_or(0))
+}
+
+/// Built-in samples taken out for sounding the same as another, each with the one kept in its place.
+const REMOVED: [(&str, &str); 6] = [
+    ("air-horn.ogg", "airhorn.ogg"),
+    ("air-horn-club.ogg", "airhorn.ogg"),
+    ("reggae-airhorn-single.ogg", "airhorn.ogg"),
+    ("dj-airhorn-kingbeatz.ogg", "dj-airhorn.ogg"),
+    ("mlg-airhorn.ogg", "dj-airhorn.ogg"),
+    ("djsugar/24_chord_stab.ogg", "djsugar/13_stab_minor.wav"),
+];
+
+/// The built-in samples in the order older lists counted them by, before the ones in [`REMOVED`] went.
+fn was<'a>(built: &[&'a str]) -> Vec<&'a str> {
+    let mut all: Vec<&str> = built.iter().copied().chain(REMOVED.iter().map(|r| r.0)).collect();
+    all.sort_by_key(|p| (!p.starts_with("djsugar/"), *p));
+    all
 }
 
 /// Sample assigned to every pad of both decks, one line per deck.
-pub fn save_pads<const N: usize>(pads: &[[usize; N]; 2], built: usize, sounds: &[(String, PathBuf)]) {
+pub fn save_pads<const N: usize>(pads: &[[usize; N]; 2], built: &[&str], sounds: &[(String, PathBuf)]) {
     let Some(d) = dir() else { return };
     let text: String = pads
         .iter()
@@ -195,7 +233,7 @@ pub fn save_pads<const N: usize>(pads: &[[usize; N]; 2], built: usize, sounds: &
     let _ = std::fs::write(d.join("pads.txt"), text);
 }
 
-pub fn load_pads<const N: usize>(built: usize, sounds: &[(String, PathBuf)]) -> Option<[[usize; N]; 2]> {
+pub fn load_pads<const N: usize>(built: &[&str], sounds: &[(String, PathBuf)]) -> Option<[[usize; N]; 2]> {
     let text = std::fs::read_to_string(dir()?.join("pads.txt")).ok()?;
     let mut out = [[0; N]; 2];
     for (row, line) in out.iter_mut().zip(text.lines()) {
@@ -208,7 +246,7 @@ pub fn load_pads<const N: usize>(built: usize, sounds: &[(String, PathBuf)]) -> 
 
 /// The pad studio's sounds and the small windows' settings: `float.txt`, the pads' sounds on the first line, then
 /// a control a line, its group, name and value tab separated.
-pub fn save_float(pads: &[usize], built: usize, sounds: &[(String, PathBuf)], values: &[(String, String, f64)]) {
+pub fn save_float(pads: &[usize], built: &[&str], sounds: &[(String, PathBuf)], values: &[(String, String, f64)]) {
     let Some(d) = dir() else { return };
     let mut text = pads.iter().map(|i| pad_word(*i, built, sounds)).collect::<Vec<_>>().join(",") + "\n";
     for (g, i, v) in values {
@@ -220,7 +258,7 @@ pub fn save_float(pads: &[usize], built: usize, sounds: &[(String, PathBuf)], va
 
 pub type Float = (Vec<usize>, Vec<(String, String, f64)>);
 
-pub fn load_float(built: usize, sounds: &[(String, PathBuf)]) -> Option<Float> {
+pub fn load_float(built: &[&str], sounds: &[(String, PathBuf)]) -> Option<Float> {
     let text = std::fs::read_to_string(dir()?.join("float.txt")).ok()?;
     let mut lines = text.lines();
     let pads = lines.next()?.split(',').map(|w| pad_of(w, built, sounds).unwrap_or(0)).collect();
@@ -397,14 +435,23 @@ mod tests {
         let sounds = |names: &[&str]| -> Vec<(String, PathBuf)> {
             names.iter().map(|n| (n.to_string(), PathBuf::from(format!("/s/{n}.wav")))).collect()
         };
+        let built = ["djsugar/01_kick.wav", "airhorn.ogg", "dj-airhorn.ogg", "kick.ogg"];
         let had = sounds(&["horn", "siren"]);
-        assert_eq!(pad_word(7, 10, &had), "7");
-        assert_eq!(pad_word(11, 10, &had), "/siren.wav");
+        assert_eq!(pad_word(3, &built, &had), "=kick.ogg");
+        assert_eq!(pad_word(5, &built, &had), "/siren.wav");
+        assert_eq!(pad_of("=kick.ogg", &built, &had), Some(3));
         // Another sound sorted in before it moves it one along; taken away, the pad falls back to the first sample.
-        assert_eq!(pad_of("/siren.wav", 10, &sounds(&["air", "horn", "siren"])), Some(12));
-        assert_eq!(pad_of("/siren.wav", 10, &sounds(&["horn"])), Some(0));
-        assert_eq!(pad_of("7", 10, &had), Some(7));
-        assert_eq!(pad_of("12", 10, &had), None);
+        assert_eq!(pad_of("/siren.wav", &built, &sounds(&["air", "horn", "siren"])), Some(6));
+        assert_eq!(pad_of("/siren.wav", &built, &sounds(&["horn"])), Some(0));
+        assert_eq!(pad_of("=gone.ogg", &built, &had), Some(0));
+        // Older lists counted built-ins by place, among the duplicates since taken out: each lands on its keeper.
+        let old = was(&built);
+        let at = |name: &str| old.iter().position(|o| *o == name).unwrap().to_string();
+        assert_eq!(pad_of(&at("kick.ogg"), &built, &had), Some(3));
+        assert_eq!(pad_of(&at("mlg-airhorn.ogg"), &built, &had), Some(2));
+        assert_eq!(pad_of(&at("air-horn-club.ogg"), &built, &had), Some(1));
+        assert_eq!(pad_of(&at("djsugar/24_chord_stab.ogg"), &built, &had), Some(0));
+        assert_eq!(pad_of("99", &built, &had), None);
     }
 
     #[test]
@@ -416,10 +463,12 @@ mod tests {
             grid: Some((124.5, 812.25)),
             locked: true,
             cues,
+            ends: [None, None, None, None, None, Some(90.0), None, None],
             colours: [1, 2, 3, 4, 5, 6, 7, 0],
             rating: 4,
             colour: 6,
             stage: 2,
+            key: Some(sugar_analysis::Key { tonic: 9, minor: true }),
         };
         let mut st = Store::default();
         st.tracks.insert("a/b c.flac".into(), s);

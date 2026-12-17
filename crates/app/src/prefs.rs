@@ -221,11 +221,27 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 /// The Sound page's outputs, each with its hold-back, the button that lines them all up, and the microphone.
 fn sound_rows(s: &mut State, rows: &mut Vec<Row>) {
     s.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
-    s.route_status = s.control_route_status();
+    s.take_route_states();
     rows.push(Row::Heading("OUTPUTS"));
     rows.extend((0..s.outs.len()).map(|i| Row::Route(i as u8)));
     if s.outs.len() < 8 {
         rows.push(Row::Action(Target::RouteAdd, "Add an output".into()));
+    }
+    if crate::state::clock_choices(&s.outs).len() > 1 {
+        let auto = djsugar_engine::clock_device(&djsugar_engine::AudioSetup {
+            routes: s
+                .outs
+                .iter()
+                .map(|o| djsugar_engine::Route { role: o.role, device: o.device.clone(), pair: o.pair })
+                .collect(),
+            ..Default::default()
+        })
+        .to_owned();
+        let clock = match crate::settings::clock_output() {
+            Some(d) => device_label(&d).to_owned(),
+            None => format!("Automatic ({})", device_label(&auto)),
+        };
+        rows.push(Row::Clock(clock));
     }
     let label = if s.calibrating.is_some() { "Listening…" } else { "Line them all up" };
     rows.push(Row::Action(Target::Calibrate, label.into()));
@@ -239,6 +255,16 @@ fn sound_rows(s: &mut State, rows: &mut Vec<Row>) {
         Some(d) => d,
     };
     rows.push(Row::Mic(mic));
+}
+
+/// A device's name as shown: the system's own output by what it is.
+fn device_label(name: &str) -> &str {
+    if name.is_empty() { "The system's output" } else { name }
+}
+
+/// An output's channel pair as shown.
+fn pair_label(pair: u16) -> String {
+    format!("Ch {}-{}", 2 * pair + 1, 2 * pair + 2)
 }
 
 /// What an output plays, by name.
@@ -261,7 +287,7 @@ pub fn role_label(role: djsugar_engine::Role) -> &'static str {
 fn route_row(p: &mut Painter, s: &mut State, r: Rect, i: usize, (title, small): (Style, Style)) -> f32 {
     let h = 56.0;
     let Some(o) = s.outs.get(i).cloned() else { return h };
-    let device = if o.device.is_empty() { "The system's output" } else { &o.device };
+    let device = device_label(&o.device);
     let status = s.route_status.get(i).cloned().unwrap_or_default();
     let ms = format!("{:+.0} ms", o.hold * 1000.0);
     let sq = 28.0;
@@ -269,28 +295,45 @@ fn route_row(p: &mut Painter, s: &mut State, r: Rect, i: usize, (title, small): 
     let square = |p: &mut Painter, s: &mut State, x: &mut f32, t: Target, cap: &str| {
         *x -= sq + 6.0;
         let x = *x;
-        let b = Rect::new(x, r.y + 12.0, sq, sq);
+        let b = Rect::new(x, r.y + 3.0, sq, sq);
         let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
         p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
         theme::centred(p, b, Style::new(13.0, Weight::Semibold, theme::TEXT), cap);
         hit(s, b, t);
     };
+    // The first output, the main one, stays; its row keeps the place so the columns line up.
     if i > 0 {
         square(p, s, &mut x, Target::RouteDrop(i as u8), "×");
+    } else {
+        x -= sq + 6.0;
     }
     square(p, s, &mut x, Target::RouteHold(i as u8, true), "+");
     let mw = p.text_width(small, &ms) + 8.0;
     x -= mw;
-    p.text_in(x + 4.0, r.y + 31.0, mw, small, &ms);
+    p.text_in(x + 4.0, r.y + 22.0, mw, small, &ms);
     square(p, s, &mut x, Target::RouteHold(i as u8, false), "−");
-    // Two dropdowns: what it plays, then where.
+    // Under the hold-back, the level it plays at: green, red near full scale.
+    let level = s.route_levels.get(i).copied().unwrap_or(0.0);
+    let db = 20.0 * level.max(1e-6).log10();
+    let fill = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+    let meter = Rect::new(x, r.y + 44.0, r.x + r.w - 6.0 - x, 5.0);
+    p.rect(meter.x, meter.y, meter.w, meter.h, 2.5, theme::RAISED);
+    let hot = if db > -1.0 { theme::STEM[1] } else { theme::AUTOMIX };
+    if fill > 0.0 {
+        p.rect(meter.x, meter.y, meter.w * fill, meter.h, 2.5, hot);
+    }
+    // Three dropdowns: what it plays, where, and on which channels.
+    let ch = pair_label(o.pair);
+    let cw = p.text_width(small, &ch) + 30.0;
+    x -= cw + 6.0;
+    dropdown(p, s, Rect::new(x, r.y + 4.0, cw, 26.0), small, &ch, Target::RouteChannels(i as u8));
     let role = role_label(o.role);
     let rw = (p.text_width(title, role) + 34.0).min((x - r.x) * 0.4);
     let pill = Rect::new(r.x, r.y + 4.0, rw, 26.0);
     dropdown(p, s, pill, title, role, Target::RouteRole(i as u8));
-    let field = Rect::new(pill.x + rw + 6.0, pill.y, (x - 8.0 - pill.x - rw - 6.0).max(40.0), 26.0);
+    let field = Rect::new(pill.x + rw + 6.0, pill.y, (x - 6.0 - pill.x - rw - 6.0).max(40.0), 26.0);
     dropdown(p, s, field, title, device, Target::RouteDevice(i as u8));
-    p.text_in(r.x + 2.0, r.y + 44.0, x - r.x - 8.0, small, &status);
+    p.text_in(r.x + 2.0, r.y + 44.0, meter.x - r.x - 10.0, small, &status);
     p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     h
 }
@@ -309,6 +352,7 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
         | Row::Mapping(..)
         | Row::Bind(..)
         | Row::Mic(..)
+        | Row::Clock(..)
         | Row::Own(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
@@ -439,13 +483,8 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         }
         Row::Route(i) => route_row(p, s, r, usize::from(*i), (title, small)),
         Row::Action(t, label) => button(p, s, r, *t, label),
-        Row::Mic(device) => {
-            let w = (r.w * 0.55).min(300.0);
-            p.text_in(r.x, r.y + 27.0, r.w - w - 12.0, title, "Microphone");
-            dropdown(p, s, Rect::new(r.x + r.w - w, r.y + 8.0, w, 28.0), title, device, Target::MicPick);
-            p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-            44.0
-        }
+        Row::Mic(device) => picker(p, s, r, title, "Microphone", device, Target::MicPick),
+        Row::Clock(device) => picker(p, s, r, title, "Keep in step with", device, Target::ClockPick),
 
         Row::Bind(shipped, what) => {
             let waiting = s.binding == Some(*shipped);
@@ -603,10 +642,21 @@ fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: T
     hit(s, b, t);
 }
 
+/// A row naming a device, tapped for the menu of others.
+fn picker(p: &mut Painter, s: &mut State, r: Rect, title: Style, label: &str, device: &str, t: Target) -> f32 {
+    let w = (r.w * 0.55).min(300.0);
+    p.text_in(r.x, r.y + 27.0, r.w - w - 12.0, title, label);
+    dropdown(p, s, Rect::new(r.x + r.w - w, r.y + 8.0, w, 28.0), title, device, t);
+    p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    44.0
+}
+
 fn menu_of(t: Target) -> PageMenu {
     match t {
         Target::RouteDevice(i) => PageMenu::Device(i),
         Target::RouteRole(i) => PageMenu::Role(i),
+        Target::RouteChannels(i) => PageMenu::Channels(i),
+        Target::ClockPick => PageMenu::Clock,
         Target::CtlMenu(i) => PageMenu::Mapping(i),
         _ => PageMenu::Mic,
     }
@@ -639,12 +689,32 @@ fn page_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
                 .map(|(k, r)| {
                     let other = s.outs.iter().enumerate().find(|(j, o)| *j != usize::from(i) && o.role == r);
                     let line = Line::item(role_label(r), pick(k)).mark(Mark::Check(Some(r) == now));
+                    let swaps = !crate::state::shared_role(r) || i == 0;
                     match other {
-                        Some(_) => line.hint("swaps"),
-                        None => line,
+                        Some(_) if swaps => line.hint("swaps"),
+                        _ => line,
                     }
                 })
                 .collect()
+        }
+        PageMenu::Channels(i) => {
+            let now = s.outs.get(usize::from(i)).map_or(0, |o| o.pair);
+            // A device not known offers four pairs: an interface plugged in later may have them.
+            let pairs = if s.out_channels == 0 { 4 } else { (s.out_channels / 2).max(1) };
+            (0..pairs.min(32))
+                .map(|k| Line::item(pair_label(k), pick(usize::from(k))).mark(Mark::Check(k == now)))
+                .collect()
+        }
+        PageMenu::Clock => {
+            let now = crate::settings::clock_output();
+            std::iter::once(
+                Line::item("Automatic: the first wired main output", pick(0)).mark(Mark::Check(now.is_none())),
+            )
+            .chain(crate::state::clock_choices(&s.outs).into_iter().enumerate().map(|(k, d)| {
+                let on = now.as_deref() == Some(d.as_str());
+                Line::item(device_label(&d).to_owned(), pick(k + 1)).mark(Mark::Check(on))
+            }))
+            .collect()
         }
         PageMenu::Mapping(_) => s
             .ctl_menu

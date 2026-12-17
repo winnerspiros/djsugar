@@ -1,6 +1,6 @@
 //! Serato's `_Serato_` folder: `database V2` and `Subcrates/*.crate` (nested as `Parent%%Child`), runs of fields
-//! (four-letter name, big-endian length, value; `o` nests, `t`/`p` UTF-16, `u` numbers). Cues, loops and grids live
-//! in the audio files (ID3 `GEOB` or FLAC comments: `Serato Markers2`, `Serato BeatGrid`); only MP3 tags are written.
+//! (four-letter name, big-endian length, value; `o` nests, `t`/`p` UTF-16, `u` numbers). Cues, loops and grids
+//! live in the audio files: ID3 `GEOB` frames in MP3, AIFF and WAV, comments in FLAC, `com.serato.dj` items in M4A.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -133,6 +133,9 @@ fn read_tags(t: &mut Track) {
     let blobs = match t.path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
         Some("mp3" | "aif" | "aiff" | "wav") => id3_tag(&t.path).map(|tag| geobs(&tag)).unwrap_or_default(),
         Some("flac") => flac_blobs(&t.path),
+        Some("m4a" | "mp4") => std::fs::read(&t.path)
+            .map(|d| crate::mp4::items(&d, "com.serato.dj").iter().filter_map(|(_, v)| from_comment(v)).collect())
+            .unwrap_or_default(),
         _ => HashMap::new(),
     };
     if let Some(m) = blobs.get(MARKERS) {
@@ -267,11 +270,8 @@ fn flac_blobs(path: &Path) -> HashMap<String, Vec<u8>> {
             for comment in vorbis_comments(body) {
                 if let Some((k, v)) = comment.split_once('=')
                     && matches!(k.to_ascii_uppercase().as_str(), "SERATO_MARKERS_V2" | "SERATO_BEATGRID")
-                    && let Some(raw) = base64(v)
                 {
-                    let mut body = vec![0];
-                    body.extend(raw);
-                    out.extend(geob(&body));
+                    out.extend(from_comment(v));
                 }
             }
         }
@@ -429,22 +429,21 @@ fn grid_blob(g: Grid) -> Vec<u8> {
     out
 }
 
-/// Puts the track's cues, loops and grid into its MP3's ID3 tag, replacing Serato's and keeping the others.
-fn write_tags(t: &Track) -> Result<(), String> {
-    let data = std::fs::read(&t.path).map_err(|e| e.to_string())?;
-    let (version, kept, audio) = if data.starts_with(b"ID3") {
-        let size = synchsafe(&data[6..10]) as usize + 10 + if data[5] & 0x10 != 0 { 10 } else { 0 };
-        let frames = frames(&data).ok_or("a tag in a form DJ Sugar does not change")?;
-        let kept: Vec<_> = frames
-            .into_iter()
-            .filter(|f| &f.0 != b"GEOB" || geob(f.2).is_none_or(|(n, _)| n != MARKERS && n != GRID))
-            .map(|(id, flags, body)| (id, flags, body.to_vec()))
-            .collect();
-        (data[3], kept, data.get(size..).ok_or("a broken tag")?)
-    } else {
-        (3, Vec::new(), &data[..])
+/// An ID3 tag holding the track's cues, loops and grid, from `old` (a whole tag, or none) with Serato's frames
+/// replaced and the others kept.
+fn id3_with(old: Option<&[u8]>, t: &Track) -> Result<Vec<u8>, String> {
+    let (version, mut frames) = match old {
+        Some(tag) => {
+            let frames = frames(tag).ok_or("a tag in a form DJ Sugar does not change")?;
+            let kept = frames
+                .into_iter()
+                .filter(|f| &f.0 != b"GEOB" || geob(f.2).is_none_or(|(n, _)| n != MARKERS && n != GRID))
+                .map(|(id, flags, body)| (id, flags, body.to_vec()))
+                .collect();
+            (tag[3], kept)
+        }
+        None => (3, Vec::new()),
     };
-    let mut frames = kept;
     frames.push((*b"GEOB", [0, 0], geob_body(MARKERS, &markers_blob(t))));
     if let Some(g) = t.grid {
         frames.push((*b"GEOB", [0, 0], geob_body(GRID, &grid_blob(g))));
@@ -463,8 +462,146 @@ fn write_tags(t: &Track) -> Result<(), String> {
     let mut out = vec![b'I', b'D', b'3', version, 0, 0];
     out.extend(safe(body.len()));
     out.extend(body);
-    out.extend(audio);
+    Ok(out)
+}
+
+/// Puts the track's cues, loops and grid into its file where Serato keeps them: an MP3's ID3 tag, the `ID3 `
+/// chunk of an AIFF or WAV, a FLAC's comments or an M4A's `com.serato.dj` items.
+fn write_tags(t: &Track) -> Result<(), String> {
+    let data = std::fs::read(&t.path).map_err(|e| e.to_string())?;
+    let out = match ext(&t.path).as_str() {
+        "mp3" if data.starts_with(b"ID3") => {
+            let size = synchsafe(&data[6..10]) as usize + 10 + if data[5] & 0x10 != 0 { 10 } else { 0 };
+            let mut out = id3_with(data.get(..size), t)?;
+            out.extend(data.get(size..).ok_or("a broken tag")?);
+            out
+        }
+        "mp3" => [id3_with(None, t)?, data].concat(),
+        "aif" | "aiff" | "wav" => with_id3_chunk(&data, t)?,
+        "flac" => with_comments(&data, t)?,
+        "m4a" | "mp4" => crate::mp4::with_items(&data, "com.serato.dj", &mp4_items(t))?,
+        _ => return Err("a kind of file Serato keeps nothing in".into()),
+    };
     crate::write_whole(&t.path, &out)
+}
+
+fn ext(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// An AIFF (big-endian chunks) or WAV (little-endian) with its ID3 chunk made again, or added at the end.
+fn with_id3_chunk(data: &[u8], t: &Track) -> Result<Vec<u8>, String> {
+    let big = data.starts_with(b"FORM");
+    if !big && !data.starts_with(b"RIFF") {
+        return Err("not an AIFF or WAV file".into());
+    }
+    let num = |b: &[u8]| {
+        let b: [u8; 4] = b.try_into().unwrap_or_default();
+        if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
+    };
+    let bytes = |n: u32| if big { n.to_be_bytes() } else { n.to_le_bytes() };
+    let mut out = data[..12.min(data.len())].to_vec();
+    let mut id: [u8; 4] = if big { *b"ID3 " } else { *b"id3 " };
+    let mut old = None;
+    let mut at = 12;
+    while let Some(head) = data.get(at..at + 8) {
+        let len = num(&head[4..8]) as usize;
+        let end = (at + 8 + len + (len & 1)).min(data.len());
+        if head[..4].eq_ignore_ascii_case(b"ID3 ") {
+            id = head[..4].try_into().unwrap_or(id);
+            old = data.get(at + 8..at + 8 + len);
+        } else {
+            out.extend(&data[at..end]);
+        }
+        at = end;
+    }
+    let tag = id3_with(old, t)?;
+    out.extend(id);
+    out.extend(bytes(tag.len() as u32));
+    out.extend(&tag);
+    if tag.len() & 1 == 1 {
+        out.push(0);
+    }
+    let size = bytes(out.len() as u32 - 8);
+    out[4..8].copy_from_slice(&size);
+    Ok(out)
+}
+
+/// The comment Serato keeps a frame in, in a FLAC or M4A: the frame's body without its encoding byte, in base64.
+fn comment_value(name: &str, data: &[u8]) -> String {
+    STANDARD.encode(&geob_body(name, data)[1..])
+}
+
+/// A FLAC with Serato's comments made again, the others kept; a comment block is added when it has none.
+fn with_comments(data: &[u8], t: &Track) -> Result<Vec<u8>, String> {
+    if !data.starts_with(b"fLaC") {
+        return Err("not a FLAC file".into());
+    }
+    let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut at = 4;
+    loop {
+        let head = data.get(at..at + 4).ok_or("a broken FLAC file")?;
+        let len = (usize::from(head[1]) << 16) | (usize::from(head[2]) << 8) | usize::from(head[3]);
+        blocks.push((head[0] & 0x7f, data.get(at + 4..at + 4 + len).ok_or("a broken FLAC file")?.to_vec()));
+        at += 4 + len;
+        if head[0] & 0x80 != 0 {
+            break;
+        }
+    }
+    let mut ours = vec![format!("SERATO_MARKERS_V2={}", comment_value(MARKERS, &markers_blob(t)))];
+    if let Some(g) = t.grid {
+        ours.push(format!("SERATO_BEATGRID={}", comment_value(GRID, &grid_blob(g))));
+    }
+    let made = |old: &[u8]| {
+        let vendor = old.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        let mut out = old.get(..4 + vendor).map_or_else(|| 0u32.to_le_bytes().to_vec(), <[u8]>::to_vec);
+        let kept: Vec<String> = vorbis_comments(old)
+            .into_iter()
+            .filter(|c| {
+                let k = c.split('=').next().unwrap_or("").to_ascii_uppercase();
+                k != "SERATO_MARKERS_V2" && k != "SERATO_BEATGRID"
+            })
+            .chain(ours.iter().cloned())
+            .collect();
+        out.extend((kept.len() as u32).to_le_bytes());
+        for c in kept {
+            out.extend((c.len() as u32).to_le_bytes());
+            out.extend(c.as_bytes());
+        }
+        out
+    };
+    match blocks.iter_mut().find(|b| b.0 == 4) {
+        Some(b) => b.1 = made(&b.1),
+        None => blocks.insert(1.min(blocks.len()), (4, made(&[]))),
+    }
+    let mut out = b"fLaC".to_vec();
+    let n = blocks.len();
+    for (i, (kind, body)) in blocks.into_iter().enumerate() {
+        if body.len() >= 1 << 24 {
+            return Err("a FLAC comment block too big".into());
+        }
+        out.push(kind | if i + 1 == n { 0x80 } else { 0 });
+        out.extend(&(body.len() as u32).to_be_bytes()[1..]);
+        out.extend(body);
+    }
+    out.extend(&data[at..]);
+    Ok(out)
+}
+
+/// Serato's items in an M4A: its frames' comments by the names it gives them there.
+fn mp4_items(t: &Track) -> Vec<(&'static str, String)> {
+    let mut out = vec![("markersv2", comment_value(MARKERS, &markers_blob(t)))];
+    if let Some(g) = t.grid {
+        out.push(("beatgrid", comment_value(GRID, &grid_blob(g))));
+    }
+    out
+}
+
+/// The frames Serato keeps in a comment, by the frame's description.
+fn from_comment(value: &str) -> Option<(String, Vec<u8>)> {
+    let mut body = vec![0];
+    body.extend(base64(value)?);
+    geob(&body)
 }
 
 pub fn write(lib: &Library, path: &Path) -> Result<Written, String> {
@@ -490,8 +627,7 @@ pub fn write(lib: &Library, path: &Path) -> Result<Written, String> {
         out.lists += 1;
     }
     for t in &lib.tracks {
-        let mp3 = t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
-        if mp3 && (t.grid.is_some() || !t.marks.is_empty()) && t.path.is_file() && write_tags(t).is_ok() {
+        if (t.grid.is_some() || !t.marks.is_empty()) && t.path.is_file() && write_tags(t).is_ok() {
             out.tracks += 1;
         } else if relative(&t.path, &disk).is_none() || !t.path.is_file() {
             out.missing += 1;
@@ -544,6 +680,41 @@ mod tests {
             List { folders: vec!["Gigs".into(), "2026".into()], name: "Friday".into(), tracks: vec![0] }
         );
         assert_eq!(back.lists[1].tracks, vec![1, 0]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tags_round_trip_in_each_kind_of_file() {
+        let dir = std::env::temp_dir().join("sugar-interop-serato-kinds");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut flac = b"fLaC\x80\0\0\x22".to_vec();
+        flac.extend([0; 34]);
+        let wav = [&b"RIFF\x0e\0\0\0WAVEdata\x02\0\0\0"[..], &[0; 2]].concat();
+        let aiff = [&b"FORM\0\0\0\x0eAIFFSSND\0\0\0\x02"[..], &[0; 2]].concat();
+        let m4a = crate::mp4::tests_file();
+        let mut want = crate::tests::sample(&dir).tracks.remove(0);
+        // Serato keeps no memory cues, and gives loops no colour.
+        want.marks.pop();
+        for (name, data) in [("a.flac", flac), ("a.wav", wav), ("a.aiff", aiff), ("a.m4a", m4a)] {
+            let path = dir.join(name);
+            std::fs::write(&path, &data).unwrap();
+            let t = Track { path: path.clone(), ..want.clone() };
+            write_tags(&t).unwrap();
+            let written = std::fs::read(&path).unwrap();
+            let mut back = Track { path, ..Track::default() };
+            read_tags(&mut back);
+            assert_eq!((&back.marks, back.grid), (&want.marks, want.grid), "{name}");
+            let audio_kept = match name {
+                "a.flac" => written.windows(34).any(|w| w == [0; 34]),
+                "a.m4a" => written.windows(5).any(|w| w == b"sound"),
+                _ => {
+                    u32::from_le_bytes(written[4..8].try_into().unwrap()) as usize == written.len() - 8
+                        || u32::from_be_bytes(written[4..8].try_into().unwrap()) as usize == written.len() - 8
+                }
+            };
+            assert!(audio_kept, "{name}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
