@@ -171,6 +171,7 @@ impl Drop for Stream {
     fn drop(&mut self) {
         self.inner.quit.store(true, Relaxed);
         self.inner.moved.notify_all();
+        OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(u, _)| *u != self.url);
         // The server waits for a caller: one last, to let it see it is done.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
@@ -194,7 +195,6 @@ impl Stream {
         let i = inner.clone();
         std::thread::spawn(move || i.fetch());
         let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        open.retain(|(_, w)| w.strong_count() > 0);
         open.push((url.clone(), Arc::downgrade(&inner)));
         drop(open);
         let i = inner.clone();
