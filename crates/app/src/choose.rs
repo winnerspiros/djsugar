@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub enum Kind {
     Sound,
     Mapping,
+    /// Another DJ app's library or a playlist file.
+    Library,
 }
 
 impl Kind {
@@ -15,6 +17,7 @@ impl Kind {
         match self {
             Kind::Sound => "Import a sound",
             Kind::Mapping => "Import a mapping",
+            Kind::Library => "Import a DJ library or playlist",
         }
     }
 
@@ -23,6 +26,7 @@ impl Kind {
         match self {
             Kind::Sound => &["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "aiff", "webm"],
             Kind::Mapping => &["json", "xml", "djsugar-mapping"],
+            Kind::Library => &["xml", "nml", "crate", "db", "sqlite", "m3u", "m3u8", "pls"],
         }
     }
 
@@ -30,7 +34,7 @@ impl Kind {
     fn mime(self) -> &'static str {
         match self {
             Kind::Sound => "audio/*",
-            Kind::Mapping => "*/*",
+            Kind::Mapping | Kind::Library => "*/*",
         }
     }
 }

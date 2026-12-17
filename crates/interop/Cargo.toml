@@ -1,0 +1,17 @@
+[package]
+name = "sugar-interop"
+description = "Moves a DJ library between DJ Sugar and other DJ apps: rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, iTunes, Mixxx and playlist files."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1"
+quick-xml = "0.42"
+# Engine DJ and Mixxx keep their libraries in SQLite; built in, so no system library is needed on any platform.
+rusqlite = { version = "0.39", features = ["bundled"] }
+
+[lints]
+workspace = true

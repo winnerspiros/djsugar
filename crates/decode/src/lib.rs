@@ -72,8 +72,8 @@ pub fn bytes(data: Vec<u8>, ext: &str) -> Result<Track, Error> {
     track
 }
 
-/// How long a file runs, read from its headers alone: nothing is decoded. None when they do not say.
-pub fn seconds(path: &Path) -> Option<f64> {
+/// A file's sample rate and length in frames, read from its headers alone: nothing is decoded.
+fn headers(path: &Path) -> Option<(u32, Option<u64>)> {
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -82,8 +82,18 @@ pub fn seconds(path: &Path) -> Option<f64> {
     let format =
         symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
     let track = format.default_track(TrackType::Audio)?;
-    let rate = track.codec_params.as_ref()?.audio()?.sample_rate?;
-    Some(track.num_frames? as f64 / f64::from(rate))
+    Some((track.codec_params.as_ref()?.audio()?.sample_rate?, track.num_frames))
+}
+
+/// How long a file runs, from its headers. None when they do not say.
+pub fn seconds(path: &Path) -> Option<f64> {
+    let (rate, frames) = headers(path)?;
+    Some(frames? as f64 / f64::from(rate))
+}
+
+/// A file's sample rate, from its headers: what the frames of its cues and grid count in.
+pub fn rate(path: &Path) -> Option<u32> {
+    headers(path).map(|h| h.0)
 }
 
 fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Track, Error> {

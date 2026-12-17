@@ -102,10 +102,21 @@ impl Store {
     }
 
     pub fn put(&mut self, key: &str, s: Saved) {
-        if self.tracks.get(key) == Some(&s) {
+        self.put_all([(key.to_string(), s)]);
+    }
+
+    /// Keeps many at once, written out once.
+    pub fn put_all(&mut self, items: impl IntoIterator<Item = (String, Saved)>) {
+        let mut changed = false;
+        for (key, s) in items {
+            if self.tracks.get(&key) != Some(&s) {
+                self.tracks.insert(key, s);
+                changed = true;
+            }
+        }
+        if !changed {
             return;
         }
-        self.tracks.insert(key.to_string(), s);
         self.rev += 1;
         let text = self.text();
         if let Some(d) = dir() {
