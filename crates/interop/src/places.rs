@@ -71,6 +71,7 @@ pub fn found() -> Vec<(Format, PathBuf)> {
     }
     for disk in disks() {
         add(Format::Serato, disk.join("_Serato_"));
+        add(Format::Rekordbox, disk.join("PIONEER/rekordbox/export.pdb"));
         add(Format::Engine, disk.join("Engine Library/Database2/m.db"));
         add(Format::VirtualDj, disk.join("VirtualDJ/database.xml"));
         if let Some(found) = phone_folder(&disk) {

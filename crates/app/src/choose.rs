@@ -26,7 +26,7 @@ impl Kind {
         match self {
             Kind::Sound => &["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "aiff", "webm"],
             Kind::Mapping => &["json", "xml", "djsugar-mapping"],
-            Kind::Library => &["xml", "nml", "crate", "db", "sqlite", "m3u", "m3u8", "pls"],
+            Kind::Library => &["xml", "nml", "crate", "db", "sqlite", "pdb", "m3u", "m3u8", "pls"],
         }
     }
 

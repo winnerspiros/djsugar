@@ -5,6 +5,8 @@
 mod engine;
 mod itunes;
 mod mixxx;
+mod mp4;
+mod pdb;
 pub mod places;
 mod playlist;
 mod rekordbox;
@@ -249,6 +251,7 @@ impl Format {
             "crate" => Format::Serato,
             "db" => Format::Engine,
             "sqlite" => Format::Mixxx,
+            "pdb" => Format::Rekordbox,
             "xml" => {
                 let mut head = vec![0; 4096];
                 let n = std::io::Read::read(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
@@ -263,6 +266,7 @@ impl Format {
                     return None;
                 }
             }
+            _ if path.join("PIONEER/rekordbox/export.pdb").is_file() => Format::Rekordbox,
             _ if name == "database v2" || path.is_dir() && path.join("database V2").is_file() => Format::Serato,
             _ => return None,
         })
@@ -280,6 +284,7 @@ pub struct Want {
 pub fn read(format: Format, path: &Path, want: Want) -> Result<Library, String> {
     let fail = |e: String| format!("{}: {e}", path.display());
     match format {
+        Format::Rekordbox if pdb::is(path) => pdb::read(path),
         Format::Rekordbox => rekordbox::read(path),
         Format::Traktor => traktor::read(path),
         Format::Itunes => itunes::read(path),
