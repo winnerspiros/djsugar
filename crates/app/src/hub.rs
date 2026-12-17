@@ -1154,8 +1154,11 @@ impl Hub {
                 let id = id.clone();
                 move || sugar_net::sponsorblock::segments(&id).unwrap_or_default()
             });
-            let file = match c.youtube.fetch_video(&id, ask.lines, &ask.dir, &|_, _| true) {
+            // Turned off meanwhile, the fetch stops: the folder it writes in is deleted.
+            let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
+            let file = match c.youtube.fetch_video(&id, ask.lines, &ask.dir, &going) {
                 Ok(f) => f,
+                Err(sugar_net::Error::Stopped) => return None,
                 Err(e) => {
                     crate::log::note(&format!("video {id}: {e}"));
                     return None;
@@ -1163,7 +1166,7 @@ impl Hub {
             };
             let onsets = ask.sound.then(|| {
                 let dir = ask.dir.join("sound");
-                let heard = c.youtube.fetch(&id, &dir, &|_, _| true).ok().and_then(|f| {
+                let heard = c.youtube.fetch(&id, &dir, &going).ok().and_then(|f| {
                     let t = sugar_decode::file(&f).ok();
                     let _ = std::fs::remove_dir_all(&dir);
                     t
