@@ -36,6 +36,7 @@ mod sugardeck;
 mod theme;
 mod tilt;
 mod tour;
+mod video;
 
 use sugar_ui::{Fonts, Painter};
 

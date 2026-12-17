@@ -64,6 +64,14 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let top = if sheet { 62.0 } else { pad };
     let side = (r.w - pad * 2.0).min(r.h - below - top - 6.0).max(0.0);
     let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
+    // The videos move on before the song is lent out to be drawn.
+    if s.listen_video {
+        let songs = s.video_songs();
+        if let Some(mut v) = s.videos.take() {
+            v.step(p, &songs, |k| s.video_clock(k), |k| s.video_onsets(k));
+            s.videos = Some(v);
+        }
+    }
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
     let (title, artist, gone, total, kind, line) = match loaded {
         Some((d, l)) => {
@@ -101,7 +109,12 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         let open = s.listen.springs.from(key(K_WORDS, 0), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
         let shown = glass::scaled(art, 1.0 - open * 0.9);
         if open < 0.98 {
-            if s.listen_vis && live.is_some() {
+            if s.listen_video && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty()) {
+                // The video stands in for the cover, framed the same.
+                p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
+                film(p, s, shown, radius * (1.0 - open), 1.0);
+                p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, 0x20));
+            } else if s.listen_vis && live.is_some() {
                 // The music's light lies on the page itself, about where the cover stood, as far as the page
                 // goes on every side, so that no edge of it is seen however wide the page.
                 let line = if s.listen_vis_bare { "" } else { line.as_str() };
@@ -121,8 +134,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             && let Some(d) = live
         {
             let pane = Rect::new(r.x, r.y + top, r.w, card.y + card.h - r.y - top);
-            // Shown together, the pictures fill the words' ground, dimmed for reading.
-            if s.listen_vis {
+            // Shown together, the video or the pictures fill the words' ground, dimmed for reading.
+            let filmed = s.listen_video && film(p, s, pane, 0.0, 1.0 - 0.85 * open);
+            if !filmed && s.listen_vis {
                 visual(p, s, (r, pane.y + pane.h * 0.5), d, pal, ("", 0.0));
                 p.rect(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, (0x40 as f32 * open) as u32));
             }
@@ -961,17 +975,22 @@ fn vis_pick(p: &mut Painter, s: &mut State, pal: Palette) {
     }
     // The finger, if still down on the button, lights the way under it.
     let finger = s.finger_on(Target::ListenVis);
-    let ways = [("With lyrics", 0u8), ("Visualizer only", 1)];
+    let ways = [("With lyrics", 0u8), ("Visualizer only", 1), ("Music video", 2)];
+    let ways = &ways[..if crate::video::possible() { 3 } else { 2 }];
     let (w, h) = (176.0, 44.0);
     let b = s.listen.bounds;
     let x = (at.0 - w * 0.5).clamp(b.x + 10.0, b.x + b.w - 10.0 - w);
-    for (n, (words, mode)) in ways.into_iter().enumerate() {
+    for (n, &(words, mode)) in ways.iter().enumerate() {
         // Each rises from the button in turn, the nearer first.
-        let k = ((open - n as f32 * 0.15) / 0.85).clamp(0.0, 1.0);
+        let k = ((open - n as f32 * 0.15) / (1.0 - 0.15 * (ways.len() - 1) as f32)).clamp(0.0, 1.0);
         let y = at.1 - 10.0 - (n as f32 + 1.0) * (h + 8.0) * k;
         let r = Rect::new(x, y, w, h);
         let under = finger.is_some_and(|(fx, fy)| r.hit(fx, fy));
-        let chosen = s.listen_vis && s.listen_vis_bare == (mode == 1);
+        let chosen = s.listen_vis
+            && match mode {
+                2 => s.listen_video,
+                m => !s.listen_video && s.listen_vis_bare == (m == 1),
+            };
         glass::pane(p, r, h * 0.5, pal.glow, k);
         p.rect(r.x, r.y, r.w, r.h, h * 0.5, dim(fade(BLACK, if under { 0x50 } else { 0x88 }), k));
         glass::film(p, r, h * 0.5, if under || s.pressed(Target::ListenVisMode(mode)) { 0x30 } else { 0x14 }, k);
@@ -1059,4 +1078,18 @@ fn visual(p: &mut Painter, s: &State, (r, cy): (Rect, f32), d: usize, pal: Palet
         p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, foot - 26.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
         p.text_in(r.x + r.w * 0.5 - w * 0.5, foot, r.w - 24.0, st, line);
     }
+}
+
+/// The song's music video over `r`, cut to fill it, the last song's fading out beneath; false while there is none
+/// sure to show, and the visualizer stands in.
+/// `light` is how bright it is drawn, lower under the words so they read over it.
+fn film(p: &mut Painter, s: &State, r: Rect, radius: f32, light: f32) -> bool {
+    let Some(v) = s.videos.as_ref() else { return false };
+    let g = (light.clamp(0.0, 1.0) * 255.0) as u32;
+    let tint = rgb(g << 16 | g << 8 | g);
+    let mut drawn = false;
+    for (layer, k) in v.layers(p) {
+        drawn |= p.video(layer, r.x, r.y, r.w, r.h, radius, fade(tint, (k * 255.0) as u32));
+    }
+    drawn
 }

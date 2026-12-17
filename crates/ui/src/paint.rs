@@ -105,6 +105,20 @@ pub struct Pane {
     pub drops: [[f32; 4]; 2],
 }
 
+/// A frame of video as phones decode it: a brightness plane and a colour plane at half size with the two colour
+/// differences side by side, each row `stride` bytes apart.
+#[derive(Clone, Debug, Default)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub luma: Vec<u8>,
+    pub luma_stride: u32,
+    pub chroma: Vec<u8>,
+    pub chroma_stride: u32,
+    /// Not yet on the GPU.
+    pub fresh: bool,
+}
+
 #[derive(Debug)]
 pub struct Painter {
     quads: Vec<Quad>,
@@ -119,6 +133,8 @@ pub struct Painter {
     ground: u32,
     pub fonts: Fonts,
     pub pictures: crate::Pictures,
+    /// The frames of the two videos that can be shown at once, copied to the GPU when fresh.
+    pub videos: [Option<VideoFrame>; 2],
     /// Dark greys are drawn black: on an OLED screen the pixels behind panels go off.
     pub oled: bool,
 }
@@ -143,6 +159,7 @@ impl Painter {
             ground: 0,
             fonts,
             pictures: crate::Pictures::default(),
+            videos: [None, None],
             oled: false,
         }
     }
@@ -339,6 +356,24 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn picture(&mut self, key: u64, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32) -> bool {
         let Some(uv) = self.pictures.find(key) else { return false };
+        let s = self.scale;
+        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
+        true
+    }
+
+    /// Draws the frame of video `layer` over the rectangle, cut to fill it as a cover does, faded by `tint`'s
+    /// alpha; false when that video has no frame yet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn video(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32) -> bool {
+        let Some(f) = self.videos.get(layer).and_then(Option::as_ref) else { return false };
+        let (fw, fh) = (f.width as f32, f.height as f32);
+        if fw < 2.0 || fh < 2.0 || w <= 0.0 || h <= 0.0 {
+            return false;
+        }
+        let k = (w / fw).max(h / fh);
+        let (cw, ch) = ((w / k).min(fw), (h / k).min(fh));
+        let (cx, cy) = (((fw - cw) * 0.5) as u16, ((fh - ch) * 0.5) as u16);
+        let uv = [0x8000 | cx, ((layer as u16 & 1) << 14) | cy, cw as u16, ch as u16];
         let s = self.scale;
         self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
         true

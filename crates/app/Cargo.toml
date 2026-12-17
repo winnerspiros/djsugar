@@ -53,8 +53,8 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
-ndk = { version = "0.9", default-features = false, features = ["rwh_06"] }
-ndk-sys = { version = "0.6", default-features = false }
+ndk = { version = "0.9", default-features = false, features = ["rwh_06", "media"] }
+ndk-sys = { version = "0.6", default-features = false, features = ["media"] }
 raw-window-handle = "0.6"
 jni = { version = "0.22", default-features = false }
 

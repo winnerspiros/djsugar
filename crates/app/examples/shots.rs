@@ -114,6 +114,12 @@ fn main() {
                      A long one that will have to wrap on to a second row of the page\n[00:07.40]And the last";
         std::fs::write(music.join("Shots - Tone.lrc"), words).expect("words");
         cover(&music.join("cover.png"));
+        // With FFmpeg on hand, a music video beside the tone, for the player's video to show.
+        let _ = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=10"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(music.join("Shots - Tone.mp4"))
+            .status();
         // Run again with the folder in the library's roots.
         let me = std::env::current_exe().expect("own path");
         let status = std::process::Command::new(me)
@@ -728,6 +734,26 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
             save(r, &out.join(format!("{name}-lib-{shot}.png")));
         }
     }
+    // The music video in the visualizer's place, picked from what rises out of its button when held.
+    if music_video() && ui.hold("ListenVis") {
+        settle(ui, r);
+        save(r, &out.join(format!("{name}-lib-ways.png")));
+        if ui.tap("ListenVisMode(2)") {
+            for _ in 0..3 {
+                settle(ui, r);
+            }
+            save(r, &out.join(format!("{name}-lib-video.png")));
+            ui.tap("ListenWords");
+            settle(ui, r);
+            save(r, &out.join(format!("{name}-lib-video-words.png")));
+            ui.tap("ListenWords");
+            settle(ui, r);
+        } else {
+            faults.push(format!("{name}: the visualizer's ways have no music video"));
+        }
+        ui.tap("ListenVis");
+        settle(ui, r);
+    }
     if ui.tap("ListenQueue") {
         settle(ui, r);
         save(r, &out.join(format!("{name}-lib-next.png")));
@@ -1068,4 +1094,9 @@ fn editor(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mu
     ui.render(r);
     save(r, &out.join(format!("{name}-editor-wheel.png")));
     ui.key(Key::Escape, Mods::default());
+}
+
+/// Whether a music video lies beside the tone, made when FFmpeg is there to make (and decode) it.
+fn music_video() -> bool {
+    std::env::var_os("DJSUGAR_MUSIC").is_some_and(|m| Path::new(&m).join("Shots - Tone.mp4").is_file())
 }

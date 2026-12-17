@@ -169,11 +169,17 @@ pub struct Format {
     pub pieces: bool,
     /// When the link starts to be answered: not before the advert ahead of the video would have played.
     pub ready: Option<Instant>,
+    /// Lines of picture for a stream of the video alone, none for sound.
+    pub height: u32,
 }
 
 impl Format {
     pub fn ext(&self) -> &'static str {
-        if self.m4a { "m4a" } else { "webm" }
+        match (self.height > 0, self.m4a) {
+            (true, true) => "mp4",
+            (_, true) => "m4a",
+            _ => "webm",
+        }
     }
 }
 
@@ -729,7 +735,7 @@ impl YouTube {
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                if refused_files && !f.pieces {
+                if f.height > 0 || (refused_files && !f.pieces) {
                     continue;
                 }
                 if f.pieces {
@@ -780,6 +786,56 @@ impl YouTube {
             (Err(e), Err(why)) if PO_TOKEN_SOURCE.get().is_some() => Err(Error::Refused(format!("{e} (token: {why})"))),
             (out, _) => out,
         }
+    }
+
+    /// Downloads a video's picture alone into `dir`, the least at least `lines` tall within `VIDEO_LINES` (else the
+    /// tallest there is), and returns the file, named by the video and the lines asked. One already there is
+    /// taken as it is.
+    pub fn fetch_video(&self, video: &str, lines: u32, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
+        if let Some(f) = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy() == format!("{video}-{lines}")))
+        {
+            return Ok(f);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let tokens = self.mint(video).ok();
+        self.each_source(video, tokens.as_ref(), |formats, ua| {
+            let mut v: Vec<Format> = formats.into_iter().filter(|f| f.height > 0).collect();
+            // The least that fills the screen, else the tallest there is.
+            v.sort_by_key(|f| (f.height < lines.min(VIDEO_LINES.1), f.height.abs_diff(lines)));
+            let mut last = Error::Refused("No picture stream for this video".into());
+            for f in v {
+                let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
+                let url = match &tokens {
+                    Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
+                        format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
+                    }
+                    _ => f.url.clone(),
+                };
+                let part = dir.join(format!("{video}-{lines}.part"));
+                match download_any(&[url.as_str()], headers, &part, f.size, CHUNKS, progress) {
+                    Ok(_) => {
+                        let to = dir.join(format!("{video}-{lines}.{}", f.ext()));
+                        std::fs::rename(&part, &to).map_err(net)?;
+                        crate::note(&format!("youtube {video}: picture {} lines", f.height));
+                        return Ok(to);
+                    }
+                    Err(Error::Stopped) => {
+                        let _ = std::fs::remove_file(&part);
+                        return Err(Error::Stopped);
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&part);
+                        last = e;
+                    }
+                }
+            }
+            Err(last)
+        })
     }
 
     /// Mints tokens for one download; a fresh visitor ID from the mint is kept.
@@ -1108,18 +1164,75 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
                 size: f["contentLength"].as_str().and_then(|n| n.parse().ok()),
                 pieces: false,
                 ready,
+                height: 0,
             })
         })
         .collect();
     f = rank(f);
+    f.extend(videos(list, ready));
     // The stream of pieces comes last: it carries the picture too, so it is the larger download.
     if let Some(link) = pieces {
-        f.push(Format { url: link.to_string(), sig: None, m4a: false, bitrate: 0, size: None, pieces: true, ready });
+        f.push(Format {
+            url: link.to_string(),
+            sig: None,
+            m4a: false,
+            bitrate: 0,
+            size: None,
+            pieces: true,
+            ready,
+            height: 0,
+        });
     }
     if f.is_empty() {
         return Err(Error::Refused("YouTube: no plain audio stream for this client".into()));
     }
     Ok(f)
+}
+
+/// Lines of picture the videos fetched keep to: below is too soft even to start with, above too heavy for a phone.
+pub const VIDEO_LINES: (u32, u32) = (360, 1080);
+
+/// The picture-only streams of a player reply within `VIDEO_LINES`, tallest first and, at one height, in the
+/// codecs phones decode in hardware most widely; a few are kept, as each costs an unlock.
+fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
+    let mut v: Vec<(u32, Format)> = list
+        .iter()
+        .filter_map(|f| {
+            let mime = f["mimeType"].as_str()?;
+            mime.starts_with("video/").then_some(())?;
+            let height = u32::try_from(f["height"].as_u64()?).ok()?;
+            (VIDEO_LINES.0..=VIDEO_LINES.1).contains(&height).then_some(())?;
+            let codec = if mime.contains("vp9") || mime.contains("vp09") {
+                0
+            } else if mime.contains("avc1") {
+                1
+            } else {
+                2
+            };
+            let (url, sig) = match f["url"].as_str() {
+                Some(u) => (u.to_string(), None),
+                None => {
+                    let q = form(f["signatureCipher"].as_str()?);
+                    let get = |k: &str| q.iter().find(|(a, _)| a == k).map(|(_, b)| b.clone());
+                    (get("url")?, Some((get("s")?, get("sp").unwrap_or_else(|| "signature".into()))))
+                }
+            };
+            let format = Format {
+                url,
+                sig,
+                m4a: mime.contains("mp4"),
+                bitrate: f["bitrate"].as_u64().unwrap_or(0),
+                size: f["contentLength"].as_str().and_then(|n| n.parse().ok()),
+                pieces: false,
+                ready,
+                height,
+            };
+            Some((codec, format))
+        })
+        .collect();
+    v.sort_by_key(|(codec, f)| (std::cmp::Reverse(f.height), *codec));
+    v.dedup_by_key(|(_, f)| f.height);
+    v.into_iter().map(|(_, f)| f).take(4).collect()
 }
 
 /// Audio of a Piped `/streams` reply, best first.
@@ -1139,6 +1252,7 @@ pub fn piped_formats(v: &Value) -> Vec<Format> {
                         size: s["contentLength"].as_u64().filter(|&n| n > 0),
                         pieces: false,
                         ready: None,
+                        height: 0,
                     })
                 })
                 .collect()

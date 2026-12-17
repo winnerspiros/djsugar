@@ -1246,6 +1246,13 @@ pub struct State {
     pub listen_vis: bool,
     /// The visualizer shown bare, without the line being sung over it.
     pub listen_vis_bare: bool,
+    /// The song's music video in place of the visualizer (off until picked there), and what fetches, matches,
+    /// keeps and decodes the videos while it is.
+    pub listen_video: bool,
+    pub videos: Option<crate::video::Videos>,
+    /// The song played before the one playing, whose video is kept for going back.
+    video_before: Option<crate::video::Song>,
+    video_prev_now: Option<crate::video::Song>,
     /// On its side, the player given the whole screen.
     pub listen_full: bool,
     /// What the player's pages keep between frames.
@@ -1468,7 +1475,7 @@ impl std::fmt::Debug for State {
     }
 }
 
-fn bands(t: &Track, per: usize) -> Box<[[u8; 4]]> {
+pub fn bands(t: &Track, per: usize) -> Box<[[u8; 4]]> {
     let k = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / t.rate as f32).exp();
     let (kl, kh) = (k(220.0), k(2500.0));
     let (mut lo, mut lohi) = (0.0f32, 0.0f32);
@@ -1580,6 +1587,14 @@ impl State {
             listen_words: false,
             listen_vis: false,
             listen_vis_bare: false,
+            listen_video: {
+                // Videos are never kept from one run to the next.
+                let _ = std::fs::remove_dir_all(crate::video::dir());
+                false
+            },
+            videos: None,
+            video_before: None,
+            video_prev_now: None,
             listen_full: false,
             listen: crate::listen::Player::default(),
             find: crate::find::Find::default(),
@@ -1865,7 +1880,7 @@ impl State {
         }
         // What moves gets every frame the screen has, as in the DJ view; a bar that only creeps on with the song
         // needs far fewer.
-        if held || self.listen.quick() {
+        if held || self.listen.quick() || self.videos.as_ref().is_some_and(crate::video::Videos::moving) {
             Duration::ZERO
         } else if self.listen.smooth {
             // A phone running hot draws at half its rate: the heat slows every core, the sound's with them.
@@ -5585,7 +5600,12 @@ impl State {
                 }
             }
             Target::ListenQueue => self.listen.queue = !self.listen.queue,
-            Target::ListenVis => self.listen_vis = !self.listen_vis,
+            Target::ListenVis => {
+                self.listen_vis = !self.listen_vis;
+                if !self.listen_vis {
+                    self.listen_video(false);
+                }
+            }
             Target::ListenFull => self.listen_full = !self.listen_full,
             Target::ListenShuffle => self.listen_shuffle(),
             Target::ListenRepeat => {
@@ -7521,6 +7541,56 @@ impl State {
         }
     }
 
+    /// The songs whose videos are kept: the one playing first, then the next and the one before.
+    pub fn video_songs(&mut self) -> Vec<crate::video::Song> {
+        let song = |e: &Entry| match &e.source {
+            Source::File(p) => Some(crate::video::Song {
+                key: p.to_string_lossy().into_owned(),
+                id: crate::video::id_of(p),
+                words: format!("{} {}", e.artist, e.title).trim().to_owned(),
+            }),
+            Source::Sample(_) => None,
+        };
+        let Some(now) = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref()).and_then(|l| song(&l.entry))
+        else {
+            return Vec::new();
+        };
+        let mut v = vec![now.clone()];
+        if let Some(e) = self.listen_upcoming(1).first().and_then(|&i| self.entries.get(i as usize)) {
+            v.extend(song(e).filter(|s| s.key != now.key));
+        }
+        // The song playing, once another takes over, is the one before.
+        if let Some(p) = self.video_prev_now.replace(now.clone())
+            && p.key != now.key
+        {
+            self.video_before = Some(p);
+        }
+        if let Some(b) = self.video_before.clone().filter(|b| v.iter().all(|s| s.key != b.key)) {
+            v.push(b);
+        }
+        v
+    }
+
+    /// The onsets of the song kept under `key`, from the bands of the deck it is on.
+    pub fn video_onsets(&self, key: &str) -> Option<Vec<f32>> {
+        self.decks.iter().find_map(|d| {
+            let l = d.loaded.as_ref()?;
+            let same = matches!(&l.entry.source, Source::File(p) if p.to_string_lossy() == key);
+            let per = DETAIL_FRAMES as f64 / f64::from(l.rate.max(1));
+            (same && !l.detail.is_empty()).then(|| crate::video::sync::onsets(&l.detail, per))
+        })
+    }
+
+    /// Where the deck playing the song kept under `key` is.
+    pub fn video_clock(&self, key: &str) -> Option<crate::video::Clock> {
+        (0..self.decks.len()).find_map(|d| {
+            let l = self.decks[d].loaded.as_ref()?;
+            let same = matches!(&l.entry.source, Source::File(p) if p.to_string_lossy() == key);
+            let t = &self.telemetry.decks[d];
+            same.then(|| (self.decks[d].seconds(t.position), t.playing, self.decks[d].seconds(l.frames as f64)))
+        })
+    }
+
     /// The songs lined up after the one playing, at most `limit` of them: the one waiting on the other deck, then
     /// Automix's list, or the list on screen from where Listen is in it.
     pub fn listen_upcoming(&self, limit: usize) -> Vec<u32> {
@@ -7689,11 +7759,26 @@ impl State {
         }
     }
 
-    /// Turns the visualizer on, with the line sung over it (`0`) or bare (`1`), and folds the choice away.
+    /// Turns the visualizer on, with the line sung over it (`0`), bare (`1`) or the song's music video in its
+    /// place (`2`), and folds the choice away.
     fn listen_vis_mode(&mut self, n: u8) {
         self.listen_vis = true;
         self.listen_vis_bare = n == 1;
         self.listen.vis_pick = None;
+        self.listen_video(n == 2);
+    }
+
+    /// Starts or stops the music videos: fetching, matching and decoding them, and deleting them all when done.
+    fn listen_video(&mut self, on: bool) {
+        if on == self.listen_video {
+            return;
+        }
+        self.listen_video = on;
+        if on {
+            self.videos = Some(crate::video::Videos::new(crate::video::dir(), self.hub.video_fetcher()));
+        } else if let Some(mut v) = self.videos.take() {
+            v.clear();
+        }
     }
 
     /// Whether song `i` of the library has its heart.
