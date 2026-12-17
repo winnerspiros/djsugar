@@ -99,6 +99,8 @@ pub struct Videos {
     /// The decoder of the song playing, and when it took over from the other.
     front: usize,
     since: Option<Instant>,
+    /// Whether each decoder's video has had a frame since it was shown, so the first is told of once.
+    framed: [bool; 2],
     /// Handed to every fetch asked, and set when these videos are done with.
     off: Arc<AtomicBool>,
 }
@@ -122,6 +124,7 @@ impl Videos {
             pace: [(0.0, Instant::now(), 1.0); 2],
             front: 0,
             since: None,
+            framed: [false; 2],
             off: Arc::default(),
         }
     }
@@ -195,6 +198,10 @@ impl Videos {
             let rounded = (pace * 50.0).round() / 50.0;
             self.decoders[n].time((map.to_video(heard), moving, rounded * map.rate()));
             if let Some(f) = self.decoders[n].take() {
+                if !self.framed[n] {
+                    self.framed[n] = true;
+                    crate::log::note(&format!("video for {key}: first frame in, {}x{}", f.width, f.height));
+                }
                 let old = painter.videos[n].replace(f);
                 self.decoders[n].spare(old);
             }
@@ -213,6 +220,7 @@ impl Videos {
                 k.coming = None;
                 if got.is_none() {
                     // None found: decided at once, so the song shows its pictures.
+                    crate::log::note(&format!("video for {}: none had, pictures shown", k.key));
                     k.map = Some(None);
                 }
                 k.got = got;
@@ -233,8 +241,9 @@ impl Videos {
             }
             if let Some(map) = k.mapping.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 k.mapping = None;
-                if map.is_none() {
-                    crate::log::note(&format!("video for {}: no sure match with the song, not shown", k.key));
+                match &map {
+                    None => crate::log::note(&format!("video for {}: no sure match with the song, not shown", k.key)),
+                    Some(_) => crate::log::note(&format!("video for {}: ready, matched to the song", k.key)),
                 }
                 k.map = Some(map);
             }
@@ -314,11 +323,13 @@ impl Videos {
             if k.own {
                 // Known once the song is on a deck, and its length with it.
                 if let Some((.., secs)) = clock(&k.key) {
+                    crate::log::note(&format!("video for {}: ready, the song's own sound", k.key));
                     k.map = Some(Some(sync::same_video(secs, got.secs, &got.marked)));
                 }
                 continue;
             }
             let Some(video) = got.onsets.clone() else {
+                crate::log::note(&format!("video for {}: its sound could not be had to match, not shown", k.key));
                 k.map = Some(None);
                 continue;
             };
@@ -342,7 +353,9 @@ impl Videos {
         match self.kept.iter().find(|k| k.key == now.key).and_then(Kept::ready) {
             Some((got, _)) => {
                 let file = got.file.clone();
+                crate::log::note(&format!("video for {}: shown from {}", now.key, file.display()));
                 self.front = 1 - self.front;
+                self.framed[self.front] = false;
                 self.decoders[self.front].open(Some(file));
                 self.shown[self.front] = Some(now.key.clone());
                 self.pace[self.front] = (0.0, Instant::now(), 1.0);
@@ -447,6 +460,13 @@ fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame)) {
     fill(&mut f);
     f.fresh = true;
     lock(link).frame = Some(f);
+}
+
+/// Whether a decoder whose picture is at `last` (the frame last shown, or where it last sought) must seek to
+/// show `target`: the song jumped back, or got too far ahead to decode up to.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder seeks by it"))]
+fn far(target: f64, last: f64) -> bool {
+    target < last - JUMP || target > last + CATCH
 }
 
 /// Off the song by more than this, behind or ahead, a decoder seeks rather than drops or holds frames.
@@ -700,7 +720,7 @@ mod droid {
     };
     use ndk::media::media_format::MediaFormat;
 
-    use super::{CATCH, JUMP, LATE, Link, hand, lock, wait_for, wanted};
+    use super::{LATE, Link, far, hand, lock, wait_for, wanted};
 
     /// The track of video in a file, read sample by sample.
     struct Extractor(NonNull<ndk_sys::AMediaExtractor>, std::fs::File);
@@ -777,7 +797,7 @@ mod droid {
                 break;
             }
             // Far from the deck, behind or ahead: back to the key frame before it, and on from there unseen.
-            if target < last - JUMP || target > last + CATCH {
+            if far(target, last) {
                 x.seek(target);
                 codec.flush().map_err(|e| e.to_string())?;
                 last = target - 0.001;
@@ -811,9 +831,11 @@ mod droid {
             match codec.dequeue_output_buffer(Duration::from_millis(8)) {
                 Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
                     let pts = b.info().presentation_time_us() as f64 / 1e6;
-                    // Behind the deck: dropped unseen, so a seek catches up at once.
+                    // Behind the deck: dropped unseen, so a seek catches up at once. The frames from the key frame
+                    // sought back to come before where it was asked to go: they leave it where it sought, or each
+                    // would look a second behind the deck and seek again, round and round, and none be shown.
                     if pts < wanted(link, round).1 - LATE {
-                        last = pts;
+                        last = last.max(pts);
                         codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
                         continue;
                     }
@@ -886,5 +908,86 @@ mod droid {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A decoder seeking to the middle of a video lands on the key frame before it and decodes on from there,
+    /// dropping each frame before the song unseen: none of those may send it seeking again.
+    #[test]
+    fn catching_up_after_a_seek_does_not_seek_again() {
+        let target = 7.0;
+        // Sought: where it asked to go.
+        let mut last = target - 0.001;
+        // Key frames five seconds apart, as YouTube's are: the one sought back to is two seconds before.
+        let mut pts = 5.0;
+        while pts < target - LATE {
+            assert!(!far(target, last), "sought again from {pts}");
+            last = last.max(pts);
+            pts += 1.0 / 30.0;
+        }
+        assert!(!far(target, last));
+        assert!(far(target + CATCH + 0.1, last), "a song far ahead is sought");
+        assert!(far(target - JUMP - 0.1, last), "a song jumped back is sought");
+    }
+
+    /// A song got from Deezer whose sound is a YouTube video's (its file named by that video), its video fetched,
+    /// matched and decoded: a frame reaches the painter.
+    #[test]
+    fn a_fetched_video_reaches_the_painter() {
+        if !possible() {
+            eprintln!("no FFmpeg here: skipped");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("djsugar-video-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("folder");
+        let made = root.join("made.mp4");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=4"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&made)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "FFmpeg made no video");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let fetch: Fetch = {
+            let (made, asked) = (made.clone(), asked.clone());
+            Arc::new(move |ask: &Ask| {
+                asked.lock().expect("asked").push((ask.id.clone(), ask.lines, ask.sound));
+                let id = ask.id.clone()?;
+                std::fs::create_dir_all(&ask.dir).ok()?;
+                let file = ask.dir.join(format!("{id}-{}.mp4", ask.lines));
+                std::fs::copy(&made, &file).ok()?;
+                Some(Got { secs: length(&file), file, id, ..Got::default() })
+            })
+        };
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let key = root.join("songs").join("81fpqn-3n7s.m4a").to_string_lossy().into_owned();
+        let songs = vec![Song { key: key.clone(), id: id_of(Path::new(&key)), words: "Someone Something".into() }];
+        assert_eq!(songs[0].id.as_deref(), Some("81fpqn-3n7s"));
+        let began = Instant::now();
+        let mut frame = None;
+        while began.elapsed().as_secs_f64() < 20.0 {
+            let at = 0.5 + began.elapsed().as_secs_f64();
+            let clock = |k: &str| (k == key).then_some((at, true, 200.0));
+            videos.step(&mut painter, &songs, clock, |_| None);
+            if let Some(f) = painter.videos.iter().flatten().next() {
+                frame = Some((f.width, f.height, f.luma.len(), f.chroma.len()));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        videos.clear();
+        let _ = std::fs::remove_dir_all(&root);
+        let (w, h, luma, chroma) = frame.expect("no frame reached the painter");
+        assert_eq!((w, h), (320, 180));
+        assert!(luma >= 320 * 180 && chroma >= 320 * 90, "planes short: {luma} {chroma}");
+        let asked = asked.lock().expect("asked").clone();
+        assert_eq!(asked.first(), Some(&(Some("81fpqn-3n7s".to_owned()), QUICK, false)), "asked {asked:?}");
     }
 }
