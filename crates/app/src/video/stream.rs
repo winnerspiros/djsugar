@@ -1,13 +1,12 @@
-//! A video read as it plays: pieces are fetched a little ahead of the decoder and dropped once behind it. The
-//! decoder reads them over HTTP from a server on this device, on phones and computers alike, seeks asking for
-//! the ranges they need.
+//! A video read as it plays: pieces are fetched a little ahead of the decoder and dropped once behind it. FFmpeg
+//! reads them over HTTP from a server on this computer; a phone's decoder, which can't, reads by [`Reader`].
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 /// Where a stream's bytes come from.
 pub trait Source: Send + Sync {
@@ -69,8 +68,9 @@ impl Inner {
         self.src.size().div_ceil(self.piece)
     }
 
-    /// The piece holding byte `at`, waited for until fetched.
-    fn piece_at(&self, at: u64) -> Result<Arc<Vec<u8>>, String> {
+    /// The piece holding byte `at`, waited for until fetched, or until `wait` has passed.
+    fn piece_at(&self, at: u64, wait: Option<Duration>) -> Result<Arc<Vec<u8>>, String> {
+        let deadline = wait.map(|w| Instant::now() + w);
         let n = at / self.piece;
         let mut h = self.lock();
         h.at = n;
@@ -89,6 +89,9 @@ impl Inner {
             }
             if let Some(why) = &h.failed {
                 return Err(why.clone());
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err("timed out".into());
             }
             h.waited = Some(n);
             self.moved.notify_all();
@@ -190,6 +193,10 @@ impl Stream {
         });
         let i = inner.clone();
         std::thread::spawn(move || i.fetch());
+        let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        open.retain(|(_, w)| w.strong_count() > 0);
+        open.push((url.clone(), Arc::downgrade(&inner)));
+        drop(open);
         let i = inner.clone();
         std::thread::spawn(move || {
             for c in listener.incoming() {
@@ -223,6 +230,57 @@ impl Stream {
     /// Bytes fetched so far, counting any fetched again.
     pub fn fetched(&self) -> u64 {
         self.inner.fetched.load(Relaxed)
+    }
+}
+
+/// The streams still open, by their links, so a decoder handed only a link can read one directly.
+static OPEN: Mutex<Vec<(String, Weak<Inner>)>> = Mutex::new(Vec::new());
+
+/// How long a read waits for its bytes before the decoder is told the stream failed.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
+const READ_WAIT: Duration = Duration::from_secs(20);
+
+/// The reader of the stream at `url`, while it is open.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
+pub fn reader(url: &str) -> Option<Reader> {
+    let open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let inner = open.iter().find(|(u, _)| u == url).and_then(|(_, w)| w.upgrade())?;
+    Some(Reader { inner, wait: READ_WAIT })
+}
+
+/// Reads a stream at any place, waiting for the pieces it needs, as a phone's media extractor asks.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
+pub struct Reader {
+    inner: Arc<Inner>,
+    wait: Duration,
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
+impl Reader {
+    pub fn size(&self) -> u64 {
+        self.inner.src.size()
+    }
+
+    /// Fills `buf` from byte `at` on, across pieces: the bytes read, 0 at the end, -1 when the stream failed,
+    /// stopped or its bytes did not come in time.
+    pub fn read_at(&self, at: u64, buf: &mut [u8]) -> isize {
+        let size = self.size();
+        if at >= size || buf.is_empty() {
+            return 0;
+        }
+        let want = buf.len().min((size - at) as usize);
+        let mut done = 0;
+        while done < want {
+            let pos = at + done as u64;
+            let Ok(p) = self.inner.piece_at(pos, Some(self.wait)) else {
+                return if done > 0 { done as isize } else { -1 };
+            };
+            let start = (pos % self.inner.piece) as usize;
+            let n = (p.len() - start).min(want - done);
+            buf[done..done + n].copy_from_slice(&p[start..start + n]);
+            done += n;
+        }
+        done as isize
     }
 }
 
@@ -274,7 +332,7 @@ fn serve(inner: &Inner, mut c: TcpStream) {
     }
     let mut at = from;
     while at <= end {
-        let Ok(p) = inner.piece_at(at) else { return };
+        let Ok(p) = inner.piece_at(at, None) else { return };
         let start = (at % inner.piece) as usize;
         let stop = (p.len()).min(start + (end + 1 - at) as usize);
         if c.write_all(&p[start..stop]).is_err() {
@@ -334,5 +392,72 @@ mod tests {
         let held = s.inner.lock().pieces.len() as u64;
         assert!(held <= 1 + BEHIND + 1 + 3, "{held} pieces held");
         assert!(s.fetched() < bytes.len() as u64, "the whole file was fetched");
+    }
+
+    fn reader_of(bytes: &[u8], piece: u64, ahead: u64) -> (Stream, Reader) {
+        let src = Slow { bytes: bytes.to_vec(), wait: Duration::from_millis(5) };
+        let s = Stream::new(Box::new(src), piece, ahead).expect("stream");
+        let r = reader(s.url()).expect("open");
+        (s, r)
+    }
+
+    #[test]
+    fn reads_cross_pieces_and_seek_both_ways() {
+        let bytes: Vec<u8> = (0..50_000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let (_s, r) = reader_of(&bytes, 1000, 2000);
+        assert_eq!(r.size(), 50_000);
+        let mut buf = vec![0u8; 3500];
+        assert_eq!(r.read_at(700, &mut buf), 3500);
+        assert_eq!(buf, bytes[700..4200]);
+        assert_eq!(r.read_at(40_123, &mut buf), 3500);
+        assert_eq!(buf, bytes[40_123..43_623]);
+        assert_eq!(r.read_at(5, &mut buf[..10]), 10);
+        assert_eq!(buf[..10], bytes[5..15]);
+    }
+
+    #[test]
+    fn reads_stop_at_the_end() {
+        let bytes: Vec<u8> = (0..2500u32).map(|i| i as u8).collect();
+        let (_s, r) = reader_of(&bytes, 1000, 1000);
+        let mut buf = vec![0u8; 800];
+        assert_eq!(r.read_at(2000, &mut buf), 500);
+        assert_eq!(buf[..500], bytes[2000..]);
+        assert_eq!(r.read_at(2500, &mut buf), 0);
+        assert_eq!(r.read_at(9999, &mut buf), 0);
+    }
+
+    #[test]
+    fn a_failed_or_gone_stream_reads_as_an_error() {
+        struct Broken;
+        impl Source for Broken {
+            fn size(&self) -> u64 {
+                10_000
+            }
+            fn kind(&self) -> &'static str {
+                "webm"
+            }
+            fn read(&self, _: u64, _: u64) -> Result<Vec<u8>, String> {
+                Err("refused".into())
+            }
+        }
+        let s = Stream::new(Box::new(Broken), 1000, 1000).expect("stream");
+        let r = reader(s.url()).expect("open");
+        let mut buf = [0u8; 10];
+        assert_eq!(r.read_at(0, &mut buf), -1);
+        let url = s.url().to_owned();
+        drop(r);
+        drop(s);
+        assert!(reader(&url).is_none());
+    }
+
+    #[test]
+    fn a_read_gives_up_when_its_bytes_do_not_come() {
+        let src = Slow { bytes: vec![1; 4000], wait: Duration::from_secs(2) };
+        let s = Stream::new(Box::new(src), 1000, 1000).expect("stream");
+        let r = Reader { inner: s.inner.clone(), wait: Duration::from_millis(100) };
+        let mut buf = [0u8; 10];
+        let t = Instant::now();
+        assert_eq!(r.read_at(3500, &mut buf), -1);
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 }

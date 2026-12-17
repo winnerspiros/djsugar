@@ -111,6 +111,8 @@ pub struct Videos {
     opened: [Instant; 2],
     /// Handed to every fetch asked, and set when these videos are done with.
     off: Arc<AtomicBool>,
+    /// No song to show a video for, as last told.
+    idle: bool,
 }
 
 impl std::fmt::Debug for Videos {
@@ -135,6 +137,7 @@ impl Videos {
             framed: [false; 2],
             opened: [Instant::now(); 2],
             off: Arc::default(),
+            idle: false,
         }
     }
 
@@ -166,6 +169,12 @@ impl Videos {
         clock: impl Fn(&str) -> Option<Clock>,
         onsets: impl Fn(&str) -> Option<Vec<f32>>,
     ) {
+        if songs.is_empty() != self.idle {
+            self.idle = songs.is_empty();
+            if self.idle {
+                crate::log::note("videos: none asked, no song from a file is playing");
+            }
+        }
         self.collect();
         // Gone from either side of the song playing: deleted, unless one of the decoders still shows it.
         let gone: Vec<usize> = (0..self.kept.len())
@@ -220,7 +229,7 @@ impl Videos {
                     let got = self.kept.iter().find(|k| k.key == key).and_then(|k| k.got.as_ref());
                     let kb = got.and_then(|g| g.stream.as_ref()).map_or(0, |s| s.fetched() / 1000);
                     crate::log::note(&format!(
-                        "video for {key}: first frame in after {ms} ms, {}x{}, {kb} kB streamed",
+                        "video for {key}: first frame {}x{} in {ms} ms, {kb} kB streamed",
                         f.width, f.height
                     ));
                 }
@@ -291,6 +300,12 @@ impl Videos {
             let (tx, rx) = channel();
             let fetch = self.fetch.clone();
             let own = beside.is_some() || s.id.is_some();
+            let how = match (&beside, &s.id) {
+                (Some(f), _) => format!("the file beside it, {}", f.display()),
+                (None, Some(id)) => format!("YouTube {id}, the song's own"),
+                (None, None) => format!("a search for \"{}\", matched by its sound", s.words),
+            };
+            crate::log::note(&format!("video for {}: asked from {how}", s.key));
             std::thread::spawn(move || {
                 let got = match beside {
                     Some(file) => Some(Got { secs: length(&file), file, ..Got::default() }),
@@ -737,6 +752,7 @@ mod desk {
 #[cfg(target_os = "android")]
 #[allow(unsafe_code, reason = "the phone's media extractor is a C API; each pointer is owned and freed once")]
 mod droid {
+    use std::ffi::c_void;
     use std::path::Path;
     use std::ptr::NonNull;
     use std::time::Duration;
@@ -747,20 +763,48 @@ mod droid {
     };
     use ndk::media::media_format::MediaFormat;
 
+    use super::stream::Reader;
     use super::{LATE, Link, far, hand, lock, wait_for, wanted};
 
-    /// The track of video in a file, read sample by sample.
-    struct Extractor(
-        NonNull<ndk_sys::AMediaExtractor>,
-        #[allow(dead_code, reason = "kept open for the extractor")] Option<std::fs::File>,
-    );
+    /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
+    struct Extractor(NonNull<ndk_sys::AMediaExtractor>, Held);
+
+    /// What an extractor reads from, kept for as long as it lives.
+    enum Held {
+        File(#[allow(dead_code, reason = "kept open for the extractor")] std::fs::File),
+        Stream(NonNull<ndk_sys::AMediaDataSource>, *mut Reader),
+        None,
+    }
 
     impl Drop for Extractor {
         fn drop(&mut self) {
-            // SAFETY: made by AMediaExtractor_new and deleted once, here.
+            // SAFETY: made by AMediaExtractor_new and deleted once, here, before the source it reads from.
             unsafe { ndk_sys::AMediaExtractor_delete(self.0.as_ptr()) };
+            if let Held::Stream(src, reader) = std::mem::replace(&mut self.1, Held::None) {
+                // SAFETY: the extractor that read them is gone; each was made in `open` and is freed once, here.
+                unsafe {
+                    ndk_sys::AMediaDataSource_delete(src.as_ptr());
+                    drop(Box::from_raw(reader));
+                }
+            }
         }
     }
+
+    unsafe extern "C" fn read_at(me: *mut c_void, at: i64, buf: *mut c_void, size: usize) -> isize {
+        if at < 0 || buf.is_null() {
+            return -1;
+        }
+        // SAFETY: `me` is the reader the extractor was given, alive until it is deleted; `buf` holds `size` bytes.
+        let (r, buf) = unsafe { (&*me.cast::<Reader>(), std::slice::from_raw_parts_mut(buf.cast::<u8>(), size)) };
+        r.read_at(at as u64, buf)
+    }
+
+    unsafe extern "C" fn get_size(me: *mut c_void) -> isize {
+        // SAFETY: as in `read_at`.
+        unsafe { &*me.cast::<Reader>() }.size() as isize
+    }
+
+    unsafe extern "C" fn close(_: *mut c_void) {}
 
     impl Extractor {
         fn open(file: &Path) -> Result<(Self, MediaFormat, String), String> {
@@ -769,16 +813,27 @@ mod droid {
             let ptr = NonNull::new(unsafe { ndk_sys::AMediaExtractor_new() }).ok_or("no extractor")?;
             let place = file.to_string_lossy();
             let (x, ok) = if place.starts_with("http://") {
-                // Streamed: read from this device's own server as it comes.
-                let x = Self(ptr, None);
-                let url = std::ffi::CString::new(place.as_bytes()).map_err(|e| e.to_string())?;
-                // SAFETY: the extractor is valid and the link a string it copies.
-                (x, unsafe { ndk_sys::AMediaExtractor_setDataSource(ptr.as_ptr(), url.as_ptr()) })
+                // Streamed: the phone's extractor reads no links of its own, so it is handed the stream's bytes.
+                let mut x = Self(ptr, Held::None);
+                let reader = super::stream::reader(&place).ok_or("stream gone")?;
+                // SAFETY: a new source, owned by the extractor value.
+                let src = NonNull::new(unsafe { ndk_sys::AMediaDataSource_new() }).ok_or("no data source")?;
+                let reader = Box::into_raw(Box::new(reader));
+                x.1 = Held::Stream(src, reader);
+                // SAFETY: the source and reader live until the extractor is deleted, in `drop`.
+                unsafe {
+                    ndk_sys::AMediaDataSource_setUserdata(src.as_ptr(), reader.cast());
+                    ndk_sys::AMediaDataSource_setReadAt(src.as_ptr(), Some(read_at));
+                    ndk_sys::AMediaDataSource_setGetSize(src.as_ptr(), Some(get_size));
+                    ndk_sys::AMediaDataSource_setClose(src.as_ptr(), Some(close));
+                }
+                // SAFETY: both valid, the source outliving the extractor.
+                (x, unsafe { ndk_sys::AMediaExtractor_setDataSourceCustom(ptr.as_ptr(), src.as_ptr()) })
             } else {
                 let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
                 let len = f.metadata().map_err(|e| e.to_string())?.len();
                 let fd = f.as_raw_fd();
-                let x = Self(ptr, Some(f));
+                let x = Self(ptr, Held::File(f));
                 // SAFETY: the file is open for as long as the extractor, which keeps it.
                 (x, unsafe { ndk_sys::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), fd, 0, len as i64) })
             };
@@ -823,6 +878,7 @@ mod droid {
         let (x, format, mime) = Extractor::open(file)?;
         let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
         let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
+        crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
         let reader = ImageReader::new(w, h, ImageFormat::YUV_420_888, 3).map_err(|e| e.to_string())?;
         let window = reader.window().map_err(|e| e.to_string())?;
         codec.configure(&format, Some(&window), MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;

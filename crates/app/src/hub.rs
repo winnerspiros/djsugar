@@ -1146,7 +1146,17 @@ impl Hub {
                 Some(id) => id.clone(),
                 None => {
                     let words = format!("{} official music video", ask.words);
-                    c.youtube.search(&words, None).ok()?.hits.into_iter().next()?.id
+                    match c.youtube.search(&words, None).map(|r| r.hits.into_iter().next()) {
+                        Ok(Some(hit)) => hit.id,
+                        Ok(None) => {
+                            crate::log::note(&format!("video search \"{words}\": nothing found"));
+                            return None;
+                        }
+                        Err(e) => {
+                            crate::log::note(&format!("video search \"{words}\": {e}"));
+                            return None;
+                        }
+                    }
                 }
             };
             c.youtube.sign(&c.ytmusic.cookies());
