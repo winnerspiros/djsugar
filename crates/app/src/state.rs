@@ -135,13 +135,17 @@ pub enum Target {
     RouteDevice(u8),
     /// An output's mix tapped, for the menu of what it may play.
     RouteRole(u8),
+    /// An output's channels tapped, for the menu of its device's pairs.
+    RouteChannels(u8),
+    /// The device the others keep in step with tapped, for the menu of those in use.
+    ClockPick,
     /// The nth line of the open Sound menu picked.
     MenuPick(u8),
     /// An output held back more, or less.
     RouteHold(u8, bool),
     /// An output taken away.
     RouteDrop(u8),
-    /// Another output, for the next mix not yet played.
+    /// Another output: the headphones if none plays them yet, else another main, on a device not yet used.
     RouteAdd,
     /// Lines every output up with the slowest, by the microphone or by what the devices report.
     Calibrate,
@@ -667,9 +671,28 @@ pub const SOUND_KINDS: [&str; 7] = ["All", "Drums", "Hits & FX", "Horns", "Weapo
 pub enum PageMenu {
     Device(u8),
     Role(u8),
+    Channels(u8),
+    Clock,
     Mic,
     /// The mapping of the nth controller plugged in.
     Mapping(u8),
+}
+
+/// Whether several outputs may play `role`: the mixes may, a deck or the sampler plays on one.
+pub fn shared_role(role: djsugar_engine::Role) -> bool {
+    use djsugar_engine::Role;
+    matches!(role, Role::Master | Role::Headphones | Role::Booth)
+}
+
+/// The devices the outputs play on, each once, in their order: those the others may keep in step with.
+pub fn clock_choices(outs: &[crate::settings::Out]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for o in outs {
+        if !v.contains(&o.device) {
+            v.push(o.device.clone());
+        }
+    }
+    v
 }
 
 pub fn sound_kind(name: &str, own: bool) -> usize {
@@ -1397,6 +1420,10 @@ pub struct State {
     /// The outputs as kept, and how each stands.
     pub outs: Vec<crate::settings::Out>,
     pub route_status: Vec<String>,
+    /// Each output's level meter, falling back slowly from its peaks.
+    pub route_levels: Vec<f32>,
+    /// The channels of the device whose pairs the open menu lists; 0 not known.
+    pub out_channels: u16,
     /// While the outputs are being timed: since when, and the microphone to go back to after.
     pub calibrating: Option<(std::time::Instant, Option<Option<String>>)>,
     /// How the last lining up went.
@@ -1675,6 +1702,8 @@ impl State {
             outputs: None,
             outs: crate::settings::outputs(),
             route_status: Vec::new(),
+            route_levels: Vec::new(),
+            out_channels: 0,
             calibrating: None,
             calibrated: None,
             back_to_prefs: None,
@@ -4247,9 +4276,15 @@ impl State {
         self.send(Command::Ducking(mode, depth));
     }
 
-    /// The engine's route states, for the Sound page.
-    pub fn control_route_status(&self) -> Vec<String> {
-        self.control.as_ref().map(Control::route_status).unwrap_or_default()
+    /// The engine's route states and level meters, for the Sound page; left as they are without an engine.
+    pub fn take_route_states(&mut self) {
+        let Some(c) = &self.control else { return };
+        self.route_status = c.route_status();
+        let peaks = djsugar_engine::route_levels();
+        self.route_levels.resize(self.outs.len(), 0.0);
+        for (l, p) in self.route_levels.iter_mut().zip(peaks) {
+            *l = p.max(*l * 0.85);
+        }
     }
 
     /// Plays from the outputs as they stand now, and keeps them.
@@ -4267,6 +4302,13 @@ impl State {
         let at = self.rect_of(t).map_or((0.0, 0.0), |r| (r.x, r.y + r.h + 2.0));
         if matches!(m, PageMenu::Device(_)) {
             self.outputs = Some(djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
+        }
+        if let PageMenu::Channels(i) = m {
+            let device = self.outs.get(usize::from(i)).map(|o| o.device.clone()).unwrap_or_default();
+            let device =
+                if device.is_empty() { djsugar_engine::default_output_device().unwrap_or_default() } else { device };
+            self.out_channels =
+                djsugar_engine::output_devices().into_iter().find(|d| d.name == device).map_or(0, |d| d.channels);
         }
         if let PageMenu::Mapping(n) = m {
             self.ctl_menu = self.mapping_lines(usize::from(n));
@@ -4467,11 +4509,23 @@ impl State {
             PageMenu::Role(i) => {
                 let (i, Some(role)) = (usize::from(i), djsugar_engine::Role::ALL.get(n).copied()) else { return };
                 let Some(was) = self.outs.get(i).map(|o| o.role) else { return };
-                // A mix another output plays changes places with this one's, so none is lost.
-                if let Some(other) = self.outs.iter_mut().find(|o| o.role == role) {
+                // The mixes play on as many outputs as wanted. A deck or the sampler plays on one: taking one
+                // another output plays swaps the two, as does the first output, which stays a main one.
+                let swaps = !shared_role(role) || i == 0;
+                if let Some(other) = self.outs.iter_mut().find(|o| o.role == role).filter(|_| swaps) {
                     other.role = was;
                 }
                 self.outs[i].role = role;
+                self.apply_outputs();
+            }
+            PageMenu::Channels(i) => {
+                let Some(o) = self.outs.get_mut(usize::from(i)) else { return };
+                o.pair = n as u16;
+                self.apply_outputs();
+            }
+            PageMenu::Clock => {
+                let used = clock_choices(&self.outs);
+                crate::settings::set_clock_output(if n == 0 { None } else { used.get(n - 1).map(String::as_str) });
                 self.apply_outputs();
             }
             PageMenu::Mic => {
@@ -5782,6 +5836,8 @@ impl State {
             }
             Target::RouteDevice(i) => self.open_page_menu(PageMenu::Device(i), t),
             Target::RouteRole(i) => self.open_page_menu(PageMenu::Role(i), t),
+            Target::RouteChannels(i) => self.open_page_menu(PageMenu::Channels(i), t),
+            Target::ClockPick => self.open_page_menu(PageMenu::Clock, t),
             Target::MenuPick(n) => self.menu_pick(usize::from(n)),
             Target::RouteHold(i, more) => {
                 if let Some(o) = self.outs.get_mut(usize::from(i)) {
@@ -5797,14 +5853,18 @@ impl State {
                 self.apply_outputs();
             }
             Target::RouteAdd => {
-                let free = djsugar_engine::Role::ALL.into_iter().find(|r| self.outs.iter().all(|o| o.role != *r));
-                if let Some(role) = free {
-                    let device = self.outs[0].device.clone();
-                    let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
-                    let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
-                    self.outs.push(crate::settings::Out { role, device, pair, hold });
-                    self.apply_outputs();
-                }
+                use djsugar_engine::Role;
+                let role =
+                    if self.outs.iter().any(|o| o.role == Role::Headphones) { Role::Master } else { Role::Headphones };
+                let names: Vec<String> = djsugar_engine::output_devices().into_iter().map(|d| d.name).collect();
+                let device = match names.into_iter().find(|n| self.outs.iter().all(|o| &o.device != n)) {
+                    Some(free) => free,
+                    None => self.outs[0].device.clone(),
+                };
+                let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
+                let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
+                self.outs.push(crate::settings::Out { role, device, pair, hold });
+                self.apply_outputs();
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
             Target::MicPick => self.open_page_menu(PageMenu::Mic, t),

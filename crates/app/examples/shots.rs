@@ -947,7 +947,7 @@ fn windows(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &m
 fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     ui.key(Key::Escape, Mods::default());
     ui.render(r);
-    let steps: [(&str, &str); 18] = [
+    let steps: [(&str, &str); 26] = [
         ("AppMenu", ""),
         ("Submenu(1)", "appmenu"),
         ("Prefs(0)", "settings-audio"),
@@ -955,6 +955,15 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
         ("PrefsClose", ""),
         ("RouteDevice(0)", "settings-output-device"),
         ("PrefsClose", ""),
+        // Three outputs: the main, headphones, and a second main.
+        ("RouteAdd", ""),
+        ("RouteAdd", "settings-outputs"),
+        ("RouteChannels(1)", "settings-output-channels"),
+        ("MenuPick(1)", ""),
+        ("RouteRole(2)", "settings-output-mix-shared"),
+        ("PrefsClose", ""),
+        ("RouteDrop(2)", ""),
+        ("RouteDrop(1)", ""),
         ("MicPick", "settings-mic"),
         ("PrefsClose", ""),
         ("Prefs(1)", ""),

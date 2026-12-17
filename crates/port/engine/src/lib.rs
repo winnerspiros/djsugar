@@ -15,6 +15,7 @@ pub mod clock_in;
 mod controls;
 pub mod cover;
 pub mod decode;
+mod drift;
 pub mod dsp;
 #[cfg(target_os = "android")]
 mod phone_aac;
@@ -106,10 +107,10 @@ pub use effects::{
     PLUGIN_BASE, SCOPE_BINS,
 };
 pub use output::{
-    aligned, calibrate, calibrating, calibration, channel_names, controller_routes, deck_outputs_split,
-    default_output_device, input_devices, output_delay, output_devices, reported, route_delay, set_phone_effects,
-    set_route_delay, AudioSetup, InputRole, InputRoute, OutputDevice, Role, Route, BUFFER_SIZES, MAX_ROUTE_DELAY,
-    SAMPLE_RATES,
+    aligned, calibrate, calibrating, calibration, channel_names, clock_device, controller_routes, deck_outputs_split,
+    default_output_device, input_devices, output_delay, output_devices, reported, route_delay, route_levels,
+    set_phone_effects, set_route_delay, AudioSetup, InputRole, InputRoute, OutputDevice, Role, Route, BUFFER_SIZES,
+    MAX_ROUTE_DELAY, SAMPLE_RATES,
 };
 pub use recorder::{RecordFormat, RecordSettings, Recorder};
 pub use round_trip::listen_seconds as round_trip_listen;

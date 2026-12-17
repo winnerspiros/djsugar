@@ -577,6 +577,8 @@ pub enum Row {
     Action(Target, String),
     /// The microphone's device, tapped to change.
     Mic(String),
+    /// The device the other outputs keep in step with, tapped to change.
+    Clock(String),
     /// A deck's bank of eight sample pads.
     Pads(u8, u8),
     /// One of a deck's effect slots.
@@ -1089,6 +1091,20 @@ pub fn set_outputs(outs: &[Out]) {
     if let Some(main) = outs.first() {
         set_output_device(&main.device);
     }
+}
+
+/// The device whose crystal the other outputs follow, if one was picked; else it is picked for them.
+pub fn clock_output() -> Option<String> {
+    crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("audio_clock")).ok())
+}
+
+/// Keeps `name` as the device the others follow; `None` lets it be picked.
+pub fn set_clock_output(name: Option<&str>) {
+    let Some(d) = crate::store::dir() else { return };
+    let _ = match name {
+        Some(n) => std::fs::write(d.join("audio_clock"), n),
+        None => std::fs::remove_file(d.join("audio_clock")),
+    };
 }
 
 /// The hold-back last found for the device called `name`: a speaker heard again is lined up without a

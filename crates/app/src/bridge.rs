@@ -274,6 +274,7 @@ impl Bridge {
         for (i, o) in outs.iter().enumerate() {
             djsugar_engine::set_route_delay(i, o.hold);
         }
+        setup.clock = crate::settings::clock_output();
         let audio = Audio { base: setup.clone(), mic: crate::settings::mic_device(), vinyl: Vec::new() };
         setup.inputs = audio.inputs();
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
@@ -312,6 +313,7 @@ impl Bridge {
         for (i, o) in outs.iter().enumerate() {
             djsugar_engine::set_route_delay(i, o.hold);
         }
+        a.base.clock = crate::settings::clock_output();
         let setup = AudioSetup { inputs: a.inputs(), ..a.base.clone() };
         self.engine.set_outputs(&setup);
     }
