@@ -102,6 +102,10 @@ pub enum FxSet {
     Mix(f32),
     /// The deck's pad effect: the effect, its length in beats (0 leaves it), and on or off.
     Pad(u8, f32, bool),
+    /// The slot's length in beats, for the effects that have one.
+    Beats(usize, f32),
+    /// Whether the unit takes deck N's sound.
+    Route(usize, bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

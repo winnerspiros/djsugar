@@ -265,6 +265,23 @@ pub enum Target {
     ToggleExpand,
     ToggleSide,
     SideTab(u8),
+    /// The browser's column beside the rail: 0 the lists, 1 the history.
+    ListsTab(u8),
+    /// Shows or hides the browser's lists column.
+    ToggleLists,
+    /// Shows or hides the filter chips over the track list.
+    ToggleFilters,
+    /// The search over the track list: the library's words, typed without the top bar's box opening.
+    ListSearch,
+    /// The top bar's menus: 0 the waveforms' look, 1 the microphone, 2 the main output.
+    BarMenu(u8),
+    /// The Beat FX: its effect list, an effect picked by its place in the engine's list, the decks it takes
+    /// (1 A, 2 B, 3 both), on or off, and its length a step longer or shorter.
+    BeatFxName,
+    BeatFxPick(u8),
+    BeatFxRoute(u8),
+    BeatFxOn,
+    BeatFxBeats(i8),
     /// Puts the menu's track on Automix's list.
     MenuQueue,
     QueueRemove(usize),
@@ -544,6 +561,26 @@ pub const FILTERS: [&str; 4] = ["Near BPM", "Mixes in key", "Rated", "Colored"];
 pub(crate) const NAME_MAX: usize = 48;
 /// An effect unit as the screen shows it: three slots (effect, on, knob), then the dry/wet mix.
 pub type FxUnit = ([(u8, bool, f32); 3], f32);
+
+/// The lengths the Beat FX steps through, in beats.
+pub const BEAT_LENGTHS: [f32; 7] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
+
+/// The Beat FX unit: its effect (as the engine numbers them), the decks it takes (1 A, 2 B, 3 both), whether it
+/// is on, and its length in beats as the engine has it (0 for an effect without one). It starts as the engine
+/// does: Echo on both decks, off, a quarter beat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeatFx {
+    pub kind: u8,
+    pub route: u8,
+    pub on: bool,
+    pub beats: f32,
+}
+
+impl Default for BeatFx {
+    fn default() -> Self {
+        Self { kind: 1, route: 3, on: false, beats: 0.25 }
+    }
+}
 /// The parameters of one effect, each 0 to 1.
 pub type FxParams = [f32; djsugar_engine::MAX_PARAMETERS];
 
@@ -1330,6 +1367,15 @@ pub struct State {
     pub spread: bool,
     /// The slot whose effect list is open.
     pub fx_menu: Option<(usize, usize)>,
+    /// The Beat FX unit under the mixer, and whether its effect list is open.
+    pub beat_fx: BeatFx,
+    pub beat_menu: bool,
+    /// The browser's lists column: which tab shows, whether it is hidden, and whether the filter chips show.
+    pub lists_tab: u8,
+    pub lists_hidden: bool,
+    pub filter_bar: bool,
+    /// The words are typed in the list's own search, so the top bar's box stays shut.
+    pub list_typing: bool,
     /// The slot whose parameters are open, and where they stand.
     pub fx_edit: Option<(usize, usize)>,
     pub fx_params: FxParams,
@@ -1719,6 +1765,12 @@ impl State {
             settings: crate::settings::Settings::load(),
             fx,
             fx_menu: None,
+            beat_fx: BeatFx::default(),
+            beat_menu: false,
+            lists_tab: 0,
+            lists_hidden: false,
+            filter_bar: false,
+            list_typing: false,
             fx_edit: None,
             fx_params: [0.5; djsugar_engine::MAX_PARAMETERS],
             hidden_cols: 0,
@@ -3544,7 +3596,9 @@ impl State {
             Field::Query => {
                 let q = std::mem::take(&mut self.query);
                 self.search(q);
-                self.find.typed(std::time::Instant::now());
+                if !self.list_typing {
+                    self.find.typed(std::time::Instant::now());
+                }
             }
         }
         let text = self.field_text(f).clone();
@@ -4879,6 +4933,7 @@ impl State {
     /// Shows on screen what moved in the engine since the last look: a controller's faders, knobs and switches.
     fn follow_mixer(&mut self, now: crate::bridge::Mixer) {
         let was = std::mem::replace(&mut self.seen_mixer, now);
+        self.beat_fx.beats = now.beat_len as f32;
         let moved = |a: f64, b: f64| (a - b).abs() > 1e-6;
         // The inverse of `knob_gain`: a knob's place for a gain.
         let knob =
@@ -5555,7 +5610,10 @@ impl State {
         // A touch on the results keeps the keyboard up until it lifts: hidden at once, the window would resize
         // under the finger and the song it held would be lost, wanting a second touch.
         let results = self.search_focus && matches!(target, Some(Target::FindList | Target::FindBox));
-        self.search_focus = results || matches!(target, Some(Target::SearchFocus | Target::SearchClear));
+        self.list_typing =
+            target == Some(Target::ListSearch) || self.list_typing && target == Some(Target::SearchClear);
+        self.search_focus =
+            results || matches!(target, Some(Target::SearchFocus | Target::SearchClear | Target::ListSearch));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
         self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe))
             || target == Some(Target::ListenTab(LISTEN_SEARCH)) && self.listen_tab == LISTEN_SEARCH;
@@ -6172,6 +6230,7 @@ impl State {
                 self.submenu = None;
             }
             Target::SearchFocus => self.find.open = !self.query.trim().is_empty(),
+            Target::ListSearch => {}
             Target::HubFocus | Target::Lyrics => {}
             Target::SearchClear => self.search(String::new()),
             Target::FindBack => self.find.back(),
@@ -6415,6 +6474,7 @@ impl State {
                 self.chip_menu = None;
                 self.tag_menu = None;
                 self.fx_menu = None;
+                self.beat_menu = false;
                 self.fx_edit = None;
                 self.list_menu = None;
                 self.track_menu = None;
@@ -6492,6 +6552,57 @@ impl State {
             Target::ToggleSide => {
                 self.side_panel = !self.side_panel;
                 self.save_panels();
+            }
+            Target::ListsTab(n) => {
+                self.lists_tab = n;
+                let sh = if n == 1 { Shelf::History } else { Shelf::Tracks };
+                if self.shelf != sh {
+                    self.press(Target::Shelf(sh), x, y);
+                }
+            }
+            Target::ToggleLists => self.lists_hidden = !self.lists_hidden,
+            Target::ToggleFilters => self.filter_bar = !self.filter_bar,
+            Target::BarMenu(n) => {
+                let t = Target::BarMenu(n);
+                match n {
+                    0 => {
+                        let at = self.rect_of(t).map_or((x, y), |r| (r.x, r.y + r.h + 2.0));
+                        self.pref_menu = Some((crate::settings::Opt::WaveLook, at.0, at.1));
+                    }
+                    1 => self.open_page_menu(PageMenu::Mic, t),
+                    _ => {
+                        let main = self.outs.iter().position(|o| o.role == djsugar_engine::Role::Master).unwrap_or(0);
+                        self.open_page_menu(PageMenu::Device(main as u8), t);
+                    }
+                }
+            }
+            Target::BeatFxName => {
+                self.beat_menu = true;
+                self.menu_at = (x, y);
+            }
+            Target::BeatFxPick(k) => {
+                self.beat_menu = false;
+                self.submenu = None;
+                self.beat_fx.kind = k;
+                let unit = djsugar_engine::BEAT_FX_UNIT;
+                // The engine starts each effect at its own length, which comes back with the mixer.
+                self.send(Command::Fx(unit, FxSet::Kind(0, k)));
+            }
+            Target::BeatFxRoute(r) => {
+                self.beat_fx.route = r;
+                for d in 0..2 {
+                    self.send(Command::Fx(djsugar_engine::BEAT_FX_UNIT, FxSet::Route(d, r & (1 << d) != 0)));
+                }
+            }
+            Target::BeatFxOn => {
+                self.beat_fx.on = !self.beat_fx.on;
+                self.send(Command::Fx(djsugar_engine::BEAT_FX_UNIT, FxSet::On(0, self.beat_fx.on)));
+            }
+            Target::BeatFxBeats(by) if self.beat_fx.beats > 0.0 => {
+                let now = BEAT_LENGTHS.iter().position(|&b| b >= self.beat_fx.beats).unwrap_or(BEAT_LENGTHS.len() - 1);
+                let n = now.saturating_add_signed(isize::from(by)).min(BEAT_LENGTHS.len() - 1);
+                self.beat_fx.beats = BEAT_LENGTHS[n];
+                self.send(Command::Fx(djsugar_engine::BEAT_FX_UNIT, FxSet::Beats(0, BEAT_LENGTHS[n])));
             }
             Target::SideTab(n) => {
                 self.side_tab = n;
