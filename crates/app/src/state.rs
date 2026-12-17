@@ -868,6 +868,8 @@ pub struct DeckUi {
     pub cue: f64,
     pub mode: Mode,
     pub cues: [Option<f64>; 8],
+    /// Where each hot cue's loop ends, for one that is a saved loop.
+    pub cue_ends: [Option<f64>; 8],
     pub cue_colours: [u8; 8],
     pub grid_undo: Vec<sugar_analysis::Grid>,
     pub grid_locked: bool,
@@ -1993,6 +1995,7 @@ impl State {
                     self.decks[d].loading = false;
                     self.decks[d].cue = 0.0;
                     self.decks[d].cues = [None; 8];
+                    self.decks[d].cue_ends = [None; 8];
                     self.decks[d].muted = [false; 4];
                     self.decks[d].grid_undo.clear();
                     self.decks[d].grid_locked = false;
@@ -2082,7 +2085,11 @@ impl State {
                     if generation == self.analysis.load(Relaxed)
                         && let Some(slot) = self.meta.get_mut(i as usize)
                     {
-                        *slot = Some(m);
+                        let kept = match self.entries.get(i as usize).map(|e| &e.source) {
+                            Some(Source::File(p)) => self.store.get(&p.to_string_lossy()).and_then(|s| s.key),
+                            _ => None,
+                        };
+                        *slot = Some(library::Meta { key: kept.or(m.key), ..m });
                         if !matches!(
                             self.sort.0,
                             library::Column::Index | library::Column::Title | library::Column::Artist
@@ -2912,10 +2919,25 @@ impl State {
         let Some(saved) = self.store.get(&key) else { return };
         let deck = &mut self.decks[d];
         deck.cues = saved.cues;
+        deck.cue_ends = saved.ends;
         deck.cue_colours = saved.colours;
         deck.grid_locked = saved.locked;
         if let (Some((bpm, first_beat)), Some(l)) = (saved.grid, &mut deck.loaded) {
             l.grid = Some(sugar_analysis::Grid { bpm, first_beat });
+        }
+        if let (Some(key), Some(l)) = (saved.key, &mut deck.loaded) {
+            l.key = Some(key);
+        }
+    }
+
+    /// Shows the key kept for the file `key` in the library, over the one measured.
+    pub(crate) fn know_key(&mut self, key: &str, tone: sugar_analysis::Key) {
+        for (e, m) in self.entries.iter().zip(&mut self.meta) {
+            if let (Source::File(p), Some(m)) = (&e.source, m)
+                && p.to_string_lossy() == key
+            {
+                m.key = Some(tone);
+            }
         }
     }
 
@@ -2929,6 +2951,7 @@ impl State {
                 grid,
                 locked: deck.grid_locked,
                 cues: deck.cues,
+                ends: deck.cue_ends,
                 colours: deck.cue_colours,
                 ..old
             };
@@ -3765,7 +3788,10 @@ impl State {
                 self.send(Command::Seek(d, self.decks[d].cue));
             }
             Target::Jump(d, dir) => self.beat_jump(d, f64::from(dir)),
-            Target::Pad(d, p) => self.decks[d].cues[p] = None,
+            Target::Pad(d, p) => {
+                self.decks[d].cues[p] = None;
+                self.decks[d].cue_ends[p] = None;
+            }
             Target::LoopIn(d) | Target::LoopOut(d) => {
                 if let Some((a, b)) = self.decks[d].loop_range {
                     self.send(Command::Seek(d, if matches!(t, Target::LoopIn(_)) { a } else { b }));
@@ -4806,6 +4832,7 @@ impl State {
                 }
                 if !fresh && n.cues[p] != w.cues[p] {
                     ui.cues[p] = engine;
+                    ui.cue_ends[p] = None;
                 } else {
                     c.set_hotcue(d, p, ui.cues[p].map(|f| f / rate));
                 }
@@ -5045,16 +5072,32 @@ impl State {
         let Some(l) = &self.decks[d].loaded else { return };
         let rate = l.rate;
         let grid = l.grid;
-        match self.decks[d].cues[p] {
-            Some(at) => {
+        match (self.decks[d].cues[p], self.decks[d].cue_ends[p]) {
+            // A saved loop plays from its start, looping; pressed again, the loop is let go.
+            (Some(at), Some(end)) if self.decks[d].loop_range == Some((at, end)) => {
+                self.decks[d].loop_range = None;
+                self.send(Command::Loop(d, None));
+            }
+            (Some(at), Some(end)) => {
+                self.decks[d].looping = None;
+                self.decks[d].loop_range = Some((at, end));
+                self.send(Command::Loop(d, Some((at, end))));
                 self.send(Command::Seek(d, at));
                 self.send(Command::Play(d, true));
                 self.telemetry.decks[d].position = at;
             }
-            None => {
+            (Some(at), None) => {
+                self.send(Command::Seek(d, at));
+                self.send(Command::Play(d, true));
+                self.telemetry.decks[d].position = at;
+            }
+            // A pad set while a loop plays keeps the loop.
+            (None, _) => {
                 let pos = self.telemetry.decks[d].position;
                 let at = if self.decks[d].quantize { grid.map_or(pos, |g| g.snap(rate, pos)).max(0.0) } else { pos };
+                let (at, end) = self.decks[d].loop_range.map_or((at, None), |(a, b)| (a, Some(b)));
                 self.decks[d].cues[p] = Some(at);
+                self.decks[d].cue_ends[p] = end;
                 self.decks[d].cue_colours[p] = p as u8;
             }
         }
@@ -5817,6 +5860,8 @@ impl State {
                 self.app_menu = false;
                 self.import_mapping();
             }
+            // The list's rows act on release, so a drag over them scrolls instead.
+            Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {}
             Target::Interop(tap) => self.interop_tap(tap),
             Target::MapExport(n) => self.export_mapping(usize::from(n)),
             Target::MapDelete(n) => {
@@ -6153,6 +6198,7 @@ impl State {
             Target::CueClear => {
                 if let Some((d, p, ..)) = self.cue_menu.take() {
                     self.decks[d].cues[p] = None;
+                    self.decks[d].cue_ends[p] = None;
                 }
             }
             Target::View(v) => {
@@ -6399,6 +6445,11 @@ impl State {
         {
             self.pref_tap(t);
         }
+        if let Some(Target::Interop(tap @ (crate::interop::Tap::Row(_) | crate::interop::Tap::File))) = d.target
+            && !d.moved
+        {
+            self.interop_tap(tap);
+        }
         // The drop of the bar of pages, slid along and let go, opens the page it is over.
         if let Some(Target::ListenTab(_)) = d.target
             && d.moved
@@ -6524,6 +6575,10 @@ impl State {
         }
         if self.picker.is_some() {
             self.drag(Target::Picker, x, y, (0.0, dy));
+            return;
+        }
+        if self.interop.is_some() {
+            self.interop_scroll(-dy);
             return;
         }
         if self.prefs.is_some() {
@@ -6820,6 +6875,9 @@ impl State {
             }
             Target::Library => self.scroll_by(-delta.1),
             Target::Pref(_) | Target::PrefsScroll | Target::CtlMapping(_) => self.prefs_scroll_by(-delta.1),
+            Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {
+                self.interop_scroll(-delta.1);
+            }
             Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll_by(-delta.1),
             Target::HubList if self.hub.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);

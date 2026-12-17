@@ -1,4 +1,4 @@
-//! Per-track memory: beat grid, lock, hot cues and their colours, kept in one
+//! Per-track memory: beat grid, lock, hot cues (saved loops among them), their colours and the key, kept in one
 //! tab separated file in the app data folder and rewritten on change.
 
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ pub struct Saved {
     pub grid: Option<(f64, f64)>,
     pub locked: bool,
     pub cues: [Option<f64>; 8],
+    /// Where each hot cue's loop ends, for one that is a saved loop.
+    pub ends: [Option<f64>; 8],
     pub colours: [u8; 8],
     /// Stars, 0 to 5.
     pub rating: u8,
@@ -41,21 +43,27 @@ pub struct Saved {
     pub colour: u8,
     /// Where the track is in preparation: 0 none, then Inbox, In Prep, Play Ready.
     pub stage: u8,
+    /// The key another app or the DJ gave the track, over the one measured.
+    pub key: Option<sugar_analysis::Key>,
 }
 
 impl Saved {
     fn line(&self, key: &str) -> String {
         let grid = self.grid.map_or_else(|| "-\t-".to_string(), |(b, f)| format!("{b}\t{f}"));
-        let cues: Vec<String> = self.cues.iter().map(|c| c.map_or_else(|| "-".into(), |v| format!("{v:.0}"))).collect();
+        let frames = |v: &[Option<f64>; 8]| -> String {
+            v.iter().map(|c| c.map_or_else(|| "-".into(), |v| format!("{v:.0}"))).collect::<Vec<_>>().join(",")
+        };
         let colours: Vec<String> = self.colours.iter().map(u8::to_string).collect();
+        let tone = self.key.map_or_else(|| "-".into(), |k| format!("{}{}", k.tonic, if k.minor { "m" } else { "" }));
         format!(
-            "{key}\t{grid}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{key}\t{grid}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{tone}\n",
             u8::from(self.locked),
-            cues.join(","),
+            frames(&self.cues),
             colours.join(","),
             self.rating,
             self.colour,
-            self.stage
+            self.stage,
+            frames(&self.ends),
         )
     }
 
@@ -76,6 +84,14 @@ impl Saved {
         s.rating = f.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(5);
         s.colour = f.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(8);
         s.stage = f.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(3);
+        for (slot, v) in s.ends.iter_mut().zip(f.next().unwrap_or("").split(',')) {
+            *slot = v.parse().ok();
+        }
+        s.key = f.next().and_then(|v| {
+            let minor = v.ends_with('m');
+            let tonic: u8 = v.trim_end_matches('m').parse().ok().filter(|&t| t < 12)?;
+            Some(sugar_analysis::Key { tonic, minor })
+        });
         Some((key, s))
     }
 }
@@ -416,10 +432,12 @@ mod tests {
             grid: Some((124.5, 812.25)),
             locked: true,
             cues,
+            ends: [None, None, None, None, None, Some(90.0), None, None],
             colours: [1, 2, 3, 4, 5, 6, 7, 0],
             rating: 4,
             colour: 6,
             stage: 2,
+            key: Some(sugar_analysis::Key { tonic: 9, minor: true }),
         };
         let mut st = Store::default();
         st.tracks.insert("a/b c.flac".into(), s);

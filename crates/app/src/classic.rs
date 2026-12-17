@@ -423,7 +423,10 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         let down = s.pressed(t);
         let (label, lit) = match mode {
             Mode::Cues => match s.decks[d].cues[i] {
-                Some(at) => (mmss(s.decks[d].seconds(at)), Some(cue_colour(s, d, i))),
+                Some(at) => {
+                    let word = if s.decks[d].cue_ends[i].is_some() { "Loop " } else { "" };
+                    (format!("{word}{}", mmss(s.decks[d].seconds(at))), Some(cue_colour(s, d, i)))
+                }
                 None => ("+".to_string(), None),
             },
             Mode::Loops => (beats_label(LOOP_BEATS[i]), (s.decks[d].looping == Some(i)).then_some(LOOP_ON)),
