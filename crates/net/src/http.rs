@@ -160,6 +160,8 @@ pub fn download_any(
     file.set_len(total).map_err(net)?;
     let done = AtomicU64::new(0);
     let next = AtomicU64::new(0);
+    // Set by the first thread to find the last server out of reach: the rest stop with it, unsaid.
+    let lost = std::sync::atomic::AtomicBool::new(false);
     // When the server in use last changed, in ms since `began`, and how much had come by then: its speed is its own.
     let began = Instant::now();
     let since = AtomicU64::new(0);
@@ -192,6 +194,9 @@ pub fn download_any(
             if !progress(done.load(Relaxed), total) {
                 return Err(Error::Stopped);
             }
+            if lost.load(Relaxed) {
+                return Err(Error::Unreachable);
+            }
             let asked = server.load(Relaxed);
             let url = urls[asked.min(urls.len() - 1)];
             let reaching = if asked + 1 < urls.len() { REACHING } else { REACHING_LAST };
@@ -213,6 +218,7 @@ pub fn download_any(
                     ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve)
                     | ureq::Error::HostNotFound
                     | ureq::Error::ConnectionFailed => Error::Unreachable,
+                    ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Error::Unreachable,
                     e => net(e),
                 })?;
                 let status = resp.status().as_u16();
@@ -258,7 +264,10 @@ pub fn download_any(
                 }
                 // The last of them is given up on at once only where nothing has come: a line can drop midway.
                 Err(Error::Unreachable) if done.load(Relaxed) == 0 || tries >= 4 => {
-                    crate::note(&format!("{} can't be reached", host(url)));
+                    if !lost.swap(true, Relaxed) {
+                        crate::note(&format!("{} can't be reached", host(url)));
+                        note_unreached(url);
+                    }
                     return Err(Error::Unreachable);
                 }
                 Err(Error::Unreachable) => {
@@ -350,6 +359,25 @@ fn file(url: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_server_is_given_up_on_by_every_thread_at_once() {
+        // Nothing listens on a port just let go of: each connection is refused at once.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/f");
+        let dir = std::env::temp_dir().join(format!("dead-{port}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let got = download(&url, &[], &dir.join("f"), Some(16 * SMALLEST), 16, &|_, _| {
+            tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        });
+        assert!(matches!(got, Err(Error::Unreachable)), "{got:?}");
+        // One try a thread, none asked again.
+        assert!(tries.into_inner() <= 16);
+        assert!(unreached(&url));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn asks_for_webp_where_it_is_kept() {

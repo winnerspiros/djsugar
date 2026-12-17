@@ -12,7 +12,7 @@ use crate::http::{agent, download_any, net, read};
 use crate::{Error, Hit, Result};
 
 /// One InnerTube client identity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Client {
     pub name: &'static str,
     pub version: &'static str,
@@ -387,7 +387,7 @@ impl YouTube {
         let (status, v, raw) = self.post_as("player", c, body, SEARCH_TIMEOUT, whose).map_err(|e| (e, false))?;
         // A bot check gates that client only; the next may still answer.
         if let Some(why) = bot_check(status, &v, &raw) {
-            crate::note(&format!("youtube {video} as {}: {why}", c.name));
+            crate::note(&format!("youtube {video} as {}: {why}", who(c, signed)));
             return Err((Error::Refused(why), true));
         }
         let formats = player_formats(&v).and_then(|f| {
@@ -563,7 +563,7 @@ impl YouTube {
                     if tx.send((i, answer)).is_ok() && unlocked {
                         crate::note(&format!(
                             "youtube {video} as {}: answered and unlocked in {} ms",
-                            c.name,
+                            who(c, signed),
                             at.elapsed().as_millis()
                         ));
                     }
@@ -617,7 +617,7 @@ impl YouTube {
                     Err((e, bot)) => {
                         refused += usize::from(bot && !signed);
                         if !bot {
-                            crate::note(&format!("youtube {video} as {}: {e}", c.name));
+                            crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
                         }
                         last = e;
                         sent += on();
@@ -628,7 +628,10 @@ impl YouTube {
                     if held.is_none() {
                         let wait =
                             formats[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
-                        crate::note(&format!("youtube {video} as {}: an advert ahead, {wait} ms; asking on", c.name));
+                        crate::note(&format!(
+                            "youtube {video} as {}: an advert ahead, {wait} ms; asking on",
+                            who(c, signed)
+                        ));
                         held = Some((formats, c, signed));
                     }
                     sent += on();
@@ -638,7 +641,7 @@ impl YouTube {
                     Ok(t) => return Some(Ok(won(c, signed, t))),
                     Err(Error::Stopped) => return Some(Err(Error::Stopped)),
                     Err(e) => {
-                        crate::note(&format!("youtube {video} as {}: {e}", c.name));
+                        crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
                         last = e;
                         sent += on();
                     }
@@ -817,7 +820,10 @@ impl YouTube {
                     _ => f.url.clone(),
                 };
                 let part = dir.join(format!("{video}-{lines}.part"));
-                match download_any(&[url.as_str()], headers, &part, f.size, CHUNKS, progress) {
+                // The other servers the link names hold the file too.
+                let others = elsewhere(&url);
+                let links: Vec<&str> = std::iter::once(url.as_str()).chain(others.iter().map(String::as_str)).collect();
+                match download_any(&links, headers, &part, f.size, CHUNKS, progress) {
                     Ok(_) => {
                         let to = dir.join(format!("{video}-{lines}.{}", f.ext()));
                         std::fs::rename(&part, &to).map_err(net)?;
@@ -827,6 +833,11 @@ impl YouTube {
                     Err(Error::Stopped) => {
                         let _ = std::fs::remove_file(&part);
                         return Err(Error::Stopped);
+                    }
+                    // A client's pictures all sit on the servers this one did: its other sizes are not asked.
+                    Err(e @ (Error::Status(403) | Error::Unreachable)) => {
+                        let _ = std::fs::remove_file(&part);
+                        return Err(e);
                     }
                     Err(e) => {
                         let _ = std::fs::remove_file(&part);
@@ -866,8 +877,26 @@ fn jitter() -> f64 {
 }
 
 /// `t`, noting `c` as the client to ask first next time.
+/// How the log names a client: by its name, with its maker or version where another goes by the same name, and
+/// whether an account asked.
+fn who(c: &Client, signed: bool) -> String {
+    let mut out = c.name.to_owned();
+    if PLAYER_CLIENTS.iter().filter(|p| p.name == c.name).count() > 1 {
+        if c.make.is_empty() {
+            out = format!("{out} {}", c.version);
+        } else {
+            out = format!("{out} ({})", c.make);
+        }
+    }
+    if signed {
+        out.push_str(", signed in");
+    }
+    out
+}
+
 fn won<T>(c: &Client, signed: bool, t: T) -> T {
-    if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p.name == c.name && !signed) {
+    // By the whole of it: three televisions go by one name.
+    if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p == c && !signed) {
         WON.store(i, std::sync::atomic::Ordering::Relaxed);
     }
     t
@@ -1380,6 +1409,17 @@ mod tests {
         let f = player_formats(&v).unwrap();
         assert_eq!(f.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["o", "hi", "lo"]);
         assert_eq!(f[0].ext(), "webm");
+    }
+
+    #[test]
+    fn names_each_television_apart() {
+        let names: Vec<String> = PLAYER_CLIENTS.iter().map(|c| who(c, false)).collect();
+        let mut apart = names.clone();
+        apart.sort();
+        apart.dedup();
+        assert_eq!(apart.len(), names.len(), "{names:?}");
+        assert_eq!(who(&PLAYER_CLIENTS[1], false), "VISIONOS");
+        assert_eq!(who(&SIGNED_CLIENTS[0], true), "TVHTML5 (Samsung), signed in");
     }
 
     #[test]

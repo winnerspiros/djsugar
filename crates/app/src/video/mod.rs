@@ -5,6 +5,7 @@
 pub mod sync;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
@@ -30,6 +31,8 @@ pub struct Ask {
     pub dir: PathBuf,
     pub lines: u32,
     pub sound: bool,
+    /// Set once the videos are turned off: a fetch still under way stops, and leaves the folder alone.
+    pub off: Arc<AtomicBool>,
 }
 
 /// A song's video as it came: its file, the YouTube video it is, how long it runs, the parts of it marked as not
@@ -96,6 +99,8 @@ pub struct Videos {
     /// The decoder of the song playing, and when it took over from the other.
     front: usize,
     since: Option<Instant>,
+    /// Handed to every fetch asked, and set when these videos are done with.
+    off: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Videos {
@@ -117,11 +122,13 @@ impl Videos {
             pace: [(0.0, Instant::now(), 1.0); 2],
             front: 0,
             since: None,
+            off: Arc::default(),
         }
     }
 
     /// Stops decoding and deletes every video fetched, as when they are turned off.
     pub fn clear(&mut self) {
+        self.off.store(true, Ordering::Relaxed);
         for d in &mut self.decoders {
             d.open(None);
         }
@@ -247,6 +254,7 @@ impl Videos {
                 dir: self.dir.clone(),
                 lines: QUICK,
                 sound: s.id.is_none(),
+                off: self.off.clone(),
             };
             let (tx, rx) = channel();
             let fetch = self.fetch.clone();
@@ -271,8 +279,14 @@ impl Videos {
         let Some(k) = self.kept.iter_mut().find(|k| k.key == now.key && !k.sharp && k.got.is_some()) else { return };
         k.sharp = true;
         let Some(got) = &k.got else { return };
-        let ask =
-            Ask { id: Some(got.id.clone()), words: String::new(), dir: self.dir.clone(), lines: SHARP, sound: false };
+        let ask = Ask {
+            id: Some(got.id.clone()),
+            words: String::new(),
+            dir: self.dir.clone(),
+            lines: SHARP,
+            sound: false,
+            off: self.off.clone(),
+        };
         let (tx, rx) = channel();
         let fetch = self.fetch.clone();
         std::thread::spawn(move || {

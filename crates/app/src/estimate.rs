@@ -221,15 +221,23 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         (heard, genre.join().unwrap_or_default(), fetched)
     });
     let (bpm, key) = heard.unwrap_or((0.0, None));
-    let from = if heard.is_some() { "its preview" } else { "nowhere" };
     crate::log::note(&format!(
-        "guessed \"{title}\" by \"{artist}\" from {from} in {} ms ({} fetching): {bpm:.0} bpm, key {}, genre {}",
+        "guessed \"{title}\" by \"{artist}\" in {} ms ({} fetching): {}",
         began.elapsed().as_millis(),
         fetched.as_millis(),
-        key.map_or_else(|| "?".into(), sugar_analysis::Key::name),
-        genre.as_deref().unwrap_or("?"),
+        told(heard.is_some(), bpm, key, genre.as_deref()),
     ));
     (bpm > 0.0 || genre.is_some()).then_some(Guess { bpm, key, genre })
+}
+
+/// What a guess came to, for the log: a tempo and key only where a preview was heard and they were found in it.
+fn told(heard: bool, bpm: f32, key: Option<sugar_analysis::Key>, genre: Option<&str>) -> String {
+    let sound = match (heard, bpm > 0.0) {
+        (false, _) => "no preview to measure".to_owned(),
+        (true, false) => "no tempo in its preview".to_owned(),
+        (true, true) => format!("{bpm:.0} bpm, key {}", key.map_or_else(|| "?".into(), sugar_analysis::Key::name)),
+    };
+    format!("{sound}, genre {}", genre.unwrap_or("?"))
 }
 
 /// Turns at measuring: the network runs many at once, the measuring one, so it never crowds the phone.
@@ -376,6 +384,14 @@ fn match_rgb(m: f32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_guess_without_a_preview_tells_no_tempo() {
+        assert_eq!(super::told(false, 0.0, None, Some("Laiko")), "no preview to measure, genre Laiko");
+        assert_eq!(super::told(true, 0.0, None, None), "no tempo in its preview, genre ?");
+        let em = sugar_analysis::Key { tonic: 4, minor: true };
+        assert!(super::told(true, 125.0, Some(em), Some("Folk")).starts_with("125 bpm, key "));
+    }
+
     #[test]
     fn a_video_is_named_as_its_song() {
         let s = |a: &str, t: &str| super::song_of(a, t);
