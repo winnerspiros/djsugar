@@ -4,6 +4,7 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
+use crate::interop::Tap;
 use crate::settings::{self, Kind, Opt, Row};
 use crate::state::{PageMenu, State, Target, View};
 use crate::sugar::{fade, hit};
@@ -42,6 +43,13 @@ pub fn app_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             Line::Rule,
             Line::item("Look for New Tracks", Target::Rescan),
             Line::item("Music Folders", Target::Prefs(5)),
+            Line::Rule,
+            Line::item("Import from Other Apps…", Target::Interop(Tap::Open(false))),
+            Line::item("Export to Other Apps…", Target::Interop(Tap::Open(true))),
+            Line::item("Sync to Other Apps", Target::Interop(Tap::Sync)).enabled(crate::interop::can_sync()),
+            Line::Rule,
+            Line::item("Import Controller Mapping…", Target::MapImport),
+            Line::item("Export Controller Mappings…", Target::Prefs(4)),
         ],
         Some(3) => vec![
             Line::item("Find", Target::Find).hint("Ctrl+F"),

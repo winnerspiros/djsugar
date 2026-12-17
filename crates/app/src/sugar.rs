@@ -279,6 +279,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     fx_menu(p, s, w, h);
     fx_edit(p, s, w, h);
     quit_ask(p, s, w, h);
+    crate::interop::draw(p, s, w, h);
     crate::prefs::app_menu(p, s, w, h);
     crate::prefs::overlay(p, s, w, h);
     crate::editor_ui::draw(p, s, w, h);

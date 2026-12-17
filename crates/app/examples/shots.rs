@@ -229,6 +229,26 @@ fn main() {
             ui.pointer_up(8, py);
             ui.render(&mut r);
         }
+        // File › Import and File › Export each open their dialog, which closes again.
+        for (word, open) in [("import", "Interop(Open(false))"), ("export", "Interop(Open(true))")] {
+            ui.tap("AppMenu");
+            ui.render(&mut r);
+            ui.tap("Submenu(0)");
+            ui.render(&mut r);
+            if !ui.tap(open) {
+                faults.push(format!("{name}: File has no {word}"));
+                ui.back();
+                continue;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            ui.render(&mut r);
+            ui.render(&mut r);
+            save(&r, &out.join(format!("{name}-{word}.png")));
+            if !ui.tap("Interop(Close)") {
+                faults.push(format!("{name}: the {word} dialog does not close"));
+            }
+            ui.render(&mut r);
+        }
         if ui.tap("LoadSelected(0)") {
             for _ in 0..30 {
                 ui.render(&mut r);

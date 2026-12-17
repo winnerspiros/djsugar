@@ -157,6 +157,8 @@ pub enum Target {
     BleSearch,
     /// Takes in a mapping file.
     MapImport,
+    /// A tap in File › Import or File › Export, or Sync to Other Apps.
+    Interop(crate::interop::Tap),
     /// The nth own mapping written to a file to hand on.
     MapExport(u16),
     /// The nth own mapping deleted: a first tap asks, the second deletes.
@@ -519,7 +521,7 @@ pub const STAGES: [(&str, u32); 3] = [("Inbox", 0x8a8a96), ("In Prep", 0xf5a02a)
 pub const FILTERS: [&str; 4] = ["Near BPM", "Mixes in key", "Rated", "Colored"];
 /// How far a tempo may be from the lead deck's for the Near BPM chip.
 /// The longest name a playlist may have, in characters.
-const NAME_MAX: usize = 48;
+pub(crate) const NAME_MAX: usize = 48;
 /// An effect unit as the screen shows it: three slots (effect, on, knob), then the dry/wet mix.
 pub type FxUnit = ([(u8, bool, f32); 3], f32);
 /// The parameters of one effect, each 0 to 1.
@@ -537,7 +539,7 @@ fn streamed(saved: &[(String, Vec<String>)]) -> impl Iterator<Item = Entry> + '_
 }
 
 /// The palette colour (1-8) nearest to 0xRRGGBB, or none (0) for a negative one.
-fn nearest_colour(rgb: i64) -> u8 {
+pub(crate) fn nearest_colour(rgb: i64) -> u8 {
     if rgb < 0 {
         return 0;
     }
@@ -1022,7 +1024,7 @@ fn on_fore(t: Target, fore: [usize; 2]) -> Target {
     }
 }
 
-type Done = (Job, Option<Loaded>);
+pub(crate) type Done = (Job, Option<Loaded>);
 
 /// Gets the file on deck `d` the lyrics it lacks, sending them as they come: those found `online` first, and
 /// where nobody has timed them, or written any, by `ear`.
@@ -1077,7 +1079,7 @@ fn pad_slot(deck: usize, pad: usize) -> usize {
     pad % 4 + 4 * (deck % 2) + 8 * (pad / 4 % 2)
 }
 
-enum Job {
+pub(crate) enum Job {
     /// A deck's track, with the deck's load number when it was asked for.
     Deck(usize, u64),
     /// A sampler sound, whether to play it once loaded, and on which slot.
@@ -1102,6 +1104,8 @@ enum Job {
     MappingChosen(Result<Option<std::path::PathBuf>, String>),
     /// A mapping saved to where the DJ picked, or not.
     Exported(Result<bool, String>),
+    /// Word from a library being read from or written to another DJ app.
+    Interop(crate::interop::Reply),
 }
 
 struct Drag {
@@ -1392,6 +1396,8 @@ pub struct State {
     pub quit: bool,
     /// The question whether to quit is on screen.
     pub quit_ask: bool,
+    /// The import or export dialog, while open.
+    pub interop: Option<crate::interop::Dialog>,
     /// The held playlist whose menu is open.
     pub list_menu: Option<usize>,
     /// The deck to start once its track has loaded.
@@ -1662,6 +1668,7 @@ impl State {
             prefs_max: 0.0,
             quit: false,
             quit_ask: false,
+            interop: None,
             list_menu: None,
             column_menu: false,
             play_on_load: None,
@@ -1987,6 +1994,7 @@ impl State {
                 (Job::Hearing(now), _) => self.hearing = now,
                 (Job::Chosen(chosen), _) => self.imported(chosen),
                 (Job::MappingChosen(chosen), _) => self.mapping_chosen(chosen),
+                (Job::Interop(reply), _) => self.interop_reply(reply),
                 (Job::Exported(done), _) => {
                     self.choosing = false;
                     self.status = match done {
@@ -2839,6 +2847,18 @@ impl State {
         match &d.loaded.as_ref()?.entry.source {
             Source::File(p) => Some(p.to_string_lossy().into_owned()),
             Source::Sample(n) => Some(format!("sample:{n}")),
+        }
+    }
+
+    /// The sender the threads' work comes back on.
+    pub(crate) fn job_sender(&self) -> Sender<Done> {
+        self.jobs.0.clone()
+    }
+
+    /// Each deck takes again what is kept of its track, as after an import.
+    pub(crate) fn restore_decks(&mut self) {
+        for d in 0..DECKS {
+            self.restore(d);
         }
     }
 
@@ -5738,7 +5758,11 @@ impl State {
                     d.search_bluetooth();
                 }
             }
-            Target::MapImport => self.import_mapping(),
+            Target::MapImport => {
+                self.app_menu = false;
+                self.import_mapping();
+            }
+            Target::Interop(tap) => self.interop_tap(tap),
             Target::MapExport(n) => self.export_mapping(usize::from(n)),
             Target::MapDelete(n) => {
                 let Some(desk) = &self.desk else { return };
