@@ -137,7 +137,7 @@ fn may_be(h: &Hit, title: &str) -> bool {
 /// none such.
 pub(crate) fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
     let same = || {
-        let fits = |h: &&Hit| same_length(h, track.seconds) && may_be(h, &track.title);
+        let fits = |h: &&Hit| same_length(h, track.seconds) && may_be(h, &track.title) && crate::pick::made(h, track);
         found.iter().filter(fits).filter(|h| !another_take(h, &track.title))
     };
     same().find(|h| named(h, &track.title)).or_else(|| same().next())
@@ -153,7 +153,8 @@ pub(crate) fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
         (0, theirs) => theirs >= SHORTEST,
         (ours, theirs) => theirs * 3 >= ours * 2,
     };
-    let own = found.iter().filter(|h| named(h, &track.title) && !another_take(h, &track.title)).filter(whole);
+    let own = found.iter().filter(|h| named(h, &track.title) && !another_take(h, &track.title));
+    let own = own.filter(|h| crate::pick::made(h, track)).filter(whole);
     own.min_by_key(|h| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 })
 }
 
@@ -216,8 +217,8 @@ pub fn matched(
     other: &(dyn Fn(&str) -> Vec<Hit> + Sync),
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
-    // Matches remembered before cuts and other takes were refused are under another name, and are left behind.
-    let known = cache.join(format!("{}-{}.match.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
+    // Matches remembered before the artist was checked are under another name, and are left behind.
+    let known = cache.join(format!("{}-{}.pick.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
     let video = match std::fs::read_to_string(&known) {
         Ok(video) => video,
         Err(_) => {
@@ -238,18 +239,29 @@ pub fn matched(
                 let songs = scope.spawn(|| other(&both));
                 (ask(&both), songs.join().unwrap_or_default())
             });
-            let best = closest(&first, hit)
-                .or_else(|| closest(&songs, hit))
-                .map(|h| h.id.clone())
-                .or_else(|| closest(&ask(&hit.title), hit).map(|h| h.id.clone()))
-                .or_else(|| nearest(&songs, hit).or_else(|| nearest(&first, hit)).map(|h| h.id.clone()));
+            let alone;
+            let mut picks = crate::pick::ranked(&songs, &first, hit);
+            if picks.is_empty() {
+                alone = ask(&hit.title);
+                picks = crate::pick::ranked(&[], &alone, hit);
+            }
+            let best = picks.first().map(|p| p.hit.id.clone());
             let took = began.elapsed().as_millis();
             let Some(best) = best else {
                 // Named, so that a song no search finds can be looked into.
-                crate::log::note(&format!("{service} {}: no video found for \"{both}\" in {took} ms", hit.id));
+                crate::log::note(&format!(
+                    "{service} {}: nothing by the artist that runs as long for \"{both}\" in {took} ms; asking other sources",
+                    hit.id
+                ));
                 return Err(failed);
             };
-            crate::log::note(&format!("{service} {}: matched in {took} ms", hit.id));
+            let told = |p: Option<&crate::pick::Pick<'_>>| p.map_or_else(|| "none".into(), |p| p.told(hit));
+            crate::log::note(&format!(
+                "{service} {}: matched in {took} ms -> {}; runner-up {}",
+                hit.id,
+                told(picks.first()),
+                told(picks.get(1))
+            ));
             let _ = std::fs::create_dir_all(cache);
             let _ = std::fs::write(&known, &best);
             best
