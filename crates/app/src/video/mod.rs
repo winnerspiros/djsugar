@@ -1,0 +1,876 @@
+//! Music videos in the player's pictures' place, for the song playing and those either side (only they are kept):
+//! a small picture first to start at once, a sharper one after, decoded by the device's video hardware where it
+//! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
+
+pub mod sync;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use sugar_ui::{Painter, VideoFrame};
+
+pub use sync::Map;
+
+/// How long a change of song takes to fade from one video to the next.
+const BLEND: f32 = 0.9;
+/// Lines of picture fetched first, to start at once, and then to keep.
+pub const QUICK: u32 = 360;
+pub const SHARP: u32 = 720;
+/// Endings of video files that may lie beside a song of the same name, to be shown with it.
+const BESIDE: [&str; 5] = ["mp4", "webm", "mkv", "mov", "m4v"];
+
+/// What is asked for a song's video: its YouTube ID when known, else words to find it by; the folder it goes in;
+/// how many lines of picture; and whether the onsets of its own sound are wanted, to match another's with.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub id: Option<String>,
+    pub words: String,
+    pub dir: PathBuf,
+    pub lines: u32,
+    pub sound: bool,
+}
+
+/// A song's video as it came: its file, the YouTube video it is, how long it runs, the parts of it marked as not
+/// the music, and the onsets of its own sound when they were asked for.
+#[derive(Clone, Debug, Default)]
+pub struct Got {
+    pub file: PathBuf,
+    pub id: String,
+    pub secs: Option<f64>,
+    pub marked: Vec<(f64, f64)>,
+    pub onsets: Option<Vec<f32>>,
+}
+
+pub type Fetch = Arc<dyn Fn(&Ask) -> Option<Got> + Send + Sync>;
+
+/// A song as the videos know it: what it is kept under (its file), its YouTube ID when its sound is that video's
+/// own, and words to find a video by otherwise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Song {
+    pub key: String,
+    pub id: Option<String>,
+    pub words: String,
+}
+
+/// Where the deck playing a song is: seconds heard, whether it moves, and how long the song is.
+pub type Clock = (f64, bool, f64);
+
+/// A song's video while it is wanted.
+#[derive(Debug, Default)]
+struct Kept {
+    key: String,
+    got: Option<Got>,
+    /// The sound is the video's own: a video beside the song's file, or the YouTube video it came from.
+    own: bool,
+    coming: Option<Receiver<Option<Got>>>,
+    /// The sharper picture, asked for or there.
+    sharp: bool,
+    sharpening: Option<Receiver<Option<Got>>>,
+    /// Decided: the map, or none when the song and video could not be matched.
+    map: Option<Option<Map>>,
+    mapping: Option<Receiver<Option<Map>>>,
+}
+
+impl Kept {
+    fn busy(&self) -> bool {
+        self.coming.is_some() || self.sharpening.is_some()
+    }
+
+    /// The video and its map, once both are there and sure.
+    fn ready(&self) -> Option<(&Got, &Map)> {
+        Some((self.got.as_ref()?, self.map.as_ref()?.as_ref()?))
+    }
+}
+
+pub struct Videos {
+    dir: PathBuf,
+    fetch: Fetch,
+    kept: Vec<Kept>,
+    decoders: [Decoder; 2],
+    /// The song each decoder shows.
+    shown: [Option<String>; 2],
+    /// How fast each decoder's song is heard to move, from where it was last seen and when.
+    pace: [(f64, Instant, f64); 2],
+    /// The decoder of the song playing, and when it took over from the other.
+    front: usize,
+    since: Option<Instant>,
+}
+
+impl std::fmt::Debug for Videos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Videos").field("dir", &self.dir).field("shown", &self.shown).finish_non_exhaustive()
+    }
+}
+
+impl Videos {
+    /// Videos kept in `dir`; any left from an earlier run are deleted.
+    pub fn new(dir: PathBuf, fetch: Fetch) -> Self {
+        let _ = std::fs::remove_dir_all(&dir);
+        Self {
+            dir,
+            fetch,
+            kept: Vec::new(),
+            decoders: [Decoder::new(), Decoder::new()],
+            shown: [None, None],
+            pace: [(0.0, Instant::now(), 1.0); 2],
+            front: 0,
+            since: None,
+        }
+    }
+
+    /// Stops decoding and deletes every video fetched, as when they are turned off.
+    pub fn clear(&mut self) {
+        for d in &mut self.decoders {
+            d.open(None);
+        }
+        self.shown = [None, None];
+        self.kept.clear();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+
+    /// Deletes a video file, if it is one fetched here: a song's own beside it is the user's.
+    fn drop_file(&self, f: &Path) {
+        if f.starts_with(&self.dir) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    /// Keeps the videos of `songs` (the one playing first) coming and the rest deleted, matches each to its song,
+    /// moves to the playing song's once there and sure, and hands the newest frames to the painter. `clock` and
+    /// `onsets` say where the deck of a song kept under a key is and what its sound's onsets are.
+    pub fn step(
+        &mut self,
+        painter: &mut Painter,
+        songs: &[Song],
+        clock: impl Fn(&str) -> Option<Clock>,
+        onsets: impl Fn(&str) -> Option<Vec<f32>>,
+    ) {
+        self.collect();
+        // Gone from either side of the song playing: deleted, unless one of the decoders still shows it.
+        let gone: Vec<usize> = (0..self.kept.len())
+            .filter(|&n| {
+                let k = &self.kept[n];
+                !k.busy() && !songs.iter().any(|s| s.key == k.key) && !self.shown.iter().flatten().any(|s| *s == k.key)
+            })
+            .collect();
+        for n in gone.into_iter().rev() {
+            let k = self.kept.remove(n);
+            if let Some(g) = &k.got {
+                self.drop_file(&g.file);
+            }
+        }
+        self.ask(songs);
+        self.match_up(songs, &clock, onsets);
+        self.show(painter, songs);
+        for n in 0..2 {
+            let Some(key) = self.shown[n].clone() else { continue };
+            let map = self.kept.iter().find(|k| k.key == key).and_then(|k| k.ready()).map(|(_, m)| m.clone());
+            let (Some((heard, moving, _)), Some(map)) = (clock(&key), map) else {
+                self.decoders[n].time((0.0, false, 1.0));
+                continue;
+            };
+            // How fast the song is heard, from how far it moved since last seen: a deck sped up or slowed
+            // takes its video with it. A jump is no pace, and is left to the decoder to seek.
+            let (was, when, pace) = self.pace[n];
+            let dt = when.elapsed().as_secs_f64();
+            let mut pace = pace;
+            if moving && dt > 0.05 {
+                let seen = (heard - was) / dt;
+                if (0.25..4.0).contains(&seen) {
+                    pace += (seen - pace) * 0.3;
+                }
+            }
+            if !moving || dt > 0.05 {
+                self.pace[n] = (heard, Instant::now(), pace);
+            }
+            let rounded = (pace * 50.0).round() / 50.0;
+            self.decoders[n].time((map.to_video(heard), moving, rounded * map.rate()));
+            if let Some(f) = self.decoders[n].take() {
+                let old = painter.videos[n].replace(f);
+                self.decoders[n].spare(old);
+            }
+        }
+        // Faded out, the old video stops.
+        if self.blend() >= 1.0 && self.shown[1 - self.front].is_some() {
+            self.decoders[1 - self.front].open(None);
+            self.shown[1 - self.front] = None;
+            painter.videos[1 - self.front] = None;
+        }
+    }
+
+    fn collect(&mut self) {
+        for k in &mut self.kept {
+            if let Some(got) = k.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                k.coming = None;
+                if got.is_none() {
+                    // None found: decided at once, so the song shows its pictures.
+                    k.map = Some(None);
+                }
+                k.got = got;
+            }
+            if let Some(got) = k.sharpening.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                k.sharpening = None;
+                if let (Some(new), Some(old)) = (got, k.got.as_mut()) {
+                    let was = std::mem::replace(&mut old.file, new.file);
+                    if was.starts_with(&self.dir) && was != old.file {
+                        let _ = std::fs::remove_file(was);
+                    }
+                    for (n, s) in self.shown.iter().enumerate() {
+                        if s.as_deref() == Some(&k.key) {
+                            self.decoders[n].open(Some(old.file.clone()));
+                        }
+                    }
+                }
+            }
+            if let Some(map) = k.mapping.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                k.mapping = None;
+                if map.is_none() {
+                    crate::log::note(&format!("video for {}: no sure match with the song, not shown", k.key));
+                }
+                k.map = Some(map);
+            }
+        }
+    }
+
+    /// One video comes at a time, the playing song's first; with each there, the playing song's is sharpened.
+    fn ask(&mut self, songs: &[Song]) {
+        if self.kept.iter().any(Kept::busy) {
+            return;
+        }
+        if let Some(s) = songs.iter().find(|s| !self.kept.iter().any(|k| k.key == s.key)) {
+            let beside = beside(Path::new(&s.key));
+            let ask = Ask {
+                id: s.id.clone(),
+                words: s.words.clone(),
+                dir: self.dir.clone(),
+                lines: QUICK,
+                sound: s.id.is_none(),
+            };
+            let (tx, rx) = channel();
+            let fetch = self.fetch.clone();
+            let own = beside.is_some() || s.id.is_some();
+            std::thread::spawn(move || {
+                let got = match beside {
+                    Some(file) => Some(Got { secs: length(&file), file, ..Got::default() }),
+                    None => fetch(&ask),
+                };
+                let _ = tx.send(got);
+            });
+            self.kept.push(Kept {
+                key: s.key.clone(),
+                own,
+                coming: Some(rx),
+                sharp: own && s.id.is_none(),
+                ..Kept::default()
+            });
+            return;
+        }
+        let Some(now) = songs.first() else { return };
+        let Some(k) = self.kept.iter_mut().find(|k| k.key == now.key && !k.sharp && k.got.is_some()) else { return };
+        k.sharp = true;
+        let Some(got) = &k.got else { return };
+        let ask =
+            Ask { id: Some(got.id.clone()), words: String::new(), dir: self.dir.clone(), lines: SHARP, sound: false };
+        let (tx, rx) = channel();
+        let fetch = self.fetch.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch(&ask));
+        });
+        k.sharpening = Some(rx);
+    }
+
+    /// Finds each video's map to its song: at once when the sound is the video's own, else by matching their
+    /// onsets off the screen's thread once the song is on a deck.
+    fn match_up(
+        &mut self,
+        songs: &[Song],
+        clock: impl Fn(&str) -> Option<Clock>,
+        onsets: impl Fn(&str) -> Option<Vec<f32>>,
+    ) {
+        for k in &mut self.kept {
+            let Some(got) = &k.got else { continue };
+            if k.map.is_some() || k.mapping.is_some() {
+                continue;
+            }
+            if !songs.iter().any(|s| s.key == k.key) {
+                continue;
+            }
+            if k.own {
+                // Known once the song is on a deck, and its length with it.
+                if let Some((.., secs)) = clock(&k.key) {
+                    k.map = Some(Some(sync::same_video(secs, got.secs, &got.marked)));
+                }
+                continue;
+            }
+            let Some(video) = got.onsets.clone() else {
+                k.map = Some(None);
+                continue;
+            };
+            let Some(heard) = onsets(&k.key) else { continue };
+            let marked = got.marked.clone();
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(sync::matched(&heard, &video, &marked));
+            });
+            k.mapping = Some(rx);
+        }
+    }
+
+    /// The song playing takes the other decoder once its video is there and sure, and fades in over the last;
+    /// a song with no sure video sends the last away, so no other song's video plays over it.
+    fn show(&mut self, painter: &mut Painter, songs: &[Song]) {
+        let Some(now) = songs.first() else { return };
+        if self.shown[self.front].as_deref() == Some(&now.key) {
+            return;
+        }
+        match self.kept.iter().find(|k| k.key == now.key).and_then(Kept::ready) {
+            Some((got, _)) => {
+                let file = got.file.clone();
+                self.front = 1 - self.front;
+                self.decoders[self.front].open(Some(file));
+                self.shown[self.front] = Some(now.key.clone());
+                self.pace[self.front] = (0.0, Instant::now(), 1.0);
+                painter.videos[self.front] = None;
+                self.since = Some(Instant::now());
+            }
+            None if self.shown.iter().any(Option::is_some) => {
+                for d in &mut self.decoders {
+                    d.open(None);
+                }
+                self.shown = [None, None];
+                painter.videos = [None, None];
+            }
+            None => {}
+        }
+    }
+
+    /// How far the song playing's video has faded in over the last.
+    pub fn blend(&self) -> f32 {
+        self.since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / BLEND).min(1.0))
+    }
+
+    /// The decoders to draw, back to front, each with how much it shows; none while no video is there.
+    pub fn layers(&self, painter: &Painter) -> Vec<(usize, f32)> {
+        let k = self.blend();
+        let k = k * k * (3.0 - 2.0 * k);
+        let back = 1 - self.front;
+        let mut v = Vec::new();
+        if self.shown[back].is_some() && painter.videos[back].is_some() && k < 1.0 {
+            v.push((back, 1.0));
+        }
+        if self.shown[self.front].is_some() && painter.videos[self.front].is_some() {
+            v.push((self.front, k));
+        }
+        v
+    }
+
+    /// Whether a frame of video is being moved on, so the screen should be drawn as fast as frames come.
+    pub fn moving(&self) -> bool {
+        self.shown.iter().any(Option::is_some) && (self.decoders.iter().any(Decoder::running) || self.blend() < 1.0)
+    }
+}
+
+/// Where music videos are kept while wanted.
+pub fn dir() -> PathBuf {
+    crate::store::dir().unwrap_or_else(std::env::temp_dir).join("video_cache")
+}
+
+/// A song's YouTube ID when its file is named by one, as songs fetched from there are.
+pub fn id_of(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    sugar_net::youtube::valid_id(stem).then(|| stem.to_owned())
+}
+
+/// A video lying beside a song's file under the same name: the song's own, shown with it.
+fn beside(song: &Path) -> Option<PathBuf> {
+    BESIDE.iter().map(|e| song.with_extension(e)).find(|p| p.is_file() && p != song)
+}
+
+/// What the screen and a decoder's thread share.
+#[derive(Default)]
+struct Shared {
+    file: Option<PathBuf>,
+    /// Bumped with each new file, so the thread drops the one it has.
+    round: u64,
+    /// Where in the video the song was when last told, when that was, whether it moves, and how fast.
+    clock: (f64, Option<Instant>, bool, f64),
+    frame: Option<VideoFrame>,
+    spare: Option<VideoFrame>,
+    running: bool,
+    quit: bool,
+}
+
+impl Shared {
+    fn now(&self) -> f64 {
+        let (at, when, moving, pace) = self.clock;
+        if moving { at + when.map_or(0.0, |t| t.elapsed().as_secs_f64()) * pace } else { at }
+    }
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared").field("file", &self.file).finish_non_exhaustive()
+    }
+}
+
+type Link = Arc<(Mutex<Shared>, Condvar)>;
+
+fn lock(l: &Link) -> std::sync::MutexGuard<'_, Shared> {
+    l.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the thread is to stop (a new file, or the app done with it), and the second of video wanted now.
+fn wanted(link: &Link, round: u64) -> (bool, f64) {
+    let s = lock(link);
+    (s.quit || s.round != round, s.now())
+}
+
+/// A frame decoded, handed to the screen in the memory of one it gave back.
+fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame)) {
+    let mut f = lock(link).spare.take().unwrap_or_default();
+    fill(&mut f);
+    f.fresh = true;
+    lock(link).frame = Some(f);
+}
+
+/// Off the song by more than this, behind or ahead, a decoder seeks rather than drops or holds frames.
+const JUMP: f64 = 0.15;
+/// So far ahead of its picture the song may get before a decoder seeks instead of decoding up to it.
+const CATCH: f64 = 1.0;
+/// Frames this late are dropped unseen.
+const LATE: f64 = 0.04;
+
+#[derive(Debug)]
+pub struct Decoder {
+    link: Link,
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        lock(&self.link).quit = true;
+        self.link.1.notify_all();
+    }
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        let link: Link = Arc::default();
+        let l = link.clone();
+        std::thread::spawn(move || run(&l));
+        Self { link }
+    }
+
+    pub fn open(&mut self, file: Option<PathBuf>) {
+        let mut s = lock(&self.link);
+        s.file = file;
+        s.round += 1;
+        s.frame = None;
+        drop(s);
+        self.link.1.notify_all();
+    }
+
+    /// Where in the video the song is now, whether it moves and how fast.
+    pub fn time(&mut self, (at, moving, pace): (f64, bool, f64)) {
+        let mut s = lock(&self.link);
+        // Told about the same as it already makes out, it is left to run on its own clock, so it does not stutter.
+        if (s.now() - at).abs() > 0.03 || s.clock.2 != moving || (s.clock.3 - pace).abs() > 1e-3 {
+            s.clock = (at, Some(Instant::now()), moving, pace);
+        }
+    }
+
+    pub fn take(&mut self) -> Option<VideoFrame> {
+        lock(&self.link).frame.take()
+    }
+
+    pub fn spare(&mut self, frame: Option<VideoFrame>) {
+        lock(&self.link).spare = frame;
+    }
+
+    pub fn running(&self) -> bool {
+        let s = lock(&self.link);
+        s.running && s.clock.2
+    }
+}
+
+/// Waits for a file, decodes it, and starts over with each new one.
+fn run(link: &Link) {
+    loop {
+        let (file, round) = {
+            let mut s = lock(link);
+            while !s.quit && s.file.is_none() {
+                s = link.1.wait(s).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if s.quit {
+                return;
+            }
+            (s.file.clone().unwrap_or_default(), s.round)
+        };
+        if let Err(why) = play(link, &file, round) {
+            crate::log::note(&format!("video {}: {why}", file.display()));
+            // A file that will not play is not tried again until another is given.
+            let mut s = lock(link);
+            while !s.quit && s.round == round {
+                s = link.1.wait(s).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        lock(link).running = false;
+    }
+}
+
+/// Holds a frame due at `pts` until the song gets there; false when the thread is to stop or seek instead.
+fn wait_for(link: &Link, round: u64, pts: f64, last: f64) -> bool {
+    loop {
+        let (stop, now) = wanted(link, round);
+        if stop || now < last - JUMP {
+            return false;
+        }
+        if now >= pts - 0.004 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f64((pts - now).clamp(0.002, 0.02)));
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use droid::length;
+#[cfg(target_os = "android")]
+use droid::play;
+
+#[cfg(not(target_os = "android"))]
+pub use desk::length;
+#[cfg(not(target_os = "android"))]
+use desk::play;
+
+/// Whether this device can show videos at all: phones always, computers with FFmpeg to decode them.
+pub fn possible() -> bool {
+    #[cfg(target_os = "android")]
+    return true;
+    #[cfg(not(target_os = "android"))]
+    desk::found()
+}
+
+/// Off a phone the video is decoded by FFmpeg, run beside the app (with the graphics card's help when it
+/// offers it), its frames read raw in the phones' own layout; without it the player shows its pictures.
+#[cfg(not(target_os = "android"))]
+mod desk {
+    use std::io::Read;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    use super::{CATCH, JUMP, LATE, Link, hand, lock, wait_for, wanted};
+
+    pub fn found() -> bool {
+        static FOUND: OnceLock<bool> = OnceLock::new();
+        *FOUND.get_or_init(|| {
+            Command::new("ffmpeg")
+                .arg("-version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
+    /// A video's width, height, frames a second and length, as FFprobe reads them.
+    fn probe(file: &Path) -> Option<(u32, u32, f64, Option<f64>)> {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate"])
+            .args(["-show_entries", "format=duration", "-of", "default=noprint_wrappers=1"])
+            .arg(file)
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('='));
+        let rate = get("avg_frame_rate")?.split_once('/').and_then(|(a, b)| {
+            let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+            (a > 0.0 && b > 0.0).then_some(a / b)
+        });
+        Some((
+            get("width")?.parse().ok()?,
+            get("height")?.parse().ok()?,
+            rate.unwrap_or(30.0),
+            get("duration")?.parse().ok(),
+        ))
+    }
+
+    pub fn length(file: &Path) -> Option<f64> {
+        probe(file)?.3
+    }
+
+    pub fn play(link: &Link, file: &Path, round: u64) -> Result<(), String> {
+        let (w, h, fps, _) = probe(file).ok_or("not a video FFprobe reads")?;
+        let (w, h) = (w & !1, h & !1);
+        if w < 2 || h < 2 {
+            return Err("no picture".into());
+        }
+        let size = (w * h + w * h / 2) as usize;
+        let mut raw = vec![0u8; size];
+        lock(link).running = true;
+        let mut last = f64::NEG_INFINITY;
+        loop {
+            let (stop, target) = wanted(link, round);
+            if stop {
+                return Ok(());
+            }
+            let start = target.max(0.0);
+            let mut child = Command::new("ffmpeg")
+                .args(["-v", "error", "-hwaccel", "auto", "-ss", &format!("{start:.3}"), "-i"])
+                .arg(file)
+                .args(["-an", "-sn", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "nv12", "-f", "rawvideo", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let mut out = child.stdout.take().ok_or("no output")?;
+            let mut n = 0u64;
+            loop {
+                if out.read_exact(&mut raw).is_err() {
+                    // Past its end: the last frame stays until the song jumps back or the thread is let go.
+                    let held = if last.is_finite() { last } else { start };
+                    while let (false, now) = wanted(link, round) {
+                        if now < held - JUMP {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    break;
+                }
+                let pts = start + n as f64 / fps;
+                n += 1;
+                let (stop, now) = wanted(link, round);
+                if stop || now < last - JUMP || now > pts + CATCH {
+                    break;
+                }
+                if pts < now - LATE {
+                    last = pts;
+                    continue;
+                }
+                if !wait_for(link, round, pts, last) {
+                    break;
+                }
+                last = pts;
+                hand(link, |f| {
+                    f.width = w;
+                    f.height = h;
+                    f.luma_stride = w;
+                    f.luma.clear();
+                    f.luma.extend_from_slice(&raw[..(w * h) as usize]);
+                    f.chroma_stride = w;
+                    f.chroma.clear();
+                    f.chroma.extend_from_slice(&raw[(w * h) as usize..]);
+                });
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            last = f64::NEG_INFINITY;
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, reason = "the phone's media extractor is a C API; each pointer is owned and freed once")]
+mod droid {
+    use std::path::Path;
+    use std::ptr::NonNull;
+    use std::time::Duration;
+
+    use ndk::media::image_reader::{AcquireResult, ImageFormat, ImageReader};
+    use ndk::media::media_codec::{
+        DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
+    };
+    use ndk::media::media_format::MediaFormat;
+
+    use super::{CATCH, JUMP, LATE, Link, hand, lock, wait_for, wanted};
+
+    /// The track of video in a file, read sample by sample.
+    struct Extractor(NonNull<ndk_sys::AMediaExtractor>, std::fs::File);
+
+    impl Drop for Extractor {
+        fn drop(&mut self) {
+            // SAFETY: made by AMediaExtractor_new and deleted once, here.
+            unsafe { ndk_sys::AMediaExtractor_delete(self.0.as_ptr()) };
+        }
+    }
+
+    impl Extractor {
+        fn open(file: &Path) -> Result<(Self, MediaFormat, String), String> {
+            use std::os::fd::AsRawFd;
+            let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
+            let len = f.metadata().map_err(|e| e.to_string())?.len();
+            // SAFETY: a new extractor, owned by the value returned.
+            let ptr = NonNull::new(unsafe { ndk_sys::AMediaExtractor_new() }).ok_or("no extractor")?;
+            let x = Self(ptr, f);
+            // SAFETY: the file is open for as long as the extractor, which keeps it.
+            let ok = unsafe { ndk_sys::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), x.1.as_raw_fd(), 0, len as i64) };
+            if ok.0 != 0 {
+                return Err(format!("not readable ({})", ok.0));
+            }
+            // SAFETY: the extractor is valid; each format asked for is ours to delete, which MediaFormat does.
+            let count = unsafe { ndk_sys::AMediaExtractor_getTrackCount(ptr.as_ptr()) };
+            for t in 0..count {
+                let fmt = NonNull::new(unsafe { ndk_sys::AMediaExtractor_getTrackFormat(ptr.as_ptr(), t) });
+                let Some(fmt) = fmt else { continue };
+                // SAFETY: a format just made for us.
+                let mut fmt = unsafe { MediaFormat::from_ptr(fmt) };
+                if let Some(mime) = fmt.str("mime").filter(|m| m.starts_with("video/")).map(str::to_owned) {
+                    // SAFETY: a track the extractor has.
+                    unsafe { ndk_sys::AMediaExtractor_selectTrack(ptr.as_ptr(), t) };
+                    return Ok((x, fmt, mime));
+                }
+            }
+            Err("no video in it".into())
+        }
+
+        fn seek(&self, secs: f64) {
+            // SAFETY: the extractor is valid.
+            unsafe {
+                ndk_sys::AMediaExtractor_seekTo(
+                    self.0.as_ptr(),
+                    (secs.max(0.0) * 1e6) as i64,
+                    ndk_sys::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC,
+                );
+            }
+        }
+    }
+
+    /// How long the video in a file runs.
+    pub fn length(file: &Path) -> Option<f64> {
+        let (_, format, _) = Extractor::open(file).ok()?;
+        format.i64("durationUs").map(|us| us as f64 / 1e6)
+    }
+
+    pub fn play(link: &Link, file: &Path, round: u64) -> Result<(), String> {
+        let (x, format, mime) = Extractor::open(file)?;
+        let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
+        let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
+        let reader = ImageReader::new(w, h, ImageFormat::YUV_420_888, 3).map_err(|e| e.to_string())?;
+        let window = reader.window().map_err(|e| e.to_string())?;
+        codec.configure(&format, Some(&window), MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
+        codec.start().map_err(|e| e.to_string())?;
+        lock(link).running = true;
+        let mut last = f64::NEG_INFINITY;
+        let mut ended = false;
+        x.seek(wanted(link, round).1);
+        loop {
+            let (stop, target) = wanted(link, round);
+            if stop {
+                break;
+            }
+            // Far from the deck, behind or ahead: back to the key frame before it, and on from there unseen.
+            if target < last - JUMP || target > last + CATCH {
+                x.seek(target);
+                codec.flush().map_err(|e| e.to_string())?;
+                last = target - 0.001;
+                ended = false;
+            }
+            while !ended {
+                match codec.dequeue_input_buffer(Duration::ZERO) {
+                    Ok(DequeuedInputBufferResult::Buffer(mut b)) => {
+                        let room = b.buffer_mut();
+                        // SAFETY: the extractor writes at most `room.len()` bytes into it.
+                        let n = unsafe {
+                            ndk_sys::AMediaExtractor_readSampleData(x.0.as_ptr(), room.as_mut_ptr().cast(), room.len())
+                        };
+                        // SAFETY: the extractor is valid.
+                        let pts = unsafe { ndk_sys::AMediaExtractor_getSampleTime(x.0.as_ptr()) };
+                        if n < 0 {
+                            ended = true;
+                            let flag = ndk_sys::AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
+                            codec.queue_input_buffer(b, 0, 0, 0, flag).map_err(|e| e.to_string())?;
+                        } else {
+                            codec
+                                .queue_input_buffer(b, 0, n as usize, pts.max(0) as u64, 0)
+                                .map_err(|e| e.to_string())?;
+                            // SAFETY: the extractor is valid.
+                            unsafe { ndk_sys::AMediaExtractor_advance(x.0.as_ptr()) };
+                        }
+                    }
+                    Ok(DequeuedInputBufferResult::TryAgainLater) | Err(_) => break,
+                }
+            }
+            match codec.dequeue_output_buffer(Duration::from_millis(8)) {
+                Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
+                    let pts = b.info().presentation_time_us() as f64 / 1e6;
+                    // Behind the deck: dropped unseen, so a seek catches up at once.
+                    if pts < wanted(link, round).1 - LATE {
+                        last = pts;
+                        codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
+                        continue;
+                    }
+                    // Ahead: held until the song gets there, while still listening for a new file or a jump.
+                    if !wait_for(link, round, pts, last) {
+                        codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
+                        continue;
+                    }
+                    last = pts;
+                    codec.release_output_buffer(b, true).map_err(|e| e.to_string())?;
+                    copy(link, &reader);
+                }
+                Ok(_) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            if ended && last > 0.0 && wanted(link, round).1 > last + 0.5 {
+                // Past the end: the last frame stays until the deck jumps back.
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let _ = codec.stop();
+        Ok(())
+    }
+
+    /// The newest decoded frame, copied out for the UI, into last frame's memory when the UI has given it back.
+    fn copy(link: &Link, reader: &ImageReader) {
+        let mut tries = 0;
+        let image = loop {
+            match reader.acquire_latest_image() {
+                Ok(AcquireResult::Image(i)) => break i,
+                _ if tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                _ => return,
+            }
+        };
+        let (Ok(w), Ok(h)) = (image.width(), image.height()) else { return };
+        let (w, h) = (w as u32, h as u32);
+        let (Ok(luma), Ok(stride)) = (image.plane_data(0), image.plane_row_stride(0)) else { return };
+        let (Ok(u), Ok(v), Ok(step), Ok(row)) =
+            (image.plane_data(1), image.plane_data(2), image.plane_pixel_stride(1), image.plane_row_stride(1))
+        else {
+            return;
+        };
+        hand(link, |f| {
+            f.width = w;
+            f.height = h;
+            f.luma_stride = stride as u32;
+            f.luma.clear();
+            f.luma.extend_from_slice(luma);
+            // The two colour planes: side by side already in most phones' frames, else laid side by side here.
+            let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
+            f.chroma.clear();
+            if step == 2 && v.as_ptr() as usize == u.as_ptr() as usize + 1 {
+                f.chroma_stride = row as u32;
+                f.chroma.extend_from_slice(u);
+                // The last row may stop short of its stride; written whole, it reads from inside the buffer.
+                f.chroma.resize((row as usize * (ch - 1) + cw * 2).max(f.chroma.len()), 128);
+            } else {
+                f.chroma_stride = (cw * 2) as u32;
+                f.chroma.reserve(cw * 2 * ch);
+                let step = step.max(1) as usize;
+                for y in 0..ch {
+                    for x in 0..cw {
+                        let i = y * row as usize + x * step;
+                        f.chroma.push(u.get(i).copied().unwrap_or(128));
+                        f.chroma.push(v.get(i).copied().unwrap_or(128));
+                    }
+                }
+            }
+        });
+    }
+}

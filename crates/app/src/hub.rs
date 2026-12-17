@@ -1136,6 +1136,54 @@ impl Hub {
             let _ = tx.send(Reply::Suggested(key, sv, hits));
         });
     }
+    /// Fetches a song's music video into a folder: by its YouTube ID, or the first video found for its words;
+    /// with what SponsorBlock's viewers marked in it, and, asked for, the onsets of its own sound to match the
+    /// song with (its sound is fetched, read and deleted again).
+    pub fn video_fetcher(&self) -> crate::video::Fetch {
+        let c = self.clients.clone();
+        Arc::new(move |ask: &crate::video::Ask| {
+            let id = match &ask.id {
+                Some(id) => id.clone(),
+                None => {
+                    let words = format!("{} official music video", ask.words);
+                    c.youtube.search(&words, None).ok()?.hits.into_iter().next()?.id
+                }
+            };
+            c.youtube.sign(&c.ytmusic.cookies());
+            let marked = std::thread::spawn({
+                let id = id.clone();
+                move || sugar_net::sponsorblock::segments(&id).unwrap_or_default()
+            });
+            let file = match c.youtube.fetch_video(&id, ask.lines, &ask.dir, &|_, _| true) {
+                Ok(f) => f,
+                Err(e) => {
+                    crate::log::note(&format!("video {id}: {e}"));
+                    return None;
+                }
+            };
+            let onsets = ask.sound.then(|| {
+                let dir = ask.dir.join("sound");
+                let heard = c.youtube.fetch(&id, &dir, &|_, _| true).ok().and_then(|f| {
+                    let t = sugar_decode::file(&f).ok();
+                    let _ = std::fs::remove_dir_all(&dir);
+                    t
+                });
+                heard.map(|t| {
+                    let per = crate::state::DETAIL_FRAMES as f64 / f64::from(t.rate.max(1));
+                    crate::video::sync::onsets(&crate::state::bands(&t, crate::state::DETAIL_FRAMES), per)
+                })
+            });
+            let secs = crate::video::length(&file);
+            Some(crate::video::Got {
+                file,
+                id,
+                secs,
+                marked: marked.join().unwrap_or_default(),
+                onsets: onsets.flatten(),
+            })
+        })
+    }
+
     /// What searches a service for the player, on whichever thread asks.
     pub fn searcher(&self) -> Search {
         let c = self.clients.clone();

@@ -60,6 +60,12 @@ pub struct Renderer<'w> {
     pics: wgpu::Buffer,
     atlas: wgpu::Texture,
     pictures: wgpu::Texture,
+    /// What the shapes are drawn with, kept to bind afresh when the videos' planes grow.
+    layout: wgpu::BindGroupLayout,
+    views: [wgpu::TextureView; 2],
+    /// The videos' brightness and colour planes, a layer for each of the two that can be shown at once, and the
+    /// size they hold; a pixel each until a video is shown.
+    video: (wgpu::Texture, wgpu::Texture, u32, u32),
     glass: Glass,
     fresh: bool,
     /// Whether what is drawn on can be looked at too, so that glass needs no picture of its own.
@@ -201,6 +207,8 @@ impl<'w> Renderer<'w> {
                     },
                     count: None,
                 },
+                plane_entry(3),
+                plane_entry(4),
             ],
         });
         let side = (SIDE * CELL) as u32;
@@ -228,15 +236,9 @@ impl<'w> Renderer<'w> {
             texture_binding_view_dimension: None,
         });
         let atlas_view = atlas.create_view(&Default::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: viewport.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&pictures_view) },
-            ],
-        });
+        let video = planes(&device, 1, 1);
+        let views = [atlas_view, pictures_view];
+        let bind_group = bind(&device, &layout, &viewport, &views, &video);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layout)],
@@ -309,6 +311,9 @@ impl<'w> Renderer<'w> {
             pics,
             atlas,
             pictures,
+            layout,
+            views,
+            video,
             glass,
             fresh: true,
             seen,
@@ -333,6 +338,32 @@ impl<'w> Renderer<'w> {
         };
         r.write_viewport();
         Ok(r)
+    }
+
+    /// Copies in the frames of video new since the last, first making the planes larger when one would not fit.
+    fn upload_videos(&mut self, painter: &mut Painter) {
+        let (w, h) = painter.videos.iter().flatten().fold((0, 0), |(w, h), f| (w.max(f.width), h.max(f.height)));
+        if w > self.video.2 || h > self.video.3 {
+            self.video = planes(&self.device, w.next_multiple_of(64), h.next_multiple_of(64));
+            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.video);
+            painter.videos.iter_mut().flatten().for_each(|f| f.fresh = true);
+        }
+        for (layer, f) in painter.videos.iter_mut().enumerate() {
+            let Some(f) = f.as_mut().filter(|f| f.fresh) else { continue };
+            f.fresh = false;
+            let at = wgpu::Origin3d { x: 0, y: 0, z: layer as u32 };
+            for (texture, bytes, stride, size) in [
+                (&self.video.0, &f.luma, f.luma_stride, (f.width, f.height)),
+                (&self.video.1, &f.chroma, f.chroma_stride, (f.width.div_ceil(2), f.height.div_ceil(2))),
+            ] {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: at, aspect: wgpu::TextureAspect::All },
+                    bytes,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+                    wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                );
+            }
+        }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -499,6 +530,7 @@ impl<'w> Renderer<'w> {
         clear: u32,
     ) {
         let fresh = std::mem::take(&mut self.fresh);
+        self.upload_videos(painter);
         painter.pictures.pending(fresh, |[x, y, width, height], pixels| {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -710,6 +742,61 @@ fn block_on<F: Future>(f: F) -> F::Output {
         }
         std::thread::park();
     }
+}
+
+/// A videos' plane in the shapes' bindings: one layer for each video.
+fn plane_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// The brightness plane `w` by `h` and the colour plane at half that, two layers each.
+fn planes(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::Texture, u32, u32) {
+    let make = |w: u32, h: u32, format| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 2 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    (make(w, h, wgpu::TextureFormat::R8Unorm), make(w.div_ceil(2), h.div_ceil(2), wgpu::TextureFormat::Rg8Unorm), w, h)
+}
+
+fn bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    viewport: &wgpu::Buffer,
+    [atlas, pictures]: &[wgpu::TextureView; 2],
+    video: &(wgpu::Texture, wgpu::Texture, u32, u32),
+) -> wgpu::BindGroup {
+    let array =
+        wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() };
+    let (luma, chroma) = (video.0.create_view(&array), video.1.create_view(&array));
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: viewport.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(atlas) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(pictures) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&luma) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&chroma) },
+        ],
+    })
 }
 
 #[cfg(test)]
