@@ -1486,7 +1486,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>bpm_toggle_lock</key>
+                <key>bpmlock</key>
                 <description>shiftkeylock</description>
                 <status>0x94</status>
                 <midino>0x50</midino>
@@ -1496,7 +1496,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>bpm_toggle_lock</key>
+                <key>bpmlock</key>
                 <description>shiftkeylock</description>
                 <status>0x95</status>
                 <midino>0x50</midino>
@@ -1506,7 +1506,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>bpm_toggle_lock</key>
+                <key>bpmlock</key>
                 <description>shiftkeylock</description>
                 <status>0x96</status>
                 <midino>0x50</midino>
@@ -1516,7 +1516,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>bpm_toggle_lock</key>
+                <key>bpmlock</key>
                 <description>shiftkeylock</description>
                 <status>0x97</status>
                 <midino>0x50</midino>
@@ -2606,7 +2606,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_4_toggle</key>
+                <key>beatlooproll_4_activate</key>
                 <description>shiftpadlooproll1</description>
                 <status>0x90</status>
                 <midino>0x48</midino>
@@ -2616,7 +2616,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_4_toggle</key>
+                <key>beatlooproll_4_activate</key>
                 <description>shiftpadlooproll1</description>
                 <status>0x91</status>
                 <midino>0x48</midino>
@@ -2626,7 +2626,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_4_toggle</key>
+                <key>beatlooproll_4_activate</key>
                 <description>shiftpadlooproll1</description>
                 <status>0x92</status>
                 <midino>0x48</midino>
@@ -2636,7 +2636,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_4_toggle</key>
+                <key>beatlooproll_4_activate</key>
                 <description>shiftpadlooproll1</description>
                 <status>0x93</status>
                 <midino>0x48</midino>
@@ -2646,7 +2646,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_2_toggle</key>
+                <key>beatlooproll_2_activate</key>
                 <description>shiftpadlooproll2</description>
                 <status>0x90</status>
                 <midino>0x49</midino>
@@ -2656,7 +2656,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_2_toggle</key>
+                <key>beatlooproll_2_activate</key>
                 <description>shiftpadlooproll2</description>
                 <status>0x91</status>
                 <midino>0x49</midino>
@@ -2666,7 +2666,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_2_toggle</key>
+                <key>beatlooproll_2_activate</key>
                 <description>shiftpadlooproll2</description>
                 <status>0x92</status>
                 <midino>0x49</midino>
@@ -2676,7 +2676,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_2_toggle</key>
+                <key>beatlooproll_2_activate</key>
                 <description>shiftpadlooproll2</description>
                 <status>0x93</status>
                 <midino>0x49</midino>
@@ -2686,7 +2686,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_1_toggle</key>
+                <key>beatlooproll_1_activate</key>
                 <description>shiftpadlooproll3</description>
                 <status>0x90</status>
                 <midino>0x4A</midino>
@@ -2696,7 +2696,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_1_toggle</key>
+                <key>beatlooproll_1_activate</key>
                 <description>shiftpadlooproll3</description>
                 <status>0x91</status>
                 <midino>0x4A</midino>
@@ -2706,7 +2706,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_1_toggle</key>
+                <key>beatlooproll_1_activate</key>
                 <description>shiftpadlooproll3</description>
                 <status>0x92</status>
                 <midino>0x4A</midino>
@@ -2716,7 +2716,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_1_toggle</key>
+                <key>beatlooproll_1_activate</key>
                 <description>shiftpadlooproll3</description>
                 <status>0x93</status>
                 <midino>0x4A</midino>
@@ -2726,7 +2726,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_0.5_toggle</key>
+                <key>beatlooproll_0.5_activate</key>
                 <description>shiftpadlooproll4</description>
                 <status>0x90</status>
                 <midino>0x4B</midino>
@@ -2736,7 +2736,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_0.5_toggle</key>
+                <key>beatlooproll_0.5_activate</key>
                 <description>shiftpadlooproll4</description>
                 <status>0x91</status>
                 <midino>0x4B</midino>
@@ -2746,7 +2746,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_0.5_toggle</key>
+                <key>beatlooproll_0.5_activate</key>
                 <description>shiftpadlooproll4</description>
                 <status>0x92</status>
                 <midino>0x4B</midino>
@@ -2756,7 +2756,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_0.5_toggle</key>
+                <key>beatlooproll_0.5_activate</key>
                 <description>shiftpadlooproll4</description>
                 <status>0x93</status>
                 <midino>0x4B</midino>
@@ -2766,7 +2766,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_0.25_toggle</key>
+                <key>beatlooproll_0.25_activate</key>
                 <description>shiftpadlooproll5</description>
                 <status>0x90</status>
                 <midino>0x4C</midino>
@@ -2776,7 +2776,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_0.25_toggle</key>
+                <key>beatlooproll_0.25_activate</key>
                 <description>shiftpadlooproll5</description>
                 <status>0x91</status>
                 <midino>0x4C</midino>
@@ -2786,7 +2786,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_0.25_toggle</key>
+                <key>beatlooproll_0.25_activate</key>
                 <description>shiftpadlooproll5</description>
                 <status>0x92</status>
                 <midino>0x4C</midino>
@@ -2796,7 +2796,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_0.25_toggle</key>
+                <key>beatlooproll_0.25_activate</key>
                 <description>shiftpadlooproll5</description>
                 <status>0x93</status>
                 <midino>0x4C</midino>
@@ -2806,7 +2806,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_0.125_toggle</key>
+                <key>beatlooproll_0.125_activate</key>
                 <description>shiftpadlooproll6</description>
                 <status>0x90</status>
                 <midino>0x4D</midino>
@@ -2816,7 +2816,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_0.125_toggle</key>
+                <key>beatlooproll_0.125_activate</key>
                 <description>shiftpadlooproll6</description>
                 <status>0x91</status>
                 <midino>0x4D</midino>
@@ -2826,7 +2826,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_0.125_toggle</key>
+                <key>beatlooproll_0.125_activate</key>
                 <description>shiftpadlooproll6</description>
                 <status>0x92</status>
                 <midino>0x4D</midino>
@@ -2836,7 +2836,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_0.125_toggle</key>
+                <key>beatlooproll_0.125_activate</key>
                 <description>shiftpadlooproll6</description>
                 <status>0x93</status>
                 <midino>0x4D</midino>
@@ -2846,7 +2846,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_0.0625_toggle</key>
+                <key>beatlooproll_0.0625_activate</key>
                 <description>shiftpadlooproll7</description>
                 <status>0x90</status>
                 <midino>0x4E</midino>
@@ -2856,7 +2856,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_0.0625_toggle</key>
+                <key>beatlooproll_0.0625_activate</key>
                 <description>shiftpadlooproll7</description>
                 <status>0x91</status>
                 <midino>0x4E</midino>
@@ -2866,7 +2866,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_0.0625_toggle</key>
+                <key>beatlooproll_0.0625_activate</key>
                 <description>shiftpadlooproll7</description>
                 <status>0x92</status>
                 <midino>0x4E</midino>
@@ -2876,7 +2876,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_0.0625_toggle</key>
+                <key>beatlooproll_0.0625_activate</key>
                 <description>shiftpadlooproll7</description>
                 <status>0x93</status>
                 <midino>0x4E</midino>
@@ -2886,7 +2886,7 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatlooproll_0.003125_toggle</key>
+                <key>beatlooproll_0.03125_activate</key>
                 <description>shiftpadlooproll8</description>
                 <status>0x90</status>
                 <midino>0x4F</midino>
@@ -2896,7 +2896,7 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatlooproll_0.003125_toggle</key>
+                <key>beatlooproll_0.03125_activate</key>
                 <description>shiftpadlooproll8</description>
                 <status>0x91</status>
                 <midino>0x4F</midino>
@@ -2906,7 +2906,7 @@
             </control>
             <control>
                 <group>[Channel3]</group>
-                <key>beatlooproll_0.003125_toggle</key>
+                <key>beatlooproll_0.03125_activate</key>
                 <description>shiftpadlooproll8</description>
                 <status>0x92</status>
                 <midino>0x4F</midino>
@@ -2916,7 +2916,7 @@
             </control>
             <control>
                 <group>[Channel4]</group>
-                <key>beatlooproll_0.003125_toggle</key>
+                <key>beatlooproll_0.03125_activate</key>
                 <description>shiftpadlooproll8</description>
                 <status>0x93</status>
                 <midino>0x4F</midino>

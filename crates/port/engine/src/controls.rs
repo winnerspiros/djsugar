@@ -99,9 +99,11 @@ pub(crate) struct Hotcue {
     /// hotcue_N_goto: there, playing or not as before; hotcue_N_cueloop: a beat loop from the cue.
     pub(crate) goto: ControlHandle,
     pub(crate) cueloop: ControlHandle,
-    /// Presses of activate, goto_play, goto_stop, clear, set, goto and cueloop, so a press
-    /// shorter than a block still counts.
-    pub(crate) edges: [Edge; 7],
+    /// hotcue_N_gotoandloop: there and playing its loop (a beat loop for a plain cue).
+    pub(crate) goto_loop: ControlHandle,
+    /// Presses of activate, goto_play, goto_stop, clear, set, goto, cueloop and gotoandloop,
+    /// so a press shorter than a block still counts.
+    pub(crate) edges: [Edge; 8],
 }
 
 /// One stem's controls, `[ChannelN_StemM]`.
@@ -488,7 +490,8 @@ impl DeckControls {
                     alias(reg, g, &format!("hotcue_{n}_activateloop"), g, &format!("hotcue_{n}_cueloop"));
                     reg.push(g, &format!("hotcue_{n}_cueloop"))
                 },
-                edges: [Edge::default(); 7],
+                goto_loop: reg.push(g, &format!("hotcue_{n}_gotoandloop")),
+                edges: [Edge::default(); 8],
             })
             .collect();
         let mut rolls: Vec<_> = BEATLOOP_SIZES

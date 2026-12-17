@@ -419,7 +419,7 @@
 				<status>0x0</status>
 				<midino>0x0</midino>
 				<group>[Channel2]</group>
-				<key>cue_simple</key>
+				<key>cue_default</key>
 				<options>
 					<Normal/>
 				</options>
@@ -428,7 +428,7 @@
 				<status>0x0</status>
 				<midino>0x0</midino>
 				<group>[Channel1]</group>
-				<key>cue_simple</key>
+				<key>cue_default</key>
 				<options>
 					<Normal/>
 				</options>

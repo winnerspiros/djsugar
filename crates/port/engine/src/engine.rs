@@ -686,12 +686,13 @@ impl Deck {
             let store = edges[4].pressed(&hc.set);
             let goto = edges[5].pressed(&hc.goto);
             let cueloop = edges[6].pressed(&hc.cueloop);
+            let goto_loop = edges[7].pressed(&hc.goto_loop);
             // Storing over a cue is storing into an empty one.
             let (set, position) = (hc.enabled.get_bool() && !store, hc.position.get());
             let saved_loop =
                 (set && hc.kind.get() == HOTCUE_LOOP).then(|| hc.end_position.get()).filter(|&end| end > position);
             self.c.hotcues[h].edges = edges;
-            if activate || (set && (goto_play || goto_stop)) {
+            if activate || (set && (goto_play || goto_stop || goto_loop)) {
                 self.c.hotcue_focus.set((h + 1) as f64);
             }
             if activate || store {
@@ -749,7 +750,7 @@ impl Deck {
                 self.set_seconds(position);
             }
             // A loop cue plays its loop; a plain one loops the beat loop size from it.
-            if set && cueloop && track.bpm > 0.0 {
+            if set && (cueloop || goto_loop) && track.bpm > 0.0 {
                 let end = saved_loop.unwrap_or_else(|| track.beats_from(position, self.c.beatloop_size.get()));
                 self.loop_in_pending = false;
                 self.loop_start = position;
@@ -7215,6 +7216,32 @@ mod tests {
         ctl("beatloop").set(2.0);
         run(&mut engine, 0.01);
         assert!(ctl("loop_enabled").get_bool() && ctl("beatloop").get() == 0.0);
+    }
+
+    #[test]
+    fn hot_cue_gotoandloop_jumps_there_and_plays_a_beat_loop() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 10.0));
+        run(&mut engine, 0.01);
+        let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+        ctl("quantize").set(0.0);
+        ctl("playposition").set(0.2);
+        run(&mut engine, 0.01);
+        ctl("hotcue_3_set").set(1.0);
+        run(&mut engine, 0.01);
+        ctl("hotcue_3_set").set(0.0);
+        ctl("playposition").set(0.6);
+        ctl("beatloop_size").set(4.0);
+        run(&mut engine, 0.01);
+        ctl("hotcue_3_gotoandloop").set(1.0);
+        run(&mut engine, 0.01);
+        ctl("hotcue_3_gotoandloop").set(0.0);
+        assert!(ctl("play").get_bool() && ctl("loop_enabled").get_bool());
+        // 4 beats at 120 BPM from the cue at 2 s.
+        let (a, b) = (ctl("loop_start_position").get(), ctl("loop_end_position").get());
+        assert!(b > a, "{a} {b}");
+        assert!(ctl("playposition").get() < 0.45, "{}", ctl("playposition").get());
+        assert_eq!(ctl("hotcue_focus").get(), 3.0);
     }
 
     #[test]

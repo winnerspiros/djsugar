@@ -393,7 +393,7 @@
                 <status>0x90</status>
                 <midino>0x7</midino>
                 <group>[Channel2]</group>
-                <key>scratch_enable</key>
+                <key>scratch2_enable</key>
                 <description></description>
                 <options>
                     <normal/>
