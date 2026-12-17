@@ -1342,7 +1342,35 @@ impl Hub {
                 let id = id.clone();
                 std::thread::spawn(move || sugar_net::sponsorblock::segments(&id))
             });
+            // A deck's song plays from its first pieces: once its front is in, the deck is handed the file still
+            // coming, and what follows only tells how the download ended.
+            let fetched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let early = (deck < Self::TO_MIX).then(|| {
+                let (fetched, stop, tx, dir, id) = (fetched.clone(), stop.clone(), tx.clone(), dir.clone(), id.clone());
+                let secs = f64::from(wanted.seconds);
+                std::thread::spawn(move || {
+                    use std::sync::atomic::Ordering::Acquire;
+                    while !fetched.load(Acquire) && !stop.load(Acquire) {
+                        if let Some(g) = sugar_net::growing::named(&dir, &id)
+                            && g.ready() >= FRONT.min(g.total)
+                        {
+                            crate::log::note(&format!(
+                                "{id}: front in at {} ms (download began at {} ms); playing while it comes",
+                                began.elapsed().as_millis(),
+                                began.elapsed().saturating_sub(g.began.elapsed()).as_millis()
+                            ));
+                            expect(&g.to, secs, began);
+                            let _ = tx.send(Reply::Ready(id, g.to.clone(), deck, sv));
+                            return true;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    false
+                })
+            });
             let r = c.fetch(sv, &wanted, &dir, &progress);
+            fetched.store(true, std::sync::atomic::Ordering::Release);
+            let early = early.is_some_and(|e| e.join().unwrap_or(false));
             if let Ok(path) = &r {
                 // The sound does not wait on the picture nor on what viewers marked: what is not there within a
                 // moment is kept once it comes, for the next time.
@@ -1373,8 +1401,17 @@ impl Hub {
             }
             let took = began.elapsed().as_millis();
             match &r {
+                Ok(_) if early => crate::log::note(&format!("got all of {id} in {took} ms, playing since its front")),
                 Ok(_) => crate::log::note(&format!("got {id} in {took} ms (time to sound)")),
                 Err(e) => crate::log::note(&format!("no {id} after {took} ms: {e}")),
+            }
+            if early {
+                if let Err(e) = &r
+                    && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    let _ = tx.send(Reply::Failed(Some(id), format!("\"{}\" stopped coming: {e}", wanted.title)));
+                }
+                return;
             }
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(path) = &r {
@@ -1526,6 +1563,25 @@ impl Hub {
         }
         ready
     }
+}
+
+/// Bytes of a download's front that are in before a deck is handed it: the headers and a few seconds of sound.
+const FRONT: u64 = 48 * 1024;
+
+/// What the catalog says of songs handed to a deck while they still come: their length in seconds, and when
+/// they were asked for.
+static EXPECTED: std::sync::Mutex<Vec<(std::path::PathBuf, f64, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn expect(path: &std::path::Path, secs: f64, asked: std::time::Instant) {
+    let mut all = EXPECTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|e| e.0 != path && e.2.elapsed() < std::time::Duration::from_secs(3600));
+    all.push((path.to_owned(), secs, asked));
+}
+
+/// The catalog's length of a song still coming to `path`, and when it was asked for.
+pub fn expected(path: &std::path::Path) -> Option<(f64, std::time::Instant)> {
+    EXPECTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|e| e.0 == path).map(|e| (e.1, e.2))
 }
 
 /// A cover this many pixels on a side is sharp across a phone; smaller, others are looked for.

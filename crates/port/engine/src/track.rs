@@ -283,11 +283,25 @@ impl AudioWriter {
 
     /// Publishes the last frames and sets the audio's true length.
     pub fn finish(mut self) -> Arc<Audio> {
+        self.end();
+        self.audio.clone()
+    }
+
+    fn end(&mut self) {
         self.flush();
         let a = &self.audio;
         a.len.store(a.decoded.load(Ordering::Acquire), Ordering::Release);
         a.complete.store(true, Ordering::Release);
-        self.audio
+    }
+}
+
+/// A writer that stops early, its decoding failed or cancelled, ends the audio where it got to: nothing waits on
+/// more that will never come.
+impl Drop for AudioWriter {
+    fn drop(&mut self) {
+        if !self.audio.is_complete() {
+            self.end();
+        }
     }
 }
 

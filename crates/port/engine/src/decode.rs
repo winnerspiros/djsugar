@@ -87,6 +87,31 @@ impl Decoder {
         Decoder::open_source(path, Box::new(file))
     }
 
+    /// Opens `path` while a download writes it in pieces at once: `arrived` says where the bytes in from a place on
+    /// end, out of `size`.
+    pub fn open_told(
+        path: &Path,
+        size: u64,
+        arrived: Arc<dyn Fn(u64) -> u64 + Send + Sync>,
+        wanted: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Decoder, String> {
+        let file = crate::growing::GrowingFile::open_told(path, size, arrived, wanted)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Decoder::open_source(path, Box::new(file))
+    }
+
+    /// Gives a file whose headers say no length the one known elsewhere, a catalog's, before anything is decoded,
+    /// so the deck shows the track's whole length from the start.
+    pub fn assume_seconds(&mut self, seconds: f64) {
+        let a = self.writer.audio();
+        if self.length_known || a.decoded() > 0 || a.sample_rate == 0 || seconds <= 0.0 {
+            return;
+        }
+        let frames = (seconds * f64::from(a.sample_rate)) as usize;
+        self.writer = Audio::writer_for(a.sample_rate, frames, room(&self.path, a.sample_rate).max(frames * 2)).1;
+        self.length_known = true;
+    }
+
     /// Reads the headers of `source`, the bytes of `path`.
     fn open_source(path: &Path, source: Box<dyn MediaSource>) -> Result<Decoder, String> {
         let err = |e: Error| format!("{}: {e}", path.display());
@@ -230,7 +255,7 @@ impl Decoder {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
 
     /// Writes a 16-bit PCM WAV file.
     pub(crate) fn write_wav(path: &Path, rate: u32, channels: u16, samples: &[i16]) {
@@ -252,6 +277,80 @@ pub(crate) mod tests {
         for s in samples {
             f.write_all(&s.to_le_bytes()).unwrap();
         }
+    }
+
+    /// A download trickling in plays from its front: a second and a half decodes before a quarter is in, every frame
+    /// matches the whole file's, and a seek past what is in reads silence until it comes, then the same frames.
+    #[test]
+    fn plays_a_trickling_download_from_its_front() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = std::env::temp_dir().join(format!("djsugar-trickle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, part) = (dir.join("whole.wav"), dir.join("song.wav.part"));
+        let rate = 48_000;
+        let samples: Vec<i16> = (0..rate as usize * 2 * 16).map(|i| ((i * 7919) % 65_536) as i16).collect();
+        write_wav(&whole, rate, 2, &samples);
+        let bytes = std::fs::read(&whole).unwrap();
+        let total = bytes.len() as u64;
+        // As the downloader does: the file at full length from the start, its front told as it comes.
+        File::create(&part).unwrap().set_len(total).unwrap();
+        let arrived = Arc::new(AtomicU64::new(0));
+        let tail_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tail = total - 64 * 1024;
+        let feeder = {
+            let (arrived, part, tail_in) = (arrived.clone(), part.clone(), tail_in.clone());
+            std::thread::spawn(move || {
+                let mut out = std::fs::OpenOptions::new().write(true).open(&part).unwrap();
+                // The last piece comes first, as one of the pieces asked at once; then the front, a little at a time.
+                out.seek(SeekFrom::Start(tail)).unwrap();
+                out.write_all(&bytes[tail as usize..]).unwrap();
+                tail_in.store(true, Ordering::Release);
+                out.seek(SeekFrom::Start(0)).unwrap();
+                for piece in bytes[..tail as usize].chunks(8 * 1024) {
+                    out.write_all(piece).unwrap();
+                    arrived.fetch_add(piece.len() as u64, Ordering::Release);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            })
+        };
+        let (told, told_tail) = (arrived.clone(), tail_in.clone());
+        let told = move |at: u64| {
+            let front = told.load(Ordering::Acquire);
+            match () {
+                _ if front >= tail || at >= tail && told_tail.load(Ordering::Acquire) => total,
+                _ if at < front => front,
+                _ => at,
+            }
+        };
+        let d = Decoder::open_told(&part, total, Arc::new(told), Arc::new(|| true)).unwrap();
+        assert!(d.length_known());
+        let audio = d.audio().clone();
+        assert_eq!(audio.len(), rate as usize * 16, "the length is known before anything decodes");
+        let decoding = std::thread::spawn(move || d.run(|_| true));
+        let first = rate as usize * 3 / 2;
+        while audio.decoded() < first {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let at_sound = arrived.load(Ordering::Acquire);
+        assert!(at_sound * 4 < total, "sound after {at_sound} of {total} bytes");
+        let reference = decode(&whole).unwrap();
+        // Within what is in: the same frames as the whole file's.
+        let within = audio.decoded() / 2;
+        assert_eq!(audio.frame(within), reference.frame(within));
+        // Past it: silence, until it comes.
+        let past = rate as usize * 14;
+        assert!(audio.decoded() < past);
+        assert_eq!(audio.frame(past), [0.0; 2]);
+        while audio.decoded() <= past {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(audio.frame(past), reference.frame(past));
+        decoding.join().unwrap().unwrap();
+        feeder.join().unwrap();
+        assert!(audio.is_complete());
+        assert_eq!(audio.len(), reference.len());
+        assert!((0..reference.len()).all(|i| audio.frame(i) == reference.frame(i)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A streamed file's headers carry no length; it must still decode whole.

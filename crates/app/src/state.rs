@@ -1170,6 +1170,8 @@ pub(crate) enum Job {
     /// A track's genre, found online or not, by its key.
     Genre(String, Option<sugar_net::genre::Genre>),
     Meta(u32, u32, library::Meta),
+    /// A deck's track that began playing while it came, analysed now that all of it is in.
+    Analysed(usize, u64),
     /// A track that would not load, and why.
     Failed(String),
     /// Lyrics found online for the track now on a deck, by its file.
@@ -2138,6 +2140,18 @@ impl State {
                         self.send(Command::Play(d, true));
                     }
                 }
+                (Job::Analysed(d, n), Some(mut l)) if n == self.decks[d].load_number => {
+                    // The deck plays on as it was: only what is shown and known of the song is filled in.
+                    if let Some(was) = &self.decks[d].loaded {
+                        l.entry = was.entry.clone();
+                    }
+                    let player = self.player_mix();
+                    if self.settings.on(crate::settings::Opt::AutoGain) || player {
+                        self.decks[d].auto_gain = auto_gain(l.level, self.settings.gain_target());
+                    }
+                    self.decks[d].loaded = Some(l);
+                }
+                (Job::Analysed(..), _) => {}
                 (Job::Deck(d, _), None) => {
                     self.decks[d].loading = false;
                     self.play_on_load = None;
@@ -2905,6 +2919,20 @@ impl State {
 
     fn load(&mut self, job: Job, index: usize) {
         let Some(entry) = self.entries.get(index).cloned() else { return };
+        // A song still coming plays from its front; one kept whole is read whole.
+        if let (Job::Deck(d, n), Source::File(p)) = (&job, &entry.source)
+            && !p.is_file()
+            && let Some(g) = sugar_net::growing::to(p)
+        {
+            let ears = (
+                self.settings.on(crate::settings::Opt::LyricsOnline),
+                self.settings.on(crate::settings::Opt::LyricsByEar),
+            );
+            let tx = self.jobs.0.clone();
+            let (d, n) = (*d, *n);
+            std::thread::spawn(move || coming(d, n, entry, &g, ears, &tx));
+            return;
+        }
         let (tx, read) = (self.jobs.0.clone(), self.read);
         let detail = matches!(job, Job::Deck(..));
         let online = self.settings.on(crate::settings::Opt::LyricsOnline);
@@ -2922,93 +2950,7 @@ impl State {
             if let Err(why) = &decoded {
                 let _ = tx.send((Job::Failed(format!("Could not load \"{name}\": {why}")), None));
             }
-            let loaded = decoded.ok().map(|t| {
-                let overview = if detail { peaks(&t, OVERVIEW, 0) } else { Box::default() };
-                let detail = if detail { bands(&t, DETAIL_FRAMES) } else { Box::default() };
-                let grid = if detail.is_empty() {
-                    None
-                } else {
-                    sugar_analysis::grid(t.rate, &t.frames).map(crate::settings::fold)
-                };
-                // The library measured the key with the same function when it looked through the file.
-                let kept = match &entry.source {
-                    Source::File(p) if !detail.is_empty() => crate::library::meta_cache::get(p).map(|m| (p, m)),
-                    _ => None,
-                };
-                let key = match (kept, &entry.source) {
-                    (Some((_, m)), _) => m.key,
-                    _ if detail.is_empty() => None,
-                    (None, Source::File(p)) => {
-                        let key = sugar_analysis::key(t.rate, &t.frames);
-                        let secs = t.frames.len() as f32 / t.rate.max(1) as f32;
-                        let bpm = grid.map_or(0.0, |g| g.bpm as f32);
-                        crate::library::meta_cache::put(p, crate::library::Meta { bpm, key, secs });
-                        key
-                    }
-                    (None, _) => sugar_analysis::key(t.rate, &t.frames),
-                };
-                let (art, big) = match &entry.source {
-                    Source::File(p) if !detail.is_empty() => art(p),
-                    _ => (None, None),
-                };
-                let secs = t.frames.len() as f64 / f64::from(t.rate.max(1));
-                let lyrics = match &entry.source {
-                    Source::File(p) if !detail.is_empty() => {
-                        let found = crate::lyrics::find(p, &entry.artist, &entry.title, secs, false);
-                        let lacks = (online || ear)
-                            && (found.lines.iter().all(|l| l.start.is_none()) || ear && crate::lyrics::unchecked(p));
-                        if let Job::Deck(d, _) = job
-                            && (lacks || crate::skips::unasked(p))
-                        {
-                            let (tx, p, e, kept) = (tx.clone(), p.clone(), entry.clone(), found.lines.clone());
-                            std::thread::spawn(move || {
-                                // First, as what is marked in a video says where its lyrics are late.
-                                if crate::skips::ask(&p) {
-                                    let _ = tx.send((Job::Skips(d, p.clone()), None));
-                                }
-                                if lacks {
-                                    words(d, &p, &e, secs, kept, (online, ear), &tx);
-                                }
-                            });
-                        }
-                        found
-                    }
-                    _ => crate::lyrics::Lyrics::default(),
-                };
-                let sounding = crate::skips::sounding(&t.frames);
-                let skips = match &entry.source {
-                    Source::File(path) if !detail.is_empty() => {
-                        crate::skips::find(path, t.rate, t.frames.len(), sounding)
-                    }
-                    _ => Vec::new(),
-                };
-                let phrases =
-                    grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
-                // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
-                let sound =
-                    (!detail.is_empty()).then(|| Arc::new(djsugar_engine::Audio::from_slice(t.rate, &t.frames)));
-                if let (Source::File(p), Some(sound)) = (&entry.source, &sound) {
-                    djsugar_engine::word_timing::give(p, sound.clone());
-                }
-                let (frames, rate, level) = (t.frames.len(), t.rate, level(&t.frames));
-                Loaded {
-                    entry,
-                    frames,
-                    rate,
-                    level,
-                    sounding,
-                    sound,
-                    overview,
-                    detail,
-                    grid,
-                    key,
-                    lyrics,
-                    art,
-                    big,
-                    skips,
-                    phrases,
-                }
-            });
+            let loaded = decoded.ok().map(|t| analyse(&t, entry, detail, &job, (online, ear), &tx, true));
             let _ = tx.send((job, loaded));
         });
     }
@@ -7340,6 +7282,180 @@ impl State {
 }
 
 /// A track's loudness in dB; none for silence.
+/// Seconds of a song still coming that are decoded before its deck is handed it.
+const COMING_FIRST: f64 = 1.5;
+
+/// Puts a song still downloading on deck `d` (its load number `n`) once its first seconds decode, then analyses it
+/// once all of it is in. The time to sound is told in its parts: the download's answer, the first bytes, the decoder
+/// open, the sound handed over.
+fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, ears: (bool, bool), tx: &Sender<Done>) {
+    let since = |t: std::time::Instant| t.elapsed().as_millis();
+    let (secs, asked) = crate::hub::expected(&g.to).unwrap_or((0.0, g.began));
+    let fail = |why: String| {
+        let _ = tx.send((Job::Failed(format!("Could not load \"{}\": {why}", entry.title)), None));
+        let _ = tx.send((Job::Deck(d, n), None));
+    };
+    let (front, wanted) = (g.clone(), g.clone());
+    let opened = djsugar_engine::decode::Decoder::open_told(
+        &g.part,
+        g.total,
+        Arc::new(move |at| front.ready_from(at)),
+        Arc::new(move || !wanted.failed()),
+    );
+    let mut decoder = match opened {
+        Ok(dec) => dec,
+        Err(why) => return fail(why),
+    };
+    let headers = since(asked);
+    decoder.assume_seconds(secs);
+    let audio = decoder.audio().clone();
+    let decoding = std::thread::spawn(move || decoder.run(|_| true));
+    let first = (COMING_FIRST * f64::from(audio.sample_rate)) as usize;
+    while audio.decoded() < first && !decoding.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if audio.decoded() == 0 {
+        return fail(match decoding.join() {
+            Ok(Err(why)) => why,
+            _ => "no sound in it".into(),
+        });
+    }
+    crate::log::note(&format!(
+        "time to sound for {}: download began at {} ms, headers read at {headers} ms, {} s decoded at {} ms with \
+         {} of {} kB in",
+        entry.title,
+        asked.elapsed().saturating_sub(g.began.elapsed()).as_millis(),
+        audio.decoded() / audio.sample_rate.max(1) as usize,
+        since(asked),
+        g.ready() / 1000,
+        g.total / 1000
+    ));
+    let len = audio.len();
+    let first = Loaded {
+        entry: entry.clone(),
+        frames: len,
+        rate: audio.sample_rate,
+        level: None,
+        sounding: (0, len),
+        sound: Some(audio.clone()),
+        overview: Box::default(),
+        detail: Box::default(),
+        grid: None,
+        key: None,
+        lyrics: crate::lyrics::Lyrics::default(),
+        art: None,
+        big: None,
+        skips: Vec::new(),
+        phrases: Vec::new(),
+    };
+    let _ = tx.send((Job::Deck(d, n), Some(first)));
+    // What needs the whole song waits for it, and for the file to be where it is kept.
+    let decoded = decoding.join().unwrap_or_else(|_| Err("the decoder stopped".into()));
+    if let Err(why) = decoded {
+        crate::log::note(&format!("{} stopped decoding while it came: {why}", entry.title));
+        return;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !g.to.is_file() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().copied().collect();
+    let t = Track::new(audio.sample_rate, frames);
+    let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false);
+    let _ = tx.send((Job::Analysed(d, n), Some(l)));
+}
+
+/// What is shown and kept of a decoded track: its waveforms, grid, key, lyrics, art and the parts that are not music.
+/// With `sound`, its sound too, for the engine.
+fn analyse(
+    t: &Track,
+    entry: Entry,
+    detail: bool,
+    job: &Job,
+    (online, ear): (bool, bool),
+    tx: &Sender<Done>,
+    sound: bool,
+) -> Loaded {
+    let overview = if detail { peaks(t, OVERVIEW, 0) } else { Box::default() };
+    let detail = if detail { bands(t, DETAIL_FRAMES) } else { Box::default() };
+    let grid =
+        if detail.is_empty() { None } else { sugar_analysis::grid(t.rate, &t.frames).map(crate::settings::fold) };
+    // The library measured the key with the same function when it looked through the file.
+    let kept = match &entry.source {
+        Source::File(p) if !detail.is_empty() => crate::library::meta_cache::get(p).map(|m| (p, m)),
+        _ => None,
+    };
+    let key = match (kept, &entry.source) {
+        (Some((_, m)), _) => m.key,
+        _ if detail.is_empty() => None,
+        (None, Source::File(p)) => {
+            let key = sugar_analysis::key(t.rate, &t.frames);
+            let secs = t.frames.len() as f32 / t.rate.max(1) as f32;
+            let bpm = grid.map_or(0.0, |g| g.bpm as f32);
+            crate::library::meta_cache::put(p, crate::library::Meta { bpm, key, secs });
+            key
+        }
+        (None, _) => sugar_analysis::key(t.rate, &t.frames),
+    };
+    let (art, big) = match &entry.source {
+        Source::File(p) if !detail.is_empty() => art(p),
+        _ => (None, None),
+    };
+    let secs = t.frames.len() as f64 / f64::from(t.rate.max(1));
+    let lyrics = match &entry.source {
+        Source::File(p) if !detail.is_empty() => {
+            let found = crate::lyrics::find(p, &entry.artist, &entry.title, secs, false);
+            let lacks = (online || ear)
+                && (found.lines.iter().all(|l| l.start.is_none()) || ear && crate::lyrics::unchecked(p));
+            if let Job::Deck(d, _) = *job
+                && (lacks || crate::skips::unasked(p))
+            {
+                let (tx, p, e, kept) = (tx.clone(), p.clone(), entry.clone(), found.lines.clone());
+                std::thread::spawn(move || {
+                    // First, as what is marked in a video says where its lyrics are late.
+                    if crate::skips::ask(&p) {
+                        let _ = tx.send((Job::Skips(d, p.clone()), None));
+                    }
+                    if lacks {
+                        words(d, &p, &e, secs, kept, (online, ear), &tx);
+                    }
+                });
+            }
+            found
+        }
+        _ => crate::lyrics::Lyrics::default(),
+    };
+    let sounding = crate::skips::sounding(&t.frames);
+    let skips = match &entry.source {
+        Source::File(path) if !detail.is_empty() => crate::skips::find(path, t.rate, t.frames.len(), sounding),
+        _ => Vec::new(),
+    };
+    let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
+    // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
+    let sound = (sound && !detail.is_empty()).then(|| Arc::new(djsugar_engine::Audio::from_slice(t.rate, &t.frames)));
+    if let (Source::File(p), Some(sound)) = (&entry.source, &sound) {
+        djsugar_engine::word_timing::give(p, sound.clone());
+    }
+    let (frames, rate, level) = (t.frames.len(), t.rate, level(&t.frames));
+    Loaded {
+        entry,
+        frames,
+        rate,
+        level,
+        sounding,
+        sound,
+        overview,
+        detail,
+        grid,
+        key,
+        lyrics,
+        art,
+        big,
+        skips,
+        phrases,
+    }
+}
+
 fn level(frames: &[[f32; 2]]) -> Option<f32> {
     // Every 16th frame is plenty to measure a whole track.
     let (sum, n) = frames.iter().step_by(16).fold((0.0f64, 0u32), |(s, n), f| {

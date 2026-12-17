@@ -493,6 +493,9 @@ impl<F: Fn()> Drop for DecodingOver<'_, F> {
     }
 }
 
+/// How often a load waits on audio another thread decodes looks for more of it.
+const FILLED_ELSEWHERE_POLL: Duration = Duration::from_millis(50);
+
 /// Loads `base` on `deck`: on the deck as soon as the file is open, then
 /// decoded and analysed, with the UI and engine kept up to date.
 fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Result<(), String> {
@@ -507,9 +510,11 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     let detector = key::detector();
     let redetect = detected && cached.as_ref().is_some_and(|c| c.key_detector != detector);
     let mut decoder = None;
+    // Handed over still decoding, as a download that plays while it comes: the one decoding it goes on.
+    let filled_elsewhere = base.audio.as_ref().is_some_and(|a| !a.is_complete() && a.decoded() > 0);
     let audio = match (&base.source, path) {
         // Handed over already decoded: the file is not read again.
-        _ if base.audio.as_ref().is_some_and(|a| a.is_complete()) => base.audio.clone().unwrap(),
+        _ if base.audio.as_ref().is_some_and(|a| a.is_complete()) || filled_elsewhere => base.audio.clone().unwrap(),
         (Source::Synth { seed }, _) => Arc::new(synth::render(base, *seed)),
         (_, Some(path)) => {
             let d = Decoder::open(path)?;
@@ -561,7 +566,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         Some(c) => Track { cover: Some(c.clone()), ..t },
         None => t,
     };
-    let decoding = AtomicBool::new(decoder.is_some());
+    let decoding = AtomicBool::new(decoder.is_some() || filled_elsewhere);
     let analysis = std::thread::scope(|scope| -> Result<Analysis, String> {
         if let Some(source) = path.and_then(stems::find) {
             if let StemSource::Files(files) = &source {
@@ -618,6 +623,20 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
                 a.thread().unpark();
             }
         };
+        if filled_elsewhere {
+            let _over = DecodingOver { decoding: &decoding, wake: &wake };
+            let mut published = 0;
+            while !audio.is_complete() && latest() {
+                if audio.decoded() != published {
+                    published = audio.decoded();
+                    wake();
+                }
+                std::thread::sleep(FILLED_ELSEWHERE_POLL);
+            }
+            if !latest() {
+                return Err("loading cancelled".into());
+            }
+        }
         if let Some(d) = decoder {
             let _over = DecodingOver { decoding: &decoding, wake: &wake };
             let mut published = 0;

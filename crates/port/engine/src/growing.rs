@@ -23,6 +23,8 @@ pub struct GrowingFile {
     pos: u64,
     /// Whether anyone still wants the bytes: once not, reads end at once.
     wanted: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Where the bytes in from a place on end, when the writer says; else the file's length.
+    told: Option<Arc<dyn Fn(u64) -> u64 + Send + Sync>>,
     stall: Duration,
 }
 
@@ -30,11 +32,25 @@ impl GrowingFile {
     /// Opens `path`, which will hold `size` bytes once it's whole. The file
     /// stays readable when the writer moves it once it's done.
     pub fn open(path: &Path, size: u64, wanted: Arc<dyn Fn() -> bool + Send + Sync>) -> io::Result<GrowingFile> {
-        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, stall: STALL })
+        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, told: None, stall: STALL })
+    }
+
+    /// As [`GrowingFile::open`], for a file written in pieces at once at full length from the start: `arrived` says
+    /// where the bytes in from a place on end.
+    pub fn open_told(
+        path: &Path,
+        size: u64,
+        arrived: Arc<dyn Fn(u64) -> u64 + Send + Sync>,
+        wanted: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> io::Result<GrowingFile> {
+        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, told: Some(arrived), stall: STALL })
     }
 
     /// How many bytes have arrived.
     fn arrived(&self) -> u64 {
+        if let Some(told) = &self.told {
+            return told(self.pos).min(self.size);
+        }
         self.file.metadata().map_or(0, |m| m.len())
     }
 }

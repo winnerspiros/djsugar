@@ -269,6 +269,10 @@ pub fn download_any(
     }
     let file = std::fs::File::create(&part).map_err(net)?;
     file.set_len(total).map_err(net)?;
+    // A small file is cut finer, below; the pieces' sizes are known before any is asked.
+    let piece = (total / workers.max(1)).clamp(SMALLEST, PIECE);
+    let growing =
+        crate::growing::start(Arc::new(crate::growing::Growing::new(part.clone(), to.to_owned(), total, piece)));
     let done = AtomicU64::new(0);
     let next = AtomicU64::new(0);
     // Set by the first thread to find the last server out of reach: the rest stop with it, unsaid.
@@ -295,7 +299,6 @@ pub fn download_any(
     };
     // A host that holds each connection to a set speed is faster over more of them: a small file is cut
     // finer, to keep every thread busy.
-    let piece = (total / workers.max(1)).clamp(SMALLEST, PIECE);
     let pieces = total.div_ceil(piece);
     let fetch = |from: u64, end: u64, buf: &mut [u8]| -> Result<()> {
         let mut at = from;
@@ -352,6 +355,7 @@ pub fn download_any(
                     }
                     out.write_all(&buf[..n]).map_err(net)?;
                     *at += n as u64;
+                    growing.0.wrote(from / piece, n as u64);
                     if !progress(done.fetch_add(n as u64, Relaxed) + n as u64, total) {
                         return Err(Error::Stopped);
                     }
@@ -421,6 +425,7 @@ pub fn download_any(
     match result {
         Ok(()) => {
             std::fs::rename(&part, to).map_err(net)?;
+            growing.0.finished(true);
             Ok(done.into_inner())
         }
         Err(e) => {
