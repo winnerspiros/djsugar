@@ -203,9 +203,10 @@ fn main() {
         cover(&music.join("cover.png"));
         // With FFmpeg on hand, a music video beside the tone, for the player's video to show.
         let _ = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=10"])
-            .args(["-pix_fmt", "yuv420p"])
-            .arg(music.join("Shots - Tone.mp4"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=10"])
+            // VP9 in WebM with key frames five seconds apart, as phones are sent from YouTube.
+            .args(["-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-g", "125", "-deadline", "realtime", "-cpu-used", "8"])
+            .arg(music.join("Shots - Tone.webm"))
             .status();
         // Run again with the folder in the library's roots.
         let me = std::env::current_exe().expect("own path");
@@ -1334,5 +1335,5 @@ fn editor(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mu
 
 /// Whether a music video lies beside the tone, made when FFmpeg is there to make (and decode) it.
 fn music_video() -> bool {
-    std::env::var_os("DJSUGAR_MUSIC").is_some_and(|m| Path::new(&m).join("Shots - Tone.mp4").is_file())
+    std::env::var_os("DJSUGAR_MUSIC").is_some_and(|m| Path::new(&m).join("Shots - Tone.webm").is_file())
 }

@@ -245,7 +245,7 @@ const READ_WAIT: Duration = Duration::from_secs(20);
 pub fn reader(url: &str) -> Option<Reader> {
     let open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let inner = open.iter().find(|(u, _)| u == url).and_then(|(_, w)| w.upgrade())?;
-    Some(Reader { inner, wait: READ_WAIT })
+    Some(Reader { inner, wait: READ_WAIT, told: std::sync::atomic::AtomicBool::new(false) })
 }
 
 /// Reads a stream at any place, waiting for the pieces it needs, as a phone's media extractor asks.
@@ -253,6 +253,8 @@ pub fn reader(url: &str) -> Option<Reader> {
 pub struct Reader {
     inner: Arc<Inner>,
     wait: Duration,
+    /// Whether a failed read was told to the log yet.
+    told: std::sync::atomic::AtomicBool,
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
@@ -272,8 +274,14 @@ impl Reader {
         let mut done = 0;
         while done < want {
             let pos = at + done as u64;
-            let Ok(p) = self.inner.piece_at(pos, Some(self.wait)) else {
-                return if done > 0 { done as isize } else { -1 };
+            let p = match self.inner.piece_at(pos, Some(self.wait)) {
+                Ok(p) => p,
+                Err(why) => {
+                    if !self.told.swap(true, Relaxed) {
+                        crate::log::note(&format!("video stream: read at {pos} of {size} failed: {why}"));
+                    }
+                    return if done > 0 { done as isize } else { -1 };
+                }
             };
             let start = (pos % self.inner.piece) as usize;
             let n = (p.len() - start).min(want - done);
@@ -454,7 +462,7 @@ mod tests {
     fn a_read_gives_up_when_its_bytes_do_not_come() {
         let src = Slow { bytes: vec![1; 4000], wait: Duration::from_secs(2) };
         let s = Stream::new(Box::new(src), 1000, 1000).expect("stream");
-        let r = Reader { inner: s.inner.clone(), wait: Duration::from_millis(100) };
+        let r = Reader { inner: s.inner.clone(), wait: Duration::from_millis(100), told: Default::default() };
         let mut buf = [0u8; 10];
         let t = Instant::now();
         assert_eq!(r.read_at(3500, &mut buf), -1);
