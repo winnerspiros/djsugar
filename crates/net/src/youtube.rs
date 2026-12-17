@@ -977,9 +977,11 @@ impl YouTube {
                     }
                 };
                 let Some(size) = size.filter(|&n| n > 0) else { continue };
-                let remote = crate::http::Remote { links, headers, size, kind: f.ext() };
-                // Its first bytes are asked for at once: a link that won't give them is passed over now.
-                match remote.read(0, 0) {
+                let ranged_link = url.contains("googlevideo.com/");
+                let remote = crate::http::Remote { links, headers, size, kind: f.ext(), ranged_link };
+                // Its first bytes are asked for at once, a piece's worth: a server may hand out one byte and then
+                // refuse the rest, so a link that won't give them all is passed over now.
+                match remote.read(0, size.min(PROBE) - 1) {
                     Ok(_) => {
                         crate::note(&format!("youtube {video}: picture {} lines, streamed", f.height));
                         return Ok(remote);
@@ -1391,6 +1393,9 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
     }
     Ok(f)
 }
+
+/// Bytes of a streamed picture read to try its link.
+const PROBE: u64 = 64 << 10;
 
 /// Lines of picture the videos fetched keep to: below is too soft even to start with, above too heavy for a phone.
 pub const VIDEO_LINES: (u32, u32) = (360, 1080);

@@ -31,6 +31,52 @@ impl Source for sugar_net::http::Remote {
     }
 }
 
+/// A file read from YouTube whose link may be refused midway, its address having run out: on a refusal it asks
+/// for a fresh link and reads on from where it was.
+pub struct Renewing {
+    remote: Mutex<sugar_net::http::Remote>,
+    renew: Box<dyn Fn() -> Result<sugar_net::http::Remote, String> + Send + Sync>,
+}
+
+impl Renewing {
+    pub fn new(
+        remote: sugar_net::http::Remote,
+        renew: impl Fn() -> Result<sugar_net::http::Remote, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self { remote: Mutex::new(remote), renew: Box::new(renew) }
+    }
+
+    fn now(&self) -> sugar_net::http::Remote {
+        self.remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+impl Source for Renewing {
+    fn size(&self) -> u64 {
+        self.now().size
+    }
+
+    fn kind(&self) -> &'static str {
+        self.now().kind
+    }
+
+    fn read(&self, from: u64, end: u64) -> Result<Vec<u8>, String> {
+        let had = self.now();
+        match had.read(from, end) {
+            Err(sugar_net::Error::Status(403)) => {}
+            got => return got.map_err(|e| e.to_string()),
+        }
+        let fresh = (self.renew)().map_err(|e| format!("HTTP 403, and no fresh link: {e}"))?;
+        if fresh.size != had.size {
+            return Err(format!("HTTP 403, and the fresh link is of another file, {} bytes", fresh.size));
+        }
+        crate::log::note(&format!("video stream: refused at {from} of {}, read on by a fresh link", had.size));
+        let got = fresh.read(from, end).map_err(|e| e.to_string());
+        *self.remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+        got
+    }
+}
+
 /// The size of a piece fetched at once.
 pub const PIECE: u64 = 512 << 10;
 /// Pieces kept behind where the decoder reads, for the little steps back a demuxer takes.

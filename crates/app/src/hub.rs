@@ -1178,7 +1178,13 @@ impl Hub {
                 }
             };
             let start = (remote.size / 20).max(crate::video::stream::PIECE);
-            let stream = match crate::video::stream::Stream::new(Box::new(remote), crate::video::stream::PIECE, start) {
+            // A link refused midway is asked for afresh, and read on from where it was.
+            let renewing = crate::video::stream::Renewing::new(remote, {
+                let (yt, id, lines) = (c.youtube.clone(), id.clone(), ask.lines);
+                move || yt.stream_video(&id, lines).map_err(|e| e.to_string())
+            });
+            let stream = match crate::video::stream::Stream::new(Box::new(renewing), crate::video::stream::PIECE, start)
+            {
                 Ok(s) => Arc::new(s),
                 Err(e) => {
                     crate::log::note(&format!("video {id}: no stream: {e}"));

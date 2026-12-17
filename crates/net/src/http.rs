@@ -115,6 +115,14 @@ pub struct Remote {
     pub size: u64,
     /// What it is: "mp4" or "webm".
     pub kind: &'static str,
+    /// Its range asked in the link, as `&range=a-b`, not in a header: YouTube's file servers refuse a stream
+    /// read by header ranges from the TV and headset clients.
+    pub ranged_link: bool,
+}
+
+/// A link asking for bytes `from` to `end`, both kept, in its query.
+pub fn ranged(url: &str, from: u64, end: u64) -> String {
+    format!("{url}{}range={from}-{end}", if url.contains('?') { '&' } else { '?' })
 }
 
 impl Remote {
@@ -126,7 +134,11 @@ impl Remote {
         let mut last = Error::Parse("no link");
         for (n, url) in links.iter().enumerate() {
             let reaching = if n + 1 < links.len() { REACHING } else { REACHING_LAST };
-            let mut req = agent().get(*url).header("Range", &format!("bytes={from}-{end}"));
+            let mut req = if self.ranged_link {
+                agent().get(ranged(url, from, end))
+            } else {
+                agent().get(*url).header("Range", &format!("bytes={from}-{end}"))
+            };
             for (k, v) in &self.headers {
                 req = req.header(k.as_str(), v.as_str());
             }
@@ -153,7 +165,7 @@ impl Remote {
             if status >= 400 {
                 return Err(Error::Status(status));
             }
-            if status == 200 && from > 0 {
+            if status == 200 && from > 0 && !self.ranged_link {
                 return Err(Error::Parse("the server ignored the range"));
             }
             let mut body = Vec::with_capacity((end + 1 - from) as usize);
