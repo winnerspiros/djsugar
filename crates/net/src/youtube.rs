@@ -178,6 +178,46 @@ pub const PIPED: [&str; 2] = ["https://api.piped.private.coffee", "https://piped
 
 /// How long after a kept file starts playing it is fetched again at the best quality.
 const UPGRADE_AFTER: Duration = Duration::from_secs(45);
+/// How long the servers holding a file are given to send its first byte before the next answer is taken.
+const FIRST_BYTE: Duration = Duration::from_millis(1500);
+/// Loads under way: a kept file is fetched again at the best quality only once there are none.
+static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Held by the one kept file fetched again at a time.
+static UPGRADING: Mutex<()> = Mutex::new(());
+
+/// A load counted in [`LOADS`] while it lasts.
+struct Loading;
+
+impl Loading {
+    fn new() -> Self {
+        LOADS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// A file's link that worked, kept for the video until it runs out.
+#[derive(Clone, Debug)]
+struct Link {
+    url: String,
+    ua: &'static str,
+    ext: &'static str,
+    size: Option<u64>,
+    until: Instant,
+}
+
+/// When a link runs out, by its `expire` parameter, a minute early; None where it does not say.
+fn expires(url: &str) -> Option<Instant> {
+    let query = url.split_once('?')?.1;
+    let at: u64 = query.split('&').find_map(|p| p.strip_prefix("expire="))?.parse().ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(Instant::now() + Duration::from_secs(at.checked_sub(now)?.checked_sub(60)?))
+}
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
@@ -248,6 +288,8 @@ pub struct YouTube {
     account: Arc<Mutex<String>>,
     /// Caption links from the player replies downloads were given, by video: asking again is often refused.
     caption_links: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// The file links that worked, by video, until they run out: a video got again asks nobody.
+    links: Arc<Mutex<std::collections::HashMap<String, Link>>>,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -774,7 +816,14 @@ impl YouTube {
             let (me, video, dir) = (self.clone(), video.to_owned(), dir.to_path_buf());
             std::thread::spawn(move || {
                 std::thread::sleep(UPGRADE_AFTER);
-                let _ = me.fetch_as(&video, &dir, &|_, _| true, true);
+                // One at a time, and never while a song is being got: it would take its bandwidth.
+                let _one = UPGRADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                while LOADS.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                if !dir.join(format!("{video}.best")).is_file() {
+                    let _ = me.fetch_as(&video, &dir, &|_, _| true, true);
+                }
             });
             return Ok(f.clone());
         }
@@ -785,7 +834,15 @@ impl YouTube {
             let _ = std::fs::rename(f, m);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
+        let _loading = (!upgrade).then(Loading::new);
         let began = std::time::Instant::now();
+        if let Some(to) = self.by_kept_link(video, dir, progress, began) {
+            if let Some(m) = &moved {
+                let _ = std::fs::remove_file(m);
+            }
+            let _ = std::fs::write(&mark, b"");
+            return Ok(to);
+        }
         let minted = self.mint(video);
         match &minted {
             Ok(_) => crate::note(&format!("youtube {video}: token in {} ms", began.elapsed().as_millis())),
@@ -795,6 +852,7 @@ impl YouTube {
         }
         let tokens = minted.as_ref().ok().cloned();
         let out = self.each_source(video, tokens.as_ref(), |formats, ua| {
+            crate::note(&format!("youtube {video}: answer at {} ms", began.elapsed().as_millis()));
             let mut last = Error::Refused("No usable audio stream URL".into());
             let mut refused_files = false;
             for f in formats {
@@ -847,11 +905,29 @@ impl YouTube {
                 // A client's formats all sit on one server: the others the link names hold the file too.
                 let others = elsewhere(&url);
                 let links: Vec<&str> = std::iter::once(url.as_str()).chain(others.iter().map(String::as_str)).collect();
+                // Every server holding it is asked for a first byte at once: one gone dark costs a moment, and
+                // none answering hands over to the next client's answer.
+                let (order, answered) = crate::http::race(&links, headers, FIRST_BYTE);
+                if !answered {
+                    crate::note(&format!("youtube {video}: no server sent a first byte; the next answer is taken"));
+                    last = Error::Unreachable;
+                    refused_files = true;
+                    continue;
+                }
+                crate::note(&format!("youtube {video}: first bytes at {} ms", began.elapsed().as_millis()));
+                let links: Vec<&str> = order.iter().map(|&i| links[i]).collect();
                 let asked = Instant::now();
                 match download_any(&links, headers, &to, f.size, CHUNKS, progress) {
                     Ok(n) => {
                         let took = asked.elapsed().as_millis().max(1);
                         crate::note(&format!("youtube: {n} bytes in {took} ms, {} kB/s", u128::from(n) / took));
+                        if let Some(until) = expires(links[0]) {
+                            let link = Link { url: links[0].to_owned(), ua, ext: f.ext(), size: f.size, until };
+                            self.links
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(video.to_owned(), link);
+                        }
                         return Ok(to);
                     }
                     Err(Error::Stopped) => return Err(Error::Stopped),
@@ -995,6 +1071,29 @@ impl YouTube {
     }
 
     /// Mints tokens for one download; a fresh visitor ID from the mint is kept.
+    /// Gets a video again by the link that worked for it before, while that holds: nobody is asked.
+    fn by_kept_link(&self, video: &str, dir: &Path, progress: crate::Progress<'_>, began: Instant) -> Option<PathBuf> {
+        let link = {
+            let mut links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            links.retain(|_, l| l.until > Instant::now());
+            links.get(video).cloned()?
+        };
+        let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
+        let others = elsewhere(&link.url);
+        let links: Vec<&str> = std::iter::once(link.url.as_str()).chain(others.iter().map(String::as_str)).collect();
+        let (order, answered) = crate::http::race(&links, headers, FIRST_BYTE);
+        if answered {
+            let links: Vec<&str> = order.iter().map(|&i| links[i]).collect();
+            let to = dir.join(format!("{video}.{}", link.ext));
+            if download_any(&links, headers, &to, link.size, CHUNKS, progress).is_ok() {
+                crate::note(&format!("youtube {video}: got by its kept link in {} ms", began.elapsed().as_millis()));
+                return Some(to);
+            }
+        }
+        self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(video);
+        None
+    }
+
     fn mint(&self, video: &str) -> std::result::Result<PoTokens, String> {
         let source = PO_TOKEN_SOURCE.get().ok_or("no token source")?;
         let t = source(video, &self.visitor())?;

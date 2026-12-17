@@ -70,6 +70,41 @@ pub fn opens(url: &str, headers: &[(&str, &str)]) -> bool {
     resp.is_ok_and(|r| r.status().as_u16() < 300)
 }
 
+/// The links in the order their servers sent a first byte: each is asked at once, given `wait` to connect and
+/// answer. Those that sent nothing in time follow in their order; the flag says whether any answered.
+pub fn race(urls: &[&str], headers: &[(&str, &str)], wait: Duration) -> (Vec<usize>, bool) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, url) in urls.iter().enumerate() {
+        let (tx, url) = (tx.clone(), (*url).to_owned());
+        let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        std::thread::spawn(move || {
+            let mut req = agent().get(&url).header("Range", "bytes=0-0");
+            for (k, v) in &headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            let resp = req.config().timeout_connect(Some(wait)).timeout_global(Some(wait)).build().call();
+            match resp {
+                Ok(r) if r.status().as_u16() < 300 => {
+                    let _ = tx.send(i);
+                }
+                Ok(_) => {}
+                Err(_) => note_unreached(&url),
+            }
+        });
+    }
+    drop(tx);
+    let mut order: Vec<usize> = rx.recv_timeout(wait).into_iter().collect();
+    let answered = !order.is_empty();
+    // The first is what counts: the rest are given a moment, not the whole wait.
+    if answered {
+        std::thread::sleep(Duration::from_millis(30));
+        order.extend(rx.try_iter());
+    }
+    let rest: Vec<usize> = (0..urls.len()).filter(|i| !order.contains(i)).collect();
+    order.extend(rest);
+    (order, answered)
+}
+
 /// How long a server may take to answer a request for a piece, and to send the piece. A piece that runs out of
 /// time is asked for again from where it stopped, so a slow line still gets there and a dead one gives up.
 const ANSWER: Duration = Duration::from_secs(15);
@@ -517,6 +552,25 @@ mod tests {
             assert_eq!(std::fs::read(&to).unwrap(), data);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_server_that_answers_first_wins_and_a_silent_one_costs_only_the_wait() {
+        // Takes connections and never answers, as a host gone dark does.
+        let quiet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dark = format!("http://{}/a", quiet.local_addr().unwrap());
+        let live = serve(vec![1, 2, 3], 3);
+        let began = Instant::now();
+        let (order, answered) = race(&[&dark, &live], &[], Duration::from_millis(1500));
+        assert!(answered);
+        assert_eq!(order, vec![1, 0]);
+        assert!(began.elapsed() < Duration::from_millis(1000), "{:?}", began.elapsed());
+        let began = Instant::now();
+        let (order, answered) = race(&[&dark], &[], Duration::from_millis(400));
+        assert!(!answered);
+        assert_eq!(order, vec![0]);
+        assert!(began.elapsed() < Duration::from_millis(1000));
+        drop(quiet);
     }
 }
 
