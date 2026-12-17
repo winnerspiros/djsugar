@@ -37,6 +37,8 @@ pub fn on() -> bool {
 /// Starts or stops the log.
 pub fn set(on: bool) {
     let mut file = FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(target_os = "android")]
+    fatal::to(-1);
     *file = None;
     ON.store(false, Ordering::Relaxed);
     let Some(path) = path().filter(|_| on) else {
@@ -49,11 +51,17 @@ pub fn set(on: bool) {
     let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > LONGEST);
     let opened = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&path);
     if let Ok(f) = opened {
+        #[cfg(target_os = "android")]
+        fatal::to(std::os::fd::AsRawFd::as_raw_fd(&f));
         *file = Some(f);
         ON.store(true, Ordering::Relaxed);
         drop(file);
         let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
         note(&format!("log on: DJ Sugar {} on {os} {arch}", env!("CARGO_PKG_VERSION")));
+        #[cfg(target_os = "android")]
+        if let Some(how) = crate::android::app().and_then(crate::android::last_exit) {
+            note(&format!("the last run ended: {how}"));
+        }
         let drawn = DRAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if !drawn.is_empty() {
             note(&format!("drawn by {drawn}"));
@@ -110,6 +118,62 @@ pub fn hook() {
         note(&format!("PANIC {info}"));
         before(info);
     }));
+    #[cfg(target_os = "android")]
+    fatal::catch();
+}
+
+/// A line in the log when native code (the NPU's or the sound's libraries) brings the app down, which the panic
+/// hook never sees. The system's own handler runs after, so the crash report is still made.
+#[cfg(target_os = "android")]
+mod fatal {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// The log file's descriptor, -1 while there is none.
+    static FD: AtomicI32 = AtomicI32::new(-1);
+    const SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
+    /// The handlers there were before, in the order of [`SIGNALS`], for the signal to go on to.
+    static mut BEFORE: [std::mem::MaybeUninit<libc::sigaction>; 5] = [std::mem::MaybeUninit::zeroed(); 5];
+
+    pub fn to(fd: i32) {
+        FD.store(fd, Ordering::Relaxed);
+    }
+
+    #[allow(unsafe_code, reason = "a signal handler is set with sigaction")]
+    pub fn catch() {
+        for (i, &sig) in SIGNALS.iter().enumerate() {
+            // SAFETY: called once at start, before any of these signals can be handled; the struct is zeroed.
+            unsafe {
+                let mut on: libc::sigaction = std::mem::zeroed();
+                on.sa_sigaction = handle as *const () as usize;
+                on.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                libc::sigemptyset(&mut on.sa_mask);
+                libc::sigaction(sig, &on, (*std::ptr::addr_of_mut!(BEFORE))[i].as_mut_ptr());
+            }
+        }
+    }
+
+    /// Writes the line with nothing but `write`, the one thing safe in a signal handler, then puts the old
+    /// handler back: a fault happens again on return and reaches it; an abort is raised again.
+    #[allow(unsafe_code, reason = "runs as a signal handler")]
+    extern "C" fn handle(sig: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        let fd = FD.load(Ordering::Relaxed);
+        let mut line = *b"CRASH in native code, signal 00\n";
+        let n = line.len();
+        line[n - 3] = b'0' + (sig / 10 % 10) as u8;
+        line[n - 2] = b'0' + (sig % 10) as u8;
+        // SAFETY: write, sigaction and raise are async-signal-safe; BEFORE was filled in by `catch`.
+        unsafe {
+            if fd >= 0 {
+                libc::write(fd, line.as_ptr().cast(), n);
+            }
+            if let Some(i) = SIGNALS.iter().position(|&s| s == sig) {
+                libc::sigaction(sig, (*std::ptr::addr_of!(BEFORE))[i].as_ptr(), std::ptr::null_mut());
+            }
+            if sig == libc::SIGABRT {
+                libc::raise(sig);
+            }
+        }
+    }
 }
 
 /// The end of the log, from the start of a line.

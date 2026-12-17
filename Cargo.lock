@@ -1160,6 +1160,7 @@ dependencies = [
  "djsugar-engine",
  "djsugar-spotify",
  "jni 0.22.4",
+ "libc",
  "ndk",
  "ndk-sys",
  "objc2 0.6.5",

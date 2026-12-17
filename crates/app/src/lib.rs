@@ -1053,6 +1053,80 @@ pub(crate) mod android {
         Some((text.to_owned(), a.parse().ok()?, b.parse().ok()?, enter == "1"))
     }
 
+    /// How the app's last run ended, as the system tells from Android 11 on: killed for memory, crashed in native
+    /// code, stopped by the user. A run that stopped with no word in the log says why here, at the next start.
+    pub(crate) fn last_exit(app: &AndroidApp) -> Option<String> {
+        use jni::objects::{JObject, JString, JValue};
+        use jni::{jni_sig, jni_str};
+        let said = stage(app, |env, activity| {
+            let sdk =
+                env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
+            if sdk < 30 {
+                return Ok(String::new());
+            }
+            let name = env.new_string("activity")?;
+            let manager = env
+                .call_method(
+                    activity,
+                    jni_str!("getSystemService"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                    &[JValue::Object(&name)],
+                )?
+                .l()?;
+            let list = env
+                .call_method(
+                    &manager,
+                    jni_str!("getHistoricalProcessExitReasons"),
+                    jni_sig!("(Ljava/lang/String;II)Ljava/util/List;"),
+                    &[JValue::Object(&JObject::null()), JValue::Int(0), JValue::Int(1)],
+                )?
+                .l()?;
+            if env.call_method(&list, jni_str!("isEmpty"), jni_sig!("()Z"), &[])?.z()? {
+                return Ok(String::new());
+            }
+            let info =
+                env.call_method(&list, jni_str!("get"), jni_sig!("(I)Ljava/lang/Object;"), &[JValue::Int(0)])?.l()?;
+            let reason = env.call_method(&info, jni_str!("getReason"), jni_sig!("()I"), &[])?.i()?;
+            let importance = env.call_method(&info, jni_str!("getImportance"), jni_sig!("()I"), &[])?.i()?;
+            let pss = env.call_method(&info, jni_str!("getPss"), jni_sig!("()J"), &[])?.j()?;
+            let when = env.call_method(&info, jni_str!("getTimestamp"), jni_sig!("()J"), &[])?.j()?;
+            let d = env.call_method(&info, jni_str!("getDescription"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            let description =
+                if d.is_null() { String::new() } else { env.cast_local::<JString>(d)?.try_to_string(env)? };
+            Ok(exit_words(reason, importance, pss, when, &description))
+        });
+        (!said.is_empty()).then_some(said)
+    }
+
+    /// [`last_exit`]'s line from what `ApplicationExitInfo` holds.
+    fn exit_words(reason: i32, importance: i32, pss_kb: i64, when_ms: i64, description: &str) -> String {
+        let why = match reason {
+            1 => "it quit by itself",
+            2 => "a signal ended it",
+            3 => "the phone took its memory back",
+            4 => "it crashed",
+            5 => "it crashed in native code",
+            6 => "it stopped answering",
+            9 => "it used too much",
+            10 | 11 => "the user stopped it",
+            12 => "a part it needed ended",
+            14 => "it was frozen",
+            _ => "for another reason",
+        };
+        let seen = match importance {
+            100 => "on screen",
+            125 => "playing in the notification",
+            ..=230 => "noticeable",
+            _ => "in the background",
+        };
+        format!(
+            "{why} ({reason}{}), {seen} ({importance}), {} MB in use, at {} s since 1970",
+            if description.is_empty() { String::new() } else { format!(": {description}") },
+            pss_kb >> 10,
+            when_ms / 1000
+        )
+    }
+
     /// Lets the phone turn the app upright (`free`), as the player allows, or holds it on its side as the decks
     /// need; `locked`, the player stays as it is held. Android's codes: 13 as the phone's rotation setting
     /// allows, 14 held as it is, 6 either way on its side.
@@ -1211,10 +1285,31 @@ fn spare_font() -> Option<&'static [u8]> {
         "C:\\Windows\\Fonts\\YuGothR.ttc",
         "C:\\Windows\\Fonts\\msgothic.ttc",
     ];
-    let found = PLACES.iter().find_map(|place| Some((place, std::fs::read(place).ok()?)));
+    let found = PLACES.iter().find_map(|place| Some((place, mapped(place)?)));
     match &found {
         Some((place, data)) => log::note(&format!("other scripts are drawn from {place}, {} KB", data.len() / 1024)),
         None => log::note("no font of the system's for other scripts"),
     }
-    found.map(|(_, data)| &*data.leak())
+    found.map(|(_, data)| data)
+}
+
+/// The file at `path` mapped into memory for good: read whole, the 31 MB CJK font held the frame that first
+/// needed it for a tenth of a second, and took that much memory for the few letters drawn.
+#[cfg(unix)]
+fn mapped(path: &str) -> Option<&'static [u8]> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&n| n > 0)?;
+    // SAFETY: a read-only private mapping of a whole file the system does not change; it is never unmapped, so
+    // the slice lives as long as the app.
+    #[allow(unsafe_code, reason = "mmap is how a file is had without reading it")]
+    unsafe {
+        let at = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0);
+        (at != libc::MAP_FAILED).then(|| std::slice::from_raw_parts(at.cast::<u8>(), len))
+    }
+}
+
+#[cfg(not(unix))]
+fn mapped(path: &str) -> Option<&'static [u8]> {
+    std::fs::read(path).ok().map(|d| &*d.leak())
 }

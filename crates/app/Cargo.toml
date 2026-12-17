@@ -23,6 +23,10 @@ sugar-analysis = { path = "../analysis" }
 sugar-net = { path = "../net" }
 sugar-interop = { path = "../interop" }
 
+# Fonts mapped rather than read, and Android's crash line in the log.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 sugar-shell = { path = "../shell" }
 

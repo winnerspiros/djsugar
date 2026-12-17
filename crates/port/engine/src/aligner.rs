@@ -98,8 +98,15 @@ pub fn times(
     if !covers(&all) {
         return Ok(None);
     }
+    if let Some(why) = held_back() {
+        crate::note(&format!("aligner: left to Whisper, {why}"));
+        return Ok(None);
+    }
     let Ok(model) = crate::separation::model_or_fetch(MODELS[0].0, &MODELS) else { return Ok(None) };
     let sung = Sung::of(samples, levels, level_rate);
+    // Loading it takes most of a gigabyte and the NPU: off the screen the phone may end the whole app for that,
+    // music and all, as it did once a song had plain words. The words wait to be seen, as Whisper's do.
+    crate::background::wait_while_away();
     if !going() {
         return Ok(None);
     }
@@ -146,6 +153,52 @@ pub fn times(
         };
     }
     Ok(Some(out))
+}
+
+/// Memory the phone must have free beyond the model's file before it is loaded: its weights take about the file's
+/// size, its pieces and the NPU's graphs the rest.
+const HEADROOM: u64 = 1 << 30;
+
+/// The file kept while the aligner loads, gone once it has: still there at the next start, the app ended while
+/// loading it (a fault in the NPU's libraries or the phone reclaiming the memory, neither of which leaves a word).
+/// It names the version, so a newer one tries again.
+fn loading_mark() -> Option<std::path::PathBuf> {
+    crate::cache::models_dir().map(|d| d.join("aligner.loading"))
+}
+
+/// Why the aligner is not to be loaded now, if it isn't: it ended the app while loading in this version, or the
+/// phone has too little memory free for it.
+fn held_back() -> Option<String> {
+    if loaded() {
+        return None;
+    }
+    let mark = loading_mark().and_then(|m| std::fs::read_to_string(m).ok());
+    if mark.as_deref() == Some(env!("CARGO_PKG_VERSION")) {
+        return Some("the app ended while loading it last time".into());
+    }
+    let size = crate::separation::model(MODELS[0].0).and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+    match free_memory() {
+        Some(free) if free < size + HEADROOM => {
+            Some(format!("{} MB free of the {} MB it needs", free >> 20, (size + HEADROOM) >> 20))
+        }
+        _ => None,
+    }
+}
+
+/// The memory the system can give without swapping, in bytes, where it says.
+fn free_memory() -> Option<u64> {
+    available(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// `MemAvailable` from the text of `/proc/meminfo`, in bytes.
+fn available(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    Some(line.trim().trim_end_matches("kB").trim().parse::<u64>().ok()? << 10)
+}
+
+/// Whether the aligner's thread is up with its model, so no more memory is asked for it.
+fn loaded() -> bool {
+    ear().is_some()
 }
 
 /// The sample rate the models listen at.
@@ -219,18 +272,27 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
         let began = std::time::Instant::now();
         // Loading onto the NPU stalls the phone for a moment now and then: the sound is queued deep meanwhile.
         let busy = crate::output::heavy();
+        let mark = loading_mark();
+        if let Some(m) = &mark {
+            let _ = std::fs::write(m, env!("CARGO_PKG_VERSION"));
+        }
+        crate::note("aligner: loading");
         let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads()))
             .map_err(|_| "the aligner crashed".to_owned())
             .and_then(|r| r);
         #[cfg(target_os = "android")]
         let loaded = loaded.map(|mut al| {
             if let Some(dir) = NPU.get() {
+                crate::note("aligner: onto the NPU");
                 if let Err(e) = al.use_npu(dir) {
                     crate::note(&format!("aligner: the NPU would not take it: {e}"));
                 }
             }
             al
         });
+        if let Some(m) = &mark {
+            let _ = std::fs::remove_file(m);
+        }
         let on = match &loaded {
             Ok(al) if al.on_npu() => "the NPU".to_owned(),
             _ => djsugar_asr::gpu::get().map_or("the CPU".to_owned(), |g| g.name.clone()),
@@ -345,6 +407,13 @@ impl Sung {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_free_memory() {
+        let meminfo = "MemTotal:       11554320 kB\nMemFree:          301234 kB\nMemAvailable:    2048000 kB\n";
+        assert_eq!(available(meminfo), Some(2048000 << 10));
+        assert_eq!(available("MemTotal: 1 kB\n"), None);
+    }
 
     #[test]
     fn knows_its_scripts() {

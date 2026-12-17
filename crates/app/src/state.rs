@@ -1869,8 +1869,16 @@ impl State {
             Duration::ZERO
         } else if self.listen.smooth {
             // A phone running hot draws at half its rate: the heat slows every core, the sound's with them.
+            // With nothing playing, only the bubbles settle after the phone was turned: a third of the rate is
+            // smooth enough, where the whole of it kept over half a core busy for them.
             let hot = djsugar_engine::background::heat() >= djsugar_engine::background::HOT;
-            if hot { Duration::from_millis(16) } else { Duration::ZERO }
+            if !playing {
+                Duration::from_millis(33)
+            } else if hot {
+                Duration::from_millis(16)
+            } else {
+                Duration::ZERO
+            }
         } else if playing || self.listen.moving() {
             Duration::from_millis(50)
         } else {
