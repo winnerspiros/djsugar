@@ -457,11 +457,8 @@ const PRE_DELAY: f32 = 0.03;
 const MOD_MS: f32 = 1.4;
 const SHIFT_WINDOW: f32 = 0.08;
 
-/// A reverb whose tail is pitch-shifted back into itself, blooming into a rising pad. The reverb is a stereo feedback
-/// delay network after Geraint Luff (ADC 2021) and Jot: a four-step Hadamard diffuser into eight lines mixed by a
-/// Householder matrix, each with an RT60 decay, damping and a slow chorus. Amount is the shimmer's level, Decay 1 to
-/// 30 s, Shimmer how much pitched tail is fed back, Interval its pitch, Tone the tail's brightness (2 to 16 kHz), and
-/// Freeze holds the tail and closes the input.
+/// A reverb whose tail is pitch-shifted back into itself: a stereo feedback delay network (Hadamard diffuser into
+/// eight Householder-mixed lines with RT60 decay, damping and chorus) with pitched feedback, tone and freeze.
 pub(super) struct Shimmer {
     sample_rate: f32,
     diffuse: [[Ring; LINES]; STEPS],

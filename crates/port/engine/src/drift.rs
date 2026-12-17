@@ -1,8 +1,6 @@
-//! Keeps an output device that runs on its own crystal in step with the one the engine runs on. The engine's
-//! device hands each other device its audio through a ring; that device's callback plays it through a
-//! resampler whose rate a PI controller bends, by at most [`MAX_BEND`], to hold the ring at a steady fill.
-//! Two crystals a hundred parts per million apart then stay together for good: no audio is dropped or
-//! doubled, so nothing clicks, and the delay through the ring stays put, so outputs lined up stay lined up.
+//! Keeps an output device on its own crystal in step with the engine's: it plays a ring through a resampler
+//! whose rate a PI controller bends, by at most [`MAX_BEND`], to hold the ring's fill steady, so no audio is
+//! dropped or doubled and outputs lined up stay lined up.
 
 use rtrb::Consumer;
 
