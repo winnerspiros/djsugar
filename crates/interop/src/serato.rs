@@ -1,14 +1,6 @@
-//! Serato DJ's library: the `_Serato_` folder (in Music, or at the top of another disk) holds `database V2`, the
-//! tracks, and `Subcrates/*.crate`, the crates; a crate in another is named `Parent%%Child.crate`. Both are runs of
-//! fields: a four-letter name, a big-endian length, then the value: `o` fields hold more fields (`otrk` a track),
-//! `t` and `p` ones UTF-16 text (`pfil`/`ptrk` its path from the top of the disk), `u` ones numbers.
-//!
-//! Cues, loops and the grid are kept in the audio files: in ID3 `GEOB` frames (MP3, AIFF, WAV) or FLAC comments,
-//! as `Serato Markers2` (`01 01` and base64 of `01 01` then entries: a name, a length, and `CUE`, `LOOP`, `COLOR`
-//! or `BPMLOCK`) and `Serato BeatGrid` (`01 00`, a count of markers, the last one's start and tempo).
-//!
-//! Writing makes crates (replacing ones of the same name) and puts cues, loops and grids into MP3 files' tags,
-//! leaving their other tags as they were. Other files' tags are not written.
+//! Serato's `_Serato_` folder: `database V2` and `Subcrates/*.crate` (nested as `Parent%%Child`), runs of fields
+//! (four-letter name, big-endian length, value; `o` nests, `t`/`p` UTF-16, `u` numbers). Cues, loops and grids live
+//! in the audio files (ID3 `GEOB` or FLAC comments: `Serato Markers2`, `Serato BeatGrid`); only MP3 tags are written.
 
 use std::collections::HashMap;
 use std::io::Read;

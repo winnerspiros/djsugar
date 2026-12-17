@@ -1,12 +1,6 @@
-//! Engine DJ's library, `Engine Library/Database2/m.db` (SQLite), on the computer or a stick. `Track` holds the
-//! tags with paths from the `Engine Library` folder; `PerformanceData` the grid (`beatData`), hot cues
-//! (`quickCues`) and saved loops (`loops`) as blobs, all but the loops "qCompressed" (a big-endian length, then
-//! zlib), positions in samples; `Playlist` the lists, nested by `parentListId`, and `PlaylistEntity` their tracks,
-//! each linked to the next.
-//!
-//! Writing changes only tracks Engine already has (it takes new ones in when it looks in their folder): their
-//! tempo, key, rating, grid, cues and loops; lists of the same name in the same folder are refilled.
-//! Engine DJ should be closed while it runs.
+//! Engine DJ's `Engine Library/Database2/m.db`: `Track` tags, `PerformanceData` grid, cues and loops (zlib blobs
+//! after a big-endian length, in samples), `Playlist`/`PlaylistEntity` the nested, linked lists. Writing changes
+//! only tracks Engine already has (tempo, key, rating, grid, cues, loops) and refills same-named lists.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

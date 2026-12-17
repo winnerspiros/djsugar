@@ -1,9 +1,6 @@
 //! Moves a DJ's library between DJ Sugar and other DJ apps. Every format is read into one [`Library`] and written
-//! from one, so a collection can go from any app to any other: its tracks with their cues, saved loops, beat grid,
-//! tempo, key, rating and colour, and its playlists and crates, in their folders.
-//!
-//! Times are seconds from the start of the file throughout; each format's own units (milliseconds, samples,
-//! frames) are converted at its edge.
+//! from one: tracks with cues, saved loops, beat grid, tempo, key, rating and colour, and nested playlists.
+//! Times are seconds from the start of the file throughout; each format converts its own units at its edge.
 
 mod engine;
 mod itunes;
@@ -100,7 +97,7 @@ impl Library {
     }
 }
 
-/// A musical key: its tonic (C is 0, C♯ 1 ... B 11) and whether it is minor.
+/// A musical key: its tonic (C is 0, C sharp 1 ... B 11) and whether it is minor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
     pub tonic: u8,
@@ -135,8 +132,8 @@ impl Key {
             [('C', 0), ('D', 2), ('E', 4), ('F', 5), ('G', 7), ('A', 9), ('B', 11)].iter().find(|n| n.0 == letter)?.1;
         let rest = chars.as_str();
         let (shift, rest) = match rest.chars().next() {
-            Some('#' | '♯') => (1, &rest[rest.chars().next().map_or(0, char::len_utf8)..]),
-            Some('b' | '♭') => (11, &rest[rest.chars().next().map_or(0, char::len_utf8)..]),
+            Some('#' | '\u{266F}') => (1, &rest[rest.chars().next().map_or(0, char::len_utf8)..]),
+            Some('b' | '\u{266D}') => (11, &rest[rest.chars().next().map_or(0, char::len_utf8)..]),
             _ => (0, rest),
         };
         let mode = rest.trim().to_ascii_lowercase();

@@ -1,7 +1,6 @@
-//! File › Import and File › Export: the library to and from other DJ apps. A dialog lists the libraries found on
-//! this device with what is in them; the DJ picks one (or a file) and what to bring in, or the apps to write to.
-//! The reading and writing run on a thread; the dialog shows that it works, then what it did. Sync to Other Apps
-//! writes again to the apps last exported to, with no dialog.
+//! File › Import and File › Export: a dialog lists the DJ libraries found on this device; the DJ picks one (or a
+//! file) and what to bring in, or the apps to write to. The work runs on a thread with progress, then a summary.
+//! Sync to Other Apps writes again to the apps last exported to, with no dialog.
 
 use std::path::PathBuf;
 

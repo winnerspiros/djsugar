@@ -1,10 +1,6 @@
-//! Mixxx's library, `mixxxdb.sqlite`: `library` holds the tags, tempo, key, rating, colour and the beat grid (a
-//! protocol buffer, `BeatGrid-2.0`: the tempo and the first beat's frame), `track_locations` the files, `cues` the
-//! cues and loops (positions in samples of both channels, so two a frame), and `Playlists` and `crates` the lists.
-//!
-//! Writing changes only tracks Mixxx already has (it takes in new ones when it looks in their folder): their
-//! hot cues and loops are replaced, the main cue, intro and outro stay. Mixxx has no folders of lists, so a list
-//! in folders is named with them. Mixxx should be closed while it runs.
+//! Mixxx's `mixxxdb.sqlite`: `library` (tags, tempo, key, rating, colour, `BeatGrid-2.0` protobuf grid),
+//! `track_locations`, `cues` (in interleaved samples), `Playlists` and `crates`. Writing changes only tracks it
+//! has: hot cues and loops are replaced, main cue, intro and outro stay; nested lists are named with their folders.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -1,10 +1,6 @@
-//! VirtualDJ's `database.xml` and its lists. Each `Song` holds `Tags` (Author, Title, Album, Genre, Stars),
-//! `Infos` (SongLength, UserColor as ARGB), `Scan` (Bpm as seconds a beat, Key) and `Poi` points: a `beatgrid`
-//! anchor, numbered `cue`s (from 1) and saved `loop`s (Size in beats). Lists are `.vdjfolder` files under
-//! `MyLists` beside the database, a folder of them a folder of lists.
-//!
-//! Writing changes the database in place, after a copy of it is kept: songs of ours get our tags, grid, cues and
-//! loops, VirtualDJ's other points and counts stay, and lists of the same name are replaced.
+//! VirtualDJ's `database.xml`: each `Song` has `Tags`, `Infos`, `Scan` (Bpm as seconds a beat, Key) and `Poi`
+//! points (grid anchor, cues from 1, loops in beats); lists are `.vdjfolder` files under `MyLists`. Writing works
+//! in place after a backup copy: our tags, grid, cues and loops go in, its other points stay, same-named lists go.
 
 use std::path::{Path, PathBuf};
 
