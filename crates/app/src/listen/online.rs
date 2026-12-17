@@ -17,8 +17,20 @@ use crate::state::Art;
 const HANDS: usize = 4;
 /// The side of the pictures asked for, in pixels: the catalogue names its sizes in the address.
 const SIDE: &str = "250x250";
-/// The services a search asks, a page of each at a time, in the order their songs are dealt out.
-const SOURCES: [Service; 4] = [Service::Deezer, Service::YouTube, Service::SoundCloud, Service::Audius];
+/// The services a search asks, each on its own thread, a page of each at a time.
+pub const SOURCES: [Service; 9] = [
+    Service::YouTube,
+    Service::SoundCloud,
+    Service::Deezer,
+    Service::AppleMusic,
+    Service::Audius,
+    Service::Bandcamp,
+    Service::Audiomack,
+    Service::HearThis,
+    Service::Archive,
+];
+/// How long a search waits for the slowest sources before it stops showing it is looking.
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
 /// Longer than this is a mix or a talk, not a song.
 const LONGEST: u32 = 20 * 60;
 
@@ -30,8 +42,8 @@ enum Got {
     Picks(Vec<String>, Vec<Hit>),
     Artists(String, Vec<Artist>),
     Albums(String, Vec<Album>),
-    /// For the words, a page from each source asked: which, and the page or nothing when it failed.
-    Songs(String, Vec<(usize, Option<crate::hub::Page>)>),
+    /// For the words, a page from one source: which, and the page or nothing when it failed.
+    Songs(String, usize, Option<crate::hub::Page>),
     /// A page's songs and the rest, by the page's key.
     Page(String, Option<ArtistPage>),
     Picture(String, Option<Art>),
@@ -61,19 +73,29 @@ impl Page {
     }
 }
 
-/// What a search found: the songs from all sources dealt out in turn, which source each is from, the artists,
-/// and where each source's next page starts.
+/// What a search found: the songs of every source, best match first and each song once, which source each is
+/// got from and which others have it, the artists, and where each source's next page starts.
 #[derive(Debug, Default)]
 pub struct Found {
     pub words: String,
     pub songs: Vec<Hit>,
     pub from: Vec<Service>,
+    /// The other sources each song was found in.
+    pub also: Vec<Vec<Service>>,
+    score: Vec<f32>,
+    /// How many songs from the top keep their places: those the DJ has scrolled past.
+    pub held: usize,
+    /// The sources whose answers had songs, in the order they came, and those yet to answer.
+    pub answered: Vec<Service>,
+    asking: Vec<bool>,
+    since: Option<std::time::Instant>,
     pub artists: Vec<Artist>,
     /// The albums, asked for only by [`Online::albums`].
     pub albums: Vec<Album>,
     /// Each source's next page: where it starts, or `None` once the source has no more.
     next: Vec<Option<Option<String>>>,
-    seen: std::collections::HashSet<String>,
+    /// Each song's place, by [`same`].
+    seen: HashMap<String, usize>,
     /// Whether a page is on its way, and whether any has come.
     pub getting: bool,
     pub any: bool,
@@ -81,8 +103,141 @@ pub struct Found {
 
 impl Found {
     pub fn more(&self) -> bool {
-        self.next.iter().any(Option::is_some)
+        self.next.iter().zip(&self.asking).any(|(n, a)| n.is_some() && !a)
     }
+
+    /// Takes in a page of `sv`'s, the `n`th of the sources; new songs go below those held, by how well they
+    /// match, and a song had already is got from the better of the two sources.
+    fn merge(&mut self, n: usize, sv: Service, page: Option<crate::hub::Page>) {
+        let page = page.unwrap_or_default();
+        if let Some(a) = self.asking.get_mut(n) {
+            *a = false;
+        }
+        if let Some(next) = self.next.get_mut(n) {
+            *next = page.more.filter(|_| !page.hits.is_empty()).map(Some);
+        }
+        self.any = true;
+        self.getting = self.asking.iter().any(|&a| a);
+        if !page.hits.is_empty() && !self.answered.contains(&sv) {
+            self.answered.push(sv);
+        }
+        let asked = words(&self.words);
+        for (place, h) in page.hits.into_iter().enumerate() {
+            if h.seconds > LONGEST {
+                continue;
+            }
+            let score = score(&asked, &h, place);
+            match self.seen.get(&same(&h)).copied() {
+                Some(i) if self.from[i] == sv || self.also[i].contains(&sv) => {}
+                Some(i) => {
+                    let better = (plays(sv), score) > (plays(self.from[i]), self.score[i]);
+                    if better {
+                        let was = std::mem::replace(&mut self.from[i], sv);
+                        self.also[i].push(was);
+                        self.songs[i] = h;
+                        self.score[i] = self.score[i].max(score);
+                    } else {
+                        self.also[i].push(sv);
+                    }
+                }
+                None => {
+                    self.seen.insert(same(&h), self.songs.len());
+                    self.songs.push(h);
+                    self.from.push(sv);
+                    self.also.push(Vec::new());
+                    self.score.push(score);
+                }
+            }
+        }
+        self.rank();
+    }
+
+    /// Puts the songs below those held in order of how well they match, keeping their places otherwise.
+    fn rank(&mut self) {
+        let held = self.held.min(self.songs.len());
+        let mut order: Vec<usize> = (held..self.songs.len()).collect();
+        order.sort_by(|&a, &b| self.score[b].total_cmp(&self.score[a]));
+        if order.iter().copied().eq(held..self.songs.len()) {
+            return;
+        }
+        reorder(&mut self.songs, &order);
+        reorder(&mut self.from, &order);
+        reorder(&mut self.also, &order);
+        reorder(&mut self.score, &order);
+        self.seen = self.songs.iter().enumerate().map(|(i, h)| (same(h), i)).collect();
+    }
+
+    /// Stops showing the search is looking once its time is up; the slow sources' songs still come in below.
+    fn waited(&mut self, now: std::time::Instant) {
+        if self.since.is_some_and(|t| now.duration_since(t) >= BUDGET) {
+            self.getting = false;
+        }
+    }
+
+    /// The sources asked that have yet to give any songs.
+    pub fn silent(&self) -> impl Iterator<Item = Service> + '_ {
+        SOURCES.into_iter().filter(|sv| !self.answered.contains(sv))
+    }
+}
+
+/// Puts the items from where `order` starts in the order its places name.
+fn reorder<T: Clone>(v: &mut Vec<T>, order: &[usize]) {
+    let Some(&from) = order.iter().min() else { return };
+    let tail: Vec<T> = order.iter().map(|&i| v[i].clone()).collect();
+    v.truncate(from);
+    v.extend(tail);
+}
+
+/// Whether the source keeps the sound itself; the catalogues only name a song, played from its match elsewhere.
+fn plays(sv: Service) -> bool {
+    !matches!(sv, Service::Deezer | Service::AppleMusic)
+}
+
+/// The words of a search or a name, folded, without what only dresses a video's title.
+fn words(text: &str) -> Vec<String> {
+    const DRESSING: [&str; 7] = ["official", "video", "audio", "lyrics", "lyric", "hd", "visualizer"];
+    crate::library::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !DRESSING.contains(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The same song from any source: its title's words and its first maker's, a video's \"maker - title\" taken
+/// apart and what is in brackets left out.
+fn same(h: &Hit) -> String {
+    let plain = |t: &str| {
+        let mut out = String::new();
+        let mut depth = 0u32;
+        for c in t.chars() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    };
+    let first = crate::library::credits(&h.artist).next().unwrap_or_default().to_owned();
+    let (artist, title) = match plain(&h.title).split_once(" - ") {
+        Some((a, t)) if words(a) == words(&first) || first.is_empty() => (a.to_owned(), t.to_owned()),
+        _ => (first, plain(&h.title)),
+    };
+    format!("{}\n{}", words(&title).join(" "), words(&artist).join(" "))
+}
+
+/// How well a song matches the words asked: the share of them its title and maker name, more when its title
+/// is them alone, less for a version not asked for; the source's own order counts a little, as its popularity.
+fn score(asked: &[String], h: &Hit, place: usize) -> f32 {
+    const VERSIONS: [&str; 6] = ["remix", "cover", "live", "karaoke", "instrumental", "nightcore"];
+    let title = words(&h.title);
+    let name: Vec<String> = title.iter().chain(&words(&h.artist)).cloned().collect();
+    let had = asked.iter().filter(|w| name.contains(w)).count();
+    let share = if asked.is_empty() { 0.0 } else { had as f32 / asked.len() as f32 };
+    let exact = !title.is_empty() && title.iter().all(|w| asked.contains(w));
+    let unasked = title.iter().filter(|w| VERSIONS.contains(&w.as_str()) && !asked.contains(w)).count();
+    2.0 * share + if exact { 0.5 } else { 0.0 } - 0.4 * unasked as f32 + 0.5 / (1.0 + place as f32 * 0.2)
 }
 
 pub struct Online {
@@ -213,7 +368,9 @@ impl Online {
                 Got::Picks(_, songs) if songs.is_empty() => {}
                 Got::Picks(seeds, songs) => self.picks = (seeds, songs),
                 Got::Artists(words, artists) if words == self.found.words => self.found.artists = artists,
-                Got::Songs(words, pages) if words == self.found.words => self.dealt(pages),
+                Got::Songs(words, n, page) if words == self.found.words => {
+                    self.found.merge(n, SOURCES[n], page);
+                }
                 Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
                 Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
                 Got::Page(key, got) => {
@@ -232,34 +389,7 @@ impl Online {
                 }
             }
         }
-    }
-
-    /// Deals out the songs of a page from each source in turn, leaving out those already there.
-    fn dealt(&mut self, pages: Vec<(usize, Option<crate::hub::Page>)>) {
-        let f = &mut self.found;
-        f.getting = false;
-        f.any = true;
-        let mut each: Vec<(usize, std::vec::IntoIter<Hit>)> = Vec::new();
-        for (n, page) in pages {
-            let page = page.unwrap_or_default();
-            f.next[n] = page.more.filter(|_| !page.hits.is_empty()).map(Some);
-            each.push((n, page.hits.into_iter()));
-        }
-        loop {
-            let mut dealt = false;
-            for (n, hits) in &mut each {
-                let Some(h) = hits.next() else { continue };
-                dealt = true;
-                let name = format!("{}\n{}", h.title.to_lowercase(), h.artist.to_lowercase());
-                if h.seconds <= LONGEST && f.seen.insert(name) {
-                    f.songs.push(h);
-                    f.from.push(SOURCES[*n]);
-                }
-            }
-            if !dealt {
-                break;
-            }
-        }
+        self.found.waited(std::time::Instant::now());
     }
 
     /// Asks for what is played most right now, once.
@@ -320,7 +450,12 @@ impl Online {
         if words.is_empty() || words == self.found.words {
             return;
         }
-        self.found = Found { words: words.clone(), next: vec![Some(None); SOURCES.len()], ..Found::default() };
+        self.found = Found {
+            words: words.clone(),
+            next: vec![Some(None); SOURCES.len()],
+            asking: vec![false; SOURCES.len()],
+            ..Found::default()
+        };
         self.search = Some(search);
         self.ask(move || {
             let artists = catalog::artists(&words).unwrap_or_default();
@@ -348,26 +483,27 @@ impl Online {
     /// Asks each service that has more for its next page of what was searched for.
     pub fn more(&mut self) {
         let Some(search) = self.search.clone() else { return };
-        if self.found.getting || !self.found.more() {
+        if !self.found.more() {
             return;
         }
-        self.found.getting = true;
-        let words = self.found.words.clone();
-        let asks: Vec<(usize, Option<String>)> =
-            self.found.next.iter().enumerate().filter_map(|(n, at)| Some((n, at.clone()?))).collect();
-        self.ask(move || {
-            let pages = std::thread::scope(|scope| {
-                let asking: Vec<_> = asks
-                    .iter()
-                    .map(|(n, at)| {
-                        let (search, words) = (&search, &words);
-                        (*n, scope.spawn(move || search(SOURCES[*n], words, at.as_deref())))
-                    })
-                    .collect();
-                asking.into_iter().map(|(n, a)| (n, a.join().ok().and_then(Result::ok))).collect()
+        let f = &mut self.found;
+        f.getting = true;
+        f.since = Some(std::time::Instant::now());
+        let asks: Vec<(usize, Option<String>)> = f
+            .next
+            .iter()
+            .zip(&f.asking)
+            .enumerate()
+            .filter_map(|(n, (at, asking))| Some((n, at.clone().filter(|_| !asking)?)))
+            .collect();
+        for (n, at) in asks {
+            self.found.asking[n] = true;
+            let (search, words) = (search.clone(), self.found.words.clone());
+            self.ask(move || {
+                let page = search(SOURCES[n], &words, at.as_deref()).ok();
+                Got::Songs(words, n, page)
             });
-            Got::Songs(words, pages)
-        });
+        }
     }
 
     /// The page shown, if one is open.
@@ -459,6 +595,14 @@ impl Online {
         }
     }
 
+    /// The other sources a found song `n` is in.
+    pub fn also(&self, shelf: u8, n: usize) -> &[Service] {
+        match shelf {
+            super::browse::FOUND => self.found.also.get(n).map_or(&[], Vec::as_slice),
+            _ => &[],
+        }
+    }
+
     /// Where a shelf's song `n` is to be got from.
     pub fn from(&self, shelf: u8, n: usize) -> Service {
         match shelf {
@@ -526,5 +670,103 @@ mod tests {
         let back = read(&written(&[a.clone(), b.clone()]));
         assert_eq!(back, [Artist { fans: 0, ..a }, b]);
         assert!(read("no tabs here\n").is_empty());
+    }
+
+    fn hit(title: &str, artist: &str) -> Hit {
+        Hit {
+            id: format!("{artist}/{title}"),
+            title: title.into(),
+            artist: artist.into(),
+            seconds: 200,
+            art: String::new(),
+        }
+    }
+
+    fn page(hits: Vec<Hit>) -> Option<crate::hub::Page> {
+        Some(crate::hub::Page { hits, more: None })
+    }
+
+    fn found(words: &str) -> Found {
+        Found {
+            words: words.into(),
+            next: vec![Some(None); SOURCES.len()],
+            asking: vec![true; SOURCES.len()],
+            ..Found::default()
+        }
+    }
+
+    fn at(sv: Service) -> usize {
+        SOURCES.iter().position(|&s| s == sv).unwrap()
+    }
+
+    #[test]
+    fn every_kind_of_source_is_asked() {
+        for sv in [Service::YouTube, Service::SoundCloud, Service::Deezer, Service::AppleMusic, Service::Bandcamp] {
+            assert!(SOURCES.contains(&sv), "{sv:?}");
+        }
+    }
+
+    #[test]
+    fn the_best_match_leads_whichever_source_answered_first() {
+        let mut f = found("windowlicker aphex");
+        f.merge(
+            at(Service::Deezer),
+            Service::Deezer,
+            page(vec![hit("Xtal", "Aphex Twin"), hit("Avril 14th", "Aphex Twin")]),
+        );
+        f.merge(at(Service::Bandcamp), Service::Bandcamp, page(vec![hit("Windowlicker", "Aphex Twin")]));
+        assert_eq!(f.songs[0].title, "Windowlicker");
+        assert_eq!(f.from[0], Service::Bandcamp);
+        assert_eq!(f.answered, [Service::Deezer, Service::Bandcamp]);
+    }
+
+    #[test]
+    fn a_song_in_two_sources_is_shown_once_from_the_one_that_plays_it() {
+        let mut f = found("one more time");
+        f.merge(at(Service::Deezer), Service::Deezer, page(vec![hit("One More Time", "Daft Punk")]));
+        let video = hit("Daft Punk - One More Time (Official Video)", "Daft Punk");
+        f.merge(at(Service::YouTube), Service::YouTube, page(vec![video]));
+        f.merge(at(Service::AppleMusic), Service::AppleMusic, page(vec![hit("One More Time", "Daft Punk")]));
+        assert_eq!(f.songs.len(), 1);
+        assert_eq!(f.from, [Service::YouTube]);
+        assert_eq!(f.also[0], [Service::Deezer, Service::AppleMusic]);
+    }
+
+    #[test]
+    fn songs_scrolled_past_keep_their_places() {
+        let mut f = found("strobe");
+        f.merge(at(Service::Audius), Service::Audius, page(vec![hit("Ghosts", "deadmau5")]));
+        f.held = f.songs.len();
+        f.merge(
+            at(Service::SoundCloud),
+            Service::SoundCloud,
+            page(vec![hit("Lights", "x"), hit("Strobe", "deadmau5")]),
+        );
+        let titles: Vec<&str> = f.songs.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["Ghosts", "Strobe", "Lights"]);
+        assert_eq!(f.from, [Service::Audius, Service::SoundCloud, Service::SoundCloud]);
+    }
+
+    #[test]
+    fn a_version_not_asked_for_ranks_below_the_song() {
+        let asked = words("strobe");
+        assert!(score(&asked, &hit("Strobe", "deadmau5"), 3) > score(&asked, &hit("Strobe (Remix)", "deadmau5"), 0));
+        assert!(score(&words("strobe remix"), &hit("Strobe Remix", "x"), 0) > score(&asked, &hit("Lights", "x"), 0));
+    }
+
+    #[test]
+    fn the_search_stops_looking_when_all_answered_or_time_is_up() {
+        let mut f = found("x");
+        f.getting = true;
+        for (n, sv) in SOURCES.into_iter().enumerate().skip(1) {
+            f.merge(n, sv, None);
+        }
+        assert!(f.getting);
+        f.since = Some(std::time::Instant::now() - BUDGET);
+        f.waited(std::time::Instant::now());
+        assert!(!f.getting);
+        f.merge(0, SOURCES[0], page(vec![hit("x", "y")]));
+        assert_eq!(f.songs.len(), 1);
+        assert_eq!(f.silent().count(), SOURCES.len() - 1);
     }
 }

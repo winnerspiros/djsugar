@@ -373,6 +373,10 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         return;
     }
     f.online.poll();
+    // Once the list is scrolled the songs in it keep their places; those still coming go below.
+    if f.scroll.at > 0.0 {
+        f.online.found.held = f.online.found.songs.len();
+    }
     let top = field.y + field.h + 6.0;
     let room = h - top - MARGIN;
     f.room = room;
@@ -424,7 +428,8 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         rows.push((y, rh, i));
         y += rh;
     }
-    let end = y + if asking { ROW } else { 0.0 };
+    let searched = s.find.online.page().is_none() && s.find.online.found.any;
+    let end = y + if asking || searched { ROW } else { 0.0 };
     s.find.scroll.max = (end - list.h).max(0.0);
     hit(s, list, Target::FindList);
     let (at, shift) = (s.find.scroll.at, slide * list.w * 0.35);
@@ -436,15 +441,11 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         }
         line(p, s, row, item, k * seen, s.find.pick == Some(n));
     }
-    if asking {
-        let ly = list.y + y - at + 26.0;
-        if ly > list.y && ly < list.y + list.h {
-            let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            let dots = ".".repeat(1 + (clock.as_millis() / 300 % 3) as usize);
-            let st = Style::new(11.5, Weight::Regular, alpha(theme::DIM, k));
-            p.text(list.x + 16.0 + shift, ly, st, &format!("Looking{dots}"));
-        }
-    } else if rows.is_empty() {
+    let ly = list.y + y - at + 26.0;
+    if (asking || searched) && ly > list.y && ly < list.y + list.h {
+        let st = Style::new(11.5, Weight::Regular, alpha(theme::DIM, k));
+        p.text_in(list.x + 16.0 + shift, ly, list.w - 32.0, st, &sources_line(&s.find.online.found, asking));
+    } else if !asking && rows.is_empty() {
         p.text(list.x + 16.0, list.y + 26.0, Style::new(11.5, Weight::Regular, alpha(theme::DIM, k)), "Nothing found");
     }
     // The list goes on as far as any service has more, asked for as its end comes near.
@@ -453,6 +454,24 @@ pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     s.find.rows = rows;
     foot(p, s, r, k);
+}
+
+/// What the end of the search's list says of its sources: which answered, and which are awaited or gave nothing.
+fn sources_line(found: &crate::listen::online::Found, asking: bool) -> String {
+    let names = |v: &mut dyn Iterator<Item = Service>| v.map(Service::label).collect::<Vec<_>>().join(", ");
+    let had = names(&mut found.answered.iter().copied());
+    let silent = names(&mut found.silent());
+    let had = if had.is_empty() { String::new() } else { format!("From {had}") };
+    match (asking, silent.is_empty()) {
+        (true, _) => {
+            let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let dots = ".".repeat(1 + (clock.as_millis() / 300 % 3) as usize);
+            if had.is_empty() { format!("Looking{dots}") } else { format!("{had}; looking{dots}") }
+        }
+        (false, true) => had,
+        (false, false) if had.is_empty() => format!("Nothing from {silent}"),
+        (false, false) => format!("{had}; nothing from {silent}"),
+    }
 }
 
 /// One line of the list: a section's name, or a picture with two lines of words.
@@ -469,7 +488,10 @@ fn line(p: &mut Painter, s: &mut State, r: Rect, item: Item, k: f32, picked: boo
         }
         Item::Song(n) => {
             let Some((h, sv)) = s.find.song(n) else { return };
-            (Some(h.art), h.title, format!("{} - {}", h.artist, sv.title()), false)
+            let also: Vec<&str> = s.find.online.also(FOUND, n).iter().map(|a| a.label()).collect();
+            let from =
+                if also.is_empty() { sv.label().to_owned() } else { format!("{} +{}", sv.label(), also.join(", ")) };
+            (Some(h.art), h.title, format!("{} - {from}", h.artist), false)
         }
         Item::Artist(n) => {
             let Some(a) = s.find.online.artists(FOUND).get(n) else { return };
