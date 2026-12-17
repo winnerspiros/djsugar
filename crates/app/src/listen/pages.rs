@@ -365,32 +365,38 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
     r.y + most.len().div_ceil(across) as f32 * (CARD + gap)
 }
 
-/// The library's songs the words find, the best first: those whose name starts with them, then those with them
-/// in the name, then those by an artist they are in. Found again only when the words or the library change.
+/// The library's songs the words find, found again only when the words or the library change.
 fn local(s: &mut State) {
     let typed = s.listen.words.trim();
     // Asked by the words as typed: no copy of them is made in a frame where nothing changed.
     if s.listen.local.0 != typed || s.listen.local.1 != s.entries.len() {
-        let (typed, words) = (typed.to_owned(), typed.to_lowercase());
-        let mut found: Vec<(u8, u32)> = Vec::new();
-        if !words.is_empty() {
-            for (i, e) in s.entries.iter().enumerate().skip(crate::state::SAMPLES.len()) {
-                let title = e.title.to_lowercase();
-                let rank = if title.starts_with(&words) {
-                    0
-                } else if title.contains(&words) {
-                    1
-                } else if e.artist.to_lowercase().contains(&words) {
-                    2
-                } else {
-                    continue;
-                };
-                found.push((rank, i as u32));
-            }
-        }
-        found.sort();
-        s.listen.local = (typed, s.entries.len(), found.into_iter().map(|f| f.1).collect());
+        let found = ranked(&s.entries, typed);
+        s.listen.local = (typed.to_owned(), s.entries.len(), found);
     }
+}
+
+/// The library's songs `typed` finds, the best first: those whose name starts with the words, then those with
+/// them in the name, then those by an artist they are in.
+pub(crate) fn ranked(entries: &[crate::library::Entry], typed: &str) -> Vec<u32> {
+    let words = typed.trim().to_lowercase();
+    let mut found: Vec<(u8, u32)> = Vec::new();
+    if !words.is_empty() {
+        for (i, e) in entries.iter().enumerate().skip(crate::state::SAMPLES.len()) {
+            let title = e.title.to_lowercase();
+            let rank = if title.starts_with(&words) {
+                0
+            } else if title.contains(&words) {
+                1
+            } else if e.artist.to_lowercase().contains(&words) {
+                2
+            } else {
+                continue;
+            };
+            found.push((rank, i as u32));
+        }
+    }
+    found.sort();
+    found.into_iter().map(|f| f.1).collect()
 }
 
 /// A song as a row of the search: what stands for its cover is drawn by the caller in the square returned.

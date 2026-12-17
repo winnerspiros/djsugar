@@ -307,6 +307,18 @@ pub fn load_view() -> Option<String> {
     std::fs::read_to_string(dir()?.join("view.txt")).ok().map(|s| s.trim().to_owned())
 }
 
+/// The size the DJ left the search box at.
+pub fn save_find_size(size: &str) {
+    if let Some(d) = dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("search-box.txt"), size);
+    }
+}
+
+pub fn load_find_size() -> Option<String> {
+    std::fs::read_to_string(dir()?.join("search-box.txt")).ok()
+}
+
 /// Tracks got from the streaming services, each a file with its title, artist and service.
 pub fn save_streamed(tracks: &[(String, Vec<String>)]) {
     save_lists("streamed.tsv", tracks);

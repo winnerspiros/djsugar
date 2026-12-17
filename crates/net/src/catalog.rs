@@ -367,6 +367,11 @@ pub fn artists(query: &str) -> Result<Vec<Artist>> {
     Ok(named(found, query))
 }
 
+/// The albums `query` names, the likeliest first.
+pub fn albums(query: &str) -> Result<Vec<Album>> {
+    Ok(listed(&get(&format!("https://api.deezer.com/search/album?q={}&limit=12", encode(query)))?, album))
+}
+
 /// Those of `found` that `query` names, the ones it names whole first: Deezer answers "stan" with whoever sang a
 /// song called so, and those are not who was asked for.
 fn named(found: Vec<Artist>, query: &str) -> Vec<Artist> {

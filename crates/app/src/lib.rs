@@ -7,6 +7,7 @@ mod edit;
 pub mod editor;
 mod editor_ui;
 mod estimate;
+mod find;
 mod float;
 mod hub;
 pub mod layout;
