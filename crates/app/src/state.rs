@@ -7606,6 +7606,7 @@ impl State {
         ));
         self.listen.heard.push(crate::listen::plain_title(&next.title));
         self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
+        self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
 
     /// A finger on a row of the player's library or search at `(x, y)`: along it to the right, the row follows

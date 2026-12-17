@@ -564,6 +564,8 @@ pub struct Hub {
     pub suggested: Vec<Hit>,
     pub suggested_for: (String, Service),
     pub suggesting: bool,
+    /// Tracks lined up whose sound was got ahead, by ID.
+    prepared: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
     /// What calls each download off, by its id.
     stops: Vec<(String, Arc<std::sync::atomic::AtomicBool>)>,
@@ -667,6 +669,7 @@ impl Hub {
             suggested: Vec::new(),
             suggested_for: (String::new(), Service::YouTube),
             suggesting: false,
+            prepared: std::collections::HashSet::new(),
             stops: Vec::new(),
             names: Vec::new(),
             scroll: 0.0,
@@ -1237,6 +1240,27 @@ impl Hub {
         }
     }
 
+    /// Gets the next tracks lined up into the cache while one plays, one after another, so that going on to them
+    /// is at once: their match, and their sound.
+    pub fn prepare(&mut self, next: &[Hit], sv: Service) {
+        let todo: Vec<Hit> = ahead(next, &self.prepared).into_iter().cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        self.prepared.extend(todo.iter().map(|h| h.id.clone()));
+        let (c, dir) = (self.clients.clone(), self.cache.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(AHEAD_AFTER);
+            for h in todo {
+                let began = std::time::Instant::now();
+                match c.fetch(sv, &h, &dir, &|_, _| true) {
+                    Ok(_) => crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis())),
+                    Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
+                }
+            }
+        });
+    }
+
     /// Where a track got for a list goes instead of a deck: Automix's list, or the Sidelist.
     pub const TO_MIX: usize = 100;
     pub const TO_SIDE: usize = 101;
@@ -1314,20 +1338,36 @@ impl Hub {
             });
             let r = c.fetch(sv, &wanted, &dir, &progress);
             if let Ok(path) = &r {
-                if let Some(bytes) = picture.join().ok().flatten() {
-                    let to = path.with_extension("jpg");
-                    if !to.is_file() {
-                        let _ = std::fs::write(to, bytes);
-                    }
+                // The sound does not wait on the picture nor on what viewers marked: what is not there within a
+                // moment is kept once it comes, for the next time.
+                let until = std::time::Instant::now() + LATE;
+                while !(picture.is_finished() && marked.as_ref().is_none_or(std::thread::JoinHandle::is_finished))
+                    && std::time::Instant::now() < until
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                // Asked once a track; a failed ask is made again the next time it is got.
-                if let Some(Ok(answer)) = marked.map(std::thread::JoinHandle::join) {
-                    crate::skips::keep(path, &id, answer);
+                let (path, id) = (path.clone(), id.clone());
+                let keep = move || {
+                    if let Some(bytes) = picture.join().ok().flatten() {
+                        let to = path.with_extension("jpg");
+                        if !to.is_file() {
+                            let _ = std::fs::write(to, bytes);
+                        }
+                    }
+                    // Asked once a track; a failed ask is made again the next time it is got.
+                    if let Some(Ok(answer)) = marked.map(std::thread::JoinHandle::join) {
+                        crate::skips::keep(&path, &id, answer);
+                    }
+                };
+                if std::time::Instant::now() < until {
+                    keep();
+                } else {
+                    std::thread::spawn(keep);
                 }
             }
             let took = began.elapsed().as_millis();
             match &r {
-                Ok(_) => crate::log::note(&format!("got {id} in {took} ms")),
+                Ok(_) => crate::log::note(&format!("got {id} in {took} ms (time to sound)")),
                 Err(e) => crate::log::note(&format!("no {id} after {took} ms: {e}")),
             }
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1484,6 +1524,16 @@ impl Hub {
 
 /// A cover this many pixels on a side is sharp across a phone; smaller, others are looked for.
 const GOOD: u32 = 600;
+/// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
+const LATE: std::time::Duration = std::time::Duration::from_millis(300);
+/// How many of the tracks lined up are got ahead, and how long after the playing one began.
+const AHEAD: usize = 2;
+const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The tracks lined up to get ahead: the first few not got ahead already.
+fn ahead<'a>(next: &'a [Hit], done: &std::collections::HashSet<String>) -> Vec<&'a Hit> {
+    next.iter().take(AHEAD).filter(|h| !done.contains(&h.id) && !h.id.starts_with(crate::spotify::LIST)).collect()
+}
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
 fn image_side(bytes: &[u8]) -> u32 {
@@ -1535,6 +1585,17 @@ fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path)
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_next_few_lined_up_are_got_ahead_once() {
+        let hit = |id: &str| sugar_net::Hit { id: id.into(), ..sugar_net::Hit::default() };
+        let next = [hit("a"), hit(&format!("{}x", crate::spotify::LIST)), hit("c")];
+        let mut done = std::collections::HashSet::new();
+        assert_eq!(super::ahead(&next, &done).iter().map(|h| &*h.id).collect::<Vec<_>>(), ["a"]);
+        done.insert("a".to_owned());
+        assert!(super::ahead(&next, &done).is_empty());
+        assert_eq!(super::ahead(&next[2..], &done).len(), 1);
+    }
     use super::{RECENT, remembered};
 
     #[test]

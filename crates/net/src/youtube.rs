@@ -51,10 +51,50 @@ const PLAYSTATION: Client = client(
     "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15",
 );
 
-/// Who to ask for audio, in order.
-/// The index in [`PLAYER_CLIENTS`] of the client whose links last gave a file.
+/// The client whose links last gave a file, as a place in [`order`]'s count.
 static WON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The player clients and then the signed in ones, counted as one.
+const SLOTS: usize = PLAYER_CLIENTS.len() + SIGNED_CLIENTS.len();
+/// How often each client failed this session since it last gave a file.
+static FAILS: [std::sync::atomic::AtomicU8; SLOTS] = [const { std::sync::atomic::AtomicU8::new(0) }; SLOTS];
+/// Failures after which a client is asked only once the others failed too.
+const GIVE_UP: u8 = 2;
 
+/// Who to ask, as places in the count: the one that last gave a file, then those that have not failed lately in
+/// their own order, the account's after the others unless most of those keep failing, those given up on last.
+fn order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<usize> {
+    let n = PLAYER_CLIENTS.len();
+    let tired = resting || (0..n).filter(|&i| fails[i] >= GIVE_UP).count() * 2 > n;
+    let mut slots: Vec<usize> = (0..if signed { SLOTS } else { n }).filter(|&s| s >= n || !resting).collect();
+    slots.sort_by_key(|&s| (!(s == won && fails[s] < GIVE_UP), fails[s] >= GIVE_UP, s >= n && !tired, s));
+    slots
+}
+
+/// The client at a place in the count, and whether it asks as the account.
+fn at(slot: usize) -> (&'static Client, bool) {
+    match slot.checked_sub(PLAYER_CLIENTS.len()) {
+        Some(j) => (&SIGNED_CLIENTS[j], true),
+        None => (&PLAYER_CLIENTS[slot], false),
+    }
+}
+
+fn slot(c: &Client, signed: bool) -> Option<usize> {
+    if signed {
+        SIGNED_CLIENTS.iter().position(|p| p == c).map(|j| j + PLAYER_CLIENTS.len())
+    } else {
+        PLAYER_CLIENTS.iter().position(|p| p == c)
+    }
+}
+
+fn failing(c: &Client, signed: bool) {
+    if let Some(s) = slot(c, signed)
+        && FAILS[s].load(std::sync::atomic::Ordering::Relaxed) < u8::MAX
+    {
+        FAILS[s].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Who to ask for audio, in order.
 pub const PLAYER_CLIENTS: [Client; 8] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
@@ -136,6 +176,8 @@ pub const SEARCH_CLIENTS: [Client; 3] = [
 
 pub const PIPED: [&str; 2] = ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"];
 
+/// How long after a kept file starts playing it is fetched again at the best quality.
+const UPGRADE_AFTER: Duration = Duration::from_secs(45);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
@@ -544,11 +586,10 @@ impl YouTube {
         // Nobody asks first. Where that is refused a signed in account asks, whatever the pacing: it is not
         // what gets flagged.
         // The client that last got a file goes first: the ones before it are mostly refused alike again.
-        let first = WON.load(std::sync::atomic::Ordering::Relaxed).min(PLAYER_CLIENTS.len() - 1);
-        let order = std::iter::once(first).chain((0..PLAYER_CLIENTS.len()).filter(move |&i| i != first));
-        let asked = order.filter(|_| !self.resting()).map(|i| (&PLAYER_CLIENTS[i], false));
-        let asked = asked.chain(SIGNED_CLIENTS.iter().filter(|_| !cookies.is_empty()).map(|c| (c, true)));
-        let asked: Vec<(&'static Client, bool)> = asked.collect();
+        let fails = std::array::from_fn(|i| FAILS[i].load(std::sync::atomic::Ordering::Relaxed));
+        let last_won = WON.load(std::sync::atomic::Ordering::Relaxed);
+        let asked: Vec<(&'static Client, bool)> =
+            order(last_won, &fails, !cookies.is_empty(), self.resting()).into_iter().map(at).collect();
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
         // without the advert answers at once; still held when none does, they are taken once it would end.
         let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
@@ -577,9 +618,9 @@ impl YouTube {
                     }
                 });
             };
-            // Two clients are asked at once, and three more each time an answer is no use: they are heard in
+            // Three clients are asked at once, and three more each time an answer is no use: they are heard in
             // the order they answer, so a slow one holds nobody up.
-            let (mut sent, mut back) = (asked.len().min(2), 0);
+            let (mut sent, mut back) = (asked.len().min(3), 0);
             (0..sent).for_each(&ask);
             while back < sent {
                 let ready = held.as_ref().map(|(f, ..)| f.first().and_then(|f| f.ready));
@@ -623,6 +664,7 @@ impl YouTube {
                 let formats = match answer {
                     Ok(f) => f,
                     Err((e, bot)) => {
+                        failing(c, signed);
                         refused += usize::from(bot && !signed);
                         if !bot {
                             crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
@@ -655,6 +697,7 @@ impl YouTube {
                     Ok(t) => return Some(Ok(won(c, signed, t))),
                     Err(Error::Stopped) => return Some(Err(Error::Stopped)),
                     Err(e) => {
+                        failing(c, signed);
                         crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
                         last = e;
                         sent += on();
@@ -710,12 +753,29 @@ impl YouTube {
     /// Downloads a video's audio into `dir` as `<id>.m4a` or `<id>.webm`,
     /// trying each offered format until one arrives. Returns the file.
     pub fn fetch(&self, video: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
+        self.fetch_as(video, dir, progress, false)
+    }
+
+    /// As [`Self::fetch`]; `upgrade` fetches a kept file of lesser quality again instead of handing it back.
+    fn fetch_as(&self, video: &str, dir: &Path, progress: crate::Progress<'_>, upgrade: bool) -> Result<PathBuf> {
         // A file kept from before the best stream was always taken is fetched again; it stays should that fail.
         let kept = ["m4a", "webm", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file());
         let mark = dir.join(format!("{video}.best"));
         if let Some(f) = &kept
             && mark.is_file()
         {
+            return Ok(f.clone());
+        }
+        // Kept from before: played at once, and fetched again at the best quality a while later, for next time.
+        if let Some(f) = &kept
+            && !upgrade
+        {
+            crate::note(&format!("youtube {video}: playing the kept file; the best quality comes later"));
+            let (me, video, dir) = (self.clone(), video.to_owned(), dir.to_path_buf());
+            std::thread::spawn(move || {
+                std::thread::sleep(UPGRADE_AFTER);
+                let _ = me.fetch_as(&video, &dir, &|_, _| true, true);
+            });
             return Ok(f.clone());
         }
         let moved =
@@ -979,8 +1039,9 @@ fn who(c: &Client, signed: bool) -> String {
 
 fn won<T>(c: &Client, signed: bool, t: T) -> T {
     // By the whole of it: three televisions go by one name.
-    if let Some(i) = PLAYER_CLIENTS.iter().position(|p| p == c && !signed) {
+    if let Some(i) = slot(c, signed) {
         WON.store(i, std::sync::atomic::Ordering::Relaxed);
+        FAILS[i].store(0, std::sync::atomic::Ordering::Relaxed);
     }
     t
 }
@@ -1552,6 +1613,30 @@ mod tests {
         let f = player_formats(&v).unwrap();
         assert_eq!(f.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["o", "hi", "lo"]);
         assert_eq!(f[0].ext(), "webm");
+    }
+
+    #[test]
+    fn clients_that_keep_failing_are_asked_last() {
+        let n = PLAYER_CLIENTS.len();
+        let mut fails = [0; SLOTS];
+        assert_eq!(order(0, &fails, false, false), (0..n).collect::<Vec<_>>());
+        assert_eq!(order(0, &fails, true, false), (0..SLOTS).collect::<Vec<_>>(), "the account after the others");
+        // The Samsung TV wants a sign-in and VISIONOS cannot be reached, every time: they go last.
+        fails[0] = 2;
+        fails[1] = 3;
+        let o = order(0, &fails, false, false);
+        assert_eq!((o[0], &o[n - 2..]), (2, &[0, 1][..]));
+        // The client that gave the last file goes first.
+        assert_eq!(order(5, &fails, false, false)[..2], [5, 2]);
+        // Most failing, the account is asked next.
+        for f in &mut fails[2..5] {
+            *f = 2;
+        }
+        assert_eq!(order(0, &fails, true, false)[..4], [5, 6, 7, n]);
+        // Resting from a flag, only the account asks; a signed in client that won goes first.
+        assert_eq!(order(n + 1, &[0; SLOTS], true, true), [n + 1, n]);
+        assert_eq!(at(n), (&SIGNED_CLIENTS[0], true));
+        assert_eq!(slot(&SIGNED_CLIENTS[1], true), Some(n + 1));
     }
 
     #[test]

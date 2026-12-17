@@ -76,7 +76,7 @@ const ANSWER: Duration = Duration::from_secs(15);
 const SENDING: Duration = Duration::from_secs(40);
 /// How long connecting to the server holding a file may take: where another holds it too, and where none does.
 const REACHING: Duration = Duration::from_millis(800);
-const REACHING_LAST: Duration = Duration::from_secs(6);
+const REACHING_LAST: Duration = Duration::from_millis(2500);
 
 /// The server a link names, for the log: never the link itself, which can carry a signature.
 fn host(url: &str) -> &str {
