@@ -93,8 +93,15 @@ pub fn moves(style: u8, t: f32) -> Moves {
 }
 
 /// The orders the list can be put in, as the menu names them.
-pub const ORDERS: [&str; 6] =
-    ["Shuffle", "BPM low to high", "BPM high to low", "Harmonic path", "Smooth flow (key and BPM)", "Reverse"];
+pub const ORDERS: [&str; 7] = [
+    "As listed",
+    "Shuffle",
+    "BPM low to high",
+    "BPM high to low",
+    "Harmonic path",
+    "Smooth flow (key and BPM)",
+    "Reverse",
+];
 
 /// How long a track plays before it comes off the list.
 pub const PLAYED_AFTER: f64 = 5.0;
@@ -110,8 +117,8 @@ pub fn key_steps(a: Option<sugar_analysis::Key>, b: Option<sugar_analysis::Key>)
 }
 
 /// The order to play `facts` in after a track of `from`: each place holds the number of the track that moves there.
-/// `seed` drives the shuffle.
-pub fn arrange(order: u8, from: Fact, facts: &[Fact], mut seed: u64) -> Vec<usize> {
+/// `listed` is each track's place in the order the tracks were put on the list; `seed` drives the shuffle.
+pub fn arrange(order: u8, from: Fact, facts: &[Fact], listed: &[usize], mut seed: u64) -> Vec<usize> {
     let mut out: Vec<usize> = (0..facts.len()).collect();
     // Unmeasured tracks go last whichever way the tempo runs.
     let tempo = |n: usize, up: bool| match (facts[n].0, up) {
@@ -120,7 +127,8 @@ pub fn arrange(order: u8, from: Fact, facts: &[Fact], mut seed: u64) -> Vec<usiz
         (b, false) => -b,
     };
     match order {
-        0 => {
+        0 => out.sort_by_key(|&n| listed.get(n).copied().unwrap_or(usize::MAX)),
+        1 => {
             for n in (1..out.len()).rev() {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
@@ -128,16 +136,16 @@ pub fn arrange(order: u8, from: Fact, facts: &[Fact], mut seed: u64) -> Vec<usiz
                 out.swap(n, (seed % (n as u64 + 1)) as usize);
             }
         }
-        1 => out.sort_by(|&a, &b| tempo(a, true).total_cmp(&tempo(b, true))),
-        2 => out.sort_by(|&a, &b| tempo(a, false).total_cmp(&tempo(b, false))),
-        3 | 4 => {
+        2 => out.sort_by(|&a, &b| tempo(a, true).total_cmp(&tempo(b, true))),
+        3 => out.sort_by(|&a, &b| tempo(a, false).total_cmp(&tempo(b, false))),
+        4 | 5 => {
             // Each next track is the nearest to the one before it.
             let mut left = std::mem::take(&mut out);
             let mut at = from;
             while !left.is_empty() {
                 let cost = |n: usize| {
                     let apart = if at.0 > 0.0 && facts[n].0 > 0.0 { (at.0 - facts[n].0).abs() / 4.0 } else { 2.0 };
-                    key_steps(at.1, facts[n].1) + if order == 4 { apart } else { 0.0 }
+                    key_steps(at.1, facts[n].1) + if order == 5 { apart } else { 0.0 }
                 };
                 let best = (0..left.len()).min_by(|&a, &b| cost(left[a]).total_cmp(&cost(left[b]))).unwrap_or(0);
                 at = facts[left[best]];
@@ -190,12 +198,14 @@ mod tests {
     fn orders_keep_every_track_and_follow_tempo_or_key() {
         let key = |tonic, minor| Some(sugar_analysis::Key { tonic, minor });
         let facts = [(128.0, key(0, false)), (0.0, None), (120.0, key(2, false)), (124.0, key(7, false))];
-        assert_eq!(arrange(1, (0.0, None), &facts, 1), [2, 3, 0, 1]);
-        assert_eq!(arrange(2, (0.0, None), &facts, 1), [0, 3, 2, 1]);
-        assert_eq!(arrange(5, (0.0, None), &facts, 1), [3, 2, 1, 0]);
+        let listed = [2, 0, 3, 1];
+        assert_eq!(arrange(0, (0.0, None), &facts, &listed, 1), [1, 3, 0, 2], "back to the order put on");
+        assert_eq!(arrange(2, (0.0, None), &facts, &listed, 1), [2, 3, 0, 1]);
+        assert_eq!(arrange(3, (0.0, None), &facts, &listed, 1), [0, 3, 2, 1]);
+        assert_eq!(arrange(6, (0.0, None), &facts, &listed, 1), [3, 2, 1, 0]);
         // From C: C itself, then G a step round the wheel, then D, and the unknown last.
-        assert_eq!(arrange(3, (126.0, key(0, false)), &facts, 1), [0, 3, 2, 1]);
-        let mut shuffled = arrange(0, (0.0, None), &facts, 0x9e37_79b9);
+        assert_eq!(arrange(4, (126.0, key(0, false)), &facts, &listed, 1), [0, 3, 2, 1]);
+        let mut shuffled = arrange(1, (0.0, None), &facts, &listed, 0x9e37_79b9);
         shuffled.sort_unstable();
         assert_eq!(shuffled, [0, 1, 2, 3]);
     }

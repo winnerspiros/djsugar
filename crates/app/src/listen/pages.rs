@@ -215,7 +215,11 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     if let Some(n) = s.playlists.iter().position(|l| l.0 == LIKED)
         && cx + 110.0 < x + w
     {
-        pill(p, s, (cx, y), (Mark::HeartFull, LIKED, false), 43, Target::Shelf(crate::state::Shelf::Playlist(n)));
+        cx += pill(p, s, (cx, y), (Mark::HeartFull, LIKED, false), 43, Target::Shelf(crate::state::Shelf::Playlist(n)))
+            + 8.0;
+    }
+    if !s.plays.all.is_empty() && cx + 120.0 < x + w {
+        pill(p, s, (cx, y), (Mark::Clock, "History", false), 46, Target::ListenHistory);
     }
     y += 66.0;
     // The dial: the songs last played, up to three rows, then songs picked for the listener.
@@ -553,16 +557,16 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
 }
 
 /// What a glass search field says with nothing typed, and what its touches do.
-struct Field {
-    hint: &'static str,
-    focus: Target,
-    wipe: Target,
-    wipe_key: u32,
+pub(super) struct Field {
+    pub(super) hint: &'static str,
+    pub(super) focus: Target,
+    pub(super) wipe: Target,
+    pub(super) wipe_key: u32,
 }
 
 /// A search field of the player's glass: a lens, the words typed with their end in sight and a caret while
 /// typing, and a round button that wipes them.
-fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: bool, f: &Field, pal: Palette) {
+pub(super) fn glass_field(p: &mut Painter, s: &mut State, field: Rect, words: &str, on: bool, f: &Field, pal: Palette) {
     let r = field.h * 0.5;
     glass::pane(p, field, r, pal.glow, 1.0);
     glass::film(p, field, r, if on { 0x30 } else { 0x1e }, 1.0);
@@ -754,7 +758,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let mut groups: Vec<(&str, Vec<ListRow>)> = Vec::new();
     let mut mine = vec![
         ("All songs".to_string(), format!("{all} songs"), Mark::Queue, Target::Shelf(Shelf::Tracks)),
-        ("History".to_string(), format!("{} played", s.history.len()), Mark::Clock, Target::Shelf(Shelf::History)),
+        ("History".to_string(), plays(s.plays.all.len()), Mark::Clock, Target::ListenHistory),
     ];
     if s.mixes > 0 {
         mine.push((
@@ -871,6 +875,14 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     }
     s.listen.scroll[SCROLL_LISTS].max =
         (y + s.listen.scroll[SCROLL_LISTS].at - start + 12.0 - (bottom - start)).max(0.0);
+}
+
+fn plays(n: usize) -> String {
+    match n {
+        0 => "Nothing played yet".into(),
+        1 => "1 play".into(),
+        n => format!("{n} plays"),
+    }
 }
 
 /// A row of Lists: its name, what it holds, its mark, and what touching it does.

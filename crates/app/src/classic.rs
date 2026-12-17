@@ -653,10 +653,29 @@ pub(crate) fn fader(
         }
         let hw = handle * 0.55;
         let x = r.x + pos * (r.w - hw);
-        let edge = if s.pressed(t) { WHITE } else { BORDER };
+        // Automix has the crossfader: its rail glows in Automix's colour and the handle wears a lock.
+        let held = t == Target::Crossfader && s.auto.is_some();
+        if held {
+            let rail = (r.x + handle * 0.25, r.w - handle * 0.5);
+            p.glow(rail.0, r.y + r.h * 0.5 - 4.0, rail.1, 8.0, 4.0, 6.0, fade(crate::theme::AUTOMIX, 0x50));
+            p.rect(rail.0, r.y + r.h * 0.5 - 1.5, rail.1, 3.0, 1.5, fade(crate::theme::AUTOMIX, 0xb0));
+        }
+        let hw = if held { hw.max(22.0) } else { hw };
+        let x = if held { r.x + pos * (r.w - hw) } else { x };
+        let edge = if held {
+            crate::theme::AUTOMIX
+        } else if s.pressed(t) {
+            WHITE
+        } else {
+            BORDER
+        };
         p.glow(x, r.y + 2.0, hw, r.h, 4.0, 6.0, fade(rgb(0x000000), 0xa0));
         p.gradient(x, r.y, hw, r.h, 4.0, rgb(0x46464d), rgb(0x26262b), 1.0, edge);
-        p.rect(x + hw * 0.5 - 1.0, r.y + 3.0, 2.0, r.h - 6.0, 1.0, colour);
+        if held {
+            lock(p, (x + hw * 0.5, r.y + r.h * 0.5 + 1.0), (r.h * 0.42).clamp(8.0, 12.0), colour);
+        } else {
+            p.rect(x + hw * 0.5 - 1.0, r.y + 3.0, 2.0, r.h - 6.0, 1.0, colour);
+        }
     } else {
         p.rect(r.x + r.w * 0.5 - 2.0, r.y + handle * 0.25, 4.0, r.h - handle * 0.5, 2.0, WELL);
         if centre {
@@ -670,6 +689,16 @@ pub(crate) fn fader(
         p.rect(r.x + 3.0, y + hh * 0.5 - 1.0, r.w - 6.0, 2.0, 1.0, colour);
     }
     hit(s, r, t);
+}
+
+/// A padlock `size` tall, its body's middle a little under `(cx, cy)`.
+fn lock(p: &mut Painter, (cx, cy): (f32, f32), size: f32, colour: u32) {
+    let (bw, bh) = (size * 0.8, size * 0.55);
+    let top = cy - size * 0.5 + size * 0.45;
+    p.arc(cx, top, bw * 0.3, (size * 0.12).max(1.4), 0.75, 0.5, colour);
+    p.rect(cx - bw * 0.3 - size * 0.06, top, size * 0.12, size * 0.12, 0.0, colour);
+    p.rect(cx + bw * 0.3 - size * 0.06, top, size * 0.12, size * 0.12, 0.0, colour);
+    p.rect(cx - bw * 0.5, top + size * 0.08, bw, bh, size * 0.1, colour);
 }
 
 /// The platter: a dark disc whose thick rim fills with the part of the track played, the

@@ -372,6 +372,10 @@ pub enum Target {
     ListenShuffleAll,
     /// A song of the library, to play now.
     ListenSong(u32),
+    /// The player's History page: opened, which plays it shows, and cleared (asked first).
+    ListenHistory,
+    HistorySide(u8),
+    HistoryClear,
     /// A song lined up on the player's station, by place.
     ListenStation(u16),
     /// A song asked for next by a swipe, by place in the queue.
@@ -859,6 +863,8 @@ pub struct DeckUi {
     pub loading: bool,
     /// Counts the loads asked of this deck: a track that comes after a newer one was asked for is dropped.
     pub load_number: u64,
+    /// The load whose play went into the history, once it has played long enough to count.
+    pub logged: u64,
     pub rate: f32,
     pub volume: f32,
     pub knobs: [f32; 4],
@@ -1336,7 +1342,15 @@ pub struct State {
     genres_rev: u64,
     /// The size of the file last asked about: which track of which collection, and what the disk said.
     sized: std::cell::Cell<Option<(usize, u64, Option<u64>)>>,
+    /// The library's tracks played, each once, the last played first; and every play, from the player and decks.
     pub history: Vec<u32>,
+    pub plays: crate::plays::Plays,
+    /// The player's History page asks again to clear it.
+    pub clear_ask: bool,
+    /// Which plays the History page shows: all, the player's or the decks'.
+    pub history_side: u8,
+    /// When the History page was last pulled down to look again.
+    pub refreshed: Option<std::time::Instant>,
     /// Tracks put aside for later: each its key, then its title and artist.
     pub sidelist: Vec<(String, Vec<String>)>,
     /// Tracks linked by hand, and those played one after another.
@@ -1344,6 +1358,8 @@ pub struct State {
     pub played: crate::related::Pairs,
     /// Automix's list: each track's key, then its title and artist.
     pub queue: Vec<(String, Vec<String>)>,
+    /// The keys of Automix's list in the order they were put on it, for As listed to go back to.
+    queue_listed: Vec<String>,
     /// Tracks got from the streaming services: the file, then its title, artist and service.
     pub streamed: Vec<(String, Vec<String>)>,
     /// How many tracks the last look through the music folders found.
@@ -1624,10 +1640,15 @@ impl State {
             genres_rev: 0,
             sized: std::cell::Cell::new(None),
             history: Vec::new(),
+            plays: crate::plays::Plays::load(),
+            clear_ask: false,
+            history_side: 0,
+            refreshed: None,
             sidelist: crate::store::load_sidelist(),
             links: crate::store::load_links(),
             played: crate::store::load_played(),
             queue: crate::store::load_queue(),
+            queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             streamed: crate::store::load_streamed(),
             found: 0,
             mixes: 0,
@@ -2058,6 +2079,7 @@ impl State {
                         .filter(|t| !self.entries.iter().any(|e| entry_key(e) == entry_key(t)))
                         .collect();
                     self.entries.extend(kept);
+                    self.history_from_plays();
                     // The rescan said it was looking; say what it found once
                     // the last scan is in.
                     if self.scans == 0 && self.status.as_deref() == Some(LOOKING) {
@@ -2164,7 +2186,45 @@ impl State {
         self.jog_step();
         self.skip_step();
         self.listen_step();
+        self.log_plays();
         self.auto_step();
+    }
+
+    /// A track that has played long enough goes into the history, once a load.
+    fn log_plays(&mut self) {
+        for d in 0..self.decks.len().min(self.telemetry.decks.len()) {
+            let deck = &self.decks[d];
+            let (t, number) = (&self.telemetry.decks[d], deck.load_number);
+            if deck.logged == number || !t.playing || deck.seconds(t.position) < crate::plays::COUNTS_AFTER {
+                continue;
+            }
+            let Some(e) = deck.loaded.as_ref().map(|l| l.entry.clone()) else { continue };
+            self.decks[d].logged = number;
+            let key = entry_key(&e);
+            let play = crate::plays::Play {
+                at: crate::plays::now(),
+                decks: self.view != View::Lib,
+                key: key.clone(),
+                title: e.title.to_string(),
+                artist: e.artist.to_string(),
+            };
+            self.plays.add(play);
+            if let Some(i) = self.entries.iter().position(|x| key_of(x) == key) {
+                self.history.retain(|&h| h as usize != i);
+                self.history.insert(0, i as u32);
+                if self.shelf == Shelf::History {
+                    let q = std::mem::take(&mut self.query);
+                    self.search(q);
+                }
+            }
+        }
+    }
+
+    /// The history's tracks found in the library, from the plays kept.
+    pub fn history_from_plays(&mut self) {
+        let at: HashMap<std::borrow::Cow<'_, str>, u32> =
+            self.entries.iter().enumerate().map(|(i, e)| (key_of(e), i as u32)).collect();
+        self.history = self.plays.recent().into_iter().filter_map(|k| at.get(k).copied()).collect();
     }
 
     /// Scratching: a platter under a finger turns its record as the finger turned since the last frame, and is
@@ -2300,7 +2360,7 @@ impl State {
             self.mix_picked.drain(..over);
         }
         self.queue.push((entry_key(e), vec![e.title.to_string(), e.artist.to_string()]));
-        crate::store::save_queue(&self.queue);
+        self.queue_saved();
         Some(i)
     }
 
@@ -2312,8 +2372,20 @@ impl State {
             if self.settings.on(crate::settings::Opt::MixRepeat) {
                 self.queue.push(track);
             }
-            crate::store::save_queue(&self.queue);
+            self.queue_saved();
         }
+    }
+
+    /// Keeps Automix's list, and the order its tracks were put on it in: new ones at the end, gone ones forgotten.
+    fn queue_saved(&mut self) {
+        let on: std::collections::HashSet<&str> = self.queue.iter().map(|t| t.0.as_str()).collect();
+        self.queue_listed.retain(|k| on.contains(k.as_str()));
+        for (k, _) in &self.queue {
+            if !self.queue_listed.contains(k) {
+                self.queue_listed.push(k.clone());
+            }
+        }
+        crate::store::save_queue(&self.queue);
     }
 
     /// Puts Automix's list in an order. The first track and the ones on the decks stay where they are.
@@ -2329,12 +2401,16 @@ impl State {
         let facts: Vec<_> = free.iter().map(|&n| fact(self, &self.queue[n].0)).collect();
         let seed =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64 | 1);
-        let places = crate::automix::arrange(order, fact(self, &first.0), &facts, seed);
+        let listed: Vec<usize> = free
+            .iter()
+            .map(|&n| self.queue_listed.iter().position(|k| *k == self.queue[n].0).unwrap_or(usize::MAX))
+            .collect();
+        let places = crate::automix::arrange(order, fact(self, &first.0), &facts, &listed, seed);
         let moved: Vec<_> = places.into_iter().map(|k| self.queue[free[k]].clone()).collect();
         for (slot, track) in free.into_iter().zip(moved) {
             self.queue[slot] = track;
         }
-        crate::store::save_queue(&self.queue);
+        self.queue_saved();
     }
 
     /// Where Automix's mix runs on a deck's track, as parts of its length: the mix to come on the
@@ -3975,8 +4051,6 @@ impl State {
             self.status = Some(format!("Deck {} is playing; stop it to load another track", deck + 1));
             return;
         }
-        self.history.retain(|&i| i as usize != index);
-        self.history.insert(0, index as u32);
         // A track loaded while the other deck plays is taken to be played with that one.
         if self.telemetry.decks[deck ^ 1].playing
             && let Some(with) = self.decks[deck ^ 1].loaded.as_ref().map(|l| entry_key(&l.entry))
@@ -5312,7 +5386,10 @@ impl State {
             // The visualizer's button likewise, as held it offers its ways instead.
             // Buttons that open a window when held act as the finger lifts.
             if !(self.view == View::Lib
-                && matches!(t, Target::Shelf(_) | Target::ListenAccount(..) | Target::ListenVis))
+                && matches!(
+                    t,
+                    Target::Shelf(_) | Target::ListenHistory | Target::ListenAccount(..) | Target::ListenVis
+                ))
                 && !Self::waits_for_lift(t)
             {
                 self.press(t, x, y);
@@ -5390,6 +5467,8 @@ impl State {
         if self.float_press(t) {
             return;
         }
+        // Asked to clear the history, anything else touched lets it be.
+        self.clear_ask &= t == Target::HistoryClear;
         match t {
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
@@ -5449,7 +5528,7 @@ impl State {
                 if let Some(i) = self.track_menu.take() {
                     let e = &self.entries[i as usize];
                     self.queue.push((entry_key(e), vec![e.title.to_string(), e.artist.to_string()]));
-                    crate::store::save_queue(&self.queue);
+                    self.queue_saved();
                 }
             }
             Target::MenuSide => {
@@ -5488,7 +5567,7 @@ impl State {
             }
             Target::SideToQueue => {
                 self.queue.append(&mut self.sidelist);
-                crate::store::save_queue(&self.queue);
+                self.queue_saved();
                 crate::store::save_sidelist(&self.sidelist);
             }
             Target::SideClear => {
@@ -5511,12 +5590,12 @@ impl State {
             }
             Target::QueueRemove(n) if n < self.queue.len() => {
                 self.queue.remove(n);
-                crate::store::save_queue(&self.queue);
+                self.queue_saved();
             }
             Target::QueueClear => {
                 self.order_menu = false;
                 self.queue.clear();
-                crate::store::save_queue(&self.queue);
+                self.queue_saved();
             }
             Target::MixNow => self.mix_now(),
             Target::MixSkip => self.mix_skip(),
@@ -5534,6 +5613,23 @@ impl State {
             }
             Target::ListenBack => self.listen_back(),
             Target::ListenListBack => self.close_listen_list(),
+            Target::ListenHistory => {
+                self.clear_ask = false;
+                self.listen.scroll[crate::listen::SCROLL_HISTORY] = Default::default();
+                self.press(Target::Shelf(Shelf::History), x, y);
+            }
+            Target::HistorySide(n) => {
+                self.history_side = n;
+                self.listen.scroll[crate::listen::SCROLL_HISTORY] = Default::default();
+            }
+            Target::HistoryClear if self.clear_ask => {
+                self.clear_ask = false;
+                self.plays.clear();
+                self.history.clear();
+                let q = std::mem::take(&mut self.query);
+                self.search(q);
+            }
+            Target::HistoryClear => self.clear_ask = true,
             Target::NameDone(keep) => self.end_naming(keep),
             Target::MenuPlayNow => {
                 if let Some(i) = self.track_menu.take() {
@@ -6391,7 +6487,7 @@ impl State {
             if aside {
                 crate::store::save_sidelist(&self.sidelist);
             } else {
-                crate::store::save_queue(&self.queue);
+                self.queue_saved();
             }
         }
         if let Some(t @ (Target::Pref(_) | Target::PrefPick(..) | Target::CtlMapping(_))) = d.target
@@ -6405,6 +6501,12 @@ impl State {
             && let Some(Target::ListenTab(n)) = self.hit(d.last.0, d.start.1)
         {
             self.press(Target::ListenTab(n), 0.0, 0.0);
+        }
+        if self.drags.is_empty()
+            && self.history_page()
+            && self.listen.scroll[crate::listen::SCROLL_HISTORY].at < -crate::listen::PULL_TO_REFRESH
+        {
+            self.refresh_history();
         }
         if self.drags.is_empty() {
             match self.listen.release() {
@@ -6444,7 +6546,7 @@ impl State {
                 self.listen.online.open_record(shelf, usize::from(n), from);
                 self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             }
-            Some(t @ (Target::Shelf(_) | Target::ListenAccount(..) | Target::ListenVis))
+            Some(t @ (Target::Shelf(_) | Target::ListenHistory | Target::ListenAccount(..) | Target::ListenVis))
                 if !d.moved && self.view == View::Lib =>
             {
                 self.press(t, d.start.0, d.start.1);
@@ -6656,7 +6758,7 @@ impl State {
         if aside {
             crate::store::save_sidelist(&self.sidelist);
         } else {
-            crate::store::save_queue(&self.queue);
+            self.queue_saved();
         }
         let to = if aside { "the Sidelist" } else { "Automix" };
         self.toast = Some((format!("Added \"{name}\" to {to}"), std::time::Instant::now()));
@@ -6788,16 +6890,20 @@ impl State {
             }
             Target::ListenField | Target::SearchFocus if self.typing() => self.caret_to(x, true),
             Target::ListenScroll(n) => {
-                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_LISTS)].drag(delta.1);
+                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_HISTORY)].drag(delta.1);
             }
             Target::ListenBar(n) => {
-                let n = usize::from(n).min(crate::listen::SCROLL_ARTIST);
+                let n = match usize::from(n) {
+                    n @ crate::listen::SCROLL_HISTORY => n,
+                    n => n.min(crate::listen::SCROLL_ARTIST),
+                };
                 let a = self.listen.areas[n];
                 self.listen.scroll[n].place((y - a.y - 70.0) / (a.h - 140.0).max(1.0));
             }
             Target::ListenPick(_) | Target::ListenOnline(..) | Target::Library
                 if self.view == View::Lib && self.listen_row_swipe(t, (x, y)) => {}
-            Target::Shelf(_) | Target::ListenAccount(..)
+            Target::ListenSong(_) if self.history_page() && self.listen_row_swipe(t, (x, y)) => {}
+            Target::Shelf(_) | Target::ListenHistory | Target::ListenAccount(..)
                 if self.view == View::Lib && self.listen_tab == LISTEN_LISTS =>
             {
                 self.listen.scroll[crate::listen::SCROLL_LISTS].drag(delta.1);
@@ -7601,7 +7707,7 @@ impl State {
                     let key = self.entries.get(i as usize).map(entry_key);
                     if let Some(at) = self.queue.iter().position(|t| Some(&t.0) == key.as_ref()) {
                         self.queue.remove(at);
-                        crate::store::save_queue(&self.queue);
+                        self.queue_saved();
                     }
                 } else {
                     self.listen.passed.push(i);
@@ -7649,7 +7755,7 @@ impl State {
                 for (n, t) in places.into_iter().zip(moved.drain(..)) {
                     self.queue[n] = t;
                 }
-                crate::store::save_queue(&self.queue);
+                self.queue_saved();
             }
             return;
         }
@@ -7882,11 +7988,26 @@ impl State {
     }
 
     /// Which of the player's lists is the one in sight.
+    /// The player shows its History page.
+    pub fn history_page(&self) -> bool {
+        self.view == View::Lib && self.listen_tab == LISTEN_LISTS && self.listen_list && self.shelf == Shelf::History
+    }
+
+    /// Reads the plays again, as another copy of the app may have added to them.
+    fn refresh_history(&mut self) {
+        self.plays.reload();
+        self.history_from_plays();
+        let q = std::mem::take(&mut self.query);
+        self.search(q);
+        self.refreshed = Some(std::time::Instant::now());
+    }
+
     fn listen_list(&self) -> usize {
         match (self.listen.queue, self.listen.online.page().is_some(), self.listen_tab) {
             (true, ..) => crate::listen::SCROLL_QUEUE,
             (_, true, _) => crate::listen::SCROLL_ARTIST,
             (.., LISTEN_SEARCH) => crate::listen::SCROLL_SEARCH,
+            (.., LISTEN_LISTS) if self.history_page() => crate::listen::SCROLL_HISTORY,
             // A list open there is the library's page, which moves on its own.
             (.., LISTEN_LISTS) if self.listen_list => crate::listen::SCROLL_HOME,
             (.., LISTEN_LISTS) => crate::listen::SCROLL_LISTS,
