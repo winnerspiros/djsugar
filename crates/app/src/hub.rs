@@ -1243,7 +1243,7 @@ impl Hub {
     /// Gets the next tracks lined up into the cache while one plays, one after another, so that going on to them
     /// is at once: their match, and their sound.
     pub fn prepare(&mut self, next: &[Hit], sv: Service) {
-        let todo: Vec<Hit> = ahead(next, &self.prepared).into_iter().cloned().collect();
+        let todo: Vec<Hit> = ahead(next, &self.prepared, &self.cache).into_iter().cloned().collect();
         if todo.is_empty() {
             return;
         }
@@ -1528,11 +1528,19 @@ const GOOD: u32 = 600;
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.
 const AHEAD: usize = 2;
-const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The tracks lined up to get ahead: the first few not got ahead already.
-fn ahead<'a>(next: &'a [Hit], done: &std::collections::HashSet<String>) -> Vec<&'a Hit> {
-    next.iter().take(AHEAD).filter(|h| !done.contains(&h.id) && !h.id.starts_with(crate::spotify::LIST)).collect()
+/// The tracks lined up to get ahead: the first few neither got ahead already nor kept from before.
+fn ahead<'a>(next: &'a [Hit], done: &std::collections::HashSet<String>, dir: &std::path::Path) -> Vec<&'a Hit> {
+    next.iter()
+        .filter(|h| !done.contains(&h.id) && !h.id.starts_with(crate::spotify::LIST) && !kept(dir, &h.id))
+        .take(AHEAD)
+        .collect()
+}
+
+/// Whether the sound of the track `id` is kept in `dir` already.
+fn kept(dir: &std::path::Path, id: &str) -> bool {
+    ["m4a", "webm", "aac", "mp3", "opus", "ogg", "flac"].iter().any(|ext| dir.join(format!("{id}.{ext}")).is_file())
 }
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
@@ -1589,12 +1597,29 @@ mod tests {
     #[test]
     fn the_next_few_lined_up_are_got_ahead_once() {
         let hit = |id: &str| sugar_net::Hit { id: id.into(), ..sugar_net::Hit::default() };
-        let next = [hit("a"), hit(&format!("{}x", crate::spotify::LIST)), hit("c")];
+        let dir = std::env::temp_dir().join(format!("ahead-{}", std::process::id()));
+        let ids = |v: Vec<&sugar_net::Hit>| v.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+        let next = [hit("a"), hit(&format!("{}x", crate::spotify::LIST)), hit("c"), hit("d")];
         let mut done = std::collections::HashSet::new();
-        assert_eq!(super::ahead(&next, &done).iter().map(|h| &*h.id).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(ids(super::ahead(&next, &done, &dir)), ["a", "c"]);
         done.insert("a".to_owned());
-        assert!(super::ahead(&next, &done).is_empty());
-        assert_eq!(super::ahead(&next[2..], &done).len(), 1);
+        assert_eq!(ids(super::ahead(&next, &done, &dir)), ["c", "d"]);
+        done.insert("c".to_owned());
+        done.insert("d".to_owned());
+        assert!(super::ahead(&next, &done, &dir).is_empty());
+    }
+
+    #[test]
+    fn songs_kept_from_before_are_passed_over_for_the_next_not_kept() {
+        let hit = |id: &str| sugar_net::Hit { id: id.into(), ..sugar_net::Hit::default() };
+        let dir = std::env::temp_dir().join(format!("kept-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.webm"), b"x").unwrap();
+        std::fs::write(dir.join("b.m4a"), b"x").unwrap();
+        let next = [hit("a"), hit("b"), hit("vip"), hit("e"), hit("f")];
+        let got = super::ahead(&next, &std::collections::HashSet::new(), &dir);
+        assert_eq!(got.iter().map(|h| &*h.id).collect::<Vec<_>>(), ["vip", "e"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     use super::{RECENT, remembered};
 
