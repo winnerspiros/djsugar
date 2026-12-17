@@ -14,7 +14,8 @@ const PINK: u32 = rgb(0xff4fa8);
 const KEY: u32 = rgb(0x8e7cff);
 const INK: u32 = rgb(0x151329);
 const BLACK: u32 = rgb(0x000000);
-const MIXER: f32 = 236.0;
+/// The mixer's width between the decks.
+pub const MIXER: f32 = 236.0;
 /// The row's height when there is room for it.
 pub const HEIGHT: f32 = 281.0;
 /// The least height a deck is drawn in when all four are shown.
@@ -65,11 +66,11 @@ fn chip(p: &mut Painter, s: &mut State, b: Rect, label: &str, px: f32, (on, tint
     }
 }
 
-/// A round transport button: outlined in the deck's colour, filled with it when lit.
-fn candy(p: &mut Painter, s: &mut State, b: Rect, u: f32, (lit, tint): (bool, u32), t: Target) -> u32 {
+/// A transport button, round or with rounded corners: outlined in the deck's colour, filled with it when lit.
+fn candy(p: &mut Painter, s: &mut State, b: Rect, (u, round): (f32, f32), (lit, tint): (bool, u32), t: Target) -> u32 {
     let down = s.pressed(t);
     if lit {
-        p.glow(b.x, b.y, b.w, b.h, b.h * 0.5, u * 1.2, fade(tint, 0x80));
+        p.glow(b.x, b.y, b.w, b.h, round, u * 1.2, fade(tint, 0x80));
     }
     let fill = if lit {
         tint
@@ -78,7 +79,7 @@ fn candy(p: &mut Painter, s: &mut State, b: Rect, u: f32, (lit, tint): (bool, u3
     } else {
         CONTROL
     };
-    p.outlined(b.x, b.y, b.w, b.h, b.h * 0.5, fill, 1.5, if lit { tint } else { fade(tint, 0x73) });
+    p.outlined(b.x, b.y, b.w, b.h, round, fill, 1.5, if lit { tint } else { fade(tint, 0x73) });
     hit(s, b, t);
     if lit { INK } else { tint }
 }
@@ -120,8 +121,20 @@ fn deck(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     tool_row(p, s, Rect::new(pane.x, y, pane.w, tools), d, u);
     y += tools + gap;
     let bottom = pane.y + pane.h;
+    // A laptop's deck: near square pads, with CUE, play and SYNC down their side by the mixer.
+    let ph = ((bottom - y - gap) * 0.5).floor().min(52.0);
+    let pw = (ph * 1.04).round();
+    let grid = 4.0 * pw + 3.0 * gap;
+    let side = pane.w - grid - gap;
+    if pane.w < 360.0 && ph >= 40.0 && side >= 44.0 {
+        let gx = if mirrored { pane.x + side + gap } else { pane.x };
+        pads(p, s, Rect::new(gx, y, grid, 2.0 * ph + gap), d, u);
+        let tx = if mirrored { pane.x } else { pane.x + grid + gap };
+        transport(p, s, Rect::new(tx, y, side, 2.0 * ph + gap), d, u, true);
+        return;
+    }
     pads(p, s, Rect::new(pane.x, y, pane.w, bottom - bh - gap - y), d, u);
-    transport(p, s, Rect::new(pane.x, bottom - bh, pane.w, bh), d, u);
+    transport(p, s, Rect::new(pane.x, bottom - bh, pane.w, bh), d, u, false);
 }
 
 /// The deck's letter on its colour, then the title over the artist.
@@ -361,20 +374,30 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     }
 }
 
-/// CUE, play and SYNC along the bottom.
-fn transport(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
+/// CUE, play and SYNC along the bottom as pills, or `stacked` down the pads' side as rounded rectangles, play
+/// the largest on top.
+fn transport(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32, stacked: bool) {
     let gap = (u * 0.6).round();
-    let unit = (r.w - 2.0 * gap) / 3.4;
     let tint = DECK[d];
     let t = s.telemetry.decks[d];
-    let cue = Rect::new(r.x, r.y, unit, r.h);
+    let (cue, play, sync) = if stacked {
+        let unit = (r.h - 2.0 * gap) / 3.4;
+        let play = Rect::new(r.x, r.y, r.w, unit * 1.4);
+        let cue = Rect::new(r.x, play.y + play.h + gap, r.w, unit);
+        (cue, play, Rect::new(r.x, cue.y + unit + gap, r.w, r.y + r.h - cue.y - unit - gap))
+    } else {
+        let unit = (r.w - 2.0 * gap) / 3.4;
+        let cue = Rect::new(r.x, r.y, unit, r.h);
+        let play = Rect::new(cue.x + unit + gap, r.y, unit * 1.4, r.h);
+        (cue, play, Rect::new(play.x + play.w + gap, r.y, r.x + r.w - play.x - play.w - gap, r.h))
+    };
+    let round = |b: Rect| (u, if stacked { (u * 0.7).min(b.h * 0.3) } else { b.h * 0.5 });
     let lit = s.pressed(Target::Cue(d)) || s.decks[d].previewing;
-    let ink = candy(p, s, cue, u, (lit, tint), Target::Cue(d));
+    let ink = candy(p, s, cue, round(cue), (lit, tint), Target::Cue(d));
     centred(p, cue, bold(u * 1.05, ink), "CUE");
-    let play = Rect::new(cue.x + unit + gap, r.y, unit * 1.4, r.h);
-    let ink = candy(p, s, play, u, (t.playing, tint), Target::Play(d));
+    let ink = candy(p, s, play, round(play), (t.playing, tint), Target::Play(d));
     let (cx, cy) = (play.x + play.w * 0.5, play.y + play.h * 0.5);
-    let k = (u * 1.3).round();
+    let k = (u * 1.3).min(play.h * 0.5).round();
     if t.playing {
         p.rect(cx - k * 0.5, cy - k * 0.5, k * 0.34, k, 1.0, ink);
         p.rect(cx + k * 0.16, cy - k * 0.5, k * 0.34, k, 1.0, ink);
@@ -385,9 +408,8 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
             p.rect(cx - k * 0.4 + f, cy - half, 1.0, half * 2.0, 0.0, ink);
         }
     }
-    let sync = Rect::new(play.x + play.w + gap, r.y, r.x + r.w - play.x - play.w - gap, r.h);
     let (label, on) = if t.sync_leader > 0 { ("MASTER", true) } else { ("SYNC", t.sync_lock) };
-    let ink = candy(p, s, sync, u, (on, tint), Target::Sync(d));
+    let ink = candy(p, s, sync, round(sync), (on, tint), Target::Sync(d));
     centred(p, sync, bold(u * 1.05, ink), label);
 }
 

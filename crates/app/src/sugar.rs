@@ -280,11 +280,13 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     chip_menu(p, s, w, h);
     tag_menu(p, s, w, h);
     fx_menu(p, s, w, h);
+    beat_menu(p, s, w, h);
     fx_edit(p, s, w, h);
     quit_ask(p, s, w, h);
     crate::interop::draw(p, s, w, h);
     crate::prefs::app_menu(p, s, w, h);
     crate::prefs::overlay(p, s, w, h);
+    crate::prefs::bar_menus(p, s, w, h);
     crate::editor_ui::draw(p, s, w, h);
 }
 
@@ -1180,20 +1182,24 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
     }
     p.outlined(gx - 5.5, gy - 5.5, 11.0, 11.0, 5.5, fill, 1.8, theme::DIM);
     hit(s, g, Target::Prefs(0));
-    let search_min = 220.0;
-    // The mic: a tap turns it on, holding opens its window.
-    let mic = Rect::new(g.x - 42.0, r.y + 9.0, 34.0, 34.0);
+    let search_min = 180.0;
+    // The mic: a tap turns it on, holding opens its window; the arrow beside it picks the microphone.
+    let pick = Rect::new(g.x - 30.0, r.y + 9.0, 22.0, 34.0);
+    bar_drop(p, s, pick, Target::BarMenu(1));
+    let mic = Rect::new(pick.x - 35.0, r.y + 9.0, 34.0, 34.0);
     crate::float::mic_button(p, s, mic);
     let mut right = mic.x - 8.0;
+    // The main output: its meter, and a tap for the device it plays on.
     let mw = 190.0;
     if right - mw > left + search_min {
         right -= mw;
         let m = Rect::new(right, r.y + 9.0, mw, 34.0);
-        let fill = if s.pressed(Target::Prefs(2)) { theme::PRESSED } else { theme::RAISED };
+        let fill = if s.pressed(Target::BarMenu(2)) { theme::PRESSED } else { theme::RAISED };
         p.rect(m.x, m.y, m.w, m.h, 6.0, fill);
         p.text(m.x + 12.0, cy + 4.0, Style { colour: theme::DIM, ..SMALL }, "MASTER");
+        chevron(p, m.x + m.w - 13.0, cy, theme::DIM);
         let vx = m.x + 60.0;
-        let vw = m.w - 72.0;
+        let vw = m.w - 82.0;
         for (c, &v) in s.telemetry.main_peak.iter().enumerate() {
             let y = cy - 5.0 + c as f32 * 6.0;
             p.rect(vx, y, vw, 4.0, 2.0, theme::WELL);
@@ -1207,7 +1213,28 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
             };
             p.rect(vx, y, vw * v, 4.0, 2.0, colour);
         }
-        hit(s, m, Target::Prefs(2));
+        hit(s, m, Target::BarMenu(2));
+        right -= 8.0;
+    }
+    // The waveforms' look, by name.
+    let look = crate::settings::WAVE_LOOKS[usize::from(s.settings.get(crate::settings::Opt::WaveLook))];
+    // Its name only where the window has the room; else the mark alone.
+    let named = r.w >= 1500.0;
+    let lw = if named { p.text_width(TAB, look) + 58.0 } else { 46.0 };
+    if right - lw > left + search_min {
+        right -= lw;
+        let b = Rect::new(right, r.y + 9.0, lw, 34.0);
+        let t = Target::BarMenu(0);
+        p.rect(b.x, b.y, b.w, b.h, 6.0, if s.pressed(t) { theme::PRESSED } else { theme::RAISED });
+        // A small waveform as the mark.
+        for (k, v) in [0.35f32, 0.8, 0.55, 1.0, 0.45, 0.7].into_iter().enumerate() {
+            p.rect(b.x + 10.0 + k as f32 * 3.0, cy - 6.0 * v, 2.0, 12.0 * v, 1.0, AMBER);
+        }
+        if named {
+            p.text(b.x + 34.0, cy + 4.0, Style { colour: TEXT, ..TAB }, look);
+        }
+        chevron(p, b.x + b.w - 13.0, cy, theme::DIM);
+        hit(s, b, t);
         right -= 8.0;
     }
     let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
@@ -1234,6 +1261,19 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
     search_box(p, s, Rect::new(sx, r.y + 9.0, sw, 34.0));
 }
 
+/// A downward arrow, as on a field that opens a menu.
+fn chevron(p: &mut Painter, x: f32, y: f32, ink: u32) {
+    p.line((x - 3.5, y - 1.5), (x, y + 2.0), 1.4, ink);
+    p.line((x, y + 2.0), (x + 3.5, y - 1.5), 1.4, ink);
+}
+
+/// A narrow button of the top bar that opens a menu.
+fn bar_drop(p: &mut Painter, s: &mut State, b: Rect, t: Target) {
+    p.rect(b.x, b.y, b.w, b.h, 6.0, if s.pressed(t) { theme::PRESSED } else { theme::RAISED });
+    chevron(p, b.x + b.w * 0.5, b.y + b.h * 0.5, theme::DIM);
+    hit(s, b, t);
+}
+
 /// The footer on a wide window: expand the library, what the app is busy with, and the side panel.
 fn footer(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
@@ -1251,12 +1291,17 @@ fn footer(p: &mut Painter, s: &mut State, r: Rect) {
 /// an on button and its knob, then the unit's dry/wet mix.
 fn effects(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
-    let half = r.w * 0.5;
+    // The Beat FX in the middle, as wide as the mixer above it, where the window has the room.
+    let centre = if r.w >= 1000.0 { crate::sugardeck::MIXER + 2.0 } else { 0.0 };
+    let half = ((r.w - centre) * 0.5).floor();
     let top = (r.h * 0.46).round();
     let kinds = djsugar_engine::AVAILABLE_EFFECTS.len() as u8 + 1;
     let name_ink = Style::new(12.0, Weight::Regular, theme::DIM);
+    if centre > 0.0 {
+        beat_fx(p, s, Rect::new(r.x + half, r.y, r.w - 2.0 * half, r.h), top);
+    }
     for d in s.fore() {
-        let x0 = r.x + (d % 2) as f32 * half;
+        let x0 = r.x + (d % 2) as f32 * (r.w - half);
         let mix_w = 84.0_f32.min(half * 0.2);
         let cell = ((half - mix_w) / 3.0).floor();
         let (slots, mix) = s.fx[d];
@@ -1328,6 +1373,123 @@ fn effects(p: &mut Painter, s: &mut State, r: Rect) {
     }
     p.rect(r.x, r.y + top, r.w, 1.0, 0.0, theme::SEPARATOR);
     p.rect(r.x + half - 1.0, r.y, 1.0, r.h, 0.0, theme::BORDER);
+    if centre > 0.0 {
+        p.rect(r.x + r.w - half, r.y, 1.0, r.h, 0.0, theme::BORDER);
+    }
+}
+
+/// The Beat FX: its effect between the one before and after, then on, the decks it takes and its length.
+fn beat_fx(p: &mut Painter, s: &mut State, r: Rect, top: f32) {
+    use crate::state::BEAT_LENGTHS;
+    let b = s.beat_fx;
+    let kinds = djsugar_engine::AVAILABLE_EFFECTS.len() as u8 + 1;
+    p.rect(r.x, r.y, r.w, r.h, 0.0, theme::RAISED);
+    let step = 24.0;
+    for (side, by) in [(0.0, kinds - 1), (1.0, 1)] {
+        let a = Rect::new(r.x + 4.0 + side * (r.w - step - 8.0), r.y + 2.0, step, top - 2.0);
+        let t = Target::BeatFxPick((b.kind + by) % kinds);
+        if s.pressed(t) {
+            p.rect(a.x, a.y + 2.0, a.w, a.h - 4.0, 5.0, theme::PRESSED);
+        }
+        let (ax, ay, k) = (a.x + a.w * 0.5, a.y + a.h * 0.5, if side == 0.0 { 1.0 } else { -1.0 });
+        p.line((ax + 2.0 * k, ay - 4.0), (ax - 2.0 * k, ay), 1.4, theme::DIM);
+        p.line((ax - 2.0 * k, ay), (ax + 2.0 * k, ay + 4.0), 1.4, theme::DIM);
+        hit(s, a, t);
+    }
+    let nb = Rect::new(r.x + 4.0 + step, r.y + 2.0, r.w - 2.0 * step - 8.0, top - 2.0);
+    if s.pressed(Target::BeatFxName) || s.beat_menu {
+        p.rect(nb.x, nb.y + 2.0, nb.w, nb.h - 4.0, 5.0, theme::PRESSED);
+    }
+    let tag = Style { colour: ACCENT, ..SMALL };
+    let name = djsugar_engine::effect_name(f64::from(b.kind));
+    let name = if name.is_empty() { "No effect" } else { name };
+    let ink = Style::new(12.0, Weight::Regular, if b.kind > 0 { TEXT } else { theme::DIM });
+    let lead = p.text_width(tag, "BEAT FX") + 8.0;
+    let tw = p.text_width(ink, name).min(nb.w - lead - 18.0);
+    let tx = nb.x + (nb.w - lead - tw - 12.0) * 0.5;
+    let base = nb.y + nb.h * 0.5 + 4.0;
+    p.text(tx, base - 0.5, tag, "BEAT FX");
+    p.text_in(tx + lead, base, nb.w - lead - 18.0, ink, name);
+    let (ax, ay) = (tx + lead + tw + 8.0, nb.y + nb.h * 0.5);
+    p.line((ax - 3.0, ay - 1.5), (ax, ay + 1.5), 1.3, theme::DIM);
+    p.line((ax, ay + 1.5), (ax + 3.0, ay - 1.5), 1.3, theme::DIM);
+    hit(s, nb, Target::BeatFxName);
+    // ON, the decks, the length: one row under the name.
+    let low = Rect::new(r.x + 8.0, r.y + top + 1.0, r.w - 16.0, r.h - top - 1.0);
+    let bh = 22.0f32.min(low.h - 6.0);
+    let y = low.y + (low.h - bh) * 0.5;
+    let ob = Rect::new(low.x, y, 36.0, bh);
+    let lit = b.on && b.kind > 0;
+    let fill = if lit {
+        ACCENT
+    } else if s.pressed(Target::BeatFxOn) {
+        theme::PRESSED
+    } else {
+        theme::PANEL
+    };
+    p.outlined(ob.x, ob.y, ob.w, ob.h, 5.0, fill, 1.0, if lit { ACCENT } else { theme::BORDER });
+    let on_ink = Style { colour: if lit { rgb(0x151329) } else { theme::DIM }, ..TAB };
+    p.text(ob.x + (ob.w - p.text_width(on_ink, "ON")) * 0.5, ob.y + bh * 0.5 + 4.0, on_ink, "ON");
+    hit(s, ob, Target::BeatFxOn);
+    let sw = 30.0;
+    let sx = ob.x + ob.w + 6.0;
+    p.outlined(sx, y, 3.0 * sw, bh, 5.0, theme::WELL, 1.0, theme::BORDER);
+    for (n, (label, route)) in [("A", 1u8), ("B", 2), ("A+B", 3)].into_iter().enumerate() {
+        let c = Rect::new(sx + n as f32 * sw, y, sw, bh);
+        let t = Target::BeatFxRoute(route);
+        let on = b.route == route;
+        if on || s.pressed(t) {
+            let tint = if on { fade(ACCENT, 0x40) } else { theme::PRESSED };
+            p.rect(c.x + 2.0, c.y + 2.0, c.w - 4.0, c.h - 4.0, 4.0, tint);
+        }
+        let ink = Style { colour: if on { TEXT } else { theme::DIM }, ..SMALL };
+        p.text(c.x + (c.w - p.text_width(ink, label)) * 0.5, c.y + bh * 0.5 + 3.5, ink, label);
+        hit(s, c, t);
+    }
+    // The length between a step shorter and a step longer; an effect with none shows a dash.
+    let lx = sx + 3.0 * sw + 6.0;
+    let lw = low.x + low.w - lx;
+    p.outlined(lx, y, lw, bh, 5.0, theme::WELL, 1.0, theme::BORDER);
+    let len = if b.beats > 0.0 { crate::state::beats_label(f64::from(b.beats)) } else { "-".to_string() };
+    let shown = b.beats > 0.0;
+    let ink = Style { colour: if shown { AMBER } else { theme::DIM }, ..TAB };
+    p.text(lx + (lw - p.text_width(ink, &len)) * 0.5, y + bh * 0.5 + 4.0, ink, &len);
+    for (side, by) in [(0.0, -1i8), (1.0, 1)] {
+        let a = Rect::new(lx + side * (lw - 18.0), y, 18.0, bh);
+        let t = Target::BeatFxBeats(by);
+        let shortest = by < 0 && b.beats <= BEAT_LENGTHS[0];
+        let longest = by > 0 && b.beats >= BEAT_LENGTHS[BEAT_LENGTHS.len() - 1];
+        let ink = if shown && !shortest && !longest { GREY } else { theme::FAINT };
+        let (ax, ay, k) = (a.x + a.w * 0.5, a.y + a.h * 0.5, if side == 0.0 { 1.0 } else { -1.0 });
+        if s.pressed(t) {
+            p.rect(a.x + 1.0, a.y + 1.0, a.w - 2.0, a.h - 2.0, 4.0, theme::PRESSED);
+        }
+        p.line((ax + 2.0 * k, ay - 3.5), (ax - 2.0 * k, ay), 1.3, ink);
+        p.line((ax - 2.0 * k, ay), (ax + 2.0 * k, ay + 3.5), 1.3, ink);
+        hit(s, a, t);
+    }
+}
+
+/// The effects the Beat FX can load, by group, the loaded one ticked.
+fn beat_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    if !s.beat_menu {
+        return;
+    }
+    p.layer();
+    let screen = Rect::new(0.0, 0.0, w, h);
+    hit(s, screen, Target::MenuClose);
+    let now = s.beat_fx.kind;
+    let name = |k: u8| djsugar_engine::effect_name(f64::from(k));
+    let mut lines = vec![Line::item("No effect", Target::BeatFxPick(0)).mark(Mark::Check(now == 0)), Line::Rule];
+    for ((group, kinds), id) in FX_GROUPS.iter().zip(0u8..) {
+        let hint = if kinds.contains(&now) { name(now) } else { "" };
+        lines.push(Line::sub(*group, id).hint(hint.to_string()));
+    }
+    let (open, r) = theme::menu(p, s, s.menu_at, screen, &lines);
+    let (Some(top), Some((_, kinds))) = (open, s.submenu.and_then(|id| FX_GROUPS.get(usize::from(id)))) else { return };
+    let sub: Vec<Line> =
+        kinds.iter().map(|&k| Line::item(name(k), Target::BeatFxPick(k)).mark(Mark::Check(now == k))).collect();
+    theme::submenu(p, s, r, top, screen, &sub);
 }
 
 /// The effects a slot can load, the loaded one ticked.
@@ -1417,6 +1579,8 @@ fn samplers(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 const WAVE_INKS: [u32; 4] = [rgb(0xa8380e), rgb(0xe8621a), rgb(0xf5a02a), rgb(0xffd98a)];
+/// The Cool look: deep blue for the whole level, then blue, cyan and near white.
+const COOL_INKS: [u32; 4] = [rgb(0x1d2f86), rgb(0x2f6bff), rgb(0x45c6f2), rgb(0xdff6ff)];
 
 /// The least height a deck's scrolling wave is drawn in.
 const WAVE_LEAST: f32 = 34.0;
@@ -1487,6 +1651,8 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         let cols = r.w as usize;
         let centre = pos / DETAIL_FRAMES as f64;
         let half = r.h * 0.47;
+        let look = s.settings.get(crate::settings::Opt::WaveLook);
+        let deck_ink = [DECK[d]; 4];
         for c in 0..cols {
             let i = centre + f64::from((c as f32 - cols as f32 * 0.5) * step);
             let Some(&[v, lo, md, hi]) = (i >= 0.0).then(|| l.detail.get(i as usize)).flatten() else { continue };
@@ -1498,7 +1664,11 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             let part = |band: u8, most: f32| (f32::from(band) / total).sqrt().min(1.0) * most;
             // Warm layers: the whole level in deep orange, the bass in orange, the mids in amber, the highs pale
             // gold; the four of a column are one shape to draw.
-            p.stack(x, mid, amp, [part(lo, 1.0), part(md, 0.8), part(hi, 0.6)], WAVE_INKS, a);
+            match look {
+                2 => p.stack(x, mid, amp, [0.0; 3], deck_ink, a),
+                1 => p.stack(x, mid, amp, [part(lo, 1.0), part(md, 0.8), part(hi, 0.6)], COOL_INKS, a),
+                _ => p.stack(x, mid, amp, [part(lo, 1.0), part(md, 0.8), part(hi, 0.6)], WAVE_INKS, a),
+            }
         }
         // What will be jumped past: dimmed, with a hatched edge above and below.
         if s.settings.on(crate::settings::Opt::SkipNonMusic) {
@@ -2389,8 +2559,10 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect) {
         if rw > 0.0 {
             rail(p, s, Rect::new(r.x, r.y, rw, r.h));
         }
-        let sw = ((r.w - rw) * 0.2).clamp(150.0, 220.0);
-        sidebar(p, s, Rect::new(r.x + rw, r.y, sw, r.h), rw > 0.0);
+        let sw = if s.lists_hidden { 0.0 } else { ((r.w - rw) * 0.2).clamp(160.0, 260.0) };
+        if sw > 0.0 {
+            lists(p, s, Rect::new(r.x + rw, r.y, sw, r.h), rw > 0.0);
+        }
         Rect::new(r.x + rw + sw, r.y, r.w - rw - sw, r.h)
     } else {
         r
@@ -2398,11 +2570,213 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect) {
     table(p, s, r);
 }
 
+/// The column beside the rail: the lists, or the history, on two tabs over it.
+fn lists(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
+    let head = 36.0;
+    p.rect(r.x, r.y, r.w, head, 0.0, BROWSER);
+    p.rect(r.x + r.w - 1.0, r.y, 1.0, head, 0.0, EDGE);
+    let well = Rect::new(r.x + 8.0, r.y + 6.0, r.w - 17.0, head - 12.0);
+    p.outlined(well.x, well.y, well.w, well.h, well.h * 0.5, theme::WELL, 1.0, theme::BORDER);
+    for (n, label) in ["Lists", "History"].into_iter().enumerate() {
+        let b = Rect::new(well.x + n as f32 * well.w * 0.5, well.y, well.w * 0.5, well.h);
+        let t = Target::ListsTab(n as u8);
+        let on = s.lists_tab == n as u8;
+        if on || s.pressed(t) {
+            let fill = if on { theme::RAISED } else { theme::PRESSED };
+            p.rect(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, (b.h - 4.0) * 0.5, fill);
+        }
+        let ink = Style { colour: if on { TEXT } else { theme::DIM }, ..TAB };
+        p.text(b.x + (b.w - p.text_width(ink, label)) * 0.5, b.y + b.h * 0.5 + 4.0, ink, label);
+        hit(s, Rect::new(b.x, r.y, b.w, head), t);
+    }
+    let body = Rect::new(r.x, r.y + head, r.w, r.h - head);
+    if s.lists_tab == 1 { history_column(p, s, body) } else { sidebar(p, s, body, railed) }
+}
+
+/// The history tab: this session with its count, the recordings, then the songs played, the latest first.
+fn history_column(p: &mut Painter, s: &mut State, r: Rect) {
+    use crate::state::Shelf;
+    p.rect(r.x, r.y, r.w, r.h, 0.0, BROWSER);
+    p.rect(r.x + r.w - 1.0, r.y, 1.0, r.h, 0.0, EDGE);
+    let rh = 26.0;
+    let bottom = r.y + r.h;
+    let mut y = r.y + 4.0;
+    let lib = !s.streaming();
+    let rows = [("This session", s.history.len(), Shelf::History), ("Recordings", s.mixes, Shelf::Recordings)];
+    for (label, n, sh) in rows {
+        if sh == Shelf::Recordings && n == 0 || y + rh > bottom {
+            continue;
+        }
+        let b = Rect::new(r.x + 6.0, y, r.w - 12.0, rh - 2.0);
+        let t = Target::Shelf(sh);
+        let on = lib && s.shelf == sh;
+        if on {
+            p.outlined(b.x, b.y, b.w, b.h, b.h * 0.5, fade(ACCENT, 0x30), 1.0, fade(ACCENT, 0xb0));
+        } else if s.pressed(t) {
+            p.rect(b.x, b.y, b.w, b.h, b.h * 0.5, fade(ACCENT, 0x18));
+        }
+        let count = n.to_string();
+        let cs = Style { colour: if on { TEXT } else { theme::FAINT }, ..SMALL };
+        let cw = p.text_width(cs, &count);
+        p.text(b.x + b.w - 6.0 - cw, b.y + b.h * 0.5 + 4.0, cs, &count);
+        let ink = Style { colour: if on { TEXT } else { GREY }, ..ARTIST };
+        p.text_in(b.x + 14.0, b.y + b.h * 0.5 + 4.0, b.w - cw - 26.0, ink, label);
+        hit(s, b, t);
+        y += rh;
+    }
+    if s.history.is_empty() || y + 22.0 + rh > bottom {
+        return;
+    }
+    p.text(r.x + 14.0, y + 16.0, SMALL, "PLAYED");
+    y += 22.0;
+    let dim = Style { colour: theme::FAINT, ..SMALL };
+    for (n, &i) in s.history.iter().rev().enumerate() {
+        if y + rh > bottom {
+            break;
+        }
+        let Some(e) = s.entries.get(i as usize) else { continue };
+        let num = (s.history.len() - n).to_string();
+        p.text(r.x + 14.0, y + rh * 0.5 + 4.0, dim, &num);
+        let ink = Style { colour: GREY, ..ARTIST };
+        p.text_in(r.x + 38.0, y + rh * 0.5 + 4.0, r.w - 50.0, ink, &e.title);
+        y += rh;
+    }
+}
+
+/// The name of the list the table shows.
+fn list_name(s: &State) -> String {
+    use crate::state::Shelf;
+    let named = |l: Option<&(String, Vec<String>)>| l.map_or_else(String::new, |l| l.0.clone());
+    match s.shelf {
+        Shelf::Tracks => "All Tracks".into(),
+        Shelf::History => "History".into(),
+        Shelf::Recordings => "Recordings".into(),
+        Shelf::Playlist(n) => named(s.playlists.get(n)),
+        Shelf::Tag(n) => named(s.tags.get(n)),
+        Shelf::Genre(n) => named(s.genres.get(n)),
+        Shelf::Stage(k) => crate::state::STAGES[usize::from(k.clamp(1, 3)) - 1].0.into(),
+        Shelf::Folder(_) => "Folder".into(),
+    }
+}
+
+/// The list's own bar: how many songs it shows, its search, and the filters.
+fn list_bar(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
+    let h = 36.0;
+    p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    let cy = r.y + h * 0.5;
+    let n = s.shown.len();
+    let count = format!("{n} {}", if n == 1 { "Song" } else { "Songs" });
+    let name = list_name(s);
+    let big = Style::new(14.0, Weight::Semibold, TEXT);
+    let mut x = r.x + 12.0;
+    let fw = 78.0;
+    let sw = (r.w * 0.36).clamp(120.0, 280.0);
+    let room = r.w - sw - fw - 40.0;
+    if room > 140.0 {
+        x += p.text_in(x, cy + 5.0, (room * 0.6).min(200.0), big, &name) + 10.0;
+    }
+    p.text_in(x, cy + 5.0, (r.x + r.w - sw - fw - 24.0 - x).max(0.0), Style { colour: theme::DIM, ..big }, &count);
+    // The filter button: on while the chips show or any is on, with how many are on.
+    let on_chips = s.filters.count_ones();
+    let fb = Rect::new(r.x + r.w - fw - 8.0, r.y + 6.0, fw, h - 12.0);
+    let open = s.filter_bar || on_chips > 0;
+    let t = Target::ToggleFilters;
+    let fill = if s.pressed(t) {
+        theme::PRESSED
+    } else if open {
+        fade(ACCENT, 0x24)
+    } else {
+        theme::CONTROL
+    };
+    p.outlined(fb.x, fb.y, fb.w, fb.h, 6.0, fill, 1.0, if open { fade(ACCENT, 0xb0) } else { theme::BORDER });
+    let label = if on_chips > 0 { format!("Filter {on_chips}") } else { "Filter".to_string() };
+    let ink = Style { colour: if open { TEXT } else { theme::DIM }, ..TAB };
+    p.text(fb.x + 10.0, cy + 4.0, ink, &label);
+    let (px, py) = (fb.x + fb.w - 14.0, cy);
+    p.rect(px - 4.5, py - 0.75, 9.0, 1.5, 0.5, ink.colour);
+    if !s.filter_bar {
+        p.rect(px - 0.75, py - 4.5, 1.5, 9.0, 0.5, ink.colour);
+    }
+    hit(s, fb, t);
+    // The search over this list.
+    let f = Rect::new(fb.x - sw - 8.0, r.y + 6.0, sw, h - 12.0);
+    let focus = s.search_focus && s.list_typing;
+    p.outlined(f.x, f.y, f.w, f.h, f.h * 0.5, theme::WELL, 1.0, if focus { ACCENT } else { theme::BORDER });
+    let (gx, gy) = (f.x + 13.0, cy - 1.0);
+    let gi = if focus { ACCENT } else { theme::DIM };
+    p.outlined(gx - 4.0, gy - 4.0, 8.0, 8.0, 4.0, 0, 1.4, gi);
+    p.line((gx + 3.0, gy + 3.0), (gx + 5.5, gy + 5.5), 1.4, gi);
+    hit(s, f, Target::ListSearch);
+    let tx = f.x + 26.0;
+    if s.query.is_empty() {
+        let hint = format!("Search {name}");
+        p.text_in(tx, cy + 4.0, f.w - 34.0, Style { colour: theme::FAINT, ..ARTIST }, &hint);
+    } else {
+        let x = clear_x(p, s, f, Target::SearchClear);
+        let qw = p.text_in(tx, cy + 4.0, f.w - 40.0 - x, Style { colour: TEXT, ..ARTIST }, &s.query);
+        if focus {
+            p.rect(tx + 1.0 + qw, cy - 7.0, 1.5, 14.0, 0.0, ACCENT);
+        }
+    }
+    let r = Rect::new(r.x, r.y + h, r.w, r.h - h);
+    if open && r.h > 120.0 { chips(p, s, r) } else { r }
+}
+
+/// The browser's bottom bar: the lists column and the side panel shown or hidden, the picked track and its
+/// way to each deck.
+fn browser_foot(p: &mut Painter, s: &mut State, r: Rect) {
+    p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
+    p.rect(r.x, r.y, r.w, 1.0, 0.0, theme::SEPARATOR);
+    let mut x = r.x + 6.0;
+    let side = s.view == View::Dj && r.w >= 400.0;
+    if r.w >= 400.0 {
+        let toggles: &[(Target, bool, bool)] = if side {
+            &[(Target::ToggleLists, !s.lists_hidden, true), (Target::ToggleSide, s.side_panel, false)]
+        } else {
+            &[(Target::ToggleLists, !s.lists_hidden, true)]
+        };
+        for &(t, on, left) in toggles {
+            let b = Rect::new(x, r.y + 4.0, 30.0, r.h - 8.0);
+            let fill = if s.pressed(t) {
+                theme::PRESSED
+            } else if on {
+                fade(ACCENT, 0x24)
+            } else {
+                theme::PANEL
+            };
+            p.rect(b.x, b.y, b.w, b.h, 5.0, fill);
+            // A box with a strip down the side the panel is on.
+            let ink = if on { ACCENT } else { theme::DIM };
+            let g = Rect::new(b.x + 7.0, b.y + b.h * 0.5 - 7.0, 16.0, 14.0);
+            p.outlined(g.x, g.y, g.w, g.h, 2.5, 0, 1.3, ink);
+            let sx = if left { g.x + 5.0 } else { g.x + g.w - 6.0 };
+            p.rect(sx, g.y + 1.0, 1.3, g.h - 2.0, 0.0, ink);
+            hit(s, b, t);
+            x += b.w + 4.0;
+        }
+        x += 6.0;
+    }
+    let Some(i) = s.selected else {
+        p.text(x + 6.0, r.y + r.h * 0.5 + 4.0, Style { colour: theme::DIM, ..ARTIST }, "Select a track to load");
+        return;
+    };
+    let name = &s.entries[i as usize].title;
+    let bw = 88.0f32.min(r.w * 0.2);
+    p.text_in(x + 6.0, r.y + r.h * 0.5 + 4.5, r.x + r.w - 2.0 * bw - 24.0 - x, Style { px: 13.0, ..TITLE }, name);
+    for d in s.fore() {
+        let b = Rect::new(r.x + r.w - (2 - d % 2) as f32 * (bw + 6.0), r.y + 5.0, bw, r.h - 10.0);
+        p.rect(b.x, b.y, b.w, b.h, 5.0, DECK[d]);
+        let label = &format!("DECK {}", NAMES[d]);
+        p.text(b.x + (b.w - p.text_width(TAB, label)) * 0.5, b.y + b.h * 0.5 + 4.0, TAB, label);
+        hit(s, b, Target::LoadSelected(d));
+    }
+}
+
 fn table(p: &mut Painter, s: &mut State, r: Rect) {
     use crate::library::Column as C;
     p.rect(r.x, r.y, r.w, r.h, 0.0, BROWSER);
-    let r = if r.h > 200.0 { chips(p, s, r) } else { r };
-    let bar = 40.0;
+    let r = if r.h > 200.0 { list_bar(p, s, r) } else { r };
+    let bar = 32.0;
     let list = Rect::new(r.x, r.y, r.w, r.h - bar);
     s.library = list;
     s.row_h = 26.0;
@@ -2553,23 +2927,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     if s.shown.is_empty() {
         p.text(r.x + 12.0, r.y + 52.0, ARTIST, "No matches");
     }
-    let y = r.y + r.h - bar;
-    p.rect(r.x, y, r.w, bar, 0.0, theme::PANEL);
-    p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
-    let Some(i) = s.selected else {
-        p.text(r.x + 12.0, y + 25.0, Style { colour: GREY, ..TITLE }, "Select a track to load");
-        return;
-    };
-    let name = &s.entries[i as usize].title;
-    let bw = 96.0f32.min(r.w * 0.2);
-    p.text_in(r.x + 12.0, y + 25.0, r.w - 2.0 * bw - 36.0, TITLE, name);
-    for d in s.fore() {
-        let b = Rect::new(r.x + r.w - (2 - d % 2) as f32 * (bw + 6.0), y + 6.0, bw, bar - 12.0);
-        p.rect(b.x, b.y, b.w, b.h, 5.0, DECK[d]);
-        let label = &format!("DECK {}", NAMES[d]);
-        p.text(b.x + (b.w - p.text_width(TAB, label)) * 0.5, b.y + b.h * 0.5 + 4.0, TAB, label);
-        hit(s, b, Target::LoadSelected(d));
-    }
+    browser_foot(p, s, Rect::new(r.x, r.y + r.h - bar, r.w, bar));
 }
 
 /// The library's header in the DJ view: source tabs, then the search line.

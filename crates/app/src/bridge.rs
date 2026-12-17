@@ -34,6 +34,10 @@ fn fx(reg: &ControlRegistry, d: usize, set: FxSet) {
         FxSet::Meta(slot, v) => put(&effect_group(d, slot), "meta", f64::from(v)),
         FxSet::Param(slot, k, v) => put(&effect_group(d, slot), &format!("parameter{}", k + 1), f64::from(v)),
         FxSet::Mix(v) => put(&effect_unit_group(d), "mix", f64::from(v)),
+        FxSet::Beats(slot, v) => put(&effect_group(d, slot), "beats", f64::from(v)),
+        FxSet::Route(deck, on) => {
+            put(&effect_unit_group(d), &format!("group_{}_enable", deck_group(deck)), f64::from(u8::from(on)));
+        }
         FxSet::Pad(kind, beats, on) => {
             let u = djsugar_engine::pad_fx_unit(d);
             let (unit, slot) = (effect_unit_group(u), effect_group(u, 0));
@@ -154,8 +158,8 @@ pub struct Bridge {
     seen: [DeckSeen; DECKS],
     /// The crossfader, then the main meter's left and right.
     main_seen: [Seen; 3],
-    /// `[BeatFx]`'s effect, load and beats.
-    beat_fx: [Seen; 3],
+    /// `[BeatFx]`'s effect, load and beats, then the length of the Beat FX unit's effect.
+    beat_fx: [Seen; 4],
     /// `[Samplers],show_samplers`, then each deck's waveform_zoom_up and _down.
     view: Vec<Seen>,
     /// Frames per second of the track on each deck, to turn the screen's
@@ -248,6 +252,8 @@ pub struct MixerDeck {
 pub struct Mixer {
     /// The Beat FX a controller picked: `[BeatFx]`'s effect and beats, and whether its load is pressed.
     pub beat_fx: (f64, f64, bool),
+    /// The length in beats of the effect in the Beat FX unit, 0 when it has none.
+    pub beat_len: f64,
     /// The sampler panel shown, and whether any deck's zoom in or zoom out is pressed.
     pub show_samplers: bool,
     pub zoom: [bool; 2],
@@ -286,7 +292,12 @@ impl Bridge {
             reg,
             seen: std::array::from_fn(DeckSeen::new),
             main_seen: ["crossfader", "VuMeterL", "VuMeterR"].map(|item| Seen::new("[Master]", item)),
-            beat_fx: ["effect", "load", "beats"].map(|item| Seen::new("[BeatFx]", item)),
+            beat_fx: [
+                Seen::new("[BeatFx]", "effect"),
+                Seen::new("[BeatFx]", "load"),
+                Seen::new("[BeatFx]", "beats"),
+                Seen::new(&effect_group(djsugar_engine::BEAT_FX_UNIT, 0), "beats"),
+            ],
             view: std::iter::once(Seen::new("[Samplers]", "show_samplers"))
                 .chain(
                     (0..DECKS)
@@ -686,6 +697,7 @@ impl Bridge {
         let reg = &*self.reg;
         Mixer {
             beat_fx: (self.beat_fx[0].get(reg), self.beat_fx[2].get(reg), self.beat_fx[1].on(reg)),
+            beat_len: self.beat_fx[3].get(reg),
             show_samplers: self.view[0].on(reg),
             zoom: [0, 1].map(|i| self.view[1..].iter().skip(i).step_by(2).any(|s| s.on(reg))),
             crossfader: self.main_seen[0].get(reg),
@@ -802,5 +814,11 @@ mod tests {
         assert!((get(&slot, "parameter1") - 0.5).abs() < 1e-6, "half a beat sits mid-switch");
         fx(&reg, 0, FxSet::Pad(0, 0.0, false));
         assert_eq!(get(&slot, "enabled"), 0.0);
+        let beat = djsugar_engine::BEAT_FX_UNIT;
+        fx(&reg, beat, FxSet::Beats(0, 2.0));
+        assert_eq!(get(&effect_group(beat, 0), "beats"), 2.0);
+        fx(&reg, beat, FxSet::Route(1, false));
+        assert_eq!(get(&effect_unit_group(beat), "group_[Channel2]_enable"), 0.0);
+        assert_eq!(get(&effect_unit_group(beat), "group_[Channel1]_enable"), 1.0);
     }
 }

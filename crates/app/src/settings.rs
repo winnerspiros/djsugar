@@ -60,6 +60,7 @@ pub enum Opt {
     VinylRecord,
     VinylMode,
     VinylSwap,
+    WaveLook,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -109,7 +110,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 54] = [
+pub const OPTIONS: [Spec; 55] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -543,7 +544,18 @@ pub const OPTIONS: [Spec; 54] = [
         kind: Kind::Segmented(&["A 1-2  B 3-4", "A 3-4  B 1-2"]),
         default: 0,
     },
+    Spec {
+        opt: Opt::WaveLook,
+        key: "wave_look",
+        title: "Waveforms",
+        detail: "How the large waveforms are coloured: warm layers by band, cool layers by band, or each deck's own colour.",
+        kind: Kind::Menu(&WAVE_LOOKS),
+        default: 0,
+    },
 ];
+
+/// The large waveforms' looks, as `Opt::WaveLook` picks them.
+pub const WAVE_LOOKS: [&str; 3] = ["Warm", "Cool", "Deck colour"];
 
 /// The timecode records and CDs, as the decoder lists them.
 pub const RECORDS: [&str; 9] = [
@@ -765,6 +777,7 @@ pub fn page(
             Row::Opt(Opt::UiScale),
             Row::Opt(Opt::LockRotation),
             Row::Opt(Opt::Oled),
+            Row::Opt(Opt::WaveLook),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
             Row::Heading("LYRICS"),

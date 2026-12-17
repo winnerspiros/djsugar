@@ -22,6 +22,71 @@ const TOOLBAR: [&str; 7] = ["Browse(0)", "Browse(1)", "ToggleFx", "ToggleSampler
 const FRAMES: u32 = 30;
 const VIEWS: [&str; 6] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL"];
 
+/// Wide windows: the Beat FX under the mixer, the top bar's menus, and the History tab and the filters of the
+/// browser.
+fn wide_bars(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    ui.tap("View(Dj)");
+    ui.render(r);
+    let fx = !ui.targets().iter().any(|(t, _)| t == "BeatFxName");
+    if fx {
+        ui.tap("ToggleFx");
+        ui.render(r);
+    }
+    if ui.tap("BeatFxName") {
+        ui.render(r);
+        ui.tap("Submenu(0)");
+        ui.render(r);
+        save(r, &out.join(format!("{name}-beatfx-list.png")));
+        if !ui.tap("BeatFxPick(1)") {
+            faults.push(format!("{name}: the Beat FX has no effect list"));
+        }
+        ui.render(r);
+        ui.tap("BeatFxRoute(1)");
+        ui.render(r);
+        ui.tap("BeatFxOn");
+        ui.render(r);
+        save(r, &out.join(format!("{name}-beatfx.png")));
+        ui.tap("BeatFxOn");
+        ui.render(r);
+        ui.tap("BeatFxRoute(3)");
+        ui.render(r);
+    } else {
+        faults.push(format!("{name}: no Beat FX"));
+    }
+    for (n, shot) in [(0, "wave-look"), (1, "mic-menu"), (2, "master-menu")] {
+        if ui.tap(&format!("BarMenu({n})")) {
+            ui.render(r);
+            save(r, &out.join(format!("{name}-{shot}.png")));
+            ui.tap("PrefsClose");
+        } else {
+            faults.push(format!("{name}: no {shot} in the top bar"));
+        }
+        ui.render(r);
+    }
+    if ui.tap("ToggleFilters") {
+        ui.render(r);
+        if !ui.targets().iter().any(|(t, _)| t == "Filter(0)") {
+            faults.push(format!("{name}: the Filter button shows no chips"));
+        }
+        ui.tap("ToggleFilters");
+    } else {
+        faults.push(format!("{name}: the list has no Filter button"));
+    }
+    ui.render(r);
+    if ui.tap("ListsTab(1)") {
+        ui.render(r);
+        save(r, &out.join(format!("{name}-history.png")));
+        ui.tap("ListsTab(0)");
+    } else {
+        faults.push(format!("{name}: the lists column has no History tab"));
+    }
+    ui.render(r);
+    if fx {
+        ui.tap("ToggleFx");
+        ui.render(r);
+    }
+}
+
 /// Upright the player has no bar of modes: its home's way to the decks leads back to one, and so to `tab`.
 fn via_decks(ui: &mut Ui, r: &mut Renderer<'_>, tab: &str) -> bool {
     ui.tap("ListenTab(0)");
@@ -200,6 +265,9 @@ fn main() {
         settings(&mut ui, &mut r, &out, name, &mut faults);
         editor(&mut ui, &mut r, &out, name, &mut faults);
         windows(&mut ui, &mut r, &out, name, &mut faults);
+        if w as f32 / scale >= 1100.0 {
+            wide_bars(&mut ui, &mut r, &out, name, &mut faults);
+        }
         four(&mut ui, &mut r, &out, name, &mut faults);
         // The same moment on the old GPU, the new one, the old again: only where the old drew it the same both
         // times (nothing moving) must the new agree.
@@ -516,6 +584,9 @@ fn main() {
             } else {
                 faults.push(format!("{name}: no effects bar"));
             }
+            // The list's Filter button shows the chips.
+            ui.tap("ToggleFilters");
+            ui.render(&mut r);
             // Right-click the Near BPM chip: its editor must open and a choice must close it.
             if let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Filter(0)") {
                 ui.context((x + w * 0.5) * scale, (y + h * 0.5) * scale);

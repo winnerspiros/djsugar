@@ -554,6 +554,14 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Sty
     h
 }
 
+/// The top bar's menus, opened from the decks with Settings shut: the waveforms' look, the microphone and the
+/// main output are the same menus as on their pages.
+pub fn bar_menus(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    if s.prefs.is_none() {
+        choices(p, s, w, h);
+    }
+}
+
 /// A setting's choices, opened under its field.
 fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     page_menu(p, s, w, h);
