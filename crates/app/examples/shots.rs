@@ -95,6 +95,28 @@ fn cover(path: &std::path::Path) {
     enc.write_header().and_then(|mut w| w.write_image_data(&px)).expect("cover");
 }
 
+/// A history to show: the tone played this evening and before, and songs since gone from the library.
+fn played(data: &Path) {
+    let Some(music) = std::env::var_os("DJSUGAR_MUSIC") else { return };
+    let tone = PathBuf::from(music).join("Shots - Tone.wav");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (hour, day) = (3600, 86_400);
+    let tone = tone.to_string_lossy();
+    let plays = [
+        (now - 9 * day, "D", "/gone/a.mp3", "Night Drive", "Lumen"),
+        (now - day - 2 * hour, "P", "/gone/b.mp3", "Glass Hours", "Mira Vale"),
+        (now - day - 2 * hour + 240, "P", &*tone, "Tone", "Shots"),
+        (now - 5 * hour, "D", "/gone/c.mp3", "Warehouse 4AM", "Okto"),
+        (now - 5 * hour + 300, "D", &*tone, "Tone", "Shots"),
+        (now - 1500, "P", "/gone/b.mp3", "Glass Hours", "Mira Vale"),
+        (now - 900, "P", &*tone, "Tone", "Shots"),
+        (now - 400, "P", "/gone/d.mp3", "Soft Focus", "Rae & The Tides"),
+    ];
+    let text: String = plays.iter().map(|(at, side, key, t, a)| format!("{at}\t{side}\t{key}\t{t}\t{a}\n")).collect();
+    std::fs::create_dir_all(data).expect("data dir");
+    std::fs::write(data.join("plays.tsv"), text).expect("plays");
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "target/shots".into()));
     std::fs::create_dir_all(&out).expect("output dir");
@@ -132,6 +154,7 @@ fn main() {
             continue;
         }
         let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+        played(&out.join("data"));
         let mut ui = Ui::new(read_dir_sample);
         // The sizes drawn as a phone's are drawn at its scale, the player as on one.
         if scale < 1.0 || w < h {
@@ -185,6 +208,14 @@ fn main() {
             save(&r, &out.join(format!("{name}-{}.png", view.to_lowercase())));
             if view == "LIB" {
                 listening(&mut ui, &mut r, &out, name, &mut faults);
+            }
+            // Running, Automix holds the crossfader and says so on it.
+            if view == "DJ" && ui.tap("AutoDj") {
+                ui.render(&mut r);
+                ui.render(&mut r);
+                save(&r, &out.join(format!("{name}-dj-automix.png")));
+                ui.tap("AutoDj");
+                ui.render(&mut r);
             }
             // The pad aimed at a deck, where it has the room to offer that; then back at the master.
             if view == "FX" && ui.tap("XyAim") {
@@ -320,7 +351,7 @@ fn main() {
                         ui.render(&mut r);
                         save(&r, &out.join(format!("{name}-automix-order.png")));
                         // A list of one has nothing to order, so its menu can only be closed.
-                        if !ui.tap("MixOrder(5)") && !ui.tap("MenuClose") {
+                        if !ui.tap("MixOrder(6)") && !ui.tap("MenuClose") {
                             faults.push(format!("{name}: no Automix order menu"));
                         }
                         ui.render(&mut r);
@@ -780,6 +811,85 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     ui.tap("ListenTab(0)");
     settle(ui, r);
     save(r, &out.join(format!("{name}-lib-home.png")));
+    history(ui, r, out, name, faults);
+}
+
+/// The player's History page: by day and sitting, found by a word, the decks' alone, pulled to look again, a
+/// song's menu, and cleared.
+fn history(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    let settle = |ui: &mut Ui, r: &mut Renderer<'_>| {
+        for _ in 0..24 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            ui.render(r);
+        }
+    };
+    ui.tap("ListenTab(3)");
+    settle(ui, r);
+    if !ui.tap("ListenHistory") {
+        faults.push(format!("{name}: the player's lists have no History"));
+        return;
+    }
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-lib-history.png")));
+    let song = ui.targets().into_iter().map(|t| t.0).find(|t| t.starts_with("ListenSong("));
+    if song.is_none() {
+        faults.push(format!("{name}: History has no song to play"));
+    }
+    ui.tap("SearchFocus");
+    ui.text("tone");
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-lib-history-found.png")));
+    ui.tap("SearchClear");
+    ui.key(Key::Escape, Mods::default());
+    ui.tap("HistorySide(2)");
+    settle(ui, r);
+    save(r, &out.join(format!("{name}-lib-history-decks.png")));
+    ui.tap("HistorySide(0)");
+    settle(ui, r);
+    // Pulled down from the top it offers to look again, and does once let go.
+    if let Some((_, [x, y, w, _])) = ui.targets().into_iter().find(|(t, _)| t == "ListenScroll(6)") {
+        let (x, y) = (x + w * 0.5, y + 20.0);
+        // The first touch only ends the typing.
+        ui.pointer_down(0, x, y);
+        ui.pointer_up(0, y);
+        ui.render(r);
+        ui.pointer_down(0, x, y);
+        for k in 1..=8 {
+            ui.pointer_move(0, x, y + k as f32 * 30.0);
+        }
+        ui.render(r);
+        save(r, &out.join(format!("{name}-lib-history-pull.png")));
+        ui.pointer_up(0, y + 240.0);
+        ui.render(r);
+        ui.render(r);
+        save(r, &out.join(format!("{name}-lib-history-refreshed.png")));
+    }
+    settle(ui, r);
+    if let Some(song) = song {
+        ui.hold(&song);
+        settle(ui, r);
+        save(r, &out.join(format!("{name}-lib-history-menu.png")));
+        ui.key(Key::Escape, Mods::default());
+        settle(ui, r);
+    }
+    // Clear asks once more before it forgets; a touch first may only close the menu.
+    for _ in 0..3 {
+        if !ui.targets().iter().any(|(t, _)| t.starts_with("ListenSong(")) {
+            break;
+        }
+        ui.tap("HistoryClear");
+        settle(ui, r);
+        if ui.targets().iter().any(|(t, _)| t.starts_with("ListenSong(")) {
+            save(r, &out.join(format!("{name}-lib-history-clear-ask.png")));
+        }
+    }
+    save(r, &out.join(format!("{name}-lib-history-cleared.png")));
+    if ui.targets().iter().any(|(t, _)| t.starts_with("ListenSong(")) {
+        faults.push(format!("{name}: History still shows songs once cleared"));
+    }
+    ui.tap("ListenListBack");
+    ui.tap("ListenTab(0)");
+    settle(ui, r);
 }
 
 /// Holds a library track for its menu and opens the playlist submenu.

@@ -19,6 +19,7 @@ mod lyrics;
 mod media;
 mod models;
 mod open;
+mod plays;
 mod prefs;
 mod related;
 mod settings;

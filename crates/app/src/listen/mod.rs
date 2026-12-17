@@ -4,6 +4,7 @@
 
 pub(crate) mod browse;
 pub(crate) mod glass;
+mod history;
 mod liquid;
 pub(crate) mod motion;
 pub(crate) mod now;
@@ -59,6 +60,7 @@ const K_ROW: u32 = 12;
 const K_FOUND: u32 = 13;
 const K_WHO: u32 = 14;
 const K_WORDS: u32 = 15;
+const K_HISTORY: u32 = 16;
 
 /// The lists that move under a finger: the home page, what plays next, and what the search found.
 pub const SCROLL_HOME: usize = 0;
@@ -68,14 +70,17 @@ pub const SCROLL_ARTIST: usize = 3;
 pub const SCROLL_LISTS: usize = 4;
 /// The library's place, which the DJ's library keeps: this only carries a fling of it.
 pub const SCROLL_LIBRARY: usize = 5;
+pub const SCROLL_HISTORY: usize = 6;
+/// How far the History page is pulled past its top to look again.
+pub const PULL_TO_REFRESH: f32 = 56.0;
 
 /// What the player keeps between frames.
 #[derive(Debug)]
 pub struct Player {
     springs: Springs,
-    pub scroll: [Scroll; 6],
+    pub scroll: [Scroll; 7],
     /// Where each of those lists was last drawn, for the wheel.
-    pub areas: [Rect; 5],
+    pub areas: [Rect; 7],
     /// The song playing has its page open over the rest.
     pub open: bool,
     /// What plays next is open.
@@ -162,14 +167,16 @@ pub struct Player {
     pub passed: Vec<u32>,
     /// Where the queue's rows were last drawn: the top of the first that can be moved, scrolled.
     pub queued_top: f32,
+    /// The History page's lines and what they were laid out from.
+    history: history::Laid,
 }
 
 impl Default for Player {
     fn default() -> Self {
         Self {
             springs: Springs::default(),
-            scroll: [Scroll::default(); 6],
-            areas: [Rect::default(); 5],
+            scroll: [Scroll::default(); 7],
+            areas: [Rect::default(); 7],
             open: false,
             queue: false,
             pull: 0.0,
@@ -214,6 +221,7 @@ impl Default for Player {
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
+            history: history::Laid::default(),
         }
     }
 }
@@ -844,6 +852,7 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     s.listen.online.poll();
     let list = match tab {
         _ if s.listen.online.page().is_some() => Some(SCROLL_ARTIST),
+        LISTEN_LISTS if s.history_page() => Some(SCROLL_HISTORY),
         LISTEN_HOME => Some(SCROLL_HOME),
         LISTEN_SEARCH => Some(SCROLL_SEARCH),
         _ => None,
@@ -853,6 +862,7 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         LISTEN_LIBRARY => pages::library(p, s, r, foot, pal),
         LISTEN_HOME => pages::home(p, s, r, foot, rise),
         LISTEN_SEARCH => pages::search(p, s, r, foot, pal),
+        _ if s.history_page() => history::page(p, s, r, foot, pal),
         _ if s.listen_list => pages::library(p, s, r, foot, pal),
         _ => pages::lists(p, s, r, foot, rise),
     }
