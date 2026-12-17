@@ -63,6 +63,10 @@ pub enum Ask {
     Clone(usize, usize),
     /// Colour the deck's track as near this 0xRRGGBB as the palette has; none when negative.
     Colour(usize, i64),
+    /// Automix: mix into the waiting track now.
+    MixNow,
+    /// Automix: load the track after the waiting one in its place.
+    MixSkip,
 }
 
 /// Per deck: track steps, star steps and clones asked for, and its track's colour.
@@ -109,6 +113,8 @@ pub struct Desk {
     /// Sampler pads, which ask for their pad's sound.
     pads: Vec<ControlHandle>,
     decks: Vec<DeckAsks>,
+    /// `[AutoDJ]` fade_now and skip_next.
+    automix: [ControlHandle; 2],
     /// Where the mappings DJ Sugar ships are.
     bundled: Option<std::path::PathBuf>,
 }
@@ -175,6 +181,7 @@ impl Desk {
             focus_next: reg.free("[Library]", "MoveFocusForward"),
             pads,
             decks,
+            automix: ["fade_now", "skip_next"].map(|k| reg.free("[AutoDJ]", k)),
             bundled: None,
         }
     }
@@ -206,6 +213,13 @@ impl Desk {
         // A load also takes the focus back to the tracks.
         if self.loads.iter().any(|h| h.get() > 0.0) {
             self.focus.set(FOCUS_TRACKS);
+        }
+        let [now, skip] = &self.automix;
+        if take(now) > 0 {
+            asks.push(Ask::MixNow);
+        }
+        if take(skip) > 0 {
+            asks.push(Ask::MixSkip);
         }
         asks.extend(self.loads.iter().enumerate().filter(|(_, h)| take(h) > 0).map(|(d, _)| Ask::Load(d)));
         for (d, a) in self.decks.iter().enumerate() {
@@ -450,6 +464,16 @@ mod tests {
         reg.get("[Playlist]", "SelectPrevTrack").unwrap().set(1.0);
         reg.get("[Channel2]", "LoadSelectedTrack").unwrap().set(1.0);
         assert_eq!(desk.poll(), vec![Ask::Move(2), Ask::Load(1)]);
+        assert_eq!(desk.poll(), vec![]);
+    }
+
+    #[test]
+    fn automix_buttons_become_asks_once() {
+        let reg = ControlRegistry::new();
+        let desk = Desk::controls(&reg, 2);
+        reg.get("[AutoDJ]", "fade_now").unwrap().set(1.0);
+        reg.get("[AutoDJ]", "skip_next").unwrap().set(1.0);
+        assert_eq!(desk.poll(), vec![Ask::MixNow, Ask::MixSkip]);
         assert_eq!(desk.poll(), vec![]);
     }
 

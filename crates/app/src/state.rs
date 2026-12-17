@@ -2093,6 +2093,8 @@ impl State {
                 crate::controllers::Ask::Load(d) => self.load_pick(d),
                 crate::controllers::Ask::Shelf(by) => self.shelf_by(by),
                 crate::controllers::Ask::Pad(d, p) => self.pad(d, p),
+                crate::controllers::Ask::MixNow => self.mix_now(),
+                crate::controllers::Ask::MixSkip => self.mix_skip(),
                 crate::controllers::Ask::Step(d, by) => self.step_deck(d, by),
                 crate::controllers::Ask::Stars(d, by) => self.edit_deck_track(d, |s| {
                     s.rating = s.rating.saturating_add_signed(by as i8).min(5);
@@ -2514,6 +2516,13 @@ impl State {
             self.send(Command::Kill(d, self.decks[d].kills));
         }
         self.send(Command::Filter(from, self.decks[from].knobs[3] * 2.0 - 1.0));
+    }
+
+    /// Starts Automix's next mix at once.
+    fn mix_now(&mut self) {
+        if let Some(a) = &mut self.auto {
+            a.now = true;
+        }
     }
 
     /// Loads the next track over the one Automix has waiting.
@@ -5439,11 +5448,7 @@ impl State {
                 self.queue.clear();
                 crate::store::save_queue(&self.queue);
             }
-            Target::MixNow => {
-                if let Some(a) = &mut self.auto {
-                    a.now = true;
-                }
-            }
+            Target::MixNow => self.mix_now(),
             Target::MixSkip => self.mix_skip(),
             Target::ListenTab(n) => {
                 // The library is all of it; a list left open on the Lists page closes as it is touched again.
