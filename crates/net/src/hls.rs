@@ -56,12 +56,25 @@ fn joined(base: &str, link: &str) -> String {
     format!("{}/{link}", dir.rsplit_once('/').map_or(dir, |d| d.0))
 }
 
-/// The playlist to take the sound from: a sound-only one when the list has any, else the smallest stream
-/// whose sound is plain AAC, else the smallest.
+/// The playlist to take the sound from: the fullest sound-only one when the list has any, else the smallest
+/// stream whose sound is plain AAC, else the smallest.
 pub fn sound(master: &str, base: &str) -> Option<String> {
     let only: Vec<&str> =
         master.lines().filter(|l| l.starts_with("#EXT-X-MEDIA:") && l.contains("TYPE=AUDIO")).collect();
-    let first = only.iter().find(|l| attribute(l, "DEFAULT") == Some("YES")).or(only.first());
+    // The default is YouTube's thin HE-AAC (233, 22 kHz at heart); a group whose streams carry plain AAC is full.
+    let plain = |l: &&&str| {
+        let group = attribute(l, "GROUP-ID").unwrap_or_default();
+        master.lines().any(|s| {
+            s.starts_with("#EXT-X-STREAM-INF:")
+                && attribute(s, "AUDIO") == Some(group)
+                && attribute(s, "CODECS").is_some_and(|c| c.contains("mp4a.40.2"))
+        }) || group == "234"
+    };
+    let first = only
+        .iter()
+        .find(plain)
+        .or_else(|| only.iter().find(|l| attribute(l, "DEFAULT") == Some("YES")))
+        .or(only.first());
     if let Some(link) = first.and_then(|l| attribute(l, "URI")) {
         return Some(joined(base, link));
     }
@@ -256,6 +269,11 @@ mod tests {
             "#EXT-X-MEDIA:URI=\"https://a/233\",TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Default\",DEFAULT=YES\n{both}"
         );
         assert_eq!(sound(&only, "https://a/m").as_deref(), Some("https://a/233"));
+        let two = format!(
+            "#EXT-X-MEDIA:URI=\"https://a/233\",TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Default\",DEFAULT=YES\n\
+             #EXT-X-MEDIA:URI=\"https://a/234\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Default\",DEFAULT=NO\n{both}"
+        );
+        assert_eq!(sound(&two, "https://a/m").as_deref(), Some("https://a/234"));
         let (start, all) =
             pieces("#EXTM3U\n#EXT-X-MAP:URI=\"init\"\n#EXTINF:5.0,\ns1\n#EXTINF:5.0,\nhttps://b/s2\n", "https://a/l");
         assert_eq!(start.as_deref(), Some("https://a/init"));

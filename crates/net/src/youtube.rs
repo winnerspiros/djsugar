@@ -163,6 +163,12 @@ pub struct Format {
     pub sig: Option<(String, String)>,
     pub m4a: bool,
     pub bitrate: u64,
+    /// Samples a second of the sound, 0 when the listing does not say.
+    pub hz: u32,
+    /// The codec the listing names, as `opus` or `mp4a.40.2`.
+    pub codec: String,
+    /// A thin stream: HE-AAC, the ultralow ones, below 44.1 kHz or with its loudness squashed.
+    pub low: bool,
     /// Bytes, when the listing says.
     pub size: Option<u64>,
     /// The link is of a playlist of short pieces, not of one file.
@@ -546,6 +552,8 @@ impl YouTube {
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
         // without the advert answers at once; still held when none does, they are taken once it would end.
         let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
+        // A client offering only thin sound is kept back while the others are asked for a full one.
+        let mut thin: Option<(Vec<Format>, &'static Client, bool)> = None;
         let cookies = cookies.as_str();
         // Each client is asked on a thread of its own that nobody waits for: once one's file has come, the
         // answers still on their way are let fall.
@@ -637,6 +645,12 @@ impl YouTube {
                     sent += on();
                     continue;
                 }
+                if !full(&formats) {
+                    crate::note(&format!("youtube {video} as {}: only thin sound; asking on", who(c, signed)));
+                    thin.get_or_insert((formats, c, signed));
+                    sent += on();
+                    continue;
+                }
                 match take(formats, c.agent) {
                     Ok(t) => return Some(Ok(won(c, signed, t))),
                     Err(Error::Stopped) => return Some(Err(Error::Stopped)),
@@ -652,7 +666,7 @@ impl YouTube {
         if let Some(r) = got {
             return r;
         }
-        if let Some((f, c, signed)) = held {
+        for (f, c, signed) in [held, thin].into_iter().flatten() {
             match take(f, c.agent) {
                 Ok(t) => return Ok(won(c, signed, t)),
                 Err(Error::Stopped) => return Err(Error::Stopped),
@@ -696,11 +710,19 @@ impl YouTube {
     /// Downloads a video's audio into `dir` as `<id>.m4a` or `<id>.webm`,
     /// trying each offered format until one arrives. Returns the file.
     pub fn fetch(&self, video: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
-        for ext in ["m4a", "webm", "aac"] {
-            let f = dir.join(format!("{video}.{ext}"));
-            if f.is_file() {
-                return Ok(f);
-            }
+        // A file kept from before the best stream was always taken is fetched again; it stays should that fail.
+        let kept = ["m4a", "webm", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file());
+        let mark = dir.join(format!("{video}.best"));
+        if let Some(f) = &kept
+            && mark.is_file()
+        {
+            return Ok(f.clone());
+        }
+        let moved =
+            kept.as_ref().map(|f| f.with_extension(format!("{}.old", f.extension().unwrap_or_default().display())));
+        if let (Some(f), Some(m)) = (&kept, &moved) {
+            crate::note(&format!("youtube {video}: fetching again at the best quality"));
+            let _ = std::fs::rename(f, m);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
         let began = std::time::Instant::now();
@@ -755,6 +777,13 @@ impl YouTube {
                     continue;
                 }
                 let to = dir.join(format!("{video}.{}", f.ext()));
+                crate::note(&format!(
+                    "youtube {video}: taking {} at {} kbit/s, {} Hz{}",
+                    if f.codec.is_empty() { f.ext() } else { &f.codec },
+                    f.bitrate / 1000,
+                    f.hz,
+                    if f.low { ", the best there is" } else { "" }
+                ));
                 // A client's formats all sit on one server: the others the link names hold the file too.
                 let others = elsewhere(&url);
                 let links: Vec<&str> = std::iter::once(url.as_str()).chain(others.iter().map(String::as_str)).collect();
@@ -776,6 +805,19 @@ impl YouTube {
             }
             Err(last)
         });
+        match (&out, &kept, &moved) {
+            (Ok(_), _, Some(m)) => {
+                let _ = std::fs::remove_file(m);
+            }
+            (Err(e), Some(f), Some(m)) if std::fs::rename(m, f).is_ok() && !matches!(e, Error::Stopped) => {
+                crate::note(&format!("youtube {video}: {e}; kept the earlier file"));
+                return Ok(f.clone());
+            }
+            _ => {}
+        }
+        if out.is_ok() {
+            let _ = std::fs::write(&mark, b"");
+        }
         match &out {
             Ok(to) => crate::note(&format!(
                 "youtube {video}: {} bytes after {} ms",
@@ -1107,9 +1149,32 @@ fn unlocked(f: Format) -> Result<Format> {
 }
 
 fn rank(mut f: Vec<Format>) -> Vec<Format> {
-    // The fullest first, whatever it is packed in; of two as full, the AAC.
-    f.sort_by(|a, b| b.bitrate.cmp(&a.bitrate).then(b.m4a.cmp(&a.m4a)));
+    // The fullest first, whatever it is packed in; of two as full, the AAC. A thin stream only when nothing else is.
+    f.sort_by(|a, b| a.low.cmp(&b.low).then(b.bitrate.cmp(&a.bitrate)).then(b.m4a.cmp(&a.m4a)));
     f
+}
+
+/// What a listed audio stream holds: its rate, its codec, and whether it is thin.
+fn sound_of(f: &Value, mime: &str) -> (u32, String, bool) {
+    let hz = f["audioSampleRate"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let codec = mime.split_once("codecs=").map_or("", |c| c.1).trim_matches(|c| c == '"' || c == ' ').to_string();
+    let quality = f["audioQuality"].as_str().unwrap_or("");
+    let thin_itag = matches!(f["itag"].as_u64(), Some(139 | 599 | 600));
+    let low = codec.contains("40.5")
+        || codec.contains("40.29")
+        || thin_itag
+        || quality.contains("ULTRALOW")
+        || quality == "AUDIO_QUALITY_LOW"
+        || f["isDrc"].as_bool() == Some(true)
+        || f["xtags"].as_str().is_some_and(|x| x.contains("drc"))
+        || (hz > 0 && hz < 44_100);
+    (hz, codec, low)
+}
+
+/// Whether a client's list holds a full sound: a full audio stream, or a stream of pieces that has one.
+fn full(f: &[Format]) -> bool {
+    let sound = || f.iter().filter(|f| f.height == 0 && !f.pieces);
+    f.iter().any(|f| f.pieces) || sound().next().is_none() || sound().any(|f| !f.low)
 }
 
 /// A stream link on the other servers it says hold the file: a link names the nearest first, often one inside
@@ -1226,11 +1291,15 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
                     (get("url")?, Some((get("s")?, get("sp").unwrap_or_else(|| "signature".into()))))
                 }
             };
+            let (hz, codec, low) = sound_of(f, mime);
             Some(Format {
                 url,
                 sig,
                 m4a: mime.contains("mp4"),
-                bitrate: f["bitrate"].as_u64().unwrap_or(0),
+                bitrate: f["averageBitrate"].as_u64().or_else(|| f["bitrate"].as_u64()).unwrap_or(0),
+                hz,
+                codec,
+                low,
                 size: f["contentLength"].as_str().and_then(|n| n.parse().ok()),
                 pieces: false,
                 ready,
@@ -1247,6 +1316,9 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
             sig: None,
             m4a: false,
             bitrate: 0,
+            hz: 0,
+            codec: String::new(),
+            low: false,
             size: None,
             pieces: true,
             ready,
@@ -1292,6 +1364,9 @@ fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
                 sig,
                 m4a: mime.contains("mp4"),
                 bitrate: f["bitrate"].as_u64().unwrap_or(0),
+                hz: 0,
+                codec: String::new(),
+                low: false,
                 size: f["contentLength"].as_str().and_then(|n| n.parse().ok()),
                 pieces: false,
                 ready,
@@ -1319,6 +1394,9 @@ pub fn piped_formats(v: &Value) -> Vec<Format> {
                         url: s["url"].as_str().filter(|u| !u.is_empty())?.to_string(),
                         m4a: mime.contains("mp4") || codec.starts_with("mp4a"),
                         bitrate: s["bitrate"].as_u64().unwrap_or(0),
+                        hz: 0,
+                        low: codec.contains("40.5") || s["bitrate"].as_u64().is_some_and(|b| b > 0 && b < 64_000),
+                        codec: codec.clone(),
                         size: s["contentLength"].as_u64().filter(|&n| n > 0),
                         pieces: false,
                         ready: None,
@@ -1437,6 +1515,30 @@ mod tests {
         );
         assert_eq!(continuation(&v).as_deref(), Some("NEXT"));
         assert_eq!(parse_search(&v, 1).len(), 1);
+    }
+
+    #[test]
+    fn takes_the_full_sound_over_thin_streams() {
+        let v = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
+            {"itag": 599, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "url": "u599", "bitrate": 31_000,
+             "averageBitrate": 30_000, "audioQuality": "AUDIO_QUALITY_ULTRALOW", "audioSampleRate": "22050"},
+            {"itag": 600, "mimeType": "audio/webm; codecs=\"opus\"", "url": "u600", "bitrate": 40_000,
+             "audioQuality": "AUDIO_QUALITY_ULTRALOW", "audioSampleRate": "48000"},
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "u251drc", "bitrate": 150_000,
+             "isDrc": true, "audioQuality": "AUDIO_QUALITY_MEDIUM", "audioSampleRate": "48000"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "u140", "bitrate": 130_000,
+             "averageBitrate": 129_000, "audioQuality": "AUDIO_QUALITY_MEDIUM", "audioSampleRate": "44100"},
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "u251", "bitrate": 140_000,
+             "averageBitrate": 135_000, "audioQuality": "AUDIO_QUALITY_MEDIUM", "audioSampleRate": "48000"}]}});
+        let f = player_formats(&v).unwrap();
+        let order: Vec<&str> = f.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(order, ["u251", "u140", "u251drc", "u600", "u599"]);
+        assert_eq!((f[0].hz, f[0].codec.as_str(), f[0].low), (48_000, "opus", false));
+        assert!(full(&f));
+        let thin = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
+            {"itag": 599, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "url": "u", "bitrate": 31_000,
+             "audioSampleRate": "22050"}]}});
+        assert!(!full(&player_formats(&thin).unwrap()));
     }
 
     #[test]
