@@ -367,12 +367,15 @@ impl Words {
     }
 }
 
+/// How far the words stand in from the sides of the place they are given.
+const WORDS_PAD: f32 = 28.0;
+
 /// The words of the song on deck `d` in place of its cover, set by the song's [`Mood`]: the line sung large, each
 /// word lighting as it is sung, the rest smaller and fainter the farther off. A line that comes back is larger and
 /// takes the cover's colour. `shade` is the shadow they stand on: 1 over a moving picture, 0 on the page's haze.
 fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f32, shade: f32) {
     let Some(l) = s.decks[d].loaded.as_ref() else { return };
-    let pad = 28.0;
+    let pad = WORDS_PAD;
     let w = r.w - pad * 2.0;
     if l.lyrics.lines.is_empty() || w < 80.0 {
         centred(p, r, Style::new(15.0, Weight::Semibold, dim(SOFT, open)), "No words for this song");
@@ -1177,11 +1180,15 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     // The words and the controls come once the page under it is gone, so that nothing is drawn twice.
     let Some(d) = live.filter(|_| k >= 0.999) else { return };
     let pad = (win.w * 0.06).clamp(16.0, 30.0);
+    // One column for the names, the words and the transport: on a wide screen the words stand under the title.
+    let (x, w) = (win.x + pad, (win.w - pad * 2.0).min(720.0));
+    let x = x + (win.w - pad * 2.0 - w) * 0.5;
     p.layer();
     if open > 0.01 {
         veil(p, win, pal, open, 0.0);
-        let words = Rect::new(win.x, win.y + 96.0, win.w, (win.h - 96.0 - 200.0).max(0.0));
-        sung(p, s, words, d, pal, open, 1.0);
+        let left = (x - WORDS_PAD).max(win.x);
+        let wide = (w + WORDS_PAD * 2.0).min(win.x + win.w - left);
+        sung(p, s, Rect::new(left, win.y + 96.0, wide, (win.h - 96.0 - 200.0).max(0.0)), d, pal, open, 1.0);
     }
     // A touch anywhere on it wakes the controls, or sends them away.
     crate::sugar::hit(s, win, Target::ListenFilmWake);
@@ -1204,8 +1211,6 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     p.gradient(win.x, win.y, win.w, 150.0, 0.0, fade(BLACK, (0x90 as f32 * a) as u32), fade(BLACK, 0), 0.0, 0);
     let foot = win.y + win.h;
     p.gradient(win.x, foot - 240.0, win.w, 240.0, 0.0, fade(BLACK, 0), fade(BLACK, (0xb0 as f32 * a) as u32), 0.0, 0);
-    let (x, w) = (win.x + pad, (win.w - pad * 2.0).min(720.0));
-    let x = x + (win.w - pad * 2.0 - w) * 0.5;
     let top = win.y + 28.0;
     p.text_in(x, top + 22.0, w - 110.0, Style::new(19.0, Weight::Bold, dim(TEXT, a)), &title);
     p.text_in(x, top + 44.0, w - 110.0, Style::new(14.0, Weight::Semibold, dim(SOFT, a)), &artist);
