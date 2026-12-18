@@ -172,11 +172,24 @@ impl Beat {
         }
     }
 
+    /// A frame gap made a whole number of refreshes, for frames spaced by the clock: 16 ms by the clock drifts
+    /// against a 16.67 ms pair of refreshes and is shown one refresh early every twelfth frame.
+    fn whole(&self, gap: std::time::Duration) -> std::time::Duration {
+        if gap.is_zero() {
+            return gap;
+        }
+        let n = crate::state::Pace::refreshes(gap, self.period);
+        std::time::Duration::from_nanos(u64::try_from(n * self.period).unwrap_or(0))
+    }
+
     /// Whether a frame is to be begun now: only just after a refresh called back, and the one it is due on.
     fn due(&mut self, touched: bool, moving: bool, ui: &Ui) -> bool {
         let at = beat::last();
         if at == self.seen {
             return false;
+        }
+        if self.seen == 0 {
+            crate::log::note("the screen's refreshes call the app back: frames are begun on them");
         }
         let step = at - self.seen;
         // Refreshes closer than thought: the screen runs faster than 120 Hz, or one is seen for the first time.
@@ -471,7 +484,8 @@ pub fn run(app: AndroidApp, read: Reader) {
     loop {
         // A touch is drawn at the next refresh; what only moves by itself on a whole number of refreshes after
         // the last frame, as near its frame gap as that comes.
-        let due = shell.ui.frame_gap().saturating_sub(shell.last.elapsed());
+        let gap = shell.beat.whole(shell.ui.frame_gap());
+        let due = gap.saturating_sub(shell.last.elapsed());
         let want = shell.gpu.is_some() && (shell.dirty || shell.ui.animating());
         if want && shell.beat.on {
             shell.beat.ask(shell.dirty, shell.ui.frame_gap());
@@ -576,8 +590,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         let draw = if shell.beat.on {
             shell.beat.due(shell.gpu.is_some() && shell.dirty, shell.gpu.is_some() && shell.ui.animating(), &shell.ui)
         } else {
-            shell.gpu.is_some()
-                && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= shell.ui.frame_gap()))
+            shell.gpu.is_some() && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= gap))
         };
         if draw {
             // The gap runs from a frame's start: run from its end, each frame came its own drawing time late.
