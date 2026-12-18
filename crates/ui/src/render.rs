@@ -90,6 +90,8 @@ pub struct Renderer<'w> {
     last_quads: Vec<u8>,
     what_changed: Option<Change>,
     work: Work,
+    /// How many times smaller each way the music's pictures are drawn before being stretched onto the page.
+    shrink: u32,
 }
 
 /// Where a frame's time on the CPU went: kept back to the screen's pace, waiting for a picture to draw on,
@@ -101,6 +103,9 @@ pub struct Spent {
     pub drawn_up: std::time::Duration,
     pub sent: std::time::Duration,
     pub presented: std::time::Duration,
+    /// What `drawn_up` went on, told only for a slow frame: comparing with the frame shown, copying pictures,
+    /// video, glyphs and shapes to the GPU, readying the glass, writing the commands, and taking in the GPU's times.
+    pub drawn: [std::time::Duration; 5],
 }
 
 impl Spent {
@@ -370,6 +375,7 @@ impl<'w> Renderer<'w> {
             last_quads: Vec::new(),
             what_changed: None,
             work: Work::default(),
+            shrink: 1,
             about: format!(
                 "{:?} on {} ({} {}), {:?}, glass {} the screen",
                 info.backend,
@@ -474,6 +480,7 @@ impl<'w> Renderer<'w> {
             }
         }
         let compared = began.elapsed();
+        spent.drawn[0] = compared;
         let began = std::time::Instant::now();
         self.shown = None;
         let frame = match &self.target {
@@ -501,11 +508,15 @@ impl<'w> Renderer<'w> {
             (None, Target::Offscreen { view, .. }) => view.clone(),
             (None, Target::Surface { .. }) => return spent,
         };
+        let polled = std::time::Instant::now();
         if let Some(t) = &mut self.timing {
             t.begin(&self.device);
         }
+        spent.drawn[4] = polled.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.draw(&mut encoder, &view, painter, clear);
+        let [uploads, glass] = self.draw(&mut encoder, &view, painter, clear);
+        spent.drawn[1] = uploads;
+        spent.drawn[2] = glass;
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
@@ -525,6 +536,7 @@ impl<'w> Renderer<'w> {
         }
         let commands = encoder.finish();
         spent.drawn_up = compared + began.elapsed();
+        spent.drawn[3] = began.elapsed().saturating_sub(uploads + glass + spent.drawn[4]);
         let began = std::time::Instant::now();
         self.queue.submit([commands]);
         if let Some(t) = &mut self.timing {
@@ -554,6 +566,12 @@ impl<'w> Renderer<'w> {
         if hz >= 20.0 {
             self.period = std::time::Duration::from_secs_f32(1.0 / hz);
         }
+    }
+
+    /// Has the music's pictures drawn `times` smaller each way and stretched onto the page, 1 for as they are: they
+    /// are soft and glowing, and each of their pixels is a dear sum, so a hot phone draws a quarter or a ninth.
+    pub fn shrink_pictures(&mut self, times: u32) {
+        self.shrink = times.clamp(1, 4);
     }
 
     /// What the log is to say of the pipelines made since last asked, and of frames that waited for one.
@@ -592,13 +610,44 @@ impl<'w> Renderer<'w> {
         readback.unmap();
     }
 
+    /// Draws the music's pictures into the small picture, when they are to be drawn smaller: where they lie among
+    /// the shapes, or none when drawn as they are.
+    fn small_pictures(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        painter: &Painter,
+        quad_bytes: u64,
+    ) -> Option<std::ops::Range<u32>> {
+        let quads = painter.quads();
+        let within = (self.shrink > 1).then(|| scenes_together(quads, painter.spans().map(|[q, ..]| q))).flatten();
+        let Some(within) = within else {
+            self.glass.unshrink();
+            return None;
+        };
+        let (w, h) = self.size();
+        let small = self.glass.small(&self.device, (w.div_ceil(self.shrink), h.div_ceil(self.shrink)));
+        let mut pass = open(encoder, &small, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), self.timing.as_ref());
+        self.work.passes += 1;
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
+        for (class, run) in runs(quads, within.clone()) {
+            let Class::Scene(look) = class else { continue };
+            let Some(pipeline) = self.scenes.get(look) else { continue };
+            pass.set_pipeline(pipeline);
+            pass.draw(0..4, run);
+            self.work.draws += 1;
+        }
+        Some(within)
+    }
+
     fn draw(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         painter: &mut Painter,
         clear: u32,
-    ) {
+    ) -> [std::time::Duration; 2] {
+        let began = std::time::Instant::now();
         let fresh = std::mem::take(&mut self.fresh);
         self.upload_videos(painter);
         painter.pictures.pending(fresh, |[x, y, width, height], pixels| {
@@ -635,6 +684,8 @@ impl<'w> Renderer<'w> {
         self.work.frames += 1;
         self.work.bytes += quad_bytes + glyph_bytes + pic_bytes;
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0));
+        let uploaded = began.elapsed();
+        let began = std::time::Instant::now();
         // With panes of glass the frame goes to a picture they can look at, and from there to the screen.
         let scene = if painter.panes().is_empty() {
             self.glass.rest();
@@ -642,6 +693,8 @@ impl<'w> Renderer<'w> {
         } else {
             self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen.then_some(view))
         };
+        let glass = began.elapsed();
+        let small = self.small_pictures(encoder, painter, quad_bytes);
         let onto = scene.as_ref().unwrap_or(view);
         let timing = self.timing.as_ref();
         let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), timing);
@@ -661,6 +714,20 @@ impl<'w> Renderer<'w> {
             if !q.is_empty() {
                 pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
                 for (class, run) in runs(quads, q) {
+                    if let (Class::Scene(_), Some(within)) = (class, &small)
+                        && within.start <= run.start
+                        && run.end <= within.end
+                    {
+                        if run.start == within.start {
+                            let size = self.size();
+                            let rect = small_rect(&quads[within.start as usize..within.end as usize], size);
+                            self.glass.stretch(&mut pass, rect, size);
+                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
+                            self.work.draws += 1;
+                        }
+                        continue;
+                    }
                     let pipeline = match class {
                         Class::Plain => &self.plain_pipeline,
                         Class::Shapes => &self.pipeline,
@@ -691,7 +758,33 @@ impl<'w> Renderer<'w> {
         if scene.is_some() {
             self.glass.show(encoder, view, timing);
         }
+        [uploaded, glass]
     }
+}
+
+/// The part of a screen of `size` that `quads` cover, padded as the shader pads them, in whole pixels.
+fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for q in quads {
+        let pad = 1.0 + q.soft;
+        let [x, y, qw, qh] = q.rect;
+        (x0, y0) = (x0.min(x - pad), y0.min(y - pad));
+        (x1, y1) = (x1.max(x + qw + pad), y1.max(y + qh + pad));
+    }
+    let (x0, y0) = ((x0.max(0.0) as u32).min(w), (y0.max(0.0) as u32).min(h));
+    let (x1, y1) = ((x1.max(0.0).ceil() as u32).min(w), (y1.max(0.0).ceil() as u32).min(h));
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+/// The one stretch of shapes that are the music's pictures, when all of them lie together in one span.
+fn scenes_together(quads: &[Quad], spans: impl Iterator<Item = std::ops::Range<u32>>) -> Option<std::ops::Range<u32>> {
+    let is_scene = |q: &Quad| matches!(runs(std::slice::from_ref(q), 0..1).next(), Some((Class::Scene(_), _)));
+    let first = quads.iter().position(is_scene)?;
+    let last = quads.iter().rposition(is_scene)?;
+    let together = quads[first..=last].iter().all(is_scene);
+    let (first, last) = (first as u32, last as u32 + 1);
+    let mut spans = spans;
+    (together && spans.any(|q| q.start <= first && last <= q.end)).then_some(first..last)
 }
 
 /// A pass that draws onto `view`, over what is there or over a colour.
@@ -939,5 +1032,62 @@ mod tests {
         assert!(most <= 3 && many * 50 <= off.len(), "{many} values differ, by up to {most}");
         // One plain backdrop, then a picture and a bubble for each look: a draw each, in one pass.
         assert_eq!(work, Work { frames: 1, draws: 41, passes: 1, bytes: 41 * 48 });
+    }
+    /// Each look over a whole page, drawn as it is and smaller then stretched: how alike, and how long each took.
+    #[test]
+    fn the_music_drawn_smaller_looks_alike_for_a_fraction_of_the_work() {
+        let (w, h) = (1080.0, 2316.0);
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let frame = |p: &mut Painter, look: Option<u32>| {
+            p.begin(1.0);
+            p.rect(0.0, 0.0, w, h, 0.0, 0xff10_2030);
+            let colours = [0xff30_80e0, 0xc0e0_4080, 0xff40_e0a0];
+            let Some(look) = look else { return };
+            p.scene((0.0, 0.0, w, h), 0.0, (look, 0), 0.37, 3.25, [0.6, 0.4, 0.7, 0.9], colours, 0.45);
+            p.rect(60.0, 2100.0, 600.0, 10.0, 5.0, 0xffff_ffff);
+        };
+        let mut took = [std::time::Duration::ZERO; 4];
+        let mut worst = (0.0f64, 0);
+        for look in 0..20u32 {
+            let mut drawn = Vec::new();
+            for (k, times) in [1, 2, 3, 0].into_iter().enumerate() {
+                r.shrink_pictures(times);
+                frame(&mut p, (times > 0).then_some(look));
+                r.render(&mut p, 0);
+                r.scenes.settle();
+                r.render(&mut p, 0);
+                let _ = pixels(&r);
+                r.timed(true);
+                for _ in 0..3 {
+                    r.render(&mut p, 0);
+                    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                // The GPU's own time for the passes that draw: the pictures, small or not, and the page.
+                let gpu = r.gpu_work().unwrap_or_default();
+                took[k] += std::time::Duration::from_nanos(gpu.ns[0] / u64::from(gpu.frames.max(1)));
+                r.timed(false);
+                drawn.push(pixels(&r));
+            }
+            let off = drawn[0].iter().zip(&drawn[1]).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>();
+            let off = off / drawn[0].len() as f64;
+            if look == 17 {
+                let lit = drawn[0].iter().map(|v| f64::from(*v)).sum::<f64>() / drawn[0].len() as f64;
+                println!("{}: look 17 is {lit:.1} of 255 on average", r.about);
+            }
+            if off > worst.0 {
+                worst = (off, look);
+            }
+            // The bar drawn over the pictures stays sharp: it is not drawn smaller.
+            let at = (2105 * 1080 + 300) * 4;
+            assert_eq!(drawn[1][at..at + 3], drawn[0][at..at + 3], "look {look}");
+        }
+        let ms = took.map(|t| t.as_secs_f64() * 1e3 / 20.0);
+        println!(
+            "every look over a page, the GPU drawing: {:.2} ms as it is, {:.2} ms halved, {:.2} ms a third, {:.2} ms without them, in software; \
+             halved it differs by {:.2} of 255 on average at most (look {})",
+            ms[0], ms[1], ms[2], ms[3], worst.0, worst.1
+        );
+        assert!(worst.0 < 12.0, "look {} differs by {:.2} drawn halved", worst.1, worst.0);
     }
 }

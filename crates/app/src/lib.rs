@@ -210,6 +210,13 @@ impl Ui {
         sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
         let painted = std::time::Instant::now();
         renderer.timed(log::on());
+        // The music's pictures cost the GPU most of a frame on a hot phone: drawn smaller there, a quarter or a ninth
+        // of their pixels, stretched to the page; as they are on a cool one.
+        renderer.shrink_pictures(match djsugar_engine::background::heat() {
+            0 | 1 => 1,
+            2 => 2,
+            _ => 3,
+        });
         let ground = self.painter.ground();
         let spent = renderer.render(&mut self.painter, ground);
         self.state.fresh = false;
@@ -242,7 +249,8 @@ impl Ui {
         if took >= SLOW_FRAME && log::on() {
             log::note(&format!(
                 "slow frame: {} ms ({} ms ticking, {} ms laid out, {} ms handed to the GPU: {} ms drawn up, {} ms sent, \
-                 {} ms shown; {} ms waiting for the screen: {} ms paced, {} ms for a picture);",
+                 {} ms shown; {} ms waiting for the screen: {} ms paced, {} ms for a picture); drawn up as {} ms comparing, \
+                 {} ms copying to the GPU, {} ms readying glass, {} ms writing commands, {} ms taking in the GPU's times",
                 took.as_millis(),
                 (ticked - began).as_millis(),
                 (painted - ticked).as_millis(),
@@ -252,7 +260,12 @@ impl Ui {
                 spent.presented.as_millis(),
                 spent.waiting().as_millis(),
                 spent.paced.as_millis(),
-                spent.acquired.as_millis()
+                spent.acquired.as_millis(),
+                spent.drawn[0].as_millis(),
+                spent.drawn[1].as_millis(),
+                spent.drawn[2].as_millis(),
+                spent.drawn[3].as_millis(),
+                spent.drawn[4].as_millis()
             ));
         }
         // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
