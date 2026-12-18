@@ -154,6 +154,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     }
     // A small mark in the video's corner gives it the whole screen; the rest of it still opens the words.
     if let Some(f) = filmed_at {
+        s.listen.film_spot = Some(f);
         let c = (f.x + f.w - 24.0, f.y + f.h - 24.0);
         p.rect(c.0 - 15.0, c.1 - 15.0, 30.0, 30.0, 15.0, fade(BLACK, 0x50));
         glass::film(p, Rect::new(c.0 - 15.0, c.1 - 15.0, 30.0, 30.0), 15.0, 0x10, 1.0);

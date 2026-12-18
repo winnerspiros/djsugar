@@ -10,6 +10,7 @@ pub(crate) mod motion;
 pub(crate) mod now;
 pub(crate) mod online;
 mod pages;
+pub(crate) mod pinch;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -178,6 +179,10 @@ pub struct Player {
     pub film_woke: Option<Instant>,
     /// Where the video last stood on the page, and its corners' radius: full screen grows from there.
     film_from: (Rect, f32),
+    /// Two fingers on the song's page, pulling the video open or giving it back.
+    pub pinch: Option<pinch::Pinch>,
+    /// Where the music video shows this frame, on the page or over the window; none while it does not.
+    pub film_spot: Option<Rect>,
 }
 
 impl Default for Player {
@@ -230,6 +235,8 @@ impl Default for Player {
             film_whole: false,
             film_woke: None,
             film_from: (Rect::default(), 0.0),
+            pinch: None,
+            film_spot: None,
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
@@ -571,11 +578,18 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         now::step_videos(p, s);
     }
     // Upright, only from the song's own page: the library's pages are never covered by surprise.
-    let showing = s.listen_video
-        && s.listen_film
-        && (side || s.listen.open)
-        && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty());
-    let film = s.listen.springs.unit(key(K_FILM, 0), if showing { 1.0 } else { 0.0 }, GLIDE);
+    let video = s.listen_video && (side || s.listen.open) && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty());
+    let showing = video && s.listen_film;
+    s.listen.film_spot = None;
+    // Under two fingers the video goes where they pull it, kept short of the whole window until they let go.
+    let film = match s.listen.pinch.filter(|g| g.video && video) {
+        Some(g) => {
+            let f = g.follow().min(0.998);
+            s.listen.springs.set(key(K_FILM, 0), f);
+            f
+        }
+        None => s.listen.springs.unit(key(K_FILM, 0), if showing { 1.0 } else { 0.0 }, GLIDE),
+    };
     // Full screen takes the window from its top, over any bar above the player.
     let window = Rect::new(r.x, 0.0, r.w, r.y + r.h);
     let whole = film >= 0.999;
@@ -594,6 +608,7 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         });
     }
     if whole {
+        s.listen.film_spot = Some(window);
         // Nothing under it is drawn or moved: only the video, its controls and the words.
         now::screen(p, s, window, live, pal, 1.0);
         s.listen.smooth = live.is_some_and(|d| s.telemetry.decks[d].playing) && s.listen_words;
