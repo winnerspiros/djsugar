@@ -340,7 +340,13 @@ fn at_rate(
             let back: Option<Vec<[Vec<f32>; 2]>> = (0..spleeter::STEMS.len())
                 .map(|stem| {
                     let one = |c: usize| -> Option<Vec<f32>> {
-                        let seg: Vec<f32> = (m0..m1).map(|i| have[&(i / FINE)][stem][c][i % FINE]).collect();
+                        let mut seg = Vec::with_capacity(m1 - m0);
+                        for j in m0 / FINE..=(m1 - 1) / FINE {
+                            let piece = &have[&j][stem][c];
+                            seg.extend_from_slice(
+                                &piece[m0.max(j * FINE) - j * FINE..m1.min((j + 1) * FINE) - j * FINE],
+                            );
+                        }
                         let mut y = from_model.run(&seg);
                         y.resize(e - a0, 0.0);
                         Some(y.split_off(s - a0))
