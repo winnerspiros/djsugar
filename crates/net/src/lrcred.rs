@@ -15,7 +15,14 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 const SLACK: f64 = 4.0;
 
 fn get(url: &str) -> Result<Option<String>> {
-    let call = agent().get(url).header("User-Agent", AGENT).config().timeout_global(Some(TIMEOUT)).build().call();
+    let call = agent()
+        .get(url)
+        .header("User-Agent", AGENT)
+        .config()
+        .timeout_connect(Some(crate::REACH_LYRICS))
+        .timeout_global(Some(TIMEOUT))
+        .build()
+        .call();
     match read(call)? {
         (200..=299, body) => Ok(Some(body)),
         (404, _) => Ok(None),

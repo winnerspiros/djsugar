@@ -28,7 +28,15 @@ fn json_of(sent: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Err
 }
 
 fn get(url: &str) -> Result<Value> {
-    json_of(agent().get(url).config().timeout_global(Some(TIMEOUT)).build().call())
+    json_of(
+        agent()
+            .get(url)
+            .config()
+            .timeout_connect(Some(crate::REACH_LYRICS))
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .call(),
+    )
 }
 
 /// What Deezer has of a song's lyrics, the finest timing first.
@@ -89,6 +97,7 @@ pub fn find(artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
         .header("User-Agent", crate::pages::OURS)
         .header("Content-Type", "application/json")
         .config()
+        .timeout_connect(Some(crate::REACH_LYRICS))
         .timeout_global(Some(TIMEOUT))
         .build();
     Ok(lrc(&json_of(call.send(asked))?["data"]["track"]["lyrics"]))
@@ -175,8 +184,14 @@ impl Account {
         if !sid.is_empty() {
             let _ = write!(cookie, "; sid={sid}");
         }
-        let sent =
-            agent().post(&url).header("Cookie", &cookie).config().timeout_global(Some(TIMEOUT)).build().send_json(body);
+        let sent = agent()
+            .post(&url)
+            .header("Cookie", &cookie)
+            .config()
+            .timeout_connect(Some(crate::REACH_LYRICS))
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .send_json(body);
         if let Ok(r) = &sent
             && let Some(sid) = r
                 .headers()

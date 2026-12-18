@@ -101,7 +101,16 @@ fn ask(url: &str) -> Result<Value> {
         }
         *n += 1;
     }
-    let got = read(agent().get(url).header("User-Agent", AGENT).config().timeout_global(Some(TIMEOUT)).build().call());
+    let got = read(
+        agent()
+            .get(url)
+            .header("User-Agent", AGENT)
+            .config()
+            .timeout_connect(Some(crate::REACH_LYRICS))
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .call(),
+    );
     *count.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
     freed.notify_one();
     match got? {

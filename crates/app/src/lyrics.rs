@@ -329,8 +329,24 @@ const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 fn down(who: &str) -> bool {
     let mut down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    down.retain(|(_, at)| at.elapsed() < DOWN_FOR);
+    down.retain(|(w, at)| {
+        let back = at.elapsed() >= DOWN_FOR;
+        if back {
+            crate::log::note(&format!("lyrics: asking {w} again, {} minutes on", DOWN_FOR.as_secs() / 60));
+        }
+        !back
+    });
     down.iter().any(|(w, _)| *w == who)
+}
+
+/// Leaves `who` out of the asking for [`DOWN_FOR`]; said once, not at every lookup it is left out of.
+fn went_down(who: &'static str, why: &sugar_net::Error) {
+    let mut down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if down.iter().any(|(w, _)| *w == who) {
+        return;
+    }
+    down.push((who, std::time::Instant::now()));
+    crate::log::note(&format!("lyrics: {who} is left out for {} minutes after {why}", DOWN_FOR.as_secs() / 60));
 }
 
 /// Asks each of `from` for lyrics by each of `names`, all at once: the answers, with which name and who.
@@ -351,9 +367,7 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
                         crate::log::note(&format!("lyrics {who} \"{a}\" \"{t}\": {e}"));
                     }
                     if matches!(e, sugar_net::Error::Unreachable) || e.to_string().contains("timeout") {
-                        DOWN.lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push((who, std::time::Instant::now()));
+                        went_down(who, &e);
                     }
                     None
                 }
@@ -798,6 +812,30 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_that_cannot_be_reached_is_left_out_for_a_while_then_asked_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        fn dead(_: &str, _: &str, _: f64) -> sugar_net::Result<Option<String>> {
+            ASKED.fetch_add(1, Relaxed);
+            Err(sugar_net::Error::Network("timeout: connect".into()))
+        }
+        fn live(_: &str, _: &str, _: f64) -> sugar_net::Result<Option<String>> {
+            Ok(Some("[00:01.00] la".into()))
+        }
+        let from: [(&'static str, Finder); 2] = [("dead-test", dead), ("live-test", live)];
+        let names = [("A".to_string(), "T".to_string())];
+        assert_eq!(ask(&from, &names, 100.0).len(), 1);
+        assert_eq!(ASKED.load(Relaxed), 1);
+        let got = ask(&from, &names, 100.0);
+        assert_eq!((got.len(), got[0].1, ASKED.load(Relaxed)), (1, "live-test", 1));
+        for d in DOWN.lock().unwrap().iter_mut().filter(|d| d.0 == "dead-test") {
+            d.1 = std::time::Instant::now() - DOWN_FOR;
+        }
+        ask(&from, &names, 100.0);
+        assert_eq!(ASKED.load(Relaxed), 2);
+    }
 
     #[test]
     fn a_file_called_off_is_not_listened_to_again() {
