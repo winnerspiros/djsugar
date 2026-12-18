@@ -35,6 +35,69 @@ impl HasDisplayHandle for Window {
     }
 }
 
+/// The screen's refreshes, as the phone's choreographer calls the app back at each one asked for: frames are
+/// begun on them, so each is shown a whole number of refreshes after the last, never 8 then 25 ms apart.
+#[allow(unsafe_code, reason = "the choreographer is a C API; its callback only stores a number")]
+mod beat {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    /// When the refresh last asked for is due, in ns; 0 once it came.
+    static DUE: AtomicI64 = AtomicI64::new(0);
+    /// When the last refresh called back began, in ns of the monotonic clock; 0 before any.
+    static AT: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn called(at: std::os::raw::c_long, _: *mut std::os::raw::c_void) {
+        AT.store(at, Ordering::Release);
+        DUE.store(0, Ordering::Release);
+    }
+
+    /// Asks to be called back at the first refresh `delay_ms` from now, unless one already asked comes as soon;
+    /// false without a choreographer.
+    pub fn ask(delay_ms: u32) -> bool {
+        let due = now() + i64::from(delay_ms) * 1_000_000;
+        let asked = DUE.load(Ordering::Acquire);
+        // One asked for later stays asked; a touch meanwhile wants the next refresh, so another is asked too.
+        if asked != 0 && asked <= due + 2_000_000 {
+            return true;
+        }
+        // SAFETY: called on the looper thread that polls, which the choreographer needs; the callback outlives it.
+        let ok = unsafe {
+            let c = ndk_sys::AChoreographer_getInstance();
+            if !c.is_null() {
+                ndk_sys::AChoreographer_postFrameCallbackDelayed(
+                    c,
+                    Some(called),
+                    std::ptr::null_mut(),
+                    delay_ms.into(),
+                );
+            }
+            !c.is_null()
+        };
+        if ok {
+            DUE.store(due, Ordering::Release);
+        }
+        ok
+    }
+
+    /// When the callback asked for is due, in ns; 0 when none is waited for.
+    pub fn due() -> i64 {
+        DUE.load(Ordering::Acquire)
+    }
+
+    /// When the last refresh called back began.
+    pub fn last() -> i64 {
+        AT.load(Ordering::Acquire)
+    }
+
+    /// The monotonic clock the choreographer's times are on, in ns.
+    pub fn now() -> i64 {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid out pointer for the call's length.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        t.tv_sec * 1_000_000_000 + t.tv_nsec
+    }
+}
+
 /// The short side of a phone held sideways, in dp.
 const PHONE_SHORT_DP: f32 = 411.0;
 /// Pixels across a 1080p desktop's short side, at its own scale.
@@ -65,6 +128,95 @@ struct Shell {
     told: (String, usize, usize),
     /// When the last frame was begun.
     last: std::time::Instant,
+    beat: Beat,
+}
+
+/// Where the loop stands with the screen's refreshes.
+struct Beat {
+    /// The choreographer calls back; without it frames are spaced by the clock.
+    on: bool,
+    /// The refresh the last frame was begun on, the last one seen, and the screen's period, all in ns.
+    drawn: i64,
+    seen: i64,
+    period: i64,
+    /// Frames begun on a refresh, and those begun on the clock as one did not call back.
+    counted: (u32, u32),
+    /// When the counts were last told, in ns.
+    told: i64,
+}
+
+impl Beat {
+    /// The S23 Ultra's 120 Hz until a pair of refreshes closer than that is seen.
+    const PERIOD: i64 = 8_333_333;
+    /// A refresh asked for and not come in this long is taken as the choreographer not calling back.
+    const DEAF: i64 = 250_000_000;
+}
+
+impl Beat {
+    /// Asks for the refresh the next frame is due on: the next one for a touch, else the one a whole number of
+    /// refreshes after the last frame that comes nearest the frame gap.
+    fn ask(&mut self, touched: bool, gap: std::time::Duration) {
+        let n = if touched { 1 } else { crate::state::Pace::refreshes(gap, self.period) };
+        let now = beat::now();
+        let asked = beat::due();
+        if asked != 0 && now - asked > Self::DEAF {
+            self.on = false;
+            crate::log::note("the screen's refreshes do not call the app back: its frames are spaced by the clock");
+            return;
+        }
+        if !beat::ask(crate::state::Pace::ask_in(now, self.drawn, n, self.period)) {
+            self.on = false;
+            crate::log::note(
+                "the phone has no choreographer for the screen's refreshes: frames are spaced by the clock",
+            );
+        }
+    }
+
+    /// Whether a frame is to be begun now: only just after a refresh called back, and the one it is due on.
+    fn due(&mut self, touched: bool, moving: bool, ui: &Ui) -> bool {
+        let at = beat::last();
+        if at == self.seen {
+            return false;
+        }
+        let step = at - self.seen;
+        // Refreshes closer than thought: the screen runs faster than 120 Hz, or one is seen for the first time.
+        if self.seen != 0 && step > 4_000_000 && step < self.period - 200_000 {
+            self.period = step;
+            crate::log::note(&format!("the screen refreshes every {:.2} ms", step as f64 / 1e6));
+        }
+        self.seen = at;
+        if !touched && !moving {
+            return false;
+        }
+        let n = if touched { 1 } else { crate::state::Pace::refreshes(ui.frame_gap(), self.period) };
+        crate::state::Pace::due_refresh(at, self.drawn, n, self.period)
+    }
+
+    /// Counts a frame begun, and says every ten seconds how they were spaced.
+    fn tell(&mut self, gap: std::time::Duration) {
+        if self.on {
+            self.drawn = self.seen;
+            self.counted.0 += 1;
+        } else {
+            self.counted.1 += 1;
+        }
+        let now = beat::now();
+        if self.told == 0 {
+            self.told = now;
+        } else if now - self.told >= 10_000_000_000 {
+            crate::log::note(&format!(
+                "{} frames begun on the screen's refreshes and {} on the clock in {:.1} s, the screen refreshing \
+                 every {:.2} ms, each frame now {} refreshes after the last",
+                self.counted.0,
+                self.counted.1,
+                (now - self.told) as f64 / 1e9,
+                self.period as f64 / 1e6,
+                crate::state::Pace::refreshes(gap, self.period)
+            ));
+            self.told = now;
+            self.counted = (0, 0);
+        }
+    }
 }
 
 /// How often the app looks after its music when no frame is drawn.
@@ -313,12 +465,19 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
+        beat: Beat { on: true, drawn: 0, seen: 0, period: Beat::PERIOD, counted: (0, 0), told: 0 },
     };
     crate::stage("waiting for window");
     loop {
-        // A touch is drawn at once; what only moves by itself is drawn no more often than its frame gap.
+        // A touch is drawn at the next refresh; what only moves by itself on a whole number of refreshes after
+        // the last frame, as near its frame gap as that comes.
         let due = shell.ui.frame_gap().saturating_sub(shell.last.elapsed());
+        let want = shell.gpu.is_some() && (shell.dirty || shell.ui.animating());
+        if want && shell.beat.on {
+            shell.beat.ask(shell.dirty, shell.ui.frame_gap());
+        }
         let wait = match (shell.gpu.is_some(), shell.dirty, shell.ui.animating()) {
+            (true, _, _) if want && shell.beat.on => Some(UNDRAWN),
             (true, true, _) => Some(std::time::Duration::ZERO),
             (true, false, true) => Some(due.min(UNDRAWN)),
             // Undrawn (hidden, or nothing moving) the app still wakes to play on: the next song in Listen, and
@@ -414,13 +573,21 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => InputStatus::Unhandled,
             }) {}
         }
-        if shell.gpu.is_some()
-            && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= shell.ui.frame_gap()))
-        {
+        let draw = if shell.beat.on {
+            shell.beat.due(shell.gpu.is_some() && shell.dirty, shell.gpu.is_some() && shell.ui.animating(), &shell.ui)
+        } else {
+            shell.gpu.is_some()
+                && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= shell.ui.frame_gap()))
+        };
+        if draw {
             // The gap runs from a frame's start: run from its end, each frame came its own drawing time late.
             let began = std::time::Instant::now();
+            if let Some((_, renderer)) = &mut shell.gpu {
+                renderer.refresh(1e9 / shell.beat.period as f32);
+            }
             shell.draw();
             shell.last = began;
+            shell.beat.tell(shell.ui.frame_gap());
         } else if shell.last.elapsed() >= UNDRAWN {
             shell.ui.state.hidden = shell.gpu.is_none();
             shell.ui.tick();
