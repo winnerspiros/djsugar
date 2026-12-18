@@ -1456,18 +1456,20 @@ impl Hub {
         std::thread::spawn(move || {
             std::thread::sleep(AHEAD_AFTER);
             let video = Self::video_fetch(c.clone());
-            for (h, file) in &had {
-                look_ahead(&c, &video, file, h);
-            }
+            // Every song's sound first: a video looked for takes seconds no song should wait.
+            let mut got = had;
             for h in todo {
                 let began = std::time::Instant::now();
                 match c.fetch(sv, &h, &dir, &|_, _| true) {
                     Ok(file) => {
                         crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis()));
-                        look_ahead(&c, &video, &file, &h);
+                        got.push((h, file));
                     }
                     Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
                 }
+            }
+            for (h, file) in &got {
+                look_ahead(&c, &video, file, h);
             }
         });
     }
@@ -1820,11 +1822,12 @@ fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
 /// Looks for the music video of a song lined up, its sound in `file`, while videos are shown: which video it
 /// is, the playlist it comes by and its sound's onsets are kept, so it shows soon after the song comes.
 fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, hit: &Hit) {
-    let shown = c.videos_on.load(std::sync::atomic::Ordering::Relaxed);
-    let Some(id) = crate::video::id_of(file).filter(|_| shown) else { return };
+    if !c.videos_on.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let at = std::time::Instant::now();
     let ask = crate::video::Ask {
-        id: Some(id.clone()),
+        id: crate::video::id_of(file),
         artist: hit.artist.clone(),
         title: hit.title.clone(),
         secs: hit.seconds,
@@ -1834,7 +1837,7 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
     };
     let found = fetch(&ask).map_or_else(|| "none".to_owned(), |g| g.id);
     let ms = at.elapsed().as_millis();
-    crate::log::note(&format!("video {id}: looked for ahead of its song in {ms} ms: {found}"));
+    crate::log::note(&format!("video for {}: looked for ahead of its song in {ms} ms: {found}", hit.id));
 }
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
