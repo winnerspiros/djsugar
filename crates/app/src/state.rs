@@ -9267,6 +9267,27 @@ impl Pace {
         .min_by_key(|w| w.1)
         .map_or((ms(100), "nothing moving"), |(_, gap, why)| (ms(gap), why))
     }
+
+    /// The whole number of refreshes between frames that comes nearest a gap: at 120 Hz a 16 ms gap is every
+    /// second refresh, evenly, where 16 ms by the clock is shown now after two refreshes, now after one or three.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn refreshes(gap: std::time::Duration, period_ns: i64) -> i64 {
+        let gap = i64::try_from(gap.as_nanos()).unwrap_or(i64::MAX);
+        ((gap + period_ns / 2) / period_ns.max(1)).max(1)
+    }
+
+    /// Whether the refresh begun at `at` is the one `n` refreshes after the frame begun at `drawn` (ns), or later.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn due_refresh(at: i64, drawn: i64, n: i64, period_ns: i64) -> bool {
+        at - drawn >= n * period_ns - period_ns / 2
+    }
+
+    /// In how many ms to ask for a refresh so that the first one after is the one `n` after `drawn`.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn ask_in(now: i64, drawn: i64, n: i64, period_ns: i64) -> u32 {
+        let wait = drawn.saturating_add(n * period_ns - period_ns / 2) - now;
+        u32::try_from(wait.max(0) / 1_000_000).unwrap_or(u32::MAX)
+    }
 }
 
 #[cfg(test)]
@@ -9304,6 +9325,29 @@ mod tests {
         // Other views: every frame while a deck plays, as the DJ's waveforms scroll.
         assert_eq!(Pace { playing: true, ..Pace::default() }.gap().0, ms(0));
         assert_eq!(Pace::default().gap().0, ms(100));
+    }
+
+    #[test]
+    fn frames_fall_on_whole_refreshes() {
+        use std::time::Duration;
+        let ms = |n| Duration::from_millis(n);
+        let p = 8_333_333;
+        // Every paced gap is a steady whole number of 120 Hz refreshes; a touch gets each one.
+        let n: Vec<i64> = [0, 16, 20, 25, 30, 33, 50, 100].map(|g| Pace::refreshes(ms(g), p)).to_vec();
+        assert_eq!(n, [1, 2, 2, 3, 4, 4, 6, 12]);
+        assert_eq!(Pace::refreshes(ms(16), 16_666_667), 1);
+        // A frame is begun on the refresh due or a later one, never on one before; a little early is on time.
+        let drawn = 1_000_000_000;
+        assert!(!Pace::due_refresh(drawn + p, drawn, 2, p));
+        assert!(Pace::due_refresh(drawn + 2 * p - 300_000, drawn, 2, p));
+        assert!(Pace::due_refresh(drawn + 3 * p, drawn, 2, p));
+        assert!(Pace::due_refresh(drawn + p, drawn, 1, p));
+        // Asked for half a refresh before the one due, so the first refresh after is that one.
+        let now = drawn + 3_000_000;
+        assert_eq!(Pace::ask_in(now, drawn, 2, p), 9);
+        assert_eq!(Pace::ask_in(now, drawn, 1, p), 1);
+        assert_eq!(Pace::ask_in(now, 0, 12, p), 0);
+        assert_eq!(Pace::ask_in(now, drawn, 12, p), 92);
     }
 
     use super::*;
