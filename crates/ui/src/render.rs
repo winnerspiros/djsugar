@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::film::Film;
 use crate::glass::Glass;
 use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
@@ -66,9 +67,7 @@ pub struct Renderer<'w> {
     /// What the shapes are drawn with, kept to bind afresh when the videos' planes grow.
     layout: wgpu::BindGroupLayout,
     views: [wgpu::TextureView; 2],
-    /// The videos' brightness and colour planes, a layer for each of the two that can be shown at once, and the
-    /// size they hold; a pixel each until a video is shown.
-    video: (wgpu::Texture, wgpu::Texture, u32, u32),
+    film: Film,
     glass: Glass,
     fresh: bool,
     /// Whether what is drawn on can be looked at too, so that glass needs no picture of its own.
@@ -251,6 +250,12 @@ impl<'w> Renderer<'w> {
                 },
                 plane_entry(3),
                 plane_entry(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let side = (SIDE * CELL) as u32;
@@ -278,9 +283,9 @@ impl<'w> Renderer<'w> {
             texture_binding_view_dimension: None,
         });
         let atlas_view = atlas.create_view(&Default::default());
-        let video = planes(&device, 1, 1);
+        let film = Film::new(&device, kept.cache());
         let views = [atlas_view, pictures_view];
-        let bind_group = bind(&device, &layout, &viewport, &views, &video);
+        let bind_group = bind(&device, &layout, &viewport, &views, &film);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layout)],
@@ -362,7 +367,7 @@ impl<'w> Renderer<'w> {
             pictures,
             layout,
             views,
-            video,
+            film,
             glass,
             fresh: true,
             seen,
@@ -391,29 +396,17 @@ impl<'w> Renderer<'w> {
         Ok(r)
     }
 
-    /// Copies in the frames of video new since the last, first making the planes larger when one would not fit.
+    /// Copies in the pictures of video new since the last, binding the shapes afresh when their room grew.
     fn upload_videos(&mut self, painter: &mut Painter) {
-        let (w, h) = painter.videos.iter().flatten().fold((0, 0), |(w, h), f| (w.max(f.width), h.max(f.height)));
-        if w > self.video.2 || h > self.video.3 {
-            self.video = planes(&self.device, w.next_multiple_of(64), h.next_multiple_of(64));
-            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.video);
-            painter.videos.iter_mut().flatten().for_each(|f| f.fresh = true);
-        }
-        for (layer, f) in painter.videos.iter_mut().enumerate() {
-            let Some(f) = f.as_mut().filter(|f| f.fresh) else { continue };
-            f.fresh = false;
-            let at = wgpu::Origin3d { x: 0, y: 0, z: layer as u32 };
-            for (texture, bytes, stride, size) in [
-                (&self.video.0, &f.luma, f.luma_stride, (f.width, f.height)),
-                (&self.video.1, &f.chroma, f.chroma_stride, (f.width.div_ceil(2), f.height.div_ceil(2))),
-            ] {
-                self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: at, aspect: wgpu::TextureAspect::All },
-                    bytes,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
-                    wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                );
-            }
+        if self.film.upload(&self.device, &self.queue, &mut painter.videos) {
+            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
+            let (w, h) = self.film.size();
+            self.scenes.notes.push(format!(
+                "the videos' pictures are turned to colours once each at up to {w}x{h}, their blurred ground made at \
+                 {}x{}, not again for each frame of the screen",
+                w / 8,
+                h / 8
+            ));
         }
     }
 
@@ -553,8 +546,6 @@ impl<'w> Renderer<'w> {
         }
     }
 
-    /// The GPU's time over the frames whose times have come back since this was last asked.
-    /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, or a change.
     /// Sets the screen's refresh rate, which kept frames are paced to.
     pub fn refresh(&mut self, hz: f32) {
         if hz >= 20.0 {
@@ -583,10 +574,13 @@ impl<'w> Renderer<'w> {
         std::mem::take(&mut self.work)
     }
 
+    /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, a change, or a video's
+    /// new picture.
     pub fn kept(&mut self) -> [u32; 5] {
         std::mem::take(&mut self.kept)
     }
 
+    /// The GPU's time over the frames whose times have come back since this was last asked.
     pub fn gpu_work(&mut self) -> Option<GpuWork> {
         self.timing.as_mut().map(Timing::work)
     }
@@ -688,6 +682,7 @@ impl<'w> Renderer<'w> {
             self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen.then_some(view))
         };
         let glass = began.elapsed();
+        self.work.passes += self.film.develop(encoder, self.timing.as_ref());
         let small = self.small_pictures(encoder, painter, quad_bytes);
         let onto = scene.as_ref().unwrap_or(view);
         let timing = self.timing.as_ref();
@@ -782,7 +777,7 @@ fn scenes_together(quads: &[Quad], spans: impl Iterator<Item = std::ops::Range<u
 }
 
 /// A pass that draws onto `view`, over what is there or over a colour.
-fn open<'e>(
+pub(crate) fn open<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
@@ -917,13 +912,13 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-/// A videos' plane in the shapes' bindings: one layer for each video.
+/// A videos' colours or hazes in the shapes' bindings: one layer for each video.
 fn plane_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2Array,
             multisampled: false,
         },
@@ -931,34 +926,14 @@ fn plane_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The brightness plane `w` by `h` and the colour plane at half that, two layers each.
-fn planes(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::Texture, u32, u32) {
-    let make = |w: u32, h: u32, format| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 2 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-    };
-    (make(w, h, wgpu::TextureFormat::R8Unorm), make(w.div_ceil(2), h.div_ceil(2), wgpu::TextureFormat::Rg8Unorm), w, h)
-}
-
 fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     viewport: &wgpu::Buffer,
     [atlas, pictures]: &[wgpu::TextureView; 2],
-    video: &(wgpu::Texture, wgpu::Texture, u32, u32),
+    film: &Film,
 ) -> wgpu::BindGroup {
-    let array =
-        wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() };
-    let (luma, chroma) = (video.0.create_view(&array), video.1.create_view(&array));
+    let [colours, haze] = film.views();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
@@ -966,8 +941,9 @@ fn bind(
             wgpu::BindGroupEntry { binding: 0, resource: viewport.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(atlas) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(pictures) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&luma) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&chroma) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&colours) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&haze) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&film.sampler) },
         ],
     })
 }
@@ -1005,6 +981,13 @@ mod tests {
         assert_eq!(padded_row(1920), 7680);
     }
 
+    /// Held by every test that opens a GPU: two devices at once in one process have crashed a software adapter.
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn gpu() -> std::sync::MutexGuard<'static, ()> {
+        GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn pixels(r: &Renderer<'_>) -> Vec<u8> {
         let mut out = Vec::new();
         r.read(|p| {
@@ -1030,6 +1013,7 @@ mod tests {
     #[test]
     fn each_look_drawn_by_its_own_pipeline_looks_the_same() {
         // A machine with no GPU, not even one in software, has nothing to compare.
+        let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(320, 256) else { return };
         let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
         looks(&mut p);
@@ -1049,61 +1033,156 @@ mod tests {
         // One plain backdrop, then a picture and a bubble for each look: a draw each, in one pass.
         assert_eq!(work, Work { frames: 1, draws: 41, passes: 1, bytes: 41 * 48 });
     }
-    /// Each look over a whole page, drawn as it is and smaller then stretched: how alike, and how long each took.
+    /// A page of `(w, h)` with the music's picture of `look` over it, or none, and a bar over that.
+    fn music_page(p: &mut Painter, (w, h): (f32, f32), look: Option<u32>) {
+        p.begin(1.0);
+        p.rect(0.0, 0.0, w, h, 0.0, 0xff10_2030);
+        let colours = [0xff30_80e0, 0xc0e0_4080, 0xff40_e0a0];
+        let Some(look) = look else { return };
+        p.scene((0.0, 0.0, w, h), 0.0, (look, 0), 0.37, 3.25, [0.6, 0.4, 0.7, 0.9], colours, 0.45);
+        p.rect(20.0, h - 60.0, w * 0.5, 10.0, 5.0, 0xffff_ffff);
+    }
+
+    /// Each look over a small page, drawn as it is and halved then stretched: alike, and the bar over it sharp.
     #[test]
-    fn the_music_drawn_smaller_looks_alike_for_a_fraction_of_the_work() {
-        let (w, h) = (1080.0, 2316.0);
+    fn the_music_drawn_smaller_looks_alike() {
+        let (w, h) = (216.0, 464.0);
+        let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
         let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-        let frame = |p: &mut Painter, look: Option<u32>| {
-            p.begin(1.0);
-            p.rect(0.0, 0.0, w, h, 0.0, 0xff10_2030);
-            let colours = [0xff30_80e0, 0xc0e0_4080, 0xff40_e0a0];
-            let Some(look) = look else { return };
-            p.scene((0.0, 0.0, w, h), 0.0, (look, 0), 0.37, 3.25, [0.6, 0.4, 0.7, 0.9], colours, 0.45);
-            p.rect(60.0, 2100.0, 600.0, 10.0, 5.0, 0xffff_ffff);
-        };
-        let mut took = [std::time::Duration::ZERO; 4];
         let mut worst = (0.0f64, 0);
         for look in 0..20u32 {
             let mut drawn = Vec::new();
-            for (k, times) in [1, 2, 3, 0].into_iter().enumerate() {
+            for times in [1, 2] {
                 r.shrink_pictures(times);
-                frame(&mut p, (times > 0).then_some(look));
+                music_page(&mut p, (w, h), Some(look));
                 r.render(&mut p, 0);
                 r.scenes.settle();
                 r.render(&mut p, 0);
-                let _ = pixels(&r);
+                drawn.push(pixels(&r));
+            }
+            let off = drawn[0].iter().zip(&drawn[1]).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>();
+            let off = off / drawn[0].len() as f64;
+            if off > worst.0 {
+                worst = (off, look);
+            }
+            // The bar drawn over the pictures stays sharp: it is not drawn smaller.
+            let at = ((h as usize - 55) * w as usize + 60) * 4;
+            assert_eq!(drawn[1][at..at + 3], drawn[0][at..at + 3], "look {look}");
+        }
+        assert!(worst.0 < 12.0, "look {} differs by {:.2} drawn halved", worst.1, worst.0);
+    }
+
+    /// How long the GPU takes for each look over a whole phone's page, as it is and smaller: run by hand.
+    #[test]
+    #[ignore = "a measurement with the GPU's timestamps, not a check"]
+    fn the_music_drawn_smaller_takes_a_fraction_of_the_work() {
+        let (w, h) = (1080.0, 2316.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut took = [std::time::Duration::ZERO; 4];
+        for look in 0..20u32 {
+            for (k, times) in [1, 2, 3, 0].into_iter().enumerate() {
+                r.shrink_pictures(times);
+                music_page(&mut p, (w, h), (times > 0).then_some(look));
+                r.render(&mut p, 0);
+                r.scenes.settle();
                 r.timed(true);
                 for _ in 0..3 {
                     r.render(&mut p, 0);
                     let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
                 }
-                // The GPU's own time for the passes that draw: the pictures, small or not, and the page.
                 let gpu = r.gpu_work().unwrap_or_default();
                 took[k] += std::time::Duration::from_nanos(gpu.ns[0] / u64::from(gpu.frames.max(1)));
                 r.timed(false);
-                drawn.push(pixels(&r));
             }
-            let off = drawn[0].iter().zip(&drawn[1]).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>();
-            let off = off / drawn[0].len() as f64;
-            if look == 17 {
-                let lit = drawn[0].iter().map(|v| f64::from(*v)).sum::<f64>() / drawn[0].len() as f64;
-                println!("{}: look 17 is {lit:.1} of 255 on average", r.about);
-            }
-            if off > worst.0 {
-                worst = (off, look);
-            }
-            // The bar drawn over the pictures stays sharp: it is not drawn smaller.
-            let at = (2105 * 1080 + 300) * 4;
-            assert_eq!(drawn[1][at..at + 3], drawn[0][at..at + 3], "look {look}");
         }
         let ms = took.map(|t| t.as_secs_f64() * 1e3 / 20.0);
         println!(
-            "every look over a page, the GPU drawing: {:.2} ms as it is, {:.2} ms halved, {:.2} ms a third, {:.2} ms without them, in software; \
-             halved it differs by {:.2} of 255 on average at most (look {})",
-            ms[0], ms[1], ms[2], ms[3], worst.0, worst.1
+            "every look over a page, the GPU drawing: {:.2} ms as it is, {:.2} ms halved, {:.2} ms a third, \
+             {:.2} ms without them, in software",
+            ms[0], ms[1], ms[2], ms[3]
         );
-        assert!(worst.0 < 12.0, "look {} differs by {:.2} drawn halved", worst.1, worst.0);
+    }
+
+    /// A decoded frame of stripes and a ramp, so that a blur and a cut show in the pixels.
+    fn test_frame(w: u32, h: u32, shift: u32) -> crate::VideoFrame {
+        let luma = (0..w * h).map(|i| (((i % w + shift) / 16 % 2) * 160 + (i / w) * 60 / h + 16) as u8).collect();
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let chroma = (0..cw * ch).flat_map(|i| [(i % cw * 255 / cw) as u8, (i / cw * 255 / ch) as u8]).collect();
+        crate::VideoFrame { width: w, height: h, luma, luma_stride: w, chroma, chroma_stride: cw * 2, fresh: true }
+    }
+
+    /// The full-screen video as the phone shows it: fitted to the width over its blurred ground, words over it.
+    fn full_screen(p: &mut Painter, (w, h): (f32, f32)) {
+        p.begin(1.0);
+        p.video_ground(0, [0.0, 0.0, w, h], 0xff60_6060);
+        let fh = w * 720.0 / 1280.0;
+        p.video(0, 0.0, (h - fh) * 0.5, w, fh, 0.0, 0xffff_ffff);
+        p.rect(60.0, h - 200.0, w - 120.0, 10.0, 5.0, 0xffff_ffff);
+    }
+
+    #[test]
+    fn a_videos_picture_is_turned_and_blurred_once_not_for_each_frame_of_the_screen() {
+        let (w, h) = (432.0, 928.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.videos[0] = Some(test_frame(1280, 720, 0));
+        full_screen(&mut p, (w, h));
+        r.render(&mut p, 0);
+        assert_eq!(r.work().passes, 3, "a new picture: turned to colours, its haze made, then the page");
+        r.render(&mut p, 0);
+        assert_eq!(r.work().passes, 1, "no new picture: the page alone, nothing blurred again");
+        assert_eq!(r.film.haze_size(), (160, 96), "the ground is blurred at an eighth of the planes' 1280x768");
+        p.videos[1] = Some(test_frame(640, 360, 3));
+        p.videos[0].as_mut().unwrap().fresh = true;
+        r.render(&mut p, 0);
+        assert_eq!(r.work().passes, 5, "two videos fading into each other: two passes for each new picture");
+        let px = pixels(&r);
+        let at = |x: u32, y: u32| px[((y * w as u32 + x) * 4) as usize] as i32;
+        // The sharp picture keeps its 16-texel stripes; the ground above it is a haze with no stripe left in it.
+        let mid = (h * 0.5) as u32;
+        let sharp = (100..140).map(|x| at(x, mid)).max().unwrap() - (100..140).map(|x| at(x, mid)).min().unwrap();
+        let soft = (100..140).map(|x| at(x, 40)).max().unwrap() - (100..140).map(|x| at(x, 40)).min().unwrap();
+        assert!(sharp > 80 && soft < 20, "stripes {sharp} sharp, {soft} in the ground");
+    }
+
+    /// How long a phone-sized frame with a full-screen video takes in software, between and with new pictures: run by
+    /// hand, as the measure of what the video costs.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn a_full_screen_video_costs_the_gpu_little_between_its_pictures() {
+        let (w, h) = (1080.0, 2316.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut took = [0.0f64; 3];
+        // Wall time in software, where the GPU is the CPU: the first frame of each kind is left out as warming up.
+        for (k, video) in [(0, false), (1, true), (2, true)] {
+            for n in 0..9 {
+                if video && (k == 1 || n == 0) {
+                    p.videos[0] = Some(test_frame(1280, 720, n));
+                }
+                if video {
+                    full_screen(&mut p, (w, h));
+                } else {
+                    p.begin(1.0);
+                    p.rect(0.0, 0.0, w, h, 0.0, 0xff10_2030);
+                }
+                let began = std::time::Instant::now();
+                r.render(&mut p, 0);
+                let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                if n > 0 {
+                    took[k] += began.elapsed().as_secs_f64() * 1e3 / 8.0;
+                }
+            }
+        }
+        println!(
+            "a 1080x2316 frame drawn in software: {:.2} ms with no video, {:.2} ms with a full-screen \
+             video bringing a new picture every frame, {:.2} ms between its pictures",
+            took[0], took[1], took[2]
+        );
     }
 }

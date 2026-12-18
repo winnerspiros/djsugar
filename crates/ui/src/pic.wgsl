@@ -22,8 +22,10 @@ struct Out {
 
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
 @group(0) @binding(2) var pictures: texture_2d<f32>;
-@group(0) @binding(3) var luma: texture_2d_array<f32>;
-@group(0) @binding(4) var chroma: texture_2d_array<f32>;
+// The videos' colours, and their hazes an eighth of the size, made once for each new picture (film.wgsl).
+@group(0) @binding(3) var colours: texture_2d_array<f32>;
+@group(0) @binding(4) var hazes: texture_2d_array<f32>;
+@group(0) @binding(5) var linear_sampler: sampler;
 
 @vertex
 fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
@@ -57,24 +59,10 @@ fn tap(i: Out, at: vec2<f32>) -> vec4<f32> {
     return mix(top, bottom, f.y);
 }
 
-// One pixel of video, read between its texels, brightness and colour as phones' video holds them (BT.709, the
-// studio range).
-fn frame(i: Out, at: vec2<f32>) -> vec3<f32> {
-    let lim = vec2<f32>(textureDimensions(luma)) - 1.0;
-    let p = clamp(i.origin + at - 0.5, vec2(0.0), lim);
-    let b = floor(p);
-    let f = p - b;
-    let a = vec2<i32>(b);
-    let c = vec2<i32>(min(b + 1.0, lim));
-    let y0 = mix(textureLoad(luma, a, i.layer, 0).r, textureLoad(luma, vec2(c.x, a.y), i.layer, 0).r, f.x);
-    let y1 = mix(textureLoad(luma, vec2(a.x, c.y), i.layer, 0).r, textureLoad(luma, c, i.layer, 0).r, f.x);
-    let q = clamp((i.origin + at) * 0.5 - 0.5, vec2(0.0), vec2<f32>(textureDimensions(chroma)) - 1.0);
-    let uv = textureLoad(chroma, vec2<i32>(q), i.layer, 0).rg - 0.5;
-    let y = (mix(y0, y1, f.y) - 0.0627) * 1.164;
-    let rgb = vec3(y + 1.793 * uv.y, y - 0.213 * uv.x - 0.533 * uv.y, y + 2.112 * uv.x);
-    let s = clamp(rgb, vec3(0.0), vec3(1.0));
-    // To linear light, as the pictures' sRGB texture is read.
-    return select(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, s <= vec3(0.04045));
+// One pixel of video's colours or haze, read between its texels: the two are laid over the same picture.
+fn frame(i: Out, t: texture_2d_array<f32>, at: vec2<f32>) -> vec3<f32> {
+    let uv = (i.origin + at) / vec2<f32>(textureDimensions(colours));
+    return textureSampleLevel(t, linear_sampler, uv, i.layer, 0.0).rgb;
 }
 
 @fragment
@@ -83,14 +71,8 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         let at = i.corner * i.size;
         let p = (i.corner - 0.5) * 2.0 * i.half;
         if i.soft > 0.5 {
-            // Eight taps on two rings a thirtieth and a seventieth of the frame out smear it to a haze in one
-            // pass, without the four ghosts a single ring leaves of a sharp edge; it darkens toward the edges.
-            let r = vec2(max(i.size.x, i.size.y) * 0.03);
-            let q = r * 0.45;
-            let c = (frame(i, at + r * vec2(-1.0, -0.6)) + frame(i, at + r * vec2(1.0, -0.6))
-                + frame(i, at + r * vec2(-0.6, 1.0)) + frame(i, at + r * vec2(0.6, 1.0))
-                + frame(i, at + q * vec2(0.0, -1.0)) + frame(i, at + q * vec2(1.0, 0.2))
-                + frame(i, at + q * vec2(-1.0, 0.2)) + frame(i, at + q * vec2(0.0, 1.0))) * 0.125;
+            // Its haze, stretched: one read where the picture was smeared once for all frames of the screen.
+            let c = frame(i, hazes, at);
             let e = p / i.half;
             let edge = 1.0 - 0.55 * smoothstep(0.35, 1.4, length(e));
             // Feathered as a sharp picture is, so a softened pane under words has no line where it ends.
@@ -102,7 +84,7 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
             return vec4(c * i.light * edge, 1.0) * k * i.shape.y;
         }
         let step = i.size / (i.half * 2.0) * 0.25;
-        let c = (frame(i, at - step) + frame(i, at + step)) * 0.5;
+        let c = (frame(i, colours, at - step) + frame(i, colours, at + step)) * 0.5;
         if i.shape.x < 0.0 {
             // Feathered: it fades out over its last pixels into the ground beneath, with no line between.
             let near = i.half - abs(p);
