@@ -39,6 +39,10 @@ mod worded;
 pub mod youtube;
 pub mod ytmusic;
 
+/// How long a lyrics service is given to take the connection: one that is down costs this, not the shared wait,
+/// while all are asked at once and the answer waits on the slowest.
+pub const REACH_LYRICS: std::time::Duration = std::time::Duration::from_millis(1200);
+
 /// One search result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hit {

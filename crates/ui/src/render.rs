@@ -440,6 +440,7 @@ impl<'w> Renderer<'w> {
 
     /// Draws what was painted, and says where the time went.
     pub fn render(&mut self, painter: &mut Painter, clear: u32) -> Spent {
+        self.scenes.ahead();
         let mut spent = Spent::default();
         let began = std::time::Instant::now();
         if matches!(self.target, Target::Surface { .. }) {
@@ -553,6 +554,11 @@ impl<'w> Renderer<'w> {
         if hz >= 20.0 {
             self.period = std::time::Duration::from_secs_f32(1.0 / hz);
         }
+    }
+
+    /// What the log is to say of the pipelines made since last asked, and of frames that waited for one.
+    pub fn notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.scenes.notes)
     }
 
     /// While timed, the first shape that differed in the last changed frame.

@@ -40,6 +40,7 @@ pub(crate) fn get_from(url: &str, site: &str) -> Result<Value> {
         .header("User-Agent", "Mozilla/5.0")
         .header("Referer", site)
         .config()
+        .timeout_connect(Some(crate::REACH_LYRICS))
         .timeout_global(Some(TIMEOUT))
         .build()
         .call();

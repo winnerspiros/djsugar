@@ -170,6 +170,8 @@ pub struct Bridge {
     /// A track asked for on a deck that the engine has not yet taken up: the engine's count of its loads when
     /// it was asked, when that was, and whether the deck is to play once it is there.
     coming: [Option<(f64, std::time::Instant, bool)>; DECKS],
+    /// Where a deck whose track is coming goes on from once the engine has it, in frames; else its start.
+    resume: [Option<f64>; DECKS],
     pub last: Telemetry,
     /// The sample rate and buffer asked for, the outputs, the microphone, and vinyl control's inputs: all the
     /// engine is set to, so changing one keeps the rest.
@@ -310,6 +312,7 @@ impl Bridge {
             slots,
             next: 0,
             coming: [None; DECKS],
+            resume: [None; DECKS],
             last: Telemetry::default(),
             audio: audio.into(),
         }
@@ -513,6 +516,7 @@ impl Bridge {
         let loads = self.get(&deck_group(d), "loads");
         // The engine opens the file on a thread of its own and stops the deck as it takes the track up: a
         // start asked for before then would play the last track a moment and be lost.
+        self.resume[d] = None;
         if self.engine.load_track(d, Arc::new(track)) {
             self.coming[d] = Some((loads, std::time::Instant::now(), false));
         }
@@ -526,10 +530,34 @@ impl Bridge {
             return true;
         }
         self.coming[d] = None;
-        if play && since.elapsed() < GIVEN_UP {
+        let at = self.resume[d].take();
+        if since.elapsed() >= GIVEN_UP {
+            return false;
+        }
+        if let Some(frames) = at {
+            self.seek_to(d, frames);
+        }
+        if play {
             self.deck(d, "play", 1.0);
         }
         false
+    }
+
+    /// As [`Self::load`], then on at frame `at`, playing if `play`: for a track whose file is swapped for a whole
+    /// one while it plays.
+    pub fn load_at(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>, at: f64, play: bool) {
+        self.load(d, path, audio);
+        if let Some(c) = &mut self.coming[d] {
+            c.2 = play;
+            self.resume[d] = Some(at);
+        }
+    }
+
+    fn seek_to(&mut self, d: usize, frames: f64) {
+        let length = self.get(&deck_group(d), "duration") * self.rate[d];
+        if length > 0.0 {
+            self.deck(d, "playposition", (frames / length).clamp(0.0, 1.0));
+        }
     }
 
     /// Plays a sample file on the slot given (a pad's own, so its light follows only its sound), or else the one
@@ -582,12 +610,7 @@ impl Bridge {
                 }
             }
             Command::Play(d, on) => self.deck(d, "play", f64::from(u8::from(on))),
-            Command::Seek(d, frames) => {
-                let length = self.get(&deck_group(d), "duration") * self.rate[d];
-                if length > 0.0 {
-                    self.deck(d, "playposition", (frames / length).clamp(0.0, 1.0));
-                }
-            }
+            Command::Seek(d, frames) => self.seek_to(d, frames),
             Command::Rate(d, r) => {
                 let range = self.get(&deck_group(d), "rateRange").max(0.01);
                 self.deck(d, "rate", (r / range).clamp(-1.0, 1.0));
@@ -754,8 +777,9 @@ impl Bridge {
             let wait = if self.awaited(d) { self.coming[d].map(|c| c.2) } else { None };
             let (c, reg) = (&self.seen[d], &*self.reg);
             let at = if wait.is_some() { 0.0 } else { c.position.get(reg).max(0.0) };
+            let resume = self.resume[d].filter(|_| wait.is_some());
             *s = DeckState {
-                position: at * c.duration.get(reg) * self.rate[d],
+                position: resume.unwrap_or(at * c.duration.get(reg) * self.rate[d]),
                 playing: wait.unwrap_or_else(|| c.play.on(reg)),
                 peak: c.peak.get(reg) as f32,
                 sync_lock: c.sync_lock.on(reg),

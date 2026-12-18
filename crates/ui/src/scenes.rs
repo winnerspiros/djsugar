@@ -61,15 +61,20 @@ impl Maker {
     }
 }
 
+/// A pipeline the worker made: for which look, and how long it took.
+type Made = (Option<u32>, wgpu::RenderPipeline, std::time::Duration);
+
 #[derive(Debug)]
 pub(crate) struct Scenes {
     any: Option<wgpu::RenderPipeline>,
     /// Each look's own pipeline, or none while it is being made.
     own: HashMap<u32, Option<wgpu::RenderPipeline>>,
     ask: mpsc::Sender<u32>,
-    made: mpsc::Receiver<(Option<u32>, wgpu::RenderPipeline)>,
+    made: mpsc::Receiver<Made>,
     /// Whether looks get pipelines of their own; off only to compare them with the one for any look.
     pub(crate) own_looks: bool,
+    /// What the log is to say of the pipelines: how long each took to make, and any frame that waited for one.
+    pub(crate) notes: Vec<String>,
 }
 
 impl Scenes {
@@ -78,27 +83,59 @@ impl Scenes {
         let (ask, asked) = mpsc::channel::<u32>();
         let (send, made) = mpsc::channel();
         std::thread::spawn(move || {
-            let send_kept = |look, pipeline| {
-                let sent = send.send((look, pipeline)).is_ok();
+            let send_kept = |look| {
+                let began = std::time::Instant::now();
+                let pipeline = maker.make("fs_scene", look);
+                let sent = send.send((look, pipeline, began.elapsed())).is_ok();
                 maker.kept.keep();
                 sent
             };
-            if !send_kept(None, maker.make("fs_scene", None)) {
+            if !send_kept(None) {
                 return;
             }
             for look in asked {
-                if !send_kept(Some(look), maker.make("fs_scene", Some(look))) {
+                if !send_kept(Some(look)) {
                     return;
                 }
             }
         });
-        Self { any: None, own: HashMap::new(), ask, made, own_looks: true }
+        Self { any: None, own: HashMap::new(), ask, made, own_looks: true, notes: Vec::new() }
     }
 
-    fn take(&mut self, (look, pipeline): (Option<u32>, wgpu::RenderPipeline)) {
+    fn take(&mut self, (look, pipeline, took): Made) {
+        let ms = took.as_millis();
         match look {
-            Some(n) => drop(self.own.insert(n, Some(pipeline))),
-            None => self.any = Some(pipeline),
+            Some(n) => {
+                self.notes
+                    .push(format!("the pictures' pipeline for look {n} made in {ms} ms, off the screen's thread"));
+                drop(self.own.insert(n, Some(pipeline)));
+            }
+            None => {
+                self.notes
+                    .push(format!("the pictures' pipeline for any look made in {ms} ms, off the screen's thread"));
+                self.any = Some(pipeline);
+            }
+        }
+    }
+
+    fn want(&mut self, look: u32) {
+        if self.own_looks && look < LOOKS && !self.own.contains_key(&look) {
+            self.own.insert(look, None);
+            let _ = self.ask.send(look);
+        }
+    }
+
+    /// Once nothing is being made, asks for the next look not yet made, so a song's look is ready before it is
+    /// shown: one at a time, as each is a compiler's work for the GPU.
+    pub(crate) fn ahead(&mut self) {
+        while let Ok(m) = self.made.try_recv() {
+            self.take(m);
+        }
+        if self.any.is_none() || self.own.values().any(Option::is_none) {
+            return;
+        }
+        if let Some(look) = (0..LOOKS).find(|l| !self.own.contains_key(l)) {
+            self.want(look);
         }
     }
 
@@ -107,15 +144,17 @@ impl Scenes {
         while let Ok(m) = self.made.try_recv() {
             self.take(m);
         }
-        if self.own_looks && look < LOOKS && !self.own.contains_key(&look) {
-            self.own.insert(look, None);
-            let _ = self.ask.send(look);
-        }
+        self.want(look);
         let own = self.own_looks && self.own.get(&look).is_some_and(Option::is_some);
         if !own {
+            let began = std::time::Instant::now();
             while self.any.is_none() {
                 let m = self.made.recv().ok()?;
                 self.take(m);
+            }
+            let waited = began.elapsed().as_millis();
+            if waited > 0 {
+                self.notes.push(format!("a frame waited {waited} ms for the pictures' pipeline"));
             }
             return self.any.as_ref();
         }

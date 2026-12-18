@@ -216,6 +216,9 @@ impl Ui {
         if let Some(w) = renderer.what_changed() {
             self.what_changed = Some(w);
         }
+        for note in renderer.notes() {
+            log::note(&note);
+        }
         let work = renderer.work();
         for (sum, n) in self.gpu_sent.iter_mut().zip([work.frames, work.draws, work.passes]) {
             *sum += u64::from(n);
