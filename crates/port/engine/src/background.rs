@@ -181,8 +181,8 @@ fn held_for_heat(heat: u8, playing: u8, deck: usize) -> bool {
     heat >= SEVERE && playing != 0 && playing.checked_shr(deck as u32).is_some_and(|d| d & 1 == 0)
 }
 
-/// Waits while [`held_for_heat`] holds `what` for `deck`, a minute at most; the log says when it is held and
-/// when it goes on.
+/// Waits while the heat holds `what` for `deck` back, a minute at most; the log says when it is held and when it
+/// goes on.
 pub fn wait_while_hot(deck: usize, what: &str) {
     let pause = || std::thread::sleep(std::time::Duration::from_secs(1));
     hold(deck, what, heat, || PLAYING_DECKS.load(Ordering::Relaxed), pause, crate::note);

@@ -2284,13 +2284,13 @@ impl State {
                     *told = (now.position, std::time::Instant::now());
                 }
             }
-            let playing = self.telemetry.decks.iter().any(|d| d.playing);
             let decks = self.telemetry.decks.iter().enumerate().filter(|(_, d)| d.playing);
-            djsugar_engine::background::set_playing(decks.fold(0, |m, (i, _)| m | 1 << i));
+            let playing: u8 = decks.fold(0, |m, (i, _)| m | 1 << i);
+            djsugar_engine::background::set_playing(playing);
             #[cfg(target_os = "android")]
-            if playing != self.awake {
-                self.awake = playing;
-                crate::android::keep_awake(playing);
+            if (playing != 0) != self.awake {
+                self.awake = playing != 0;
+                crate::android::keep_awake(self.awake);
             }
             if let Some((d, slot)) = self.fx_edit {
                 self.fx_params = c.fx_params(d, slot);
