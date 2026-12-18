@@ -1,0 +1,66 @@
+name: Apple
+
+# The Mac and iPhone builds, apart from CI: GitHub often hands out no Mac at all, and a job it never starts
+# ends cancelled, which turns its whole run red whatever continue-on-error says. CI's `apple` job waits for
+# this run, runs again what never got a Mac, and fails only on what the code did here.
+on:
+  push:
+    branches: [rust]
+    paths-ignore: [site/**, .github/workflows/pages.yml]
+  pull_request:
+    branches: [rust]
+  workflow_dispatch:
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  RUST_BACKTRACE: short
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@beta
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
+      - run: cargo test --workspace --profile ci --locked
+      - run: cargo build --release -p djsugar -p djsugar-signin --locked
+      - name: Installer
+        run: bash platform/package.sh macos dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: djsugar-macos
+          path: dist
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@beta
+        with:
+          targets: aarch64-apple-ios
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
+      - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
+      - name: App archive
+        run: bash platform/package.sh ios dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: djsugar-ios
+          path: dist
