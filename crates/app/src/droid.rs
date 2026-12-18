@@ -372,6 +372,9 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
+        // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway.
+        let sampled = std::time::Duration::from_millis(crate::state::Pace::SAMPLED);
+        shell.dirty |= crate::video::brought() && shell.ui.frame_gap() > sampled;
         // The decks always lie on their side; the lock only holds the player where it is.
         // What the phone's keyboard typed, a word or a swipe or a deletion, comes whole.
         if shell.keyboard

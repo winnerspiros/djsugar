@@ -70,8 +70,9 @@ pub struct Ui {
     gpu_sent: [u64; 4],
     /// The GPU's own time over frames, as it comes back from it.
     gpu_work: sugar_ui::GpuWork,
-    /// Frames kept as shown, and drawn for a new screen, waiting pictures or a change, since the last note.
-    frames_kept: [u32; 4],
+    /// Frames kept as shown, and drawn for a new screen, waiting pictures, a change or a video's picture, since
+    /// the last note.
+    frames_kept: [u32; 5],
     what_changed: Option<sugar_ui::Change>,
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
@@ -127,7 +128,7 @@ impl Ui {
             frame_work: Default::default(),
             gpu_sent: [0; 4],
             gpu_work: Default::default(),
-            frames_kept: [0; 4],
+            frames_kept: [0; 5],
             what_changed: None,
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
@@ -349,10 +350,11 @@ impl Ui {
                 laid
             };
             // What kept the player drawing, as it stood at the note.
-            let [same, new, pics, changed] = std::mem::take(&mut self.frames_kept);
+            let [same, new, pics, changed, video] = std::mem::take(&mut self.frames_kept);
             let what = self.what_changed.take().map(|w| w.to_string()).unwrap_or_default();
             let laid = format!(
-                "{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed ({what}); "
+                "{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {video} of video, {changed} \
+                 changed ({what}); "
             );
             let pace = self.state.pace();
             let (gap, paced_by) = pace.gap();

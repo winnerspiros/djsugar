@@ -538,6 +538,11 @@ impl Videos {
         v
     }
 
+    /// Whether one video is fading in over another, which wants every frame the screen has.
+    pub fn fading(&self) -> bool {
+        self.shown.iter().any(Option::is_some) && self.blend() < 1.0
+    }
+
     /// Whether a frame of video is being moved on, so the screen should be drawn as fast as frames come.
     pub fn moving(&self) -> bool {
         self.shown.iter().any(Option::is_some) && (self.decoders.iter().any(Decoder::running) || self.blend() < 1.0)
@@ -600,18 +605,45 @@ fn wanted(link: &Link, round: u64) -> (bool, f64) {
     (s.quit || s.round != round, s.now())
 }
 
-/// A frame decoded, handed to the screen in the memory of one it gave back; one that could not be filled is not.
-fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame) -> Result<(), String>) -> Result<(), String> {
+/// Set as a decoder hands a picture over, and taken by the screen's loop where the decoder wakes it.
+#[cfg(target_os = "android")]
+static BROUGHT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a decoder wakes the screen for each picture: on a phone, whose loop sleeps until something does.
+/// The picture is then drawn when it is due, not at the next look the page would have taken by itself.
+pub const WAKES: bool = cfg!(target_os = "android");
+
+/// Whether a video brought a picture since this was last asked.
+#[cfg(target_os = "android")]
+pub fn brought() -> bool {
+    BROUGHT.swap(false, Ordering::Relaxed)
+}
+
+/// A frame decoded, handed to the screen in the memory of one it gave back; one that could not be filled is
+/// not. Says whether the one handed before was never taken: its memory then serves the next.
+fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame) -> Result<(), String>) -> Result<bool, String> {
     let mut f = lock(link).spare.take().unwrap_or_default();
     let filled = fill(&mut f);
     let mut s = lock(link);
-    if filled.is_ok() {
-        f.fresh = true;
-        s.frame = Some(f);
-    } else {
+    if let Err(why) = filled {
         s.spare = Some(f);
+        return Err(why);
     }
-    filled
+    f.fresh = true;
+    let untaken = s.frame.replace(f);
+    let missed = untaken.is_some();
+    if s.spare.is_none() {
+        s.spare = untaken;
+    }
+    drop(s);
+    #[cfg(target_os = "android")]
+    {
+        BROUGHT.store(true, Ordering::Relaxed);
+        if let Some(app) = crate::android::app() {
+            app.create_waker().wake();
+        }
+    }
+    Ok(missed)
 }
 
 /// Whether a decoder whose picture is at `last` (the frame last shown, or where it last sought) must seek to
@@ -710,6 +742,49 @@ impl Chase {
         if handed {
             self.shown = Some(now);
         }
+    }
+}
+
+/// How evenly a decoder's pictures came, told every ten seconds: a video that stutters shows here as pictures far
+/// apart, late, or handed and never taken.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder tells by it"))]
+struct Lap {
+    since: Instant,
+    last: Option<Instant>,
+    longest: std::time::Duration,
+    /// Handed, late and never taken as the lap began.
+    from: [u32; 3],
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder tells by it"))]
+impl Lap {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn new(from: [u32; 3]) -> Self {
+        Self { since: Instant::now(), last: None, longest: std::time::Duration::ZERO, from }
+    }
+
+    fn handed(&mut self, now: Instant) {
+        if let Some(t) = self.last.replace(now) {
+            self.longest = self.longest.max(now - t);
+        }
+    }
+
+    /// What the lap saw, once it is over, and a new one begun from `now`'s counts.
+    fn due(&mut self, now: [u32; 3]) -> Option<String> {
+        let secs = self.since.elapsed();
+        if secs < Self::EVERY {
+            return None;
+        }
+        let [handed, late, untaken] = [0, 1, 2].map(|n| now[n] - self.from[n]);
+        let told = format!(
+            "{handed} pictures handed in {:.1} s, the longest {} ms apart, {late} late, {untaken} not taken by the \
+             screen",
+            secs.as_secs_f64(),
+            self.longest.as_millis()
+        );
+        *self = Self::new(now);
+        Some(told)
     }
 }
 
@@ -963,7 +1038,7 @@ mod droid {
     use super::planes::Layout;
     use super::stream::Reader;
     use super::ts::Reel;
-    use super::{Chase, Link, Take, hand, lock, unseen, wait_for, wanted};
+    use super::{Chase, Lap, Link, Take, hand, lock, unseen, wait_for, wanted};
     use std::time::Instant;
 
     /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
@@ -1210,6 +1285,7 @@ mod droid {
         let mut laid: Option<Layout> = None;
         let name = file.display().to_string();
         let mut resting: Option<Instant> = None;
+        let mut lap = Lap::new(n.lap());
         loop {
             let (stop, target) = wanted(link, round);
             if stop {
@@ -1226,6 +1302,10 @@ mod droid {
             }
             if let Some(t) = resting.take() {
                 crate::log::note(&format!("video {name}: drawn again after {:.1} s", t.elapsed().as_secs_f64()));
+                lap = Lap::new(n.lap());
+            }
+            if let Some(told) = lap.due(n.lap()) {
+                crate::log::note(&format!("video {name}: {told}"));
             }
             let secs = begun.elapsed().as_secs_f64();
             if n.decoded == 0 && n.queued >= BLIND && secs > BLIND_SECS {
@@ -1293,7 +1373,10 @@ mod droid {
                         }
                         hand(link, |f| l.fill(raw, f))
                     }) {
-                        Ok(()) => true,
+                        Ok(missed) => {
+                            n.untaken += u32::from(missed);
+                            true
+                        }
                         Err(why) => {
                             if n.unread == 0 {
                                 crate::log::note(&format!("video {name}: a frame's pixels could not be read: {why}"));
@@ -1305,6 +1388,9 @@ mod droid {
                     codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
                     chase.showed(pts, take, handed, begun.elapsed().as_secs_f64());
                     n.handed += u32::from(handed);
+                    if handed {
+                        lap.handed(Instant::now());
+                    }
                     if handed && n.handed == 1 {
                         let ms = begun.elapsed().as_millis();
                         crate::log::note(&format!("video {name}: first frame handed in {ms} ms, at {pts:.2} s, {n}"));
@@ -1370,15 +1456,23 @@ mod droid {
         unread: u32,
         /// Frames let go unshown while held for the song: it jumped, or the file changed.
         unwaited: u32,
+        /// Frames handed that the screen never took before the next came.
+        untaken: u32,
+    }
+
+    impl Counts {
+        fn lap(&self) -> [u32; 3] {
+            [self.handed, self.late, self.untaken]
+        }
     }
 
     impl std::fmt::Display for Counts {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let Self { queued, decoded, late, seeks, handed, unread, unwaited } = self;
+            let Self { queued, decoded, late, seeks, handed, unread, unwaited, untaken } = self;
             write!(
                 f,
                 "{queued} in, {decoded} out, {late} late, {seeks} seeks, {handed} handed, {unread} unreadable, \
-                 {unwaited} let go"
+                 {unwaited} let go, {untaken} not taken by the screen"
             )
         }
     }
@@ -1387,6 +1481,21 @@ mod droid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lap_tells_how_evenly_pictures_came() {
+        let mut lap = Lap::new([10, 2, 1]);
+        let t = Instant::now();
+        lap.handed(t);
+        lap.handed(t + std::time::Duration::from_millis(33));
+        lap.handed(t + std::time::Duration::from_millis(133));
+        assert_eq!(lap.due([13, 3, 1]), None, "not before its ten seconds are over");
+        lap.since = t - Lap::EVERY;
+        let told = lap.due([13, 3, 1]).unwrap();
+        assert!(told.starts_with("3 pictures handed in 10."), "{told}");
+        assert!(told.ends_with("the longest 100 ms apart, 1 late, 0 not taken by the screen"), "{told}");
+        assert_eq!(lap.from, [13, 3, 1]);
+    }
 
     /// A decoder seeking to the middle of a video lands on the key frame before it and decodes on from there,
     /// dropping each frame before the song unseen: none of those may send it seeking again.

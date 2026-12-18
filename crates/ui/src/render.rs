@@ -81,8 +81,9 @@ pub struct Renderer<'w> {
     paced_by_app: bool,
     /// The fingerprint of the frame on screen.
     shown: Option<u64>,
-    /// Frames kept as shown, then drawn because the screen was new, pictures waited, or something changed.
-    kept: [u32; 4],
+    /// Frames kept as shown, then drawn because the screen was new, pictures waited, something changed, or a
+    /// video brought a picture.
+    kept: [u32; 5],
     /// When a frame last went to the screen, and the screen's refresh period.
     last_shown: std::time::Instant,
     period: std::time::Duration,
@@ -369,7 +370,7 @@ impl<'w> Renderer<'w> {
             can_time,
             paced_by_app: false,
             shown: None,
-            kept: [0; 4],
+            kept: [0; 5],
             last_shown: std::time::Instant::now(),
             period: std::time::Duration::from_micros(8_333),
             last_quads: Vec::new(),
@@ -461,15 +462,8 @@ impl<'w> Renderer<'w> {
         // A screen showing what this frame would draw keeps it: nothing is acquired, sent or presented.
         let print = painter.fingerprint(clear);
         if matches!(self.target, Target::Surface { .. }) {
-            let why = if self.fresh {
-                1
-            } else if painter.uploads_waiting() {
-                2
-            } else if self.shown != Some(print) {
-                3
-            } else {
-                0
-            };
+            let why =
+                why_drawn(self.fresh, painter.uploads_waiting(), painter.video_waiting(), self.shown == Some(print));
             self.kept[why] += 1;
             if why == 0 {
                 spent.drawn_up = began.elapsed();
@@ -589,7 +583,7 @@ impl<'w> Renderer<'w> {
         std::mem::take(&mut self.work)
     }
 
-    pub fn kept(&mut self) -> [u32; 4] {
+    pub fn kept(&mut self) -> [u32; 5] {
         std::mem::take(&mut self.kept)
     }
 
@@ -978,9 +972,31 @@ fn bind(
     })
 }
 
+/// Why a frame is drawn, as its place in the counts of frames: 0 when the screen already shows it and it is kept.
+/// A video's new picture is drawn though nothing painted changed: it is the picture itself that moved.
+fn why_drawn(new_screen: bool, uploads: bool, video: bool, same: bool) -> usize {
+    match (new_screen, uploads, video, same) {
+        (true, ..) => 1,
+        (_, true, ..) => 2,
+        (_, _, true, _) => 4,
+        (.., false) => 3,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_videos_new_picture_is_drawn_though_nothing_painted_changed() {
+        assert_eq!(why_drawn(false, false, false, true), 0, "the screen shows it already: kept");
+        assert_eq!(why_drawn(false, false, true, true), 4);
+        assert_eq!(why_drawn(false, false, true, false), 4, "counted as the video's, changed or not");
+        assert_eq!(why_drawn(false, false, false, false), 3);
+        assert_eq!(why_drawn(false, true, true, true), 2);
+        assert_eq!(why_drawn(true, true, true, false), 1);
+    }
 
     #[test]
     fn rows_are_padded_for_copies() {

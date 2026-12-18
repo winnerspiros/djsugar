@@ -450,6 +450,10 @@ static OPEN: Mutex<Vec<(String, Weak<Inner>)>> = Mutex::new(Vec::new());
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
 const READ_WAIT: Duration = Duration::from_secs(20);
 
+/// A wait for a piece this long, in milliseconds, is told: the picture stood still for it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
+const STALLED: u128 = 250;
+
 /// The reader of the stream at `url`, while it is open.
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "phones read streams by it"))]
 pub fn reader(url: &str) -> Option<Reader> {
@@ -492,7 +496,13 @@ impl Reader {
 
     /// Piece `n` of a stream cut in pieces of its own, waited for until it has come.
     pub fn piece(&self, n: u64) -> Result<Arc<Vec<u8>>, String> {
-        self.inner.piece_at(n, Some(self.wait)).inspect_err(|why| {
+        let began = Instant::now();
+        let got = self.inner.piece_at(n, Some(self.wait));
+        let ms = began.elapsed().as_millis();
+        if got.is_ok() && ms >= STALLED {
+            crate::log::note(&format!("video stream: piece {} of {} waited for, {ms} ms", n + 1, self.size()));
+        }
+        got.inspect_err(|why| {
             if !self.told.swap(true, Relaxed) {
                 crate::log::note(&format!("video stream: piece {} of {} failed: {why}", n + 1, self.size()));
             }

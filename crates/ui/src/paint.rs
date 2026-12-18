@@ -363,6 +363,11 @@ impl Painter {
         told
     }
 
+    /// Whether a video has brought a picture the GPU does not hold yet.
+    pub(crate) fn video_waiting(&self) -> bool {
+        self.videos.iter().flatten().any(|f| f.fresh)
+    }
+
     /// Whether glyphs or pictures wait to be sent to the GPU.
     pub(crate) fn uploads_waiting(&self) -> bool {
         self.fonts.dirty.is_some() || self.pictures.stale()
@@ -670,6 +675,9 @@ mod tests {
         assert!(p.video(1, 10.0, 20.0, 300.0, 300.0, 12.0, 0xffff_ffff));
         assert!(p.video_ground(1, [0.0, 0.0, 1080.0, 2316.0], 0xff40_4040));
         assert!(!p.video(0, 0.0, 0.0, 10.0, 10.0, 0.0, 0xffff_ffff), "no frame, nothing drawn");
+        assert!(!p.video_waiting(), "a frame the GPU holds asks for no drawing");
+        p.videos[1].as_mut().unwrap().fresh = true;
+        assert!(p.video_waiting(), "a new one does, though the page around it stands still");
         let pics = p.pics();
         // A square card takes the middle of a wide frame, as before the ground was added.
         assert_eq!(

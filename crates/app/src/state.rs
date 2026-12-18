@@ -2022,8 +2022,9 @@ impl State {
         let lib = self.view == View::Lib;
         Pace {
             lib,
-            touch: held || (lib && self.listen.quick()),
+            touch: held || (lib && (self.listen.quick() || self.videos.as_ref().is_some_and(|v| v.fading()))),
             video: lib && self.videos.as_ref().is_some_and(crate::video::Videos::moving),
+            woken: crate::video::WAKES,
             ambient: lib && self.listen.smooth,
             playing: self.telemetry.decks.iter().any(|d| d.playing),
             moving: lib && self.listen.moving(),
@@ -9148,6 +9149,8 @@ pub struct Pace {
     pub touch: bool,
     /// A music video showing: as often as it brings a picture.
     pub video: bool,
+    /// The video's decoder wakes the screen for each picture, so none has to be looked for.
+    pub woken: bool,
     /// Bubbles adrift, the sung word, the music's pictures: slow, soft movements.
     pub ambient: bool,
     /// A song plays, so its bar creeps on.
@@ -9161,6 +9164,8 @@ pub struct Pace {
 impl Pace {
     /// A video brings 24 to 30 pictures a second: drawn a little faster than that, none is shown late.
     const VIDEO: u64 = 30;
+    /// A page drawn this often, in milliseconds between frames, shows a video's pictures as they come by itself.
+    pub const SAMPLED: u64 = 20;
 
     /// How long to leave between frames, and what asked for it.
     pub fn gap(self) -> (std::time::Duration, &'static str) {
@@ -9176,7 +9181,11 @@ impl Pace {
             2 => 25,
             _ => 33,
         };
-        let ambient = if self.playing { ambient } else { ambient.max(33) };
+        // Woken for each of a video's pictures, the page is paced only by what moves faster than those come.
+        if self.video && self.woken && !self.touch {
+            let fast = self.ambient && ambient <= Self::SAMPLED;
+            return if fast { (ms(ambient), "bubbles or words") } else { (ms(100), "the video's own pictures") };
+        }
         [
             (self.touch, 0, "touch"),
             (self.video, Self::VIDEO, "the video"),
@@ -9213,8 +9222,16 @@ mod tests {
         // Only the bar creeping: twenty a second; nothing at all: ten.
         assert_eq!(Pace { lib: true, playing: true, ..Pace::default() }.gap(), (ms(50), "the song's bar"));
         assert_eq!(Pace { lib: true, ..Pace::default() }.gap(), (ms(100), "nothing moving"));
-        // Bubbles settling with nothing playing: thirty a second.
-        assert_eq!(Pace { lib: true, ambient: true, ..Pace::default() }.gap().0, ms(33));
+        // Bubbles adrift with nothing playing move as smoothly as with a song, and slow with the phone's heat.
+        assert_eq!(Pace { lib: true, ambient: true, ..Pace::default() }.gap().0, ms(16));
+        assert_eq!(Pace { lib: true, ambient: true, heat: 3, ..Pace::default() }.gap().0, ms(33));
+        // A phone's decoder wakes the screen for each picture: the page is not paced for the video then, and
+        // bubbles are only while they are drawn oftener than its pictures come.
+        let woken = Pace { woken: true, ..video };
+        assert_eq!(woken.gap(), (ms(100), "the video's own pictures"));
+        assert_eq!(Pace { ambient: true, ..woken }.gap(), (ms(16), "bubbles or words"));
+        assert_eq!(Pace { ambient: true, heat: 3, ..woken }.gap().0, ms(100));
+        assert_eq!(Pace { touch: true, ..woken }.gap(), (ms(0), "touch"));
         // Other views: every frame while a deck plays, as the DJ's waveforms scroll.
         assert_eq!(Pace { playing: true, ..Pace::default() }.gap().0, ms(0));
         assert_eq!(Pace::default().gap().0, ms(100));
