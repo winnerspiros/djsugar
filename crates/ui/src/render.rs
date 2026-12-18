@@ -1,8 +1,9 @@
 use std::fmt;
 
 use crate::glass::Glass;
-use crate::paint::runs;
+use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
+use crate::scenes::{Maker, Scenes};
 use crate::text::ATLAS;
 use crate::timing::{GpuWork, Kind, Timing};
 use crate::{Glyph, Painter, Pic, Quad};
@@ -48,9 +49,11 @@ pub struct Renderer<'w> {
     target: Target<'w>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The quads' pipeline for every shape but the plain ones and the music's pictures.
     pipeline: wgpu::RenderPipeline,
     /// The quads' pipeline for the plain ones only, each pixel of which it draws for less.
     plain_pipeline: wgpu::RenderPipeline,
+    scenes: Scenes,
     glyph_pipeline: wgpu::RenderPipeline,
     pic_pipeline: wgpu::RenderPipeline,
     viewport: wgpu::Buffer,
@@ -85,7 +88,40 @@ pub struct Renderer<'w> {
     period: std::time::Duration,
     /// While timed: the last frame's shapes, and the first that changed since.
     last_quads: Vec<u8>,
-    what_changed: Option<String>,
+    what_changed: Option<Change>,
+    work: Work,
+}
+
+/// Where a frame's time on the CPU went: kept back to the screen's pace, waiting for a picture to draw on,
+/// writing the GPU's commands (and sending what they draw), handing them over, and showing the picture.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spent {
+    pub paced: std::time::Duration,
+    pub acquired: std::time::Duration,
+    pub drawn_up: std::time::Duration,
+    pub sent: std::time::Duration,
+    pub presented: std::time::Duration,
+}
+
+impl Spent {
+    /// The time the screen kept the frame waiting.
+    pub fn waiting(&self) -> std::time::Duration {
+        self.paced + self.acquired
+    }
+
+    /// The time the frame was being handed to the GPU.
+    pub fn handed(&self) -> std::time::Duration {
+        self.drawn_up + self.sent + self.presented
+    }
+}
+
+/// The work sent to the GPU over the frames drawn since last asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub frames: u32,
+    pub draws: u32,
+    pub passes: u32,
+    pub bytes: u64,
 }
 
 #[derive(Debug)]
@@ -244,7 +280,7 @@ impl<'w> Renderer<'w> {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make_with = |shader: &wgpu::ShaderModule, fs: &str, stride: usize, attributes: &[wgpu::VertexAttribute]| {
+        let make = |shader: &wgpu::ShaderModule, stride: usize, attributes: &[wgpu::VertexAttribute]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&pipeline_layout),
@@ -266,7 +302,7 @@ impl<'w> Renderer<'w> {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some(fs),
+                    entry_point: Some("fs"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -278,12 +314,6 @@ impl<'w> Renderer<'w> {
                 cache: kept.cache(),
             })
         };
-        let make = |shader: &wgpu::ShaderModule, stride, attributes: &[wgpu::VertexAttribute]| {
-            make_with(shader, "fs", stride, attributes)
-        };
-        let quad = device.create_shader_module(wgpu::include_wgsl!("quad.wgsl"));
-        let pipeline = make(&quad, size_of::<Quad>(), &QUAD_ATTRIBUTES);
-        let plain_pipeline = make_with(&quad, "fs_plain", size_of::<Quad>(), &QUAD_ATTRIBUTES);
         let glyph_pipeline = make(
             &device.create_shader_module(wgpu::include_wgsl!("glyph.wgsl")),
             size_of::<Glyph>(),
@@ -292,7 +322,19 @@ impl<'w> Renderer<'w> {
         let pic_pipeline =
             make(&device.create_shader_module(wgpu::include_wgsl!("pic.wgsl")), size_of::<Pic>(), &PIC_ATTRIBUTES);
         let glass = Glass::new(&device, format, &layout, kept.cache());
-        kept.keep();
+        let quad = Maker {
+            device: device.clone(),
+            layout: pipeline_layout.clone(),
+            module: device.create_shader_module(wgpu::include_wgsl!("quad.wgsl")),
+            format,
+            stride: size_of::<Quad>(),
+            attributes: &QUAD_ATTRIBUTES,
+            kept,
+        };
+        let pipeline = quad.make("fs_shapes", None);
+        let plain_pipeline = quad.make("fs_plain", None);
+        quad.kept.keep();
+        let scenes = Scenes::new(quad);
         let pics = instance_buffer(&device, 64 * size_of::<Pic>());
         let instances = instance_buffer(&device, 256 * size_of::<Quad>());
         let glyphs = instance_buffer(&device, 1024 * size_of::<Glyph>());
@@ -302,6 +344,7 @@ impl<'w> Renderer<'w> {
             queue,
             pipeline,
             plain_pipeline,
+            scenes,
             glyph_pipeline,
             pic_pipeline,
             viewport,
@@ -326,6 +369,7 @@ impl<'w> Renderer<'w> {
             period: std::time::Duration::from_micros(8_333),
             last_quads: Vec::new(),
             what_changed: None,
+            work: Work::default(),
             about: format!(
                 "{:?} on {} ({} {}), {:?}, glass {} the screen",
                 info.backend,
@@ -394,17 +438,22 @@ impl<'w> Renderer<'w> {
         self.queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0]));
     }
 
-    /// Draws what was painted, and says how long the screen kept it waiting for a picture to draw on.
-    pub fn render(&mut self, painter: &mut Painter, clear: u32) -> std::time::Duration {
+    /// Draws what was painted, and says where the time went.
+    pub fn render(&mut self, painter: &mut Painter, clear: u32) -> Spent {
+        let mut spent = Spent::default();
         let began = std::time::Instant::now();
-        // A screen showing what this frame would draw keeps it: nothing is acquired, sent or presented.
-        let print = painter.fingerprint(clear);
         if matches!(self.target, Target::Surface { .. }) {
             // No more frames than the screen shows, drawn or kept: a loop asking for them never runs ahead of it.
             // A little under the period, so a frame on time is never pushed past its refresh.
             let due = self.last_shown + self.period.mul_f32(0.9);
-            std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+            std::thread::sleep(due.saturating_duration_since(began));
             self.last_shown = std::time::Instant::now();
+            spent.paced = began.elapsed();
+        }
+        let began = std::time::Instant::now();
+        // A screen showing what this frame would draw keeps it: nothing is acquired, sent or presented.
+        let print = painter.fingerprint(clear);
+        if matches!(self.target, Target::Surface { .. }) {
             let why = if self.fresh {
                 1
             } else if painter.uploads_waiting() {
@@ -416,12 +465,15 @@ impl<'w> Renderer<'w> {
             };
             self.kept[why] += 1;
             if why == 0 {
-                return began.elapsed();
+                spent.drawn_up = began.elapsed();
+                return spent;
             }
             if why == 3 && self.timing.is_some() {
-                self.what_changed = painter.first_change(&mut self.last_quads);
+                self.what_changed = Some(painter.first_change(&mut self.last_quads));
             }
         }
+        let compared = began.elapsed();
+        let began = std::time::Instant::now();
         self.shown = None;
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -434,19 +486,20 @@ impl<'w> Renderer<'w> {
                     surface.configure(&self.device, config);
                     match surface.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
-                        _ => return began.elapsed(),
+                        _ => None,
                     }
                 }
-                _ => return began.elapsed(),
+                _ => None,
             },
             Target::Offscreen { .. } => None,
         };
+        spent.acquired = began.elapsed();
+        let began = std::time::Instant::now();
         let view = match (&frame, &self.target) {
             (Some(f), _) => f.texture.create_view(&Default::default()),
             (None, Target::Offscreen { view, .. }) => view.clone(),
-            (None, Target::Surface { .. }) => return began.elapsed(),
+            (None, Target::Surface { .. }) => return spent,
         };
-        let waited = began.elapsed();
         if let Some(t) = &mut self.timing {
             t.begin(&self.device);
         }
@@ -469,15 +522,21 @@ impl<'w> Renderer<'w> {
         if let Some(t) = &mut self.timing {
             t.end(&mut encoder);
         }
-        self.queue.submit([encoder.finish()]);
+        let commands = encoder.finish();
+        spent.drawn_up = compared + began.elapsed();
+        let began = std::time::Instant::now();
+        self.queue.submit([commands]);
         if let Some(t) = &mut self.timing {
             t.sent();
         }
+        spent.sent = began.elapsed();
+        let began = std::time::Instant::now();
         if let Some(f) = frame {
             self.queue.present(f);
             self.shown = Some(print);
         }
-        waited
+        spent.presented = began.elapsed();
+        spent
     }
 
     /// Has the GPU's own time over each frame measured, or not; nothing is measured on a GPU that cannot tell it.
@@ -497,8 +556,13 @@ impl<'w> Renderer<'w> {
     }
 
     /// While timed, the first shape that differed in the last changed frame.
-    pub fn what_changed(&mut self) -> Option<String> {
+    pub fn what_changed(&mut self) -> Option<Change> {
         self.what_changed.take()
+    }
+
+    /// The draws, passes and bytes sent over the frames drawn since this was last asked.
+    pub fn work(&mut self) -> Work {
+        std::mem::take(&mut self.work)
     }
 
     pub fn kept(&mut self) -> [u32; 4] {
@@ -562,6 +626,8 @@ impl<'w> Renderer<'w> {
         let quad_bytes = upload(&self.device, &self.queue, &mut self.instances, bytemuck::cast_slice(quads));
         let glyph_bytes = upload(&self.device, &self.queue, &mut self.glyphs, bytemuck::cast_slice(glyphs));
         let pic_bytes = upload(&self.device, &self.queue, &mut self.pics, bytemuck::cast_slice(painter.pics()));
+        self.work.frames += 1;
+        self.work.bytes += quad_bytes + glyph_bytes + pic_bytes;
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0));
         // With panes of glass the frame goes to a picture they can look at, and from there to the screen.
         let scene = if painter.panes().is_empty() {
@@ -573,6 +639,7 @@ impl<'w> Renderer<'w> {
         let onto = scene.as_ref().unwrap_or(view);
         let timing = self.timing.as_ref();
         let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), timing);
+        self.work.passes += 1;
         pass.set_bind_group(0, &self.bind_group, &[]);
         for (n, [q, p, g]) in painter.spans().enumerate() {
             if let Some((panes, clear)) = painter.sheet(n) {
@@ -580,25 +647,38 @@ impl<'w> Renderer<'w> {
                 let under = &painter.panes()[panes.start as usize..panes.end as usize];
                 self.glass.blur(encoder, under, clear, timing);
                 pass = open(encoder, onto, wgpu::LoadOp::Load, timing);
+                self.work.passes += 1;
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 self.glass.draw(&mut pass, panes, clear);
+                self.work.draws += 1;
             }
             if !q.is_empty() {
                 pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
-                for (plain, run) in runs(quads, q) {
-                    pass.set_pipeline(if plain { &self.plain_pipeline } else { &self.pipeline });
+                for (class, run) in runs(quads, q) {
+                    let pipeline = match class {
+                        Class::Plain => &self.plain_pipeline,
+                        Class::Shapes => &self.pipeline,
+                        Class::Scene(look) => match self.scenes.get(look) {
+                            Some(p) => p,
+                            None => continue,
+                        },
+                    };
+                    pass.set_pipeline(pipeline);
                     pass.draw(0..4, run);
+                    self.work.draws += 1;
                 }
             }
             if !p.is_empty() {
                 pass.set_pipeline(&self.pic_pipeline);
                 pass.set_vertex_buffer(0, self.pics.slice(..pic_bytes));
                 pass.draw(0..4, p);
+                self.work.draws += 1;
             }
             if !g.is_empty() {
                 pass.set_pipeline(&self.glyph_pipeline);
                 pass.set_vertex_buffer(0, self.glyphs.slice(..glyph_bytes));
                 pass.draw(0..4, g);
+                self.work.draws += 1;
             }
         }
         drop(pass);
@@ -808,5 +888,50 @@ mod tests {
         assert_eq!(padded_row(64), 256);
         assert_eq!(padded_row(65), 512);
         assert_eq!(padded_row(1920), 7680);
+    }
+
+    fn pixels(r: &Renderer<'_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        r.read(|p| {
+            for row in p.bytes.chunks(p.stride).take(p.height as usize) {
+                out.extend_from_slice(&row[..p.width as usize * 4]);
+            }
+        });
+        out
+    }
+
+    /// Every look of the music's pictures, each with a warp, and shapes of other kinds between them.
+    fn looks(p: &mut Painter) {
+        p.begin(1.0);
+        p.rect(0.0, 0.0, 320.0, 256.0, 0.0, 0xff10_2030);
+        for look in 0..20u32 {
+            let (x, y) = ((look % 5) as f32 * 64.0, (look / 5) as f32 * 64.0);
+            let colours = [0xff30_80e0, 0xc0e0_4080, 0xff40_e0a0];
+            p.scene((x, y, 64.0, 64.0), 10.0, (look, look % 6), 0.37, 3.25, [0.6, 0.4, 0.7, 0.9], colours, 0.5);
+            p.bubble(x + 20.0, y + 20.0, 9.0, 8.0, 0x80ff_ffff, 0.5, (0.1, 0.2), 0.3);
+        }
+    }
+
+    #[test]
+    fn each_look_drawn_by_its_own_pipeline_looks_the_same() {
+        // A machine with no GPU, not even one in software, has nothing to compare.
+        let Ok(mut r) = Renderer::offscreen(320, 256) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        looks(&mut p);
+        r.scenes.own_looks = false;
+        r.render(&mut p, 0);
+        let any = pixels(&r);
+        let work = r.work();
+        r.scenes.own_looks = true;
+        r.render(&mut p, 0);
+        r.scenes.settle();
+        r.render(&mut p, 0);
+        let own = pixels(&r);
+        let off: Vec<u8> = any.iter().zip(&own).map(|(a, b)| a.abs_diff(*b)).collect();
+        let most = off.iter().copied().max().unwrap_or(0);
+        let many = off.iter().filter(|d| **d > 0).count();
+        assert!(most <= 3 && many * 50 <= off.len(), "{many} values differ, by up to {most}");
+        // One plain backdrop, then a picture and a bubble for each look: a draw each, in one pass.
+        assert_eq!(work, Work { frames: 1, draws: 41, passes: 1, bytes: 41 * 48 });
     }
 }

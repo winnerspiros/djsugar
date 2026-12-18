@@ -19,23 +19,55 @@ pub struct Quad {
     pub arc: u32,
 }
 
-impl Quad {
-    /// Whether this is one of the shapes the plain pipeline draws.
-    fn plain(&self) -> bool {
-        self.radial == STACK || (0.0..=1.0).contains(&self.radial)
+/// What differed first between a frame and the one before it, put in words only when the log is written.
+#[derive(Clone, Copy, Debug)]
+pub enum Change {
+    Shape(usize, usize, Quad),
+    Count(usize, usize),
+    Other(usize, usize),
+}
+
+impl std::fmt::Display for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shape(i, n, q) => write!(f, "shape {i} of {n} {q:?}"),
+            Self::Count(now, was) => write!(f, "{now} shapes, were {was}"),
+            Self::Other(glyphs, pics) => write!(f, "not the shapes: {glyphs} glyphs, {pics} pictures"),
+        }
     }
 }
 
-/// `span` of `quads` as runs that are all plain or all not, with which.
-pub(crate) fn runs(quads: &[Quad], span: std::ops::Range<u32>) -> impl Iterator<Item = (bool, std::ops::Range<u32>)> {
+/// Which pipeline draws a quad: the lean one for plain shapes, one for the music's pictures of each look, or the
+/// one for every other shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    Plain,
+    Shapes,
+    Scene(u32),
+}
+
+impl Quad {
+    fn class(&self) -> Class {
+        if self.radial == STACK || (0.0..=1.0).contains(&self.radial) {
+            Class::Plain
+        } else if self.radial > 1.5 {
+            Class::Scene(((self.radial - 2.0) / 10.0).max(0.0) as u32)
+        } else {
+            Class::Shapes
+        }
+    }
+}
+
+/// `span` of `quads` as runs drawn by one pipeline each, with which.
+pub(crate) fn runs(quads: &[Quad], span: std::ops::Range<u32>) -> impl Iterator<Item = (Class, std::ops::Range<u32>)> {
     let mut at = span.start;
     std::iter::from_fn(move || {
-        let plain = quads.get(at as usize).filter(|_| at < span.end)?.plain();
+        let class = quads.get(at as usize).filter(|_| at < span.end)?.class();
         let from = at;
-        while at < span.end && quads[at as usize].plain() == plain {
+        while at < span.end && quads[at as usize].class() == class {
             at += 1;
         }
-        Some((plain, from..at))
+        Some((class, from..at))
     })
 }
 
@@ -308,26 +340,23 @@ impl Painter {
         mix(&mut h, bytemuck::cast_slice(&self.pics));
         mix(&mut h, bytemuck::cast_slice(&self.panes));
         for (n, r, c) in &self.sheets {
-            mix(
-                &mut h,
-                &[*n as u64, u64::from(r.start), u64::from(r.end), u64::from(*c)].map(u64::to_le_bytes).concat(),
-            );
+            mix(&mut h, bytemuck::cast_slice(&[*n as u64, u64::from(r.start), u64::from(r.end), u64::from(*c)]));
         }
         for (a, b, c) in &self.layers {
-            mix(&mut h, &[*a, *b, *c].map(u32::to_le_bytes).concat());
+            mix(&mut h, bytemuck::cast_slice(&[*a, *b, *c]));
         }
         h
     }
 
     /// Compares this frame's shapes with `last`, keeping these in it: where the first difference lies.
-    pub(crate) fn first_change(&self, last: &mut Vec<u8>) -> Option<String> {
+    pub(crate) fn first_change(&self, last: &mut Vec<u8>) -> Change {
         let now: &[u8] = bytemuck::cast_slice(&self.quads);
         let size = std::mem::size_of::<Quad>();
         let at = now.iter().zip(last.iter()).position(|(a, b)| a != b).map(|i| i / size);
         let told = match at {
-            Some(i) => Some(format!("shape {i} of {} {:?}", self.quads.len(), self.quads[i])),
-            None if now.len() != last.len() => Some(format!("{} shapes, were {}", now.len() / size, last.len() / size)),
-            None => Some(format!("not the shapes: {} glyphs, {} pictures", self.glyphs.len(), self.pics.len())),
+            Some(i) => Change::Shape(i, self.quads.len(), self.quads[i]),
+            None if now.len() != last.len() => Change::Count(now.len() / size, last.len() / size),
+            None => Change::Other(self.glyphs.len(), self.pics.len()),
         };
         last.clear();
         last.extend_from_slice(now);
@@ -385,9 +414,10 @@ impl Painter {
 
     /// Rows of the glyph atlas to upload; all of it for a `fresh` texture, as after the GPU is recreated.
     pub(crate) fn atlas_update(&mut self, fresh: bool) -> Option<(usize, &[u8])> {
+        // A new texture starts blank, so only the rows glyphs were put in need sending.
         let (a, b) = if fresh {
             self.fonts.dirty.take();
-            Some((0, ATLAS))
+            Some((0, self.fonts.rows_used()))
         } else {
             self.fonts.dirty.take()
         }?;
@@ -658,12 +688,16 @@ mod tests {
     }
 
     #[test]
-    fn quads_run_by_whether_they_are_plain() {
-        let kinds = [0.0, 1.0, STACK, -5.0, 2.5, 0.0];
+    fn quads_run_by_the_pipeline_that_draws_them() {
+        let kinds = [0.0, 1.0, STACK, -5.0, -4.0, 2.5, 84.95, 84.5, 0.0];
         let quads: Vec<Quad> = kinds.iter().map(|&radial| Quad { radial, ..Quad::default() }).collect();
-        let all: Vec<_> = runs(&quads, 0..6).collect();
-        assert_eq!(all, [(true, 0..3), (false, 3..5), (true, 5..6)]);
-        assert_eq!(runs(&quads, 2..4).collect::<Vec<_>>(), [(true, 2..3), (false, 3..4)]);
+        let all: Vec<_> = runs(&quads, 0..9).collect();
+        let (plain, shapes) = (Class::Plain, Class::Shapes);
+        assert_eq!(
+            all,
+            [(plain, 0..3), (shapes, 3..5), (Class::Scene(0), 5..6), (Class::Scene(8), 6..8), (plain, 8..9)]
+        );
+        assert_eq!(runs(&quads, 2..4).collect::<Vec<_>>(), [(plain, 2..3), (shapes, 3..4)]);
         assert_eq!(runs(&quads, 3..3).count(), 0);
     }
 

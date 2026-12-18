@@ -64,13 +64,15 @@ pub struct Ui {
     frames: (std::time::Instant, u32),
     /// The audio callbacks' count, sound made and time taken at the last log line.
     audio_was: [f64; 3],
-    /// Time since the last log line spent laying out frames, then handing them to the GPU.
-    frame_work: [std::time::Duration; 3],
+    /// Time spent laying out, drawing up, sending, showing, kept to pace and waiting for a picture, since the note.
+    frame_work: [std::time::Duration; 6],
+    /// Frames drawn, draws, passes and bytes sent to the GPU, since the note.
+    gpu_sent: [u64; 4],
     /// The GPU's own time over frames, as it comes back from it.
     gpu_work: sugar_ui::GpuWork,
     /// Frames kept as shown, and drawn for a new screen, waiting pictures or a change, since the last note.
     frames_kept: [u32; 4],
-    what_changed: String,
+    what_changed: Option<sugar_ui::Change>,
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -123,9 +125,10 @@ impl Ui {
             frames: (std::time::Instant::now(), 0),
             audio_was: [0.0; 3],
             frame_work: Default::default(),
+            gpu_sent: [0; 4],
             gpu_work: Default::default(),
             frames_kept: [0; 4],
-            what_changed: String::new(),
+            what_changed: None,
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
@@ -208,11 +211,16 @@ impl Ui {
         let painted = std::time::Instant::now();
         renderer.timed(log::on());
         let ground = self.painter.ground();
-        let waited = renderer.render(&mut self.painter, ground);
+        let spent = renderer.render(&mut self.painter, ground);
         self.state.fresh = false;
         if let Some(w) = renderer.what_changed() {
-            self.what_changed = w;
+            self.what_changed = Some(w);
         }
+        let work = renderer.work();
+        for (sum, n) in self.gpu_sent.iter_mut().zip([work.frames, work.draws, work.passes]) {
+            *sum += u64::from(n);
+        }
+        self.gpu_sent[3] += work.bytes;
         for (sum, n) in self.frames_kept.iter_mut().zip(renderer.kept()) {
             *sum += n;
         }
@@ -222,19 +230,26 @@ impl Ui {
                 *sum += ns;
             }
         }
-        self.frame_work[0] += painted - began;
-        self.frame_work[1] += painted.elapsed().saturating_sub(waited);
-        self.frame_work[2] += waited;
+        let parts = [painted - began, spent.drawn_up, spent.sent, spent.presented, spent.paced, spent.acquired];
+        for (sum, part) in self.frame_work.iter_mut().zip(parts) {
+            *sum += part;
+        }
         // A frame long enough to be seen as a freeze is told at once, with the part that took the time.
         let took = began.elapsed();
         if took >= SLOW_FRAME && log::on() {
             log::note(&format!(
-                "slow frame: {} ms ({} ms ticking, {} ms laid out, {} ms handed to the GPU, {} ms waiting for the screen)",
+                "slow frame: {} ms ({} ms ticking, {} ms laid out, {} ms handed to the GPU: {} ms drawn up, {} ms sent, \
+                 {} ms shown; {} ms waiting for the screen: {} ms paced, {} ms for a picture)",
                 took.as_millis(),
                 (ticked - began).as_millis(),
                 (painted - ticked).as_millis(),
-                painted.elapsed().saturating_sub(waited).as_millis(),
-                waited.as_millis()
+                spent.handed().as_millis(),
+                spent.drawn_up.as_millis(),
+                spent.sent.as_millis(),
+                spent.presented.as_millis(),
+                spent.waiting().as_millis(),
+                spent.paced.as_millis(),
+                spent.acquired.as_millis()
             ));
         }
         // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
@@ -296,13 +311,20 @@ impl Ui {
             let [calls, made, busy] = [0, 1, 2].map(|i| work[i] - self.audio_was[i]);
             self.audio_was = work;
             let frames = self.frames.1.max(1);
+            let [laid, drawn_up, sent, shown, paced, acquired] =
+                std::mem::take(&mut self.frame_work).map(|d| d.as_secs_f64() * 1e3 / f64::from(frames));
+            let [drawn, draws, passes, bytes] = std::mem::take(&mut self.gpu_sent);
+            let drawn = drawn.max(1) as f64;
             let laid = format!(
-                "each frame {:.2} ms laid out, {:.2} ms handed to the GPU after {:.2} ms waiting for the screen; ",
-                self.frame_work[0].as_secs_f64() * 1e3 / f64::from(frames),
-                self.frame_work[1].as_secs_f64() * 1e3 / f64::from(frames),
-                self.frame_work[2].as_secs_f64() * 1e3 / f64::from(frames)
+                "each frame {laid:.2} ms laid out, {:.2} ms handed to the GPU ({drawn_up:.2} drawn up, {sent:.2} sent, \
+                 {shown:.2} shown) after {:.2} ms waiting for the screen ({paced:.2} paced, {acquired:.2} for a \
+                 picture); each drawn frame {:.0} draws in {:.1} passes, {:.1} kB sent; ",
+                drawn_up + sent + shown,
+                paced + acquired,
+                draws as f64 / drawn,
+                passes as f64 / drawn,
+                bytes as f64 / drawn / 1e3
             );
-            self.frame_work = Default::default();
             let gpu = std::mem::take(&mut self.gpu_work);
             let laid = if gpu.frames > 0 {
                 let [drawing, frost, copy] = gpu.ns.map(|ns| ns as f64 / 1e6 / f64::from(gpu.frames));
@@ -312,7 +334,7 @@ impl Ui {
             };
             // What kept the player drawing, as it stood at the note.
             let [same, new, pics, changed] = std::mem::take(&mut self.frames_kept);
-            let what = std::mem::take(&mut self.what_changed);
+            let what = self.what_changed.take().map(|w| w.to_string()).unwrap_or_default();
             let laid = format!(
                 "{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed ({what}); "
             );

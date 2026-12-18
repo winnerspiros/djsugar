@@ -252,6 +252,12 @@ impl Fonts {
         Some(adv)
     }
 
+    /// The atlas's rows that hold any glyph, from the top.
+    pub(crate) fn rows_used(&self) -> usize {
+        let (_, sy, sh) = self.shelf;
+        (usize::from(sy) + usize::from(sh) + 1).min(ATLAS)
+    }
+
     fn rasterize(&mut self, weight: Weight, spare: bool, g: GlyphId, s: f32) -> Option<Slot> {
         let f = match &self.spare {
             Some((f, _)) if spare => f,
