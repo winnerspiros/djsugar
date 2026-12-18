@@ -76,7 +76,7 @@ pub(crate) struct Glass {
     stretch: wgpu::RenderPipeline,
     /// The picture the music's pictures are drawn into when drawn smaller, and its size.
     small: Option<((u32, u32), Sheet)>,
-    instances: wgpu::Buffer,
+    instances: crate::render::Instances,
     behind: Option<Behind>,
     /// Since when no frame had a pane: the pictures are kept a while, as glass comes and goes with a page's sheets.
     unused: Option<std::time::Instant>,
@@ -176,7 +176,7 @@ impl Glass {
             panes: make(&over, &pane, "fs", &per_pane, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
             stretch: make(&whole, &blur, "copy", &[], Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
             small: None,
-            instances: crate::render::instance_buffer(device, 16 * size_of::<Pane>()),
+            instances: crate::render::Instances::new(device, 16 * size_of::<Pane>()),
             looked,
             sampler,
             behind: None,
@@ -229,7 +229,7 @@ impl Glass {
             let clear = self.sheet(device, size.0, size.1);
             self.behind = Some(Behind { size, scene, clear, halved });
         }
-        crate::render::upload(device, queue, &mut self.instances, bytemuck::cast_slice(panes));
+        self.instances.send(device, queue, bytemuck::cast_slice(panes));
         if on_screen {
             return None;
         }

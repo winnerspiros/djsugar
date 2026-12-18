@@ -59,9 +59,9 @@ pub struct Renderer<'w> {
     pic_pipeline: wgpu::RenderPipeline,
     viewport: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    instances: wgpu::Buffer,
-    glyphs: wgpu::Buffer,
-    pics: wgpu::Buffer,
+    instances: Instances,
+    glyphs: Instances,
+    pics: Instances,
     atlas: wgpu::Texture,
     pictures: wgpu::Texture,
     /// What the shapes are drawn with, kept to bind afresh when the videos' planes grow.
@@ -348,9 +348,9 @@ impl<'w> Renderer<'w> {
         let plain_pipeline = quad.make("fs_plain", None);
         quad.kept.keep();
         let scenes = Scenes::new(quad);
-        let pics = instance_buffer(&device, 64 * size_of::<Pic>());
-        let instances = instance_buffer(&device, 256 * size_of::<Quad>());
-        let glyphs = instance_buffer(&device, 1024 * size_of::<Glyph>());
+        let pics = Instances::new(&device, 64 * size_of::<Pic>());
+        let instances = Instances::new(&device, 256 * size_of::<Quad>());
+        let glyphs = Instances::new(&device, 1024 * size_of::<Glyph>());
         let r = Self {
             target,
             device,
@@ -669,11 +669,11 @@ impl<'w> Renderer<'w> {
         }
         let quads = painter.quads();
         let glyphs = painter.glyphs();
-        let quad_bytes = upload(&self.device, &self.queue, &mut self.instances, bytemuck::cast_slice(quads));
-        let glyph_bytes = upload(&self.device, &self.queue, &mut self.glyphs, bytemuck::cast_slice(glyphs));
-        let pic_bytes = upload(&self.device, &self.queue, &mut self.pics, bytemuck::cast_slice(painter.pics()));
+        let (quad_bytes, q) = self.instances.send(&self.device, &self.queue, bytemuck::cast_slice(quads));
+        let (glyph_bytes, g) = self.glyphs.send(&self.device, &self.queue, bytemuck::cast_slice(glyphs));
+        let (pic_bytes, p) = self.pics.send(&self.device, &self.queue, bytemuck::cast_slice(painter.pics()));
         self.work.frames += 1;
-        self.work.bytes += quad_bytes + glyph_bytes + pic_bytes;
+        self.work.bytes += q + g + p;
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0));
         let uploaded = began.elapsed();
         let began = std::time::Instant::now();
@@ -871,18 +871,73 @@ fn offscreen_target<'w>(device: &wgpu::Device, width: u32, height: u32) -> Targe
     Target::Offscreen { texture, view, readback, width, height }
 }
 
-pub(crate) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &mut wgpu::Buffer, data: &[u8]) -> u64 {
-    let len = data.len() as u64;
-    if len > buffer.size() {
-        *buffer = instance_buffer(device, data.len().next_power_of_two());
-    }
-    if len > 0 {
-        queue.write_buffer(buffer, 0, data);
-    }
-    len
+/// Shapes of one kind on the GPU, with a copy of what was last sent: a frame in which one shape moved sends that
+/// one alone, not the page's every shape again.
+#[derive(Debug)]
+pub(crate) struct Instances {
+    buffer: wgpu::Buffer,
+    sent: Vec<u8>,
 }
 
-pub(crate) fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
+impl Instances {
+    pub(crate) fn new(device: &wgpu::Device, bytes: usize) -> Self {
+        Self { buffer: instance_buffer(device, bytes), sent: Vec::new() }
+    }
+
+    /// Sends what of `data` differs from what was sent before; returns the bytes it takes, and those written.
+    pub(crate) fn send(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) -> (u64, u64) {
+        if data.len() as u64 > self.buffer.size() {
+            self.buffer = instance_buffer(device, data.len().next_power_of_two());
+            self.sent.clear();
+        }
+        let (from, to) = changed(&self.sent, data);
+        if from < to {
+            queue.write_buffer(&self.buffer, from as u64, &data[from..to]);
+        }
+        self.sent.clear();
+        self.sent.extend_from_slice(data);
+        (data.len() as u64, (to - from) as u64)
+    }
+
+    pub(crate) fn slice<S: std::ops::RangeBounds<wgpu::BufferAddress>>(&self, bounds: S) -> wgpu::BufferSlice<'_> {
+        self.buffer.slice(bounds)
+    }
+}
+
+/// The bytes of `now` that differ from `was`, widened to whole words as a copy into a buffer wants them.
+fn changed(was: &[u8], now: &[u8]) -> (usize, usize) {
+    const STEP: usize = 64;
+    let common = was.len().min(now.len());
+    let (a, b) = (&was[..common], &now[..common]);
+    let mut first = common;
+    let mut at = 0;
+    while at < common {
+        let end = (at + STEP).min(common);
+        if a[at..end] != b[at..end] {
+            first = (at..end).find(|&i| a[i] != b[i]).unwrap_or(at);
+            break;
+        }
+        at = end;
+    }
+    if first == common && now.len() <= common {
+        return (0, 0);
+    }
+    let mut last = now.len();
+    if now.len() <= common {
+        let mut end = common;
+        while end > first {
+            let start = end.saturating_sub(STEP).max(first);
+            if a[start..end] != b[start..end] {
+                last = (start..end).rev().find(|&i| a[i] != b[i]).map_or(end, |i| i + 1);
+                break;
+            }
+            end = start;
+        }
+    }
+    (first / 4 * 4, (last.div_ceil(4) * 4).min(now.len()))
+}
+
+fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: bytes as u64,
@@ -976,6 +1031,21 @@ mod tests {
         assert_eq!(why_drawn(false, false, false, false), 3);
         assert_eq!(why_drawn(false, true, true, true), 2);
         assert_eq!(why_drawn(true, true, true, false), 1);
+    }
+
+    #[test]
+    fn only_the_words_that_changed_are_sent_again() {
+        let was: Vec<u8> = (0..200u8).collect();
+        assert_eq!(changed(&was, &was), (0, 0), "nothing changed, nothing sent");
+        let mut now = was.clone();
+        now[130] ^= 1;
+        assert_eq!(changed(&was, &now), (128, 132));
+        now[5] ^= 1;
+        assert_eq!(changed(&was, &now), (4, 132));
+        assert_eq!(changed(&was, &was[..100]), (0, 0), "fewer shapes: those left are there already");
+        let longer: Vec<u8> = (0..208u8).collect();
+        assert_eq!(changed(&was, &longer), (200, 208), "more shapes: the new ones alone");
+        assert_eq!(changed(&[], &longer), (0, 208));
     }
 
     #[test]
@@ -1250,7 +1320,7 @@ mod tests {
             let copied = pixels(&r);
             let work = r.work();
             assert_eq!(work.bound, 0, "frame {n}: a bubble moved, nothing to bind anew");
-            assert!(work.bytes < 24_000, "frame {n}: {} bytes sent", work.bytes);
+            assert!(work.bytes <= 48, "frame {n}: {} bytes sent for one bubble moved", work.bytes);
             r.seen = false;
             r.render(&mut p, 0);
             assert!(copied == pixels(&r), "frame {n}: glass over a copy differs from the frame drawn whole");
