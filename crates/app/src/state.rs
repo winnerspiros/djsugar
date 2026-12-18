@@ -2277,6 +2277,8 @@ impl State {
                 }
             }
         }
+        // Heavy work for a song waits a few seconds in the player page, where songs are skipped through.
+        djsugar_engine::background::set_player(crate::listen::shown(self));
         if let Some(c) = &mut self.control {
             self.telemetry = c.poll();
             for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {

@@ -167,47 +167,137 @@ pub fn lower_rten_priority() {
 /// Tells background work which decks play, one bit each; the UI calls it as the decks start and stop.
 pub fn set_playing(decks: u8) {
     PLAYING.store(decks != 0, Ordering::Relaxed);
-    PLAYING_DECKS.store(decks, Ordering::Relaxed);
+    let was = PLAYING_DECKS.swap(decks, Ordering::Relaxed);
+    if was != decks {
+        let now = std::time::Instant::now();
+        let mut since = PLAYING_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
+        for (d, s) in since.iter_mut().enumerate() {
+            *s = (decks >> d & 1 == 1).then(|| s.unwrap_or(now));
+        }
+    }
 }
+
+/// Since when each deck has played without a stop.
+static PLAYING_SINCE: Mutex<[Option<std::time::Instant>; 8]> = Mutex::new([None; 8]);
+/// Whether the player page is up: one deck sounds, the others hold the songs lined up after it.
+static PLAYER: AtomicBool = AtomicBool::new(false);
+
+/// Tells background work whether the player page is up, where songs are skipped through quickly; the DJ
+/// view loads decks by hand and wants everything at once.
+pub fn set_player(on: bool) {
+    PLAYER.store(on, Ordering::Relaxed);
+}
+
+/// How long a song must have played, in the player page, before its heavy work starts: a run of quick skips
+/// then costs nothing.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a lined-up song must have stayed lined up before its work starts anyway, so it is ready when mixed in.
+const LINED_UP: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether heavy work for a song may start: at once in the DJ view; in the player page once it has played
+/// [`SETTLE`], or stayed lined up [`LINED_UP`].
+fn settled(player: bool, played: Option<std::time::Duration>, waited: std::time::Duration) -> bool {
+    !player || played.is_some_and(|p| p >= SETTLE) || waited >= LINED_UP
+}
+
+/// Waits until heavy work for the song on `deck` may start (see [`settled`]); false if the song left meanwhile.
+/// The log says once when it waits and once how it ended.
+pub fn wait_to_settle(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
+    let began = std::time::Instant::now();
+    let played = || {
+        let since = PLAYING_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
+        since.get(deck).copied().flatten().map(|s| s.elapsed())
+    };
+    let player = || PLAYER.load(Ordering::Relaxed);
+    let mut said = false;
+    loop {
+        if !wanted() {
+            if said {
+                crate::note(&format!("{what} for deck {deck} dropped: the song left after {} ms", ms(began)));
+            }
+            return false;
+        }
+        if settled(player(), played(), began.elapsed()) {
+            if said {
+                crate::note(&format!("{what} for deck {deck} starts after {} ms settling", ms(began)));
+            }
+            return true;
+        }
+        if !said {
+            said = true;
+            crate::note(&format!("{what} for deck {deck} waits until the song has played a few seconds"));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+fn ms(since: std::time::Instant) -> u128 {
+    since.elapsed().as_millis()
+}
+
+/// How often waiting work looks again whether its song is still wanted: it drops out within this.
+const POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The heat level from which work for a song not heard waits: the system slows the cores itself from there.
 const SEVERE: u8 = 3;
-/// The most seconds such work waits, so a song lined up still has its beats before it is mixed in.
+/// The most seconds such work waits in the DJ view, so a song he lined up has its beats when he mixes it in.
 const LONGEST: u32 = 60;
 
 /// Whether work for `deck` waits for the phone to cool: only while it is very warm, another deck plays and this
-/// one does not, so the song heard goes first and nothing the DJ waits on at a cooler phone is slowed.
-fn held_for_heat(heat: u8, playing: u8, deck: usize) -> bool {
-    heat >= SEVERE && playing != 0 && playing.checked_shr(deck as u32).is_some_and(|d| d & 1 == 0)
+/// one does not, so the song heard goes first. In the player page it waits until the phone cools or the song
+/// plays (the DSP grid covers it meanwhile); in the DJ view a minute at most, as before.
+fn held_for_heat(heat: u8, playing: u8, deck: usize, player: bool, waited: u32) -> bool {
+    let other_plays = playing != 0 && playing.checked_shr(deck as u32).is_some_and(|d| d & 1 == 0);
+    heat >= SEVERE && other_plays && (player || waited < LONGEST)
 }
 
-/// Waits while the heat holds `what` for `deck` back, a minute at most; the log says when it is held and when it
-/// goes on.
-pub fn wait_while_hot(deck: usize, what: &str) {
+/// Waits while the heat holds `what` for `deck` back; false if the song left meanwhile. The log says when it is
+/// held and when it goes on, with the heat level.
+pub fn wait_while_hot(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
     let pause = || std::thread::sleep(std::time::Duration::from_secs(1));
-    hold(deck, what, heat, || PLAYING_DECKS.load(Ordering::Relaxed), pause, crate::note);
+    let player = || PLAYER.load(Ordering::Relaxed);
+    hold(deck, what, heat, || PLAYING_DECKS.load(Ordering::Relaxed), player, wanted, pause, crate::note)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hold(
     deck: usize,
     what: &str,
     heat: impl Fn() -> u8,
     playing: impl Fn() -> u8,
+    player: impl Fn() -> bool,
+    wanted: impl Fn() -> bool,
     pause: impl Fn(),
     mut note: impl FnMut(&str),
-) {
+) -> bool {
     let mut level = heat();
-    if !held_for_heat(level, playing(), deck) {
-        return;
+    if !held_for_heat(level, playing(), deck, player(), 0) {
+        return true;
     }
     note(&format!("{what} for deck {deck} held back: heat level {level} of 4 while another deck plays"));
     let mut waited = 0;
-    while waited < LONGEST && held_for_heat(level, playing(), deck) {
+    while held_for_heat(level, playing(), deck, player(), waited) {
+        if !wanted() {
+            note(&format!("{what} for deck {deck} dropped after {waited} s held back: the song left"));
+            return false;
+        }
         pause();
         waited += 1;
         level = heat();
     }
     note(&format!("{what} for deck {deck} goes on after {waited} s held back, heat level {level} of 4"));
+    true
+}
+
+/// The rest after a piece of background work that took `took`, so at each heat level it uses at most a share of
+/// a core: all of it when cool, two thirds at level 2, a quarter from level 3. Never for the song heard while
+/// its words are timed (the caller decides): lyric timing is not slowed.
+pub fn rest_after(took: std::time::Duration, heat: u8) -> std::time::Duration {
+    match heat {
+        h if h >= SEVERE => took * 3,
+        h if h >= HOT => took / 2,
+        _ => std::time::Duration::ZERO,
+    }
 }
 
 /// Whether a deck is playing: background work then takes one core and
@@ -216,21 +306,53 @@ pub fn playing() -> bool {
     PLAYING.load(Ordering::Relaxed)
 }
 
-static AWAY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// Whether the player page is up (see [`set_player`]).
+pub fn player() -> bool {
+    PLAYER.load(Ordering::Relaxed)
+}
+
+/// Whether the app is off the screen, and how many times it has gone so far.
+static AWAY: (Mutex<(bool, u32)>, Condvar) = (Mutex::new((false, 0)), Condvar::new());
 
 /// Tells background work whether the app is off the screen; the UI calls it as the window goes and comes back.
 pub fn set_away(away: bool) {
-    *AWAY.0.lock().unwrap_or_else(PoisonError::into_inner) = away;
+    let mut state = AWAY.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if away && !state.0 {
+        state.1 += 1;
+    }
+    state.0 = away;
     AWAY.1.notify_all();
+}
+
+/// How many times the app has gone off the screen: a piece the NPU refused while this changed is tried again.
+pub fn times_away() -> u32 {
+    AWAY.0.lock().unwrap_or_else(PoisonError::into_inner).1
 }
 
 /// Waits while the app is off the screen. Listening for words calls it between its steps: a song's words
 /// took a whole core for over a minute behind other apps and warmed the phone until the music dropped out.
 pub fn wait_while_away() {
     let mut away = AWAY.0.lock().unwrap_or_else(PoisonError::into_inner);
-    while *away {
+    while away.0 {
         away = AWAY.1.wait(away).unwrap_or_else(PoisonError::into_inner);
     }
+}
+
+/// As [`wait_while_away`], saying in the log when `what` pauses and how long it stood still. The NPU refuses
+/// work while the app is in the background, so its users pause here.
+pub fn pause_while_away(what: &str) {
+    if !AWAY.0.lock().unwrap_or_else(PoisonError::into_inner).0 {
+        return;
+    }
+    let began = std::time::Instant::now();
+    crate::note(&format!("{what} paused: the app is in the background"));
+    wait_while_away();
+    crate::note(&format!("{what} goes on after {} ms paused in the background", ms(began)));
+}
+
+/// Whether a piece the NPU refused is tried again: once, after the app is back on screen.
+pub fn try_piece_again(tries: u32) -> bool {
+    tries == 0
 }
 
 /// How many threads background work may share a step out to, from `most`:
@@ -307,15 +429,29 @@ struct Turns {
 }
 
 impl Turns {
-    fn take(&self, work: Work) {
+    /// Waits for the turn while `wanted`; false (and no turn) once it is not, so work for a song left never starts.
+    fn take_while(&self, work: Work, wanted: impl Fn() -> bool) -> bool {
         let rank = work as usize;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.1[rank] += 1;
         while state.0 || state.1[..rank].iter().any(|&n| n > 0) {
-            state = self.freed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            if !wanted() {
+                state.1[rank] -= 1;
+                drop(state);
+                // Work ranked after this one may go now.
+                self.freed.notify_all();
+                return false;
+            }
+            state = self.freed.wait_timeout(state, POLL).unwrap_or_else(PoisonError::into_inner).0;
         }
         state.1[rank] -= 1;
+        if !wanted() {
+            drop(state);
+            self.freed.notify_all();
+            return false;
+        }
         state.0 = true;
+        true
     }
 
     fn give(&self) {
@@ -326,12 +462,20 @@ impl Turns {
 
 static TURNS: Turns = Turns { state: Mutex::new((false, [0; 3])), freed: Condvar::new() };
 
-/// A turn at the cores, given back when dropped.
-pub struct Turn(());
+thread_local! {
+    /// Whether this thread holds the turn: work it calls that asks for one again goes on under it.
+    static HOLDS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A turn at the cores, given back when dropped (unless it was taken under one this thread already held).
+pub struct Turn(bool);
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        TURNS.give();
+        if self.0 {
+            HOLDS.with(|h| h.set(false));
+            TURNS.give();
+        }
     }
 }
 
@@ -339,11 +483,23 @@ impl Drop for Turn {
 /// the time rather than both late. On a phone the beats' and the stems' models take one too: all three at once
 /// warmed it until every core was slowed, and the screen with them. None where no turn is needed.
 pub fn turn(work: Work) -> Option<Turn> {
+    turn_while(work, || true).flatten()
+}
+
+/// As [`turn`], given up as soon as `wanted` turns false: None then, so a queued job for a song that left its
+/// deck never takes its turn. A thread already holding a turn goes on under it.
+pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>> {
+    if HOLDS.with(Cell::get) {
+        return Some(Some(Turn(false)));
+    }
     if work != Work::Words && !cfg!(target_os = "android") {
+        return wanted().then_some(None);
+    }
+    if !TURNS.take_while(work, wanted) {
         return None;
     }
-    TURNS.take(work);
-    Some(Turn(()))
+    HOLDS.with(|h| h.set(true));
+    Some(Some(Turn(true)))
 }
 
 #[cfg(test)]
@@ -364,37 +520,132 @@ mod tests {
 
     #[test]
     fn work_for_a_song_not_heard_waits_while_the_phone_is_very_warm() {
-        assert!(!held_for_heat(2, 0b01, 1), "a phone only warm holds nothing back");
-        assert!(!held_for_heat(3, 0b10, 1), "the song heard goes on");
-        assert!(!held_for_heat(3, 0, 1), "with nothing playing the DJ waits for it");
-        assert!(held_for_heat(3, 0b01, 1));
+        assert!(!held_for_heat(2, 0b01, 1, true, 0), "a phone only warm holds nothing back");
+        assert!(!held_for_heat(3, 0b10, 1, true, 0), "the song heard goes on");
+        assert!(!held_for_heat(3, 0, 1, true, 0), "with nothing playing the DJ waits for it");
+        assert!(held_for_heat(3, 0b01, 1, false, 0));
+        assert!(held_for_heat(4, 0b01, 1, true, 600), "in the player page it waits as long as it is hot");
+        assert!(!held_for_heat(4, 0b01, 1, false, LONGEST), "in the DJ view no later than a minute");
         let levels = std::cell::RefCell::new(vec![2, 3, 4, 3]);
         let heat = || levels.borrow_mut().pop().unwrap();
         let mut said = Vec::new();
-        hold(1, "beats", heat, || 0b01, || {}, |l: &str| said.push(l.to_owned()));
+        assert!(hold(1, "beats", heat, || 0b01, || true, || true, || {}, |l: &str| said.push(l.to_owned())));
         assert!(levels.borrow().is_empty(), "held until level 2");
         assert_eq!(said.len(), 2);
         assert!(said[0].contains("held back: heat level 3") && said[1].contains("goes on after 3 s"), "{said:?}");
         let mut said = 0;
-        hold(0, "beats", || 2, || 0b01, || panic!("not held"), |_: &str| said += 1);
+        hold(0, "beats", || 2, || 0b01, || true, || true, || panic!("not held"), |_: &str| said += 1);
         assert_eq!(said, 0);
-        // A phone that stays very warm does not hold it for ever.
+        // In the DJ view a phone that stays very warm does not hold it for ever.
         let pauses = std::cell::Cell::new(0);
-        hold(1, "beats", || 4, || 0b01, || pauses.set(pauses.get() + 1), |_: &str| {});
+        hold(1, "beats", || 4, || 0b01, || false, || true, || pauses.set(pauses.get() + 1), |_: &str| {});
         assert_eq!(pauses.get(), LONGEST);
+        // In the player page it waits on, until the song it is for leaves.
+        let pauses = std::cell::Cell::new(0);
+        let wanted = || pauses.get() < 300;
+        let mut said = Vec::new();
+        let on = hold(
+            1,
+            "beats",
+            || 4,
+            || 0b01,
+            || true,
+            wanted,
+            || pauses.set(pauses.get() + 1),
+            |l: &str| said.push(l.to_owned()),
+        );
+        assert!(!on && pauses.get() == 300 && said[1].contains("dropped after 300 s"), "{said:?}");
+    }
+
+    #[test]
+    fn a_song_skipped_quickly_costs_nothing_in_the_player_page() {
+        let s = std::time::Duration::from_secs;
+        assert!(settled(false, None, s(0)), "the DJ view never waits");
+        assert!(!settled(true, None, s(3)), "just loaded");
+        assert!(!settled(true, Some(s(2)), s(2)), "played two seconds");
+        assert!(settled(true, Some(s(5)), s(5)), "played long enough");
+        assert!(settled(true, None, LINED_UP), "lined up long enough to be mixed in soon");
+    }
+
+    #[test]
+    fn rests_keep_hot_work_to_a_share_of_a_core() {
+        let piece = std::time::Duration::from_millis(100);
+        assert_eq!(rest_after(piece, 1), std::time::Duration::ZERO);
+        let share = |h| piece.as_secs_f64() / (piece + rest_after(piece, h)).as_secs_f64();
+        assert!(share(2) <= 0.67 && share(2) > 0.5);
+        assert!(share(3) <= 0.25 && share(4) <= 0.25);
+    }
+
+    #[test]
+    fn work_waits_while_the_app_is_away_and_a_refused_piece_is_tried_once_more() {
+        let gone = times_away();
+        set_away(true);
+        assert_eq!(times_away(), gone + 1);
+        let waiter = std::thread::spawn(|| {
+            pause_while_away("stems");
+            times_away()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!waiter.is_finished(), "paused while away");
+        set_away(false);
+        assert_eq!(waiter.join().unwrap(), gone + 1);
+        assert!(try_piece_again(0) && !try_piece_again(1));
+    }
+
+    #[test]
+    fn queued_work_for_a_song_that_left_never_starts() {
+        let turns = std::sync::Arc::new(Turns::default());
+        turns.take_while(Work::Words, || true);
+        let left = std::sync::Arc::new(AtomicBool::new(false));
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let (theirs, gone, did) = (turns.clone(), left.clone(), ran.clone());
+        let queued = std::thread::spawn(move || {
+            if theirs.take_while(Work::Beats, || !gone.load(Ordering::Relaxed)) {
+                did.store(true, Ordering::Relaxed);
+                theirs.give();
+            }
+        });
+        while turns.state.lock().unwrap().1[Work::Beats as usize] == 0 {
+            std::thread::yield_now();
+        }
+        left.store(true, Ordering::Relaxed);
+        let began = std::time::Instant::now();
+        queued.join().unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_secs(1), "dropped out within a poll");
+        assert!(!ran.load(Ordering::Relaxed));
+        assert_eq!(turns.state.lock().unwrap().1, [0; 3], "no longer counted as waiting");
+        turns.give();
+        assert!(turns.take_while(Work::Stems, || true), "the next one goes");
+    }
+
+    #[test]
+    fn work_asking_again_under_its_own_turn_goes_on() {
+        std::thread::spawn(|| {
+            let outer = turn_while(Work::Words, || true).unwrap();
+            assert!(outer.as_ref().is_some_and(|t| t.0));
+            let inner = turn(Work::Words);
+            assert!(inner.as_ref().is_some_and(|t| !t.0), "no second turn, no deadlock");
+            drop(inner);
+            assert!(HOLDS.with(Cell::get));
+            drop(outer);
+            assert!(!HOLDS.with(Cell::get));
+            assert!(turn_while(Work::Words, || false).is_none(), "a song left takes no turn");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
     fn the_beats_go_before_the_words_and_the_stems_last() {
         let turns = std::sync::Arc::new(Turns::default());
         let order = std::sync::Arc::new(Mutex::new(Vec::new()));
-        turns.take(Work::Words);
+        turns.take_while(Work::Words, || true);
         let waiting: Vec<_> = [Work::Stems, Work::Words, Work::Beats]
             .into_iter()
             .map(|work| {
                 let (theirs, order) = (turns.clone(), order.clone());
                 let thread = std::thread::spawn(move || {
-                    theirs.take(work);
+                    theirs.take_while(work, || true);
                     order.lock().unwrap().push(work);
                     theirs.give();
                 });

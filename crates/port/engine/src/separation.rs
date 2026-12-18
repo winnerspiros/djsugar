@@ -214,17 +214,34 @@ impl htdemucs::Network for Demucs {
         let n = mix.len() / 2;
         let part = (n == SEGMENT).then_some(&self.part)?;
         let steps = Transform::steps(n);
-        let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
-        match got {
-            Ok(mut outs) if outs.len() == 2 => {
-                let wave = outs.pop()?;
-                Some((outs.pop()?, wave))
-            }
-            got => {
-                let why = got.err().unwrap_or_else(|| "not two outputs".into());
-                crate::note(&format!("stems: the NPU failed a piece: {why}"));
-                self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                None
+        let mut tries = 0;
+        loop {
+            crate::background::pause_while_away("stems");
+            let away = crate::background::times_away();
+            let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
+            match got {
+                Ok(mut outs) if outs.len() == 2 => {
+                    if tries > 0 {
+                        crate::note("stems: the NPU took the piece on its second try");
+                    }
+                    let wave = outs.pop()?;
+                    return Some((outs.pop()?, wave));
+                }
+                got => {
+                    let why = got.err().unwrap_or_else(|| "not two outputs".into());
+                    if crate::background::try_piece_again(tries) {
+                        let gone = crate::background::times_away() != away;
+                        crate::note(&format!(
+                            "stems: the NPU failed a piece ({why}){}; trying it once more",
+                            if gone { " as the app went to the background" } else { "" }
+                        ));
+                        tries += 1;
+                        continue;
+                    }
+                    crate::note(&format!("stems: the NPU failed a piece twice: {why}; Spleeter goes on"));
+                    self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
             }
         }
     }
@@ -377,7 +394,16 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let mine = crate::background::Work::Stems;
     let take = || if npu.is_some() { None } else { crate::background::turn(mine) };
     let turn = std::cell::RefCell::new(take());
+    // When the last piece was let go: the rest after it is sized from how long it took (see `rest_after`).
+    let piece = std::cell::Cell::new(std::time::Instant::now());
     let keep_going = || {
+        // The NPU refuses work while the app is in the background: the pieces wait for it to come back.
+        crate::background::pause_while_away("stems");
+        if crate::background::player() {
+            let rest = crate::background::rest_after(piece.get().elapsed(), crate::background::heat());
+            std::thread::sleep(rest.min(std::time::Duration::from_secs(2)));
+        }
+        piece.set(std::time::Instant::now());
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
         let phone = cfg!(target_os = "android") && crate::background::playing();
         spleeter::cpu::set_threads(match crate::background::heat() {

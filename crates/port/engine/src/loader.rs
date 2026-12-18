@@ -416,8 +416,23 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
     let spawned = std::thread::Builder::new().name(format!("stems-deck-{}", deck + 1)).spawn(move || {
         // Separating gives way to the sound and the screen; the threads it starts take the same priority.
         crate::background::lower_priority();
-        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let latest = || shared.is_latest(deck, generation);
+        // In the player page nothing on screen or in the words reads the stems: a song skipped in seconds, or
+        // lined up on a very warm phone, is not separated. The DJ view has them at once, as before.
+        if !crate::background::wait_to_settle(deck, "stems", latest)
+            || (crate::background::player() && !crate::background::wait_while_hot(deck, "stems", latest))
+        {
+            return;
+        }
+        // One song at a time; one left while it waited never starts.
+        let _turn = loop {
+            match ONE_AT_A_TIME.try_lock() {
+                Ok(t) => break t,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) if latest() => std::thread::sleep(Duration::from_millis(250)),
+                Err(std::sync::TryLockError::WouldBlock) => return,
+            }
+        };
         if !latest() {
             return;
         }
@@ -695,11 +710,18 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         shared.send(Command::Analysed { deck, track: done.clone() });
     }
     if let (Some(analysis), Some(path)) = (later.as_mut(), path) {
-        // On a very warm phone a song lined up waits a while for its beats as another plays: the heard one keeps the cores.
-        crate::background::wait_while_hot(deck, "beats");
-        if !latest() {
+        // A song skipped in seconds in the player page costs no beats; on a very warm phone a song lined up
+        // waits for them as another plays: the heard one keeps the cores, the DSP grid serves meanwhile.
+        if !crate::background::wait_to_settle(deck, "beats", latest)
+            || !crate::background::wait_while_hot(deck, "beats", latest)
+        {
             return Ok(());
         }
+        // Taken here so a song left while it queued never reads its track; Beat This! goes on under it.
+        let Some(_turn) = crate::background::turn_while(crate::background::Work::Beats, latest) else {
+            crate::note(&format!("beats for deck {deck} dropped while waiting for their turn: the song left"));
+            return Ok(());
+        };
         if let Err(e) = beatthis::refine(analysis, &audio, analysis_hint(base)) {
             crate::note(&format!("no beats from Beat This!: {e}"));
             return Ok(());
