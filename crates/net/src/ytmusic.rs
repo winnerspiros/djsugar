@@ -475,6 +475,14 @@ fn clock(s: &str) -> u32 {
     s.split(':').try_fold(0u32, |all, p| Some(all * 60 + p.trim().parse::<u32>().ok()?)).unwrap_or(0)
 }
 
+/// The artists of a row's second line, without the kind of row, the album and the length it goes on with.
+fn artists(line: &str) -> String {
+    let mut parts = line.split('\u{2022}').map(str::trim).filter(|p| !p.is_empty());
+    let first = parts.next().unwrap_or_default();
+    let kind = matches!(first, "Song" | "Video" | "Single" | "EP" | "Album");
+    if kind { parts.next().unwrap_or_default() } else { first }.to_string()
+}
+
 fn column(item: &Value, n: usize) -> String {
     text(&item["flexColumns"][n]["musicResponsiveListItemFlexColumnRenderer"]["text"])
 }
@@ -505,13 +513,14 @@ fn tracks(page: &Value) -> Vec<Hit> {
         if id.is_empty() || out.iter().any(|h| h.id == id) {
             return true;
         }
-        let artist = column(item, 1);
+        let line = column(item, 1);
         let fixed = text(&item["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]);
         // A search's rows end in the length instead: "Song • Artist • Album • 3:45".
         let seconds = match clock(&fixed) {
-            0 => artist.rsplit(' ').next().map_or(0, clock),
+            0 => line.rsplit(' ').next().map_or(0, clock),
             n => n,
         };
+        let artist = artists(&line);
         out.push(Hit { id, title: column(item, 0), artist, seconds, art: picture(&item["thumbnail"]) });
         true
     });
@@ -615,7 +624,16 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].id.as_str(), found[0].title.as_str(), found[0].seconds), ("a", "Song", 225));
         assert_eq!((found[0].art.as_str(), found[1].seconds), ("large", 125), "a search's row tells its length last");
+        assert_eq!(found[0].artist, "Artist", "the length is no part of the artist");
         assert!(signed_in_page(&page) && !signed_in_page(&json!({"responseContext": {}})));
+    }
+
+    #[test]
+    fn a_rows_artists_leave_out_its_album_and_length() {
+        assert_eq!(artists("DJ.Silence & RICTA \u{2022} 22:22 \u{2022} 2:59"), "DJ.Silence & RICTA");
+        assert_eq!(artists("Song \u{2022} Dua Lipa \u{2022} Future Nostalgia \u{2022} 3:23"), "Dua Lipa");
+        assert_eq!(artists("Beyond, Sin Laurent & LILA"), "Beyond, Sin Laurent & LILA");
+        assert_eq!(artists(""), "");
     }
 
     #[test]

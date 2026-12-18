@@ -1166,7 +1166,9 @@ pub(crate) enum Job {
     Deck(usize, u64),
     /// A sampler sound, whether to play it once loaded, and on which slot.
     Sample(usize, bool, Option<usize>),
-    Scan(Vec<Entry>),
+    /// Tracks a look found, None where they are those already shown; and whether the look is over, or this is
+    /// the list kept from the last one, shown while it walks.
+    Scan(Option<Vec<Entry>>, bool),
     /// A track's genre, found online or not, by its key.
     Genre(String, Option<sugar_net::genre::Genre>),
     Meta(u32, u32, library::Meta),
@@ -2192,19 +2194,24 @@ impl State {
                 }
                 (Job::Named(path, song), _) => self.name(&path, song),
                 (Job::Genre(key, g), _) => self.genre_found(key, g),
-                (Job::Scan(found), _) => {
-                    self.scanned = Some(std::time::Instant::now());
-                    self.scans = self.scans.saturating_sub(1);
-                    self.entries.truncate(SAMPLES.len());
-                    self.lib_rev += 1;
-                    self.found = found.len();
-                    self.entries.extend(found);
-                    // Streamed tracks live outside the music folders, so a scan never finds them.
-                    let kept: Vec<_> = streamed(&self.streamed)
-                        .filter(|t| !self.entries.iter().any(|e| entry_key(e) == entry_key(t)))
-                        .collect();
-                    self.entries.extend(kept);
-                    self.history_from_plays();
+                (Job::Scan(found, done), _) => {
+                    if done {
+                        self.scanned = Some(std::time::Instant::now());
+                        self.scans = self.scans.saturating_sub(1);
+                    }
+                    let listed = found.is_some();
+                    if let Some(found) = found {
+                        self.entries.truncate(SAMPLES.len());
+                        self.lib_rev += 1;
+                        self.found = found.len();
+                        self.entries.extend(found);
+                        // Streamed tracks live outside the music folders, so a scan never finds them.
+                        let kept: Vec<_> = streamed(&self.streamed)
+                            .filter(|t| !self.entries.iter().any(|e| entry_key(e) == entry_key(t)))
+                            .collect();
+                        self.entries.extend(kept);
+                        self.history_from_plays();
+                    }
                     // The rescan said it was looking; say what it found once
                     // the last scan is in.
                     if self.scans == 0 && self.status.as_deref() == Some(LOOKING) {
@@ -2214,16 +2221,20 @@ impl State {
                         });
                     }
                     self.mixes = self.recorded().len();
-                    if std::mem::take(&mut self.scan_again) {
+                    if done && std::mem::take(&mut self.scan_again) {
                         self.scan();
                     }
-                    self.check_health();
-                    self.find_genres();
-                    self.selected = None;
-                    let q = std::mem::take(&mut self.query);
-                    self.search(q);
-                    self.analyze();
+                    // A look that found just what was shown from the last one leaves the list and its pick alone.
+                    if listed {
+                        self.check_health();
+                        self.find_genres();
+                        self.selected = None;
+                        let q = std::mem::take(&mut self.query);
+                        self.search(q);
+                        self.analyze();
+                    }
                 }
+
                 (Job::Meta(generation, i, m), _) => {
                     use std::sync::atomic::Ordering::Relaxed;
                     if generation == self.analysis.load(Relaxed)
@@ -2982,8 +2993,18 @@ impl State {
         }
         self.scans += 1;
         let tx = self.jobs.0.clone();
+        let first = self.scanned.is_none();
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
+            // The last launch's list shows at once; the walk behind it reads only the files that are new.
+            let shown = library::kept_found();
+            if first && !shown.is_empty() {
+                let took = began.elapsed().as_millis();
+                crate::log::note(&format!("{} tracks shown from the last look in {took} ms", shown.len()));
+                let _ = tx.send((Job::Scan(Some(shown.clone()), false), None));
+            }
+            let kept: std::sync::Arc<library::Kept> =
+                std::sync::Arc::new(shown.iter().filter_map(|e| Some((e.path()?.to_path_buf(), e.clone()))).collect());
             // Whatever happens, the scan is answered, so a refresh waiting on it ends.
             // Each place on its own: a card or mount that never answers holds up only itself, not the refresh.
             let (give, got) = std::sync::mpsc::channel();
@@ -2991,11 +3012,12 @@ impl State {
             // reads hang, which is then let go.
             let stop = began + SCAN_WAIT;
             for root in &roots {
-                let (give, root) = (give.clone(), root.clone());
+                let (give, root, kept) = (give.clone(), root.clone(), kept.clone());
                 std::thread::spawn(move || {
                     djsugar_engine::background::lower_priority();
-                    let found =
-                        std::panic::catch_unwind(|| library::scan_until(std::slice::from_ref(&root), Some(stop)));
+                    let found = std::panic::catch_unwind(|| {
+                        library::scan_until(std::slice::from_ref(&root), Some(stop), &kept)
+                    });
                     let _ = give.send((root, found.unwrap_or_default()));
                 });
             }
@@ -3016,7 +3038,10 @@ impl State {
             // One place inside another (a card also under the phone's storage) gives its tracks once.
             found.dedup_by(|a, b| a.source == b.source);
             crate::log::note(&format!("{} tracks found in {} ms", found.len(), began.elapsed().as_millis()));
-            let _ = tx.send((Job::Scan(found), None));
+            // Shown already, the same list is not listed again; a walk cut short is not kept for next time.
+            let whole = left == 0;
+            let changed = !whole || library::keep_found(&shown, &found);
+            let _ = tx.send((Job::Scan(changed.then_some(found), true), None));
         });
         true
     }
