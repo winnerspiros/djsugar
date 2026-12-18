@@ -601,6 +601,8 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
             let fit =
                 if now::fitted((w as f32, h as f32), window).1 { "fitted on its blurred ground" } else { "filling it" };
             format!("the music video covers the screen, {w}x{h} on {:.0}x{:.0}, {fit}", window.w, window.h)
+        } else if s.listen.pinch.is_some_and(|g| g.video) {
+            "the music video leaves full screen under two fingers".into()
         } else if s.listen_film {
             "the music video leaves full screen: no video shows for this song, it comes back with the next".into()
         } else {
