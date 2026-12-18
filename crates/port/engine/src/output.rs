@@ -450,6 +450,15 @@ fn cores_text(mask: u64) -> String {
     }
 }
 
+/// How often the log says the audio thread's cores changed: a phone parks and wakes them every few seconds.
+const CORES_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether the audio thread's standing `now` is said in the log, `said` being what it last said, `since` ago:
+/// at once when its priority, scheduling or hint session changed, its cores alone at most every [`CORES_EVERY`].
+fn standing_news(said: (u64, u64), now: (u64, u64), since: Option<Duration>) -> bool {
+    now.0 != 0 && (now.0 != said.0 || (now.1 != said.1 && since.is_none_or(|d| d >= CORES_EVERY)))
+}
+
 /// A [`crate::background::Standing`] and the hint session's state, packed for an atomic: 0 is none yet.
 fn pack_standing(st: crate::background::Standing, hint: Option<bool>) -> u64 {
     let hint = match hint {
@@ -1115,6 +1124,7 @@ pub(crate) struct Outputs {
     timer: Option<Timer>,
     /// The audio thread's standing and cores as the log last said them.
     said_standing: (u64, u64),
+    said_standing_at: Option<Instant>,
     /// When the log last told of a slow callback: at most one a few seconds, the slowest of them.
     said_slow: Option<Instant>,
     /// The clock device and rate, or why there is no sound.
@@ -1167,6 +1177,7 @@ impl Outputs {
             others: Vec::new(),
             timer: None,
             said_standing: (0, 0),
+            said_standing_at: None,
             said_slow: None,
             main_status: String::new(),
             route_status: Vec::new(),
@@ -1498,14 +1509,14 @@ impl Outputs {
         Some("An audio input stopped; DJ Sugar reopened it.".to_string())
     }
 
-    /// Whether the system refused the audio thread real-time priority.
     /// Says in the log how the audio thread is scheduled, at the start and when that changes, and what the
     /// slowest callback longer than its buffer lately spent its time on.
     fn tell_audio_thread(&mut self) {
         let h = &self.health;
         let standing = (h.standing.load(Ordering::Acquire), h.standing_cores.load(Ordering::Relaxed));
-        if standing.0 != 0 && standing != self.said_standing {
+        if standing_news(self.said_standing, standing, self.said_standing_at.map(|at| at.elapsed())) {
             self.said_standing = standing;
+            self.said_standing_at = Some(Instant::now());
             crate::note(&say_standing(standing.0, standing.1, crate::background::asked()));
         }
         if self.said_slow.is_some_and(|at| at.elapsed() < SLOW_EVERY) {
@@ -2497,6 +2508,17 @@ mod tests {
         record.offer(&slow(40_000));
         assert_eq!(record.take().map(|s| s.took_us), Some(300_000));
         assert_eq!(record.take(), None);
+    }
+
+    #[test]
+    fn the_audio_threads_cores_coming_and_going_do_not_fill_the_log() {
+        let secs = |s| Some(Duration::from_secs(s));
+        assert!(!standing_news((0, 0), (0, 0b1110_0000), None), "nothing read yet");
+        assert!(standing_news((0, 0), (5, 0b1110_0000), None), "the first is said");
+        assert!(!standing_news((5, 0b1110_0000), (5, 0b1110_0000), secs(600)));
+        assert!(!standing_news((5, 0b1110_0000), (5, 0b0010_0000), secs(5)), "a core parked a moment ago");
+        assert!(standing_news((5, 0b1110_0000), (5, 0b0010_0000), secs(60)));
+        assert!(standing_news((5, 0b1110_0000), (7, 0b1110_0000), secs(1)), "its priority is said at once");
     }
 
     #[test]

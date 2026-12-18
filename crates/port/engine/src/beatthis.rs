@@ -1,7 +1,6 @@
-//! Neural beat and downbeat detection with Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; MIT licence), run through the `beat-this` crate on its pure-Rust runtime. The
-//! DSP analysis gives a track its tempo and a first grid within a second or so; this runs after it, finds each beat and downbeat, and fits the grid again through them (see `crate::gridfit`),
-//! so bar 1 lands on a downbeat. Its two model files are downloaded the first time they are needed, as the stem models are; without them the DSP grid stays. On a phone
-//! with the beat model built for its NPU, its 30 s chunks run there and only the mel stays on the CPU.
+//! Neural beat and downbeat detection with Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; MIT licence)
+//! through the `beat-this` crate: it runs after the DSP grid and fits the grid again through its beats, so bar 1
+//! lands on a downbeat. On a phone with the model built for its NPU the 30 s chunks run there, the mel on the CPU.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
