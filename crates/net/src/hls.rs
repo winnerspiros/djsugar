@@ -10,18 +10,26 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(20);
 const WORKERS: usize = 16;
 const TRIES: usize = 4;
+/// How long connecting to a server may take: where another holds the piece too, and where none does. One that
+/// takes seconds to connect to is down from here, and not waited on for the whole answer.
+const REACHING: Duration = Duration::from_millis(800);
+const REACHING_LAST: Duration = Duration::from_secs(3);
 
-fn get(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+/// What `url` holds, or with `first` only whether it is handed out, by a first byte asked of it.
+fn ask(url: &str, headers: &[(&str, &str)], reaching: Duration, first: bool) -> Result<Vec<u8>> {
     let mut req = agent().get(url);
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    // A server that takes seconds to connect to is down from here: not waited on for the whole answer.
-    let timed = req.config().timeout_connect(Some(Duration::from_secs(3))).timeout_global(Some(ANSWER)).build();
+    if first {
+        req = req.header("Range", "bytes=0-0");
+    }
+    let timed = req.config().timeout_connect(Some(reaching)).timeout_global(Some(ANSWER)).build();
     let mut resp = timed.call().map_err(|e| match e {
-        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) | ureq::Error::HostNotFound => {
-            Error::Unreachable
-        }
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed => Error::Unreachable,
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Error::Unreachable,
         e => net(e),
     })?;
     let status = resp.status().as_u16();
@@ -29,6 +37,37 @@ fn get(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
         return Err(Error::Status(status));
     }
     resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(net)
+}
+
+/// [`ask`] of every server the link says holds it, the nearest first: one out of reach is left for the next,
+/// told of once, and asked last by whatever follows.
+fn any(url: &str, headers: &[(&str, &str)], first: bool) -> Result<Vec<u8>> {
+    let others = crate::youtube::elsewhere(url);
+    let links: Vec<&str> = std::iter::once(url).chain(others.iter().map(String::as_str)).collect();
+    reached(links, |link, reaching| ask(link, headers, reaching, first))
+}
+
+/// What the first of `links`' servers within reach answers to `ask`, those out of reach lately asked last.
+fn reached<T>(mut links: Vec<&str>, mut ask: impl FnMut(&str, Duration) -> Result<T>) -> Result<T> {
+    links.sort_by_key(|u| crate::http::unreached(u));
+    for (n, link) in links.iter().enumerate() {
+        let reaching = if n + 1 < links.len() { REACHING } else { REACHING_LAST };
+        match ask(link, reaching) {
+            Err(Error::Unreachable) => {
+                if !crate::http::unreached(link) {
+                    let host = crate::http::host(link);
+                    crate::note(&format!("{host} can't be reached: asked last from now on, the next server first"));
+                }
+                crate::http::note_unreached(link);
+            }
+            other => return other,
+        }
+    }
+    Err(Error::Unreachable)
+}
+
+fn get(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    any(url, headers, false)
 }
 
 fn attribute<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -169,6 +208,12 @@ impl Pieces {
     pub fn read(&self, n: usize) -> Result<Vec<u8>> {
         let headers: Vec<(&str, &str)> = self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         get(&self.links.get(n).ok_or(Error::Parse("no such piece"))?.0, &headers)
+    }
+
+    /// Whether its first piece is handed out by a server that can be reached: an error where not.
+    pub fn opens(&self) -> Result<()> {
+        let headers: Vec<(&str, &str)> = self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        any(&self.links.first().ok_or(Error::Parse("no such piece"))?.0, &headers, true).map(drop)
     }
 }
 
@@ -484,6 +529,29 @@ mod tests {
         let mut out = Vec::new();
         Sound::default().take(&ts, &mut out);
         assert_eq!(out, [0xff, 0xf1, 7, 8, 8]);
+    }
+
+    #[test]
+    fn a_piece_comes_from_the_next_server_when_the_nearest_is_out_of_reach() {
+        let links = vec!["https://rr1---sn-hls-dark.example.com/seg.ts", "https://rr1---sn-hls-lit.example.com/seg.ts"];
+        let mut asked = Vec::new();
+        let mut ask = |link: &str, reaching: Duration| {
+            asked.push((crate::http::host(link).to_owned(), reaching));
+            if link.contains("dark") { Err(Error::Unreachable) } else { Ok(7) }
+        };
+        assert_eq!(reached(links.clone(), &mut ask).unwrap(), 7);
+        // The next piece goes straight to the server that answered.
+        assert_eq!(reached(links.clone(), &mut ask).unwrap(), 7);
+        let hosts: Vec<&str> = asked.iter().map(|a| a.0.as_str()).collect();
+        let (dark, lit) = ("rr1---sn-hls-dark.example.com", "rr1---sn-hls-lit.example.com");
+        assert_eq!(hosts, [dark, lit, lit]);
+        assert_eq!((asked[0].1, asked[1].1), (REACHING, REACHING_LAST), "only the last is waited on long");
+        // Refused is an answer: nobody else is asked.
+        let refused = reached(links, |_, _| Err::<u8, _>(Error::Status(403)));
+        assert!(matches!(refused, Err(Error::Status(403))), "{refused:?}");
+        let gone = vec!["https://rr1---sn-hls-gone.example.com/seg.ts"];
+        let none = reached(gone, |_, _| Err::<u8, _>(Error::Unreachable));
+        assert!(matches!(none, Err(Error::Unreachable)), "{none:?}");
     }
 
     /// `DJSUGAR_HLS=<a playlist link> cargo test -p sugar-net -- reads_a_real_stream --ignored --nocapture`

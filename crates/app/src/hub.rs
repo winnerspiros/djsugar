@@ -1342,7 +1342,9 @@ impl Hub {
                 }
                 None => {
                     let (at, dir) = (std::time::Instant::now(), ask.dir.join("sound"));
-                    let heard = yt.fetch(&id, &dir, &going).map_err(|e| e.to_string()).and_then(|f| {
+                    // Out of the pieces its picture comes in where it can be: no client is asked a second time.
+                    let sound = yt.sound_by_kept_list(&id, &dir, &going).or_else(|_| yt.fetch(&id, &dir, &going));
+                    let heard = sound.map_err(|e| e.to_string()).and_then(|f| {
                         let t = sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}"));
                         let _ = std::fs::remove_dir_all(&dir);
                         t

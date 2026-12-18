@@ -818,7 +818,10 @@ impl YouTube {
             match take(f, c.agent) {
                 Ok(t) => return Ok(won(c, signed, t)),
                 Err(Error::Stopped) => return Err(Error::Stopped),
-                Err(e) => last = e,
+                Err(e) => {
+                    crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
+                    last = e;
+                }
             }
         }
         // Every client refused: back off before asking again.
@@ -832,21 +835,17 @@ impl YouTube {
                 .timeout_global(Some(PIPED_TIMEOUT))
                 .build()
                 .call();
-            match read(resp) {
-                Ok((200, text)) => {
-                    let v: Value = serde_json::from_str(&text).map_err(|_| Error::Parse("Piped"))?;
-                    let f = piped_formats(&v);
-                    if !f.is_empty() {
-                        match take(f, "") {
-                            Ok(t) => return Ok(t),
-                            Err(Error::Stopped) => return Err(Error::Stopped),
-                            Err(e) => last = e,
-                        }
+            // Whatever else Piped's servers answer is no news of the video: YouTube's own word stays the one told.
+            if let Ok((200, text)) = read(resp) {
+                let v: Value = serde_json::from_str(&text).map_err(|_| Error::Parse("Piped"))?;
+                let f = piped_formats(&v);
+                if !f.is_empty() {
+                    match take(f, "") {
+                        Ok(t) => return Ok(t),
+                        Err(Error::Stopped) => return Err(Error::Stopped),
+                        Err(e) => last = e,
                     }
                 }
-                Ok(_) | Err(_) if matches!(last, Error::Refused(_)) => {}
-                Ok((s, _)) => last = Error::Status(s),
-                Err(e) => last = e,
             }
         }
         Err(match last {
@@ -1049,73 +1048,108 @@ impl YouTube {
         }
         let tokens = self.mint(video).ok();
         self.each_source(video, tokens.as_ref(), |formats, ua| {
-            let headers: Vec<(String, String)> =
-                if ua.is_empty() { Vec::new() } else { vec![("User-Agent".into(), ua.into())] };
-            let plain: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let mut last = Error::Refused("No picture stream for this video".into());
-            if let Some(list) = formats.iter().find(|f| f.pieces) {
-                // Its first piece is asked for a byte: pieces refused are passed over for the next client's.
-                let opened = crate::hls::picture_at(&list.url, &plain, lines).and_then(|p| {
-                    match crate::http::length(&p.links[0].0, &plain) {
-                        Err(e @ Error::Status(_)) => Err(e),
-                        _ => Ok(p),
-                    }
-                });
-                match opened {
+            // Held for an advert, its links are tried each second meanwhile: they are often answered sooner.
+            let ready = formats.first().and_then(|f| f.ready);
+            loop {
+                let left = ready.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
+                match self.picture_of(video, lines, &formats, ua, tokens.as_ref(), !left.is_zero()) {
+                    Err(_) if !left.is_zero() => std::thread::sleep(left.min(Duration::from_secs(1))),
                     Ok(p) => {
-                        crate::note(&format!(
-                            "youtube {video}: picture {} lines, streamed in {} pieces",
-                            p.height,
-                            p.links.len()
-                        ));
-                        let until = list_expires(&list.url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
-                        let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until };
-                        self.masters
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(video.into(), link);
-                        return Ok(Picture::Pieces(p));
+                        if !left.is_zero() {
+                            let ms = left.as_millis();
+                            crate::note(&format!("youtube {video}: its picture opened {ms} ms before its advert ends"));
+                        }
+                        return Ok(p);
                     }
-                    Err(e) => {
-                        crate::note(&format!("youtube {video}: no picture by pieces: {e}"));
-                        last = e;
-                    }
+                    Err(e) => return Err(e),
                 }
             }
-            if files_refused(ua) {
-                return Err(Error::Status(403));
-            }
-            let mut v: Vec<Format> = formats.into_iter().filter(|f| f.height > 0 && !f.pieces).collect();
-            v.sort_by_key(|f| (f.height < lines, f.height.abs_diff(lines)));
-            for f in v {
-                let url = match &tokens {
-                    Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
-                        format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
-                    }
-                    _ => f.url.clone(),
-                };
-                let links: Vec<String> = std::iter::once(url.clone()).chain(elsewhere(&url)).collect();
-                let size = match f.size {
-                    Some(n) => Some(n),
-                    None => crate::http::length(&url, &plain).ok().flatten(),
-                };
-                let Some(size) = size.filter(|&n| n > 0) else { continue };
-                let ranged_link = url.contains("googlevideo.com/");
-                let remote = crate::http::Remote { links, headers: headers.clone(), size, kind: f.ext(), ranged_link };
-                // Its first and last bytes are asked for at once: a server may hand out a file's start and then
-                // refuse the rest, so a link that won't give both is passed over now.
-                let ends = [(0, size.min(PROBE) - 1), (size.saturating_sub(PROBE), size - 1)];
-                match ends.iter().try_for_each(|&(from, end)| remote.read(from, end).map(drop)) {
-                    Ok(()) => {
-                        crate::note(&format!("youtube {video}: picture {} lines, streamed", f.height));
-                        return Ok(Picture::File(remote));
-                    }
-                    Err(e @ (Error::Status(403) | Error::Unreachable)) => return Err(e),
-                    Err(e) => last = e,
-                }
-            }
-            Err(last)
         })
+    }
+
+    /// The picture among one client's `formats`: its playlist of pieces before its files. `early` is before an
+    /// advert ahead of it would have ended, when a refusal is not worth a line in the log.
+    fn picture_of(
+        &self,
+        video: &str,
+        lines: u32,
+        formats: &[Format],
+        ua: &'static str,
+        tokens: Option<&PoTokens>,
+        early: bool,
+    ) -> Result<Picture> {
+        let headers: Vec<(String, String)> =
+            if ua.is_empty() { Vec::new() } else { vec![("User-Agent".into(), ua.into())] };
+        let plain: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let mut last = Error::Refused("No picture stream for this video".into());
+        if let Some(list) = formats.iter().find(|f| f.pieces) {
+            // Its first piece is asked for a byte: pieces refused are passed over for the next client's.
+            match crate::hls::picture_at(&list.url, &plain, lines).and_then(|p| p.opens().map(|()| p)) {
+                Ok(p) => {
+                    crate::note(&format!(
+                        "youtube {video}: picture {} lines, streamed in {} pieces",
+                        p.height,
+                        p.links.len()
+                    ));
+                    let until = list_expires(&list.url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
+                    let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until };
+                    self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.into(), link);
+                    return Ok(Picture::Pieces(p));
+                }
+                Err(e) => {
+                    if !early {
+                        crate::note(&format!("youtube {video}: no picture by pieces: {e}"));
+                    }
+                    last = e;
+                }
+            }
+        }
+        if files_refused(ua) {
+            return Err(Error::Status(403));
+        }
+        let mut v: Vec<&Format> = formats.iter().filter(|f| f.height > 0 && !f.pieces).collect();
+        v.sort_by_key(|f| (f.height < lines, f.height.abs_diff(lines)));
+        for f in v {
+            let url = match tokens {
+                Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
+                    format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
+                }
+                _ => f.url.clone(),
+            };
+            let links: Vec<String> = std::iter::once(url.clone()).chain(elsewhere(&url)).collect();
+            let size = match f.size {
+                Some(n) => Some(n),
+                None => crate::http::length(&url, &plain).ok().flatten(),
+            };
+            let Some(size) = size.filter(|&n| n > 0) else { continue };
+            let ranged_link = url.contains("googlevideo.com/");
+            let remote = crate::http::Remote { links, headers: headers.clone(), size, kind: f.ext(), ranged_link };
+            // Its first and last bytes are asked for at once: a server may hand out a file's start and then
+            // refuse the rest, so a link that won't give both is passed over now.
+            let ends = [(0, size.min(PROBE) - 1), (size.saturating_sub(PROBE), size - 1)];
+            match ends.iter().try_for_each(|&(from, end)| remote.read(from, end).map(drop)) {
+                Ok(()) => {
+                    crate::note(&format!("youtube {video}: picture {} lines, streamed", f.height));
+                    return Ok(Picture::File(remote));
+                }
+                Err(e @ (Error::Status(403) | Error::Unreachable)) => return Err(e),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// A video's sound from the playlist its picture was handed out by, while that is kept: nobody is asked,
+    /// and no advert waited out again.
+    pub fn sound_by_kept_list(&self, video: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
+        let link = {
+            let mut lists = self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            lists.retain(|_, l| l.until > Instant::now());
+            lists.get(video).cloned().ok_or(Error::Refused("no playlist kept for this video".into()))?
+        };
+        let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
+        std::fs::create_dir_all(dir).map_err(net)?;
+        crate::hls::fetch(&link.url, headers, &dir.join(video), progress)
     }
 
     /// A video's picture `lines` tall from the playlist kept from an earlier call, while it holds; None where
@@ -1128,13 +1162,7 @@ impl YouTube {
         };
         let at = Instant::now();
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
-        let opened = crate::hls::picture_at(&link.url, headers, lines).and_then(|p| {
-            match crate::http::length(&p.links[0].0, headers) {
-                Err(e @ Error::Status(_)) => Err(e),
-                _ => Ok(p),
-            }
-        });
-        match opened {
+        match crate::hls::picture_at(&link.url, headers, lines).and_then(|p| p.opens().map(|()| p)) {
             Ok(p) => {
                 crate::note(&format!(
                     "youtube {video}: picture {} lines, streamed in {} pieces, from the playlist kept from before \
@@ -1448,22 +1476,27 @@ fn full(f: &[Format]) -> bool {
 
 /// A stream link on the other servers it says hold the file: a link names the nearest first, often one inside
 /// the phone company's network, which not every connection reaches.
-fn elsewhere(url: &str) -> Vec<String> {
+pub(crate) fn elsewhere(url: &str) -> Vec<String> {
     let Some((head, rest)) = url.split_once("://") else { return Vec::new() };
     let Some((host, tail)) = rest.split_once('/') else { return Vec::new() };
     let Some((front, domain)) = host.split_once("---").and_then(|(f, h)| Some((f, h.split_once('.')?.1))) else {
         return Vec::new();
     };
+    // A file's link says these in its query, the link of a piece of a playlist in its path, as `/mn/a,b/`.
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
     let value = |key: &str| {
-        let query = tail.split_once('?').map_or("", |q| q.1);
-        query.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default().to_string()
+        let asked = query.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='));
+        let mut parts = path.split('/');
+        let named = asked.or_else(|| parts.find(|p| *p == key).and_then(|_| parts.next()));
+        named.unwrap_or_default().to_string()
     };
+    let mark = if query.is_empty() { "" } else { "&fallback_count=1" };
     // The numbered front is the one that serves there; the link's own front is only sent back to the first.
     let fronts = [format!("rr{}", value("fvip")), format!("r{}", value("fvip")), front.to_string()];
     let mut out: Vec<String> = Vec::new();
     for node in value("mn").replace("%2C", ",").split(',').skip(1).filter(|n| !n.is_empty()) {
         for front in &fronts {
-            let link = format!("{head}://{front}---{node}.{domain}/{tail}&fallback_count=1");
+            let link = format!("{head}://{front}---{node}.{domain}/{tail}{mark}");
             if !out.contains(&link) {
                 out.push(link);
             }
@@ -1763,6 +1796,19 @@ mod elsewhere_tests {
         );
         assert_eq!(other.len(), 3);
         assert!(super::elsewhere("https://example.com/a?mn=x").is_empty());
+    }
+
+    #[test]
+    fn a_piece_of_a_playlist_is_tried_on_the_other_servers_its_path_names() {
+        let piece = "https://rr2---sn-aaa-5uis.googlevideo.com/videoplayback/id/abc/itag/230/mn/sn-aaa-5uis,sn-bbb/mvi/2/\
+                     fvip/4/sig/xyz/playlist/index.m3u8/sq/3/dur/5.000/file/seg.ts";
+        let other = super::elsewhere(piece);
+        assert_eq!(
+            other,
+            ["rr4", "r4", "rr2"].map(|front| piece.replacen("rr2---sn-aaa-5uis", &format!("{front}---sn-bbb"), 1))
+        );
+        let one = "https://rr2---sn-aaa.googlevideo.com/videoplayback/id/abc/mn/sn-aaa/fvip/4/file/seg.ts";
+        assert!(super::elsewhere(one).is_empty(), "held by one server alone");
     }
 }
 

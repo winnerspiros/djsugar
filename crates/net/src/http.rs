@@ -114,7 +114,7 @@ const REACHING: Duration = Duration::from_millis(800);
 const REACHING_LAST: Duration = Duration::from_millis(2500);
 
 /// The server a link names, for the log: never the link itself, which can carry a signature.
-fn host(url: &str) -> &str {
+pub(crate) fn host(url: &str) -> &str {
     url.split("://").nth(1).unwrap_or(url).split(['/', '?', ':']).next().unwrap_or_default()
 }
 
@@ -128,13 +128,13 @@ fn machine(url: &str) -> &str {
     host.split_once("---").map_or(host, |(_, m)| m)
 }
 
-fn unreached(url: &str) -> bool {
+pub(crate) fn unreached(url: &str) -> bool {
     let mut seen = UNREACHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     seen.retain(|(_, at)| at.elapsed() < UNREACHED_FOR);
     seen.iter().any(|(m, _)| m == machine(url))
 }
 
-fn note_unreached(url: &str) {
+pub(crate) fn note_unreached(url: &str) {
     UNREACHED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
