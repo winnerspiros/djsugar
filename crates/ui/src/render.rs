@@ -1262,7 +1262,7 @@ mod tests {
 
     /// A library page as the phone shows it: bubbles adrift on a ground, rows of tracks with covers and two lines
     /// of words, a bar of glass at the head and one at the foot with buttons on it. Bubble 0 is at `drift`.
-    fn library(p: &mut Painter, (w, h): (f32, f32), drift: f32) {
+    fn library(p: &mut Painter, (w, h): (f32, f32), drift: f32, glass: bool) {
         let title = crate::Style::new(15.0, crate::Weight::Bold, 0xffff_ffff);
         let artist = crate::Style::new(13.0, crate::Weight::Regular, 0xc0ff_ffff);
         p.begin(1.0);
@@ -1284,9 +1284,13 @@ mod tests {
             p.text_in(88.0, y + 28.0, w - 160.0, title, "A song with a fairly long title");
             p.text_in(88.0, y + 50.0, w - 160.0, artist, "Someone who sang it");
         }
-        p.glass(0.0, 0.0, w, 72.0, 0.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+        if glass {
+            p.glass(0.0, 0.0, w, 72.0, 0.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+        }
         p.text(16.0, 44.0, title, "Library");
-        p.glass(0.0, h - 90.0, w, 90.0, 24.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+        if glass {
+            p.glass(0.0, h - 90.0, w, 90.0, 24.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+        }
         for k in 0..5 {
             p.disc(54.0 + k as f32 * 108.0, h - 45.0, 22.0, 0x80ff_ffff, 0x20ff_ffff);
         }
@@ -1309,12 +1313,12 @@ mod tests {
         let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
         let mut p = library_painter();
-        library(&mut p, (w, h), 0.0);
+        library(&mut p, (w, h), 0.0, true);
         r.render(&mut p, 0);
         r.scenes.settle();
         r.work();
         for n in 1..4 {
-            library(&mut p, (w, h), n as f32 * 7.0);
+            library(&mut p, (w, h), n as f32 * 7.0, true);
             r.seen = true;
             r.render(&mut p, 0);
             let copied = pixels(&r);
@@ -1337,47 +1341,50 @@ mod tests {
         let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
         let mut p = library_painter();
-        for n in 0..3 {
-            library(&mut p, (w, h), n as f32);
-            r.render(&mut p, 0);
-            r.scenes.settle();
-        }
-        r.work();
-        let frames = 300;
-        let mut sum = [0.0f64; 7];
-        for n in 0..frames {
-            library(&mut p, (w, h), 3.0 + n as f32 * 0.5);
-            let began = std::time::Instant::now();
-            std::hint::black_box(p.fingerprint(0));
-            sum[0] += began.elapsed().as_secs_f64();
-            let s = r.render(&mut p, 0);
-            for (k, d) in [s.drawn_up, s.drawn[1], s.drawn[2], s.drawn[3], s.sent].iter().enumerate() {
-                sum[k + 1] += d.as_secs_f64();
+        for glass in [true, false] {
+            for n in 0..3 {
+                library(&mut p, (w, h), n as f32, glass);
+                r.render(&mut p, 0);
+                r.scenes.settle();
             }
-            let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+            r.work();
+            let frames = 300;
+            let mut sum = [0.0f64; 7];
+            for n in 0..frames {
+                library(&mut p, (w, h), 3.0 + n as f32 * 0.5, glass);
+                let began = std::time::Instant::now();
+                std::hint::black_box(p.fingerprint(0));
+                sum[0] += began.elapsed().as_secs_f64();
+                let s = r.render(&mut p, 0);
+                for (k, d) in [s.drawn_up, s.drawn[1], s.drawn[2], s.drawn[3], s.sent].iter().enumerate() {
+                    sum[k + 1] += d.as_secs_f64();
+                }
+                let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            let work = r.work();
+            let us = sum.map(|t| t * 1e6 / f64::from(frames));
+            println!(
+                "a library frame {}, {} quads, {} glyphs, {} pictures: {:.0} us fingerprint, {:.0} us drawn up ({:.0} \
+                 copying to the GPU, {:.0} readying glass, {:.0} writing commands), {:.0} us submitted in software",
+                if glass { "with glass" } else { "without glass" },
+                p.quads().len(),
+                p.glyphs().len(),
+                p.pics().len(),
+                us[0],
+                us[1],
+                us[2],
+                us[3],
+                us[4],
+                us[5]
+            );
+            let f = u64::from(work.frames.max(1));
+            println!(
+                "each frame: {} draws, {} passes, {} bytes sent, {} bind groups made",
+                u64::from(work.draws) / f,
+                u64::from(work.passes) / f,
+                work.bytes / f,
+                u64::from(work.bound) / f
+            );
         }
-        let work = r.work();
-        let us = sum.map(|t| t * 1e6 / f64::from(frames));
-        println!(
-            "a library frame, {} quads, {} glyphs, {} pictures: {:.0} us fingerprint, {:.0} us drawn up ({:.0} copying \
-             to the GPU, {:.0} readying glass, {:.0} writing commands), {:.0} us submitted in software",
-            p.quads().len(),
-            p.glyphs().len(),
-            p.pics().len(),
-            us[0],
-            us[1],
-            us[2],
-            us[3],
-            us[4],
-            us[5]
-        );
-        let f = u64::from(work.frames.max(1));
-        println!(
-            "each frame: {} draws, {} passes, {} bytes sent, {} bind groups made",
-            u64::from(work.draws) / f,
-            u64::from(work.passes) / f,
-            work.bytes / f,
-            u64::from(work.bound) / f
-        );
     }
 }
