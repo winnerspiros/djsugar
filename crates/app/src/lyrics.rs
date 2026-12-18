@@ -245,9 +245,7 @@ fn timed(text: Option<&str>) -> bool {
 
 /// The YouTube video a downloaded file is of, from its name.
 pub fn video(path: &std::path::Path) -> Option<&str> {
-    let stem = path.file_stem()?.to_str()?;
-    let made = stem.len() == 11 && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    (made && matches!(path.extension()?.to_str()?, "m4a" | "webm" | "aac")).then_some(stem)
+    sugar_net::youtube::kept_id(path)
 }
 
 /// The sites with plain words only, in the order they are trusted.

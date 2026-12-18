@@ -2,6 +2,7 @@
 //! a small picture first to start at once, a sharper one after, decoded by the device's video hardware where it
 //! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
 
+mod planes;
 pub mod stream;
 pub mod sync;
 
@@ -300,6 +301,8 @@ impl Videos {
             let (tx, rx) = channel();
             let fetch = self.fetch.clone();
             let own = beside.is_some() || s.id.is_some();
+            // A file beside the song is all there is of it: nothing sharper to ask for.
+            let sharp = beside.is_some();
             let how = match (&beside, &s.id) {
                 (Some(f), _) => format!("the file beside it, {}", f.display()),
                 (None, Some(id)) => format!("YouTube {id}, the song's own"),
@@ -313,13 +316,7 @@ impl Videos {
                 };
                 let _ = tx.send(got);
             });
-            self.kept.push(Kept {
-                key: s.key.clone(),
-                own,
-                coming: Some(rx),
-                sharp: own && s.id.is_none(),
-                ..Kept::default()
-            });
+            self.kept.push(Kept { key: s.key.clone(), own, coming: Some(rx), sharp, ..Kept::default() });
             return;
         }
         let Some(now) = songs.first() else { return };
@@ -445,8 +442,7 @@ pub fn dir() -> PathBuf {
 
 /// A song's YouTube ID when its file is named by one, as songs fetched from there are.
 pub fn id_of(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    sugar_net::youtube::valid_id(stem).then(|| stem.to_owned())
+    sugar_net::youtube::kept_id(path).map(str::to_owned)
 }
 
 /// A video lying beside a song's file under the same name: the song's own, shown with it.
@@ -493,12 +489,18 @@ fn wanted(link: &Link, round: u64) -> (bool, f64) {
     (s.quit || s.round != round, s.now())
 }
 
-/// A frame decoded, handed to the screen in the memory of one it gave back.
-fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame)) {
+/// A frame decoded, handed to the screen in the memory of one it gave back; one that could not be filled is not.
+fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame) -> Result<(), String>) -> Result<(), String> {
     let mut f = lock(link).spare.take().unwrap_or_default();
-    fill(&mut f);
-    f.fresh = true;
-    lock(link).frame = Some(f);
+    let filled = fill(&mut f);
+    let mut s = lock(link);
+    if filled.is_ok() {
+        f.fresh = true;
+        s.frame = Some(f);
+    } else {
+        s.spare = Some(f);
+    }
+    filled
 }
 
 /// Whether a decoder whose picture is at `last` (the frame last shown, or where it last sought) must seek to
@@ -509,8 +511,8 @@ fn far(target: f64, last: f64) -> bool {
 }
 
 /// Whether a decoder must seek: as [`far`], but while still catching up from the key frame of its last seek
-/// (for `catching` seconds) only for a jump back or a stall, else each second it falls behind meanwhile would
-/// seek it back to the same key frame, round and round, and no frame ever be shown.
+/// (for `catching` seconds) only for a jump back or a stall, else each frame it shows on the way would
+/// seek it back to the same key frame, round and round, and the picture never move.
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder seeks by it"))]
 fn must_seek(target: f64, last: f64, catching: Option<f64>) -> bool {
     match catching {
@@ -535,6 +537,69 @@ const STALE: f64 = 0.2;
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder shows by it"))]
 fn show_late(since: Option<f64>) -> bool {
     since.is_none_or(|s| s >= STALE)
+}
+
+/// What to do with a frame just decoded.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder goes by it"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Take {
+    /// Behind the song with one shown lately: let go unseen.
+    Drop,
+    /// Behind the song, shown all the same.
+    Late,
+    /// At the song or ahead of it: shown when the song gets there.
+    Due,
+}
+
+/// A decoder's place against the song's: the picture it last had, and when (in seconds on its own clock) it
+/// last sought and last showed a frame.
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder goes by it"))]
+#[derive(Debug)]
+struct Chase {
+    last: f64,
+    sought: Option<f64>,
+    shown: Option<f64>,
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder goes by it"))]
+impl Chase {
+    fn new() -> Self {
+        Self { last: f64::NEG_INFINITY, sought: None, shown: None }
+    }
+
+    /// Whether to seek to `target` now; if so it is taken as done.
+    fn seek(&mut self, target: f64, now: f64) -> bool {
+        let seek = must_seek(target, self.last, self.sought.map(|t| now - t));
+        if seek {
+            self.last = target - 0.001;
+            self.shown = None;
+            self.sought = Some(now);
+        }
+        seek
+    }
+
+    fn frame(&mut self, pts: f64, target: f64, now: f64) -> Take {
+        if pts >= target - LATE {
+            return Take::Due;
+        }
+        if show_late(self.shown.map(|t| now - t)) {
+            return Take::Late;
+        }
+        self.last = self.last.max(pts);
+        Take::Drop
+    }
+
+    /// A frame was let through to the screen (`handed`, when its pixels got there). Only one that had caught
+    /// the song up ends the catching up: a late one shown on the way would have it seek straight back.
+    fn showed(&mut self, pts: f64, take: Take, handed: bool, now: f64) {
+        self.last = pts;
+        if take == Take::Due {
+            self.sought = None;
+        }
+        if handed {
+            self.shown = Some(now);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -659,6 +724,7 @@ mod desk {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use super::planes::Layout;
     use super::{CATCH, JUMP, LATE, Link, hand, lock, wait_for, wanted};
 
     pub fn found() -> bool {
@@ -708,6 +774,7 @@ mod desk {
         }
         let size = (w * h + w * h / 2) as usize;
         let mut raw = vec![0u8; size];
+        let layout = Layout::guessed(w, h, w as usize, h as usize, true);
         lock(link).running = true;
         let mut last = f64::NEG_INFINITY;
         loop {
@@ -753,16 +820,7 @@ mod desk {
                     break;
                 }
                 last = pts;
-                hand(link, |f| {
-                    f.width = w;
-                    f.height = h;
-                    f.luma_stride = w;
-                    f.luma.clear();
-                    f.luma.extend_from_slice(&raw[..(w * h) as usize]);
-                    f.chroma_stride = w;
-                    f.chroma.clear();
-                    f.chroma.extend_from_slice(&raw[(w * h) as usize..]);
-                });
+                hand(link, |f| layout.fill(&raw, f))?;
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -779,14 +837,14 @@ mod droid {
     use std::ptr::NonNull;
     use std::time::Duration;
 
-    use ndk::media::image_reader::{AcquireResult, ImageFormat, ImageReader};
     use ndk::media::media_codec::{
         DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
     };
     use ndk::media::media_format::MediaFormat;
 
+    use super::planes::Layout;
     use super::stream::Reader;
-    use super::{LATE, Link, hand, lock, must_seek, show_late, wait_for, wanted};
+    use super::{Chase, Link, Take, hand, lock, wait_for, wanted};
 
     /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
     struct Extractor(NonNull<ndk_sys::AMediaExtractor>, Held);
@@ -902,22 +960,18 @@ mod droid {
         let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
         let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
         crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
-        let reader = ImageReader::new(w, h, ImageFormat::YUV_420_888, 3).map_err(|e| e.to_string())?;
-        let window = reader.window().map_err(|e| e.to_string())?;
-        codec.configure(&format, Some(&window), MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
+        // Given no surface to draw on: phones' decoders draw frames there packed in ways only their screens
+        // read, and hand them plain, with where their pixels lie, when left to fill buffers of their own.
+        codec.configure(&format, None, MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
         codec.start().map_err(|e| e.to_string())?;
         lock(link).running = true;
-        let mut last = f64::NEG_INFINITY;
+        let mut chase = Chase::new();
         let mut ended = false;
         let mut n = Counts::default();
         let begun = std::time::Instant::now();
         let mut told = false;
-        // When the last seek was made, until a frame after it is shown.
-        let mut sought: Option<std::time::Instant> = None;
-        // When a frame was last handed to the screen.
-        let mut shown: Option<std::time::Instant> = None;
+        let mut laid: Option<Layout> = None;
         let name = file.display().to_string();
-        x.seek(wanted(link, round).1);
         loop {
             let (stop, target) = wanted(link, round);
             if stop {
@@ -925,16 +979,16 @@ mod droid {
             }
             if !told && begun.elapsed() > Duration::from_secs(1) {
                 told = true;
+                let last = chase.last;
                 crate::log::note(&format!("video {name}: after 1 s {n}, at {target:.2} s, picture at {last:.2} s"));
             }
-            // Far from the deck, behind or ahead: back to the key frame before it, and on from there unseen.
-            if must_seek(target, last, sought.map(|t| t.elapsed().as_secs_f64())) {
+            // Far from the deck, behind or ahead: back to the key frame before it, and on from there.
+            if chase.seek(target, begun.elapsed().as_secs_f64()) {
                 x.seek(target);
-                codec.flush().map_err(|e| e.to_string())?;
-                last = target - 0.001;
+                if n.queued > 0 {
+                    codec.flush().map_err(|e| e.to_string())?;
+                }
                 ended = false;
-                shown = None;
-                sought = Some(std::time::Instant::now());
                 n.seeks += 1;
             }
             while !ended {
@@ -965,39 +1019,46 @@ mod droid {
             }
             match codec.dequeue_output_buffer(Duration::from_millis(8)) {
                 Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
+                    let (at, size) = (b.info().offset().max(0) as usize, b.info().size().max(0) as usize);
+                    if size == 0 {
+                        // The end's own empty buffer, or one flushed away.
+                        codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
+                        continue;
+                    }
                     n.decoded += 1;
                     let pts = b.info().presentation_time_us() as f64 / 1e6;
-                    // Behind the deck: dropped unseen, so a seek catches up at once. The frames from the key frame
-                    // sought back to come before where it was asked to go: they leave it where it sought.
-                    let since = shown.map(|t| t.elapsed().as_secs_f64());
-                    let late = pts < wanted(link, round).1 - LATE;
-                    if late {
-                        n.late += 1;
-                    }
-                    if late && !show_late(since) {
-                        last = last.max(pts);
-                        codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
-                        continue;
-                    }
+                    let take = chase.frame(pts, wanted(link, round).1, begun.elapsed().as_secs_f64());
+                    n.late += u32::from(take != Take::Due);
                     // Ahead: held until the song gets there, while still listening for a new file or a jump.
-                    if !late && !wait_for(link, round, pts, last) {
-                        n.unwaited += 1;
+                    let held = take == Take::Due && !wait_for(link, round, pts, chase.last);
+                    n.unwaited += u32::from(held);
+                    if take == Take::Drop || held {
                         codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
                         continue;
                     }
-                    last = pts;
-                    sought = None;
-                    // Drawn into the reader's surface, the frame is taken from there: with the decoder's output on a
-                    // surface its buffer holds no pixels of its own.
-                    codec.release_output_buffer(b, true).map_err(|e| e.to_string())?;
-                    if let Some((w, h)) = copy(link, &reader, &mut n) {
-                        shown = Some(std::time::Instant::now());
-                        if n.handed == 1 {
-                            let ms = begun.elapsed().as_millis();
-                            crate::log::note(&format!(
-                                "video {name}: first frame handed {w}x{h} in {ms} ms, at {pts:.2} s, {n}"
-                            ));
+                    let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
+                    let handed = match laid_out(&b.format(), &codec).and_then(|l| {
+                        if laid != Some(l) {
+                            laid = Some(l);
+                            crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                         }
+                        hand(link, |f| l.fill(raw, f))
+                    }) {
+                        Ok(()) => true,
+                        Err(why) => {
+                            if n.unread == 0 {
+                                crate::log::note(&format!("video {name}: a frame's pixels could not be read: {why}"));
+                            }
+                            n.unread += 1;
+                            false
+                        }
+                    };
+                    codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
+                    chase.showed(pts, take, handed, begun.elapsed().as_secs_f64());
+                    n.handed += u32::from(handed);
+                    if handed && n.handed == 1 {
+                        let ms = begun.elapsed().as_millis();
+                        crate::log::note(&format!("video {name}: first frame handed in {ms} ms, at {pts:.2} s, {n}"));
                     }
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
@@ -1006,16 +1067,46 @@ mod droid {
                 Ok(_) => {}
                 Err(e) => return Err(e.to_string()),
             }
-            if ended && last > 0.0 && wanted(link, round).1 > last + 0.5 {
+            if ended && chase.last > 0.0 && wanted(link, round).1 > chase.last + 0.5 {
                 // Past the end: the last frame stays until the deck jumps back.
                 std::thread::sleep(Duration::from_millis(30));
             }
         }
-        if n.handed == 0 {
-            crate::log::note(&format!("video {name}: closed without a frame, {n}"));
-        }
+        let secs = begun.elapsed().as_secs_f64();
+        let how = if n.handed == 0 { "closed without a frame" } else { "closed" };
+        crate::log::note(&format!("video {name}: {how} after {secs:.1} s, {n}"));
         let _ = codec.stop();
         Ok(())
+    }
+
+    /// The kinds of frame read when a phone does not say where a frame's pixels lie: the two colours in planes
+    /// of their own, or sample by sample in one.
+    const APART: [i32; 2] = [19, 20];
+    const JOINED: [i32; 2] = [21, 39];
+
+    /// Where the pixels lie in a decoded frame: as told with the frame itself, else made out from what the
+    /// decoder says of all its frames, cut to the picture in them.
+    fn laid_out(frame: &MediaFormat, codec: &MediaCodec) -> Result<Layout, String> {
+        if let Some(told) = frame.buffer("image-data") {
+            return Layout::told(told);
+        }
+        let all = codec.output_format();
+        let f = if frame.i32("stride").is_some() { frame } else { &all };
+        let size = |k: &str| f.i32(k).filter(|&v| v > 0).map(|v| v as usize);
+        let (w, h) = (size("width").ok_or("no width told")?, size("height").ok_or("no height told")?);
+        let kind = f.i32("color-format").ok_or("no kind of frame told")?;
+        let joined = JOINED.contains(&kind);
+        if !joined && !APART.contains(&kind) {
+            return Err(format!("frames of kind {kind}, which is not read"));
+        }
+        let whole =
+            Layout::guessed(w as u32, h as u32, size("stride").unwrap_or(w), size("slice-height").unwrap_or(h), joined);
+        Ok(match f.rect("crop") {
+            Some((left, top, right, bottom)) if left >= 0 && top >= 0 && right >= left && bottom >= top => {
+                whole.cut(left as u32, top as u32, (right - left + 1) as u32, (bottom - top + 1) as u32)
+            }
+            _ => whole,
+        })
     }
 
     /// What a decoder did, for the log to pin where frames stop.
@@ -1026,8 +1117,7 @@ mod droid {
         late: u32,
         seeks: u32,
         handed: u32,
-        missed: u32,
-        /// Frames read from the reader whose pixels could not be got at.
+        /// Frames whose pixels could not be got at.
         unread: u32,
         /// Frames let go unshown while held for the song: it jumped, or the file changed.
         unwaited: u32,
@@ -1035,82 +1125,13 @@ mod droid {
 
     impl std::fmt::Display for Counts {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let Self { queued, decoded, late, seeks, handed, missed, unread, unwaited } = self;
+            let Self { queued, decoded, late, seeks, handed, unread, unwaited } = self;
             write!(
                 f,
-                "{queued} in, {decoded} out, {late} late, {seeks} seeks, {handed} handed, {missed} not read, \
-                 {unread} unreadable, {unwaited} let go"
+                "{queued} in, {decoded} out, {late} late, {seeks} seeks, {handed} handed, {unread} unreadable, \
+                 {unwaited} let go"
             )
         }
-    }
-
-    /// The newest decoded frame, copied out for the UI, into last frame's memory when the UI has given it back;
-    /// its size when one was.
-    fn copy(link: &Link, reader: &ImageReader, n: &mut Counts) -> Option<(u32, u32)> {
-        // The decoder draws into the reader on its own time after the buffer is let go: waited for a while.
-        let mut tries = 0;
-        let image = loop {
-            match reader.acquire_latest_image() {
-                Ok(AcquireResult::Image(i)) => break i,
-                why if tries < 50 => {
-                    tries += 1;
-                    if tries == 50 && n.missed == 0 {
-                        crate::log::note(&format!("video: no picture from the decoder's surface: {why:?}"));
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                _ => {
-                    n.missed += 1;
-                    return None;
-                }
-            }
-        };
-        let planes = (|| {
-            let (w, h) = (image.width()?, image.height()?);
-            let luma = (image.plane_data(0)?, image.plane_row_stride(0)?);
-            let chroma =
-                (image.plane_data(1)?, image.plane_data(2)?, image.plane_pixel_stride(1)?, image.plane_row_stride(1)?);
-            Ok::<_, ndk::media_error::MediaError>((w as u32, h as u32, luma, chroma))
-        })();
-        let (w, h, (luma, stride), (u, v, step, row)) = match planes {
-            Ok(p) => p,
-            Err(why) => {
-                if n.unread == 0 {
-                    crate::log::note(&format!("video: a frame's pixels could not be read: {why:?}"));
-                }
-                n.unread += 1;
-                return None;
-            }
-        };
-        n.handed += 1;
-        hand(link, |f| {
-            f.width = w;
-            f.height = h;
-            f.luma_stride = stride as u32;
-            f.luma.clear();
-            f.luma.extend_from_slice(luma);
-            // The two colour planes: side by side already in most phones' frames, else laid side by side here.
-            let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
-            f.chroma.clear();
-            if step == 2 && v.as_ptr() as usize == u.as_ptr() as usize + 1 {
-                f.chroma_stride = row as u32;
-                f.chroma.extend_from_slice(u);
-                // The last row may stop short of its stride; written whole, it reads from inside the buffer.
-                f.chroma.resize((row as usize * (ch - 1) + cw * 2).max(f.chroma.len()), 128);
-            } else {
-                f.chroma_stride = (cw * 2) as u32;
-                f.chroma.reserve(cw * 2 * ch);
-                let step = step.max(1) as usize;
-                for y in 0..ch {
-                    for x in 0..cw {
-                        let i = y * row as usize + x * step;
-                        f.chroma.push(u.get(i).copied().unwrap_or(128));
-                        f.chroma.push(v.get(i).copied().unwrap_or(128));
-                    }
-                }
-            }
-        });
-        Some((w, h))
     }
 }
 
@@ -1150,6 +1171,53 @@ mod tests {
         assert!(must_seek(sought + STALL + 1.0, last, Some(STALL + 1.0)), "a stall is sought over");
         assert!(must_seek(sought - JUMP - 0.1, last, Some(0.5)), "a jump back is sought at once");
         assert!(must_seek(sought + CATCH + 0.1, last, None), "a song far ahead of a shown frame is sought");
+    }
+
+    /// A phone's decoder opened ten seconds into a song, as its log had it: the video's key frames five seconds
+    /// apart, frames decoded far faster than the song plays, each given `handed` to the screen or not. How often
+    /// it sought, and the frames it showed with where the song then was.
+    fn chased(handed: bool) -> (u32, Vec<(f64, f64)>) {
+        let song = |now: f64| 9.88 + now;
+        let mut chase = Chase::new();
+        let (mut now, mut seeks, mut pts, mut shown) = (0.0, 0, 0.0, Vec::new());
+        for _ in 0..900 {
+            if chase.seek(song(now), now) {
+                seeks += 1;
+                pts = (song(now) / 5.0).floor() * 5.0;
+            }
+            now += 0.003;
+            let take = chase.frame(pts, song(now), now);
+            if take != Take::Drop {
+                // One ahead of the song is held until the song is there.
+                now = now.max(pts - 9.88);
+                chase.showed(pts, take, handed, now);
+                shown.push((pts, song(now)));
+            }
+            pts += 1.0 / 30.0;
+        }
+        (seeks, shown)
+    }
+
+    /// The decoder seeks once to the key frame before the song, shows frames on its way up to it, and from
+    /// then on each frame as the song reaches it. Clearing the catch-up on a late frame shown had it seek back
+    /// to the same key frame with every frame, 104 times a second, the picture never moving.
+    #[test]
+    fn a_decoder_opened_mid_song_seeks_once_and_catches_up() {
+        let (seeks, shown) = chased(true);
+        assert_eq!(seeks, 1, "sought {seeks} times");
+        assert_eq!(shown[0].0, 5.0, "the key frame is shown at once");
+        let on_time = shown.iter().filter(|(pts, song)| (pts - song).abs() < 0.05).count();
+        assert!(on_time > 500, "only {on_time} of {} frames shown with the song", shown.len());
+        let (pts, song) = shown[shown.len() - 1];
+        assert!((pts - song).abs() < 0.05, "ends {:.2} s off the song", pts - song);
+    }
+
+    /// With every frame refused on its way to the screen the decoder still seeks once, not once a frame.
+    #[test]
+    fn frames_that_cannot_be_read_do_not_set_it_seeking() {
+        let (seeks, shown) = chased(false);
+        assert_eq!(seeks, 1, "sought {seeks} times");
+        assert!(shown.len() > 500);
     }
 
     /// A decoder whose frames all come out slightly behind the song, as a phone's does catching up on a stream,

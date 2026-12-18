@@ -1388,8 +1388,11 @@ impl Hub {
                             let _ = std::fs::write(to, bytes);
                         }
                     }
-                    // Asked once a track; a failed ask is made again the next time it is got.
-                    if let Some(Ok(answer)) = marked.map(std::thread::JoinHandle::join) {
+                    // Asked once a track; a failed ask is made again the next time it is got. Not kept for a
+                    // song that came from another service instead: the video's marks are not in its sound.
+                    if let Some(Ok(answer)) = marked.map(std::thread::JoinHandle::join)
+                        && crate::lyrics::video(&path) == Some(id.as_str())
+                    {
                         crate::skips::keep(&path, &id, answer);
                     }
                 };

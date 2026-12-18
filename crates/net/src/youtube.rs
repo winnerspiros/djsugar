@@ -1152,6 +1152,20 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// What the other services put before a track's own name in the name of its kept file, and those of them that
+/// are followed by its number alone.
+const MARKED: [&str; 8] = ["am-", "bc-", "ht-", "ia-", "ig-", "mc-", "panik-", "vk-"];
+const NUMBERED: [&str; 3] = ["au", "sc", "tidal"];
+
+/// The video whose sound the kept file at `path` is, by its name. Another service's file is none, though its
+/// name be as long as a video's: "am-20500182.m4a" is Audiomack's, and asked of YouTube finds nothing.
+pub fn kept_id(path: &std::path::Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    let numbered = |mark: &&str| stem.strip_prefix(*mark).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    let other = MARKED.iter().any(|m| stem.starts_with(m)) || NUMBERED.iter().any(numbered);
+    (valid_id(stem) && !other && matches!(path.extension()?.to_str()?, "m4a" | "webm" | "aac")).then_some(stem)
+}
+
 /// Why YouTube turned a player request down as a bot check, if it did.
 pub fn bot_check(status: u16, v: &Value, raw: &str) -> Option<String> {
     if status == 429 {
@@ -1790,6 +1804,19 @@ mod tests {
         assert_eq!(yt.context(&PLAYER_CLIENTS[1])["client"]["osName"], "visionOS");
         assert_eq!(yt.context(&PLAYER_CLIENTS[0])["client"]["osName"], "Tizen");
         assert!(!valid_id("abc") && valid_id("dQw4w9WgXcQ"));
+    }
+
+    /// Only YouTube's own kept files name a video: other services' names of the same length do not.
+    #[test]
+    fn a_kept_file_of_another_service_names_no_video() {
+        let id = |name: &str| kept_id(std::path::Path::new(name));
+        assert_eq!(id("/cache/dQw4w9WgXcQ.webm"), Some("dQw4w9WgXcQ"));
+        assert_eq!(id("/cache/scout_AbC-9.m4a"), Some("scout_AbC-9"), "a video's name may begin as a mark does");
+        for other in ["am-20500182.m4a", "sc123456789.m4a", "tidal123456.m4a", "au123456789.m4a", "mc-dj-mix01.m4a"] {
+            assert_eq!(id(other), None, "{other}");
+        }
+        assert_eq!(id("dQw4w9WgXcQ.mp3"), None);
+        assert_eq!(id("a song.m4a"), None);
     }
 
     #[test]
