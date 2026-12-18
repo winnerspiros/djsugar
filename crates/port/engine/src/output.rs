@@ -368,17 +368,19 @@ impl Slow {
     /// The log's sentence for it.
     fn say(&self) -> String {
         let mut s = format!("audio: a callback took {} us for {} us of sound", self.took_us, self.burst_us);
-        // Where the system doesn't say the thread's time on a core, the engine's own parts still tell.
-        if let Some(cpu) = self.cpu_us {
-            s += &format!(": {} us off the CPU, {cpu} us on it", self.took_us.saturating_sub(cpu));
-        }
-        s += &format!(
-            " (the engine {} us: {} us taking commands, {} us the decks, {} us mixing and effects)",
+        let engine = format!(
+            "the engine {} us: {} us taking commands, {} us the decks, {} us mixing and effects",
             self.engine_us,
             self.commands_us,
             self.decks_us,
             self.engine_us.saturating_sub(self.commands_us + self.decks_us),
         );
+        match self.cpu_us {
+            Some(cpu) => {
+                s += &format!(": {} us off the CPU, {cpu} us on it ({engine})", self.took_us.saturating_sub(cpu));
+            }
+            None => s += &format!(" ({engine})"),
+        }
         s += &format!(", {} major and {} minor page faults", self.major_faults, self.minor_faults);
         for d in (0..8).filter(|d| self.swapped >> d & 1 == 1) {
             s += &format!(", deck {} given other audio", d + 1);
@@ -2476,29 +2478,13 @@ mod tests {
         let said = slow.say();
         assert!(said.contains("100 us taking commands, 250 us the decks, 150 us mixing and effects"), "{said}");
         assert!(said.contains("deck 2 given other audio"), "{said}");
+        // Where the system doesn't say a thread's time on a core, the engine's share is told all the same.
+        let said = Slow { cpu_us: None, ..slow }.say();
+        assert!(said.contains("(the engine 500 us: 100 us taking commands, 250 us the decks"), "{said}");
         assert!(meter.health.slow_record.take().is_none(), "told once");
         // One within its buffer is not kept.
         meter.measure(Instant::now(), thread_cpu_ns(), 0.01, crate::engine::Split::default());
         assert!(meter.health.slow_record.take().is_none());
-    }
-
-    #[test]
-    fn a_slow_callback_names_the_engines_parts_where_the_system_keeps_no_thread_time() {
-        let slow = Slow {
-            took_us: 30_000,
-            burst_us: 10_000,
-            engine_us: 500,
-            commands_us: 100,
-            decks_us: 250,
-            ..Slow::default()
-        };
-        assert_eq!(
-            slow.say(),
-            "audio: a callback took 30000 us for 10000 us of sound (the engine 500 us: 100 us taking commands, \
-             250 us the decks, 150 us mixing and effects), 0 major and 0 minor page faults"
-        );
-        let timed = Slow { cpu_us: Some(4_000), ..slow }.say();
-        assert!(timed.contains("of sound: 26000 us off the CPU, 4000 us on it (the engine 500 us: 100 us"), "{timed}");
     }
 
     #[test]

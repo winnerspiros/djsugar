@@ -358,13 +358,14 @@ jobs:
       run: ${{ steps.wait.outputs.run }}
       missing: ${{ steps.wait.outputs.missing }}
     steps:
-      # A Mac job GitHub never started is run again up to three times, then let pass with a warning;
-      # a Mac job that ran and failed fails this one.
+      # A Mac job GitHub never started, or dropped for another push's run, is run again up to three times, then
+      # let pass with a warning; a Mac job that ran and failed fails this one. A newer push's run is left alone.
       - id: wait
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           run=""
           for _ in $(seq 60); do
@@ -389,12 +390,16 @@ jobs:
             for job in $(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
               -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id):\(.name)"'); do
               notes=$(gh api "repos/$REPO/check-runs/${job%%:*}/annotations" -q '.[].message' || true)
-              if grep -q "not acquired by Runner" <<< "$notes"; then missing="$missing ${job#*:}"
+              if grep -q "not acquired by Runner\|higher priority waiting request" <<< "$notes"; then
+                missing="$missing ${job#*:}"
               else failed="$failed ${job#*:}"
               fi
             done
             [ -z "$failed" ] || { echo "::error::Apple jobs that ran and failed:$failed"; exit 1; }
             [ -n "$missing" ] && [ $attempt -lt 4 ] || break
+            newest=$(gh api "repos/$REPO/actions/workflows/apple.yml/runs?branch=$BRANCH&per_page=1" \
+              -q '.workflow_runs[0].id // empty')
+            [ "$newest" = "$run" ] || { echo "A newer push has its own Apple run; this one is not run again."; break; }
             echo "Attempt $attempt: no Mac for$missing, running again."
             gh run rerun "$run" --failed -R "$REPO"
           done
