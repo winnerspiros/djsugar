@@ -53,7 +53,9 @@ fn detect(audio: &Audio) -> Result<(Vec<f64>, Vec<f64>), String> {
     // Loaded once; one track at a time.
     type Model = <RtenRuntime as Runtime>::Model;
     static TRACKER: Mutex<Option<BeatThis<Model>>> = Mutex::new(None);
+    let asked = std::time::Instant::now();
     let _turn = crate::background::turn(crate::background::Work::Beats);
+    let began = std::time::Instant::now();
     let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
     if tracker.is_none() {
         let loaded = model_or_fetch(MEL, &MODELS).and_then(|mel| {
@@ -80,6 +82,13 @@ fn detect(audio: &Audio) -> Result<(Vec<f64>, Vec<f64>), String> {
         stream.push(&mono).map_err(|e| e.to_string())?;
     }
     let found = stream.finish().map_err(|e| e.to_string())?;
+    // It shares rten's one thread with Whisper on a phone: the log says how long each held it.
+    crate::note(&format!(
+        "beats: {:.0} s of track found by Beat This! in {} ms, after {} ms waiting for its turn",
+        audio.duration(),
+        began.elapsed().as_millis(),
+        (began - asked).as_millis()
+    ));
     let secs = |v: Vec<f32>| v.into_iter().map(f64::from).collect();
     Ok((secs(found.beats), secs(found.downbeats)))
 }

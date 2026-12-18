@@ -32,7 +32,8 @@ pub struct Placed {
 }
 
 pub struct Aligner {
-    encoder: Encoder,
+    /// None where the NPU runs the networks: their weights, most of the file, are then never read.
+    encoder: Option<Encoder>,
     decoder: Decoder,
     tokens: Tokenizer,
     kernel: Kernel,
@@ -42,8 +43,6 @@ pub struct Aligner {
     step: f64,
     #[cfg(target_os = "android")]
     npu: Option<crate::npu::Npu>,
-    /// Why the NPU last gave a piece back to the CPU.
-    npu_fault: std::sync::Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for Aligner {
@@ -53,12 +52,13 @@ impl std::fmt::Debug for Aligner {
 }
 
 impl Aligner {
-    /// Load from a file [`crate::pack`] wrote, on `threads`.
-    pub fn load(path: &Path, threads: usize) -> Result<Self, String> {
+    /// Load from a file [`crate::pack`] wrote, on `threads`. Without `cpu`, the networks' weights are left in the
+    /// file, as only [`Self::use_npu`] can then run it: on a phone they were 5 s of reading and most of a gigabyte.
+    pub fn load(path: &Path, threads: usize, cpu: bool) -> Result<Self, String> {
         let pool = crate::pool(threads, "align")?;
         let kernel = Kernel::default();
         let crate::Parts { config, cfg, tokens, encoder, decoder } =
-            pool.install(|| crate::load_parts(path, &kernel))?;
+            pool.install(|| crate::load_parts(path, &kernel, cpu))?;
         let top: serde_json::Value = serde_json::from_slice(&config).map_err(|e| e.to_string())?;
         let stamp = top["timestamp_token_id"].as_u64().ok_or("config lacks timestamp_token_id")? as u32;
         let step = top["timestamp_segment_time"].as_f64().unwrap_or(80.0) / 1000.0;
@@ -73,7 +73,6 @@ impl Aligner {
             step,
             #[cfg(target_os = "android")]
             npu: None,
-            npu_fault: std::sync::Mutex::new(None),
         })
     }
 
@@ -92,59 +91,48 @@ impl Aligner {
         false
     }
 
-    /// Why the NPU last handed a piece to the CPU, once.
-    pub fn npu_fault(&self) -> Option<String> {
-        self.npu_fault.lock().ok()?.take()
-    }
-
-    /// The encoder's rows for a piece, on the NPU where there is one and it takes it.
-    fn encode(&self, mel: &[f32], frames: usize) -> Vec<f32> {
+    /// The encoder's rows for a piece, on the NPU where there is one. A piece it refuses is not run on the CPU:
+    /// there it took minutes a song, so the words go to Whisper instead.
+    fn encode(&self, mel: &[f32], frames: usize) -> Result<Vec<f32>, String> {
         #[cfg(target_os = "android")]
         if let Some(n) = &self.npu {
-            match n.encode(mel, self.encoder.cfg.mels, frames, self.encoder.cfg.tokens(frames)) {
-                Ok(rows) => return rows,
-                Err(e) => self.fault(e),
-            }
+            let c = &self.decoder.cfg;
+            return n.encode(mel, c.mels, frames, c.tokens(frames));
         }
-        self.encoder.forward(&self.kernel, mel, frames)
+        let encoder = self.encoder.as_ref().ok_or("the aligner was loaded for an NPU")?;
+        Ok(encoder.forward(&self.kernel, mel, frames))
     }
 
     /// The text model's normed rows at `slots`.
-    fn text(&self, x: Vec<f32>, slots: &[usize]) -> Vec<f32> {
+    fn text(&self, x: Vec<f32>, slots: &[usize]) -> Result<Vec<f32>, String> {
         let h = self.decoder.cfg.hidden;
         #[cfg(target_os = "android")]
         if let Some(n) = &self.npu {
-            match n.text(&x) {
-                Ok(all) => return slots.iter().flat_map(|&r| all[r * h..][..h].iter().copied()).collect(),
-                Err(e) => self.fault(e),
-            }
+            let all = n.text(&x)?;
+            return Ok(slots.iter().flat_map(|&r| all[r * h..][..h].iter().copied()).collect());
+        }
+        if self.encoder.is_none() {
+            return Err("the aligner was loaded for an NPU".into());
         }
         let _ = h;
-        self.decoder.forward(&self.kernel, x, &mut self.decoder.single_pass(), slots)
-    }
-
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    fn fault(&self, e: String) {
-        if let Ok(mut f) = self.npu_fault.lock() {
-            *f = Some(e);
-        }
+        Ok(self.decoder.forward(&self.kernel, x, &mut self.decoder.single_pass(), slots))
     }
 
     pub fn bytes(&self) -> usize {
-        self.encoder.bytes() + self.decoder.bytes()
+        self.encoder.as_ref().map_or(0, Encoder::bytes) + self.decoder.bytes()
     }
 
     /// Place `words` (as [`words`] splits text) in 16 kHz mono `sound`.
-    /// Sound longer than the classes reach (400 s) is not placed.
-    pub fn align(&self, sound: &[f32], words: &[String]) -> Vec<Placed> {
+    /// Sound longer than the classes reach (400 s) is not placed. Err where the NPU refused the piece.
+    pub fn align(&self, sound: &[f32], words: &[String]) -> Result<Vec<Placed>, String> {
         if words.is_empty() || sound.len() < crate::features::HOP {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         self.pool.install(|| {
             let k = &self.kernel;
             let d = &self.decoder;
             let frames = Mel::frames(sound.len());
-            let audio = self.encode(&self.mel.picture(sound), frames);
+            let audio = self.encode(&self.mel.picture(sound), frames)?;
             let c = &d.cfg;
             let mut ids = vec![c.audio_start];
             let mut x = Vec::new();
@@ -160,14 +148,14 @@ impl Aligner {
             // Only the timestamp slots are scored.
             let slots: Vec<usize> =
                 ids.iter().enumerate().filter(|&(_, &t)| t == self.stamp).map(|(i, _)| before + i).collect();
-            let picked = self.text(x, &slots);
+            let picked = self.text(x, &slots)?;
             let scores = d.logits(k, &picked);
             let classes = scores.len() / slots.len().max(1);
             // Repaired in whole milliseconds, as the reference does.
             let ms = (self.step * 1000.0).round() as i64;
             let raw: Vec<i64> = scores.chunks_exact(classes).map(|s| crate::argmax(s) as i64 * ms).collect();
             let fixed = repair(&raw);
-            words
+            Ok(words
                 .iter()
                 .enumerate()
                 .map(|(i, w)| Placed {
@@ -175,7 +163,7 @@ impl Aligner {
                     start: fixed[2 * i] as f64 / 1000.0,
                     end: fixed[2 * i + 1] as f64 / 1000.0,
                 })
-                .collect()
+                .collect())
         })
     }
 }
@@ -372,6 +360,26 @@ fn repair(t: &[i64]) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run with `QASR_ALIGNER` naming a packed aligner, as `~/qasr/models/packed/qwen3-forced-aligner-0.6b.bin`.
+    #[test]
+    #[ignore = "a model file of one's own"]
+    fn loads_for_an_npu_without_the_networks() {
+        let Some(path) = std::env::var_os("QASR_ALIGNER").map(std::path::PathBuf::from) else { return };
+        let t = std::time::Instant::now();
+        let light = Aligner::load(&path, 1, false).unwrap();
+        let (light_ms, light_mb) = (t.elapsed().as_millis(), light.bytes() >> 20);
+        assert!(light.align(&vec![0.1; 32_000], &["la".to_owned()]).is_err(), "never run on the CPU");
+        drop(light);
+        let t = std::time::Instant::now();
+        let full = Aligner::load(&path, 1, true).unwrap();
+        println!(
+            "for an NPU {light_ms} ms, {light_mb} MB; whole {} ms, {} MB",
+            t.elapsed().as_millis(),
+            full.bytes() >> 20
+        );
+        assert!(light_mb * 4 < full.bytes() >> 20);
+    }
 
     #[test]
     fn splits_like_the_reference() {

@@ -47,7 +47,10 @@ pub fn lower_priority() {
     // On a phone the cores are few and their clocks sink with heat: such work is let run only when the audio and
     // the screen leave a core free.
     #[cfg(target_os = "android")]
-    nice(19);
+    {
+        nice(19);
+        keep_to(BACKGROUND_CORES.load(Ordering::Relaxed));
+    }
     #[cfg(windows)]
     // SAFETY: as above.
     unsafe {
@@ -79,10 +82,28 @@ pub fn raise_priority() {
     }
 }
 
-/// The cores faster than the slowest kind, as a bit set (0 for none known): [`raise_priority`] keeps the audio
-/// thread to them. Read once off the audio thread by [`find_audio_cores`], since reading allocates.
+/// The cores [`raise_priority`] keeps the audio thread to, and those [`lower_priority`] keeps background work to,
+/// as bit sets (0 for none known). Read once off the audio thread by [`find_audio_cores`], since reading allocates.
 #[cfg(target_os = "android")]
 static AUDIO_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "android")]
+static BACKGROUND_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// From each core's top speed, the cores for the audio and those for background work, as bit sets: the audio
+/// takes the faster half of the cores faster than the slowest kind, background work the rest. Sharing cores, a
+/// model loading or running beside the audio held its thread off the core for up to 110 ms.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn split_cores(speeds: &[u64]) -> (u64, u64) {
+    let slowest = speeds.iter().copied().min().unwrap_or(0);
+    let mut fast: Vec<usize> = (0..speeds.len().min(64)).filter(|&c| speeds[c] > slowest).collect();
+    if fast.is_empty() {
+        return (0, 0);
+    }
+    fast.sort_by_key(|&c| (std::cmp::Reverse(speeds[c]), std::cmp::Reverse(c)));
+    let audio = fast[..fast.len().div_ceil(2)].iter().fold(0u64, |m, &c| m | 1 << c);
+    let all = (0..speeds.len().min(64)).fold(0u64, |m, c| m | 1 << c);
+    (audio, all & !audio)
+}
 
 /// Finds the cores [`raise_priority`] keeps the audio thread to; call before the stream starts.
 pub fn find_audio_cores() {
@@ -94,16 +115,21 @@ pub fn find_audio_cores() {
                 .and_then(|s| s.trim().parse::<u64>().ok())
         };
         let speeds: Vec<u64> = (0..64).map_while(max).collect();
-        let slowest = speeds.iter().copied().min().unwrap_or(0);
-        let mask = speeds.iter().enumerate().filter(|(_, s)| **s > slowest).fold(0u64, |m, (c, _)| m | 1 << c);
-        AUDIO_CORES.store(mask, Ordering::Relaxed);
+        let (audio, background) = split_cores(&speeds);
+        AUDIO_CORES.store(audio, Ordering::Relaxed);
+        BACKGROUND_CORES.store(background, Ordering::Relaxed);
     }
 }
 
 /// Moved onto a small core as a deck starts, the audio thread ran out its buffer there: it stays off them.
 #[cfg(target_os = "android")]
 fn keep_off_small_cores() {
-    let mask = AUDIO_CORES.load(Ordering::Relaxed);
+    keep_to(AUDIO_CORES.load(Ordering::Relaxed));
+}
+
+/// Keeps the calling thread to the cores in `mask`, where any are known.
+#[cfg(target_os = "android")]
+fn keep_to(mask: u64) {
     if mask == 0 {
         return;
     }
@@ -318,6 +344,17 @@ mod tests {
         turns.give();
         waiting.into_iter().for_each(|t| t.join().unwrap());
         assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Words, Work::Stems]);
+    }
+
+    #[test]
+    fn the_audio_and_background_work_keep_to_their_own_cores() {
+        // Three small cores, four middle ones and one fast one, as on a Snapdragon 8 Gen 2.
+        let speeds = [2016, 2016, 2016, 2803, 2803, 2803, 2803, 3360];
+        let (audio, background) = split_cores(&speeds);
+        assert_eq!(audio, 0b1110_0000);
+        assert_eq!(background, 0b0001_1111);
+        assert_eq!(split_cores(&[1000; 4]), (0, 0));
+        assert_eq!(split_cores(&[]), (0, 0));
     }
 
     #[test]

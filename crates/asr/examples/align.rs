@@ -17,10 +17,10 @@ fn main() {
         .map(|w| aligner::romanize(w))
         .collect();
     let t = Instant::now();
-    let al = Aligner::load(a[1].as_ref(), 1).expect("aligner");
+    let al = Aligner::load(a[1].as_ref(), 1, true).expect("aligner");
     println!("loaded in {:.1}s, {al:?}, {} MB, {}", t.elapsed().as_secs_f32(), al.bytes() >> 20, memory());
     let t = Instant::now();
-    let placed = al.align(&sound, &words);
+    let placed = al.align(&sound, &words).expect("placed");
     println!(
         "placed {} words in {:.2}s of {:.1}s sound, {}",
         placed.len(),

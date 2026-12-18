@@ -574,7 +574,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn load(k: &Kernel, src: &mut Source, cfg: &Config) -> Result<Self, String> {
+    /// Without `layers`, only the embedding table, the head and the last norm: where an NPU runs the layers.
+    pub fn load(k: &Kernel, src: &mut Source, cfg: &Config, layers: bool) -> Result<Self, String> {
         let p = "thinker.model";
         // The head is tiled for products. The embedding table, which a tied head shares, is read a row at a time
         // from a packed file; from a checkpoint, a tied one is kept in rows as well as tiled (and packed once).
@@ -594,7 +595,7 @@ impl Decoder {
         // The aligner reads everything in one pass, many rows a product: its layers suit the GPU. The recognizer
         // writes a word at a time, one row a product, which the CPU's kernels do with no round trip.
         let ready = |l: Linear| if cfg.classes > 0 { l.on_gpu(k) } else { l.ready(k, false) };
-        let layers = (0..cfg.layers)
+        let layers = (0..if layers { cfg.layers } else { 0 })
             .map(|i| {
                 let l = format!("{p}.layers.{i}");
                 Ok(DecoderLayer {

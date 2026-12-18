@@ -39,19 +39,20 @@ pub(crate) struct Parts {
     pub config: Vec<u8>,
     pub cfg: Config,
     pub tokens: Tokenizer,
-    pub encoder: Encoder,
+    pub encoder: Option<Encoder>,
     pub decoder: Decoder,
 }
 
-/// A model from `path`, a file [`pack`] wrote.
-pub(crate) fn load_parts(path: &Path, kernel: &Kernel) -> Result<Parts, String> {
+/// A model from `path`, a file [`pack`] wrote; without `layers`, only what is read around the networks (the
+/// tokenizer, the embedding table and the head), as where an NPU runs the networks themselves.
+pub(crate) fn load_parts(path: &Path, kernel: &Kernel, layers: bool) -> Result<Parts, String> {
     let mut src = Source::packed(path)?;
     let config = src.file("config.json")?;
     let cfg = Config::parse(&config)?;
     let tokens =
         Tokenizer::from_files(&src.file("vocab.json")?, &src.file("merges.txt")?, &src.file("tokenizer_config.json")?)?;
-    let encoder = Encoder::load(kernel, &mut src, &cfg)?;
-    let decoder = Decoder::load(kernel, &mut src, &cfg)?;
+    let encoder = if layers { Some(Encoder::load(kernel, &mut src, &cfg)?) } else { None };
+    let decoder = Decoder::load(kernel, &mut src, &cfg, layers)?;
     Ok(Parts { config, cfg, tokens, encoder, decoder })
 }
 
@@ -66,7 +67,7 @@ pub fn pack(dir: &Path, to: &Path, bits: weights::Bits) -> Result<(), String> {
         src.file(f)?;
     }
     Encoder::load(&kernel, &mut src, &cfg)?;
-    Decoder::load(&kernel, &mut src, &cfg)?;
+    Decoder::load(&kernel, &mut src, &cfg, true)?;
     src.finish()?;
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
