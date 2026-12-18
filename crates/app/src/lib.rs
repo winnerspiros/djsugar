@@ -114,6 +114,9 @@ impl Ui {
         // The YouTube player script takes seconds to load; have it ready before the first download.
         std::thread::spawn(|| sugar_net::cipher::load().ok());
         stage("state ready");
+        // The phone's window comes a good while after this: the sound's device is taken meanwhile, not in a frame.
+        #[cfg(target_os = "android")]
+        state.wake_early();
         Self {
             painter: Painter::new(Fonts::new(FONT).with_spare(spare_font)),
             state,

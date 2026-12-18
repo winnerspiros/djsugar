@@ -411,8 +411,28 @@ fn thread_cpu_ns() -> Option<u64> {
     None
 }
 
+/// Runs the engine once over silence on a thread of its own while the outputs still rest, and says what it took:
+/// the sound's first callbacks then find its memory touched and its code read in, and run as the later ones.
+fn warm_up(engine: Arc<Mutex<Engine>>, width: usize) {
+    let warm = move || {
+        let (began, faults) = (Instant::now(), thread_faults());
+        let Ok(mut e) = engine.lock() else { return };
+        e.warm_up(width);
+        let now = thread_faults();
+        crate::note(&format!(
+            "the engine warmed up in {} ms before the sound's first callback: {} major and {} minor page faults",
+            began.elapsed().as_millis(),
+            now.0 - faults.0,
+            now.1 - faults.1
+        ));
+    };
+    if let Err(e) = std::thread::Builder::new().name("engine-warm".into()).spawn(warm) {
+        crate::note(&format!("the engine was not warmed up before the sound's first callback: {e}"));
+    }
+}
+
 /// The page faults the calling thread has taken, major and minor; nought where the system doesn't say.
-fn thread_faults() -> (u64, u64) {
+pub(crate) fn thread_faults() -> (u64, u64) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // The kernel's value for "the calling thread"; the libc crate names it for Linux, not for Android.
@@ -1198,6 +1218,7 @@ impl Outputs {
         // app's first frame need not stand behind that.
         o.route_status = vec![String::new(); setup.routes.len()];
         o.configure_inputs(setup);
+        warm_up(o.engine.clone(), render_width(setup));
         o
     }
 
@@ -1645,6 +1666,8 @@ impl Outputs {
         let engine = self.engine.clone();
         let width = render_width(setup);
         let mut mix = vec![0.0f32; 16_384 * width];
+        // A page each: the zeros come untouched from the system, and the first callback would take their faults.
+        mix.iter_mut().step_by(1024).for_each(|x| *x = std::hint::black_box(0.0));
         let mut feeds = feeds;
         crate::background::find_audio_cores();
         let mut meter = Meter::new(self.health.clone());

@@ -25,6 +25,33 @@ pub fn queue_slot(top: f32, shown: usize, y: f32) -> usize {
 
 /// How long the app, hidden, has nothing playing before it lets the sound's device go.
 const REST: std::time::Duration = std::time::Duration::from_secs(20);
+/// The first ticks, which find most to do once, have each stage that takes long told by name.
+const START_TICKS: u8 = 12;
+/// A stage of a tick at start taking this long or longer is told in the log.
+const START_STAGE: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Times the stages of one tick while the app comes up, and tells the slow ones.
+struct Laps {
+    on: bool,
+    at: std::time::Instant,
+}
+
+impl Laps {
+    fn new(on: bool) -> Self {
+        Self { on, at: std::time::Instant::now() }
+    }
+
+    fn lap(&mut self, stage: &str) {
+        if !self.on {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now - self.at >= START_STAGE {
+            crate::log::note(&format!("start: {stage} took {} ms on the screen's thread", (now - self.at).as_millis()));
+        }
+        self.at = now;
+    }
+}
 
 /// The view switch fade, as long as the reference's reflow transition.
 pub const VIEW_FADE: std::time::Duration = std::time::Duration::from_millis(150);
@@ -1293,6 +1320,8 @@ pub struct State {
     pub resting: bool,
     /// No frame was drawn yet. The sound's device is opened after the first one, which need not wait for it.
     pub fresh: bool,
+    /// Ticks run since launch, counted up to `START_TICKS`: their stages are timed while the app comes up.
+    start_ticks: u8,
     /// When the last look through the music folders ended.
     scanned: Option<std::time::Instant>,
     /// Whether a scan was asked for while one was under way.
@@ -1714,6 +1743,7 @@ impl State {
             quiet: None,
             resting: fresh,
             fresh,
+            start_ticks: 0,
             view_at: None,
             show_fx: false,
             show_samplers: false,
@@ -2037,9 +2067,23 @@ impl State {
             && let Some(ctl) = &self.control
         {
             self.resting = on;
+            let began = std::time::Instant::now();
             ctl.rest(on);
-            crate::log::note(if on { "nothing plays and no window shows: the sound rests" } else { "the sound wakes" });
+            let ms = began.elapsed().as_millis();
+            crate::log::note(&if on {
+                format!("nothing plays and no window shows: the sound rests, its device let go in {ms} ms")
+            } else {
+                format!("the sound wakes, its device taken in {ms} ms")
+            });
         }
+    }
+
+    /// Opens the sound's device while the screen's thread only waits for its window, so the first frames after it
+    /// do not wait on the device instead. Hidden all along, it rests again after `REST`.
+    #[cfg(target_os = "android")]
+    pub fn wake_early(&mut self) {
+        crate::log::note("the sound wakes while the window is awaited");
+        self.rest(false);
     }
 
     /// Hidden and with nothing playing or asked of it for [`REST`], the app lets the sound's device go: held open,
@@ -2056,11 +2100,17 @@ impl State {
     }
 
     pub fn tick(&mut self) {
+        let mut laps = Laps::new(self.start_ticks < START_TICKS && crate::log::on());
+        self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
+        laps.lap("the editor");
         self.calibrate_tick();
         self.carry_past_ends();
+        laps.lap("calibrating and ends");
         self.rest_tick();
+        laps.lap("the sound's rest");
         self.float_tick();
+        laps.lap("the floating player");
         if self.view != self.view_kept {
             self.view_kept = self.view;
             crate::store::save_view(self.view.name());
@@ -2072,7 +2122,9 @@ impl State {
             self.pausing = Some(how);
             self.send(Command::Pausing(how));
         }
+        laps.lap("the view and pausing");
         self.media_tick();
+        laps.lap("the phone's media controls");
         if self.view != View::Lib && self.find.due(std::time::Instant::now(), &self.query) {
             self.find_ask();
         }
@@ -2083,6 +2135,7 @@ impl State {
         if self.picker.is_none() && self.cut.is_some() {
             self.cut_close();
         }
+        laps.lap("searching and recording");
         self.glide_rates();
         if self.picker.is_none() && self.fx_menu.is_none() && self.fx_edit.is_none() && self.prefs.is_none() {
             self.prefs = self.back_to_prefs.take();
@@ -2105,6 +2158,7 @@ impl State {
             }
             self.last_msgs[n] = msg;
         }
+        laps.lap("alerts and status");
         for (path, title, artist, deck, service) in self.hub.poll() {
             let key = path.to_string_lossy().into_owned();
             if !self.streamed.iter().any(|t| t.0 == key) {
@@ -2131,7 +2185,11 @@ impl State {
             self.station.bpm = bpm;
             self.send(Command::Station(Set::Bpm(bpm)));
         }
+        laps.lap("songs from the net");
         self.holds();
+        laps.lap("holds");
+        // The measures of a whole library come in at once: the list is sorted again once for all of them.
+        let mut resort = false;
         while let Ok((job, loaded)) = self.jobs.1.try_recv() {
             match (job, loaded) {
                 (Job::Deck(d, n), _) if n != self.decks[d].load_number => {}
@@ -2245,13 +2303,18 @@ impl State {
                         self.scan();
                     }
                     // A look that found just what was shown from the last one leaves the list and its pick alone.
+                    laps.lap("taking in a look's tracks");
                     if listed {
                         self.check_health();
+                        laps.lap("checking the tracks' health");
                         self.find_genres();
+                        laps.lap("finding genres");
                         self.selected = None;
                         let q = std::mem::take(&mut self.query);
                         self.search(q);
+                        laps.lap("searching the tracks");
                         self.analyze();
+                        laps.lap("asking for analysis");
                     }
                 }
 
@@ -2265,16 +2328,18 @@ impl State {
                             _ => None,
                         };
                         *slot = Some(library::Meta { key: kept.or(m.key), ..m });
-                        if !matches!(
+                        resort |= !matches!(
                             self.sort.0,
                             library::Column::Index | library::Column::Title | library::Column::Artist
-                        ) {
-                            self.resort();
-                        }
+                        );
                     }
                 }
             }
         }
+        if resort {
+            self.resort();
+        }
+        laps.lap("finished jobs");
         // Heavy work for a song waits a few seconds in the player page, where songs are skipped through.
         djsugar_engine::background::set_player(crate::listen::shown(self));
         if let Some(c) = &mut self.control {
@@ -2299,6 +2364,7 @@ impl State {
         if let Some(mixer) = self.control.as_ref().map(Control::mixer) {
             self.follow_mixer(mixer);
         }
+        laps.lap("the engine's news");
         if let Some(at) = self.tour {
             self.tour = Some(crate::tour::advance(self, at));
         }
@@ -2346,11 +2412,14 @@ impl State {
                 desk.show_colour(d, rgb);
             }
         }
+        laps.lap("controllers and the tour");
         self.jog_step();
         self.skip_step();
         self.listen_step();
+        laps.lap("the player");
         self.log_plays();
         self.auto_step();
+        laps.lap("plays and the automix");
     }
 
     /// A track that has played long enough goes into the history, once a load.
@@ -9321,6 +9390,28 @@ mod tests {
         reading.join().unwrap();
         assert!(rx.try_iter().any(|(j, _)| matches!(j, Job::Failed(_))), "with no fetch to say it, the deck does");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_librarys_measures_come_in_one_tick_and_sort_the_list() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let first = s.entries.len();
+        for n in 0..40 {
+            s.entries.push(library::file(format!("/m/{n}.mp3").into(), &format!("t{n}"), "a", "m"));
+        }
+        s.meta = vec![None; s.entries.len()];
+        s.shown = (first as u32..s.entries.len() as u32).collect();
+        s.sort = (library::Column::Bpm, true);
+        let generation = s.analysis.load(std::sync::atomic::Ordering::Relaxed);
+        for n in 0..40u32 {
+            let m = library::Meta { bpm: 200.0 - n as f32, key: None, secs: 60.0 };
+            s.jobs.0.send((Job::Meta(generation, first as u32 + n, m), None)).unwrap();
+        }
+        s.tick();
+        let bpms: Vec<f32> = s.shown.iter().map(|&i| s.meta[i as usize].unwrap().bpm).collect();
+        assert!(bpms.is_sorted(), "{bpms:?}");
+        assert!(s.start_ticks > 0, "the first ticks are timed");
     }
 
     #[test]

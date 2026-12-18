@@ -33,6 +33,9 @@ use crate::track::{Audio, Track};
 use crate::visual::VisualPositions;
 use crate::{NUM_DECKS, NUM_HOTCUES};
 
+/// The blocks the mix runs once at warm-up: the longest it plays in one piece, then short ones as a phone asks.
+const WARM_BLOCKS: [usize; 3] = [BLOCK, BLOCK / 2, 192];
+
 pub enum Command {
     /// Puts a track on a deck. Its audio may still be decoding, and its tempo
     /// and first beat may be unknown until [`Command::Analysed`] follows.
@@ -3385,6 +3388,16 @@ impl Engine {
                 self.master.xfader_shape.set(if now.1 >= 0.5 { 0.0 } else { 1.0 });
             }
         }
+    }
+
+    /// Runs the mix over silence before any output calls it: the memory of the decks, the mixer and the effects
+    /// is touched for the first time here, and the buffers sized lazily grow here, not in the first callbacks.
+    pub(crate) fn warm_up(&mut self, channels: usize) {
+        let mut out = vec![0.0f32; BLOCK * channels];
+        for frames in WARM_BLOCKS {
+            self.process(&mut out[..frames * channels], channels);
+        }
+        self.take_split();
     }
 
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
@@ -8801,6 +8814,20 @@ mod tests {
         for _ in 0..200 {
             crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, 2));
         }
+    }
+
+    #[test]
+    fn the_first_block_after_warm_up_neither_allocates_nor_faults() {
+        // The phone's first callback took 45 ms for its first touch of the engine's memory; warmed up, it is as
+        // cheap as the later ones.
+        let (_, mut engine, _input) = setup();
+        engine.warm_up(MIX_CHANNELS);
+        let mut buf = vec![0.0f32; 480 * MIX_CHANNELS];
+        buf.iter_mut().for_each(|x| *x = std::hint::black_box(0.0));
+        let before = crate::output::thread_faults();
+        crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, MIX_CHANNELS));
+        let after = crate::output::thread_faults();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0), "page faults in the first block");
     }
 
     #[test]
