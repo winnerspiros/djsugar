@@ -59,9 +59,9 @@ pub struct Renderer<'w> {
     pic_pipeline: wgpu::RenderPipeline,
     viewport: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    instances: wgpu::Buffer,
-    glyphs: wgpu::Buffer,
-    pics: wgpu::Buffer,
+    instances: Instances,
+    glyphs: Instances,
+    pics: Instances,
     atlas: wgpu::Texture,
     pictures: wgpu::Texture,
     /// What the shapes are drawn with, kept to bind afresh when the videos' planes grow.
@@ -70,7 +70,7 @@ pub struct Renderer<'w> {
     film: Film,
     glass: Glass,
     fresh: bool,
-    /// Whether what is drawn on can be looked at too, so that glass needs no picture of its own.
+    /// Whether what is drawn on can be copied from, so that glass takes only the part it looks at, not the frame.
     seen: bool,
     /// There while the GPU's time is asked for.
     timing: Option<Timing>,
@@ -127,6 +127,8 @@ pub struct Work {
     pub draws: u32,
     pub passes: u32,
     pub bytes: u64,
+    /// Bind groups made.
+    pub bound: u32,
 }
 
 #[derive(Debug)]
@@ -166,9 +168,9 @@ impl<'w> Renderer<'w> {
         if let Some(&f) = caps.formats.iter().find(|f| f.has_srgb_suffix()) {
             config.format = f;
         }
-        let seen = caps.usages.contains(wgpu::TextureUsages::TEXTURE_BINDING);
+        let seen = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
         if seen {
-            config.usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         // Desktops take the newest frame at each refresh without tearing (mailbox): lowest delay a vsynced picture has,
         // paced by the app to the screen's rate. Phones and drivers without it wait their turn (fifo), one frame queued.
@@ -346,9 +348,9 @@ impl<'w> Renderer<'w> {
         let plain_pipeline = quad.make("fs_plain", None);
         quad.kept.keep();
         let scenes = Scenes::new(quad);
-        let pics = instance_buffer(&device, 64 * size_of::<Pic>());
-        let instances = instance_buffer(&device, 256 * size_of::<Quad>());
-        let glyphs = instance_buffer(&device, 1024 * size_of::<Glyph>());
+        let pics = Instances::new(&device, 64 * size_of::<Pic>());
+        let instances = Instances::new(&device, 256 * size_of::<Quad>());
+        let glyphs = Instances::new(&device, 1024 * size_of::<Glyph>());
         let r = Self {
             target,
             device,
@@ -400,6 +402,7 @@ impl<'w> Renderer<'w> {
     fn upload_videos(&mut self, painter: &mut Painter) {
         if self.film.upload(&self.device, &self.queue, &mut painter.videos) {
             self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
+            self.work.bound += 1;
             let (w, h) = self.film.size();
             self.scenes.notes.push(format!(
                 "the videos' pictures are turned to colours once each at up to {w}x{h}, their blurred ground made at \
@@ -490,9 +493,9 @@ impl<'w> Renderer<'w> {
         };
         spent.acquired = began.elapsed();
         let began = std::time::Instant::now();
-        let view = match (&frame, &self.target) {
-            (Some(f), _) => f.texture.create_view(&Default::default()),
-            (None, Target::Offscreen { view, .. }) => view.clone(),
+        let (view, screen) = match (&frame, &self.target) {
+            (Some(f), _) => (f.texture.create_view(&Default::default()), f.texture.clone()),
+            (None, Target::Offscreen { view, texture, .. }) => (view.clone(), texture.clone()),
             (None, Target::Surface { .. }) => return spent,
         };
         let polled = std::time::Instant::now();
@@ -501,7 +504,7 @@ impl<'w> Renderer<'w> {
         }
         spent.drawn[4] = polled.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let [uploads, glass] = self.draw(&mut encoder, &view, painter, clear);
+        let [uploads, glass] = self.draw(&mut encoder, (&view, &screen), painter, clear);
         spent.drawn[1] = uploads;
         spent.drawn[2] = glass;
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
@@ -631,7 +634,7 @@ impl<'w> Renderer<'w> {
     fn draw(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        (view, screen): (&wgpu::TextureView, &wgpu::Texture),
         painter: &mut Painter,
         clear: u32,
     ) -> [std::time::Duration; 2] {
@@ -666,11 +669,11 @@ impl<'w> Renderer<'w> {
         }
         let quads = painter.quads();
         let glyphs = painter.glyphs();
-        let quad_bytes = upload(&self.device, &self.queue, &mut self.instances, bytemuck::cast_slice(quads));
-        let glyph_bytes = upload(&self.device, &self.queue, &mut self.glyphs, bytemuck::cast_slice(glyphs));
-        let pic_bytes = upload(&self.device, &self.queue, &mut self.pics, bytemuck::cast_slice(painter.pics()));
+        let (quad_bytes, q) = self.instances.send(&self.device, &self.queue, bytemuck::cast_slice(quads));
+        let (glyph_bytes, g) = self.glyphs.send(&self.device, &self.queue, bytemuck::cast_slice(glyphs));
+        let (pic_bytes, p) = self.pics.send(&self.device, &self.queue, bytemuck::cast_slice(painter.pics()));
         self.work.frames += 1;
-        self.work.bytes += quad_bytes + glyph_bytes + pic_bytes;
+        self.work.bytes += q + g + p;
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0));
         let uploaded = began.elapsed();
         let began = std::time::Instant::now();
@@ -679,9 +682,10 @@ impl<'w> Renderer<'w> {
             self.glass.rest();
             None
         } else {
-            self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen.then_some(view))
+            self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen)
         };
         let glass = began.elapsed();
+        self.work.bound += std::mem::take(&mut self.glass.bound);
         self.work.passes += self.film.develop(encoder, self.timing.as_ref());
         let small = self.small_pictures(encoder, painter, quad_bytes);
         let onto = scene.as_ref().unwrap_or(view);
@@ -693,7 +697,7 @@ impl<'w> Renderer<'w> {
             if let Some((panes, clear)) = painter.sheet(n) {
                 drop(pass);
                 let under = &painter.panes()[panes.start as usize..panes.end as usize];
-                self.glass.blur(encoder, under, clear, timing);
+                self.glass.blur(encoder, under, clear, timing, self.seen.then_some(screen));
                 pass = open(encoder, onto, wgpu::LoadOp::Load, timing);
                 self.work.passes += 1;
                 pass.set_bind_group(0, &self.bind_group, &[]);
@@ -867,18 +871,73 @@ fn offscreen_target<'w>(device: &wgpu::Device, width: u32, height: u32) -> Targe
     Target::Offscreen { texture, view, readback, width, height }
 }
 
-pub(crate) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &mut wgpu::Buffer, data: &[u8]) -> u64 {
-    let len = data.len() as u64;
-    if len > buffer.size() {
-        *buffer = instance_buffer(device, data.len().next_power_of_two());
-    }
-    if len > 0 {
-        queue.write_buffer(buffer, 0, data);
-    }
-    len
+/// Shapes of one kind on the GPU, with a copy of what was last sent: a frame in which one shape moved sends that
+/// one alone, not the page's every shape again.
+#[derive(Debug)]
+pub(crate) struct Instances {
+    buffer: wgpu::Buffer,
+    sent: Vec<u8>,
 }
 
-pub(crate) fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
+impl Instances {
+    pub(crate) fn new(device: &wgpu::Device, bytes: usize) -> Self {
+        Self { buffer: instance_buffer(device, bytes), sent: Vec::new() }
+    }
+
+    /// Sends what of `data` differs from what was sent before; returns the bytes it takes, and those written.
+    pub(crate) fn send(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) -> (u64, u64) {
+        if data.len() as u64 > self.buffer.size() {
+            self.buffer = instance_buffer(device, data.len().next_power_of_two());
+            self.sent.clear();
+        }
+        let (from, to) = changed(&self.sent, data);
+        if from < to {
+            queue.write_buffer(&self.buffer, from as u64, &data[from..to]);
+        }
+        self.sent.clear();
+        self.sent.extend_from_slice(data);
+        (data.len() as u64, (to - from) as u64)
+    }
+
+    pub(crate) fn slice<S: std::ops::RangeBounds<wgpu::BufferAddress>>(&self, bounds: S) -> wgpu::BufferSlice<'_> {
+        self.buffer.slice(bounds)
+    }
+}
+
+/// The bytes of `now` that differ from `was`, widened to whole words as a copy into a buffer wants them.
+fn changed(was: &[u8], now: &[u8]) -> (usize, usize) {
+    const STEP: usize = 64;
+    let common = was.len().min(now.len());
+    let (a, b) = (&was[..common], &now[..common]);
+    let mut first = common;
+    let mut at = 0;
+    while at < common {
+        let end = (at + STEP).min(common);
+        if a[at..end] != b[at..end] {
+            first = (at..end).find(|&i| a[i] != b[i]).unwrap_or(at);
+            break;
+        }
+        at = end;
+    }
+    if first == common && now.len() <= common {
+        return (0, 0);
+    }
+    let mut last = now.len();
+    if now.len() <= common {
+        let mut end = common;
+        while end > first {
+            let start = end.saturating_sub(STEP).max(first);
+            if a[start..end] != b[start..end] {
+                last = (start..end).rev().find(|&i| a[i] != b[i]).map_or(end, |i| i + 1);
+                break;
+            }
+            end = start;
+        }
+    }
+    (first / 4 * 4, (last.div_ceil(4) * 4).min(now.len()))
+}
+
+fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: bytes as u64,
@@ -975,6 +1034,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_words_that_changed_are_sent_again() {
+        let was: Vec<u8> = (0..200u8).collect();
+        assert_eq!(changed(&was, &was), (0, 0), "nothing changed, nothing sent");
+        let mut now = was.clone();
+        now[130] ^= 1;
+        assert_eq!(changed(&was, &now), (128, 132));
+        now[5] ^= 1;
+        assert_eq!(changed(&was, &now), (4, 132));
+        assert_eq!(changed(&was, &was[..100]), (0, 0), "fewer shapes: those left are there already");
+        let longer: Vec<u8> = (0..208u8).collect();
+        assert_eq!(changed(&was, &longer), (200, 208), "more shapes: the new ones alone");
+        assert_eq!(changed(&[], &longer), (0, 208));
+    }
+
+    #[test]
     fn rows_are_padded_for_copies() {
         assert_eq!(padded_row(64), 256);
         assert_eq!(padded_row(65), 512);
@@ -1031,7 +1105,7 @@ mod tests {
         let many = off.iter().filter(|d| **d > 0).count();
         assert!(most <= 3 && many * 50 <= off.len(), "{many} values differ, by up to {most}");
         // One plain backdrop, then a picture and a bubble for each look: a draw each, in one pass.
-        assert_eq!(work, Work { frames: 1, draws: 41, passes: 1, bytes: 41 * 48 });
+        assert_eq!(work, Work { frames: 1, draws: 41, passes: 1, bytes: 41 * 48, bound: 0 });
     }
     /// A page of `(w, h)` with the music's picture of `look` over it, or none, and a bar over that.
     fn music_page(p: &mut Painter, (w, h): (f32, f32), look: Option<u32>) {
@@ -1184,5 +1258,133 @@ mod tests {
              video bringing a new picture every frame, {:.2} ms between its pictures",
             took[0], took[1], took[2]
         );
+    }
+
+    /// A library page as the phone shows it: bubbles adrift on a ground, rows of tracks with covers and two lines
+    /// of words, a bar of glass at the head and one at the foot with buttons on it. Bubble 0 is at `drift`.
+    fn library(p: &mut Painter, (w, h): (f32, f32), drift: f32, glass: bool) {
+        let title = crate::Style::new(15.0, crate::Weight::Bold, 0xffff_ffff);
+        let artist = crate::Style::new(13.0, crate::Weight::Regular, 0xc0ff_ffff);
+        p.begin(1.0);
+        p.floor(0xff10_1828);
+        p.gradient(0.0, 0.0, w, h, 0.0, 0xff20_2848, 0xff10_1020, 0.0, 0);
+        for n in 0..24 {
+            let (x, y) = ((n * 97 % 500) as f32 + if n == 0 { drift } else { 0.0 }, (n * 211 % 1100) as f32);
+            p.bubble(x, y, 30.0, 30.0, 0x40ff_ffff, 0.5, (0.2, -0.3), n as f32 * 0.1);
+        }
+        p.layer();
+        for row in 0..12u64 {
+            let y = 90.0 + row as f32 * 80.0;
+            p.rect(8.0, y, w - 16.0, 72.0, 12.0, 0x30ff_ffff);
+            p.outlined(w - 60.0, y + 24.0, 24.0, 24.0, 12.0, 0x40ff_ffff, 1.0, 0x80ff_ffff);
+            for k in 0..14 {
+                p.disc(90.0 + k as f32 * 6.0, y + 64.0, 2.0, 0x60ff_ffff, 0x00ff_ffff);
+            }
+            p.picture(row, 16.0, y + 6.0, 60.0, 60.0, 8.0, 0xffff_ffff);
+            p.text_in(88.0, y + 28.0, w - 160.0, title, "A song with a fairly long title");
+            p.text_in(88.0, y + 50.0, w - 160.0, artist, "Someone who sang it");
+        }
+        if glass {
+            p.glass(0.0, 0.0, w, 72.0, 0.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+        }
+        p.text(16.0, 44.0, title, "Library");
+        if glass {
+            p.glass(0.0, h - 90.0, w, 90.0, 24.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+        }
+        for k in 0..5 {
+            p.disc(54.0 + k as f32 * 108.0, h - 45.0, 22.0, 0x80ff_ffff, 0x20ff_ffff);
+        }
+    }
+
+    fn library_painter() -> Painter {
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        for key in 0..12u64 {
+            let rgba: Vec<u8> = (0..64 * 64 * 4).map(|i| (i as u64 * (key + 3) % 251) as u8).collect();
+            p.pictures.set(key, 64, 64, &rgba);
+        }
+        p
+    }
+
+    /// Glass over bubbles that drift: the part looked at copied from the screen draws the very pixels a frame drawn
+    /// whole into a picture of its own does, and after the first frame no bind group is made again.
+    #[test]
+    fn glass_copying_what_it_looks_at_draws_what_a_whole_frame_does_and_binds_nothing_new() {
+        let (w, h) = (270.0, 580.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = library_painter();
+        library(&mut p, (w, h), 0.0, true);
+        r.render(&mut p, 0);
+        r.scenes.settle();
+        r.work();
+        for n in 1..4 {
+            library(&mut p, (w, h), n as f32 * 7.0, true);
+            r.seen = true;
+            r.render(&mut p, 0);
+            let copied = pixels(&r);
+            let work = r.work();
+            assert_eq!(work.bound, 0, "frame {n}: a bubble moved, nothing to bind anew");
+            assert!(work.bytes <= 48, "frame {n}: {} bytes sent for one bubble moved", work.bytes);
+            r.seen = false;
+            r.render(&mut p, 0);
+            assert!(copied == pixels(&r), "frame {n}: glass over a copy differs from the frame drawn whole");
+            r.work();
+        }
+    }
+
+    /// Where a library frame's time on the CPU goes when one bubble moves, and what it makes and sends: run by
+    /// hand. Software-GPU time inside submit is not a phone's, so only the parts before it are compared.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn a_library_frame_with_one_bubble_moved_costs_the_cpu_little() {
+        let (w, h) = (540.0, 1158.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = library_painter();
+        for glass in [true, false] {
+            for n in 0..3 {
+                library(&mut p, (w, h), n as f32, glass);
+                r.render(&mut p, 0);
+                r.scenes.settle();
+            }
+            r.work();
+            let frames = 300;
+            let mut sum = [0.0f64; 7];
+            for n in 0..frames {
+                library(&mut p, (w, h), 3.0 + n as f32 * 0.5, glass);
+                let began = std::time::Instant::now();
+                std::hint::black_box(p.fingerprint(0));
+                sum[0] += began.elapsed().as_secs_f64();
+                let s = r.render(&mut p, 0);
+                for (k, d) in [s.drawn_up, s.drawn[1], s.drawn[2], s.drawn[3], s.sent].iter().enumerate() {
+                    sum[k + 1] += d.as_secs_f64();
+                }
+                let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            let work = r.work();
+            let us = sum.map(|t| t * 1e6 / f64::from(frames));
+            println!(
+                "a library frame {}, {} quads, {} glyphs, {} pictures: {:.0} us fingerprint, {:.0} us drawn up ({:.0} \
+                 copying to the GPU, {:.0} readying glass, {:.0} writing commands), {:.0} us submitted in software",
+                if glass { "with glass" } else { "without glass" },
+                p.quads().len(),
+                p.glyphs().len(),
+                p.pics().len(),
+                us[0],
+                us[1],
+                us[2],
+                us[3],
+                us[4],
+                us[5]
+            );
+            let f = u64::from(work.frames.max(1));
+            println!(
+                "each frame: {} draws, {} passes, {} bytes sent, {} bind groups made",
+                u64::from(work.draws) / f,
+                u64::from(work.passes) / f,
+                work.bytes / f,
+                u64::from(work.bound) / f
+            );
+        }
     }
 }
