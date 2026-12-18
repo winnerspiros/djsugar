@@ -106,8 +106,6 @@ jobs:
         include:
           - os: windows-latest
             pkg: windows
-          - os: macos-latest
-            pkg: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -125,26 +123,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-${{ matrix.pkg }}
-          path: dist
-
-  ios:
-    needs: check
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
-        with:
-          targets: aarch64-apple-ios
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
-      - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
-      - name: App archive
-        run: bash platform/package.sh ios dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: djsugar-ios
           path: dist
 
   android:
@@ -369,23 +347,102 @@ jobs:
             bloat.txt
             crates.txt
 
+  apple:
+    name: apple (waits for the Apple workflow)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      actions: write
+      checks: read
+    outputs:
+      run: ${{ steps.wait.outputs.run }}
+      missing: ${{ steps.wait.outputs.missing }}
+    steps:
+      # A Mac job GitHub never started is run again up to three times, then let pass with a warning;
+      # a Mac job that ran and failed fails this one.
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          run=""
+          for _ in $(seq 60); do
+            run=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+              -q '[.workflow_runs[] | select(.path == ".github/workflows/apple.yml")] | sort_by(.created_at) | last | .id // empty')
+            [ -n "$run" ] && break
+            sleep 10
+          done
+          if [ -z "$run" ]; then
+            echo "::warning::No Apple run for ${SHA::7}: the macOS and iOS builds did not run."
+            echo "No Apple run for ${SHA::7}: the macOS and iOS builds did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "missing=macos ios" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Apple run: $GITHUB_SERVER_URL/$REPO/actions/runs/$run"
+          for attempt in 1 2 3 4; do
+            sleep 30
+            until [ "$(gh api "repos/$REPO/actions/runs/$run" -q .status)" = completed ]; do sleep 60; done
+            missing=""
+            failed=""
+            for job in $(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
+              -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id):\(.name)"'); do
+              notes=$(gh api "repos/$REPO/check-runs/${job%%:*}/annotations" -q '.[].message' || true)
+              if grep -q "not acquired by Runner" <<< "$notes"; then missing="$missing ${job#*:}"
+              else failed="$failed ${job#*:}"
+              fi
+            done
+            [ -z "$failed" ] || { echo "::error::Apple jobs that ran and failed:$failed"; exit 1; }
+            [ -n "$missing" ] && [ $attempt -lt 4 ] || break
+            echo "Attempt $attempt: no Mac for$missing, running again."
+            gh run rerun "$run" --failed -R "$REPO"
+          done
+          echo "missing=${missing# }" >> "$GITHUB_OUTPUT"
+          if [ -n "$missing" ]; then
+            echo "::warning::GitHub gave no Mac after four attempts; not built from ${SHA::7}:$missing"
+            echo "GitHub gave no Mac after four attempts; not built from ${SHA::7}:$missing" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Published on every green run; an Apple file GitHub could not build this time is carried over from the
+  # previous nightly, and the notes say so.
   release:
     if: github.event_name == 'push'
-    needs: [android, linux, desktop, ios, emulator]
+    needs: [android, linux, desktop, emulator, apple]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v7
         with:
           pattern: djsugar-*
           path: out
-      - run: cp out/djsugar-android/djsugar.apk djsugar-android.apk && find out \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.ipa' \) -exec mv {} . \;
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.apple.outputs.run }}
+          MISSING: ${{ needs.apple.outputs.missing }}
         run: |
-          gh release delete nightly -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
-          gh release create nightly -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            -t "Nightly ${GITHUB_SHA::7}" -n "Built from ${GITHUB_SHA::7} on the rust branch." \
-            djsugar-android.apk *.AppImage *.dmg *.exe *.ipa
+          shopt -s nullglob
+          R="$GITHUB_REPOSITORY"
+          notes="Built from ${GITHUB_SHA::7} on the rust branch."
+          for p in macos ios; do
+            case " $MISSING " in *" $p "*) continue ;; esac
+            [ -z "$RUN" ] || gh run download "$RUN" -R "$R" -n "djsugar-$p" -D "out/djsugar-$p"
+          done
+          mkdir -p old
+          for p in "macos dmg" "ios ipa"; do
+            set -- $p
+            case " $MISSING " in *" $1 "*) ;; *) continue ;; esac
+            if gh release download nightly -R "$R" -p "*.$2" -D old; then
+              notes="$notes The .$2 is carried over from the previous nightly: GitHub gave no Mac to build it this time."
+            fi
+          done
+          cp out/djsugar-android/djsugar.apk djsugar-android.apk
+          find out old \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.ipa' \) -exec mv {} . \;
+          files=(djsugar-android.apk *.AppImage *.dmg *.exe *.ipa)
+          gh release delete nightly -R "$R" -y --cleanup-tag || true
+          gh release create nightly -R "$R" --target "$GITHUB_SHA" --prerelease \
+            -t "Nightly ${GITHUB_SHA::7}" -n "$notes" "${files[@]}"

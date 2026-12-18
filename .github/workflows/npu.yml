@@ -12,6 +12,9 @@ on:
       device:
         description: AI Hub devices, quoted; empty for one phone per Snapdragon generation
         default: ""
+# Two pushes at once would publish over each other: the second waits.
+concurrency:
+  group: npu-${{ github.ref }}
 permissions:
   contents: write
 jobs:
