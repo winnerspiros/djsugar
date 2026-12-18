@@ -717,6 +717,10 @@ impl YouTube {
                     Ok(f) => f,
                     Err((e, bot)) => {
                         failing(c, signed);
+                        // A client told to reload answers so for every song: it is asked last for the session.
+                        if e.to_string().contains("needs to be reloaded") {
+                            (1..GIVE_UP).for_each(|_| failing(c, signed));
+                        }
                         refused += usize::from(bot && !signed);
                         if !bot {
                             crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
