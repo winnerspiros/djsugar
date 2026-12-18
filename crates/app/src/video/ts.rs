@@ -64,7 +64,7 @@ pub fn frames(ts: &[u8]) -> Vec<Frame> {
     let lined = |i: &usize| ts[*i] == 0x47 && ts.get(i + PACKET).is_none_or(|&b| b == 0x47);
     let first = (0..ts.len().min(PACKET)).find(lined).unwrap_or(0);
     let (mut video, mut now) = (None, None::<(f64, Vec<u8>)>);
-    for p in ts[first..].chunks_exact(PACKET).filter(|p| p[0] == 0x47) {
+    for p in ts[first..].as_chunks::<PACKET>().0.iter().filter(|p| p[0] == 0x47) {
         let id = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
         let begins = p[1] & 0x40 != 0;
         let body = match p[3] >> 4 & 3 {
