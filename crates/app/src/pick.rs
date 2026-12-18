@@ -319,15 +319,19 @@ fn seen(h: &Hit, track: &Hit) -> Option<i32> {
         By::Nobody if track.artist.trim().is_empty() => 25,
         By::Nobody => 0,
     };
-    score += named(h, track).map_or(0, |part| (part * 40.0) as i32);
+    // Of a title in the same letters, most of the song's name is to be there: the artist's other songs are not it.
+    match named(h, track) {
+        Some(part) if part < 0.67 => return None,
+        part => score += part.map_or(0, |part| (part * 40.0) as i32),
+    }
     score -= 3 * extra(h, track).min(5) as i32;
     match (track.seconds > 0 && h.seconds > 0).then(|| h.seconds.abs_diff(track.seconds)) {
         Some(g) if g <= 3 => score += 30,
         Some(g) if g <= SLACK => score += 20,
         Some(g) if g <= 45 => score += 10,
         Some(g) if g > 120 => return None,
-        // A cut or a teaser: it ends long before the song does, however well it is named.
-        Some(_) if h.seconds * 3 < track.seconds * 2 => return None,
+        // A video runs on past the song with its scenes, but one far shorter is a cut of it.
+        Some(g) if g > 45 && h.seconds < track.seconds => return None,
         _ => {}
     }
     let titled = words(&h.title);
@@ -577,6 +581,11 @@ mod tests {
         ];
         let track = hit("", "Afou Horisame", "Nikos Oikonomopoulos", 176);
         assert_eq!(ids(&afou, &track, "CSTzZuuSW2g"), ["O3KBsHTtssk"], "the frames tell whether it moves");
+        let others = [
+            hit("nEFgf3dPbME", "Isihia", "Νίκος Οικονομόπουλος Official YouTube Channel", 169),
+            hit("dEAL4LveDyQ", "Nikos Oikonomopoulos - Afou Xwrisame & Apsixologiti (Fever 25.12.2015)", "KingZ", 169),
+        ];
+        assert!(ids(&others, &track, "CSTzZuuSW2g").is_empty(), "another song of the artist, or a medley, is not it");
         let greek = [hit("g", "Νίκος Οικονομόπουλος - Αφού Χωρίσαμε (Official Video Clip)", "Heaven Music", 178)];
         assert_eq!(ids(&greek, &track, "CSTzZuuSW2g"), ["g"], "a title in Greek letters is read");
     }
