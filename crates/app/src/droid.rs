@@ -139,8 +139,9 @@ struct Beat {
     drawn: i64,
     seen: i64,
     period: i64,
-    /// Frames begun on a refresh, and those begun on the clock as one did not call back.
-    counted: (u32, u32),
+    /// Frames begun on a refresh, those begun on the clock as one did not call back, and those begun by a video's
+    /// picture as it came.
+    counted: (u32, u32, u32),
     /// When the counts were last told, in ns.
     told: i64,
 }
@@ -206,28 +207,32 @@ impl Beat {
     }
 
     /// Counts a frame begun, and says every ten seconds how they were spaced.
-    fn tell(&mut self, gap: std::time::Duration) {
-        if self.on {
+    fn tell(&mut self, gap: std::time::Duration, picture: bool) {
+        let now = beat::now();
+        if picture {
+            self.drawn = now;
+            self.counted.2 += 1;
+        } else if self.on {
             self.drawn = self.seen;
             self.counted.0 += 1;
         } else {
             self.counted.1 += 1;
         }
-        let now = beat::now();
         if self.told == 0 {
             self.told = now;
         } else if now - self.told >= 10_000_000_000 {
             crate::log::note(&format!(
-                "{} frames begun on the screen's refreshes and {} on the clock in {:.1} s, the screen refreshing \
-                 every {:.2} ms, each frame now {} refreshes after the last",
+                "{} frames begun on the screen's refreshes, {} on the clock and {} as a video's picture came in \
+                 {:.1} s, the screen refreshing every {:.2} ms, each frame now {} refreshes after the last",
                 self.counted.0,
                 self.counted.1,
+                self.counted.2,
                 (now - self.told) as f64 / 1e9,
                 self.period as f64 / 1e6,
                 crate::state::Pace::refreshes(gap, self.period)
             ));
             self.told = now;
-            self.counted = (0, 0);
+            self.counted = (0, 0, 0);
         }
     }
 }
@@ -478,7 +483,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
-        beat: Beat { on: true, drawn: 0, seen: 0, period: Beat::PERIOD, counted: (0, 0), told: 0 },
+        beat: Beat { on: true, drawn: 0, seen: 0, period: Beat::PERIOD, counted: (0, 0, 0), told: 0 },
     };
     crate::stage("waiting for window");
     loop {
@@ -545,9 +550,10 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
-        // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway.
+        // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway. It
+        // does not wait for a refresh asked for: asked that late, one comes a refresh later every few pictures.
         let sampled = std::time::Duration::from_millis(crate::state::Pace::SAMPLED);
-        shell.dirty |= crate::video::brought() && shell.ui.frame_gap() > sampled;
+        let picture = crate::video::brought() && shell.gpu.is_some() && shell.ui.frame_gap() > sampled;
         // The decks always lie on their side; the lock only holds the player where it is.
         // What the phone's keyboard typed, a word or a swipe or a deletion, comes whole.
         if shell.keyboard
@@ -587,7 +593,9 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => InputStatus::Unhandled,
             }) {}
         }
-        let draw = if shell.beat.on {
+        let draw = if picture {
+            true
+        } else if shell.beat.on {
             shell.beat.due(shell.gpu.is_some() && shell.dirty, shell.gpu.is_some() && shell.ui.animating(), &shell.ui)
         } else {
             shell.gpu.is_some() && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= gap))
@@ -600,7 +608,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             }
             shell.draw();
             shell.last = began;
-            shell.beat.tell(shell.ui.frame_gap());
+            shell.beat.tell(shell.ui.frame_gap(), picture);
         } else if shell.last.elapsed() >= UNDRAWN {
             shell.ui.state.hidden = shell.gpu.is_none();
             shell.ui.tick();
