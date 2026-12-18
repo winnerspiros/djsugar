@@ -550,7 +550,11 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
         files.push(crate::separation::model_or_fetch(name, &MODELS)?);
     }
     let asked = std::time::Instant::now();
-    let _turn = crate::background::turn(crate::background::Work::Words);
+    // Called off while queued (the song was left), it never reads the track.
+    let Some(_turn) = crate::background::turn_while(crate::background::Work::Words, going) else {
+        crate::note("word times: stopped while waiting for their turn");
+        return Err("stopped".into());
+    };
     let waited = asked.elapsed();
     report(Stage::Listening(0));
     if crate::background::is_low() {

@@ -214,17 +214,34 @@ impl htdemucs::Network for Demucs {
         let n = mix.len() / 2;
         let part = (n == SEGMENT).then_some(&self.part)?;
         let steps = Transform::steps(n);
-        let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
-        match got {
-            Ok(mut outs) if outs.len() == 2 => {
-                let wave = outs.pop()?;
-                Some((outs.pop()?, wave))
-            }
-            got => {
-                let why = got.err().unwrap_or_else(|| "not two outputs".into());
-                crate::note(&format!("stems: the NPU failed a piece: {why}"));
-                self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                None
+        let mut tries = 0;
+        loop {
+            crate::background::pause_while_away("stems");
+            let away = crate::background::times_away();
+            let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
+            match got {
+                Ok(mut outs) if outs.len() == 2 => {
+                    if tries > 0 {
+                        crate::note("stems: the NPU took the piece on its second try");
+                    }
+                    let wave = outs.pop()?;
+                    return Some((outs.pop()?, wave));
+                }
+                got => {
+                    let why = got.err().unwrap_or_else(|| "not two outputs".into());
+                    if crate::background::try_piece_again(tries) {
+                        let gone = crate::background::times_away() != away;
+                        crate::note(&format!(
+                            "stems: the NPU failed a piece ({why}){}; trying it once more",
+                            if gone { " as the app went to the background" } else { "" }
+                        ));
+                        tries += 1;
+                        continue;
+                    }
+                    crate::note(&format!("stems: the NPU failed a piece twice: {why}; Spleeter goes on"));
+                    self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
             }
         }
     }
@@ -259,8 +276,8 @@ fn demucs_at(
 /// Spleeter on a track at another rate, chunk by chunk like [`demucs_at`] rather than all before any plays.
 fn spleeter_at(net: &impl spleeter::Net, native: [&[f32]; 2], rate: u32, from: usize, ready: Ready<'_>) -> bool {
     let model_rate = djsugar_separation::SAMPLE_RATE;
-    let Ok(l) = djsugar_separation::resample(native[0], rate, model_rate) else { return false };
-    let Ok(r) = djsugar_separation::resample(native[1], rate, model_rate) else { return false };
+    let to_model = Resampler::new(rate, model_rate);
+    let (l, r) = (to_model.run(native[0]), to_model.run(native[1]));
     at_rate(native, rate, from, ready, |len, _, start, fine, back| {
         spleeter::separate_in_chunks(net, [&l[..len.min(l.len())], &r[..len.min(r.len())]], start, fine, 0, back)
     })
@@ -296,11 +313,12 @@ fn at_rate(
             (s, a0, m0, m1.max(m0 + 1))
         })
         .collect();
+    let (to_model, from_model) = (Resampler::new(rate, model_rate), Resampler::new(model_rate, rate));
     let read = |s: usize, e: usize| -> [Vec<f32>; 2] {
         let p0 = (s / pm).saturating_sub(2);
         let a1 = ((e.div_ceil(pm) + 2) * pn).min(len);
         native.map(|x| {
-            let mut y = djsugar_separation::resample(&x[p0 * pn..a1], rate, model_rate).unwrap_or_default();
+            let mut y = to_model.run(&x[p0 * pn..a1]);
             y.resize(e - p0 * pm, 0.0);
             y.split_off(s - p0 * pm)
         })
@@ -322,8 +340,14 @@ fn at_rate(
             let back: Option<Vec<[Vec<f32>; 2]>> = (0..spleeter::STEMS.len())
                 .map(|stem| {
                     let one = |c: usize| -> Option<Vec<f32>> {
-                        let seg: Vec<f32> = (m0..m1).map(|i| have[&(i / FINE)][stem][c][i % FINE]).collect();
-                        let mut y = djsugar_separation::resample(&seg, model_rate, rate).ok()?;
+                        let mut seg = Vec::with_capacity(m1 - m0);
+                        for j in m0 / FINE..=(m1 - 1) / FINE {
+                            let piece = &have[&j][stem][c];
+                            seg.extend_from_slice(
+                                &piece[m0.max(j * FINE) - j * FINE..m1.min((j + 1) * FINE) - j * FINE],
+                            );
+                        }
+                        let mut y = from_model.run(&seg);
                         y.resize(e - a0, 0.0);
                         Some(y.split_off(s - a0))
                     };
@@ -343,6 +367,74 @@ fn at_rate(
         true
     });
     complete && !failed && sent.iter().all(|&s| s)
+}
+
+/// Resamples as `djsugar_separation::resample` does, value for value, at a fraction of the cost: the filters are
+/// made once rather than on every call, and only their taps that are not zero are run (a tenth of them between
+/// 44.1 and 48 kHz). Around the stem model each of a track's slices is resampled there and back.
+struct Resampler {
+    orig: usize,
+    new: usize,
+    width: usize,
+    kernel_len: usize,
+    /// For each output phase, where its first tap that is not zero lies and the taps from there to its last.
+    rows: Vec<(usize, Vec<f32>)>,
+}
+
+impl Resampler {
+    fn new(from: u32, to: u32) -> Self {
+        use std::f64::consts::PI;
+        let g = gcd(from, to);
+        let (orig, new) = ((from / g) as usize, (to / g) as usize);
+        let lowpass = 6.0;
+        let base = orig.min(new) as f64 * 0.99;
+        let width = (lowpass * orig as f64 / base).ceil() as usize;
+        let kernel_len = 2 * width + orig;
+        let scale = base / orig as f64;
+        let rows = (0..new)
+            .map(|j| {
+                // The phase goes through f32 first, as in the filters it must match.
+                let phase = (-(j as f32) / new as f32) as f64;
+                let row: Vec<f32> = (0..kernel_len)
+                    .map(|k| {
+                        let idx = (k as f64 - width as f64) / orig as f64;
+                        let t = ((phase + idx) * base).clamp(-lowpass, lowpass);
+                        let window = (t * PI / lowpass / 2.0).cos().powi(2);
+                        let tp = t * PI;
+                        let sinc = if tp.abs() < 1e-10 { 1.0 } else { tp.sin() / tp };
+                        (sinc * window * scale) as f32
+                    })
+                    .collect();
+                let first = row.iter().position(|&v| v != 0.0).unwrap_or(0);
+                let last = row.iter().rposition(|&v| v != 0.0).map_or(first, |l| l + 1);
+                (first, row[first..last].to_vec())
+            })
+            .collect();
+        Self { orig, new, width, kernel_len, rows }
+    }
+
+    fn run(&self, samples: &[f32]) -> Vec<f32> {
+        if self.orig == self.new || samples.is_empty() {
+            return samples.to_vec();
+        }
+        let length = samples.len();
+        let mut padded = vec![0.0f32; self.width + length + self.width + self.orig];
+        padded[self.width..self.width + length].copy_from_slice(samples);
+        let strides = (padded.len() - self.kernel_len) / self.orig + 1;
+        let target = ((self.new as f64 * length as f64) / self.orig as f64).ceil() as usize;
+        let mut out = Vec::with_capacity(target);
+        'all: for s in 0..strides {
+            for (first, taps) in &self.rows {
+                if out.len() == target {
+                    break 'all;
+                }
+                let input = &padded[s * self.orig + first..][..taps.len()];
+                // Summed in the same order, the zero taps left out: the same value to the last bit.
+                out.push(input.iter().zip(taps).fold(0.0f32, |sum, (x, k)| sum + x * k));
+            }
+        }
+        out
+    }
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -377,7 +469,16 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let mine = crate::background::Work::Stems;
     let take = || if npu.is_some() { None } else { crate::background::turn(mine) };
     let turn = std::cell::RefCell::new(take());
+    // When the last piece was let go: the rest after it is sized from how long it took (see `rest_after`).
+    let piece = std::cell::Cell::new(std::time::Instant::now());
     let keep_going = || {
+        // The NPU refuses work while the app is in the background: the pieces wait for it to come back.
+        crate::background::pause_while_away("stems");
+        if crate::background::player() {
+            let rest = crate::background::rest_after(piece.get().elapsed(), crate::background::heat());
+            std::thread::sleep(rest.min(std::time::Duration::from_secs(2)));
+        }
+        piece.set(std::time::Instant::now());
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
         let phone = cfg!(target_os = "android") && crate::background::playing();
         spleeter::cpu::set_threads(match crate::background::heat() {
@@ -554,6 +655,105 @@ mod tests {
             let under = 10.0 * (power / off).log10();
             println!("{name}: the difference is {under:.1} dB under the stem");
             assert!(under > 20.0, "{name}");
+        }
+    }
+
+    /// The model's slices for a stub that hands back the sound it read as each of the stems, for `len` frames.
+    fn echo_model(
+        len: usize,
+        read: &(dyn Fn(usize, usize) -> [Vec<f32>; 2] + Sync),
+        start: usize,
+        fine: usize,
+        back: Ready<'_>,
+    ) -> bool {
+        let pieces = len.div_ceil(fine);
+        let first = start / fine;
+        (first..pieces).chain(0..first).all(|j| {
+            let [l, r] = read(j * fine, ((j + 1) * fine).min(len));
+            back(j, (0..spleeter::STEMS.len()).map(|_| [&l[..], &r[..]]).collect())
+        })
+    }
+
+    /// What the work around the stem model costs per second of sound at 48 kHz, with the model stubbed out:
+    /// `cargo test -p djsugar-engine --release --lib -- --ignored --nocapture around_the_model`.
+    #[test]
+    #[ignore = "a bench"]
+    fn around_the_model_costs() {
+        let rate = 48_000;
+        let secs = 60;
+        let native: [Vec<f32>; 2] =
+            std::array::from_fn(|c| (0..rate * secs).map(|i| ((i * (c + 3)) as f32 * 0.01).sin() * 0.5).collect());
+        let t = std::time::Instant::now();
+        let mut kept = 0usize;
+        let complete = at_rate(
+            [&native[0], &native[1]],
+            rate as u32,
+            0,
+            |_, parts| {
+                kept += parts[0][0].len();
+                true
+            },
+            echo_model,
+        );
+        let all = t.elapsed().as_secs_f64() * 1000.0;
+        assert!(complete && kept >= rate * secs);
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = djsugar_separation::resample(&native[0][..CHUNK], rate as u32, djsugar_separation::SAMPLE_RATE);
+        }
+        let one = t.elapsed().as_secs_f64() * 100.0;
+        let r = Resampler::new(rate as u32, djsugar_separation::SAMPLE_RATE);
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = r.run(&native[0][..CHUNK]);
+        }
+        let here = t.elapsed().as_secs_f64() * 100.0;
+        println!(
+            "around the model: {:.1} ms per second of sound; a chunk resampled by the separation crate in {one:.2} ms, here in {here:.2} ms",
+            all / secs as f64
+        );
+    }
+
+    #[test]
+    fn the_resampler_gives_what_the_separation_crate_gives() {
+        let sound: Vec<f32> = (0..20_011).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.8).collect();
+        for (from, to) in [(48_000, 44_100), (44_100, 48_000), (32_000, 44_100), (44_100, 22_050), (44_100, 44_100)] {
+            let r = Resampler::new(from, to);
+            for n in [0, 1, 5, 160, 4096, 20_011] {
+                let want = djsugar_separation::resample(&sound[..n], from, to).unwrap();
+                assert_eq!(r.run(&sound[..n]), want, "{from} to {to}, {n} samples");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wrap_around_the_model_gives_back_the_sound_it_read() {
+        let rate = 48_000;
+        let native: [Vec<f32>; 2] =
+            std::array::from_fn(|c| (0..rate * 4).map(|i| ((i * (c + 3)) as f32 * 0.01).sin() * 0.5).collect());
+        let mut got = vec![Vec::new(); 2];
+        let mut order = Vec::new();
+        let complete = at_rate(
+            [&native[0], &native[1]],
+            rate as u32,
+            0,
+            |k, parts| {
+                order.push(k);
+                let lead = (k * CHUNK).min(SPLIT_LEAD);
+                for c in 0..2 {
+                    got[c].extend_from_slice(&parts[0][c][lead..]);
+                }
+                true
+            },
+            echo_model,
+        );
+        assert!(complete);
+        assert_eq!(order, (0..native[0].len().div_ceil(CHUNK)).collect::<Vec<_>>());
+        for c in 0..2 {
+            assert_eq!(got[c].len(), native[c].len());
+            // Resampled there and back: the middle is the sound again, closely.
+            let off = (1000..native[c].len() - 1000).map(|i| (got[c][i] - native[c][i]).abs()).fold(0.0, f32::max);
+            assert!(off < 0.02, "{off}");
         }
     }
 

@@ -106,7 +106,7 @@ pub fn times(
     let sung = Sung::of(samples, levels, level_rate);
     // Loading it takes most of a gigabyte and the NPU: off the screen the phone may end the whole app for that,
     // music and all, as it did once a song had plain words. The words wait to be seen, as Whisper's do.
-    crate::background::wait_while_away();
+    crate::background::pause_while_away("aligner");
     if !going() {
         return Ok(None);
     }
