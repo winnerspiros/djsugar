@@ -24,6 +24,9 @@ struct Out {
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
 
 const TAU: f32 = 6.2831853;
+const ANY_LOOK: u32 = 1000u;
+// The one look a pipeline draws, or any, as each quad says.
+override LOOK: u32 = ANY_LOOK;
 
 fn linear(c: u32) -> vec4<f32> {
     let s = unpack4x8unorm(c);
@@ -419,7 +422,7 @@ fn scene(i: Out) -> vec4<f32> {
     let two = i.stroke.rgb / mid;
     var p = (i.local - vec2(0.0, (mid * 2.0 - 1.0) * i.half.y)) / side;
     let kind = i.shape.w - 2.0;
-    let n = u32(kind / 10.0);
+    let n = select(u32(kind / 10.0), LOOK, LOOK != ANY_LOOK);
     let post = u32(kind) % 10u;
     let s = fract(kind);
     let t = i.shape.y;
@@ -595,11 +598,16 @@ fn stack(i: Out) -> vec4<f32> {
     return top + c * (1.0 - top.a);
 }
 
+// The music's pictures alone, each look in a pipeline of its own when LOOK names it: a pixel of one look then
+// costs what that look takes, not what the largest of them all would.
 @fragment
-fn fs(i: Out) -> @location(0) vec4<f32> {
-    if i.shape.w > 1.5 {
-        return scene(i);
-    }
+fn fs_scene(i: Out) -> @location(0) vec4<f32> {
+    return scene(i);
+}
+
+// Every other shape, without the pictures' weight.
+@fragment
+fn fs_shapes(i: Out) -> @location(0) vec4<f32> {
     if i.shape.w < -5.5 {
         return stack(i);
     }

@@ -4,11 +4,12 @@ mod paint;
 mod pictures;
 mod raster;
 mod render;
+mod scenes;
 mod text;
 mod timing;
 
-pub use paint::{Glyph, Painter, Pane, Pic, Quad, Style, VideoFrame, rgb, rgba};
+pub use paint::{Change, Glyph, Painter, Pane, Pic, Quad, Style, VideoFrame, rgb, rgba};
 pub use pictures::{BIG, CELL, Pictures};
-pub use render::{Early, Pixels, Renderer, RendererError};
+pub use render::{Early, Pixels, Renderer, RendererError, Spent, Work};
 pub use text::{Fonts, Spare, Weight};
 pub use timing::GpuWork;
