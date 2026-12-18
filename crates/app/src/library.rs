@@ -37,6 +37,14 @@ impl Entry {
         }
     }
 
+    /// The file a track is in; None for a sample.
+    pub fn path(&self) -> Option<&Path> {
+        match &self.source {
+            Source::File(p) => Some(p),
+            Source::Sample(_) => None,
+        }
+    }
+
     pub fn extension(&self) -> &str {
         let name = match &self.source {
             Source::Sample(s) => s,
@@ -371,11 +379,55 @@ const TRACK_MIN: u64 = 256 << 10;
 
 #[cfg(test)]
 fn scan(roots: &[PathBuf]) -> Vec<Entry> {
-    scan_until(roots, None)
+    scan_until(roots, None, &Kept::new())
 }
 
-/// As [`scan`], stopping at `until` with what it has found by then.
-pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<Entry> {
+/// Tracks the last look found, by file: kept between runs so the list shows at once on launch.
+pub type Kept = std::collections::HashMap<PathBuf, Entry>;
+
+fn found_file() -> Option<PathBuf> {
+    djsugar_engine::cache::cache_dir().map(|d| d.join("library-found.txt"))
+}
+
+/// One track as kept: its file, its name and its folder, apart by tabs. None for a name that would not read back.
+fn found_line(e: &Entry) -> Option<String> {
+    let Source::File(p) = &e.source else { return None };
+    let name = if e.artist.is_empty() { e.title.to_string() } else { format!("{} - {}", e.artist, e.title) };
+    let line = format!("{}\t{name}\t{}", p.to_str()?, e.folder);
+    (line.matches('\t').count() == 2 && !line.contains('\n')).then_some(line)
+}
+
+/// The tracks the last look found, in its order.
+pub fn kept_found() -> Vec<Entry> {
+    let text = found_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let (path, name, folder) = (p.next()?, p.next()?, p.next()?);
+            Some(Entry::new(Source::File(Path::new(path).into()), name, folder))
+        })
+        .collect()
+}
+
+/// Keeps what a look found for the next launch; false where it is the same as was kept.
+pub fn keep_found(kept: &[Entry], found: &[Entry]) -> bool {
+    let lines = |l: &[Entry]| l.iter().filter_map(found_line).collect::<Vec<_>>();
+    let text = lines(found);
+    if text == lines(kept) {
+        return false;
+    }
+    if let Some(f) = found_file() {
+        let part = f.with_extension("part");
+        if std::fs::write(&part, text.join("\n")).is_ok() {
+            let _ = std::fs::rename(part, f);
+        }
+    }
+    true
+}
+
+/// As [`scan`], stopping at `until` with what it has found by then. A file in `kept` is taken as it was then,
+/// unread: only new files are measured and their tags read.
+pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>, kept: &Kept) -> Vec<Entry> {
     let mut out = Vec::new();
     // Each folder with how many folders above it, up to the last that had audio, had none.
     let mut stack: Vec<(PathBuf, u8)> = roots.iter().map(|r| (r.clone(), 0)).collect();
@@ -408,6 +460,10 @@ pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>) -> Vec<E
             }
             let ext = p.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
             if !ext.is_some_and(|x| AUDIO.contains(&x.as_str())) {
+                continue;
+            }
+            if let Some(e) = kept.get(&p) {
+                out.push(e.clone());
                 continue;
             }
             // Small sound files are effects; a folder of only those counts as dry, so a game's data is left soon.
@@ -538,6 +594,24 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(names.contains(&"b"));
+    }
+
+    #[test]
+    fn a_look_takes_known_files_as_kept_and_reads_new_ones() {
+        let root = std::env::temp_dir().join(format!("djsugar-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for f in ["old.mp3", "new.mp3"] {
+            sized(&root.join(f), TRACK_MIN);
+        }
+        let old = Entry::new(Source::File(root.join("old.mp3").into()), "Singer - Kept name", "Music");
+        let kept: Kept = [(root.join("old.mp3"), old.clone()), (root.join("gone.mp3"), old.clone())].into();
+        let found = scan_until(std::slice::from_ref(&root), None, &kept);
+        std::fs::remove_dir_all(&root).unwrap();
+        let names: Vec<_> = found.iter().map(|e| (&*e.artist, &*e.title)).collect();
+        assert_eq!(names, [("Singer", "Kept name"), ("", "new")], "a removed file is not listed");
+        let line = found_line(&old).unwrap();
+        assert!(line.ends_with("old.mp3\tSinger - Kept name\tMusic"), "{line}");
+        assert_eq!(found_line(&Entry::new(Source::Sample("kick"), "kick", "samples")), None);
     }
 
     #[test]

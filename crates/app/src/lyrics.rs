@@ -335,18 +335,28 @@ fn down(who: &str) -> bool {
     down.iter().any(|(w, _)| *w == who)
 }
 
-/// Asks each of `from` for lyrics by each of `names`, all at once: the answers, with which name and who.
-fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64) -> Vec<(usize, &'static str, String)> {
-    let mut jobs: Vec<Job<(usize, &'static str, String)>> = Vec::new();
+/// Lookups out at once, each answer coming as it is had: with which name, from whom, and what (None for nothing).
+struct Asking {
+    rx: std::sync::mpsc::Receiver<(usize, &'static str, Option<String>)>,
+    out: Vec<(usize, &'static str)>,
+    settled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// An answer had: by which of the round's names, from whom, and the lyrics.
+type Got = (usize, &'static str, String);
+
+/// Asks each of `from` for lyrics by each of `names`, all at once.
+fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64) -> Asking {
+    let (tx, rx) = std::sync::mpsc::channel();
     // Set once the answers are taken: a service that fails after that held nothing up, and is not noted.
     let settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut out = Vec::new();
     for (n, (a, t)) in names.iter().enumerate() {
         for &(who, find) in from.iter().filter(|(who, _)| !down(who)) {
-            let (a, t) = (a.clone(), t.clone());
-            let settled = settled.clone();
-            jobs.push(Box::new(move || match find(&a, &t, length) {
-                Ok(got) => Some((n, who, got?)),
-                Err(e) => {
+            let (a, t, tx, settled) = (a.clone(), t.clone(), tx.clone(), settled.clone());
+            out.push((n, who));
+            std::thread::spawn(move || {
+                let got = find(&a, &t, length).unwrap_or_else(|e| {
                     // Too many asks: the service said so once already, and is left alone for a while.
                     let busy = matches!(e, sugar_net::Error::Status(429));
                     if !busy && !settled.load(std::sync::atomic::Ordering::Relaxed) {
@@ -358,13 +368,35 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
                             .push((who, std::time::Instant::now()));
                     }
                     None
-                }
-            }));
+                });
+                let _ = tx.send((n, who, got));
+            });
         }
     }
-    let got = at_once(jobs).into_iter().flatten().collect();
-    settled.store(true, std::sync::atomic::Ordering::Relaxed);
-    got
+    Asking { rx, out, settled }
+}
+
+impl Asking {
+    /// The answers `keep` takes, as they come: until all are in, [`WAIT`] is up, [`LATE`] is up after the first
+    /// answer, or `enough` says those still out cannot change the pick, so a slow service holds nothing up.
+    fn answers(self, keep: impl Fn(&str, &str) -> bool, enough: impl Fn(&[Got], &[(usize, &str)]) -> bool) -> Vec<Got> {
+        let Asking { rx, mut out, settled } = self;
+        let mut got = Vec::new();
+        let mut until = std::time::Instant::now() + WAIT;
+        while !out.is_empty() && !enough(&got, &out) {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let Ok((n, who, text)) = rx.recv_timeout(left) else { break };
+            out.retain(|o| *o != (n, who));
+            if let Some(text) = text {
+                until = until.min(std::time::Instant::now() + LATE);
+                if keep(who, &text) {
+                    got.push((n, who, text));
+                }
+            }
+        }
+        settled.store(true, std::sync::atomic::Ordering::Relaxed);
+        got
+    }
 }
 
 /// How many other uploads of a song are read for its lyrics, and how far from the track's length, in
@@ -447,24 +479,17 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     let most = names.len().min(1);
     let rounds =
         [(0..most, seconds, 0..all.len()), (most..names.len(), seconds, 0..all.len()), (0..names.len(), 0.0, 0..1)];
-    // Every round, and every later source, is asked at once; they are still weighed in this order.
-    let asking: Vec<_> = rounds
-        .into_iter()
-        .map(|(range, length, from)| {
-            // With no length to go by at all, nobody's first hit is to be trusted.
-            let round = names[range].to_vec();
-            if round.is_empty() || seconds <= 0.0 {
-                return None;
-            }
-            asked += round.len() * from.len();
-            let from = all[from].to_vec();
-            let answers = {
-                let round = round.clone();
-                started(move || ask(&from, &round, length))
-            };
-            Some((round, answers))
+    // A round is asked only when those before it found nothing: most songs are found by the first.
+    let start = |(range, length, from): (std::ops::Range<usize>, f64, std::ops::Range<usize>)| {
+        // With no length to go by at all, nobody's first hit is to be trusted.
+        let round = names[range].to_vec();
+        (!round.is_empty() && seconds > 0.0).then(|| {
+            let asking = ask(&all[from], &round, length);
+            (round, asking)
         })
-        .collect();
+    };
+    let mut rounds = rounds.into_iter();
+    let mut next = rounds.by_ref().find_map(start);
     // The playing video's own captions, written by a person: its very words, timed to this upload. Before any
     // service, which can only guess the song by its name.
     let own = video.map(str::to_owned).map(|v| started(move || youtube().captions(&v).ok().flatten()));
@@ -475,51 +500,66 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         found.text = Some(format!("{CAPTIONS}\n{CHECKED}\n{text}"));
         return found;
     }
-    let first = names.first().cloned();
-    let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
-    let under = {
-        let (video, name) = (video.map(str::to_owned), first.clone().filter(|n| !n.0.is_empty()));
-        started(move || written(video.as_deref(), name.as_ref(), seconds))
+    // The sources trusted less than the services start once the likeliest name has found nothing timed.
+    let later = || {
+        let first = names.first().cloned();
+        let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
+        let under = {
+            let (video, name) = (video.map(str::to_owned), first.filter(|n| !n.0.is_empty()));
+            started(move || written(video.as_deref(), name.as_ref(), seconds))
+        };
+        let pages = (sure.is_none()).then(|| {
+            let two: Vec<_> = names.iter().take(2).cloned().collect();
+            started(move || plain_pages(&two))
+        });
+        (spotify, under, pages)
     };
-    let pages = (sure.is_none()).then(|| {
-        let two: Vec<_> = names.iter().take(2).cloned().collect();
-        started(move || plain_pages(&two))
-    });
-    // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
-    let until = std::time::Instant::now() + WAIT * 2;
-    for (round, answers) in asking.into_iter().flatten() {
+    let mut others = None;
+    while let Some((round, asking)) = next.take() {
         let round = &round[..];
-        let mut got = taken(answers, until).unwrap_or_default();
-        got.retain(|(_, who, text)| fits(who, text));
+        asked += asking.out.len();
         // Services that agree, each once: one service asked under two names gives its one answer twice.
-        let agreed = |text: &str| {
+        let agreed = |got: &[Got], text: &str| {
             let mut who: Vec<&str> = got.iter().filter(|g| alike(text, &g.2) >= SAME).map(|g| g.1).collect();
             who.sort_unstable();
             who.dedup();
             who.len() + seen.iter().filter(|other| alike(text, other) >= SAME).count()
         };
         // The likelier name first; then words a person timed one by one over lines; then those more agree with.
-        let rank = |g: &&(usize, &str, String)| (std::cmp::Reverse(g.0), worded(Some(&g.2)), agreed(&g.2));
+        let rank = |got: &[Got], g: &Got| (std::cmp::Reverse(g.0), worded(Some(&g.2)), agreed(got, &g.2));
         // Found by a title alone, or by a loose service, with nobody agreeing: as likely another song's ("2100"
         // brought Spanish words). Not shown; no lyrics do better than another song's. Itself agrees once.
-        let doubted = |g: &(usize, &str, String)| {
-            (round[g.0].0.is_empty() || LOOSE.contains(&g.1)) && sure.is_none() && agreed(&g.2) < 2
+        let doubted = |got: &[Got], g: &Got| {
+            (round[g.0].0.is_empty() || LOOSE.contains(&g.1)) && sure.is_none() && agreed(got, &g.2) < 2
         };
-        if let Some((n, who, text)) = got.iter().filter(|g| g.2.contains('[') && !doubted(g)).max_by_key(rank) {
+        // Timed lines by the likeliest name are not bettered by those still out once they are timed by word, or
+        // once only the loose services are left.
+        let enough = |got: &[Got], out: &[(usize, &str)]| {
+            got.iter().any(|g| {
+                g.0 == 0
+                    && g.2.contains('[')
+                    && !doubted(got, g)
+                    && (worded(Some(&g.2)) || out.iter().all(|o| LOOSE.contains(&o.1)))
+            })
+        };
+        let got = asking.answers(fits, enough);
+        let best = got.iter().filter(|g| g.2.contains('[') && !doubted(&got, g)).max_by_key(|g| rank(&got, g));
+        if let Some((n, who, text)) = best {
             let (a, t) = &round[*n];
-            found.unsure = false;
             let how = if worded(Some(text)) { "timed by word" } else { "timed" };
-            let doubt = if found.unsure { ", unsure" } else { "" };
             let took = began.elapsed().as_millis();
-            crate::log::note(&format!(
-                "lyrics {how} from {who} as \"{a}\" \"{t}\" after {asked} asks, {took} ms{doubt}"
-            ));
+            crate::log::note(&format!("lyrics {how} from {who} as \"{a}\" \"{t}\" after {asked} asks, {took} ms"));
             found.text = Some(text.clone());
             return found;
         }
-        plain = plain.or_else(|| got.iter().find(|g| !doubted(g)).map(|g| g.2.clone()));
+        plain = plain.or_else(|| got.iter().find(|g| !doubted(&got, g)).map(|g| g.2.clone()));
         seen.extend(got.into_iter().map(|g| g.2));
+        others = others.or_else(|| Some(later()));
+        next = rounds.by_ref().find_map(start);
     }
+    let (spotify, under, pages) = others.unwrap_or_else(later);
+    // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
+    let until = std::time::Instant::now() + WAIT * 2;
     if let (Some((a, t)), Some(spotify)) = (names.first(), spotify) {
         let got = taken(spotify, until).flatten().filter(|text| fits("spotify", text));
         if timed(got.as_deref()) {
@@ -549,6 +589,31 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     crate::log::note(&format!("lyrics for \"{artist}\" \"{title}\": {what} after {asked} asks, {took} ms"));
     found.text = plain;
     found
+}
+
+#[cfg(test)]
+mod asks {
+    /// `cargo test -p djsugar --lib -- --ignored lyrics::asks`: the log's lines on each song's lookup.
+    #[test]
+    #[ignore = "network"]
+    fn the_logs_three_songs() {
+        crate::log::set(true);
+        let yt = super::youtube();
+        for (video, artist, title) in [
+            ("ftLi17Fp9bM", "DJ.Silence & RICTA", "Leyla"),
+            ("gm9G2BqxEEY", "RICTA & DJ.Silence", "FUEGO"),
+            ("smwCW-I16Ak", "Mente Fuerte & Hawk", "Rudeboys"),
+        ] {
+            let hits = yt.search(&format!("{artist} {title}"), None).map(|p| p.hits).unwrap_or_default();
+            let seconds = hits.iter().find(|h| h.id == video).map_or(180, |h| h.seconds);
+            let at = std::time::Instant::now();
+            let found = super::fetch(Some(video), artist, title, f64::from(seconds), None);
+            let kind = found.text.as_deref().map_or("none", |t| if t.contains('[') { "timed" } else { "plain" });
+            eprintln!("{title}: {kind} in {} ms", at.elapsed().as_millis());
+        }
+        let log = crate::log::path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        log.lines().filter(|l| l.contains("lyrics")).for_each(|l| eprintln!("{l}"));
+    }
 }
 
 /// The artist and title a stream is to be kept by, from the name its service gave it and what YouTube Music

@@ -123,13 +123,18 @@ pub const PLAYER_CLIENTS: [Client; 8] = [
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
         )
     },
-    client(
-        "TVHTML5",
-        "7.20260707.07.00",
-        "7",
-        "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
-    ),
-    client("TVHTML5", "5.20260707", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"),
+    // The television asks with the player script's stamp, as the Samsung does: without it YouTube answers that
+    // the page needs to be reloaded.
+    Client {
+        js: true,
+        ..client(
+            "TVHTML5",
+            "7.20260707.07.00",
+            "7",
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
+        )
+    },
+    Client { js: true, ..client("TVHTML5", "5.20260707", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version") },
     VR,
     Client {
         make: "Apple",
@@ -223,7 +228,9 @@ const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
 const MAX_GAP: Duration = Duration::from_millis(500);
 const WINDOW: Duration = Duration::from_secs(10);
-const BURST: usize = 8;
+/// Asks in a [`WINDOW`]: a song and the one fetched ahead each race three clients for sound and for picture,
+/// with a search and captions besides, and none of that is to wait seconds for a slot.
+const BURST: usize = 24;
 const REST_FIRST: Duration = Duration::from_secs(30);
 const REST_MAX: Duration = Duration::from_secs(600);
 /// Files this big or bigger are downloaded as parallel ranges.
@@ -380,6 +387,9 @@ impl YouTube {
             p.sent.push_back(now + wait);
             wait
         };
+        if wait >= Duration::from_secs(1) {
+            crate::note(&format!("youtube: {} ms held back by the pacing of asks", wait.as_millis()));
+        }
         std::thread::sleep(wait);
     }
 
@@ -1790,6 +1800,19 @@ mod tests {
         assert_eq!(yt.context(&PLAYER_CLIENTS[1])["client"]["osName"], "visionOS");
         assert_eq!(yt.context(&PLAYER_CLIENTS[0])["client"]["osName"], "Tizen");
         assert!(!valid_id("abc") && valid_id("dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    #[ignore = "network: talks to YouTube"]
+    fn live_each_client_answers() {
+        let yt = YouTube::new("US", "");
+        for video in ["ftLi17Fp9bM", "gm9G2BqxEEY", "smwCW-I16Ak"] {
+            for c in &PLAYER_CLIENTS {
+                let at = Instant::now();
+                let got = yt.answer(video, c, false, None, "").map(|f| f.len()).map_err(|e| e.0.to_string());
+                eprintln!("{video} {} {}: {got:?} in {} ms", c.name, c.version, at.elapsed().as_millis());
+            }
+        }
     }
 
     #[test]
