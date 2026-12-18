@@ -103,8 +103,10 @@ fn path_of(volume: &str, dir: &str, file: &str) -> PathBuf {
     if volume.len() == 2 && volume.ends_with(':') {
         return PathBuf::from(format!("{volume}{dir}{file}"));
     }
+    // The start-up disk is mounted under /Volumes too, as a link back to the root.
     let mounted = Path::new("/Volumes").join(volume);
-    if !volume.is_empty() && cfg!(target_os = "macos") && mounted.is_dir() {
+    let root = mounted.canonicalize().is_ok_and(|p| p == Path::new("/"));
+    if !volume.is_empty() && cfg!(target_os = "macos") && mounted.is_dir() && !root {
         return PathBuf::from(format!("{}{dir}{file}", mounted.display()));
     }
     PathBuf::from(format!("{dir}{file}"))
