@@ -368,19 +368,18 @@ impl Slow {
     /// The log's sentence for it.
     fn say(&self) -> String {
         let mut s = format!("audio: a callback took {} us for {} us of sound", self.took_us, self.burst_us);
+        let engine = format!(
+            "the engine {} us: {} us taking commands, {} us the decks, {} us mixing and effects",
+            self.engine_us,
+            self.commands_us,
+            self.decks_us,
+            self.engine_us.saturating_sub(self.commands_us + self.decks_us),
+        );
         match self.cpu_us {
             Some(cpu) => {
-                s += &format!(
-                    ": {} us off the CPU, {cpu} us on it (the engine {} us: {} us taking commands, {} us the decks, \
-                 {} us mixing and effects)",
-                    self.took_us.saturating_sub(cpu),
-                    self.engine_us,
-                    self.commands_us,
-                    self.decks_us,
-                    self.engine_us.saturating_sub(self.commands_us + self.decks_us),
-                )
+                s += &format!(": {} us off the CPU, {cpu} us on it ({engine})", self.took_us.saturating_sub(cpu));
             }
-            None => s += &format!(" (the engine {} us)", self.engine_us),
+            None => s += &format!(" ({engine})"),
         }
         s += &format!(", {} major and {} minor page faults", self.major_faults, self.minor_faults);
         for d in (0..8).filter(|d| self.swapped >> d & 1 == 1) {
@@ -2479,6 +2478,9 @@ mod tests {
         let said = slow.say();
         assert!(said.contains("100 us taking commands, 250 us the decks, 150 us mixing and effects"), "{said}");
         assert!(said.contains("deck 2 given other audio"), "{said}");
+        // Where the system doesn't say a thread's time on a core, the engine's share is told all the same.
+        let said = Slow { cpu_us: None, ..slow }.say();
+        assert!(said.contains("(the engine 500 us: 100 us taking commands, 250 us the decks"), "{said}");
         assert!(meter.health.slow_record.take().is_none(), "told once");
         // One within its buffer is not kept.
         meter.measure(Instant::now(), thread_cpu_ns(), 0.01, crate::engine::Split::default());
