@@ -9437,7 +9437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_librarys_measures_come_in_one_tick_and_sort_the_list() {
+    fn the_measures_of_a_library_come_in_one_tick_and_sort_the_list() {
         use super::*;
         let mut s = State::new(None, |_| None, None, 48_000);
         let first = s.entries.len();
