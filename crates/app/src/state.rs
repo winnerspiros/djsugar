@@ -2001,36 +2001,25 @@ impl State {
     /// The least time between two frames: short while something on screen moves, long while the screen only
     /// waits on a download or a search, so a waiting phone stays cool.
     pub fn frame_gap(&self) -> std::time::Duration {
-        use std::time::Duration;
-        let playing = self.telemetry.decks.iter().any(|d| d.playing);
+        self.pace().gap().0
+    }
+
+    /// What on screen wants it drawn again, for how often it is drawn.
+    pub fn pace(&self) -> Pace {
         let held = self.recorder.is_some()
             || !self.drags.is_empty()
             || self.settling()
             || self.find.moving()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
-        if self.view != View::Lib {
-            return if held || playing { Duration::ZERO } else { Duration::from_millis(100) };
-        }
-        // What moves gets every frame the screen has, as in the DJ view; a bar that only creeps on with the song
-        // needs far fewer.
-        if held || self.listen.quick() || self.videos.as_ref().is_some_and(crate::video::Videos::moving) {
-            Duration::ZERO
-        } else if self.listen.smooth {
-            // A phone running hot draws at half its rate: the heat slows every core, the sound's with them.
-            // With nothing playing, only the bubbles settle after the phone was turned: a third of the rate is
-            // smooth enough, where the whole of it kept over half a core busy for them.
-            let hot = djsugar_engine::background::heat() >= djsugar_engine::background::HOT;
-            if !playing {
-                Duration::from_millis(33)
-            } else if hot {
-                Duration::from_millis(16)
-            } else {
-                Duration::ZERO
-            }
-        } else if playing || self.listen.moving() {
-            Duration::from_millis(50)
-        } else {
-            Duration::from_millis(100)
+        let lib = self.view == View::Lib;
+        Pace {
+            lib,
+            touch: held || (lib && self.listen.quick()),
+            video: lib && self.videos.as_ref().is_some_and(crate::video::Videos::moving),
+            ambient: lib && self.listen.smooth,
+            playing: self.telemetry.decks.iter().any(|d| d.playing),
+            moving: lib && self.listen.moving(),
+            heat: djsugar_engine::background::heat(),
         }
     }
 
@@ -9045,8 +9034,87 @@ impl State {
 /// The picker's deck while it picks for the pad studio.
 pub const STUDIO_PICK: usize = 8;
 
+/// What wants the screen drawn again and how hot the phone is: each thing gets the rate it needs, no more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pace {
+    /// The player page is shown; every other view is drawn at the screen's rate while anything moves.
+    pub lib: bool,
+    /// A finger, a spring, a gliding list or a view fading in: every frame the screen has, however hot.
+    pub touch: bool,
+    /// A music video showing: as often as it brings a picture.
+    pub video: bool,
+    /// Bubbles adrift, the sung word, the music's pictures: slow, soft movements.
+    pub ambient: bool,
+    /// A song plays, so its bar creeps on.
+    pub playing: bool,
+    /// Something else on the page still comes in: covers, the catalogue's answer.
+    pub moving: bool,
+    /// From `djsugar_engine::background::heat`, 0 to 4.
+    pub heat: u8,
+}
+
+impl Pace {
+    /// A video brings 24 to 30 pictures a second: drawn a little faster than that, none is shown late.
+    const VIDEO: u64 = 30;
+
+    /// How long to leave between frames, and what asked for it.
+    pub fn gap(self) -> (std::time::Duration, &'static str) {
+        let ms = std::time::Duration::from_millis;
+        if !self.lib {
+            let gap = if self.touch || self.playing { ms(0) } else { ms(100) };
+            return (gap, if self.touch { "touch" } else { "nothing moving" });
+        }
+        // Soft movement wants sixty frames a second on a cool phone; a hot one is slowed by its own heat, and every
+        // frame drawn heats it more, so it gets forty, then thirty.
+        let ambient = match self.heat {
+            0 | 1 => 16,
+            2 => 25,
+            _ => 33,
+        };
+        let ambient = if self.playing { ambient } else { ambient.max(33) };
+        [
+            (self.touch, 0, "touch"),
+            (self.video, Self::VIDEO, "the video"),
+            (self.ambient, ambient, "bubbles or words"),
+            (self.playing || self.moving, 50, "the song's bar"),
+            (true, 100, "nothing moving"),
+        ]
+        .into_iter()
+        .filter(|w| w.0)
+        .min_by_key(|w| w.1)
+        .map_or((ms(100), "nothing moving"), |(_, gap, why)| (ms(gap), why))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_player_is_drawn_as_often_as_what_moves_needs() {
+        use std::time::Duration;
+        let ms = |n| Duration::from_millis(n);
+        let page = Pace { lib: true, playing: true, ambient: true, ..Pace::default() };
+        // A song with bubbles: sixty a second when cool, never the screen's whole rate.
+        assert_eq!(page.gap(), (ms(16), "bubbles or words"));
+        assert_eq!(Pace { heat: 1, ..page }.gap().0, ms(16));
+        assert_eq!(Pace { heat: 2, ..page }.gap().0, ms(25));
+        assert_eq!(Pace { heat: 4, ..page }.gap().0, ms(33));
+        // A finger gets every frame at any heat.
+        assert_eq!(Pace { touch: true, heat: 4, ..page }.gap(), (ms(0), "touch"));
+        // A video alone is drawn at about its own rate; bubbles on a cool phone ask more.
+        let video = Pace { lib: true, playing: true, video: true, ..Pace::default() };
+        assert_eq!(video.gap(), (ms(30), "the video"));
+        assert_eq!(Pace { ambient: true, ..video }.gap().0, ms(16));
+        assert_eq!(Pace { ambient: true, heat: 3, ..video }.gap(), (ms(30), "the video"));
+        // Only the bar creeping: twenty a second; nothing at all: ten.
+        assert_eq!(Pace { lib: true, playing: true, ..Pace::default() }.gap(), (ms(50), "the song's bar"));
+        assert_eq!(Pace { lib: true, ..Pace::default() }.gap(), (ms(100), "nothing moving"));
+        // Bubbles settling with nothing playing: thirty a second.
+        assert_eq!(Pace { lib: true, ambient: true, ..Pace::default() }.gap().0, ms(33));
+        // Other views: every frame while a deck plays, as the DJ's waveforms scroll.
+        assert_eq!(Pace { playing: true, ..Pace::default() }.gap().0, ms(0));
+        assert_eq!(Pace::default().gap().0, ms(100));
+    }
+
     use super::*;
 
     /// A song's download as a deck reads it: its WAV bytes, the part told as in up to `front` bytes.

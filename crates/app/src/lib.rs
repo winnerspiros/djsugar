@@ -242,7 +242,7 @@ impl Ui {
         if took >= SLOW_FRAME && log::on() {
             log::note(&format!(
                 "slow frame: {} ms ({} ms ticking, {} ms laid out, {} ms handed to the GPU: {} ms drawn up, {} ms sent, \
-                 {} ms shown; {} ms waiting for the screen: {} ms paced, {} ms for a picture)",
+                 {} ms shown; {} ms waiting for the screen: {} ms paced, {} ms for a picture);",
                 took.as_millis(),
                 (ticked - began).as_millis(),
                 (painted - ticked).as_millis(),
@@ -341,10 +341,17 @@ impl Ui {
             let laid = format!(
                 "{laid}{same} kept as shown, drawn {new} new screen, {pics} pictures, {changed} changed ({what}); "
             );
+            let pace = self.state.pace();
+            let (gap, paced_by) = pace.gap();
             let kept = match self.state.listen.kept_by() {
-                Some(why) if self.state.view == state::View::Lib => format!("kept drawing by {why}; "),
+                Some(why) if pace.lib => format!("kept drawing by {why}; "),
                 _ => String::new(),
             };
+            let kept = format!(
+                "{kept}drawn at most every {} ms for {paced_by} at heat level {}; ",
+                gap.as_millis(),
+                pace.heat
+            );
             let callbacks = if calls > 0.0 {
                 format!(
                     "{:.0} audio callbacks a second of {:.1} ms each, {:.0} us each, {:.1}% of a core; ",
