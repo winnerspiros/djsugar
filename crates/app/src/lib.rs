@@ -104,7 +104,12 @@ impl Ui {
         stage("audio open");
         crate::models::install();
         let mut state = State::new(engine, read, status, out_rate);
-        log::set(state.settings.on(settings::Opt::Log));
+        // A test phone, whose settings cannot be reached from outside, is told to log by a system property.
+        #[cfg(target_os = "android")]
+        let told = android::told_to_log();
+        #[cfg(not(target_os = "android"))]
+        let told = false;
+        log::set(state.settings.on(settings::Opt::Log) || told);
         models::ready(state.settings.on(settings::Opt::Stems), state.settings.on(settings::Opt::LyricsByEar));
         #[cfg(target_os = "android")]
         if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
@@ -114,6 +119,9 @@ impl Ui {
         // The YouTube player script takes seconds to load; have it ready before the first download.
         std::thread::spawn(|| sugar_net::cipher::load().ok());
         stage("state ready");
+        // The phone's window comes a good while after this: the sound's device is taken meanwhile, not in a frame.
+        #[cfg(target_os = "android")]
+        state.wake_early();
         Self {
             painter: Painter::new(Fonts::new(FONT).with_spare(spare_font)),
             state,
@@ -1231,6 +1239,11 @@ pub(crate) mod android {
         if let Some(video) = property(c"debug.djsugar.mint") {
             std::thread::spawn(move || crate::potoken::mint(&video, ""));
         }
+    }
+
+    /// Whether `debug.djsugar.log` is set to 1, as a test run sets it to have the log written.
+    pub(crate) fn told_to_log() -> bool {
+        property(c"debug.djsugar.log").as_deref() == Some("1")
     }
 
     fn property(name: &std::ffi::CStr) -> Option<String> {
