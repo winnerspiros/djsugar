@@ -1341,7 +1341,7 @@ mod tests {
             assert_eq!(videos.kept[0].own, !other);
             // With no sound of the other video to match by, it is not shown out of step.
             videos.match_up(&songs, |_| Some((0.0, true, 200.0)), |_| None);
-            assert_eq!(videos.kept[0].map.is_some(), true);
+            assert!(videos.kept[0].map.is_some());
             assert_eq!(videos.kept[0].map.as_ref().unwrap().is_some(), !other);
         }
         let _ = std::fs::remove_dir_all(&root);
