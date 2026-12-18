@@ -20,6 +20,8 @@ pub use sync::Map;
 
 /// How long a change of song takes to fade from one video to the next.
 const BLEND: f32 = 0.9;
+/// How long a fade waits for the new video's first picture before the old one goes regardless, in seconds.
+const FIRST: f64 = 3.0;
 /// Seconds of video held ahead of the one playing, and of the others, so they start at once.
 const AHEAD: f64 = 30.0;
 const START: f64 = 5.0;
@@ -142,6 +144,8 @@ pub struct Videos {
     opened: [Instant; 2],
     /// No song to show a video for, as last told.
     idle: bool,
+    /// The stream of a video that still plays beneath its sharper one, kept served until that has faded in.
+    leaving: Option<Arc<stream::Stream>>,
     /// Every match made this session, by song and video, so none is made twice.
     matched: std::collections::HashMap<(String, String), Option<Map>>,
 }
@@ -168,6 +172,7 @@ impl Videos {
             framed: [false; 2],
             opened: [Instant::now(); 2],
             idle: false,
+            leaving: None,
             matched: std::collections::HashMap::new(),
         }
     }
@@ -178,6 +183,7 @@ impl Videos {
             d.open(None);
         }
         self.shown = [None, None];
+        self.leaving = None;
         self.kept.clear();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -205,7 +211,7 @@ impl Videos {
                 crate::log::note("videos: none asked, no song from a file is playing");
             }
         }
-        self.collect();
+        self.collect(painter);
         let now = Instant::now();
         for k in &mut self.kept {
             if songs.iter().any(|s| s.key == k.key) {
@@ -227,11 +233,17 @@ impl Videos {
         }
         self.match_up(songs, &clock, onsets);
         self.show(painter, songs);
+        // A fade begins with the new video's first picture, so the one before is not taken away for nothing to
+        // show; a video that brings none within a few seconds is waited for no longer.
+        let f = self.front;
+        if self.shown[f].is_some() && !self.framed[f] && self.opened[f].elapsed().as_secs_f64() < FIRST {
+            self.since = Some(Instant::now());
+        }
         for n in 0..2 {
             let Some(key) = self.shown[n].clone() else { continue };
             let map = self.kept.iter().find(|k| k.key == key).and_then(|k| k.ready()).map(|(_, m)| m.clone());
             let (Some((heard, moving, _)), Some(map)) = (clock(&key), map) else {
-                self.decoders[n].time((0.0, false, 1.0));
+                self.decoders[n].rest();
                 continue;
             };
             // How fast the song is heard, from how far it moved since last seen: a deck sped up or slowed
@@ -270,6 +282,7 @@ impl Videos {
             self.decoders[1 - self.front].open(None);
             self.shown[1 - self.front] = None;
             painter.videos[1 - self.front] = None;
+            self.leaving = None;
         }
     }
 
@@ -291,7 +304,8 @@ impl Videos {
         }
     }
 
-    fn collect(&mut self) {
+    fn collect(&mut self, painter: &mut Painter) {
+        let mut came = Vec::new();
         for k in &mut self.kept {
             if let Some(got) = k.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 k.coming = None;
@@ -327,21 +341,13 @@ impl Videos {
                     continue;
                 }
                 if let (Some(new), Some(old)) = (got, k.got.as_mut()) {
-                    crate::log::note(&format!(
-                        "video for {}: sharper picture, {} lines, the last frame stays until its first",
-                        k.key,
-                        lines(&new).unwrap_or(0)
-                    ));
-                    old.stream = new.stream;
+                    let lines = lines(&new).unwrap_or(0);
+                    let stream = std::mem::replace(&mut old.stream, new.stream);
                     let was = std::mem::replace(&mut old.file, new.file);
                     if was.starts_with(&self.dir) && was != old.file {
                         let _ = std::fs::remove_file(was);
                     }
-                    for (n, s) in self.shown.iter().enumerate() {
-                        if s.as_deref() == Some(&k.key) {
-                            self.decoders[n].open(Some(old.file.clone()));
-                        }
-                    }
+                    came.push((k.key.clone(), old.file.clone(), stream, lines));
                 }
             }
             if let Some(map) = k.mapping.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -356,6 +362,44 @@ impl Videos {
                 k.map = Some(map);
             }
         }
+        for (key, file, was, lines) in came {
+            self.sharper(painter, &key, file, was, lines);
+        }
+    }
+
+    /// A sharper picture come for a video: one that plays goes on playing, and the sharper starts beneath on the
+    /// other decoder to fade in with its first picture, so nothing stands still between them.
+    fn sharper(
+        &mut self,
+        painter: &mut Painter,
+        key: &str,
+        file: PathBuf,
+        was: Option<Arc<stream::Stream>>,
+        lines: u32,
+    ) {
+        let front = self.front;
+        if self.shown[front].as_deref() != Some(key) || !self.framed[front] {
+            crate::log::note(&format!("video for {key}: sharper picture, {lines} lines, before the first was seen"));
+            for n in 0..2 {
+                if self.shown[n].as_deref() == Some(key) {
+                    self.decoders[n].open(Some(file.clone()));
+                }
+            }
+            return;
+        }
+        crate::log::note(&format!(
+            "video for {key}: sharper picture, {lines} lines, fades in over the one playing with its first frame"
+        ));
+        let back = 1 - front;
+        self.leaving = was;
+        self.decoders[back].open(Some(file));
+        self.shown[back] = Some(key.to_owned());
+        painter.videos[back] = None;
+        self.front = back;
+        self.framed[back] = false;
+        self.opened[back] = Instant::now();
+        self.pace[back] = self.pace[front];
+        self.since = Some(Instant::now());
     }
 
     /// The playing song's video is asked for at once, whatever else is coming; the next's once nothing is; any
@@ -512,6 +556,7 @@ impl Videos {
                     d.open(None);
                 }
                 self.shown = [None, None];
+                self.leaving = None;
                 painter.videos = [None, None];
             }
             None => {}
@@ -540,7 +585,7 @@ impl Videos {
 
     /// Whether one video is fading in over another, which wants every frame the screen has.
     pub fn fading(&self) -> bool {
-        self.shown.iter().any(Option::is_some) && self.blend() < 1.0
+        self.shown[self.front].is_some() && self.framed[self.front] && self.blend() < 1.0
     }
 
     /// Whether a frame of video is being moved on, so the screen should be drawn as fast as frames come.
@@ -824,6 +869,15 @@ impl Decoder {
         // Told about the same as it already makes out, it is left to run on its own clock, so it does not stutter.
         if (s.now() - at).abs() > 0.03 || s.clock.2 != moving || (s.clock.3 - pace).abs() > 1e-3 {
             s.clock = (at, Some(Instant::now()), moving, pace);
+        }
+    }
+
+    /// The song has left its deck: the picture stays where it is, as while it fades under the next song's.
+    pub fn rest(&mut self) {
+        let mut s = lock(&self.link);
+        s.told = Some(Instant::now());
+        if s.clock.2 {
+            s.clock = (s.now(), Some(Instant::now()), false, s.clock.3);
         }
     }
 
@@ -1612,13 +1666,14 @@ mod tests {
         let key = root.join("songs").join("5Ky6cgVovcE.webm").to_string_lossy().into_owned();
         let (artist, title) = ("Someone".to_owned(), "Something".to_owned());
         let songs = vec![Song { key, id: Some("5Ky6cgVovcE".into()), artist, title, secs: 200 }];
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         for other in [false, true] {
             let mut videos = Videos::new(root.join("cache"), found(other));
             videos.ask(&songs);
             assert!(videos.kept[0].own, "taken for the song's own until it comes");
             let began = Instant::now();
             while videos.kept[0].got.is_none() && began.elapsed().as_secs() < 10 {
-                videos.collect();
+                videos.collect(&mut painter);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert_eq!(videos.kept[0].own, !other);
@@ -1730,6 +1785,49 @@ mod tests {
         assert!(videos.kept.iter().all(|k| k.key != a.key));
         videos.clear();
         assert!(seen[1].1.load(Ordering::Relaxed), "turned off, a fetch goes on");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The video before stays whole until the next has a picture to fade in with, and a sharper picture of the
+    /// video playing starts beneath it on the other decoder instead of stopping the one on screen.
+    #[test]
+    fn a_fade_waits_for_the_first_picture_and_a_sharper_one_comes_in_beneath() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-fade-{}", std::process::id()));
+        let mut videos = Videos::new(root.join("cache"), Arc::new(|_: &Ask| None));
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let none = |videos: &mut Videos, painter: &mut Painter| videos.step(painter, &[], |_| None, |_| None);
+        videos.shown = [Some("old".into()), Some("new".into())];
+        videos.front = 1;
+        videos.opened[1] = Instant::now();
+        videos.since = Some(Instant::now() - std::time::Duration::from_secs(2));
+        none(&mut videos, &mut painter);
+        assert!(videos.blend() < 0.1, "no picture of the new one yet: the old one is not faded away");
+        assert!(!videos.fading(), "and nothing fades that would want every frame drawn");
+        assert_eq!(videos.shown[0].as_deref(), Some("old"));
+        videos.framed[1] = true;
+        none(&mut videos, &mut painter);
+        assert!(videos.fading(), "with its first picture the fade is on");
+        videos.since = Some(Instant::now() - std::time::Duration::from_secs(2));
+        none(&mut videos, &mut painter);
+        assert_eq!(videos.shown[0], None, "faded out, the old one stops");
+        // Waited for long enough, a video that brings no picture holds the old one no longer.
+        videos.shown = [Some("old".into()), Some("new".into())];
+        videos.framed[1] = false;
+        videos.opened[1] = Instant::now() - std::time::Duration::from_secs_f64(FIRST + 1.0);
+        none(&mut videos, &mut painter);
+        assert_eq!(videos.shown[0], None);
+
+        let file = root.join("sharper.mp4");
+        videos.framed[1] = true;
+        videos.sharper(&mut painter, "new", file.clone(), None, 720);
+        assert_eq!((videos.front, videos.framed[0]), (0, false), "the sharper one takes the other decoder");
+        assert_eq!(videos.shown, [Some("new".to_owned()), Some("new".to_owned())], "the one playing plays on");
+        none(&mut videos, &mut painter);
+        assert!(videos.blend() < 0.1 && videos.shown[1].is_some(), "and stays until the sharper has a picture");
+        // One not yet seen moving has nothing to keep on screen: its decoder starts over with the sharper.
+        videos.sharper(&mut painter, "new", file, None, 720);
+        assert_eq!(videos.front, 0);
+        videos.clear();
         let _ = std::fs::remove_dir_all(&root);
     }
 
