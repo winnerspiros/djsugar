@@ -70,6 +70,13 @@ fn order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<us
     slots
 }
 
+/// Who is asked next once an answer was no use, as places in the order: three more of the `all`, `sent` being
+/// asked already. With a link `held` for an advert only the first `fresh`, those not given up on, are asked.
+fn asked_on(sent: usize, fresh: usize, all: usize, held: bool) -> std::ops::Range<usize> {
+    let last = if held { fresh.max(sent) } else { all };
+    sent..last.min(sent + 3)
+}
+
 /// The client at a place in the count, and whether it asks as the account.
 fn at(slot: usize) -> (&'static Client, bool) {
     match slot.checked_sub(PLAYER_CLIENTS.len()) {
@@ -689,8 +696,10 @@ impl YouTube {
         // The client that last got a file goes first: the ones before it are mostly refused alike again.
         let fails = std::array::from_fn(|i| FAILS[i].load(std::sync::atomic::Ordering::Relaxed));
         let last_won = WON.load(std::sync::atomic::Ordering::Relaxed);
-        let asked: Vec<(&'static Client, bool)> =
-            order(last_won, &fails, !cookies.is_empty(), self.resting()).into_iter().map(at).collect();
+        let slots = order(last_won, &fails, !cookies.is_empty(), self.resting());
+        // Those given up on come last in the order: with a link held for an advert they are not asked at all.
+        let fresh = slots.iter().filter(|&&s| fails[s] < GIVE_UP).count();
+        let asked: Vec<(&'static Client, bool)> = slots.into_iter().map(at).collect();
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
         // without the advert answers at once; still held when none does, they are taken once it would end.
         let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
@@ -757,9 +766,9 @@ impl YouTube {
                 let Some((i, answer)) = answer else { break };
                 back += 1;
                 let (c, signed) = asked[i];
-                let more = (sent..asked.len().min(sent + 3)).collect::<Vec<_>>();
-                let on = || {
-                    more.iter().copied().for_each(&ask);
+                let on = |sent: usize, held: bool| {
+                    let more = asked_on(sent, fresh, asked.len(), held);
+                    more.clone().for_each(&ask);
                     more.len()
                 };
                 let formats = match answer {
@@ -775,7 +784,7 @@ impl YouTube {
                             crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
                         }
                         last = e;
-                        sent += on();
+                        sent += on(sent, held.is_some());
                         continue;
                     }
                 };
@@ -789,13 +798,13 @@ impl YouTube {
                         ));
                         held = Some((formats, c, signed));
                     }
-                    sent += on();
+                    sent += on(sent, true);
                     continue;
                 }
                 if !full(&formats) {
                     crate::note(&format!("youtube {video} as {}: only thin sound; asking on", who(c, signed)));
                     thin.get_or_insert((formats, c, signed));
-                    sent += on();
+                    sent += on(sent, held.is_some());
                     continue;
                 }
                 match take(formats, c.agent) {
@@ -805,7 +814,7 @@ impl YouTube {
                         failing(c, signed);
                         crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
                         last = e;
-                        sent += on();
+                        sent += on(sent, held.is_some());
                     }
                 }
             }
@@ -1815,6 +1824,16 @@ mod elsewhere_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clients_given_up_on_are_not_asked_while_a_link_waits_out_its_advert() {
+        // Ten clients, the first two not given up on, three asked at the start.
+        assert_eq!(asked_on(3, 2, 10, false), 3..6);
+        assert_eq!(asked_on(9, 2, 10, false), 9..10);
+        assert_eq!(asked_on(3, 2, 10, true), 3..3);
+        assert_eq!(asked_on(3, 5, 10, true), 3..5);
+        assert_eq!(asked_on(3, 10, 10, true), 3..6);
+    }
 
     #[test]
     fn a_videos_ask_never_holds_back_a_songs() {

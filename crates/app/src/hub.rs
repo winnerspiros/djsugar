@@ -235,6 +235,8 @@ struct Clients {
     moving: std::sync::Mutex<std::collections::HashMap<String, bool>>,
     /// The onsets of each found video's sound: a song asked for again fetches no sound to match it.
     onsets: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
+    /// Music videos are shown: those of the songs lined up are looked for ahead.
+    videos_on: std::sync::atomic::AtomicBool,
 }
 
 impl Clients {
@@ -720,6 +722,7 @@ impl Hub {
                 videos: std::sync::Mutex::default(),
                 moving: std::sync::Mutex::default(),
                 onsets: std::sync::Mutex::default(),
+                videos_on: std::sync::atomic::AtomicBool::new(false),
             }),
             cache,
             tx,
@@ -1152,9 +1155,17 @@ impl Hub {
     /// or the song none, the one found for its artist and title; with what SponsorBlock's viewers marked in it,
     /// and for a found one the onsets of its sound to match the song with (fetched, read and deleted again).
     pub fn video_fetcher(&self) -> crate::video::Fetch {
+        Self::video_fetch(self.clients.clone())
+    }
+
+    /// Says whether music videos are shown: while they are, those of the songs lined up are looked for ahead.
+    pub fn videos_shown(&self, on: bool) {
+        self.clients.videos_on.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn video_fetch(c: Arc<Clients>) -> crate::video::Fetch {
         // Of what a search finds, the likeliest this many are looked at for one that moves.
         const LOOKED: usize = 6;
-        let c = self.clients.clone();
         Arc::new(move |ask: &crate::video::Ask| {
             let shown = || c.videos.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let known = |id: &str| shown().get(id).cloned();
@@ -1282,6 +1293,10 @@ impl Hub {
                 },
             };
             let other = id != own;
+            // Skipped past while it was looked for: nothing is asked of YouTube's player for it.
+            if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
             c.youtube.sign(&c.ytmusic.cookies());
             let marked = std::thread::spawn({
                 let id = id.clone();
@@ -1341,14 +1356,22 @@ impl Hub {
                     Some(o)
                 }
                 None => {
-                    let (at, dir) = (std::time::Instant::now(), ask.dir.join("sound"));
+                    // A folder of its own: the video of a song skipped past may still be fetching its sound.
+                    static TAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let take = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let (at, dir) = (std::time::Instant::now(), ask.dir.join(format!("sound-{take}")));
                     // Out of the pieces its picture comes in where it can be: no client is asked a second time.
-                    let sound = yt.sound_by_kept_list(&id, &dir, &going).or_else(|_| yt.fetch(&id, &dir, &going));
-                    let heard = sound.map_err(|e| e.to_string()).and_then(|f| {
-                        let t = sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}"));
-                        let _ = std::fs::remove_dir_all(&dir);
-                        t
-                    });
+                    let sound = match yt.sound_by_kept_list(&id, &dir, &going) {
+                        Err(e) if going(0, 1) => {
+                            crate::log::note(&format!("video {id}: no sound out of its pieces ({e}), fetched alone"));
+                            yt.fetch(&id, &dir, &going)
+                        }
+                        got => got,
+                    };
+                    let heard = sound
+                        .map_err(|e| e.to_string())
+                        .and_then(|f| sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}")));
+                    let _ = std::fs::remove_dir_all(&dir);
                     match heard {
                         Ok(t) => {
                             let per = crate::state::DETAIL_FRAMES as f64 / f64::from(t.rate.max(1));
@@ -1416,20 +1439,33 @@ impl Hub {
     }
 
     /// Gets the next tracks lined up into the cache while one plays, one after another, so that going on to them
-    /// is at once: their match, and their sound.
+    /// is at once: their match, their sound and, while music videos are shown, which video is theirs.
     pub fn prepare(&mut self, next: &[Hit], sv: Service) {
         let todo: Vec<Hit> = ahead(next, &self.prepared, &self.cache).into_iter().cloned().collect();
-        if todo.is_empty() {
+        // Those kept from before need no getting: only their videos are looked for.
+        let videos = self.clients.videos_on.load(std::sync::atomic::Ordering::Relaxed);
+        let fresh = |h: &&Hit| videos && !self.prepared.contains(&h.id);
+        let had: Vec<(Hit, PathBuf)> = (next.iter().take(AHEAD).filter(fresh))
+            .filter_map(|h| Some((h.clone(), kept(&self.cache, &h.id)?)))
+            .collect();
+        if todo.is_empty() && had.is_empty() {
             return;
         }
-        self.prepared.extend(todo.iter().map(|h| h.id.clone()));
+        self.prepared.extend(todo.iter().chain(had.iter().map(|h| &h.0)).map(|h| h.id.clone()));
         let (c, dir) = (self.clients.clone(), self.cache.clone());
         std::thread::spawn(move || {
             std::thread::sleep(AHEAD_AFTER);
+            let video = Self::video_fetch(c.clone());
+            for (h, file) in &had {
+                look_ahead(&c, &video, file, h);
+            }
             for h in todo {
                 let began = std::time::Instant::now();
                 match c.fetch(sv, &h, &dir, &|_, _| true) {
-                    Ok(_) => crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis())),
+                    Ok(file) => {
+                        crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis()));
+                        look_ahead(&c, &video, &file, &h);
+                    }
                     Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
                 }
             }
@@ -1770,14 +1806,35 @@ const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The tracks lined up to get ahead: the first few neither got ahead already nor kept from before.
 fn ahead<'a>(next: &'a [Hit], done: &std::collections::HashSet<String>, dir: &std::path::Path) -> Vec<&'a Hit> {
     next.iter()
-        .filter(|h| !done.contains(&h.id) && !h.id.starts_with(crate::spotify::LIST) && !kept(dir, &h.id))
+        .filter(|h| !done.contains(&h.id) && !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none())
         .take(AHEAD)
         .collect()
 }
 
-/// Whether the sound of the track `id` is kept in `dir` already.
-fn kept(dir: &std::path::Path, id: &str) -> bool {
-    ["m4a", "webm", "aac", "mp3", "opus", "ogg", "flac"].iter().any(|ext| dir.join(format!("{id}.{ext}")).is_file())
+/// The sound of the track `id` kept in `dir` already.
+fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
+    let named = |ext: &&str| dir.join(format!("{id}.{ext}"));
+    ["m4a", "webm", "aac", "mp3", "opus", "ogg", "flac"].iter().map(named).find(|f| f.is_file())
+}
+
+/// Looks for the music video of a song lined up, its sound in `file`, while videos are shown: which video it
+/// is, the playlist it comes by and its sound's onsets are kept, so it shows soon after the song comes.
+fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, hit: &Hit) {
+    let shown = c.videos_on.load(std::sync::atomic::Ordering::Relaxed);
+    let Some(id) = crate::video::id_of(file).filter(|_| shown) else { return };
+    let at = std::time::Instant::now();
+    let ask = crate::video::Ask {
+        id: Some(id.clone()),
+        artist: hit.artist.clone(),
+        title: hit.title.clone(),
+        secs: hit.seconds,
+        dir: crate::video::dir(),
+        lines: crate::video::QUICK,
+        off: Arc::default(),
+    };
+    let found = fetch(&ask).map_or_else(|| "none".to_owned(), |g| g.id);
+    let ms = at.elapsed().as_millis();
+    crate::log::note(&format!("video {id}: looked for ahead of its song in {ms} ms: {found}"));
 }
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.

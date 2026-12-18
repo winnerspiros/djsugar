@@ -8485,6 +8485,7 @@ impl State {
             return;
         }
         self.listen_video = on;
+        self.hub.videos_shown(on);
         if on {
             self.videos = Some(crate::video::Videos::new(crate::video::dir(), self.hub.video_fetcher()));
         } else if let Some(mut v) = self.videos.take() {

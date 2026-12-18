@@ -45,8 +45,19 @@ pub struct Ask {
     pub secs: u32,
     pub dir: PathBuf,
     pub lines: u32,
-    /// Set once the videos are turned off: a fetch still under way stops, and leaves the folder alone.
+    /// Set once the song's video is wanted no more, or the videos are turned off: a fetch still under way
+    /// stops, and leaves the folder alone.
     pub off: Arc<AtomicBool>,
+}
+
+/// Tells the fetches asked for a song's video to stop, once the song's place among the kept is let go.
+#[derive(Debug, Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A song's video as it came: its file, the YouTube video it is, how long it runs, the parts of it marked as not
@@ -99,6 +110,7 @@ struct Kept {
     again: Option<Instant>,
     /// When it was last among the songs wanted, so the longest unseen is let go first.
     seen: Option<Instant>,
+    stop: Stop,
 }
 
 impl Kept {
@@ -128,8 +140,6 @@ pub struct Videos {
     framed: [bool; 2],
     /// When each decoder was given its video, to tell how long its first frame took.
     opened: [Instant; 2],
-    /// Handed to every fetch asked, and set when these videos are done with.
-    off: Arc<AtomicBool>,
     /// No song to show a video for, as last told.
     idle: bool,
     /// Every match made this session, by song and video, so none is made twice.
@@ -157,7 +167,6 @@ impl Videos {
             since: None,
             framed: [false; 2],
             opened: [Instant::now(); 2],
-            off: Arc::default(),
             idle: false,
             matched: std::collections::HashMap::new(),
         }
@@ -165,7 +174,6 @@ impl Videos {
 
     /// Stops decoding and deletes every video fetched, as when they are turned off.
     pub fn clear(&mut self) {
-        self.off.store(true, Ordering::Relaxed);
         for d in &mut self.decoders {
             d.open(None);
         }
@@ -350,19 +358,33 @@ impl Videos {
         }
     }
 
-    /// One video comes at a time, the playing song's first, then the next's; any song after those two is kept
-    /// when had but never fetched for. With each there, the playing song's is sharpened.
+    /// The playing song's video is asked for at once, whatever else is coming; the next's once nothing is; any
+    /// song after those two is kept when had but never fetched for. With each there, the playing song's is
+    /// sharpened.
     fn ask(&mut self, songs: &[Song]) {
-        if self.kept.iter().any(Kept::busy) {
-            return;
-        }
+        // A video still coming for a song skipped past would hold the others up: it is stopped and forgotten.
+        let wanted = |key: &str| songs.iter().take(2).any(|s| s.key == key);
+        self.kept.retain(|k| {
+            let left = k.coming.is_some() && !wanted(&k.key);
+            if left {
+                crate::log::note(&format!(
+                    "video for {}: stopped while coming, its song neither plays nor is next",
+                    k.key
+                ));
+            }
+            !left
+        });
         let now = Instant::now();
         let due = |s: &Song| match self.kept.iter().find(|k| k.key == s.key) {
             None => Some(1),
             Some(k) => (k.got.is_none() && k.asks < ASKS && k.again.is_some_and(|t| now >= t)).then_some(k.asks + 1),
         };
-        if let Some((s, asks)) = songs.iter().take(2).find_map(|s| Some((s, due(s)?))) {
+        let busy = self.kept.iter().any(Kept::busy);
+        let playing = songs.first().and_then(|s| Some((s, due(s)?)));
+        let next = || songs.get(1).filter(|_| !busy).and_then(|s| Some((s, due(s)?)));
+        if let Some((s, asks)) = playing.or_else(next) {
             let beside = beside(Path::new(&s.key));
+            let stop = Stop::default();
             let ask = Ask {
                 id: s.id.clone(),
                 artist: s.artist.clone(),
@@ -370,7 +392,7 @@ impl Videos {
                 secs: s.secs,
                 dir: self.dir.clone(),
                 lines: QUICK,
-                off: self.off.clone(),
+                off: stop.0.clone(),
             };
             let (tx, rx) = channel();
             let fetch = self.fetch.clone();
@@ -393,7 +415,11 @@ impl Videos {
             });
             self.kept.retain(|k| k.key != s.key);
             let seen = Some(now);
-            self.kept.push(Kept { key: s.key.clone(), own, coming: Some(rx), sharp, asks, seen, ..Kept::default() });
+            let coming = Some(rx);
+            self.kept.push(Kept { key: s.key.clone(), own, coming, sharp, asks, seen, stop, ..Kept::default() });
+            return;
+        }
+        if busy {
             return;
         }
         let Some(now) = songs.first() else { return };
@@ -407,7 +433,7 @@ impl Videos {
             secs: 0,
             dir: self.dir.clone(),
             lines: SHARP,
-            off: self.off.clone(),
+            off: k.stop.0.clone(),
         };
         let (tx, rx) = channel();
         let fetch = self.fetch.clone();
@@ -1542,6 +1568,59 @@ mod tests {
         assert!(!asked.iter().any(|x| Some(&x.0) == c.id.as_ref()), "the song before was fetched for: {asked:?}");
         assert!(videos.kept.iter().filter(|k| k.key == a.key).all(|k| k.ready().is_some()));
         videos.clear();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A song skipped past while its video was still looked for holds nobody up: the playing song's is asked
+    /// for at once, and the fetch of the one skipped past is told to stop.
+    #[test]
+    fn the_playing_songs_video_does_not_wait_for_one_skipped_past() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-skip-{}", std::process::id()));
+        type Asked = Vec<(String, Arc<AtomicBool>)>;
+        let asked: Arc<Mutex<Asked>> = Arc::default();
+        // Slow, as one waiting on YouTube: it ends only once told to stop.
+        let fetch: Fetch = {
+            let asked = asked.clone();
+            Arc::new(move |ask: &Ask| {
+                asked.lock().expect("asked").push((ask.id.clone()?, ask.off.clone()));
+                let began = Instant::now();
+                while !ask.off.load(Ordering::Relaxed) && began.elapsed().as_secs() < 20 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                None
+            })
+        };
+        let song = |id: &str| Song {
+            key: root.join(format!("{id}.webm")).to_string_lossy().into_owned(),
+            id: Some(id.into()),
+            artist: "Someone".into(),
+            title: id.into(),
+            secs: 200,
+        };
+        let (a, b, c) = (song("aaaaaaaaaaa"), song("bbbbbbbbbbb"), song("ccccccccccc"));
+        let wait = |n: usize| {
+            let began = Instant::now();
+            while asked.lock().expect("asked").len() < n && began.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            asked.lock().expect("asked").clone()
+        };
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        videos.ask(&[a.clone(), b.clone()]);
+        videos.ask(&[a.clone(), b.clone()]);
+        assert_eq!(wait(1).len(), 1, "the next song's waits while the playing one's comes");
+        assert_eq!(videos.kept.len(), 1);
+        // Skipped: the next plays, with the one before it listed last.
+        videos.ask(&[b.clone(), c.clone(), a.clone()]);
+        videos.ask(&[b.clone(), c.clone(), a.clone()]);
+        let seen = wait(2);
+        let ids: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(ids, ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+        assert!(seen[0].1.load(Ordering::Relaxed), "the one skipped past goes on being fetched");
+        assert!(!seen[1].1.load(Ordering::Relaxed), "the playing song's was told to stop");
+        assert!(videos.kept.iter().all(|k| k.key != a.key));
+        videos.clear();
+        assert!(seen[1].1.load(Ordering::Relaxed), "turned off, a fetch goes on");
         let _ = std::fs::remove_dir_all(&root);
     }
 
