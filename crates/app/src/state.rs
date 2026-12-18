@@ -30,22 +30,37 @@ const START_TICKS: u8 = 12;
 /// A stage of a tick at start taking this long or longer is told in the log.
 const START_STAGE: std::time::Duration = std::time::Duration::from_millis(20);
 
+#[cfg(test)]
+thread_local! {
+    /// The stages of this thread's last tick and how long each took.
+    static TOOK: std::cell::RefCell<Vec<(&'static str, std::time::Duration)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Times the stages of one tick while the app comes up, and tells the slow ones.
 struct Laps {
     on: bool,
+    #[cfg(test)]
+    took: Vec<(&'static str, std::time::Duration)>,
     at: std::time::Instant,
 }
 
 impl Laps {
     fn new(on: bool) -> Self {
-        Self { on, at: std::time::Instant::now() }
+        Self {
+            on,
+            at: std::time::Instant::now(),
+            #[cfg(test)]
+            took: Vec::new(),
+        }
     }
 
-    fn lap(&mut self, stage: &str) {
+    fn lap(&mut self, stage: &'static str) {
         if !self.on {
             return;
         }
         let now = std::time::Instant::now();
+        #[cfg(test)]
+        self.took.push((stage, now - self.at));
         if now - self.at >= START_STAGE {
             crate::log::note(&format!("start: {stage} took {} ms on the screen's thread", (now - self.at).as_millis()));
         }
@@ -617,12 +632,20 @@ pub type FxParams = [f32; djsugar_engine::MAX_PARAMETERS];
 
 pub const NEAR_BPM: [u8; 5] = [2, 4, 6, 8, 10];
 
-/// The streamed tracks whose files are still there, as library entries.
-fn streamed(saved: &[(String, Vec<String>)]) -> impl Iterator<Item = Entry> + '_ {
+/// Which streamed tracks' files were there, by file: asked of the disk by a look, off the screen's thread.
+type OnDisk = HashMap<String, bool>;
+
+fn on_disk(saved: &[(String, Vec<String>)]) -> OnDisk {
+    saved.iter().map(|(path, _)| (path.clone(), std::path::Path::new(path).is_file())).collect()
+}
+
+/// The streamed tracks whose files are still there, as library entries; the disk is asked only of those `checked`
+/// does not know.
+fn streamed<'a>(saved: &'a [(String, Vec<String>)], checked: &'a OnDisk) -> impl Iterator<Item = Entry> + 'a {
     let field = |t: &'_ [String], n: usize| t.get(n).cloned().unwrap_or_default();
     saved
         .iter()
-        .filter(|(path, _)| std::path::Path::new(path).is_file())
+        .filter(|(path, _)| checked.get(path).copied().unwrap_or_else(|| std::path::Path::new(path).is_file()))
         .map(move |(path, t)| library::file(path.into(), &field(t, 0), &field(t, 1), &field(t, 2)))
 }
 
@@ -641,8 +664,16 @@ pub fn entry_key(e: &Entry) -> String {
     key_of(e).into_owned()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many tracks' keys this thread made.
+    static KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A track's key, lent where its path can be: nothing is copied to look a track up.
 pub fn key_of(e: &Entry) -> std::borrow::Cow<'_, str> {
+    #[cfg(test)]
+    KEYS.with(|k| k.set(k.get() + 1));
     match &e.source {
         Source::File(p) => p.to_string_lossy(),
         Source::Sample(n) => format!("sample:{n}").into(),
@@ -1198,8 +1229,8 @@ pub(crate) enum Job {
     /// A sampler sound, whether to play it once loaded, and on which slot.
     Sample(usize, bool, Option<usize>),
     /// Tracks a look found, None where they are those already shown; and whether the look is over, or this is
-    /// the list kept from the last one, shown while it walks.
-    Scan(Option<Vec<Entry>>, bool),
+    /// the list kept from the last one, shown while it walks; and which streamed tracks' files it saw.
+    Scan(Option<Vec<Entry>>, bool, OnDisk),
     /// A track's genre, found online or not, by its key.
     Genre(String, Option<sugar_net::genre::Genre>),
     Meta(u32, u32, library::Meta),
@@ -1678,7 +1709,10 @@ impl State {
             picker_tab: 0,
             glide: [None; DECKS],
             picker_grid: Picker::default(),
-            entries: library::samples().into_iter().chain(streamed(&crate::store::load_streamed())).collect(),
+            entries: library::samples()
+                .into_iter()
+                .chain(streamed(&crate::store::load_streamed(), &OnDisk::new()))
+                .collect(),
             shown: Vec::new(),
             query: String::new(),
             focus: 0,
@@ -2100,7 +2134,7 @@ impl State {
     }
 
     pub fn tick(&mut self) {
-        let mut laps = Laps::new(self.start_ticks < START_TICKS && crate::log::on());
+        let mut laps = Laps::new(self.start_ticks < START_TICKS && (crate::log::on() || cfg!(test)));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
         laps.lap("the editor");
@@ -2272,7 +2306,7 @@ impl State {
                 }
                 (Job::Named(path, song), _) => self.name(&path, song),
                 (Job::Genre(key, g), _) => self.genre_found(key, g),
-                (Job::Scan(found, done), _) => {
+                (Job::Scan(found, done, checked), _) => {
                     if done {
                         self.scanned = Some(std::time::Instant::now());
                         self.scans = self.scans.saturating_sub(1);
@@ -2283,12 +2317,17 @@ impl State {
                         self.lib_rev += 1;
                         self.found = found.len();
                         self.entries.extend(found);
-                        // Streamed tracks live outside the music folders, so a scan never finds them.
-                        let kept: Vec<_> = streamed(&self.streamed)
-                            .filter(|t| !self.entries.iter().any(|e| entry_key(e) == entry_key(t)))
-                            .collect();
+                        laps.lap("listing a look's tracks");
+                        // Streamed tracks live outside the music folders, so a scan never finds them. Looked up
+                        // by key, the list is walked once, not once a streamed song.
+                        let listed: std::collections::HashSet<_> = self.entries.iter().map(key_of).collect();
+                        let kept: Vec<_> =
+                            streamed(&self.streamed, &checked).filter(|t| !listed.contains(&key_of(t))).collect();
+                        drop(listed);
                         self.entries.extend(kept);
+                        laps.lap("taking in songs from the net");
                         self.history_from_plays();
+                        laps.lap("the history");
                     }
                     // The rescan said it was looking; say what it found once
                     // the last scan is in.
@@ -2420,6 +2459,8 @@ impl State {
         self.log_plays();
         self.auto_step();
         laps.lap("plays and the automix");
+        #[cfg(test)]
+        TOOK.with(|t| *t.borrow_mut() = laps.took);
     }
 
     /// A track that has played long enough goes into the history, once a load.
@@ -3086,6 +3127,7 @@ impl State {
         self.scans += 1;
         let tx = self.jobs.0.clone();
         let first = self.scanned.is_none();
+        let nets = self.streamed.clone();
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             // The last launch's list shows at once; the walk behind it reads only the files that are new.
@@ -3099,7 +3141,7 @@ impl State {
             if first && !shown.is_empty() {
                 let took = began.elapsed().as_millis();
                 crate::log::note(&format!("{} tracks shown from the last look in {took} ms", shown.len()));
-                let _ = tx.send((Job::Scan(Some(shown.clone()), false), None));
+                let _ = tx.send((Job::Scan(Some(shown.clone()), false, on_disk(&nets)), None));
             }
             let kept: std::sync::Arc<library::Kept> =
                 std::sync::Arc::new(shown.iter().filter_map(|e| Some((e.path()?.to_path_buf(), e.clone()))).collect());
@@ -3142,7 +3184,7 @@ impl State {
             // Shown already, the same list is not listed again; a walk cut short is not kept for next time.
             let whole = left == 0;
             let changed = !whole || library::keep_found(&shown, &found);
-            let _ = tx.send((Job::Scan(changed.then_some(found), true), None));
+            let _ = tx.send((Job::Scan(changed.then_some(found), true, on_disk(&nets)), None));
         });
         true
     }
@@ -9456,6 +9498,120 @@ mod tests {
         let bpms: Vec<f32> = s.shown.iter().map(|&i| s.meta[i as usize].unwrap().bpm).collect();
         assert!(bpms.is_sorted(), "{bpms:?}");
         assert!(s.start_ticks > 0, "the first ticks are timed");
+    }
+
+    /// A library as launch shows it from the last look, `n` tracks of varied names in files under `dir`.
+    fn shown_library(dir: &std::path::Path, n: usize) -> Vec<super::library::Entry> {
+        use super::*;
+        let genres = ["house", "techno", "disco", "hip hop", "drum and bass", "pop", "jazz", "ambient"];
+        (0..n)
+            .map(|i| {
+                let artist = format!("Artist {} {}", i % 97, ["Ä", "b", "Zed", "o'neil"][i % 4]);
+                let folder = format!("{} {}", genres[i % genres.len()], i % 31);
+                let path = dir.join(&folder).join(format!("{artist} - Title {i} (mix {}).mp3", i * 7919 % 1000));
+                let _ = std::fs::create_dir_all(path.parent().unwrap());
+                let _ = std::fs::write(&path, [0u8; 64]);
+                library::file(path, &format!("Title {i} (mix {})", i * 7919 % 1000), &artist, &folder)
+            })
+            .collect()
+    }
+
+    /// Ticks a state that has just been sent the tracks shown from the last look, as launch does, `n` times a
+    /// frame apart; gives each tick's stages.
+    fn first_ticks(
+        shown: Vec<super::library::Entry>,
+        nets: Vec<(String, Vec<String>)>,
+        sort: super::library::Column,
+        n: usize,
+    ) -> Vec<Vec<(&'static str, std::time::Duration)>> {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.start_ticks = 0;
+        s.sort = (sort, true);
+        // The look asks the disk for the streamed tracks' files before it sends its list.
+        let checked = on_disk(&nets);
+        s.streamed = nets;
+        // Launches after the first know every track's genre.
+        let keys: Vec<String> = shown.iter().map(entry_key).collect();
+        s.genres = vec![
+            ("house".into(), keys.iter().step_by(2).cloned().collect()),
+            (String::new(), keys.iter().skip(1).step_by(2).cloned().collect()),
+        ];
+        s.jobs.0.send((Job::Scan(Some(shown), false, checked), None)).unwrap();
+        (0..n)
+            .map(|_| {
+                s.tick();
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                TOOK.with(|t| t.borrow().clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn songs_from_the_net_are_taken_in_with_a_look_once_each() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("djs-net-taken-{}", std::process::id()));
+        let shown = shown_library(&dir, 200);
+        let mut nets: Vec<(String, Vec<String>)> = (0..100)
+            .map(|i| {
+                let path = dir.join("net").join(format!("song{i}.m4a"));
+                let _ = std::fs::create_dir_all(path.parent().unwrap());
+                let _ = std::fs::write(&path, [0u8; 64]);
+                (path.to_string_lossy().into_owned(), vec![format!("Song {i}"), "Singer".into(), "YouTube".into()])
+            })
+            .collect();
+        // One of them is in the music folders too, and listed once.
+        let both = shown[7].path().unwrap().to_string_lossy().into_owned();
+        nets.push((both, vec!["Again".into(), "Singer".into(), "YouTube".into()]));
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let checked = on_disk(&nets);
+        s.streamed = nets;
+        let before = s.entries.len();
+        s.jobs.0.send((Job::Scan(Some(shown), false, checked), None)).unwrap();
+        KEYS.with(|k| k.set(0));
+        s.tick();
+        let keys = KEYS.with(std::cell::Cell::get);
+        assert_eq!(s.entries.len(), before + 200 + 100, "each track once");
+        // Before, each streamed song made a key of every listed track: some 30 000 here.
+        assert!(keys < 10 * (before + 301), "{keys} keys made for {} tracks", before + 301);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "a measure, run by hand: cargo test --profile ci -- --ignored --nocapture first_ticks"]
+    fn first_ticks_with_a_library_shown_from_the_last_look() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("djs-first-ticks-{}", std::process::id()));
+        let shown = shown_library(&dir, 715);
+        for (i, e) in shown.iter().enumerate() {
+            let key = (i % 13 != 0).then_some(sugar_analysis::Key { tonic: (i % 12) as u8, minor: i % 2 == 0 });
+            let meta = library::Meta { bpm: 80.0 + (i * 37 % 90) as f32, key, secs: 120.0 + (i % 200) as f32 };
+            library::meta_cache::put(e.path().unwrap(), meta);
+        }
+        // Songs fetched from the net, kept in the app's own files.
+        let streamed: Vec<(String, Vec<String>)> = (0..300)
+            .map(|i| {
+                let path = dir.join("net").join(format!("song{i}.m4a"));
+                let _ = std::fs::create_dir_all(path.parent().unwrap());
+                let _ = std::fs::write(&path, [0u8; 64]);
+                (
+                    path.to_string_lossy().into_owned(),
+                    vec![format!("Song {i}"), format!("Singer {}", i % 50), "YouTube".into()],
+                )
+            })
+            .collect();
+        use library::Column as C;
+        for sort in [C::Index, C::Title, C::Artist, C::Bpm, C::Rating] {
+            eprintln!("sorted by {sort:?}");
+            for (n, stages) in first_ticks(shown.clone(), streamed.clone(), sort, 3).into_iter().enumerate() {
+                let all: std::time::Duration = stages.iter().map(|s| s.1).sum();
+                eprintln!("  tick {}: {:.2} ms", n + 1, all.as_secs_f64() * 1e3);
+                for (stage, took) in stages.into_iter().filter(|s| s.1.as_micros() >= 100) {
+                    eprintln!("    {stage}: {:.2} ms", took.as_secs_f64() * 1e3);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
