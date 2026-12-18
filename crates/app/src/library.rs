@@ -397,32 +397,53 @@ fn found_line(e: &Entry) -> Option<String> {
     (line.matches('\t').count() == 2 && !line.contains('\n')).then_some(line)
 }
 
-/// The tracks the last look found, in its order.
-pub fn kept_found() -> Vec<Entry> {
-    let text = found_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-    text.lines()
+/// The tracks the last look found, in its order; else why there are none to show.
+pub fn kept_found() -> Result<Vec<Entry>, String> {
+    read_found(&found_file().ok_or("there is no cache folder")?)
+}
+
+fn read_found(f: &Path) -> Result<Vec<Entry>, String> {
+    let text = match std::fs::read_to_string(f) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("no list kept yet".into()),
+        Err(e) => return Err(format!("the kept list could not be read: {e}")),
+    };
+    let all: Vec<Entry> = text
+        .lines()
         .filter_map(|l| {
             let mut p = l.split('\t');
             let (path, name, folder) = (p.next()?, p.next()?, p.next()?);
             Some(Entry::new(Source::File(Path::new(path).into()), name, folder))
         })
-        .collect()
+        .collect();
+    if all.is_empty() { Err("the kept list is empty".into()) } else { Ok(all) }
 }
 
-/// Keeps what a look found for the next launch; false where it is the same as was kept.
+/// Keeps what a look found for the next launch; false where it is the same as was kept. A list that cannot be
+/// written is said in the log, as the next launch then waits for its own look.
 pub fn keep_found(kept: &[Entry], found: &[Entry]) -> bool {
     let lines = |l: &[Entry]| l.iter().filter_map(found_line).collect::<Vec<_>>();
     let text = lines(found);
     if text == lines(kept) {
         return false;
     }
-    if let Some(f) = found_file() {
-        let part = f.with_extension("part");
-        if std::fs::write(&part, text.join("\n")).is_ok() {
-            let _ = std::fs::rename(part, f);
-        }
+    let written =
+        found_file().ok_or_else(|| "there is no cache folder".to_string()).and_then(|f| write_found(&f, &text));
+    match written {
+        Ok(()) => crate::log::note(&format!("{} tracks kept for the next launch", text.len())),
+        Err(why) => crate::log::note(&format!("the list of tracks was not kept for the next launch: {why}")),
     }
     true
+}
+
+fn write_found(f: &Path, lines: &[String]) -> Result<(), String> {
+    // The cache folder is made by whatever first keeps something in it, which may not have happened yet.
+    if let Some(dir) = f.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let part = f.with_extension("part");
+    std::fs::write(&part, lines.join("\n")).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, f).map_err(|e| format!("{}: {e}", f.display()))
 }
 
 /// As [`scan`], stopping at `until` with what it has found by then. A file in `kept` is taken as it was then,
@@ -594,6 +615,21 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(names.contains(&"b"));
+    }
+
+    #[test]
+    fn the_list_kept_by_one_launch_is_shown_by_the_next() {
+        let dir = std::env::temp_dir().join(format!("djsugar-kept-{}", std::process::id()));
+        let f = dir.join("not-made-yet").join("library-found.txt");
+        assert_eq!(read_found(&f).err().as_deref(), Some("no list kept yet"));
+        let found = [file(PathBuf::from("/m/a.mp3"), "A", "B", "m"), file(PathBuf::from("/m/c.mp3"), "C", "", "m")];
+        let lines: Vec<String> = found.iter().filter_map(found_line).collect();
+        write_found(&f, &lines).unwrap();
+        let shown = read_found(&f).unwrap();
+        assert_eq!(shown.iter().filter_map(found_line).collect::<Vec<_>>(), lines);
+        write_found(&f, &[]).unwrap();
+        assert_eq!(read_found(&f).err().as_deref(), Some("the kept list is empty"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
