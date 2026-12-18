@@ -229,6 +229,8 @@ struct Clients {
     panik: sugar_net::panik::Panik,
     /// Where a sign-in page leaves its answer.
     answer: PathBuf,
+    /// The video shown for each YouTube video asked about, itself or the one found; none where there is none.
+    videos: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
 }
 
 impl Clients {
@@ -711,6 +713,7 @@ impl Hub {
                 audiomack_file,
                 panik: sugar_net::panik::Panik,
                 answer: cache.with_file_name("signin_answer"),
+                videos: std::sync::Mutex::default(),
             }),
             cache,
             tx,
@@ -1139,29 +1142,80 @@ impl Hub {
             let _ = tx.send(Reply::Suggested(key, sv, hits));
         });
     }
-    /// Fetches a song's music video into a folder: by its YouTube ID, or the first video found for its words;
-    /// with what SponsorBlock's viewers marked in it, and, asked for, the onsets of its own sound to match the
-    /// song with (its sound is fetched, read and deleted again).
+    /// Fetches a song's music video into a folder: its own YouTube video's, or, that having only a still to show
+    /// or the song none, the one found for its artist and title; with what SponsorBlock's viewers marked in it,
+    /// and for a found one the onsets of its sound to match the song with (fetched, read and deleted again).
     pub fn video_fetcher(&self) -> crate::video::Fetch {
         let c = self.clients.clone();
         Arc::new(move |ask: &crate::video::Ask| {
-            let id = match &ask.id {
-                Some(id) => id.clone(),
-                None => {
-                    let words = format!("{} official music video", ask.words);
-                    match c.youtube.search(&words, None).map(|r| r.hits.into_iter().next()) {
-                        Ok(Some(hit)) => hit.id,
-                        Ok(None) => {
-                            crate::log::note(&format!("video search \"{words}\": nothing found"));
-                            return None;
-                        }
-                        Err(e) => {
-                            crate::log::note(&format!("video search \"{words}\": {e}"));
-                            return None;
-                        }
-                    }
+            let shown = || c.videos.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let known = |id: &str| shown().get(id).cloned();
+            let keep = |id: &str, video: Option<&str>| {
+                let mut shown = shown();
+                shown.insert(id.to_owned(), video.map(str::to_owned));
+                if let Some(v) = video {
+                    shown.insert(v.to_owned(), Some(v.to_owned()));
                 }
             };
+            let own = ask.id.as_deref().unwrap_or("");
+            let named = format!("{} {}", ask.artist, ask.title);
+            // The song's music video among what a search gives, the likeliest that is no still itself; an error
+            // when the search did not answer, to be asked again.
+            let find = || -> std::result::Result<Option<String>, ()> {
+                let words = format!("{} official music video", named.trim());
+                let hits = match c.youtube.search(&words, None) {
+                    Ok(page) => page.hits,
+                    Err(e) => {
+                        crate::log::note(&format!("video search \"{words}\": {e}"));
+                        return Err(());
+                    }
+                };
+                let length = hits.iter().find(|h| h.id == own).map_or(0, |h| h.seconds);
+                let secs = if ask.secs > 0 { ask.secs } else { length };
+                let track =
+                    Hit { title: ask.title.clone(), artist: ask.artist.clone(), seconds: secs, ..Hit::default() };
+                let likely = crate::pick::videos(&hits, &track, own);
+                let found = likely.iter().take(3).find(|h| !sugar_net::youtube::still(&h.id).unwrap_or(false));
+                // A song with no video of its own to fall back on takes the first found: its sound decides.
+                let found = found.copied().or_else(|| hits.first().filter(|_| own.is_empty()));
+                match found {
+                    Some(h) => crate::log::note(&format!(
+                        "video search \"{words}\": {} \"{}\" by \"{}\", {} s, of {} found",
+                        h.id,
+                        h.title,
+                        h.artist,
+                        h.seconds,
+                        hits.len()
+                    )),
+                    None => crate::log::note(&format!("video search \"{words}\": none of {} found is it", hits.len())),
+                }
+                Ok(found.map(|h| h.id.clone()))
+            };
+            let id = match known(own) {
+                Some(video) => video?,
+                None if own.is_empty() => {
+                    let found = find().ok()??;
+                    keep(&found, Some(&found));
+                    found
+                }
+                None => match sugar_net::youtube::still(own) {
+                    Ok(true) => {
+                        crate::log::note(&format!("video {own}: the song's own has only its cover to show"));
+                        let found = find().ok()?;
+                        keep(own, found.as_deref());
+                        found?
+                    }
+                    Ok(false) => {
+                        keep(own, Some(own));
+                        own.to_owned()
+                    }
+                    Err(e) => {
+                        crate::log::note(&format!("video {own}: whether it is a still is not known: {e}"));
+                        own.to_owned()
+                    }
+                },
+            };
+            let other = id != own;
             c.youtube.sign(&c.ytmusic.cookies());
             let marked = std::thread::spawn({
                 let id = id.clone();
@@ -1212,7 +1266,7 @@ impl Hub {
                 return None;
             }
             let file = std::path::PathBuf::from(stream.url());
-            let onsets = ask.sound.then(|| {
+            let onsets = other.then(|| {
                 let dir = ask.dir.join("sound");
                 let heard = c.youtube.fetch(&id, &dir, &going).ok().and_then(|f| {
                     let t = sugar_decode::file(&f).ok();
@@ -1230,6 +1284,7 @@ impl Hub {
                 id,
                 secs,
                 marked: marked.join().unwrap_or_default(),
+                other,
                 onsets: onsets.flatten(),
                 stream: Some(stream),
             })

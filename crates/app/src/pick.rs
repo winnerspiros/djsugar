@@ -294,6 +294,46 @@ pub(crate) fn ranked<'a>(songs: &'a [Hit], videos: &'a [Hit], track: &Hit) -> Ve
     out
 }
 
+/// The least score a find needs to be tried as the track's music video.
+const SEEN: i32 = 50;
+
+/// How likely a find is the track's music video: None where it surely is not. Looser than [`score`], for its
+/// sound is matched to the song's after: a title spelled another way or a video that opens with a scene counts.
+fn seen(h: &Hit, track: &Hit) -> Option<i32> {
+    if another_take(&h.title, &track.title) || (1..60).contains(&h.seconds) {
+        return None;
+    }
+    let mut score = match by(h, track) {
+        By::Channel => 40,
+        By::Title => 25,
+        By::Nobody if track.artist.trim().is_empty() => 25,
+        By::Nobody => 0,
+    };
+    score += named(h, track).map_or(0, |part| (part * 40.0) as i32);
+    score -= 3 * extra(h, track).min(5) as i32;
+    match (track.seconds > 0 && h.seconds > 0).then(|| h.seconds.abs_diff(track.seconds)) {
+        Some(g) if g <= 3 => score += 30,
+        Some(g) if g <= SLACK => score += 20,
+        Some(g) if g <= 45 => score += 10,
+        Some(g) if g > 120 => return None,
+        _ => {}
+    }
+    let titled = words(&h.title);
+    if ["video", "clip", "videoclip", "mv"].iter().any(|w| titled.iter().any(|t| t == w)) {
+        score += 10;
+    }
+    Some(score)
+}
+
+/// The finds that may be the track's music video, likeliest first; `own`, the track's own YouTube video, is
+/// left out.
+pub(crate) fn videos<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Vec<&'a Hit> {
+    let mut all: Vec<(i32, &Hit)> =
+        hits.iter().filter(|h| h.id != own).filter_map(|h| Some((seen(h, track).filter(|&s| s >= SEEN)?, h))).collect();
+    all.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    all.into_iter().map(|(_, h)| h).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +408,49 @@ mod tests {
         assert!(!another_take("Alive and Delivered", "Alive and Delivered"));
         let feat = hit("", "Kako Duo (feat. Light)", "Ivan Greko, Light", 126);
         assert_eq!(best(&[], &[hit("f", "Light - Kako Duo", "Light", 127)], &feat).as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn a_songs_music_video_is_found_among_what_a_search_gives() {
+        let ids = |hits: &[Hit], track: &Hit, own: &str| -> Vec<String> {
+            videos(hits, track, own).iter().map(|h| h.id.clone()).collect()
+        };
+        // What YouTube gave for each song of a phone's log, the song's own still among them.
+        let bye = [
+            hit("x1EhQx_0q2o", "ΕΠΙΘΕ x KINGS - BYE BYE | Official Music Video", "KingsBandTv", 216),
+            hit("OgJBAd1sLdc", "ΕΠΙΘΕ - BYE BYE", "EPITHE", 254),
+            hit("WXdwX0Myqho", "BYE BYE  ΕΠΙΘΕ ΣΤΙΧΟΙ", "MARILENA ST", 255),
+            hit("bP1NOagwQZA", "EPITHE - FOTIA (Official Lyric Video)", "EPITHE", 196),
+            hit("5Ky6cgVovcE", "Bye Bye", "EPITHE", 253),
+        ];
+        let track = hit("757639082", "Bye Bye", "EPITHE", 253);
+        assert_eq!(ids(&bye, &track, "5Ky6cgVovcE")[0], "OgJBAd1sLdc");
+        assert!(!ids(&bye, &track, "5Ky6cgVovcE").iter().any(|id| id == "5Ky6cgVovcE" || id == "bP1NOagwQZA"));
+        // Its length not known yet, the artist's own upload still goes first.
+        assert_eq!(ids(&bye, &hit("", "Bye Bye", "EPITHE", 0), "5Ky6cgVovcE")[0], "OgJBAd1sLdc");
+        let odos = [
+            hit("f-A9VF6i7po", "Νικηφόρος Βυθούλκας – Οδός Γυναίκας | Official Music Video (4K)", "Heaven Music", 203),
+            hit(
+                "70Hw8c3rwAk",
+                "Νικηφόρος Βυθούλκας – Σ’ Αγαπάω Όπως Είσαι | Official Music Video (4K)",
+                "Heaven Music",
+                210,
+            ),
+            hit("WmJ-uK69JYI", "Νικηφόρος - Οδός γυναίκας (teaser) / Δ.Ρ.Τ. 91,5 - Πρώτη μετάδοση", "drt915 music", 22),
+            hit("slX1eQ9wBTs", "Νικηφόρος - Οδός γυναίκας", "GreekMusic", 104),
+        ];
+        let track = hit("2843766612", "Odos Ginekas", "Nikiforos", 196);
+        assert_eq!(ids(&odos, &track, "B1vgMYuPk40"), ["f-A9VF6i7po"], "a cut half as long is not it");
+        let colombiana = [
+            hit("oR4-z3Cy6rg", "Sin Boy x Skull - COLOMBIANA (Music Video)", "APop", 159),
+            hit("-8tMavHGGws", "Sin boy -Colombiana- (Official Music Video)", "Akikloforhta GR", 157),
+            hit("u9sTHE3QKyw", "Rina & Sin boy - Gigi", "ZzapnChriss Onrecords", 217),
+            hit("W50Zf03JTxk", "Sin Boy, Skull - Colombiana (Official Music Video)", "Sin Βoy", 139),
+        ];
+        let track = hit("1114835782", "Colombiana", "Sin Boy", 158);
+        let found = ids(&colombiana, &track, "H86nrr3V6wU");
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(!found.iter().any(|id| id == "u9sTHE3QKyw"));
+        assert!(ids(&[hit("far", "Sin Boy - Colombiana", "Sin Boy", 400)], &track, "").is_empty(), "far too long");
     }
 }

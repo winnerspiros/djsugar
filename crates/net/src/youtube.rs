@@ -1162,6 +1162,28 @@ fn won<T>(c: &Client, signed: bool, t: T) -> T {
     t
 }
 
+/// Whether a video has only a still to show: a song YouTube put up itself on the artist's "Topic" channel, with
+/// its cover for a picture. Asked of the service that describes a video to pages embedding it, in few bytes.
+pub fn still(video: &str) -> Result<bool> {
+    if !valid_id(video) {
+        return Err(Error::Parse("not a video ID"));
+    }
+    let url =
+        format!("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{video}");
+    let ask = agent().get(&url).header("Accept-Language", "en").config().timeout_global(Some(Duration::from_secs(6)));
+    match read(ask.build().call())? {
+        (200, body) => Ok(put_up_by_youtube(&serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?)),
+        (status, _) => Err(Error::Status(status)),
+    }
+}
+
+/// Whether a video's description names a channel YouTube made for an artist: "Artist - Topic", or the same in
+/// another language, which such a channel shows by having no name of its own in its address.
+fn put_up_by_youtube(about: &Value) -> bool {
+    let (name, address) = (about["author_name"].as_str().unwrap_or(""), about["author_url"].as_str().unwrap_or(""));
+    name.ends_with(" - Topic") || (address.contains("/channel/") && (name.contains(" - ") || name.contains(" – ")))
+}
+
 /// Checks whether a video ID looks valid (11 chars, URL-safe base64 alphabet).
 pub fn valid_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -1691,6 +1713,28 @@ mod elsewhere_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_put_up_with_only_its_cover_is_told_from_a_video() {
+        let topic = json!({"title": "Bye Bye", "author_name": "EPITHE - Topic",
+            "author_url": "https://www.youtube.com/channel/UCppgKwOemHitBUXB1LY8SbQ"});
+        let other_tongue = json!({"author_name": "EPITHE – Thema",
+            "author_url": "https://www.youtube.com/channel/UCppgKwOemHitBUXB1LY8SbQ"});
+        let video = json!({"title": "ΕΠΙΘΕ - BYE BYE", "author_name": "EPITHE", "author_url": "https://www.youtube.com/@EPITHE"});
+        let dashed =
+            json!({"author_name": "Heaven Music - Official", "author_url": "https://www.youtube.com/@HeavenMusic"});
+        assert!(put_up_by_youtube(&topic) && put_up_by_youtube(&other_tongue));
+        assert!(!put_up_by_youtube(&video) && !put_up_by_youtube(&dashed) && !put_up_by_youtube(&json!({})));
+        assert!(still("not an id").is_err());
+    }
+
+    #[test]
+    #[ignore = "asks YouTube"]
+    fn live_a_still_is_told_from_a_video() {
+        assert_eq!(still("5Ky6cgVovcE"), Ok(true));
+        assert_eq!(still("OgJBAd1sLdc"), Ok(false));
+        assert_eq!(still("f-A9VF6i7po"), Ok(false));
+    }
 
     #[test]
     fn reads_both_renderers_and_skips_live_and_repeats() {

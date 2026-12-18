@@ -8208,21 +8208,23 @@ impl State {
 
     /// The songs whose videos are kept: the one playing first, then the next and the one before.
     pub fn video_songs(&mut self) -> Vec<crate::video::Song> {
-        let song = |e: &Entry| match &e.source {
+        let song = |e: &Entry, secs: u32| match &e.source {
             Source::File(p) => Some(crate::video::Song {
                 key: p.to_string_lossy().into_owned(),
                 id: crate::video::id_of(p),
-                words: format!("{} {}", e.artist, e.title).trim().to_owned(),
+                artist: e.artist.to_string(),
+                title: e.title.to_string(),
+                secs,
             }),
             Source::Sample(_) => None,
         };
-        let Some(now) = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref()).and_then(|l| song(&l.entry))
-        else {
+        let live = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref());
+        let Some(now) = live.and_then(|l| song(&l.entry, (l.frames as u64 / u64::from(l.rate.max(1))) as u32)) else {
             return Vec::new();
         };
         let mut v = vec![now.clone()];
         if let Some(e) = self.listen_upcoming(1).first().and_then(|&i| self.entries.get(i as usize)) {
-            v.extend(song(e).filter(|s| s.key != now.key));
+            v.extend(song(e, 0).filter(|s| s.key != now.key));
         }
         // The song playing, once another takes over, is the one before.
         if let Some(p) = self.video_prev_now.replace(now.clone())

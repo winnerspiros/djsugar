@@ -29,27 +29,30 @@ pub const SHARP: u32 = 720;
 /// Endings of video files that may lie beside a song of the same name, to be shown with it.
 const BESIDE: [&str; 5] = ["mp4", "webm", "mkv", "mov", "m4v"];
 
-/// What is asked for a song's video: its YouTube ID when known, else words to find it by; the folder it goes in;
-/// how many lines of picture; and whether the onsets of its own sound are wanted, to match another's with.
+/// What is asked for a song's video: its YouTube ID when known; the song's artist, title and seconds (0 when not
+/// known) to find a video by; the folder it goes in; and how many lines of picture.
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub id: Option<String>,
-    pub words: String,
+    pub artist: String,
+    pub title: String,
+    pub secs: u32,
     pub dir: PathBuf,
     pub lines: u32,
-    pub sound: bool,
     /// Set once the videos are turned off: a fetch still under way stops, and leaves the folder alone.
     pub off: Arc<AtomicBool>,
 }
 
 /// A song's video as it came: its file, the YouTube video it is, how long it runs, the parts of it marked as not
-/// the music, and the onsets of its own sound when they were asked for.
+/// the music, and, when it is another video than the one the song's sound came from, the onsets of its sound.
 #[derive(Clone, Debug, Default)]
 pub struct Got {
     pub file: PathBuf,
     pub id: String,
     pub secs: Option<f64>,
     pub marked: Vec<(f64, f64)>,
+    /// Another video than the song's own was taken, the song's own having only a still to show.
+    pub other: bool,
     pub onsets: Option<Vec<f32>>,
     /// The video streamed as it plays, when it is: `file` is then where its decoder reads it.
     pub stream: Option<Arc<stream::Stream>>,
@@ -58,12 +61,14 @@ pub struct Got {
 pub type Fetch = Arc<dyn Fn(&Ask) -> Option<Got> + Send + Sync>;
 
 /// A song as the videos know it: what it is kept under (its file), its YouTube ID when its sound is that video's
-/// own, and words to find a video by otherwise.
+/// own, and its artist, title and seconds (0 when not known) to find a video by.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Song {
     pub key: String,
     pub id: Option<String>,
-    pub words: String,
+    pub artist: String,
+    pub title: String,
+    pub secs: u32,
 }
 
 /// Where the deck playing a song is: seconds heard, whether it moves, and how long the song is.
@@ -257,6 +262,8 @@ impl Videos {
                     crate::log::note(&format!("video for {}: none had, pictures shown", k.key));
                     k.map = Some(None);
                 }
+                // Another video's sound is not the song's: matched by their onsets like one searched for.
+                k.own &= !got.as_ref().is_some_and(|g| g.other);
                 k.got = got;
             }
             if let Some(got) = k.sharpening.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -294,10 +301,11 @@ impl Videos {
             let beside = beside(Path::new(&s.key));
             let ask = Ask {
                 id: s.id.clone(),
-                words: s.words.clone(),
+                artist: s.artist.clone(),
+                title: s.title.clone(),
+                secs: s.secs,
                 dir: self.dir.clone(),
                 lines: QUICK,
-                sound: s.id.is_none(),
                 off: self.off.clone(),
             };
             let (tx, rx) = channel();
@@ -308,7 +316,7 @@ impl Videos {
             let how = match (&beside, &s.id) {
                 (Some(f), _) => format!("the file beside it, {}", f.display()),
                 (None, Some(id)) => format!("YouTube {id}, the song's own"),
-                (None, None) => format!("a search for \"{}\", matched by its sound", s.words),
+                (None, None) => format!("a search for \"{} {}\", matched by its sound", s.artist, s.title),
             };
             crate::log::note(&format!("video for {}: asked from {how}", s.key));
             std::thread::spawn(move || {
@@ -327,10 +335,11 @@ impl Videos {
         let Some(got) = &k.got else { return };
         let ask = Ask {
             id: Some(got.id.clone()),
-            words: String::new(),
+            artist: String::new(),
+            title: String::new(),
+            secs: 0,
             dir: self.dir.clone(),
             lines: SHARP,
-            sound: false,
             off: self.off.clone(),
         };
         let (tx, rx) = channel();
@@ -1308,6 +1317,36 @@ mod tests {
         assert!(handed < 60, "late frames are thinned, not all shown");
     }
 
+    #[test]
+    fn another_video_than_the_songs_own_is_matched_by_its_sound() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-other-{}", std::process::id()));
+        let found = |other: bool| -> Fetch {
+            Arc::new(move |ask: &Ask| {
+                assert_eq!((ask.artist.as_str(), ask.title.as_str(), ask.secs), ("Someone", "Something", 200));
+                Some(Got { id: "OgJBAd1sLdc".into(), other, ..Got::default() })
+            })
+        };
+        let key = root.join("songs").join("5Ky6cgVovcE.webm").to_string_lossy().into_owned();
+        let (artist, title) = ("Someone".to_owned(), "Something".to_owned());
+        let songs = vec![Song { key, id: Some("5Ky6cgVovcE".into()), artist, title, secs: 200 }];
+        for other in [false, true] {
+            let mut videos = Videos::new(root.join("cache"), found(other));
+            videos.ask(&songs);
+            assert!(videos.kept[0].own, "taken for the song's own until it comes");
+            let began = Instant::now();
+            while videos.kept[0].got.is_none() && began.elapsed().as_secs() < 10 {
+                videos.collect();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(videos.kept[0].own, !other);
+            // With no sound of the other video to match by, it is not shown out of step.
+            videos.match_up(&songs, |_| Some((0.0, true, 200.0)), |_| None);
+            assert_eq!(videos.kept[0].map.is_some(), true);
+            assert_eq!(videos.kept[0].map.as_ref().unwrap().is_some(), !other);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     type Streams = Arc<Mutex<Vec<Arc<stream::Stream>>>>;
 
     /// Plays a song from `from` seconds on with the video `fetch` gives until a frame reaches the painter: the
@@ -1316,7 +1355,8 @@ mod tests {
         let mut videos = Videos::new(root.join("cache"), fetch);
         let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         let key = root.join("songs").join("81fpqn-3n7s.m4a").to_string_lossy().into_owned();
-        let songs = vec![Song { key: key.clone(), id: id_of(Path::new(&key)), words: "Someone Something".into() }];
+        let (artist, title) = ("Someone".to_owned(), "Something".to_owned());
+        let songs = vec![Song { key: key.clone(), id: id_of(Path::new(&key)), artist, title, secs: 200 }];
         assert_eq!(songs[0].id.as_deref(), Some("81fpqn-3n7s"));
         let began = Instant::now();
         let mut frame = None;
@@ -1419,7 +1459,7 @@ mod tests {
         let fetch: Fetch = {
             let (asked, streams) = (asked.clone(), streams.clone());
             Arc::new(move |ask: &Ask| {
-                asked.lock().expect("asked").push((ask.id.clone(), ask.lines, ask.sound));
+                asked.lock().expect("asked").push((ask.id.clone(), ask.lines));
                 let id = ask.id.clone()?;
                 // A slow line: the whole file takes some seconds to come.
                 let slow = stream::Slow { bytes: bytes.clone(), wait: std::time::Duration::from_millis(150) };
@@ -1436,6 +1476,6 @@ mod tests {
         assert_eq!((w, h), (320, 180));
         assert!(luma >= 320 * 180 && chroma >= 320 * 90, "planes short: {luma} {chroma}");
         let asked = asked.lock().expect("asked").clone();
-        assert_eq!(asked.first(), Some(&(Some("81fpqn-3n7s".to_owned()), QUICK, false)), "asked {asked:?}");
+        assert_eq!(asked.first(), Some(&(Some("81fpqn-3n7s".to_owned()), QUICK)), "asked {asked:?}");
     }
 }
