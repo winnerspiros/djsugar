@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, Once, PoisonError};
 
 static PLAYING: AtomicBool = AtomicBool::new(false);
+/// The decks playing, one bit each.
+static PLAYING_DECKS: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
     /// Whether this thread runs at low priority (see [`lower_priority`]).
@@ -162,10 +164,50 @@ pub fn lower_rten_priority() {
     });
 }
 
-/// Tells background work whether a deck is playing; the UI calls it as
-/// the decks start and stop.
-pub fn set_playing(on: bool) {
-    PLAYING.store(on, Ordering::Relaxed);
+/// Tells background work which decks play, one bit each; the UI calls it as the decks start and stop.
+pub fn set_playing(decks: u8) {
+    PLAYING.store(decks != 0, Ordering::Relaxed);
+    PLAYING_DECKS.store(decks, Ordering::Relaxed);
+}
+
+/// The heat level from which work for a song not heard waits: the system slows the cores itself from there.
+const SEVERE: u8 = 3;
+/// The most seconds such work waits, so a song lined up still has its beats before it is mixed in.
+const LONGEST: u32 = 60;
+
+/// Whether work for `deck` waits for the phone to cool: only while it is very warm, another deck plays and this
+/// one does not, so the song heard goes first and nothing the DJ waits on at a cooler phone is slowed.
+fn held_for_heat(heat: u8, playing: u8, deck: usize) -> bool {
+    heat >= SEVERE && playing != 0 && playing.checked_shr(deck as u32).is_some_and(|d| d & 1 == 0)
+}
+
+/// Waits while [`held_for_heat`] holds `what` for `deck`, a minute at most; the log says when it is held and
+/// when it goes on.
+pub fn wait_while_hot(deck: usize, what: &str) {
+    let pause = || std::thread::sleep(std::time::Duration::from_secs(1));
+    hold(deck, what, heat, || PLAYING_DECKS.load(Ordering::Relaxed), pause, crate::note);
+}
+
+fn hold(
+    deck: usize,
+    what: &str,
+    heat: impl Fn() -> u8,
+    playing: impl Fn() -> u8,
+    pause: impl Fn(),
+    mut note: impl FnMut(&str),
+) {
+    let mut level = heat();
+    if !held_for_heat(level, playing(), deck) {
+        return;
+    }
+    note(&format!("{what} for deck {deck} held back: heat level {level} of 4 while another deck plays"));
+    let mut waited = 0;
+    while waited < LONGEST && held_for_heat(level, playing(), deck) {
+        pause();
+        waited += 1;
+        level = heat();
+    }
+    note(&format!("{what} for deck {deck} goes on after {waited} s held back, heat level {level} of 4"));
 }
 
 /// Whether a deck is playing: background work then takes one core and
@@ -318,6 +360,28 @@ mod tests {
         .join()
         .unwrap();
         assert!(!is_low());
+    }
+
+    #[test]
+    fn work_for_a_song_not_heard_waits_while_the_phone_is_very_warm() {
+        assert!(!held_for_heat(2, 0b01, 1), "a phone only warm holds nothing back");
+        assert!(!held_for_heat(3, 0b10, 1), "the song heard goes on");
+        assert!(!held_for_heat(3, 0, 1), "with nothing playing the DJ waits for it");
+        assert!(held_for_heat(3, 0b01, 1));
+        let levels = std::cell::RefCell::new(vec![2, 3, 4, 3]);
+        let heat = || levels.borrow_mut().pop().unwrap();
+        let mut said = Vec::new();
+        hold(1, "beats", heat, || 0b01, || {}, |l: &str| said.push(l.to_owned()));
+        assert!(levels.borrow().is_empty(), "held until level 2");
+        assert_eq!(said.len(), 2);
+        assert!(said[0].contains("held back: heat level 3") && said[1].contains("goes on after 3 s"), "{said:?}");
+        let mut said = 0;
+        hold(0, "beats", || 2, || 0b01, || panic!("not held"), |_: &str| said += 1);
+        assert_eq!(said, 0);
+        // A phone that stays very warm does not hold it for ever.
+        let pauses = std::cell::Cell::new(0);
+        hold(1, "beats", || 4, || 0b01, || pauses.set(pauses.get() + 1), |_: &str| {});
+        assert_eq!(pauses.get(), LONGEST);
     }
 
     #[test]

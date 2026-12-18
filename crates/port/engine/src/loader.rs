@@ -695,6 +695,11 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         shared.send(Command::Analysed { deck, track: done.clone() });
     }
     if let (Some(analysis), Some(path)) = (later.as_mut(), path) {
+        // On a very warm phone a song lined up waits a while for its beats as another plays: the heard one keeps the cores.
+        crate::background::wait_while_hot(deck, "beats");
+        if !latest() {
+            return Ok(());
+        }
         if let Err(e) = beatthis::refine(analysis, &audio, analysis_hint(base)) {
             crate::note(&format!("no beats from Beat This!: {e}"));
             return Ok(());

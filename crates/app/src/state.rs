@@ -2263,7 +2263,8 @@ impl State {
                 }
             }
             let playing = self.telemetry.decks.iter().any(|d| d.playing);
-            djsugar_engine::background::set_playing(playing);
+            let decks = self.telemetry.decks.iter().enumerate().filter(|(_, d)| d.playing);
+            djsugar_engine::background::set_playing(decks.fold(0, |m, (i, _)| m | 1 << i));
             #[cfg(target_os = "android")]
             if playing != self.awake {
                 self.awake = playing;

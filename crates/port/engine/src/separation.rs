@@ -182,7 +182,9 @@ fn demucs() -> Option<Arc<Demucs>> {
     let dir = NPU.get()?.clone();
     crate::note("stems: loading HTDemucs onto the NPU");
     let began = std::time::Instant::now();
+    djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
     let opened = djsugar_asr::npu::Part::open(&dir, "htdemucs.onnx");
+    djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
     let state = match opened {
         Ok(part) => {
             crate::note(&format!("stems: HTDemucs on the NPU, loaded in {} ms", began.elapsed().as_millis()));
