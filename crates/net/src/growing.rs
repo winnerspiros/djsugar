@@ -7,7 +7,21 @@ use std::time::Instant;
 
 const RUNNING: u8 = 0;
 const DONE: u8 = 1;
-const FAILED: u8 = 2;
+/// This try stopped short: whether another follows is the song's to say.
+const DROPPED: u8 = 2;
+
+/// How a file being read while it comes stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// More of it is coming.
+    Coming,
+    /// This download was abandoned and another try for the song is under way: what is in stays, wait.
+    Retrying,
+    /// The whole song is in, at this path: this file's, or the one another try brought.
+    Whole(PathBuf),
+    /// The song cannot be fetched.
+    Lost,
+}
 
 /// A file being downloaded in pieces, several at once: how much of its front is in, unbroken.
 #[derive(Debug)]
@@ -23,13 +37,17 @@ pub struct Growing {
     /// Bytes in so far of each piece, each from its start.
     filled: Box<[AtomicU64]>,
     ended: AtomicU8,
+    /// The fetch of the whole song this download is one try of, when someone said it began.
+    song: Option<Arc<Song>>,
 }
 
 impl Growing {
     pub fn new(part: PathBuf, to: PathBuf, total: u64, piece: u64) -> Self {
         let pieces = total.div_ceil(piece.max(1)) as usize;
         let filled = (0..pieces).map(|_| AtomicU64::new(0)).collect();
-        Self { part, to, total, began: Instant::now(), piece: piece.max(1), filled, ended: AtomicU8::new(RUNNING) }
+        let song = song(&to);
+        let (piece, ended) = (piece.max(1), AtomicU8::new(RUNNING));
+        Self { part, to, total, began: Instant::now(), piece, filled, ended, song }
     }
 
     /// Says `n` more bytes of piece `i` are written, in order from where it was.
@@ -80,17 +98,84 @@ impl Growing {
     }
 
     pub fn finished(&self, ok: bool) {
-        self.ended.store(if ok { DONE } else { FAILED }, Ordering::Release);
+        self.ended.store(if ok { DONE } else { DROPPED }, Ordering::Release);
     }
 
-    /// Whether the download failed: what is not in will not come.
-    pub fn failed(&self) -> bool {
-        self.ended.load(Ordering::Acquire) == FAILED
+    /// Whether more of this file or of the song may still come: a reader waits while it is so.
+    pub fn awaited(&self) -> bool {
+        matches!(self.outcome(), Outcome::Coming | Outcome::Retrying)
+    }
+
+    /// Whether this download is one try of a song whose fetch says itself how it ended, and why it failed.
+    pub fn followed(&self) -> bool {
+        self.song.is_some()
+    }
+
+    /// A download that stopped short is the song's end only when no other try follows.
+    pub fn outcome(&self) -> Outcome {
+        match self.ended.load(Ordering::Acquire) {
+            RUNNING => Outcome::Coming,
+            DONE => Outcome::Whole(self.to.clone()),
+            _ => match self.song.as_ref().map(|s| s.outcome()) {
+                Some(Outcome::Coming) => Outcome::Retrying,
+                other => other.unwrap_or(Outcome::Lost),
+            },
+        }
     }
 
     pub fn done(&self) -> bool {
         self.ended.load(Ordering::Acquire) == DONE
     }
+}
+
+/// One song being fetched, by whatever route each try takes, named by its folder and file stem.
+#[derive(Debug)]
+pub struct Song {
+    dir: PathBuf,
+    stem: String,
+    end: Mutex<Option<Option<PathBuf>>>,
+}
+
+impl Song {
+    pub fn outcome(&self) -> Outcome {
+        match &*self.end.lock().unwrap_or_else(PoisonError::into_inner) {
+            None => Outcome::Coming,
+            Some(Some(p)) => Outcome::Whole(p.clone()),
+            Some(None) => Outcome::Lost,
+        }
+    }
+
+    /// Says how the fetch ended: the whole file, or none.
+    pub fn ended(&self, whole: Option<PathBuf>) {
+        self.end.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(whole);
+    }
+}
+
+static SONGS: Mutex<Vec<Arc<Song>>> = Mutex::new(Vec::new());
+
+/// Says the song `stem` in `dir` is being fetched until the guard goes; one never said to have ended is lost.
+pub fn fetching(dir: &Path, stem: &str) -> SongGuard {
+    let s = Arc::new(Song { dir: dir.to_owned(), stem: stem.to_owned(), end: Mutex::new(None) });
+    let mut all = SONGS.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|o| o.dir != s.dir || o.stem != s.stem);
+    all.push(s.clone());
+    SongGuard(s)
+}
+
+#[derive(Debug)]
+pub struct SongGuard(pub Arc<Song>);
+
+impl Drop for SongGuard {
+    fn drop(&mut self) {
+        self.0.ended(None);
+        SONGS.lock().unwrap_or_else(PoisonError::into_inner).retain(|o| !Arc::ptr_eq(o, &self.0));
+    }
+}
+
+/// The fetch under way of the song a file at `to` is a try of.
+fn song(to: &Path) -> Option<Arc<Song>> {
+    let (dir, stem) = (to.parent()?, to.file_stem()?.to_str()?);
+    SONGS.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|s| s.dir == dir && s.stem == stem).cloned()
 }
 
 static UNDER_WAY: Mutex<Vec<Arc<Growing>>> = Mutex::new(Vec::new());
@@ -155,6 +240,28 @@ mod tests {
             assert!(named(Path::new("d"), "b").is_some());
         }
         assert!(to(Path::new("d/b.webm")).is_none());
-        assert!(g.failed());
+        assert_eq!(g.outcome(), Outcome::Lost);
+    }
+
+    #[test]
+    fn a_dropped_try_waits_for_the_next() {
+        let dir = Path::new("tries");
+        let song = fetching(dir, "s");
+        let g = Arc::new(Growing::new("s.webm.part".into(), dir.join("s.webm"), 10, 10));
+        assert_eq!(g.outcome(), Outcome::Coming);
+        drop(start(g.clone()));
+        assert_eq!(g.outcome(), Outcome::Retrying);
+        assert!(g.awaited());
+        song.0.ended(Some(dir.join("s.m4a")));
+        assert_eq!(g.outcome(), Outcome::Whole(dir.join("s.m4a")));
+        assert!(!g.awaited());
+        let lost = fetching(dir, "t");
+        let g = Growing::new("t.part".into(), dir.join("t.webm"), 10, 10);
+        g.finished(false);
+        drop(lost);
+        assert_eq!(g.outcome(), Outcome::Lost);
+        let g = Growing::new("u.part".into(), dir.join("u.webm"), 10, 10);
+        g.finished(true);
+        assert_eq!(g.outcome(), Outcome::Whole(dir.join("u.webm")));
     }
 }

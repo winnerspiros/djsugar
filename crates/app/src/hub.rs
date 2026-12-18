@@ -1368,7 +1368,10 @@ impl Hub {
                     false
                 })
             });
+            // A deck reading a try that stops short waits on the song as a whole: another try may bring it.
+            let song = sugar_net::growing::fetching(&dir, &id);
             let r = c.fetch(sv, &wanted, &dir, &progress);
+            song.0.ended(r.as_ref().ok().cloned());
             fetched.store(true, std::sync::atomic::Ordering::Release);
             let early = early.is_some_and(|e| e.join().unwrap_or(false));
             if let Ok(path) = &r {

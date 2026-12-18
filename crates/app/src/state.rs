@@ -1174,6 +1174,9 @@ pub(crate) enum Job {
     Meta(u32, u32, library::Meta),
     /// A deck's track that began playing while it came, analysed now that all of it is in.
     Analysed(usize, u64),
+    /// The whole file of a deck's track whose download stopped short while it played, come by another try: it
+    /// takes the place of what was read, at the same point.
+    Whole(usize, u64),
     /// A track that would not load, and why.
     Failed(String),
     /// Lyrics found online for the track now on a deck, by its file.
@@ -1856,6 +1859,24 @@ impl State {
         Some(self.control.as_ref().and_then(|c| c.recording().ok()).map_or(0, |r| r.1 as u64))
     }
 
+    /// Puts the whole file of deck `d`'s song in place of the part read while it came, at the same point in it
+    /// and playing as it was, so the change is not heard as a new start.
+    fn whole(&mut self, d: usize, mut l: Loaded) {
+        let was = self.telemetry.decks[d];
+        let rate = self.decks[d].loaded.as_ref().map_or(l.rate, |w| w.rate);
+        let at = was.position * f64::from(l.rate) / f64::from(rate.max(1));
+        if let Some(path) = self.on_disk(&l.entry.source)
+            && let Some(c) = &mut self.control
+            && let Some(sound) = l.sound.take()
+        {
+            c.load_at(d, &path, sound, at, was.playing);
+        }
+        if self.settings.on(crate::settings::Opt::AutoGain) || self.player_mix() {
+            self.decks[d].auto_gain = auto_gain(l.level, self.settings.gain_target());
+        }
+        self.decks[d].loaded = Some(l);
+    }
+
     fn on_disk(&self, source: &Source) -> Option<std::path::PathBuf> {
         match source {
             Source::File(p) => Some(p.to_path_buf()),
@@ -2153,7 +2174,8 @@ impl State {
                     }
                     self.decks[d].loaded = Some(l);
                 }
-                (Job::Analysed(..), _) => {}
+                (Job::Whole(d, n), Some(l)) if n == self.decks[d].load_number => self.whole(d, l),
+                (Job::Analysed(..) | Job::Whole(..), _) => {}
                 (Job::Deck(d, _), None) => {
                     self.decks[d].loading = false;
                     self.play_on_load = None;
@@ -2997,7 +3019,13 @@ impl State {
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             // The last launch's list shows at once; the walk behind it reads only the files that are new.
-            let shown = library::kept_found();
+            let shown = match library::kept_found() {
+                Ok(shown) => shown,
+                Err(why) => {
+                    crate::log::note(&format!("no tracks shown from the last look: {why}"));
+                    Vec::new()
+                }
+            };
             if first && !shown.is_empty() {
                 let took = began.elapsed().as_millis();
                 crate::log::note(&format!("{} tracks shown from the last look in {took} ms", shown.len()));
@@ -3028,7 +3056,10 @@ impl State {
             while left > 0 {
                 let Ok((_, mut more)) = got.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
                 else {
-                    crate::log::note(&format!("scan: {left} places did not answer in {} s", SCAN_WAIT.as_secs()));
+                    crate::log::note(&format!(
+                        "scan: {left} places did not answer in {} s; this list is not kept for the next launch",
+                        SCAN_WAIT.as_secs()
+                    ));
                     break;
                 };
                 found.append(&mut more);
@@ -7316,20 +7347,17 @@ const COMING_FIRST: f64 = 1.5;
 fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, ears: (bool, bool), tx: &Sender<Done>) {
     let since = |t: std::time::Instant| t.elapsed().as_millis();
     let (secs, asked) = crate::hub::expected(&g.to).unwrap_or((0.0, g.began));
-    let fail = |why: String| {
-        let _ = tx.send((Job::Failed(format!("Could not load \"{}\": {why}", entry.title)), None));
-        let _ = tx.send((Job::Deck(d, n), None));
-    };
     let (front, wanted) = (g.clone(), g.clone());
+    // A try that stops short keeps the reader waiting while another try is under way.
     let opened = djsugar_engine::decode::Decoder::open_told(
         &g.part,
         g.total,
         Arc::new(move |at| front.ready_from(at)),
-        Arc::new(move || !wanted.failed()),
+        Arc::new(move || wanted.awaited()),
     );
     let mut decoder = match opened {
         Ok(dec) => dec,
-        Err(why) => return fail(why),
+        Err(why) => return whole_instead(d, n, entry, g, why, false, ears, tx),
     };
     let headers = since(asked);
     decoder.assume_seconds(secs);
@@ -7340,10 +7368,11 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     if audio.decoded() == 0 {
-        return fail(match decoding.join() {
+        let why = match decoding.join() {
             Ok(Err(why)) => why,
             _ => "no sound in it".into(),
-        });
+        };
+        return whole_instead(d, n, entry, g, why, false, ears, tx);
     }
     crate::log::note(&format!(
         "time to sound for {}: download began at {} ms, headers read at {headers} ms, {} s decoded at {} ms with \
@@ -7376,6 +7405,10 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
     let _ = tx.send((Job::Deck(d, n), Some(first)));
     // What needs the whole song waits for it, and for the file to be where it is kept.
     let decoded = decoding.join().unwrap_or_else(|_| Err("the decoder stopped".into()));
+    if !g.done() {
+        let why = decoded.err().unwrap_or_else(|| "its download stopped short".into());
+        return whole_instead(d, n, entry, g, why, true, ears, tx);
+    }
     if let Err(why) = decoded {
         crate::log::note(&format!("{} stopped decoding while it came: {why}", entry.title));
         return;
@@ -7388,6 +7421,58 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
     let t = Track::new(audio.sample_rate, frames);
     let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false);
     let _ = tx.send((Job::Analysed(d, n), Some(l)));
+}
+
+/// A song read while it came whose download stopped short: the deck keeps what it has and waits for another try
+/// to bring the whole file, then goes on from it where it is. Only a song that cannot be fetched fails.
+#[allow(clippy::too_many_arguments)]
+fn whole_instead(
+    d: usize,
+    n: u64,
+    mut entry: Entry,
+    g: &sugar_net::growing::Growing,
+    why: String,
+    playing: bool,
+    ears: (bool, bool),
+    tx: &Sender<Done>,
+) {
+    use sugar_net::growing::Outcome;
+    let waited = std::time::Instant::now();
+    let whole = loop {
+        match g.outcome() {
+            Outcome::Coming | Outcome::Retrying => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Outcome::Whole(p) => break Some(p),
+            Outcome::Lost => break None,
+        }
+    };
+    if let Some(p) = &whole {
+        entry.source = Source::File(p.as_path().into());
+    }
+    let decoded = whole.as_ref().map(|p| match std::fs::read(p) {
+        Ok(b) => sugar_decode::bytes(b, entry.extension()).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    });
+    let Some(Ok(t)) = decoded else {
+        let lost = decoded.and_then(Result::err).unwrap_or(why);
+        crate::log::note(&format!("{} could not be had whole: {lost}", entry.title));
+        // A fetch followed says itself why the song could not be had; a deck that sounds keeps what it has.
+        if !g.followed() {
+            let _ = tx.send((Job::Failed(format!("Could not load \"{}\": {lost}", entry.title)), None));
+        }
+        if !playing {
+            let _ = tx.send((Job::Deck(d, n), None));
+        }
+        return;
+    };
+    crate::log::note(&format!(
+        "{}: its download stopped short ({why}); the whole file came another way after {} ms, {}",
+        entry.title,
+        waited.elapsed().as_millis(),
+        if playing { "playing on from where it was" } else { "playing it" }
+    ));
+    let job = if playing { Job::Whole(d, n) } else { Job::Deck(d, n) };
+    let l = analyse(&t, entry, true, &job, ears, tx, true);
+    let _ = tx.send((job, Some(l)));
 }
 
 /// What is shown and kept of a decoded track: its waveforms, grid, key, lyrics, art and the parts that are not music.
@@ -8960,6 +9045,90 @@ pub const STUDIO_PICK: usize = 8;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song's download as a deck reads it: its WAV bytes, the part told as in up to `front` bytes.
+    fn half_fetched(name: &str, front: u64) -> (std::path::PathBuf, Vec<u8>, Arc<sugar_net::growing::Growing>) {
+        let dir = std::env::temp_dir().join(format!("djsugar-whole-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = 8000;
+        let samples: Vec<f32> = (0..rate * 2 * 40).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let wav = crate::sounds::wav(2, rate, &samples);
+        let part = dir.join("s.wav.part");
+        std::fs::write(&part, &wav).unwrap();
+        let total = wav.len() as u64;
+        let g = Arc::new(sugar_net::growing::Growing::new(part, dir.join("s.wav"), total, total));
+        g.wrote(0, front);
+        (dir, wav, g)
+    }
+
+    fn read_while_it_comes(g: &Arc<sugar_net::growing::Growing>) -> (Receiver<Done>, std::thread::JoinHandle<()>) {
+        let (tx, rx) = channel();
+        let entry = crate::library::file(g.to.clone(), "S", "A", "F");
+        let g = g.clone();
+        (rx, std::thread::spawn(move || coming(0, 1, entry, &g, (false, false), &tx)))
+    }
+
+    #[test]
+    fn a_song_whose_download_stops_short_plays_on_from_the_whole_file_another_try_brings() {
+        let (dir, wav, g) = half_fetched("playing", 0);
+        let song = sugar_net::growing::fetching(&dir, "s");
+        let g = Arc::new(sugar_net::growing::Growing::new(g.part.clone(), g.to.clone(), g.total, g.total));
+        g.wrote(0, g.total * 5 / 6);
+        let (rx, reading) = read_while_it_comes(&g);
+        // The WAV reader here may look past the front before it sounds; a deck that sounded must go on in place.
+        let first = rx.recv_timeout(std::time::Duration::from_secs(3)).ok();
+        let sounded = first.as_ref().is_some_and(|(j, l)| matches!(j, Job::Deck(0, 1)) && l.is_some());
+        g.finished(false);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(rx.try_recv().is_err(), "a dropped try is waited out, not failed");
+        let whole = dir.join("s-whole.wav");
+        std::fs::write(&whole, &wav).unwrap();
+        song.0.ended(Some(whole.clone()));
+        reading.join().unwrap();
+        let got: Vec<Done> = rx.try_iter().collect();
+        assert!(!got.iter().any(|(j, _)| matches!(j, Job::Failed(_))));
+        let job = |j: &Job| if sounded { matches!(j, Job::Whole(0, 1)) } else { matches!(j, Job::Deck(0, 1)) };
+        let (_, l) = got.iter().find(|(j, _)| job(j)).expect("the whole file takes over");
+        let l = l.as_ref().unwrap();
+        assert_eq!(l.entry.path(), Some(whole.as_path()));
+        assert_eq!(l.frames, 40 * 8000);
+        assert!(l.sound.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_song_dropped_before_it_sounds_loads_from_the_next_try_and_fails_only_when_lost() {
+        let (dir, wav, _) = half_fetched("silent", 0);
+        let song = sugar_net::growing::fetching(&dir, "s");
+        let part = dir.join("s.wav.part");
+        let g = Arc::new(sugar_net::growing::Growing::new(part.clone(), dir.join("s.wav"), 10_000, 10_000));
+        let (rx, reading) = read_while_it_comes(&g);
+        g.finished(false);
+        let whole = dir.join("s.ts.wav");
+        std::fs::write(&whole, &wav).unwrap();
+        song.0.ended(Some(whole.clone()));
+        reading.join().unwrap();
+        let got: Vec<Done> = rx.try_iter().collect();
+        assert!(!got.iter().any(|(j, _)| matches!(j, Job::Failed(_))));
+        let (_, l) = got.iter().find(|(j, _)| matches!(j, Job::Deck(0, 1))).unwrap();
+        assert_eq!(l.as_ref().unwrap().entry.path(), Some(whole.as_path()));
+        drop(song);
+        let lost = sugar_net::growing::fetching(&dir, "s");
+        let g = Arc::new(sugar_net::growing::Growing::new(part, dir.join("s.wav"), 10_000, 10_000));
+        let (rx, reading) = read_while_it_comes(&g);
+        g.finished(false);
+        drop(lost);
+        reading.join().unwrap();
+        let got: Vec<Done> = rx.try_iter().collect();
+        assert!(!got.iter().any(|(j, _)| matches!(j, Job::Failed(_))), "the fetch says why, once");
+        assert!(got.iter().any(|(j, l)| matches!(j, Job::Deck(0, 1)) && l.is_none()));
+        let g = Arc::new(sugar_net::growing::Growing::new(dir.join("s.wav.part"), dir.join("s.wav"), 10_000, 10_000));
+        let (rx, reading) = read_while_it_comes(&g);
+        g.finished(false);
+        reading.join().unwrap();
+        assert!(rx.try_iter().any(|(j, _)| matches!(j, Job::Failed(_))), "with no fetch to say it, the deck does");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_tempo_glides_home_and_stays() {
