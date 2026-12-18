@@ -728,9 +728,9 @@ impl YouTube {
                     }
                 });
             };
-            // Three clients are asked at once, and three more each time an answer is no use: they are heard in
-            // the order they answer, so a slow one holds nobody up.
-            let (mut sent, mut back) = (asked.len().min(3), 0);
+            // Three clients not given up on are asked at once, and three more each time an answer is no use: they
+            // are heard in the order they answer, so a slow one holds nobody up.
+            let (mut sent, mut back) = (asked.len().min(3).min(fresh.max(1)), 0);
             (0..sent).for_each(&ask);
             while back < sent {
                 let ready = held.as_ref().map(|(f, ..)| f.first().and_then(|f| f.ready));
