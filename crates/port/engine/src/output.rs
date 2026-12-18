@@ -268,6 +268,212 @@ pub(crate) struct Health {
     lost: AtomicBool,
     /// The system refused the audio thread real-time priority.
     realtime_denied: AtomicBool,
+    /// The slowest callback longer than its buffer since the log last told of one.
+    slow_record: SlowRecord,
+    /// How the audio thread is scheduled, as it last found (see [`Standing`]); 0 until it has called back.
+    standing: AtomicU64,
+    standing_cores: AtomicU64,
+}
+
+/// What a callback longer than its buffer spent its time on, to say in the log what held the sound up.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Slow {
+    /// The callback, its buffer, and the time the thread was on a core in it, in microseconds.
+    took_us: u64,
+    burst_us: u64,
+    cpu_us: Option<u64>,
+    /// The engine's share, and of it, commands (a track put on or off a deck) and the decks.
+    engine_us: u64,
+    commands_us: u64,
+    decks_us: u64,
+    /// Page faults the thread took since the callback before: major ones waited on storage or compressed memory.
+    major_faults: u64,
+    minor_faults: u64,
+    /// Decks given other audio in it, a bit each; things let go of on the audio thread; heavy jobs running.
+    swapped: u8,
+    freed: u8,
+    heavy: u32,
+    /// The core it ended on, one up; 0 where unknown.
+    core: u64,
+}
+
+/// Fixed slots the callback writes a [`Slow`] into without locking; the log reads them now and then. An odd
+/// `seq` means a write is under way.
+#[derive(Default)]
+struct SlowRecord {
+    seq: AtomicU64,
+    slots: [AtomicU64; 12],
+}
+
+impl SlowRecord {
+    /// Keeps `slow` if it took longer than the one kept. Only the audio thread calls it.
+    fn offer(&self, slow: &Slow) {
+        if slow.took_us <= self.slots[0].load(Ordering::Relaxed) {
+            return;
+        }
+        let flags = u64::from(slow.swapped) | u64::from(slow.freed) << 8 | u64::from(slow.heavy) << 16;
+        let values = [
+            slow.took_us,
+            slow.burst_us,
+            slow.cpu_us.unwrap_or(u64::MAX),
+            slow.engine_us,
+            slow.commands_us,
+            slow.decks_us,
+            slow.major_faults,
+            slow.minor_faults,
+            flags,
+            slow.core,
+            0,
+            0,
+        ];
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        for (slot, v) in self.slots.iter().zip(values) {
+            slot.store(v, Ordering::Relaxed);
+        }
+        self.seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The callback kept, emptying the slots; `None` without one, or while the audio thread writes.
+    fn take(&self) -> Option<Slow> {
+        let before = self.seq.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            return None;
+        }
+        let v: [u64; 12] = std::array::from_fn(|k| self.slots[k].load(Ordering::Relaxed));
+        if v[0] == 0 || self.seq.load(Ordering::Acquire) != before {
+            return None;
+        }
+        // A slower one written meanwhile stays for next time.
+        if self.slots[0].compare_exchange(v[0], 0, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            return None;
+        }
+        Some(Slow {
+            took_us: v[0],
+            burst_us: v[1],
+            cpu_us: (v[2] != u64::MAX).then_some(v[2]),
+            engine_us: v[3],
+            commands_us: v[4],
+            decks_us: v[5],
+            major_faults: v[6],
+            minor_faults: v[7],
+            swapped: v[8] as u8,
+            freed: (v[8] >> 8) as u8,
+            heavy: (v[8] >> 16) as u32,
+            core: v[9],
+        })
+    }
+}
+
+impl Slow {
+    /// The log's sentence for it.
+    fn say(&self) -> String {
+        let mut s = format!("audio: a callback took {} us for {} us of sound", self.took_us, self.burst_us);
+        match self.cpu_us {
+            Some(cpu) => {
+                s += &format!(
+                    ": {} us off the CPU, {cpu} us on it (the engine {} us: {} us taking commands, {} us the decks, \
+                 {} us mixing and effects)",
+                    self.took_us.saturating_sub(cpu),
+                    self.engine_us,
+                    self.commands_us,
+                    self.decks_us,
+                    self.engine_us.saturating_sub(self.commands_us + self.decks_us),
+                )
+            }
+            None => s += &format!(" (the engine {} us)", self.engine_us),
+        }
+        s += &format!(", {} major and {} minor page faults", self.major_faults, self.minor_faults);
+        for d in (0..8).filter(|d| self.swapped >> d & 1 == 1) {
+            s += &format!(", deck {} given other audio", d + 1);
+        }
+        if self.freed > 0 {
+            s += &format!(", {} songs let go of on the audio thread", self.freed);
+        }
+        if self.heavy > 0 {
+            s += ", a model loading";
+        }
+        if let Some(core) = self.core.checked_sub(1) {
+            s += &format!(", on core {core}");
+        }
+        s
+    }
+}
+
+/// The calling thread's time on a core so far, in nanoseconds; `None` where the system doesn't say.
+fn thread_cpu_ns() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `t` is a timespec to write the time into.
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0;
+        ok.then(|| t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64)
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// The page faults the calling thread has taken, major and minor; nought where the system doesn't say.
+fn thread_faults() -> (u64, u64) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // The kernel's value for "the calling thread"; the libc crate names it for Linux, not for Android.
+        const RUSAGE_THREAD: libc::c_int = 1;
+        // SAFETY: an all-zero rusage is valid, and getrusage only writes the calling thread's counts into it.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        if unsafe { libc::getrusage(RUSAGE_THREAD, &mut u) } == 0 {
+            return (u.ru_majflt as u64, u.ru_minflt as u64);
+        }
+    }
+    (0, 0)
+}
+
+/// Cores as the log says them: "5-7", "0, 2, 4-6".
+fn cores_text(mask: u64) -> String {
+    let mut parts = Vec::new();
+    let mut c = 0;
+    while c < 64 {
+        if mask >> c & 1 == 0 {
+            c += 1;
+            continue;
+        }
+        let first = c;
+        while c < 64 && mask >> c & 1 == 1 {
+            c += 1;
+        }
+        parts.push(if c - 1 == first { format!("{first}") } else { format!("{first}-{}", c - 1) });
+    }
+    if parts.is_empty() {
+        "any core".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// A [`crate::background::Standing`] and the hint session's state, packed for an atomic: 0 is none yet.
+fn pack_standing(st: crate::background::Standing, hint: Option<bool>) -> u64 {
+    let hint = match hint {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    1 | u64::from(st.realtime) << 1 | hint << 2 | ((st.nice + 64) as u64 & 0xFF) << 8
+}
+
+/// The log's sentence for the audio thread's standing, from [`pack_standing`] and its cores.
+fn say_standing(packed: u64, cores: u64, asked: Option<(i32, u64)>) -> String {
+    let nice = ((packed >> 8) & 0xFF) as i32 - 64;
+    let how = if packed >> 1 & 1 == 1 { "real-time scheduling" } else { "normal scheduling" };
+    let asked = match asked {
+        Some((n, c)) => format!("asked nice {n} on cores {}, ", cores_text(c)),
+        None => String::new(),
+    };
+    let hint = match packed >> 2 & 3 {
+        2 => "a performance hint session open",
+        1 => "no performance hint session (the system gave none)",
+        _ => "no performance hint session",
+    };
+    format!("audio thread: {asked}runs at nice {nice} with {how} on cores {}; {hint}", cores_text(cores))
 }
 
 /// Seconds `usage` takes the worst of, and that `overload` stays on.
@@ -280,6 +486,8 @@ const LATE_CALLBACK: f64 = 3.0;
 /// Whether the system counts the audio it missed (AAudio, Core Audio on macOS, WASAPI, ASIO, ALSA, PipeWire,
 /// JACK). Where it does, slow and late callbacks are near misses its buffer covered, not dropouts.
 const DEVICE_COUNTS: bool = !cfg!(target_os = "ios");
+/// The least time between log lines about slow callbacks.
+const SLOW_EVERY: Duration = Duration::from_secs(2);
 /// How often a lost device is looked for.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -301,6 +509,9 @@ impl Health {
             slowest_core: reg.indicator("[App]", "audio_slowest_core", f64::MAX),
             lost: AtomicBool::new(false),
             realtime_denied: AtomicBool::new(false),
+            slow_record: SlowRecord::default(),
+            standing: AtomicU64::new(0),
+            standing_cores: AtomicU64::new(0),
         })
     }
 
@@ -342,7 +553,14 @@ struct Meter {
     overload_left: f64,
     /// Whether the thread that calls back was put first in line yet.
     first: bool,
+    /// Callbacks until the thread's standing is looked at again.
+    recheck: u32,
+    /// The thread's page faults after the callback before.
+    faults: (u64, u64),
 }
+
+/// Callbacks between looks at the audio thread's standing: some seconds.
+const RECHECK: u32 = 500;
 
 impl Meter {
     fn new(health: Arc<Health>) -> Self {
@@ -355,12 +573,14 @@ impl Meter {
             overload_left: 0.0,
             hint: crate::hint::Hint::default(),
             first: false,
+            recheck: 0,
+            faults: (0, 0),
         }
     }
 
-    /// After a callback that started at `start` and rendered `period`
-    /// seconds of audio.
-    fn measure(&mut self, start: Instant, period: f64) {
+    /// After a callback that started at `start` (and `cpu`, the thread's time on a core then) and rendered
+    /// `period` seconds of audio, of which the engine's time went as `split` says.
+    fn measure(&mut self, start: Instant, cpu: Option<u64>, period: f64, split: crate::engine::Split) {
         if !self.first {
             self.first = true;
             crate::background::raise_priority();
@@ -368,6 +588,26 @@ impl Meter {
         let now = Instant::now();
         let took = now.duration_since(start);
         let used = took.as_secs_f64() / period;
+        let faults = thread_faults();
+        if used > 1.0 {
+            let us = |ns: u64| ns / 1000;
+            self.health.slow_record.offer(&Slow {
+                took_us: took.as_micros() as u64,
+                burst_us: (period * 1e6) as u64,
+                cpu_us: cpu.zip(thread_cpu_ns()).map(|(a, b)| us(b.saturating_sub(a))),
+                engine_us: us(split.total_ns),
+                commands_us: us(split.commands_ns),
+                decks_us: us(split.decks_ns),
+                major_faults: faults.0.saturating_sub(self.faults.0),
+                minor_faults: faults.1.saturating_sub(self.faults.1),
+                swapped: split.swapped,
+                freed: split.freed,
+                heavy: HEAVY.load(Ordering::Relaxed),
+                core: core() as u64,
+            });
+        }
+        self.faults = faults;
+
         let h = &self.health;
         h.calls.set(h.calls.get() + 1.0);
         h.made_us.set(h.made_us.get() + (period * 1e6).round());
@@ -375,6 +615,13 @@ impl Meter {
         // Asked to finish in a third of the period, the system raises the clock before a busy callback, preempted
         // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
         self.hint.told(Duration::from_secs_f64(period / 3.0), took);
+        if self.recheck == 0 {
+            self.recheck = RECHECK;
+            let st = crate::background::standing();
+            self.health.standing_cores.store(st.cores, Ordering::Relaxed);
+            self.health.standing.store(pack_standing(st, self.hint.is_open()), Ordering::Release);
+        }
+        self.recheck -= 1;
         h.core.set(core());
         let us = took.as_micros() as f64;
         if us > h.slowest.get() {
@@ -866,6 +1113,10 @@ pub(crate) struct Outputs {
     /// The devices other than the clock's.
     others: Vec<Other>,
     timer: Option<Timer>,
+    /// The audio thread's standing and cores as the log last said them.
+    said_standing: (u64, u64),
+    /// When the log last told of a slow callback: at most one a few seconds, the slowest of them.
+    said_slow: Option<Instant>,
     /// The clock device and rate, or why there is no sound.
     pub(crate) main_status: String,
     /// Each route's state, in the setup's order: its format, or what is wrong.
@@ -903,8 +1154,11 @@ pub(crate) struct Outputs {
 }
 
 impl Outputs {
-    pub(crate) fn new(engine: Engine, setup: &AudioSetup, health: Arc<Health>) -> Self {
+    pub(crate) fn new(mut engine: Engine, setup: &AudioSetup, health: Arc<Health>) -> Self {
         let rate = engine.sample_rate();
+        if let Some(reader) = engine.take_ahead() {
+            crate::ahead::start(reader);
+        }
         let mut o = Self {
             // The callbacks only ever try-lock, so they never wait.
             engine: Arc::new(Mutex::new(engine)),
@@ -912,6 +1166,8 @@ impl Outputs {
             streams: Vec::new(),
             others: Vec::new(),
             timer: None,
+            said_standing: (0, 0),
+            said_slow: None,
             main_status: String::new(),
             route_status: Vec::new(),
             inputs: Vec::new(),
@@ -1164,6 +1420,7 @@ impl Outputs {
     /// once the clock device is there again. Call it every so often; it says
     /// what happened, for the person at the decks.
     pub(crate) fn recover(&mut self) -> Option<String> {
+        self.tell_audio_thread();
         if self.resting {
             return None;
         }
@@ -1242,6 +1499,24 @@ impl Outputs {
     }
 
     /// Whether the system refused the audio thread real-time priority.
+    /// Says in the log how the audio thread is scheduled, at the start and when that changes, and what the
+    /// slowest callback longer than its buffer lately spent its time on.
+    fn tell_audio_thread(&mut self) {
+        let h = &self.health;
+        let standing = (h.standing.load(Ordering::Acquire), h.standing_cores.load(Ordering::Relaxed));
+        if standing.0 != 0 && standing != self.said_standing {
+            self.said_standing = standing;
+            crate::note(&say_standing(standing.0, standing.1, crate::background::asked()));
+        }
+        if self.said_slow.is_some_and(|at| at.elapsed() < SLOW_EVERY) {
+            return;
+        }
+        if let Some(slow) = h.slow_record.take() {
+            self.said_slow = Some(Instant::now());
+            crate::note(&slow.say());
+        }
+    }
+
     pub(crate) fn realtime_denied(&self) -> bool {
         self.health.realtime_denied.load(Ordering::Relaxed)
     }
@@ -1368,16 +1643,23 @@ impl Outputs {
         let device = d.device.expect("the clock device is there");
         self.streams.push(stream(&device, &config, buffer, &self.health, None, routes, move |data: &mut [f32]| {
             let start = Instant::now();
+            let cpu = thread_cpu_ns();
             let frames = data.len() / channels;
             CLOCK_FRAMES.store(frames as u32, Ordering::Relaxed);
             if mix.len() < frames * width {
                 mix.resize(frames * width, 0.0);
             }
             let mix = &mut mix[..frames * width];
-            match engine.try_lock() {
-                Ok(mut e) => e.process(mix, width),
-                Err(_) => mix.fill(0.0),
-            }
+            let split = match engine.try_lock() {
+                Ok(mut e) => {
+                    e.process(mix, width);
+                    e.take_split()
+                }
+                Err(_) => {
+                    mix.fill(0.0);
+                    crate::engine::Split::default()
+                }
+            };
             let made = MADE.load(Ordering::Relaxed);
             for (f, (out, m)) in data.chunks_exact_mut(channels).zip(mix.chunks_exact(width)).enumerate() {
                 write_pairs(out, m, &mut pairs, made + f as u64);
@@ -1400,7 +1682,7 @@ impl Outputs {
             }
             MADE.store(made + frames as u64, Ordering::Relaxed);
             if frames > 0 {
-                meter.measure(start, frames as f64 / rate);
+                meter.measure(start, cpu, frames as f64 / rate, split);
             }
         })?);
         self.main_status = match buffer_frames(&config, buffer) {
@@ -1514,6 +1796,7 @@ impl Outputs {
                     while running.load(Ordering::Relaxed) {
                         if let Ok(mut e) = engine.lock() {
                             e.process(&mut buf, 2);
+                            e.take_split();
                         }
                         next += period;
                         if let Some(wait) = next.checked_duration_since(Instant::now()) {
@@ -2115,7 +2398,12 @@ mod tests {
         let reg = ControlRegistry::new();
         let mut meter = Meter::new(Health::new(&reg));
         for _ in 0..(seconds / period) as usize {
-            meter.measure(Instant::now() - Duration::from_secs_f64(period * share), period);
+            meter.measure(
+                Instant::now() - Duration::from_secs_f64(period * share),
+                None,
+                period,
+                crate::engine::Split::default(),
+            );
         }
         (reg, meter)
     }
@@ -2137,10 +2425,10 @@ mod tests {
     fn counts_slow_and_late_callbacks_as_dropouts() {
         let (reg, mut meter) = metered(2.0, 0.01, 0.2);
         // Took longer than its buffer.
-        meter.measure(Instant::now() - Duration::from_millis(15), 0.01);
+        meter.measure(Instant::now() - Duration::from_millis(15), None, 0.01, crate::engine::Split::default());
         assert_eq!(app(&reg, "audio_dropouts_slow"), 1.0);
         // Came four buffers after the one before.
-        meter.measure(Instant::now() + Duration::from_millis(40), 0.01);
+        meter.measure(Instant::now() + Duration::from_millis(40), None, 0.01, crate::engine::Split::default());
         assert_eq!(app(&reg, "audio_dropouts_late"), 1.0);
         if DEVICE_COUNTS {
             // The system's buffer covered both: only what it says it missed is a dropout.
@@ -2150,16 +2438,89 @@ mod tests {
         assert_eq!(app(&reg, "audio_latency_overload_count"), 2.0);
         // The light goes out half a second later.
         for _ in 0..60 {
-            meter.measure(Instant::now(), 0.01);
+            meter.measure(Instant::now(), None, 0.01, crate::engine::Split::default());
         }
         assert_eq!(app(&reg, "audio_latency_overload"), 0.0);
         assert_eq!(app(&reg, "audio_latency_overload_count"), 2.0);
     }
 
     #[test]
+    fn a_slow_callback_says_how_long_it_was_off_the_cpu_and_what_it_did() {
+        let (_, mut meter) = metered(2.0, 0.01, 0.2);
+        let (start, cpu) = (Instant::now(), thread_cpu_ns());
+        // Asleep, as a thread kept off its core is.
+        std::thread::sleep(Duration::from_millis(30));
+        let split = crate::engine::Split {
+            commands_ns: 100_000,
+            decks_ns: 250_000,
+            total_ns: 500_000,
+            swapped: 0b10,
+            freed: 0,
+        };
+        meter.measure(start, cpu, 0.01, split);
+        let slow = meter.health.slow_record.take().expect("kept");
+        assert!(slow.took_us >= 30_000, "{slow:?}");
+        assert_eq!(slow.burst_us, 10_000);
+        // Some machines count a thread's time on a core in whole ticks of 10 ms.
+        if let Some(cpu) = slow.cpu_us {
+            assert!(slow.took_us - cpu >= 15_000, "{slow:?}");
+        }
+        let said = slow.say();
+        assert!(said.contains("100 us taking commands, 250 us the decks, 150 us mixing and effects"), "{said}");
+        assert!(said.contains("deck 2 given other audio"), "{said}");
+        assert!(meter.health.slow_record.take().is_none(), "told once");
+        // One within its buffer is not kept.
+        meter.measure(Instant::now(), thread_cpu_ns(), 0.01, crate::engine::Split::default());
+        assert!(meter.health.slow_record.take().is_none());
+    }
+
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn what_watching_each_callback_costs() {
+        let n = 100_000;
+        let start = Instant::now();
+        for _ in 0..n {
+            std::hint::black_box((thread_cpu_ns(), thread_faults()));
+        }
+        println!(
+            "the thread's time and page faults: {:.2} us a callback",
+            start.elapsed().as_secs_f64() * 1e6 / n as f64
+        );
+    }
+
+    #[test]
+    fn the_slowest_callback_is_the_one_kept() {
+        let record = SlowRecord::default();
+        let slow = |took_us| Slow { took_us, burst_us: 20_000, ..Slow::default() };
+        record.offer(&slow(30_000));
+        record.offer(&slow(300_000));
+        record.offer(&slow(40_000));
+        assert_eq!(record.take().map(|s| s.took_us), Some(300_000));
+        assert_eq!(record.take(), None);
+    }
+
+    #[test]
+    fn the_audio_threads_standing_is_said_plainly() {
+        assert_eq!(cores_text(0b1110_0000), "5-7");
+        assert_eq!(cores_text(0b0111_0101), "0, 2, 4-6");
+        assert_eq!(cores_text(0), "any core");
+        let st = crate::background::Standing { realtime: false, nice: -19, cores: 0b1110_0000 };
+        assert_eq!(
+            say_standing(pack_standing(st, Some(true)), st.cores, Some((-19, 0b1110_0000))),
+            "audio thread: asked nice -19 on cores 5-7, runs at nice -19 with normal scheduling on cores 5-7; \
+             a performance hint session open"
+        );
+        let st = crate::background::Standing { realtime: true, nice: 0, cores: 0b11 };
+        assert_eq!(
+            say_standing(pack_standing(st, None), st.cores, None),
+            "audio thread: runs at nice 0 with real-time scheduling on cores 0-1; no performance hint session"
+        );
+    }
+
+    #[test]
     fn ignores_the_first_second() {
         let (reg, mut meter) = metered(0.5, 0.01, 0.2);
-        meter.measure(Instant::now() - Duration::from_millis(15), 0.01);
+        meter.measure(Instant::now() - Duration::from_millis(15), None, 0.01, crate::engine::Split::default());
         assert_eq!(app(&reg, "audio_latency_overload_count"), 0.0);
         assert_eq!(app(&reg, "audio_latency_usage"), 0.0);
     }

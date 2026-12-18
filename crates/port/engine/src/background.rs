@@ -123,6 +123,42 @@ pub fn find_audio_cores() {
     }
 }
 
+/// How the calling thread is scheduled: real-time or not, its nice value, and the cores it may run on, one bit
+/// each (0 where unknown). Makes no allocation, so the audio thread can ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Standing {
+    pub realtime: bool,
+    pub nice: i32,
+    pub cores: u64,
+}
+
+pub(crate) fn standing() -> Standing {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: each call only reads the calling thread's scheduling into a zeroed set of its own.
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        let policy = libc::sched_getscheduler(0);
+        let nice = libc::getpriority(libc::PRIO_PROCESS, tid);
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        let cores = if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+            (0..64).filter(|&c| libc::CPU_ISSET(c, &set)).fold(0u64, |m, c| m | 1 << c)
+        } else {
+            0
+        };
+        Standing { realtime: policy == libc::SCHED_FIFO || policy == libc::SCHED_RR, nice, cores }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    Standing::default()
+}
+
+/// The nice value and cores [`raise_priority`] asks for; `None` where it asks nothing.
+pub(crate) fn asked() -> Option<(i32, u64)> {
+    #[cfg(target_os = "android")]
+    return Some((-19, AUDIO_CORES.load(Ordering::Relaxed)));
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
 /// Moved onto a small core as a deck starts, the audio thread ran out its buffer there: it stays off them.
 #[cfg(target_os = "android")]
 fn keep_off_small_cores() {
@@ -419,6 +455,15 @@ mod tests {
         assert_eq!(background, 0b0001_1111);
         assert_eq!(split_cores(&[1000; 4]), (0, 0));
         assert_eq!(split_cores(&[]), (0, 0));
+    }
+
+    #[test]
+    fn the_calling_threads_standing_is_read() {
+        let st = standing();
+        if cfg!(target_os = "linux") {
+            assert_ne!(st.cores, 0, "{st:?}");
+            assert!((-20..20).contains(&st.nice), "{st:?}");
+        }
     }
 
     #[test]
