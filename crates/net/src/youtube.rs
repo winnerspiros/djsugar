@@ -94,6 +94,22 @@ fn failing(c: &Client, signed: bool) {
     }
 }
 
+/// The agents of the clients whose files were refused midway this session, their first bytes handed out and
+/// the rest not: their stream of pieces is taken before their files from then on, and no picture from a file.
+static FILES_REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn files_refused(agent: &str) -> bool {
+    FILES_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|a| a == agent)
+}
+
+/// Notes that the client of `agent` had a file of its refused midway.
+pub fn note_files_refused(agent: &str) {
+    let mut all = FILES_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !agent.is_empty() && !all.iter().any(|a| a == agent) {
+        all.push(agent.to_owned());
+    }
+}
+
 /// Who to ask for audio, in order.
 pub const PLAYER_CLIENTS: [Client; 8] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
@@ -242,6 +258,15 @@ const RESULTS: usize = 60;
 pub struct Page {
     pub hits: Vec<Hit>,
     pub more: Option<String>,
+}
+
+/// A video's picture to read as it plays.
+#[derive(Clone, Debug)]
+pub enum Picture {
+    /// One file, read by ranges.
+    File(crate::http::Remote),
+    /// A playlist of short pieces.
+    Pieces(crate::hls::Pieces),
 }
 
 /// An audio file a client offered.
@@ -865,10 +890,14 @@ impl YouTube {
             }
         }
         let tokens = minted.as_ref().ok().cloned();
-        let out = self.each_source(video, tokens.as_ref(), |formats, ua| {
+        let out = self.each_source(video, tokens.as_ref(), |mut formats, ua| {
             crate::note(&format!("youtube {video}: answer at {} ms", began.elapsed().as_millis()));
             let mut last = Error::Refused("No usable audio stream URL".into());
             let mut refused_files = false;
+            if files_refused(ua) && formats.iter().any(|f| f.pieces) {
+                crate::note(&format!("youtube {video}: its pieces first, this client's files were refused before"));
+                formats.sort_by_key(|f| !f.pieces);
+            }
             for f in formats {
                 let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
                 let url = with_token(&f, tokens.as_ref(), ua);
@@ -947,6 +976,9 @@ impl YouTube {
                     Err(Error::Stopped) => return Err(Error::Stopped),
                     // A client's files are all refused alike; its stream of pieces is another matter.
                     Err(e @ (Error::Status(403) | Error::Unreachable)) => {
+                        if matches!(e, Error::Status(403)) {
+                            note_files_refused(ua);
+                        }
                         last = e;
                         refused_files = true;
                     }
@@ -983,75 +1015,46 @@ impl YouTube {
         }
     }
 
-    /// Downloads a video's picture alone into `dir`, the least at least `lines` tall within `VIDEO_LINES` (else the
-    /// tallest there is), and returns the file, named by the video and the lines asked. One already there is
-    /// taken as it is.
-    pub fn fetch_video(&self, video: &str, lines: u32, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
-        if let Some(f) = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy() == format!("{video}-{lines}")))
-        {
-            return Ok(f);
-        }
-        std::fs::create_dir_all(dir).map_err(net)?;
+    /// A video's picture alone to be read as it plays, not downloaded first: the least at least `lines` tall
+    /// within `VIDEO_LINES` (else the tallest there is). A client's playlist of pieces is taken before its
+    /// files: those are refused past their first bytes to the clients that are handed the pieces.
+    pub fn stream_video(&self, video: &str, lines: u32) -> Result<Picture> {
         let tokens = self.mint(video).ok();
+        let lines = lines.min(VIDEO_LINES.1);
         self.each_source(video, tokens.as_ref(), |formats, ua| {
-            let mut v: Vec<Format> = formats.into_iter().filter(|f| f.height > 0).collect();
-            // The least that fills the screen, else the tallest there is.
-            v.sort_by_key(|f| (f.height < lines.min(VIDEO_LINES.1), f.height.abs_diff(lines)));
+            let headers: Vec<(String, String)> =
+                if ua.is_empty() { Vec::new() } else { vec![("User-Agent".into(), ua.into())] };
+            let plain: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let mut last = Error::Refused("No picture stream for this video".into());
-            for f in v {
-                let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
-                let url = match &tokens {
-                    Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
-                        format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
+            if let Some(list) = formats.iter().find(|f| f.pieces) {
+                // Its first piece is asked for a byte: pieces refused are passed over for the next client's.
+                let opened = crate::hls::picture_at(&list.url, &plain, lines).and_then(|p| {
+                    match crate::http::length(&p.links[0].0, &plain) {
+                        Err(e @ Error::Status(_)) => Err(e),
+                        _ => Ok(p),
                     }
-                    _ => f.url.clone(),
-                };
-                let part = dir.join(format!("{video}-{lines}.part"));
-                // The other servers the link names hold the file too.
-                let others = elsewhere(&url);
-                let links: Vec<&str> = std::iter::once(url.as_str()).chain(others.iter().map(String::as_str)).collect();
-                match download_any(&links, headers, &part, f.size, CHUNKS, progress) {
-                    Ok(_) => {
-                        let to = dir.join(format!("{video}-{lines}.{}", f.ext()));
-                        std::fs::rename(&part, &to).map_err(net)?;
-                        crate::note(&format!("youtube {video}: picture {} lines", f.height));
-                        return Ok(to);
-                    }
-                    Err(Error::Stopped) => {
-                        let _ = std::fs::remove_file(&part);
-                        return Err(Error::Stopped);
-                    }
-                    // A client's pictures all sit on the servers this one did: its other sizes are not asked.
-                    Err(e @ (Error::Status(403) | Error::Unreachable)) => {
-                        let _ = std::fs::remove_file(&part);
-                        return Err(e);
+                });
+                match opened {
+                    Ok(p) => {
+                        crate::note(&format!(
+                            "youtube {video}: picture {} lines, streamed in {} pieces",
+                            p.height,
+                            p.links.len()
+                        ));
+                        return Ok(Picture::Pieces(p));
                     }
                     Err(e) => {
-                        let _ = std::fs::remove_file(&part);
+                        crate::note(&format!("youtube {video}: no picture by pieces: {e}"));
                         last = e;
                     }
                 }
             }
-            Err(last)
-        })
-    }
-
-    /// A video's picture alone to be read as it plays, not downloaded first: the least at least `lines` tall
-    /// within `VIDEO_LINES` (else the tallest there is), from the first client whose link answers.
-    pub fn stream_video(&self, video: &str, lines: u32) -> Result<crate::http::Remote> {
-        let tokens = self.mint(video).ok();
-        self.each_source(video, tokens.as_ref(), |formats, ua| {
+            if files_refused(ua) {
+                return Err(Error::Status(403));
+            }
             let mut v: Vec<Format> = formats.into_iter().filter(|f| f.height > 0 && !f.pieces).collect();
-            v.sort_by_key(|f| (f.height < lines.min(VIDEO_LINES.1), f.height.abs_diff(lines)));
-            let mut last = Error::Refused("No picture stream for this video".into());
+            v.sort_by_key(|f| (f.height < lines, f.height.abs_diff(lines)));
             for f in v {
-                let headers: Vec<(String, String)> =
-                    if ua.is_empty() { Vec::new() } else { vec![("User-Agent".into(), ua.into())] };
                 let url = match &tokens {
                     Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
                         format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
@@ -1061,20 +1064,18 @@ impl YouTube {
                 let links: Vec<String> = std::iter::once(url.clone()).chain(elsewhere(&url)).collect();
                 let size = match f.size {
                     Some(n) => Some(n),
-                    None => {
-                        let h: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                        crate::http::length(&url, &h).ok().flatten()
-                    }
+                    None => crate::http::length(&url, &plain).ok().flatten(),
                 };
                 let Some(size) = size.filter(|&n| n > 0) else { continue };
                 let ranged_link = url.contains("googlevideo.com/");
-                let remote = crate::http::Remote { links, headers, size, kind: f.ext(), ranged_link };
-                // Its first bytes are asked for at once, a piece's worth: a server may hand out one byte and then
-                // refuse the rest, so a link that won't give them all is passed over now.
-                match remote.read(0, size.min(PROBE) - 1) {
-                    Ok(_) => {
+                let remote = crate::http::Remote { links, headers: headers.clone(), size, kind: f.ext(), ranged_link };
+                // Its first and last bytes are asked for at once: a server may hand out a file's start and then
+                // refuse the rest, so a link that won't give both is passed over now.
+                let ends = [(0, size.min(PROBE) - 1), (size.saturating_sub(PROBE), size - 1)];
+                match ends.iter().try_for_each(|&(from, end)| remote.read(from, end).map(drop)) {
+                    Ok(()) => {
                         crate::note(&format!("youtube {video}: picture {} lines, streamed", f.height));
-                        return Ok(remote);
+                        return Ok(Picture::File(remote));
                     }
                     Err(e @ (Error::Status(403) | Error::Unreachable)) => return Err(e),
                     Err(e) => last = e,

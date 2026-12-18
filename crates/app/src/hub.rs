@@ -1170,21 +1170,38 @@ impl Hub {
             // Turned off meanwhile, the fetch stops: the folder it writes in is deleted.
             let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
             // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
-            let remote = match c.youtube.stream_video(&id, ask.lines) {
-                Ok(r) => r,
+            use crate::video::stream::{Listed, PIECE, Renewing, Stream};
+            use sugar_net::youtube::Picture;
+            let picture = match c.youtube.stream_video(&id, ask.lines) {
+                Ok(p) => p,
                 Err(e) => {
                     crate::log::note(&format!("video {id}: {e}"));
                     return None;
                 }
             };
-            let start = (remote.size / 20).max(crate::video::stream::PIECE);
-            // A link refused midway is asked for afresh, and read on from where it was.
-            let renewing = crate::video::stream::Renewing::new(remote, {
+            // Links refused midway are asked for afresh, and read on from where they were.
+            let again = {
                 let (yt, id, lines) = (c.youtube.clone(), id.clone(), ask.lines);
                 move || yt.stream_video(&id, lines).map_err(|e| e.to_string())
-            });
-            let stream = match crate::video::stream::Stream::new(Box::new(renewing), crate::video::stream::PIECE, start)
-            {
+            };
+            let stream = match picture {
+                Picture::File(remote) => {
+                    let start = (remote.size / 20).max(PIECE);
+                    let renewing = Renewing::new(remote, move || match again()? {
+                        Picture::File(r) => Ok(r),
+                        Picture::Pieces(_) => Err("it comes in pieces now".into()),
+                    });
+                    Stream::new(Box::new(renewing), PIECE, start)
+                }
+                Picture::Pieces(pieces) => {
+                    let listed = Listed::new(pieces, move || match again()? {
+                        Picture::Pieces(p) => Ok(p),
+                        Picture::File(_) => Err("it comes as one file now".into()),
+                    });
+                    Stream::new(Box::new(listed), PIECE, 1)
+                }
+            };
+            let stream = match stream {
                 Ok(s) => Arc::new(s),
                 Err(e) => {
                     crate::log::note(&format!("video {id}: no stream: {e}"));

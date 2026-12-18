@@ -1,4 +1,4 @@
-//! Segmented streams: the sound of a playlist of short pieces, joined into one file.
+//! Segmented streams: the sound of a playlist of short pieces, joined into one file, and its picture, piece by piece.
 
 use crate::http::{agent, net};
 use crate::{Error, Result};
@@ -97,6 +97,102 @@ pub fn pieces(list: &str, base: &str) -> (Option<String>, Vec<String>) {
         list.lines().find(|l| l.starts_with("#EXT-X-MAP:")).and_then(|l| attribute(l, "URI")).map(|l| joined(base, l));
     let all = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| joined(base, l));
     (start, all.collect())
+}
+
+/// A playlist's pieces with the seconds each runs; none when it is one this does not read: locked with a
+/// key, or cut out of one file by byte ranges.
+pub fn timed(list: &str, base: &str) -> Option<Vec<(String, f64)>> {
+    let locked = |l: &str| l.starts_with("#EXT-X-KEY:") && attribute(l, "METHOD").is_some_and(|m| m != "NONE");
+    if list.lines().any(|l| locked(l) || l.contains("BYTERANGE")) {
+        return None;
+    }
+    let (mut secs, mut all) = (0.0, Vec::new());
+    for l in list.lines().map(str::trim) {
+        if let Some(t) = l.strip_prefix("#EXTINF:") {
+            secs = t.split(',').next().and_then(|t| t.trim().parse().ok()).unwrap_or(0.0);
+        } else if !l.is_empty() && !l.starts_with('#') {
+            all.push((joined(base, l), std::mem::take(&mut secs)));
+        }
+    }
+    Some(all)
+}
+
+/// The playlists of the picture to show, best first, each with its width, lines and codec: H.264 alone, which
+/// every phone decodes and comes in transport streams; the least at least `lines` tall, else the tallest, and of
+/// those the one of fewer frames a second.
+pub fn pictures(master: &str, base: &str, lines: u32) -> Vec<(String, u32, u32, String)> {
+    let mut found = Vec::new();
+    let mut rows = master.lines();
+    while let Some(row) = rows.next() {
+        if !row.starts_with("#EXT-X-STREAM-INF:") {
+            continue;
+        }
+        let Some(link) = rows.by_ref().find(|l| !l.starts_with('#') && !l.trim().is_empty()) else { break };
+        let size = attribute(row, "RESOLUTION").and_then(|r| {
+            let (w, h) = r.split_once('x')?;
+            Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+        });
+        let Some((width, height)) = size else { continue };
+        let codecs = attribute(row, "CODECS").unwrap_or_default();
+        let mut named = codecs.split(',').map(str::trim).filter(|c| !c.is_empty() && !c.starts_with("mp4a"));
+        let codec = match named.next() {
+            Some(c) if c.starts_with("avc") => c,
+            // Not said: most such streams are H.264.
+            None => "",
+            Some(_) => continue,
+        };
+        let fast = attribute(row, "FRAME-RATE").and_then(|r| r.parse::<f64>().ok()).is_some_and(|r| r > 31.0);
+        let bits = attribute(row, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
+        found.push(((height < lines, height.abs_diff(lines), fast, bits), link.trim(), width, height, codec));
+    }
+    found.sort_by_key(|f| f.0);
+    found.into_iter().map(|f| (joined(base, f.1), f.2, f.3, f.4.to_owned())).collect()
+}
+
+/// A stream's picture as a playlist of short transport streams, read one by one as it plays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pieces {
+    /// Each piece's link and the seconds it runs.
+    pub links: Vec<(String, f64)>,
+    pub headers: Vec<(String, String)>,
+    pub width: u32,
+    pub height: u32,
+    /// Its codec as the playlist names it.
+    pub codec: String,
+}
+
+impl Pieces {
+    /// The bytes of piece `n`.
+    pub fn read(&self, n: usize) -> Result<Vec<u8>> {
+        let headers: Vec<(&str, &str)> = self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        get(&self.links.get(n).ok_or(Error::Parse("no such piece"))?.0, &headers)
+    }
+}
+
+/// The pieces of the picture `lines` tall in the stream at `manifest`: the best of its playlists that is one of
+/// plain transport streams.
+pub fn picture_at(manifest: &str, headers: &[(&str, &str)], lines: u32) -> Result<Pieces> {
+    let text = |url: &str| get(url, headers).map(|b| String::from_utf8_lossy(&b).into_owned());
+    let master = text(manifest)?;
+    let mut last = Error::Parse("no H.264 picture in the playlist");
+    for (link, width, height, codec) in pictures(&master, manifest, lines) {
+        let list = match text(&link) {
+            Ok(l) => l,
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        let plain = pieces(&list, &link).0.is_none();
+        match timed(&list, &link).filter(|l| plain && !l.is_empty()) {
+            Some(links) => {
+                let headers = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+                return Ok(Pieces { links, headers, width, height, codec });
+            }
+            None => last = Error::Parse("a playlist of pieces that are not plain transport streams"),
+        }
+    }
+    Err(last)
 }
 
 /// Takes the AAC sound out of transport stream packets, as it lies in them: frames with their own headers.
@@ -278,6 +374,50 @@ mod tests {
             pieces("#EXTM3U\n#EXT-X-MAP:URI=\"init\"\n#EXTINF:5.0,\ns1\n#EXTINF:5.0,\nhttps://b/s2\n", "https://a/l");
         assert_eq!(start.as_deref(), Some("https://a/init"));
         assert_eq!(all, ["https://a/s1", "https://b/s2"]);
+    }
+
+    #[test]
+    fn picks_the_picture_of_a_list() {
+        let row = |bits: u32, codecs: &str, size: &str, rate: u32, link: &str| {
+            format!(
+                "#EXT-X-STREAM-INF:BANDWIDTH={bits},CODECS=\"{codecs}\",RESOLUTION={size},FRAME-RATE={rate}\n{link}\n"
+            )
+        };
+        let master = [
+            "#EXTM3U\n#EXT-X-MEDIA:URI=\"https://a/234\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Default\"\n".to_owned(),
+            row(250_000, "vp09.00.21.08,mp4a.40.2", "640x360", 30, "https://a/605"),
+            row(300_000, "avc1.4D401E,mp4a.40.2", "640x360", 30, "230/list.m3u8"),
+            row(1_400_000, "avc1.4D4020,mp4a.40.2", "1280x720", 60, "https://a/311"),
+            row(900_000, "avc1.4D401F,mp4a.40.2", "1280x720", 30, "https://a/232"),
+            row(800_000, "av01.0.05M.08,mp4a.40.2", "1280x720", 30, "https://a/698"),
+            row(2_000_000, "avc1.640028,mp4a.40.2", "1920x1080", 30, "https://a/270"),
+            "#EXT-X-STREAM-INF:BANDWIDTH=130000,CODECS=\"mp4a.40.2\"\nhttps://a/sound\n".to_owned(),
+        ]
+        .concat();
+        let pick = |lines| pictures(&master, "https://a/b/master.m3u8", lines).into_iter().next();
+        // H.264 alone, whatever else is as tall.
+        let small = ("https://a/b/230/list.m3u8".to_owned(), 640, 360, "avc1.4D401E".to_owned());
+        assert_eq!(pick(360), Some(small));
+        // Of two as tall, the one of fewer frames a second; then the other.
+        let tall: Vec<String> = pictures(&master, "", 720).into_iter().map(|p| p.0).collect();
+        assert_eq!(tall[..2], ["https://a/232", "https://a/311"]);
+        // The least that is tall enough, else the tallest there is.
+        assert_eq!(pick(480).map(|p| p.2), Some(720));
+        assert_eq!(pick(2160).map(|p| p.2), Some(1080));
+        assert!(
+            pictures("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2\"\nhttps://a/s\n", "", 360).is_empty()
+        );
+    }
+
+    #[test]
+    fn reads_the_pieces_with_their_lengths() {
+        let list = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:5.005,\ns0.m4s\n\
+                    #EXTINF:4.5,title\nhttps://b/s1.m4s\n#EXT-X-ENDLIST\n";
+        let all = timed(list, "https://a/v/list.m3u8?x=1").expect("read");
+        assert_eq!(all, [("https://a/v/s0.m4s".to_owned(), 5.005), ("https://b/s1.m4s".to_owned(), 4.5)]);
+        assert_eq!(timed("#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:5,\ns0.ts\n", "https://a/l"), None);
+        assert_eq!(timed("#EXT-X-KEY:METHOD=NONE\n#EXTINF:5,\ns0.ts\n", "https://a/l").map(|l| l.len()), Some(1));
+        assert_eq!(timed("#EXTINF:5,\n#EXT-X-BYTERANGE:100@0\nall.ts\n", "https://a/l"), None);
     }
 
     fn packet(id: u16, starts: bool, body: &[u8]) -> Vec<u8> {

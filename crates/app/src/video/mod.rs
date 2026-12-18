@@ -5,6 +5,8 @@
 mod planes;
 pub mod stream;
 pub mod sync;
+#[cfg(any(target_os = "android", test))]
+mod ts;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -844,6 +846,7 @@ mod droid {
 
     use super::planes::Layout;
     use super::stream::Reader;
+    use super::ts::{self, Reel};
     use super::{Chase, Link, Take, hand, lock, wait_for, wanted};
 
     /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
@@ -949,14 +952,87 @@ mod droid {
         }
     }
 
+    /// The stream at `file` that comes as a list of pieces of its own, when it is one.
+    fn listed(file: &Path) -> Option<(super::stream::Cut, Reader)> {
+        let place = file.to_string_lossy();
+        let reader = place.starts_with("http://").then(|| super::stream::reader(&place)).flatten()?;
+        Some((reader.cut()?.clone(), reader))
+    }
+
+    /// Where a decoder's frames come from: a file's track of video, or a streamed video's pieces.
+    enum Samples {
+        Track(Extractor),
+        Pieces(Reel),
+    }
+
+    impl Samples {
+        /// Opens `file` at `at` seconds: its frames, what its decoder is set up by, and its kind.
+        fn open(file: &Path, at: f64) -> Result<(Self, MediaFormat, String), String> {
+            let Some((cut, reader)) = listed(file) else {
+                let (x, format, mime) = Extractor::open(file)?;
+                return Ok((Self::Track(x), format, mime));
+            };
+            crate::log::note(&format!("video {}: read directly, {} pieces", file.display(), cut.secs.len()));
+            let mut reel = Reel::new(&cut.secs, move |n| reader.piece(n as u64));
+            reel.seek(at);
+            let mime = "video/avc";
+            let mut format = MediaFormat::new();
+            format.set_str("mime", mime);
+            format.set_i32("width", cut.width as i32);
+            format.set_i32("height", cut.height as i32);
+            if let Some((sizes, how)) = reel.peek()?.and_then(|f| ts::setup(&f.bytes)) {
+                format.set_buffer("csd-0", &sizes);
+                format.set_buffer("csd-1", &how);
+            }
+            Ok((Self::Pieces(reel), format, mime.to_owned()))
+        }
+
+        fn seek(&mut self, secs: f64) {
+            match self {
+                Self::Track(x) => x.seek(secs),
+                Self::Pieces(reel) => reel.seek(secs),
+            }
+        }
+
+        /// Writes the next frame into `room`: its size and when it is shown, in microseconds; none at the end.
+        fn read(&mut self, room: &mut [std::mem::MaybeUninit<u8>]) -> Result<Option<(usize, i64)>, String> {
+            match self {
+                Self::Track(x) => {
+                    // SAFETY: the extractor is valid, and writes at most `room.len()` bytes into it.
+                    let (size, pts) = unsafe {
+                        let p = x.0.as_ptr();
+                        let size = ndk_sys::AMediaExtractor_readSampleData(p, room.as_mut_ptr().cast(), room.len());
+                        let pts = ndk_sys::AMediaExtractor_getSampleTime(p);
+                        ndk_sys::AMediaExtractor_advance(p);
+                        (size, pts)
+                    };
+                    Ok((size >= 0).then_some((size as usize, pts)))
+                }
+                Self::Pieces(reel) => {
+                    let Some(f) = reel.take()? else { return Ok(None) };
+                    if f.bytes.len() > room.len() {
+                        return Err(format!("a frame of {} bytes, more than the decoder takes", f.bytes.len()));
+                    }
+                    for (to, from) in room.iter_mut().zip(&f.bytes) {
+                        to.write(*from);
+                    }
+                    Ok(Some((f.bytes.len(), (f.pts * 1e6) as i64)))
+                }
+            }
+        }
+    }
+
     /// How long the video in a file runs.
     pub fn length(file: &Path) -> Option<f64> {
+        if let Some((cut, _)) = listed(file) {
+            return Some(cut.secs.iter().sum());
+        }
         let (_, format, _) = Extractor::open(file).ok()?;
         format.i64("durationUs").map(|us| us as f64 / 1e6)
     }
 
     pub fn play(link: &Link, file: &Path, round: u64) -> Result<(), String> {
-        let (x, format, mime) = Extractor::open(file)?;
+        let (mut x, format, mime) = Samples::open(file, wanted(link, round).1)?;
         let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
         let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
         crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
@@ -993,27 +1069,17 @@ mod droid {
             }
             while !ended {
                 match codec.dequeue_input_buffer(Duration::ZERO) {
-                    Ok(DequeuedInputBufferResult::Buffer(mut b)) => {
-                        let room = b.buffer_mut();
-                        // SAFETY: the extractor writes at most `room.len()` bytes into it.
-                        let size = unsafe {
-                            ndk_sys::AMediaExtractor_readSampleData(x.0.as_ptr(), room.as_mut_ptr().cast(), room.len())
-                        };
-                        // SAFETY: the extractor is valid.
-                        let pts = unsafe { ndk_sys::AMediaExtractor_getSampleTime(x.0.as_ptr()) };
-                        if size < 0 {
+                    Ok(DequeuedInputBufferResult::Buffer(mut b)) => match x.read(b.buffer_mut())? {
+                        Some((size, pts)) => {
+                            codec.queue_input_buffer(b, 0, size, pts.max(0) as u64, 0).map_err(|e| e.to_string())?;
+                            n.queued += 1;
+                        }
+                        None => {
                             ended = true;
                             let flag = ndk_sys::AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
                             codec.queue_input_buffer(b, 0, 0, 0, flag).map_err(|e| e.to_string())?;
-                        } else {
-                            codec
-                                .queue_input_buffer(b, 0, size as usize, pts.max(0) as u64, 0)
-                                .map_err(|e| e.to_string())?;
-                            n.queued += 1;
-                            // SAFETY: the extractor is valid.
-                            unsafe { ndk_sys::AMediaExtractor_advance(x.0.as_ptr()) };
                         }
-                    }
+                    },
                     Ok(DequeuedInputBufferResult::TryAgainLater) | Err(_) => break,
                 }
             }
@@ -1242,6 +1308,91 @@ mod tests {
         assert!(handed < 60, "late frames are thinned, not all shown");
     }
 
+    type Streams = Arc<Mutex<Vec<Arc<stream::Stream>>>>;
+
+    /// Plays a song from `from` seconds on with the video `fetch` gives until a frame reaches the painter: the
+    /// frame's size, how much of each of its planes there is, and the bytes streamed by then.
+    fn first_frame(root: &Path, fetch: Fetch, streams: &Streams, from: f64) -> Option<(u32, u32, usize, usize, u64)> {
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let key = root.join("songs").join("81fpqn-3n7s.m4a").to_string_lossy().into_owned();
+        let songs = vec![Song { key: key.clone(), id: id_of(Path::new(&key)), words: "Someone Something".into() }];
+        assert_eq!(songs[0].id.as_deref(), Some("81fpqn-3n7s"));
+        let began = Instant::now();
+        let mut frame = None;
+        while began.elapsed().as_secs_f64() < 20.0 {
+            let at = from + began.elapsed().as_secs_f64();
+            let clock = |k: &str| (k == key).then_some((at, true, 200.0));
+            videos.step(&mut painter, &songs, clock, |_| None);
+            if let Some(f) = painter.videos.iter().flatten().next() {
+                let fetched = streams.lock().expect("streams").first().map_or(0, |s| s.fetched());
+                frame = Some((f.width, f.height, f.luma.len(), f.chroma.len(), fetched));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        videos.clear();
+        frame
+    }
+
+    /// A video that comes as a list of short transport streams, as YouTube hands them: the frames of each are
+    /// found, read on from mid-song with their times counted from the video's start, and one reaches the
+    /// painter before all the pieces are in.
+    #[test]
+    fn a_video_in_pieces_reaches_the_painter() {
+        if !possible() {
+            eprintln!("no FFmpeg here: skipped");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("djsugar-pieces-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("folder");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=10"])
+            .args(["-c:v", "libx264", "-profile:v", "main", "-g", "50", "-pix_fmt", "yuv420p"])
+            .args(["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"])
+            .arg(root.join("%d.ts"))
+            .arg(root.join("list.m3u8"))
+            .status()
+            .is_ok_and(|s| s.success());
+        let pieces: Vec<Vec<u8>> = (0..5).map_while(|n| std::fs::read(root.join(format!("{n}.ts"))).ok()).collect();
+        if !made || pieces.len() != 5 {
+            let _ = std::fs::remove_dir_all(&root);
+            eprintln!("this FFmpeg makes no H.264 in pieces: skipped");
+            return;
+        }
+        for p in &pieces {
+            let found = ts::frames(p);
+            assert_eq!(found.len(), 50);
+            assert!(found[0].key && ts::setup(&found[0].bytes).is_some(), "a piece does not start at a key frame");
+        }
+        let held = pieces.clone();
+        let mut reel = ts::Reel::new(&[2.0; 5], move |n| Ok(Arc::new(held[n].clone())));
+        reel.seek(5.0);
+        let first = reel.take().expect("read").expect("a frame");
+        assert!(first.key && (first.pts - 4.0).abs() < 0.05, "began at {}", first.pts);
+        let size: u64 = pieces.iter().map(|p| p.len() as u64).sum();
+        let streams = Streams::default();
+        let fetch: Fetch = {
+            let streams = streams.clone();
+            Arc::new(move |ask: &Ask| {
+                let wait = std::time::Duration::from_millis(150);
+                let src =
+                    stream::Pieces { pieces: pieces.clone(), secs: 2.0, size: (320, 180), wait, asked: Arc::default() };
+                let s = Arc::new(stream::Stream::new(Box::new(src), stream::PIECE, 1).ok()?);
+                streams.lock().expect("streams").push(s.clone());
+                let file = PathBuf::from(s.url());
+                Some(Got { secs: Some(10.0), file, id: ask.id.clone()?, stream: Some(s), ..Got::default() })
+            })
+        };
+        let frame = first_frame(&root, fetch, &streams, 5.0);
+        let _ = std::fs::remove_dir_all(&root);
+        let (w, h, luma, chroma, fetched) = frame.expect("no frame reached the painter");
+        assert!(fetched < size, "all {size} bytes were in before the first frame");
+        assert_eq!((w, h), (320, 180));
+        assert!(luma >= 320 * 180 && chroma >= 320 * 90, "planes short: {luma} {chroma}");
+    }
+
     /// A song got from Deezer whose sound is a YouTube video's (its file named by that video), its video fetched,
     /// streamed from a slow line, matched and decoded: a frame reaches the painter long before the whole file is in.
     #[test]
@@ -1278,25 +1429,7 @@ mod tests {
                 Some(Got { secs: Some(10.0), file, id, stream: Some(s), ..Got::default() })
             })
         };
-        let mut videos = Videos::new(root.join("cache"), fetch);
-        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
-        let key = root.join("songs").join("81fpqn-3n7s.m4a").to_string_lossy().into_owned();
-        let songs = vec![Song { key: key.clone(), id: id_of(Path::new(&key)), words: "Someone Something".into() }];
-        assert_eq!(songs[0].id.as_deref(), Some("81fpqn-3n7s"));
-        let began = Instant::now();
-        let mut frame = None;
-        while began.elapsed().as_secs_f64() < 20.0 {
-            let at = 0.5 + began.elapsed().as_secs_f64();
-            let clock = |k: &str| (k == key).then_some((at, true, 200.0));
-            videos.step(&mut painter, &songs, clock, |_| None);
-            if let Some(f) = painter.videos.iter().flatten().next() {
-                let fetched = streams.lock().expect("streams").first().map_or(0, |s| s.fetched());
-                frame = Some((f.width, f.height, f.luma.len(), f.chroma.len(), fetched));
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        videos.clear();
+        let frame = first_frame(&root, fetch, &streams, 0.5);
         let _ = std::fs::remove_dir_all(&root);
         let (w, h, luma, chroma, fetched) = frame.expect("no frame reached the painter");
         assert!(fetched < size / 2, "{fetched} of {size} bytes in before the first frame");

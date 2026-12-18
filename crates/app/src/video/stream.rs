@@ -1,5 +1,6 @@
 //! A video read as it plays: pieces are fetched a little ahead of the decoder and dropped once behind it. FFmpeg
 //! reads them over HTTP from a server on this computer; a phone's decoder, which can't, reads by [`Reader`].
+//! The video is one file cut in pieces here, or comes as a list of short pieces of its own (see [`Cut`]).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -15,6 +16,70 @@ pub trait Source: Send + Sync {
     fn kind(&self) -> &'static str;
     /// Bytes `from` to `end`, both kept.
     fn read(&self, from: u64, end: u64) -> Result<Vec<u8>, String>;
+    /// How it is cut, when it is a list of pieces of its own.
+    fn cut(&self) -> Option<Cut> {
+        None
+    }
+}
+
+/// A source that is a list of short transport streams and not one file: how long each runs, and the picture's
+/// size. Its `size` is then how many there are, and `read(n, n)` gives the nth whole.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut {
+    pub secs: Vec<f64>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A video's pieces read from YouTube; refused midway, their links having run out, fresh ones are asked for.
+pub struct Listed {
+    pieces: Mutex<sugar_net::hls::Pieces>,
+    renew: Box<dyn Fn() -> Result<sugar_net::hls::Pieces, String> + Send + Sync>,
+}
+
+impl Listed {
+    pub fn new(
+        pieces: sugar_net::hls::Pieces,
+        renew: impl Fn() -> Result<sugar_net::hls::Pieces, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self { pieces: Mutex::new(pieces), renew: Box::new(renew) }
+    }
+
+    fn now(&self) -> sugar_net::hls::Pieces {
+        self.pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+impl Source for Listed {
+    fn size(&self) -> u64 {
+        self.now().links.len() as u64
+    }
+
+    fn kind(&self) -> &'static str {
+        "m3u8"
+    }
+
+    fn read(&self, from: u64, _: u64) -> Result<Vec<u8>, String> {
+        let had = self.now();
+        match had.read(from as usize) {
+            Err(sugar_net::Error::Status(403)) => {}
+            got => return got.map_err(|e| e.to_string()),
+        }
+        let fresh = (self.renew)().map_err(|e| format!("HTTP 403, and no fresh links: {e}"))?;
+        let count = had.links.len();
+        if fresh.links.len() != count {
+            return Err(format!("HTTP 403, and the fresh links are of another video, {} pieces", fresh.links.len()));
+        }
+        crate::log::note(&format!("video stream: piece {from} of {count} refused, read on by fresh links"));
+        let got = fresh.read(from as usize).map_err(|e| e.to_string());
+        *self.pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+        got
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        let p = self.now();
+        Some(Cut { secs: p.links.iter().map(|l| l.1).collect(), width: p.width, height: p.height })
+    }
 }
 
 impl Source for sugar_net::http::Remote {
@@ -66,6 +131,10 @@ impl Source for Renewing {
             Err(sugar_net::Error::Status(403)) => {}
             got => return got.map_err(|e| e.to_string()),
         }
+        // Its client's files are not asked for pictures again: another's, or its pieces, are.
+        if let Some((_, agent)) = had.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+            sugar_net::youtube::note_files_refused(agent);
+        }
         let fresh = (self.renew)().map_err(|e| format!("HTTP 403, and no fresh link: {e}"))?;
         if fresh.size != had.size {
             return Err(format!("HTTP 403, and the fresh link is of another file, {} bytes", fresh.size));
@@ -95,6 +164,7 @@ struct Held {
 
 struct Inner {
     src: Box<dyn Source>,
+    cut: Option<Cut>,
     piece: u64,
     held: Mutex<Held>,
     moved: Condvar,
@@ -176,7 +246,7 @@ impl Inner {
             let from = n * self.piece;
             let end = (from + self.piece).min(self.src.size()) - 1;
             match self.src.read(from, end) {
-                Ok(bytes) if bytes.len() as u64 == end + 1 - from => {
+                Ok(bytes) if bytes.len() as u64 == end + 1 - from || (self.cut.is_some() && !bytes.is_empty()) => {
                     tries = 0;
                     self.fetched.fetch_add(bytes.len() as u64, Relaxed);
                     self.lock().pieces.insert(n, Arc::new(bytes));
@@ -229,8 +299,12 @@ impl Stream {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let url = format!("http://127.0.0.1:{port}/video.{}", src.kind());
+        let cut = src.cut();
+        // A source cut in pieces of its own is counted in them, not in bytes: `ahead` too.
+        let piece = if cut.is_some() { 1 } else { piece };
         let inner = Arc::new(Inner {
             src,
+            cut,
             piece: piece.max(1),
             held: Mutex::new(Held { pieces: BTreeMap::new(), at: 0, waited: None, failed: None }),
             moved: Condvar::new(),
@@ -309,6 +383,20 @@ impl Reader {
         self.inner.src.size()
     }
 
+    /// How the stream is cut, when it is a list of pieces of its own.
+    pub fn cut(&self) -> Option<&Cut> {
+        self.inner.cut.as_ref()
+    }
+
+    /// Piece `n` of a stream cut in pieces of its own, waited for until it has come.
+    pub fn piece(&self, n: u64) -> Result<Arc<Vec<u8>>, String> {
+        self.inner.piece_at(n, Some(self.wait)).inspect_err(|why| {
+            if !self.told.swap(true, Relaxed) {
+                crate::log::note(&format!("video stream: piece {n} of {} failed: {why}", self.size()));
+            }
+        })
+    }
+
     /// Fills `buf` from byte `at` on, across pieces: the bytes read, 0 at the end, -1 when the stream failed,
     /// stopped or its bytes did not come in time.
     pub fn read_at(&self, at: u64, buf: &mut [u8]) -> isize {
@@ -354,6 +442,9 @@ fn serve(inner: &Inner, mut c: TcpStream) {
     }
     let Some(first) = head.first() else { return };
     let only_head = first.starts_with("HEAD ");
+    if let Some(cut) = &inner.cut {
+        return serve_cut(inner, cut, first.split(' ').nth(1).unwrap_or_default(), only_head, c);
+    }
     let size = inner.src.size();
     let range = head.iter().find_map(|l| {
         let (k, v) = l.split_once(':')?;
@@ -396,6 +487,38 @@ fn serve(inner: &Inner, mut c: TcpStream) {
     }
 }
 
+/// Answers a request of a stream cut in pieces of its own: the list of them, as FFmpeg reads one, or a piece.
+fn serve_cut(inner: &Inner, cut: &Cut, path: &str, only_head: bool, mut c: TcpStream) {
+    let name = path.trim_start_matches('/');
+    let (kind, body) = if name.ends_with(".m3u8") {
+        let longest = cut.secs.iter().fold(1.0_f64, |a, &s| a.max(s)).ceil();
+        let mut list =
+            format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{longest}\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+        for (n, secs) in cut.secs.iter().enumerate() {
+            list.push_str(&format!("#EXTINF:{secs:.6},\n{n}.ts\n"));
+        }
+        list.push_str("#EXT-X-ENDLIST\n");
+        ("application/vnd.apple.mpegurl", Arc::new(list.into_bytes()))
+    } else {
+        let piece = name.strip_suffix(".ts").and_then(|n| n.parse::<u64>().ok()).filter(|&n| n < inner.src.size());
+        match piece.map(|n| inner.piece_at(n, None)) {
+            Some(Ok(p)) => ("video/mp2t", p),
+            Some(Err(_)) => return,
+            None => {
+                let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if c.write_all(head.as_bytes()).is_ok() && !only_head {
+        let _ = c.write_all(&body);
+    }
+}
+
 #[cfg(test)]
 /// Bytes from memory, `wait` long for each piece, as a slow line gives them.
 pub(crate) struct Slow {
@@ -416,6 +539,37 @@ impl Source for Slow {
     fn read(&self, from: u64, end: u64) -> Result<Vec<u8>, String> {
         std::thread::sleep(self.wait);
         Ok(self.bytes[from as usize..=end as usize].to_vec())
+    }
+}
+
+#[cfg(test)]
+/// Pieces from memory, each `secs` long, `wait` long in coming; which were asked for is kept.
+pub(crate) struct Pieces {
+    pub(crate) pieces: Vec<Vec<u8>>,
+    pub(crate) secs: f64,
+    pub(crate) size: (u32, u32),
+    pub(crate) wait: Duration,
+    pub(crate) asked: Arc<Mutex<Vec<u64>>>,
+}
+
+#[cfg(test)]
+impl Source for Pieces {
+    fn size(&self) -> u64 {
+        self.pieces.len() as u64
+    }
+
+    fn kind(&self) -> &'static str {
+        "m3u8"
+    }
+
+    fn read(&self, from: u64, _: u64) -> Result<Vec<u8>, String> {
+        std::thread::sleep(self.wait);
+        self.asked.lock().expect("asked").push(from);
+        Ok(self.pieces[from as usize].clone())
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        Some(Cut { secs: vec![self.secs; self.pieces.len()], width: self.size.0, height: self.size.1 })
     }
 }
 
@@ -502,6 +656,32 @@ mod tests {
         drop(r);
         drop(s);
         assert!(reader(&url).is_none());
+    }
+
+    #[test]
+    fn a_list_of_pieces_is_served_as_one_and_read_piece_by_piece() {
+        let asked: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let pieces: Vec<Vec<u8>> = (0..20u8).map(|n| vec![n; 500 + usize::from(n)]).collect();
+        let (wait, size) = (Duration::from_millis(5), (640, 360));
+        let src = Pieces { pieces: pieces.clone(), secs: 2.0, size, wait, asked: asked.clone() };
+        let s = Stream::new(Box::new(src), PIECE, 1).expect("stream");
+        assert!(s.url().ends_with("/video.m3u8"), "{}", s.url());
+        let list = String::from_utf8(get(s.url(), "0-")).expect("text");
+        assert_eq!(list.matches("#EXTINF:2.000000,").count(), 20, "{list}");
+        assert!(list.contains("\n19.ts\n#EXT-X-ENDLIST"), "{list}");
+        let piece = |n: u32| get(&s.url().replace("video.m3u8", &format!("{n}.ts")), "0-");
+        assert_eq!(piece(12), pieces[12]);
+        assert!(piece(20).is_empty());
+        let r = reader(s.url()).expect("open");
+        assert_eq!(r.cut().map(|c| (c.secs.len(), c.width, c.height)), Some((20, 640, 360)));
+        assert_eq!(*r.piece(13).expect("piece"), pieces[13]);
+        // Six seconds of forty held ahead: three pieces from the one read, and none far from it.
+        s.hold(6.0, 40.0);
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = asked.lock().expect("asked").clone();
+        assert!(asked.contains(&14) && asked.contains(&15), "{asked:?}");
+        assert!(!asked.contains(&5) && !asked.contains(&19), "{asked:?}");
+        assert_eq!(s.fetched(), asked.iter().map(|&n| 500 + n).sum::<u64>());
     }
 
     #[test]
