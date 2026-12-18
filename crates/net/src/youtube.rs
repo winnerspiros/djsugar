@@ -368,7 +368,7 @@ impl YouTube {
         self.lock().rest_until.is_some_and(|t| t > Instant::now())
     }
 
-    /// Waits for a slot: at least 200 to 500 ms after the last request, at most 8 in 10 s.
+    /// Waits for a slot: `MIN_GAP` to `MAX_GAP` after the last request, at most `BURST` in a `WINDOW`.
     fn pace(&self) {
         let wait = {
             let mut p = self.lock();

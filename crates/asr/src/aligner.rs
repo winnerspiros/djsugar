@@ -53,7 +53,7 @@ impl std::fmt::Debug for Aligner {
 
 impl Aligner {
     /// Load from a file [`crate::pack`] wrote, on `threads`. Without `cpu`, the networks' weights are left in the
-    /// file, as only [`Self::use_npu`] can then run it: on a phone they were 5 s of reading and most of a gigabyte.
+    /// file, as only `use_npu` can then run it: on a phone they were 5 s of reading and most of a gigabyte.
     pub fn load(path: &Path, threads: usize, cpu: bool) -> Result<Self, String> {
         let pool = crate::pool(threads, "align")?;
         let kernel = Kernel::default();
