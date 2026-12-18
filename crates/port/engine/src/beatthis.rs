@@ -176,7 +176,16 @@ pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>,
     let asked = Instant::now();
     let npu = npu();
     // The NPU does the heavy part: no waiting behind words or stems for the cores.
-    let _turn = if npu.is_some() { None } else { crate::background::turn(crate::background::Work::Beats) };
+    let _turn = match npu {
+        Some(_) => None,
+        None => match crate::background::turn_while(crate::background::Work::Beats, || !stop()) {
+            Some(turn) => turn,
+            None => {
+                crate::note("beats: dropped while waiting for their turn, the track was let go");
+                return Err(STOPPED.into());
+            }
+        },
+    };
     let began = Instant::now();
     let cpu = cpu()?;
     if crate::background::is_low() {
@@ -280,6 +289,8 @@ struct Part {
 #[cfg(target_os = "android")]
 impl Chunks for Part {
     fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
+        // The NPU refuses work behind other apps: wait for the screen rather than lose it to the CPU for good.
+        crate::background::pause_while_away("beats");
         // One input, so by position; the outputs come renamed, in the source's order: beat, downbeat.
         let got = self.part.run_all(&[(&[1, CHUNK, MELS], mel)]);
         match got {

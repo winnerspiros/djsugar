@@ -717,14 +717,14 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         {
             return Ok(());
         }
-        // Taken here so a song left while it queued never reads its track; Beat This! goes on under it.
-        let Some(_turn) = crate::background::turn_while(crate::background::Work::Beats, latest) else {
-            crate::note(&format!("beats for deck {deck} dropped while waiting for their turn: the song left"));
-            return Ok(());
-        };
-        if let Err(e) = beatthis::refine(analysis, &audio, analysis_hint(base)) {
-            crate::note(&format!("no beats from Beat This!: {e}"));
-            return Ok(());
+        // Given up between chunks once the song leaves; a turn at the cores is waited for only off the NPU.
+        match beatthis::refine_until(analysis, &audio, analysis_hint(base), &|| !latest()) {
+            Ok(()) => {}
+            Err(e) if e == beatthis::STOPPED => return Ok(()),
+            Err(e) => {
+                crate::note(&format!("no beats from Beat This!: {e}"));
+                return Ok(());
+            }
         }
         cache::store(path, analysis);
         if !latest() {
