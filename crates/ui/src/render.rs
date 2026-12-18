@@ -553,8 +553,6 @@ impl<'w> Renderer<'w> {
         }
     }
 
-    /// The GPU's time over the frames whose times have come back since this was last asked.
-    /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, or a change.
     /// Sets the screen's refresh rate, which kept frames are paced to.
     pub fn refresh(&mut self, hz: f32) {
         if hz >= 20.0 {
@@ -583,10 +581,13 @@ impl<'w> Renderer<'w> {
         std::mem::take(&mut self.work)
     }
 
+    /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, a change, or a video's
+    /// new picture.
     pub fn kept(&mut self) -> [u32; 5] {
         std::mem::take(&mut self.kept)
     }
 
+    /// The GPU's time over the frames whose times have come back since this was last asked.
     pub fn gpu_work(&mut self) -> Option<GpuWork> {
         self.timing.as_mut().map(Timing::work)
     }
@@ -1005,6 +1006,13 @@ mod tests {
         assert_eq!(padded_row(1920), 7680);
     }
 
+    /// Held by every test that opens a GPU: two devices at once in one process have crashed a software adapter.
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn gpu() -> std::sync::MutexGuard<'static, ()> {
+        GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn pixels(r: &Renderer<'_>) -> Vec<u8> {
         let mut out = Vec::new();
         r.read(|p| {
@@ -1030,6 +1038,7 @@ mod tests {
     #[test]
     fn each_look_drawn_by_its_own_pipeline_looks_the_same() {
         // A machine with no GPU, not even one in software, has nothing to compare.
+        let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(320, 256) else { return };
         let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
         looks(&mut p);
@@ -1049,61 +1058,76 @@ mod tests {
         // One plain backdrop, then a picture and a bubble for each look: a draw each, in one pass.
         assert_eq!(work, Work { frames: 1, draws: 41, passes: 1, bytes: 41 * 48 });
     }
-    /// Each look over a whole page, drawn as it is and smaller then stretched: how alike, and how long each took.
+    /// A page of `(w, h)` with the music's picture of `look` over it, or none, and a bar over that.
+    fn music_page(p: &mut Painter, (w, h): (f32, f32), look: Option<u32>) {
+        p.begin(1.0);
+        p.rect(0.0, 0.0, w, h, 0.0, 0xff10_2030);
+        let colours = [0xff30_80e0, 0xc0e0_4080, 0xff40_e0a0];
+        let Some(look) = look else { return };
+        p.scene((0.0, 0.0, w, h), 0.0, (look, 0), 0.37, 3.25, [0.6, 0.4, 0.7, 0.9], colours, 0.45);
+        p.rect(20.0, h - 60.0, w * 0.5, 10.0, 5.0, 0xffff_ffff);
+    }
+
+    /// Each look over a small page, drawn as it is and halved then stretched: alike, and the bar over it sharp.
     #[test]
-    fn the_music_drawn_smaller_looks_alike_for_a_fraction_of_the_work() {
-        let (w, h) = (1080.0, 2316.0);
+    fn the_music_drawn_smaller_looks_alike() {
+        let (w, h) = (216.0, 464.0);
+        let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
         let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-        let frame = |p: &mut Painter, look: Option<u32>| {
-            p.begin(1.0);
-            p.rect(0.0, 0.0, w, h, 0.0, 0xff10_2030);
-            let colours = [0xff30_80e0, 0xc0e0_4080, 0xff40_e0a0];
-            let Some(look) = look else { return };
-            p.scene((0.0, 0.0, w, h), 0.0, (look, 0), 0.37, 3.25, [0.6, 0.4, 0.7, 0.9], colours, 0.45);
-            p.rect(60.0, 2100.0, 600.0, 10.0, 5.0, 0xffff_ffff);
-        };
-        let mut took = [std::time::Duration::ZERO; 4];
         let mut worst = (0.0f64, 0);
         for look in 0..20u32 {
             let mut drawn = Vec::new();
-            for (k, times) in [1, 2, 3, 0].into_iter().enumerate() {
+            for times in [1, 2] {
                 r.shrink_pictures(times);
-                frame(&mut p, (times > 0).then_some(look));
+                music_page(&mut p, (w, h), Some(look));
                 r.render(&mut p, 0);
                 r.scenes.settle();
                 r.render(&mut p, 0);
-                let _ = pixels(&r);
+                drawn.push(pixels(&r));
+            }
+            let off = drawn[0].iter().zip(&drawn[1]).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>();
+            let off = off / drawn[0].len() as f64;
+            if off > worst.0 {
+                worst = (off, look);
+            }
+            // The bar drawn over the pictures stays sharp: it is not drawn smaller.
+            let at = ((h as usize - 55) * w as usize + 60) * 4;
+            assert_eq!(drawn[1][at..at + 3], drawn[0][at..at + 3], "look {look}");
+        }
+        assert!(worst.0 < 12.0, "look {} differs by {:.2} drawn halved", worst.1, worst.0);
+    }
+
+    /// How long the GPU takes for each look over a whole phone's page, as it is and smaller: run by hand.
+    #[test]
+    #[ignore = "a measurement with the GPU's timestamps, not a check"]
+    fn the_music_drawn_smaller_takes_a_fraction_of_the_work() {
+        let (w, h) = (1080.0, 2316.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut took = [std::time::Duration::ZERO; 4];
+        for look in 0..20u32 {
+            for (k, times) in [1, 2, 3, 0].into_iter().enumerate() {
+                r.shrink_pictures(times);
+                music_page(&mut p, (w, h), (times > 0).then_some(look));
+                r.render(&mut p, 0);
+                r.scenes.settle();
                 r.timed(true);
                 for _ in 0..3 {
                     r.render(&mut p, 0);
                     let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
                 }
-                // The GPU's own time for the passes that draw: the pictures, small or not, and the page.
                 let gpu = r.gpu_work().unwrap_or_default();
                 took[k] += std::time::Duration::from_nanos(gpu.ns[0] / u64::from(gpu.frames.max(1)));
                 r.timed(false);
-                drawn.push(pixels(&r));
             }
-            let off = drawn[0].iter().zip(&drawn[1]).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>();
-            let off = off / drawn[0].len() as f64;
-            if look == 17 {
-                let lit = drawn[0].iter().map(|v| f64::from(*v)).sum::<f64>() / drawn[0].len() as f64;
-                println!("{}: look 17 is {lit:.1} of 255 on average", r.about);
-            }
-            if off > worst.0 {
-                worst = (off, look);
-            }
-            // The bar drawn over the pictures stays sharp: it is not drawn smaller.
-            let at = (2105 * 1080 + 300) * 4;
-            assert_eq!(drawn[1][at..at + 3], drawn[0][at..at + 3], "look {look}");
         }
         let ms = took.map(|t| t.as_secs_f64() * 1e3 / 20.0);
         println!(
-            "every look over a page, the GPU drawing: {:.2} ms as it is, {:.2} ms halved, {:.2} ms a third, {:.2} ms without them, in software; \
-             halved it differs by {:.2} of 255 on average at most (look {})",
-            ms[0], ms[1], ms[2], ms[3], worst.0, worst.1
+            "every look over a page, the GPU drawing: {:.2} ms as it is, {:.2} ms halved, {:.2} ms a third, \
+             {:.2} ms without them, in software",
+            ms[0], ms[1], ms[2], ms[3]
         );
-        assert!(worst.0 < 12.0, "look {} differs by {:.2} drawn halved", worst.1, worst.0);
     }
 }
