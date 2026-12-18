@@ -1222,6 +1222,7 @@ dependencies = [
 name = "djsugar-engine"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "beat-this",
  "cpal",
  "djsugar-asr",

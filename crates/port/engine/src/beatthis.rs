@@ -1,11 +1,14 @@
 //! Neural beat and downbeat detection with Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; MIT licence), run through the `beat-this` crate on its pure-Rust runtime. The
 //! DSP analysis gives a track its tempo and a first grid within a second or so; this runs after it, finds each beat and downbeat, and fits the grid again through them (see `crate::gridfit`),
-//! so bar 1 lands on a downbeat. Its two model files are downloaded the first time they are needed, as the stem models are; without them the DSP grid stays.
+//! so bar 1 lands on a downbeat. Its two model files are downloaded the first time they are needed, as the stem models are; without them the DSP grid stays. On a phone
+//! with the beat model built for its NPU, its 30 s chunks run there and only the mel stays on the CPU.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
-use beat_this::{BeatThis, RtenRuntime, Runtime};
+use beat_this::{BeatThis, Model, RtenRuntime, Runtime, Tensor};
 
 use crate::analysis::{tag_tempo, Analysis, TempoHint};
 use crate::beats::BeatGrid;
@@ -17,6 +20,8 @@ use crate::track::Audio;
 pub const MEL: &str = "beat-this-mel.onnx";
 /// The small beat model (2M parameters).
 pub const SMALL: &str = "beat-this-small.onnx";
+/// The small beat model compiled for one chunk on this phone's NPU (`scripts/npu/beat_hub.py`).
+pub const PART: &str = "beatthis.onnx";
 
 /// Each model file and its SHA-256, as the `stem-models` release of DJ Sugar
 /// has them (`.github/workflows/stem-models.yml`).
@@ -24,6 +29,12 @@ pub const MODELS: [(&str, &str); 2] = [
     (MEL, "fdd59e65c515331308e4c8841edf99972deca646bdf6197744c2a5b7755e3de9"),
     (SMALL, "a5f8d39d989f31859454ba27afe61c5317ca95e4d9373e6853e5361b8937172f"),
 ];
+
+/// Mel frames the crate hands the beat model at once (30 s); every chunk of a track longer than that is this long.
+const CHUNK: usize = 1500;
+const MELS: usize = 128;
+/// What `detect_until` answers when its track was let go.
+pub const STOPPED: &str = "stopped";
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// The models couldn't be had (no network, say): stop trying until Beat
@@ -48,58 +59,265 @@ pub fn wanted(analysis: &Analysis) -> bool {
     enabled() && !UNAVAILABLE.load(Ordering::Relaxed) && !analysis.neural_beats && analysis.bpm > 0.0
 }
 
-/// Beat and downbeat times (seconds) in the decoded `audio`.
-fn detect(audio: &Audio) -> Result<(Vec<f64>, Vec<f64>), String> {
-    // Loaded once; one track at a time.
-    type Model = <RtenRuntime as Runtime>::Model;
-    static TRACKER: Mutex<Option<BeatThis<Model>>> = Mutex::new(None);
-    let asked = std::time::Instant::now();
-    let _turn = crate::background::turn(crate::background::Work::Beats);
-    let began = std::time::Instant::now();
-    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
-    if tracker.is_none() {
-        let loaded = model_or_fetch(MEL, &MODELS).and_then(|mel| {
-            let small = model_or_fetch(SMALL, &MODELS)?;
-            BeatThis::new(&RtenRuntime, &mel, &small).map_err(|e| e.to_string())
-        });
-        match loaded {
-            Ok(bt) => *tracker = Some(bt),
-            Err(e) => {
-                UNAVAILABLE.store(true, Ordering::Relaxed);
-                return Err(e);
-            }
+type Rten = <RtenRuntime as Runtime>::Model;
+
+/// Both models on the CPU, loaded once. Each has its own lock, taken for one run: tracks whose beat model is on
+/// the NPU share the mel without waiting for each other's whole track.
+struct Cpu {
+    mel: Mutex<Rten>,
+    beat: Mutex<Rten>,
+}
+
+fn cpu() -> Result<Arc<Cpu>, String> {
+    static CPU: Mutex<Option<Arc<Cpu>>> = Mutex::new(None);
+    let mut cpu = CPU.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(c) = &*cpu {
+        return Ok(c.clone());
+    }
+    let loaded = (|| {
+        let load = |name| {
+            let path = model_or_fetch(name, &MODELS)?;
+            RtenRuntime.load_model(&path).map(Mutex::new).map_err(|e| e.to_string())
+        };
+        Ok(Arc::new(Cpu { mel: load(MEL)?, beat: load(SMALL)? }))
+    })();
+    match loaded {
+        Ok(c) => Ok(cpu.insert(c).clone()),
+        Err(e) => {
+            UNAVAILABLE.store(true, Ordering::Relaxed);
+            Err(e)
         }
     }
-    if crate::background::is_low() {
-        crate::background::lower_rten_priority();
+}
+
+/// The beat model elsewhere than the CPU, one full chunk of mel frames at a time: beat and downbeat logits, or
+/// why not (the chunk then runs on the CPU).
+trait Chunks: Send + Sync {
+    fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String>;
+}
+
+/// One of the models as the crate runs it: on the CPU, or the beat model's full chunks on `npu` until it fails one.
+/// Every run asks `stop` first, so a track let go costs at most the chunk under way.
+struct Net<'a> {
+    cpu: &'a Mutex<Rten>,
+    npu: Option<&'a dyn Chunks>,
+    stop: &'a dyn Fn() -> bool,
+    on_npu: usize,
+    on_cpu: usize,
+}
+
+impl Model for Net<'_> {
+    fn run(&mut self, inputs: &[(&str, &Tensor)]) -> anyhow::Result<HashMap<String, Tensor>> {
+        if (self.stop)() {
+            anyhow::bail!(STOPPED);
+        }
+        if let (Some(npu), [(_, mel)]) = (self.npu, inputs) {
+            if mel.shape == [1, CHUNK, MELS] {
+                match npu.run(&mel.data) {
+                    Ok((beat, downbeat)) if beat.len() == CHUNK && downbeat.len() == CHUNK => {
+                        self.on_npu += 1;
+                        let logits = |data| Tensor { shape: vec![1, CHUNK], data };
+                        return Ok(HashMap::from([
+                            ("beat".to_owned(), logits(beat)),
+                            ("downbeat".to_owned(), logits(downbeat)),
+                        ]));
+                    }
+                    got => {
+                        let why = got.err().unwrap_or_else(|| "logits of the wrong length".into());
+                        crate::note(&format!("beats: the NPU failed a chunk, the CPU does the rest: {why}"));
+                        self.npu = None;
+                    }
+                }
+            }
+        }
+        self.on_cpu += 1;
+        self.cpu.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)
     }
-    let bt = tracker.as_mut().unwrap();
+}
+
+/// What a run found, its time in the mel, and how many beat-model chunks ran on the NPU and on the CPU.
+struct Found {
+    beats: Vec<f32>,
+    downbeats: Vec<f32>,
+    mel_ms: u128,
+    on_npu: usize,
+    on_cpu: usize,
+}
+
+/// Beat This! on `audio` with the models in `cpu` and the beat model's chunks on `npu` where it takes them; Err
+/// [`STOPPED`] as soon as `stop` says so, checked between pieces of the mel and between chunks.
+fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bool) -> Result<Found, String> {
+    let net = |m, npu| Net { cpu: m, npu, stop, on_npu: 0, on_cpu: 0 };
+    let mut bt = BeatThis::from_models(net(&cpu.mel, None), net(&cpu.beat, npu));
     let mut stream = bt.stream(audio.sample_rate).map_err(|e| e.to_string())?;
     let mut mono = Vec::new();
     for chunk in audio.decoded_chunks() {
+        if stop() {
+            return Err(STOPPED.into());
+        }
         mono.clear();
         mono.extend(chunk.iter().map(|f| (f[0] + f[1]) * 0.5));
         stream.push(&mono).map_err(|e| e.to_string())?;
     }
-    let found = stream.finish().map_err(|e| e.to_string())?;
-    // It shares rten's one thread with Whisper on a phone: the log says how long each held it.
-    crate::note(&format!(
-        "beats: {:.0} s of track found by Beat This! in {} ms, after {} ms waiting for its turn",
-        audio.duration(),
-        began.elapsed().as_millis(),
-        (began - asked).as_millis()
-    ));
+    let found = stream.finish_timed().map_err(|e| e.to_string())?;
+    let beat = bt.beat_model_mut();
+    Ok(Found {
+        beats: found.analysis.beats,
+        downbeats: found.analysis.downbeats,
+        mel_ms: found.timing.mel.as_millis(),
+        on_npu: beat.on_npu,
+        on_cpu: beat.on_cpu,
+    })
+}
+
+/// Beat and downbeat times (seconds) in the decoded `audio`; Err [`STOPPED`] once `stop` returns true, which it is
+/// asked between pieces of work, so a track that left its deck costs at most one more chunk.
+pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let asked = Instant::now();
+    let npu = npu();
+    // The NPU does the heavy part: no waiting behind words or stems for the cores.
+    let _turn = if npu.is_some() { None } else { crate::background::turn(crate::background::Work::Beats) };
+    let began = Instant::now();
+    let cpu = cpu()?;
+    if crate::background::is_low() {
+        crate::background::lower_rten_priority();
+    }
+    let found = match run(&cpu, npu.as_deref(), audio, stop) {
+        Err(e) if e == STOPPED => {
+            crate::note(&format!("beats: stopped after {} ms, its track was let go", began.elapsed().as_millis()));
+            return Err(e);
+        }
+        found => found?,
+    };
+    let (secs, ms, waited) = (audio.duration(), began.elapsed().as_millis(), (began - asked).as_millis());
+    let mel = found.mel_ms;
+    crate::note(&match (found.on_npu, found.on_cpu) {
+        (0, _) => format!(
+            "beats: {secs:.0} s of track found by Beat This! in {ms} ms (mel {mel} ms), after {waited} ms waiting for \
+             its turn"
+        ),
+        (_, 0) => format!("beats: {secs:.0} s of track found by Beat This! on the NPU in {ms} ms (mel {mel} ms)"),
+        (n, c) => format!(
+            "beats: {secs:.0} s of track found by Beat This! on the NPU in {ms} ms (mel {mel} ms), {c} of its {} \
+             chunks on the CPU",
+            n + c
+        ),
+    });
     let secs = |v: Vec<f32>| v.into_iter().map(f64::from).collect();
     Ok((secs(found.beats), secs(found.downbeats)))
+}
+
+/// Where this phone's NPU parts are, once the app has them.
+#[cfg(target_os = "android")]
+static NPU: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Runs the beat model on the NPU, with the part in `dir`, from the next track on.
+#[cfg(target_os = "android")]
+pub fn set_npu(dir: std::path::PathBuf) {
+    // The NPU side finds its half of QNN here.
+    std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    if NPU.set(dir).is_ok() {
+        // Loaded now, off every track: the tracks meanwhile run on the CPU.
+        std::thread::spawn(npu);
+    }
+}
+
+/// The beat model on this phone's NPU, once its part is on hand and loaded; None while it loads, where there is no
+/// part for this chip, or where the NPU refused it or failed a chunk (the CPU then does every track).
+#[cfg(target_os = "android")]
+fn npu() -> Option<Arc<dyn Chunks>> {
+    enum State {
+        Loading,
+        Ready(Arc<Part>),
+        Refused,
+    }
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+    let lock = || STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let mut state = lock();
+        match &*state {
+            Some(State::Ready(p)) if p.failed.load(Ordering::Relaxed) => *state = Some(State::Refused),
+            Some(State::Ready(p)) => return Some(p.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        let dir = NPU.get()?;
+        if !dir.join(PART).is_file() {
+            crate::note("beats: no Beat This! part for this phone's NPU, the CPU finds the beats");
+            *state = Some(State::Refused);
+            return None;
+        }
+        *state = Some(State::Loading);
+    }
+    let dir = NPU.get()?.clone();
+    crate::note("beats: loading Beat This! onto the NPU, the CPU finds the beats meanwhile");
+    let began = Instant::now();
+    djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
+    let opened = djsugar_asr::npu::Part::open(&dir, PART);
+    djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("beats: {l}")));
+    let (state, ready) = match opened {
+        Ok(part) => {
+            crate::note(&format!("beats: Beat This! on the NPU, loaded in {} ms", began.elapsed().as_millis()));
+            let part = Arc::new(Part { part, failed: AtomicBool::new(false) });
+            (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>))
+        }
+        Err(e) => {
+            crate::note(&format!("beats: the NPU would not take Beat This!, the CPU finds the beats: {e}"));
+            (State::Refused, None)
+        }
+    };
+    *lock() = Some(state);
+    ready
+}
+
+#[cfg(target_os = "android")]
+struct Part {
+    part: djsugar_asr::npu::Part,
+    /// Set once a chunk failed: later tracks go to the CPU.
+    failed: AtomicBool,
+}
+
+#[cfg(target_os = "android")]
+impl Chunks for Part {
+    fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
+        // One input, so by position; the outputs come renamed, in the source's order: beat, downbeat.
+        let got = self.part.run_all(&[(&[1, CHUNK, MELS], mel)]);
+        match got {
+            Ok(mut outs) if outs.len() == 2 => {
+                let downbeat = outs.pop().unwrap_or_default();
+                Ok((outs.pop().unwrap_or_default(), downbeat))
+            }
+            got => {
+                self.failed.store(true, Ordering::Relaxed);
+                Err(got.err().unwrap_or_else(|| "not two outputs".into()))
+            }
+        }
+    }
+}
+
+/// Only phones have the NPU part.
+#[cfg(not(target_os = "android"))]
+fn npu() -> Option<Arc<dyn Chunks>> {
+    None
 }
 
 /// Gives `analysis` the grid Beat This!'s beats and downbeats fit, at the tempo of those beats folded into the BPM range (the
 /// DSP tempo can be far off on slow, soft music, so it isn't used); the range is the track's genre's when it has a known one.
 /// A tempo from tags (in `hint`, as [`crate::analysis::analyse`] takes it) stays steady, with bar 1 moved onto a downbeat.
 pub fn refine(analysis: &mut Analysis, audio: &Audio, hint: impl Into<TempoHint>) -> Result<(), String> {
+    refine_until(analysis, audio, hint, &|| false)
+}
+
+/// As [`refine`], given up with Err [`STOPPED`] once `stop` returns true (the track left its deck).
+pub fn refine_until(
+    analysis: &mut Analysis,
+    audio: &Audio,
+    hint: impl Into<TempoHint>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let hint = hint.into();
     let bpm_hint = hint.bpm;
-    let (beats, downbeats) = detect(audio)?;
+    let (beats, downbeats) = detect_until(audio, stop)?;
     let (beats, bpm) = in_range(beats, &downbeats, hint.range());
     let fitted = gridfit::fit(&beats, Some(&downbeats), bpm).ok_or("too few beats to fit a grid")?;
     let grid = match tag_tempo(bpm_hint) {
@@ -188,5 +406,97 @@ mod tests {
         let beat = 60.0 / 124.0;
         let off = (a.first_beat - 0.3).rem_euclid(beat);
         assert!(off.min(beat - off) < 0.03, "first beat {}", a.first_beat);
+    }
+
+    /// The beat model on a second CPU copy, as the NPU part would run it, counting its chunks; `fail` turns it down.
+    struct Stub {
+        beat: Mutex<Rten>,
+        calls: std::sync::atomic::AtomicUsize,
+        fail: bool,
+    }
+
+    impl Chunks for Stub {
+        fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.fail {
+                return Err("refused".into());
+            }
+            let t = Tensor { shape: vec![1, CHUNK, MELS], data: mel.to_vec() };
+            let mut out = self.beat.lock().unwrap().run(&[("spectrogram", &t)]).map_err(|e| e.to_string())?;
+            let mut take = |n: &str| out.remove(n).map(|t| t.data).ok_or("no output");
+            Ok((take("beat")?, take("downbeat")?))
+        }
+    }
+
+    fn models() -> Option<(Arc<Cpu>, impl Fn(bool) -> Stub)> {
+        if std::env::var_os("DJSUGAR_MODELS").is_none()
+            || MODELS.iter().any(|(n, _)| crate::separation::model(n).is_none())
+        {
+            eprintln!("skipped: no Beat This! models in DJSUGAR_MODELS");
+            return None;
+        }
+        let small = crate::separation::model(SMALL)?;
+        let stub =
+            move |fail| Stub { beat: Mutex::new(RtenRuntime.load_model(&small).unwrap()), calls: 0.into(), fail };
+        Some((cpu().unwrap(), stub))
+    }
+
+    /// The chunks run elsewhere give the beats the CPU gives; a refusal hands the track back to the CPU at once.
+    #[test]
+    fn chunks_on_the_npu_give_the_cpu_beats() {
+        let Some((cpu, stub)) = models() else { return };
+        let audio = synth::render_with(124.0, 0.3, 70.0, 7);
+        let want = run(&cpu, None, &audio, &|| false).unwrap();
+        assert_eq!((want.on_npu, want.on_cpu), (0, 3));
+        let npu = stub(false);
+        let got = run(&cpu, Some(&npu), &audio, &|| false).unwrap();
+        assert_eq!((got.on_npu, got.on_cpu), (3, 0));
+        assert_eq!((&got.beats, &got.downbeats), (&want.beats, &want.downbeats));
+        assert!(want.beats.len() > 100, "{}", want.beats.len());
+        let refused = stub(true);
+        let got = run(&cpu, Some(&refused), &audio, &|| false).unwrap();
+        assert_eq!(refused.calls.load(Ordering::Relaxed), 1);
+        assert_eq!((got.on_npu, got.on_cpu), (0, 3));
+        assert_eq!(got.beats, want.beats);
+    }
+
+    /// A track let go costs at most the chunk under way, on either path.
+    #[test]
+    fn stops_within_a_chunk() {
+        let Some((cpu, stub)) = models() else { return };
+        let audio = synth::render_with(124.0, 0.3, 100.0, 7);
+        let npu = stub(false);
+        let stop = || npu.calls.load(Ordering::Relaxed) >= 1;
+        assert_eq!(run(&cpu, Some(&npu), &audio, &stop).err().as_deref(), Some(STOPPED));
+        assert_eq!(npu.calls.load(Ordering::Relaxed), 1);
+        let began = Instant::now();
+        assert_eq!(run(&cpu, None, &audio, &|| true).err().as_deref(), Some(STOPPED));
+        assert!(began.elapsed().as_millis() < 50, "{:?}", began.elapsed());
+        let mut a = analyse(&audio, None);
+        assert_eq!(refine_until(&mut a, &audio, None, &|| true), Err(STOPPED.into()));
+        assert!(!a.neural_beats);
+    }
+
+    /// What share of the work the NPU can take: the mel stays on the CPU. `DJSUGAR_MODELS=<dir> cargo test -p
+    /// djsugar-engine --lib -- --ignored --nocapture beatthis::tests::mel_and_model_times`.
+    #[test]
+    #[ignore]
+    fn mel_and_model_times() {
+        let Some((cpu, _)) = models() else { return };
+        let audio = synth::render_with(124.0, 0.3, 180.0, 7);
+        let mono: Vec<f32> = audio.decoded_chunks().flatten().map(|f| (f[0] + f[1]) * 0.5).collect();
+        let mel = Net { cpu: &cpu.mel, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
+        let beat = Net { cpu: &cpu.beat, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
+        let mut bt = BeatThis::from_models(mel, beat);
+        for _ in 0..3 {
+            let t = bt.analyze_audio_timed(&mono, audio.sample_rate).unwrap().timing;
+            let per_min = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / 3.0;
+            println!(
+                "per minute of sound: mel {:.0} ms, beat model {:.0} ms, peaks {:.1} ms",
+                per_min(t.mel),
+                per_min(t.predict),
+                per_min(t.decode)
+            );
+        }
     }
 }

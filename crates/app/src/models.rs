@@ -87,9 +87,16 @@ pub fn npu() {
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
             let aligner = |l: &&str| l.starts_with("audio") || l.starts_with("text");
             let mut lines: Vec<&str> = listed.lines().filter(|l| !aligner(l)).collect();
+            // Of those, the runtime and Beat This! (a few megabytes) first: beat finding is the busiest CPU work.
+            let beats = |l: &&str| l.starts_with("lib") || l.starts_with("beatthis");
+            lines.sort_by_key(|l| !beats(l));
+            let first = lines.iter().filter(|l| beats(l)).count();
             let small = lines.len();
             lines.extend(listed.lines().filter(aligner));
             for (k, line) in lines.into_iter().enumerate() {
+                if k == first {
+                    djsugar_engine::beatthis::set_npu(dir.clone());
+                }
                 if k == small {
                     djsugar_engine::separation::set_npu(dir.clone());
                 }
@@ -121,6 +128,7 @@ pub fn npu() {
                 // What was compiled from the part it replaces is not of it.
                 let _ = std::fs::remove_file(dir.join(format!("{name}.ctx")));
             }
+            djsugar_engine::beatthis::set_npu(dir.clone());
             Ok(dir)
         })();
         match got {
