@@ -118,8 +118,8 @@ pub fn timed(list: &str, base: &str) -> Option<Vec<(String, f64)>> {
 }
 
 /// The playlists of the picture to show, best first, each with its width, lines and codec: H.264 alone, which
-/// every phone decodes and comes in transport streams; the least at least `lines` tall, else the tallest, and of
-/// those the one of fewer frames a second.
+/// every phone decodes and comes in transport streams; the least of at least the class of `lines`, else the
+/// best, and of those the one of fewer frames a second. A film wider than 16:9 is judged by its width too.
 pub fn pictures(master: &str, base: &str, lines: u32) -> Vec<(String, u32, u32, String)> {
     let mut found = Vec::new();
     let mut rows = master.lines();
@@ -143,7 +143,8 @@ pub fn pictures(master: &str, base: &str, lines: u32) -> Vec<(String, u32, u32, 
         };
         let fast = attribute(row, "FRAME-RATE").and_then(|r| r.parse::<f64>().ok()).is_some_and(|r| r > 31.0);
         let bits = attribute(row, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
-        found.push(((height < lines, height.abs_diff(lines), fast, bits), link.trim(), width, height, codec));
+        let class = height.max(width * 9 / 16);
+        found.push(((class < lines, class.abs_diff(lines), fast, bits), link.trim(), width, height, codec));
     }
     found.sort_by_key(|f| f.0);
     found.into_iter().map(|f| (joined(base, f.1), f.2, f.3, f.4.to_owned())).collect()
@@ -159,6 +160,8 @@ pub struct Pieces {
     pub height: u32,
     /// Its codec as the playlist names it.
     pub codec: String,
+    /// The other playlists of the same picture, best first, to fall back on: link, width, lines, codec.
+    pub rest: Vec<(String, u32, u32, String)>,
 }
 
 impl Pieces {
@@ -172,27 +175,39 @@ impl Pieces {
 /// The pieces of the picture `lines` tall in the stream at `manifest`: the best of its playlists that is one of
 /// plain transport streams.
 pub fn picture_at(manifest: &str, headers: &[(&str, &str)], lines: u32) -> Result<Pieces> {
-    let text = |url: &str| get(url, headers).map(|b| String::from_utf8_lossy(&b).into_owned());
-    let master = text(manifest)?;
+    let master = String::from_utf8_lossy(&get(manifest, headers)?).into_owned();
+    let headers = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    first_plain(pictures(&master, manifest, lines), headers)
+}
+
+/// The first of `rungs` whose playlist is one of plain transport streams, the rest kept to fall back on.
+fn first_plain(mut rungs: Vec<(String, u32, u32, String)>, headers: Vec<(String, String)>) -> Result<Pieces> {
+    let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut last = Error::Parse("no H.264 picture in the playlist");
-    for (link, width, height, codec) in pictures(&master, manifest, lines) {
-        let list = match text(&link) {
-            Ok(l) => l,
+    while !rungs.is_empty() {
+        let (link, width, height, codec) = rungs.remove(0);
+        let list = match get(&link, &borrowed) {
+            Ok(l) => String::from_utf8_lossy(&l).into_owned(),
             Err(e) => {
                 last = e;
                 continue;
             }
         };
+        // A list that names a start piece is of MP4 pieces, which the reader of transport streams can't take.
         let plain = pieces(&list, &link).0.is_none();
         match timed(&list, &link).filter(|l| plain && !l.is_empty()) {
-            Some(links) => {
-                let headers = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-                return Ok(Pieces { links, headers, width, height, codec });
-            }
+            Some(links) => return Ok(Pieces { links, headers, width, height, codec, rest: rungs }),
             None => last = Error::Parse("a playlist of pieces that are not plain transport streams"),
         }
     }
     Err(last)
+}
+
+impl Pieces {
+    /// The next best playlist of the same picture, for when this one shows nothing.
+    pub fn fall_back(&self) -> Result<Pieces> {
+        first_plain(self.rest.clone(), self.headers.clone())
+    }
 }
 
 /// Takes the AAC sound out of transport stream packets, as it lies in them: frames with their own headers.
@@ -374,6 +389,29 @@ mod tests {
             pieces("#EXTM3U\n#EXT-X-MAP:URI=\"init\"\n#EXTINF:5.0,\ns1\n#EXTINF:5.0,\nhttps://b/s2\n", "https://a/l");
         assert_eq!(start.as_deref(), Some("https://a/init"));
         assert_eq!(all, ["https://a/s1", "https://b/s2"]);
+    }
+
+    /// A film wider than 16:9 is judged by its class: the quick picture is the small one, the sharp one no more
+    /// than asked, though their heights fall a little short of the lines asked.
+    #[test]
+    fn picks_a_wide_films_picture_by_its_class() {
+        let sizes = ["426x178", "640x266", "854x356", "1280x534", "1920x800"];
+        let master: String = sizes
+            .iter()
+            .enumerate()
+            .map(|(n, s)| {
+                format!("#EXT-X-STREAM-INF:BANDWIDTH={},CODECS=\"avc1.4D401E\",RESOLUTION={s}\nhttps://a/{n}\n", n + 1)
+            })
+            .collect();
+        let lines = |want| pictures(&master, "", want).into_iter().map(|p| p.2).collect::<Vec<_>>();
+        assert_eq!(lines(360), [266, 356, 534, 800, 178]);
+        assert_eq!(lines(720), [534, 800, 356, 266, 178]);
+        let plain: String = ["640x360", "1280x720", "854x480"]
+            .iter()
+            .map(|s| format!("#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.4D401E\",RESOLUTION={s}\nhttps://a/{s}\n"))
+            .collect();
+        assert_eq!(pictures(&plain, "", 360)[0].2, 360);
+        assert_eq!(pictures(&plain, "", 720)[0].2, 720);
     }
 
     #[test]

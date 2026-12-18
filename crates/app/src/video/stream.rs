@@ -20,6 +20,14 @@ pub trait Source: Send + Sync {
     fn cut(&self) -> Option<Cut> {
         None
     }
+    /// Asks for fresh links, when it has any to ask for, as pieces failing again and again may have gone stale.
+    fn renew(&self) -> Result<(), String> {
+        Err("it has no links to renew".into())
+    }
+    /// Turns to another picture of the same video, when there is one: how that one is cut.
+    fn fall_back(&self) -> Result<Cut, String> {
+        Err("it has no other picture".into())
+    }
 }
 
 /// A source that is a list of short transport streams and not one file: how long each runs, and the picture's
@@ -34,6 +42,8 @@ pub struct Cut {
 /// A video's pieces read from YouTube; refused midway, their links having run out, fresh ones are asked for.
 pub struct Listed {
     pieces: Mutex<sugar_net::hls::Pieces>,
+    /// Turned to another picture than the one asked: fresh links, which are the one asked's, would not fit.
+    fell: AtomicBool,
     renew: Box<dyn Fn() -> Result<sugar_net::hls::Pieces, String> + Send + Sync>,
 }
 
@@ -42,7 +52,7 @@ impl Listed {
         pieces: sugar_net::hls::Pieces,
         renew: impl Fn() -> Result<sugar_net::hls::Pieces, String> + Send + Sync + 'static,
     ) -> Self {
-        Self { pieces: Mutex::new(pieces), renew: Box::new(renew) }
+        Self { pieces: Mutex::new(pieces), fell: AtomicBool::new(false), renew: Box::new(renew) }
     }
 
     fn now(&self) -> sugar_net::hls::Pieces {
@@ -65,20 +75,41 @@ impl Source for Listed {
             Err(sugar_net::Error::Status(403)) => {}
             got => return got.map_err(|e| e.to_string()),
         }
-        let fresh = (self.renew)().map_err(|e| format!("HTTP 403, and no fresh links: {e}"))?;
-        let count = had.links.len();
-        if fresh.links.len() != count {
-            return Err(format!("HTTP 403, and the fresh links are of another video, {} pieces", fresh.links.len()));
-        }
-        crate::log::note(&format!("video stream: piece {from} of {count} refused, read on by fresh links"));
-        let got = fresh.read(from as usize).map_err(|e| e.to_string());
-        *self.pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
-        got
+        self.renew().map_err(|e| format!("HTTP 403, and {e}"))?;
+        crate::log::note(&format!(
+            "video stream: piece {} of {} refused, read on by fresh links",
+            from + 1,
+            had.links.len()
+        ));
+        self.now().read(from as usize).map_err(|e| e.to_string())
     }
 
     fn cut(&self) -> Option<Cut> {
         let p = self.now();
         Some(Cut { secs: p.links.iter().map(|l| l.1).collect(), width: p.width, height: p.height })
+    }
+
+    fn renew(&self) -> Result<(), String> {
+        if self.fell.load(Relaxed) {
+            return Err("no fresh links for a picture fallen back to".into());
+        }
+        let fresh = (self.renew)().map_err(|e| format!("no fresh links: {e}"))?;
+        let count = self.now().links.len();
+        if fresh.links.len() != count {
+            return Err(format!(
+                "the fresh links are of another video, {} pieces where {count} were",
+                fresh.links.len()
+            ));
+        }
+        *self.pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+        Ok(())
+    }
+
+    fn fall_back(&self) -> Result<Cut, String> {
+        let next = self.now().fall_back().map_err(|e| e.to_string())?;
+        *self.pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        self.fell.store(true, Relaxed);
+        self.cut().ok_or_else(|| "no cut".into())
     }
 }
 
@@ -150,8 +181,10 @@ impl Source for Renewing {
 pub const PIECE: u64 = 512 << 10;
 /// Pieces kept behind where the decoder reads, for the little steps back a demuxer takes.
 const BEHIND: u64 = 2;
-/// Tries for one piece before the stream is given up.
-const TRIES: u32 = 3;
+/// Tries for one piece before it is given up, the wait before each try after the first doubling from `RETRY`;
+/// the links are renewed before the last.
+const TRIES: u32 = 5;
+const RETRY: Duration = Duration::from_millis(300);
 
 struct Held {
     pieces: BTreeMap<u64, Arc<Vec<u8>>>,
@@ -159,12 +192,15 @@ struct Held {
     at: u64,
     /// A piece a reader waits for.
     waited: Option<u64>,
-    failed: Option<String>,
+    /// Whether a reader has asked yet: a stream in pieces of its own starts where it is first asked, not at 0.
+    asked: bool,
+    /// The piece given up on, and why.
+    failed: Option<(u64, String)>,
 }
 
 struct Inner {
     src: Box<dyn Source>,
-    cut: Option<Cut>,
+    cut: Mutex<Option<Cut>>,
     piece: u64,
     held: Mutex<Held>,
     moved: Condvar,
@@ -173,11 +209,17 @@ struct Inner {
     /// Bytes fetched in all, counting those fetched again.
     fetched: AtomicU64,
     quit: AtomicBool,
+    /// Off the screen: nothing more is fetched ahead, what is held is kept.
+    paused: AtomicBool,
 }
 
 impl Inner {
     fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     fn pieces(&self) -> u64 {
@@ -190,6 +232,7 @@ impl Inner {
         let n = at / self.piece;
         let mut h = self.lock();
         h.at = n;
+        h.asked = true;
         loop {
             if self.quit.load(Relaxed) {
                 return Err("stopped".into());
@@ -203,7 +246,7 @@ impl Inner {
                 self.moved.notify_all();
                 return Ok(p);
             }
-            if let Some(why) = &h.failed {
+            if let Some((_, why)) = h.failed.as_ref().filter(|f| f.0 == n) {
                 return Err(why.clone());
             }
             if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -217,16 +260,23 @@ impl Inner {
 
     /// The next piece to fetch: one a reader waits for, else the first missing within reach ahead.
     fn next(&self, h: &Held) -> Option<u64> {
-        if let Some(n) = h.waited.filter(|n| !h.pieces.contains_key(n)) {
+        let failed = |n: &u64| h.failed.as_ref().is_some_and(|f| f.0 == *n);
+        if let Some(n) = h.waited.filter(|n| !h.pieces.contains_key(n) && !failed(n)) {
             return Some(n);
         }
-        let ahead = self.ahead.load(Relaxed).div_ceil(self.piece).max(1);
-        (h.at..(h.at + ahead).min(self.pieces())).find(|n| !h.pieces.contains_key(n))
+        if self.paused.load(Relaxed) {
+            return None;
+        }
+        // Not yet asked, a stream in pieces fetches only its first, for a video that starts from its start.
+        let ahead = match self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() && !h.asked {
+            true => 1,
+            false => self.ahead.load(Relaxed).div_ceil(self.piece).max(1),
+        };
+        (h.at..(h.at + ahead).min(self.pieces())).find(|n| !h.pieces.contains_key(n) && !failed(n))
     }
 
     /// Fetches pieces as they are wanted, dropping those left behind, until the stream is let go.
     fn fetch(&self) {
-        let mut tries = 0;
         while !self.quit.load(Relaxed) {
             let n = {
                 let mut h = self.lock();
@@ -245,27 +295,50 @@ impl Inner {
             };
             let from = n * self.piece;
             let end = (from + self.piece).min(self.src.size()) - 1;
-            match self.src.read(from, end) {
-                Ok(bytes) if bytes.len() as u64 == end + 1 - from || (self.cut.is_some() && !bytes.is_empty()) => {
-                    tries = 0;
+            let cut = self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+            let (name, count) = (if cut { n + 1 } else { from }, self.src.size());
+            let began = Instant::now();
+            let mut tries = 0;
+            let got = loop {
+                tries += 1;
+                let why = match self.src.read(from, end) {
+                    Ok(bytes) if bytes.len() as u64 == end + 1 - from || (cut && !bytes.is_empty()) => break Ok(bytes),
+                    Ok(b) => format!("{} bytes where {} were asked", b.len(), end + 1 - from),
+                    Err(e) => e,
+                };
+                if tries >= TRIES || self.quit.load(Relaxed) {
+                    break Err(why);
+                }
+                let wait = RETRY * 2u32.pow(tries - 1);
+                crate::log::note(&format!(
+                    "video stream: piece {name} of {count} failed on try {tries} of {TRIES} ({why}), again in {} ms",
+                    wait.as_millis()
+                ));
+                std::thread::sleep(wait);
+                if tries == TRIES - 1 {
+                    match self.src.renew() {
+                        Ok(()) => crate::log::note(&format!("video stream: piece {name} of {count}: links renewed")),
+                        Err(e) => crate::log::note(&format!("video stream: piece {name} of {count}: not renewed, {e}")),
+                    }
+                }
+            };
+            let ms = began.elapsed().as_millis();
+            match got {
+                Ok(bytes) => {
+                    if tries > 1 {
+                        crate::log::note(&format!(
+                            "video stream: piece {name} of {count} read on try {tries} after {ms} ms"
+                        ));
+                    }
                     self.fetched.fetch_add(bytes.len() as u64, Relaxed);
                     self.lock().pieces.insert(n, Arc::new(bytes));
-                    self.moved.notify_all();
                 }
-                got => {
-                    tries += 1;
-                    if tries >= TRIES {
-                        let why = match got {
-                            Err(e) => e,
-                            Ok(b) => format!("{} bytes where {} were asked", b.len(), end + 1 - from),
-                        };
-                        self.lock().failed = Some(why);
-                        self.moved.notify_all();
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(300));
+                Err(why) => {
+                    let why = format!("{why}, given up after {tries} tries in {ms} ms");
+                    self.lock().failed = Some((n, why));
                 }
             }
+            self.moved.notify_all();
         }
     }
 }
@@ -302,15 +375,17 @@ impl Stream {
         let cut = src.cut();
         // A source cut in pieces of its own is counted in them, not in bytes: `ahead` too.
         let piece = if cut.is_some() { 1 } else { piece };
+        let cut = Mutex::new(cut);
         let inner = Arc::new(Inner {
             src,
             cut,
             piece: piece.max(1),
-            held: Mutex::new(Held { pieces: BTreeMap::new(), at: 0, waited: None, failed: None }),
+            held: Mutex::new(Held { pieces: BTreeMap::new(), at: 0, waited: None, asked: false, failed: None }),
             moved: Condvar::new(),
             ahead: AtomicU64::new(ahead),
             fetched: AtomicU64::new(0),
             quit: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
         });
         let i = inner.clone();
         std::thread::spawn(move || i.fetch());
@@ -345,6 +420,21 @@ impl Stream {
         if self.inner.ahead.swap(bytes, Relaxed) != bytes {
             self.inner.moved.notify_all();
         }
+    }
+
+    /// Stops or starts fetching ahead, as its video leaves the screen or comes back; what is held is kept.
+    pub fn pause(&self, paused: bool) {
+        if self.inner.paused.swap(paused, Relaxed) != paused {
+            let held = self.inner.lock().pieces.len();
+            let how = if paused { "paused, off the screen" } else { "goes on" };
+            crate::log::note(&format!("video stream {}: {how}, {held} pieces held", self.url));
+            self.inner.moved.notify_all();
+        }
+    }
+
+    /// The lines of its picture, when it comes in pieces of its own.
+    pub fn lines(&self) -> Option<u32> {
+        self.inner.cut().map(|c| c.height)
     }
 
     /// Bytes fetched so far, counting any fetched again.
@@ -384,15 +474,27 @@ impl Reader {
     }
 
     /// How the stream is cut, when it is a list of pieces of its own.
-    pub fn cut(&self) -> Option<&Cut> {
-        self.inner.cut.as_ref()
+    pub fn cut(&self) -> Option<Cut> {
+        self.inner.cut()
+    }
+
+    /// Turns to another picture of the same video, its pieces read afresh: how that one is cut.
+    pub fn fall_back(&self) -> Result<Cut, String> {
+        let cut = self.inner.src.fall_back()?;
+        *self.inner.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cut.clone());
+        let mut h = self.inner.lock();
+        (h.pieces, h.failed, h.waited, h.asked) = (BTreeMap::new(), None, None, false);
+        drop(h);
+        self.told.store(false, Relaxed);
+        self.inner.moved.notify_all();
+        Ok(cut)
     }
 
     /// Piece `n` of a stream cut in pieces of its own, waited for until it has come.
     pub fn piece(&self, n: u64) -> Result<Arc<Vec<u8>>, String> {
         self.inner.piece_at(n, Some(self.wait)).inspect_err(|why| {
             if !self.told.swap(true, Relaxed) {
-                crate::log::note(&format!("video stream: piece {n} of {} failed: {why}", self.size()));
+                crate::log::note(&format!("video stream: piece {} of {} failed: {why}", n + 1, self.size()));
             }
         })
     }
@@ -442,7 +544,7 @@ fn serve(inner: &Inner, mut c: TcpStream) {
     }
     let Some(first) = head.first() else { return };
     let only_head = first.starts_with("HEAD ");
-    if let Some(cut) = &inner.cut {
+    if let Some(cut) = &inner.cut() {
         return serve_cut(inner, cut, first.split(' ').nth(1).unwrap_or_default(), only_head, c);
     }
     let size = inner.src.size();
@@ -587,6 +689,67 @@ mod tests {
         c.read_to_end(&mut all).expect("read");
         let at = all.windows(4).position(|w| w == b"\r\n\r\n").expect("head") + 4;
         all.split_off(at)
+    }
+
+    /// Pieces of which some fail a few times, as a phone's line drops them, and one that never comes.
+    struct Flaky {
+        fails: Mutex<Vec<u32>>,
+        asked: Arc<Mutex<Vec<u64>>>,
+        renewed: Arc<AtomicU64>,
+    }
+
+    impl Source for Flaky {
+        fn size(&self) -> u64 {
+            4
+        }
+
+        fn kind(&self) -> &'static str {
+            "m3u8"
+        }
+
+        fn read(&self, from: u64, _: u64) -> Result<Vec<u8>, String> {
+            self.asked.lock().expect("asked").push(from);
+            let mut fails = self.fails.lock().expect("fails");
+            let left = &mut fails[from as usize];
+            if *left > 0 {
+                *left -= 1;
+                return Err("the server can't be reached on this connection".into());
+            }
+            Ok(vec![from as u8; 10])
+        }
+
+        fn cut(&self) -> Option<Cut> {
+            Some(Cut { secs: vec![2.0; 4], width: 640, height: 266 })
+        }
+
+        fn renew(&self) -> Result<(), String> {
+            self.renewed.fetch_add(1, Relaxed);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_piece_that_fails_for_the_line_is_tried_again() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let renewed = Arc::new(AtomicU64::new(0));
+        let src = Flaky { fails: Mutex::new(vec![0, 2, 99, 0]), asked: asked.clone(), renewed: renewed.clone() };
+        let s = Stream::new(Box::new(src), PIECE, 1).expect("stream");
+        // Not yet asked, only the first piece is fetched, and nothing past it.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*asked.lock().expect("asked"), [0]);
+        let r = reader(s.url()).expect("reader");
+        assert_eq!(*r.piece(1).expect("read on its third try"), vec![1u8; 10]);
+        assert_eq!(asked.lock().expect("asked").iter().filter(|&&n| n == 1).count(), 3);
+        // One that never comes is given up after its tries, links renewed before the last, and the rest go on.
+        assert!(r.piece(2).expect_err("never comes").contains("given up after 5 tries"));
+        assert_eq!(renewed.load(Relaxed), 1);
+        assert_eq!(*r.piece(3).expect("the one after"), vec![3u8; 10]);
+        // Paused, nothing more is fetched ahead.
+        s.pause(true);
+        let before = asked.lock().expect("asked").len();
+        s.hold(8.0, 8.0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(asked.lock().expect("asked").len(), before);
     }
 
     #[test]
