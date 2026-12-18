@@ -61,6 +61,9 @@ const K_FOUND: u32 = 13;
 const K_WHO: u32 = 14;
 const K_WORDS: u32 = 15;
 const K_HISTORY: u32 = 16;
+const K_FILM: u32 = 17;
+/// How long the full-screen video's controls stay after a touch.
+pub const FILM_AWAKE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The lists that move under a finger: the home page, what plays next, and what the search found.
 pub const SCROLL_HOME: usize = 0;
@@ -169,6 +172,12 @@ pub struct Player {
     pub queued_top: f32,
     /// The History page's lines and what they were laid out from.
     history: history::Laid,
+    /// The music video covers the whole window, nothing of the page under it drawn.
+    pub film_whole: bool,
+    /// When the full-screen video was last touched: its controls show for a while after.
+    pub film_woke: Option<Instant>,
+    /// Where the video last stood on the page, and its corners' radius: full screen grows from there.
+    film_from: (Rect, f32),
 }
 
 impl Default for Player {
@@ -218,6 +227,9 @@ impl Default for Player {
             vis_pick: None,
             vis_was: None,
             menu_was: None,
+            film_whole: false,
+            film_woke: None,
+            film_from: (Rect::default(), 0.0),
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
@@ -552,11 +564,55 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let live = s.listen_live();
     let pal = palette(s, live);
+    // The videos move on before anything is drawn, so that full screen knows whether one shows.
+    let sheet = s.listen.springs.unit(key(K_SHEET, 0), if s.listen.open { 1.0 } else { 0.0 }, GLIDE);
+    let side = r.w > r.h * 1.05;
+    if s.listen_video && (side || sheet > 0.001) {
+        now::step_videos(p, s);
+    }
+    // Upright, only from the song's own page: the library's pages are never covered by surprise.
+    let showing = s.listen_video
+        && s.listen_film
+        && (side || s.listen.open)
+        && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty());
+    let film = s.listen.springs.unit(key(K_FILM, 0), if showing { 1.0 } else { 0.0 }, GLIDE);
+    // Full screen takes the window from its top, over any bar above the player.
+    let window = Rect::new(r.x, 0.0, r.w, r.y + r.h);
+    let whole = film >= 0.999;
+    if whole != s.listen.film_whole {
+        s.listen.film_whole = whole;
+        crate::log::note(&if whole {
+            let size = s.videos.as_ref().and_then(|v| v.layers(p).last().and_then(|l| p.video_size(l.0)));
+            let (w, h) = size.unwrap_or_default();
+            let fit =
+                if now::fitted((w as f32, h as f32), window).1 { "fitted on its blurred ground" } else { "filling it" };
+            format!("the music video covers the screen, {w}x{h} on {:.0}x{:.0}, {fit}", window.w, window.h)
+        } else if s.listen_film {
+            "the music video leaves full screen: no video shows for this song, it comes back with the next".into()
+        } else {
+            "the music video leaves full screen".into()
+        });
+    }
+    if whole {
+        // Nothing under it is drawn or moved: only the video, its controls and the words.
+        now::screen(p, s, window, live, pal, 1.0);
+        s.listen.smooth = live.is_some_and(|d| s.telemetry.decks[d].playing) && s.listen_words;
+        return;
+    }
+    page(p, s, r, live, pal, sheet);
+    if film > 0.001 {
+        p.layer();
+        now::screen(p, s, window, live, pal, film);
+    }
+}
+
+/// The player's pages and the song playing, as laid out for the window's shape.
+fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, sheet: f32) {
+    let dt = s.listen.springs.dt;
     s.listen.liquid.lean = crate::tilt::lean(shown(s));
     s.listen.liquid.shake = crate::tilt::jolt();
     let lively = live.is_some_and(|d| s.telemetry.decks[d].playing);
     let side = r.w > r.h * 1.05;
-    let sheet = s.listen.springs.unit(key(K_SHEET, 0), if s.listen.open { 1.0 } else { 0.0 }, GLIDE);
     let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
     // The pages, and the bubbles behind them, are drawn only while some of them shows.
     let under = if side { full < 0.999 } else { sheet < 0.999 };

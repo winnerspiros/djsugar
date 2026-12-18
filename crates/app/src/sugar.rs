@@ -216,13 +216,15 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     p.floor(rgb(0x1e1e20));
     let tall = h > w * 1.1;
-    let wide = w >= 1100.0 && !(s.view == View::Lib && s.listen_full);
+    // The music video over the whole window keeps no bar above it either.
+    let whole = s.view == View::Lib && (s.listen_full || s.listen.film_whole);
+    let wide = w >= 1100.0 && !whole;
     let bar = if wide {
         TOP_BAR
     } else if s.view == View::Lib && tall {
         // Upright the player has the whole screen: its home has the way back to the decks.
         0.0
-    } else if s.view == View::Lib && s.listen_full {
+    } else if whole {
         // Given the whole screen on its side, the player keeps nothing above it.
         0.0
     } else if s.view == View::Lib {

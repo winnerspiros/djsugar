@@ -376,6 +376,10 @@ pub enum Target {
     ListenBy(u8),
     ListenVis,
     ListenFull,
+    /// The music video given the whole window, or given back to the page.
+    ListenFilm,
+    /// The full-screen video itself: a tap shows its controls, or sends them away.
+    ListenFilmWake,
     /// Opens the page of the song playing, and sends it back down.
     ListenOpen,
     ListenClose,
@@ -1334,6 +1338,9 @@ pub struct State {
     video_prev_now: Option<crate::video::Song>,
     /// On its side, the player given the whole screen.
     pub listen_full: bool,
+    /// The music video asked to cover the whole window: kept from song to song for this run, shown while a
+    /// video does, and the page back while none does.
+    pub listen_film: bool,
     /// What the player's pages keep between frames.
     pub listen: crate::listen::Player,
     /// The search box of the top bar, over the decks.
@@ -1698,6 +1705,7 @@ impl State {
             video_before: None,
             video_prev_now: None,
             listen_full: false,
+            listen_film: false,
             listen: crate::listen::Player::default(),
             find: crate::find::Find::default(),
             view: View::last(),
@@ -3740,6 +3748,10 @@ impl State {
         self.submenu = None;
         // With nothing else open, Back closes what plays next, then the page of the song playing.
         if !open && self.view == View::Lib {
+            if self.listen.film_whole && std::mem::take(&mut self.listen_film) {
+                crate::log::note("full screen of the music video left by Back");
+                return true;
+            }
             if std::mem::take(&mut self.listen.queue) || std::mem::take(&mut self.listen.open) {
                 return true;
             }
@@ -5597,6 +5609,10 @@ impl State {
         let caught = self.view == View::Lib && self.listen.catch();
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: std::time::Instant::now() });
+        // A finger on the full-screen video's controls keeps them up; one on the bare picture is its tap's to tell.
+        if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
+            self.listen.film_woke = Some(std::time::Instant::now());
+        }
         if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
             self.end_naming(true);
         }
@@ -5956,9 +5972,24 @@ impl State {
                 self.listen_vis = !self.listen_vis;
                 if !self.listen_vis {
                     self.listen_video(false);
+                    self.listen_film = false;
                 }
             }
             Target::ListenFull => self.listen_full = !self.listen_full,
+            Target::ListenFilm => {
+                self.listen_film = !self.listen_film;
+                self.listen.film_woke = Some(std::time::Instant::now());
+                crate::log::note(if self.listen_film {
+                    "full screen asked for the music video by its mark"
+                } else {
+                    "full screen of the music video left by its mark"
+                });
+            }
+            Target::ListenFilmWake => {
+                let now = std::time::Instant::now();
+                let awake = self.listen.film_woke.is_some_and(|t| now.duration_since(t) < crate::listen::FILM_AWAKE);
+                self.listen.film_woke = if awake { None } else { Some(now) };
+            }
             Target::ListenShuffle => self.listen_shuffle(),
             Target::ListenRepeat => {
                 self.listen.repeat = (self.listen.repeat + 1) % 3;
@@ -9552,5 +9583,32 @@ mod tests {
         assert!(quit_asks(true, true));
         assert!(quit_asks(false, true), "a desk with a deck playing");
         assert!(!quit_asks(false, false), "a silent desk quits at once");
+    }
+
+    #[test]
+    fn the_music_video_goes_full_screen_and_back() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        assert!(s.listen_film);
+        // Covering the window, Back leaves full screen and nothing else.
+        s.listen.film_whole = true;
+        assert!(s.dismiss());
+        assert!(!s.listen_film && s.listen.open);
+        // A song with no video shows the page: Back closes it as before, and full screen waits for the next video.
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        s.listen.film_whole = false;
+        assert!(s.dismiss());
+        assert!(s.listen_film && !s.listen.open);
+        // The mark leads out too.
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        assert!(!s.listen_film);
+        // A tap on the bare picture shows the controls when they are gone, and sends them away when they show.
+        s.listen.film_woke = None;
+        s.press(Target::ListenFilmWake, 0.0, 0.0);
+        assert!(s.listen.film_woke.is_some());
+        s.press(Target::ListenFilmWake, 0.0, 0.0);
+        assert!(s.listen.film_woke.is_none());
     }
 }

@@ -391,9 +391,24 @@ impl Painter {
     }
 
     /// Draws the frame of video `layer` over the rectangle, cut to fill it as a cover does, faded by `tint`'s
-    /// alpha; false when that video has no frame yet.
+    /// alpha; false when that video has no frame yet. A negative `radius` feathers the edges that far instead.
     #[allow(clippy::too_many_arguments)]
     pub fn video(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32) -> bool {
+        self.video_as(layer, [x, y, w, h], radius, tint, false)
+    }
+
+    /// Draws the frame of video `layer` blown up to fill the rectangle as a soft ground, its texels spread wide
+    /// and darkened toward the edges, for a sharp picture of the same frame to lie on.
+    pub fn video_ground(&mut self, layer: usize, [x, y, w, h]: [f32; 4], tint: u32) -> bool {
+        self.video_as(layer, [x, y, w, h], 0.0, tint, true)
+    }
+
+    /// The size of the frame video `layer` shows, once it has one.
+    pub fn video_size(&self, layer: usize) -> Option<(u32, u32)> {
+        self.videos.get(layer).and_then(Option::as_ref).map(|f| (f.width, f.height))
+    }
+
+    fn video_as(&mut self, layer: usize, [x, y, w, h]: [f32; 4], radius: f32, tint: u32, soft: bool) -> bool {
         let Some(f) = self.videos.get(layer).and_then(Option::as_ref) else { return false };
         let (fw, fh) = (f.width as f32, f.height as f32);
         if fw < 2.0 || fh < 2.0 || w <= 0.0 || h <= 0.0 {
@@ -402,7 +417,7 @@ impl Painter {
         let k = (w / fw).max(h / fh);
         let (cw, ch) = ((w / k).min(fw), (h / k).min(fh));
         let (cx, cy) = (((fw - cw) * 0.5) as u16, ((fh - ch) * 0.5) as u16);
-        let uv = [0x8000 | cx, ((layer as u16 & 1) << 14) | cy, cw as u16, ch as u16];
+        let uv = [0x8000 | cx, (u16::from(soft) << 15) | ((layer as u16 & 1) << 14) | cy, cw as u16, ch as u16];
         let s = self.scale;
         self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
         true
@@ -638,6 +653,30 @@ mod tests {
             let mut check = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty());
             check.validate(&module).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(text)));
         }
+    }
+
+    #[test]
+    fn a_video_is_cut_as_it_always_was_and_its_ground_is_marked_soft() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.begin(1.0);
+        p.videos[1] = Some(VideoFrame { width: 1280, height: 534, ..Default::default() });
+        assert_eq!(p.video_size(1), Some((1280, 534)));
+        assert!(p.video(1, 10.0, 20.0, 300.0, 300.0, 12.0, 0xffff_ffff));
+        assert!(p.video_ground(1, [0.0, 0.0, 1080.0, 2316.0], 0xff40_4040));
+        assert!(!p.video(0, 0.0, 0.0, 10.0, 10.0, 0.0, 0xffff_ffff), "no frame, nothing drawn");
+        let pics = p.pics();
+        // A square card takes the middle of a wide frame, as before the ground was added.
+        assert_eq!(
+            pics[0],
+            Pic {
+                rect: [10.0, 20.0, 300.0, 300.0],
+                uv: [0x8000 | 373, 1 << 14, 534, 534],
+                radius: 12.0,
+                tint: 0xffff_ffff
+            }
+        );
+        // Blown up to an upright phone's height, the ground is the frame's middle 249 texels.
+        assert_eq!(pics[1].uv, [0x8000 | 515, 1 << 15 | 1 << 14, 249, 534]);
     }
 
     #[test]
