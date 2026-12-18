@@ -236,7 +236,7 @@ fn settled(player: bool, played: Option<std::time::Duration>, waited: std::time:
     !player || played.is_some_and(|p| p >= SETTLE) || waited >= LINED_UP
 }
 
-/// Waits until heavy work for the song on `deck` may start (see [`settled`]); false if the song left meanwhile.
+/// Waits until heavy work for the song on `deck` may start (see `settled`); false if the song left meanwhile.
 /// The log says once when it waits and once how it ended.
 pub fn wait_to_settle(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
     let began = std::time::Instant::now();

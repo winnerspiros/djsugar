@@ -17,6 +17,8 @@ fo = "fo"
 skool = "skool"
 # A field name fixed by the plugin standard.
 continous = "continous"
+# A Greek song title in a live test.
+Tha = "Tha"
 # The MPRIS signal name.
 Seeked = "Seeked"
 

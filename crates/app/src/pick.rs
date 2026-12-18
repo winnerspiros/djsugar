@@ -326,6 +326,8 @@ fn seen(h: &Hit, track: &Hit) -> Option<i32> {
         Some(g) if g <= SLACK => score += 20,
         Some(g) if g <= 45 => score += 10,
         Some(g) if g > 120 => return None,
+        // A cut or a teaser: it ends long before the song does, however well it is named.
+        Some(_) if h.seconds * 3 < track.seconds * 2 => return None,
         _ => {}
     }
     let titled = words(&h.title);

@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_look_takes_known_files_as_kept_and_reads_new_ones() {
-        let root = std::env::temp_dir().join(format!("djsugar-kept-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("djsugar-look-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         for f in ["old.mp3", "new.mp3"] {
             sized(&root.join(f), TRACK_MIN);

@@ -1040,10 +1040,8 @@ impl YouTube {
     }
 
     /// A video's picture alone to be read as it plays, not downloaded first: the least at least `lines` tall
-    /// within `VIDEO_LINES` (else the tallest there is). A client's playlist of pieces is taken before its
-    /// files: those are refused past their first bytes to the clients that are handed the pieces.
-    /// With `kept`, the playlist an earlier call was handed for the video is read again while it holds, and
-    /// nobody is asked; without, the clients are asked afresh, as after a link was refused.
+    /// within `VIDEO_LINES` (else the tallest there is). A client's playlist of pieces is taken before its files.
+    /// With `kept`, the playlist an earlier call was handed is read again while it holds and nobody is asked.
     pub fn stream_video(&self, video: &str, lines: u32, kept: bool) -> Result<Picture> {
         let lines = lines.min(VIDEO_LINES.1);
         if kept && let Some(p) = self.by_kept_list(video, lines) {

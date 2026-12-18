@@ -369,8 +369,7 @@ impl Words {
 
 /// The words of the song on deck `d` in place of its cover, set by the song's [`Mood`]: the line sung large, each
 /// word lighting as it is sung, the rest smaller and fainter the farther off. A line that comes back is larger and
-/// takes the cover's colour; words with no times are shown from the top, all alike.
-/// `shade` is how much the words need a shadow to stand on: 1 over a moving picture, 0 on the page's own haze.
+/// takes the cover's colour. `shade` is the shadow they stand on: 1 over a moving picture, 0 on the page's haze.
 fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f32, shade: f32) {
     let Some(l) = s.decks[d].loaded.as_ref() else { return };
     let pad = 28.0;
