@@ -400,6 +400,13 @@ impl<'w> Renderer<'w> {
     fn upload_videos(&mut self, painter: &mut Painter) {
         if self.film.upload(&self.device, &self.queue, &mut painter.videos) {
             self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
+            let (w, h) = self.film.size();
+            self.scenes.notes.push(format!(
+                "the videos' pictures are turned to colours once each at up to {w}x{h}, their blurred ground made at \
+                 {}x{}, not again for each frame of the screen",
+                w / 8,
+                h / 8
+            ));
         }
     }
 

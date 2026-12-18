@@ -242,6 +242,11 @@ impl Film {
         passes
     }
 
+    /// The room the pictures have, as decoded.
+    pub(crate) fn size(&self) -> (u32, u32) {
+        self.sheets.size
+    }
+
     #[cfg(test)]
     pub(crate) fn haze_size(&self) -> (u32, u32) {
         (self.sheets.haze.width(), self.sheets.haze.height())
