@@ -549,7 +549,9 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
     for (name, _) in MODELS {
         files.push(crate::separation::model_or_fetch(name, &MODELS)?);
     }
+    let asked = std::time::Instant::now();
     let _turn = crate::background::turn(crate::background::Work::Words);
+    let waited = asked.elapsed();
     report(Stage::Listening(0));
     if crate::background::is_low() {
         crate::background::lower_rten_priority();
@@ -570,7 +572,11 @@ fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Res
             (ear, samples)
         });
         let (ear, samples) = (ear?, samples?);
-        crate::note(&format!("whisper: track read and model opened in {} ms", clock.elapsed().as_millis()));
+        crate::note(&format!(
+            "whisper: track read and model opened in {} ms, after {} ms waiting for its turn",
+            clock.elapsed().as_millis(),
+            waited.as_millis()
+        ));
         // Kept levels cost nothing; none are found here, which takes as long as listening to a stretch.
         if let Some(levels) = crate::vocals::cached(path) {
             ear.voiced(levels, crate::vocals::RATE);
@@ -589,13 +595,23 @@ pub fn give(path: &Path, audio: std::sync::Arc<crate::Audio>) {
     *GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.to_owned(), audio));
 }
 
+/// The last sound [`vocals`] made, by the file it read: the aligner, a check and Whisper after it each read and
+/// resampled the same track again.
+static HEARD_SOUND: std::sync::Mutex<Option<(std::path::PathBuf, std::sync::Arc<Vec<f32>>)>> =
+    std::sync::Mutex::new(None);
+
 /// The track's vocals, mono, at the rate the model listens at.
-fn vocals(path: &Path) -> Result<Vec<f32>, String> {
+fn vocals(path: &Path) -> Result<std::sync::Arc<Vec<f32>>, String> {
     use crate::stems::StemSource;
     let stem = match crate::stems::find(path) {
         Some(StemSource::Files(files)) if files.len() == 4 => Some(files[3].clone()),
         _ => None,
     };
+    let source = stem.clone().unwrap_or_else(|| path.to_owned());
+    let kept = HEARD_SOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    if let Some((_, sound)) = kept.filter(|(p, _)| *p == source) {
+        return Ok(sound);
+    }
     let given = match stem {
         Some(_) => None,
         None => GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().filter(|(p, _)| p == path),
@@ -605,7 +621,10 @@ fn vocals(path: &Path) -> Result<Vec<f32>, String> {
         None => std::sync::Arc::new(crate::decode::decode(stem.as_deref().unwrap_or(path))?),
     };
     let heard: Vec<f32> = audio.decoded_chunks().flatten().map(|f| (f[0] + f[1]) * 0.5).collect();
-    djsugar_separation::resample(&heard, audio.sample_rate, crate::whisper::RATE as u32)
+    let sound =
+        std::sync::Arc::new(djsugar_separation::resample(&heard, audio.sample_rate, crate::whisper::RATE as u32)?);
+    *HEARD_SOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((source, sound.clone()));
+    Ok(sound)
 }
 
 fn plain(word: &str) -> String {

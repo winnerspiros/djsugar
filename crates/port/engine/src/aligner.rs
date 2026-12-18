@@ -277,18 +277,20 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
             let _ = std::fs::write(m, env!("CARGO_PKG_VERSION"));
         }
         crate::note("aligner: loading");
-        let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads()))
+        // Bound for the NPU, the networks' weights stay in the file: nothing runs them on the CPU.
+        let loaded = std::panic::catch_unwind(|| Aligner::load(&model, threads(), NPU.get().is_none()))
             .map_err(|_| "the aligner crashed".to_owned())
             .and_then(|r| r);
+        crate::note(&format!("aligner: tokenizer and tables read in {} ms", began.elapsed().as_millis()));
         #[cfg(target_os = "android")]
-        let loaded = loaded.map(|mut al| {
+        let loaded = loaded.and_then(|mut al| {
             if let Some(dir) = NPU.get() {
+                let at = std::time::Instant::now();
                 crate::note("aligner: onto the NPU");
-                if let Err(e) = al.use_npu(dir) {
-                    crate::note(&format!("aligner: the NPU would not take it: {e}"));
-                }
+                al.use_npu(dir).map_err(|e| format!("the NPU would not take it: {e}"))?;
+                crate::note(&format!("aligner: onto the NPU in {} ms", at.elapsed().as_millis()));
             }
-            al
+            Ok(al)
         });
         if let Some(m) = &mark {
             let _ = std::fs::remove_file(m);
@@ -322,13 +324,11 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
             let _busy = crate::output::heavy();
             let placed = match &loaded {
                 Ok(ear) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ear.align(&sound, &pieces)))
-                    .map(|p| p.iter().map(|w| (w.start, w.end)).collect())
-                    .map_err(|_| "the aligner crashed".to_owned()),
+                    .map_err(|_| "the aligner crashed".to_owned())
+                    .and_then(|r| r)
+                    .map(|p| p.iter().map(|w| (w.start, w.end)).collect()),
                 Err(e) => Err(e.clone()),
             };
-            if let Some(why) = loaded.as_ref().ok().and_then(Aligner::npu_fault) {
-                crate::note(&format!("aligner: a piece went back to the CPU: {why}"));
-            }
             let _ = answer.send(placed);
             if loaded.is_err() {
                 *ear() = None;
