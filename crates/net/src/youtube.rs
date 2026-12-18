@@ -239,6 +239,26 @@ fn expires(url: &str) -> Option<Instant> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     Some(Instant::now() + Duration::from_secs(at.checked_sub(now)?.checked_sub(60)?))
 }
+/// How long an ask waits after `sent` from `now`: a song's ask counts only the songs' asks, a video's counts all.
+fn wait_for(sent: &VecDeque<(Instant, bool)>, behind: bool, now: Instant, jitter: Duration) -> Duration {
+    let mut counted: Vec<Instant> = sent.iter().filter(|(_, video)| behind || !video).map(|(t, _)| *t).collect();
+    counted.sort();
+    let after_last = counted.last().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now));
+    let after_burst = match counted.len().checked_sub(BURST) {
+        Some(i) => (counted[i] + WINDOW).saturating_duration_since(now),
+        None => Duration::ZERO,
+    };
+    after_last.max(after_burst)
+}
+
+/// When a playlist's link runs out, by the `expire` it carries in its path, a minute early.
+fn list_expires(url: &str) -> Option<Instant> {
+    let at: u64 = url.split_once("/expire/")?.1.split('/').next()?.parse().ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(Instant::now() + Duration::from_secs(at.checked_sub(now)?.checked_sub(60)?))
+}
+/// How long a playlist whose link does not say when it runs out is read again without asking.
+const LIST_KEPT: Duration = Duration::from_secs(20 * 60);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
@@ -305,7 +325,8 @@ impl Format {
 
 #[derive(Debug, Default)]
 struct Pacing {
-    sent: VecDeque<Instant>,
+    /// When each ask of the last [`WINDOW`] went or will go, and whether it was asked for a video's picture.
+    sent: VecDeque<(Instant, bool)>,
     rest_until: Option<Instant>,
     rest: Duration,
     visitor: String,
@@ -322,6 +343,11 @@ pub struct YouTube {
     caption_links: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// The file links that worked, by video, until they run out: a video got again asks nobody.
     links: Arc<Mutex<std::collections::HashMap<String, Link>>>,
+    /// The playlists of pieces a video's picture came from, by video, until they run out: a sharper picture of
+    /// the same video is read from the same playlist, and no client is asked again.
+    masters: Arc<Mutex<std::collections::HashMap<String, Link>>>,
+    /// Asks for a video's picture: they wait behind every song's ask, and a song's ask never waits for them.
+    behind: bool,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -393,27 +419,25 @@ impl YouTube {
         self.lock().rest_until.is_some_and(|t| t > Instant::now())
     }
 
+    /// The same session, its asks for a video's picture: those wait behind the songs' asks, never before them.
+    pub fn behind(&self) -> Self {
+        Self { behind: true, ..self.clone() }
+    }
+
     /// Waits for a slot: `MIN_GAP` to `MAX_GAP` after the last request, at most `BURST` in a `WINDOW`.
     fn pace(&self) {
         let wait = {
             let mut p = self.lock();
             let now = Instant::now();
-            while p.sent.front().is_some_and(|t| now.duration_since(*t) > WINDOW) {
-                p.sent.pop_front();
-            }
+            p.sent.retain(|(t, _)| t.checked_add(WINDOW).is_some_and(|end| end >= now));
             let jitter = MIN_GAP + (MAX_GAP - MIN_GAP).mul_f64(jitter());
-            let after_last = p.sent.back().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now));
-            let after_burst = if p.sent.len() >= BURST {
-                (p.sent[0] + WINDOW).saturating_duration_since(now)
-            } else {
-                Duration::ZERO
-            };
-            let wait = after_last.max(after_burst);
-            p.sent.push_back(now + wait);
+            let wait = wait_for(&p.sent, self.behind, now, jitter);
+            p.sent.push_back((now + wait, self.behind));
             wait
         };
         if wait >= Duration::from_secs(1) {
-            crate::note(&format!("youtube: {} ms held back by the pacing of asks", wait.as_millis()));
+            let whose = if self.behind { " (a video's ask, behind the songs')" } else { "" };
+            crate::note(&format!("youtube: {} ms held back by the pacing of asks{whose}", wait.as_millis()));
         }
         std::thread::sleep(wait);
     }
@@ -1018,9 +1042,14 @@ impl YouTube {
     /// A video's picture alone to be read as it plays, not downloaded first: the least at least `lines` tall
     /// within `VIDEO_LINES` (else the tallest there is). A client's playlist of pieces is taken before its
     /// files: those are refused past their first bytes to the clients that are handed the pieces.
-    pub fn stream_video(&self, video: &str, lines: u32) -> Result<Picture> {
-        let tokens = self.mint(video).ok();
+    /// With `kept`, the playlist an earlier call was handed for the video is read again while it holds, and
+    /// nobody is asked; without, the clients are asked afresh, as after a link was refused.
+    pub fn stream_video(&self, video: &str, lines: u32, kept: bool) -> Result<Picture> {
         let lines = lines.min(VIDEO_LINES.1);
+        if kept && let Some(p) = self.by_kept_list(video, lines) {
+            return Ok(Picture::Pieces(p));
+        }
+        let tokens = self.mint(video).ok();
         self.each_source(video, tokens.as_ref(), |formats, ua| {
             let headers: Vec<(String, String)> =
                 if ua.is_empty() { Vec::new() } else { vec![("User-Agent".into(), ua.into())] };
@@ -1041,6 +1070,12 @@ impl YouTube {
                             p.height,
                             p.links.len()
                         ));
+                        let until = list_expires(&list.url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
+                        let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until };
+                        self.masters
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(video.into(), link);
                         return Ok(Picture::Pieces(p));
                     }
                     Err(e) => {
@@ -1083,6 +1118,41 @@ impl YouTube {
             }
             Err(last)
         })
+    }
+
+    /// A video's picture `lines` tall from the playlist kept from an earlier call, while it holds; None where
+    /// there is none or it no longer answers, and then it is let go.
+    fn by_kept_list(&self, video: &str, lines: u32) -> Option<crate::hls::Pieces> {
+        let link = {
+            let mut lists = self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            lists.retain(|_, l| l.until > Instant::now());
+            lists.get(video).cloned()?
+        };
+        let at = Instant::now();
+        let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
+        let opened = crate::hls::picture_at(&link.url, headers, lines).and_then(|p| {
+            match crate::http::length(&p.links[0].0, headers) {
+                Err(e @ Error::Status(_)) => Err(e),
+                _ => Ok(p),
+            }
+        });
+        match opened {
+            Ok(p) => {
+                crate::note(&format!(
+                    "youtube {video}: picture {} lines, streamed in {} pieces, from the playlist kept from before \
+                     in {} ms, no client asked",
+                    p.height,
+                    p.links.len(),
+                    at.elapsed().as_millis()
+                ));
+                Some(p)
+            }
+            Err(e) => {
+                crate::note(&format!("youtube {video}: the playlist kept from before failed ({e}); asking afresh"));
+                self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(video);
+                None
+            }
+        }
     }
 
     /// Mints tokens for one download; a fresh visitor ID from the mint is kept.
@@ -1162,26 +1232,14 @@ fn won<T>(c: &Client, signed: bool, t: T) -> T {
     t
 }
 
-/// Whether a video has only a still to show: a song YouTube put up itself on the artist's "Topic" channel, with
-/// its cover for a picture. Asked of the service that describes a video to pages embedding it, in few bytes.
-pub fn still(video: &str) -> Result<bool> {
+/// The three small frames YouTube takes from a video at three places, as image files: a still picture with the
+/// song under it shows the same in all three, a music video does not. Asked of the thumbnail server, in a few kB.
+pub fn frames(video: &str) -> Result<[Vec<u8>; 3]> {
     if !valid_id(video) {
         return Err(Error::Parse("not a video ID"));
     }
-    let url =
-        format!("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{video}");
-    let ask = agent().get(&url).header("Accept-Language", "en").config().timeout_global(Some(Duration::from_secs(6)));
-    match read(ask.build().call())? {
-        (200, body) => Ok(put_up_by_youtube(&serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?)),
-        (status, _) => Err(Error::Status(status)),
-    }
-}
-
-/// Whether a video's description names a channel YouTube made for an artist: "Artist - Topic", or the same in
-/// another language, which such a channel shows by having no name of its own in its address.
-fn put_up_by_youtube(about: &Value) -> bool {
-    let (name, address) = (about["author_name"].as_str().unwrap_or(""), about["author_url"].as_str().unwrap_or(""));
-    name.ends_with(" - Topic") || (address.contains("/channel/") && (name.contains(" - ") || name.contains(" – ")))
+    let one = |n: u8| crate::http::picture(&format!("https://i.ytimg.com/vi/{video}/{n}.jpg"));
+    Ok([one(1)?, one(2)?, one(3)?])
 }
 
 /// Checks whether a video ID looks valid (11 chars, URL-safe base64 alphabet).
@@ -1715,25 +1773,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_song_put_up_with_only_its_cover_is_told_from_a_video() {
-        let topic = json!({"title": "Bye Bye", "author_name": "EPITHE - Topic",
-            "author_url": "https://www.youtube.com/channel/UCppgKwOemHitBUXB1LY8SbQ"});
-        let other_tongue = json!({"author_name": "EPITHE – Thema",
-            "author_url": "https://www.youtube.com/channel/UCppgKwOemHitBUXB1LY8SbQ"});
-        let video = json!({"title": "ΕΠΙΘΕ - BYE BYE", "author_name": "EPITHE", "author_url": "https://www.youtube.com/@EPITHE"});
-        let dashed =
-            json!({"author_name": "Heaven Music - Official", "author_url": "https://www.youtube.com/@HeavenMusic"});
-        assert!(put_up_by_youtube(&topic) && put_up_by_youtube(&other_tongue));
-        assert!(!put_up_by_youtube(&video) && !put_up_by_youtube(&dashed) && !put_up_by_youtube(&json!({})));
-        assert!(still("not an id").is_err());
+    fn a_videos_ask_never_holds_back_a_songs() {
+        let now = Instant::now();
+        let gap = Duration::from_millis(300);
+        // Videos' asks lined up for seconds ahead: a song's waits only for the songs' asks before it.
+        let mut sent: VecDeque<(Instant, bool)> = (1..=8).map(|i| (now + gap * i, true)).collect();
+        assert_eq!(wait_for(&sent, false, now, gap), Duration::ZERO);
+        assert_eq!(wait_for(&sent, true, now, gap), gap * 9);
+        sent.push_back((now, false));
+        assert_eq!(wait_for(&sent, false, now, gap), gap);
+        // A full window of songs' asks holds a song's back, as before.
+        let full: VecDeque<(Instant, bool)> = (0..BURST).map(|_| (now, false)).collect();
+        assert_eq!(wait_for(&full, false, now, Duration::ZERO), WINDOW);
+    }
+
+    #[test]
+    fn a_playlist_is_kept_until_its_link_runs_out() {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+        let left =
+            list_expires(&format!("https://m.example/api/manifest/hls_variant/expire/{at}/ei/x/file/index.m3u8"));
+        let left = left.unwrap().saturating_duration_since(Instant::now()).as_secs();
+        assert!((3500..=3540).contains(&left), "{left}");
+        assert_eq!(list_expires("https://m.example/index.m3u8"), None);
+        assert!(frames("not an id").is_err());
     }
 
     #[test]
     #[ignore = "asks YouTube"]
-    fn live_a_still_is_told_from_a_video() {
-        assert_eq!(still("5Ky6cgVovcE"), Ok(true));
-        assert_eq!(still("OgJBAd1sLdc"), Ok(false));
-        assert_eq!(still("f-A9VF6i7po"), Ok(false));
+    fn live_three_frames_come_for_a_video() {
+        let [a, b, c] = frames("suXe0BpNk7s").unwrap();
+        assert!([&a, &b, &c].iter().all(|f| f.len() > 500 && f.len() < 20_000), "{} {} {}", a.len(), b.len(), c.len());
     }
 
     #[test]
