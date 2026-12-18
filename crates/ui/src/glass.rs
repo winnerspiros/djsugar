@@ -17,6 +17,7 @@ const PANE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
 /// A picture to draw into and to look at.
 #[derive(Debug)]
 struct Sheet {
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     seen: wgpu::BindGroup,
 }
@@ -30,6 +31,9 @@ struct Behind {
     clear: Sheet,
     halved: Vec<Sheet>,
 }
+
+/// How many texels round the part looked at are copied from the screen too: the halving reads one beyond it.
+const MARGIN: u32 = 12;
 
 /// How far beyond its edge a pane looks: its bend, and the width of the frost.
 const REACH: f32 = 40.0;
@@ -76,6 +80,8 @@ pub(crate) struct Glass {
     behind: Option<Behind>,
     /// Since when no frame had a pane: the pictures are kept a while, as glass comes and goes with a page's sheets.
     unused: Option<std::time::Instant>,
+    /// Bind groups made since the renderer last counted them.
+    pub(crate) bound: u32,
 }
 
 /// How long the pictures behind glass are kept with no pane: making them again is four pictures the size of the
@@ -175,10 +181,11 @@ impl Glass {
             sampler,
             behind: None,
             unused: None,
+            bound: 0,
         }
     }
 
-    fn sheet(&self, device: &wgpu::Device, width: u32, height: u32) -> Sheet {
+    fn sheet(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Sheet {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
@@ -186,15 +193,14 @@ impl Glass {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        self.over(device, texture.create_view(&Default::default()))
-    }
-
-    /// A picture that is already there, made one to look at.
-    fn over(&self, device: &wgpu::Device, view: wgpu::TextureView) -> Sheet {
+        let view = texture.create_view(&Default::default());
+        self.bound += 1;
         let seen = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.looked,
@@ -203,36 +209,28 @@ impl Glass {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        Sheet { view, seen }
+        Sheet { texture, view, seen }
     }
 
-    /// Makes ready for a frame with panes: the pictures at the window's size, the panes sent to the GPU. A `screen`
-    /// that can be looked at is drawn on as it is; without one, returns the picture to draw the frame into.
+    /// Makes ready for a frame with panes: the pictures at the window's size, the panes sent to the GPU. A screen
+    /// that can be copied from (`on_screen`) is drawn on as it is; otherwise returns the picture to draw the frame into.
     pub(crate) fn begin(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         size: (u32, u32),
         panes: &[Pane],
-        screen: Option<&wgpu::TextureView>,
+        on_screen: bool,
     ) -> Option<wgpu::TextureView> {
         self.unused = None;
-        let scene = screen.map(|s| self.over(device, s.clone()));
-        match &mut self.behind {
-            Some(b) if b.size == size => {
-                if let Some(s) = scene {
-                    b.scene = s;
-                }
-            }
-            _ => {
-                let scene = scene.unwrap_or_else(|| self.sheet(device, size.0, size.1));
-                let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
-                let clear = self.sheet(device, size.0, size.1);
-                self.behind = Some(Behind { size, scene, clear, halved });
-            }
+        if self.behind.as_ref().is_none_or(|b| b.size != size) {
+            let scene = self.sheet(device, size.0, size.1);
+            let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
+            let clear = self.sheet(device, size.0, size.1);
+            self.behind = Some(Behind { size, scene, clear, halved });
         }
         crate::render::upload(device, queue, &mut self.instances, bytemuck::cast_slice(panes));
-        if screen.is_some() {
+        if on_screen {
             return None;
         }
         self.behind.as_ref().map(|b| b.scene.view.clone())
@@ -317,10 +315,14 @@ impl Glass {
         panes: &[Pane],
         clear: bool,
         timing: Option<&Timing>,
+        screen: Option<&wgpu::Texture>,
     ) {
         let timed = timing.map(|t| (t, Kind::Frost));
         let Some(b) = &self.behind else { return };
         let seen = looked_at(panes, b.size);
+        if let Some(screen) = screen {
+            Self::copy_in(encoder, screen, b, seen);
+        }
         if clear {
             return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, Some(seen), timed);
         }
@@ -333,6 +335,24 @@ impl Glass {
         for n in (SEEN..HALVES - 1).rev() {
             Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1], part(n), timed);
         }
+    }
+
+    /// Copies the part of the screen that is looked at into the scene's own picture, with the texels the first
+    /// halving samples round its edge: a copy is no bind group made anew for each frame's screen, as a look at it is.
+    fn copy_in(encoder: &mut wgpu::CommandEncoder, screen: &wgpu::Texture, b: &Behind, [x, y, w, h]: [u32; 4]) {
+        let (x0, y0) = (x.saturating_sub(MARGIN), y.saturating_sub(MARGIN));
+        let (x1, y1) = ((x + w + MARGIN).min(b.size.0), (y + h + MARGIN).min(b.size.1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: x0, y: y0, z: 0 }, ..screen.as_image_copy() },
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+                ..b.scene.texture.as_image_copy()
+            },
+            wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
+        );
     }
 
     /// Draws `panes` of those sent, in a pass over the scene.
