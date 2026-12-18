@@ -119,6 +119,11 @@ public class Stage extends NativeActivity {
         }
     }
 
+    /** One request to the token minting web view, which lives in a process of its own (see {@link Mint}). */
+    public String mint(int code, String a, String b, String c) throws Exception {
+        return Mint.call(this, code, a, b, c);
+    }
+
     private void told() {
         Editable e = field.edit;
         synchronized (lock) {

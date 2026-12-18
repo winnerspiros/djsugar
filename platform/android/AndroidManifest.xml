@@ -33,10 +33,16 @@
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true" />
         <meta-data android:name="com.samsung.android.keepalive.density" android:value="true" />
+        <!-- Web views live in their own process, which the system ends whenever Google Play services restart. -->
         <activity
             android:name="app.djsugar.SignIn"
             android:exported="false"
+            android:process=":web"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <service
+            android:name="app.djsugar.Mint"
+            android:exported="false"
+            android:process=":web" />
         <service
             android:name="app.djsugar.Playing"
             android:exported="false"
