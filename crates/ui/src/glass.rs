@@ -68,9 +68,19 @@ pub(crate) struct Glass {
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
     panes: wgpu::RenderPipeline,
+    /// Lays a smaller picture over the scene, stretched to the scene's size.
+    stretch: wgpu::RenderPipeline,
+    /// The picture the music's pictures are drawn into when drawn smaller, and its size.
+    small: Option<((u32, u32), Sheet)>,
     instances: wgpu::Buffer,
     behind: Option<Behind>,
+    /// Since when no frame had a pane: the pictures are kept a while, as glass comes and goes with a page's sheets.
+    unused: Option<std::time::Instant>,
 }
+
+/// How long the pictures behind glass are kept with no pane: making them again is four pictures the size of the
+/// screen, a stall of a frame or more on a phone.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl Glass {
     pub(crate) fn new(
@@ -158,10 +168,13 @@ impl Glass {
             down: make(&whole, &blur, "down", &[], None),
             up: make(&whole, &blur, "up", &[], None),
             panes: make(&over, &pane, "fs", &per_pane, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
+            stretch: make(&whole, &blur, "copy", &[], Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
+            small: None,
             instances: crate::render::instance_buffer(device, 16 * size_of::<Pane>()),
             looked,
             sampler,
             behind: None,
+            unused: None,
         }
     }
 
@@ -203,6 +216,7 @@ impl Glass {
         panes: &[Pane],
         screen: Option<&wgpu::TextureView>,
     ) -> Option<wgpu::TextureView> {
+        self.unused = None;
         let scene = screen.map(|s| self.over(device, s.clone()));
         match &mut self.behind {
             Some(b) if b.size == size => {
@@ -224,9 +238,42 @@ impl Glass {
         self.behind.as_ref().map(|b| b.scene.view.clone())
     }
 
-    /// Lets go of the pictures, when a frame has no pane.
+    /// A picture of `size` to draw the music's pictures into, kept from frame to frame.
+    pub(crate) fn small(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+        match &self.small {
+            Some((had, sheet)) if *had == size => sheet.view.clone(),
+            _ => {
+                let sheet = self.sheet(device, size.0, size.1);
+                let view = sheet.view.clone();
+                self.small = Some((size, sheet));
+                view
+            }
+        }
+    }
+
+    /// Lays the small picture over the part `within` of the scene, as x, y, width and height in pixels.
+    pub(crate) fn stretch(&self, pass: &mut wgpu::RenderPass<'_>, [x, y, w, h]: [u32; 4], size: (u32, u32)) {
+        let Some((_, small)) = &self.small else { return };
+        if w == 0 || h == 0 {
+            return;
+        }
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_pipeline(&self.stretch);
+        pass.set_bind_group(0, &small.seen, &[]);
+        pass.draw(0..3, 0..1);
+        pass.set_scissor_rect(0, 0, size.0, size.1);
+    }
+
+    /// Lets go of the small picture, when no frame draws into it.
+    pub(crate) fn unshrink(&mut self) {
+        self.small = None;
+    }
+
+    /// Lets go of the pictures once frames have gone without a pane for a while.
     pub(crate) fn rest(&mut self) {
-        self.behind = None;
+        if self.unused.get_or_insert_with(std::time::Instant::now).elapsed() >= KEPT {
+            self.behind = None;
+        }
     }
 
     /// Fills the part `within` of `to` (all of it when none is given) with what `of` shows there.
