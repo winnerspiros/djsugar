@@ -16,6 +16,8 @@ struct Out {
     @location(5) @interpolate(flat) layer: i32,
     // How bright a video is drawn, from its tint's grey: lowered so words read over it.
     @location(6) @interpolate(flat) light: f32,
+    // 1 for a video blown up as the soft ground under its own sharp picture.
+    @location(7) @interpolate(flat) soft: f32,
 }
 
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
@@ -34,7 +36,8 @@ fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
     o.layer = -1;
     if p.uv.x >= 32768u {
         o.origin = vec2(f32(p.uv.x - 32768u), f32(p.uv.y & 16383u));
-        o.layer = i32(p.uv.y >> 14u);
+        o.layer = i32((p.uv.y >> 14u) & 1u);
+        o.soft = f32(p.uv.y >> 15u);
     }
     o.size = vec2<f32>(p.uv.zw);
     o.half = p.rect.zw * 0.5;
@@ -78,9 +81,34 @@ fn frame(i: Out, at: vec2<f32>) -> vec3<f32> {
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.layer >= 0 {
         let at = i.corner * i.size;
+        let p = (i.corner - 0.5) * 2.0 * i.half;
+        if i.soft > 0.5 {
+            // Eight taps on two rings a thirtieth and a seventieth of the frame out smear it to a haze in one
+            // pass, without the four ghosts a single ring leaves of a sharp edge; it darkens toward the edges.
+            let r = vec2(max(i.size.x, i.size.y) * 0.03);
+            let q = r * 0.45;
+            let c = (frame(i, at + r * vec2(-1.0, -0.6)) + frame(i, at + r * vec2(1.0, -0.6))
+                + frame(i, at + r * vec2(-0.6, 1.0)) + frame(i, at + r * vec2(0.6, 1.0))
+                + frame(i, at + q * vec2(0.0, -1.0)) + frame(i, at + q * vec2(1.0, 0.2))
+                + frame(i, at + q * vec2(-1.0, 0.2)) + frame(i, at + q * vec2(0.0, 1.0))) * 0.125;
+            let e = p / i.half;
+            let edge = 1.0 - 0.55 * smoothstep(0.35, 1.4, length(e));
+            // Feathered as a sharp picture is, so a softened pane under words has no line where it ends.
+            var k = 1.0;
+            if i.shape.x < 0.0 {
+                let near = i.half - abs(p);
+                k = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
+            }
+            return vec4(c * i.light * edge, 1.0) * k * i.shape.y;
+        }
         let step = i.size / (i.half * 2.0) * 0.25;
         let c = (frame(i, at - step) + frame(i, at + step)) * 0.5;
-        let p = (i.corner - 0.5) * 2.0 * i.half;
+        if i.shape.x < 0.0 {
+            // Feathered: it fades out over its last pixels into the ground beneath, with no line between.
+            let near = i.half - abs(p);
+            let k = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
+            return vec4(c * i.light, 1.0) * k * i.shape.y;
+        }
         let q = abs(p) - i.half + i.shape.x;
         let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
         return vec4(c * i.light, 1.0) * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;

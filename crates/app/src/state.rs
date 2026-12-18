@@ -376,6 +376,10 @@ pub enum Target {
     ListenBy(u8),
     ListenVis,
     ListenFull,
+    /// The music video given the whole window, or given back to the page.
+    ListenFilm,
+    /// The full-screen video itself: a tap shows its controls, or sends them away.
+    ListenFilmWake,
     /// Opens the page of the song playing, and sends it back down.
     ListenOpen,
     ListenClose,
@@ -1334,6 +1338,9 @@ pub struct State {
     video_prev_now: Option<crate::video::Song>,
     /// On its side, the player given the whole screen.
     pub listen_full: bool,
+    /// The music video asked to cover the whole window: kept from song to song for this run, shown while a
+    /// video does, and the page back while none does.
+    pub listen_film: bool,
     /// What the player's pages keep between frames.
     pub listen: crate::listen::Player,
     /// The search box of the top bar, over the decks.
@@ -1698,6 +1705,7 @@ impl State {
             video_before: None,
             video_prev_now: None,
             listen_full: false,
+            listen_film: false,
             listen: crate::listen::Player::default(),
             find: crate::find::Find::default(),
             view: View::last(),
@@ -3740,6 +3748,10 @@ impl State {
         self.submenu = None;
         // With nothing else open, Back closes what plays next, then the page of the song playing.
         if !open && self.view == View::Lib {
+            if self.listen.film_whole && std::mem::take(&mut self.listen_film) {
+                crate::log::note("full screen of the music video left by Back");
+                return true;
+            }
             if std::mem::take(&mut self.listen.queue) || std::mem::take(&mut self.listen.open) {
                 return true;
             }
@@ -5597,6 +5609,13 @@ impl State {
         let caught = self.view == View::Lib && self.listen.catch();
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: std::time::Instant::now() });
+        // A finger on the full-screen video's controls keeps them up; one on the bare picture is its tap's to tell.
+        if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
+            self.listen.film_woke = Some(std::time::Instant::now());
+        }
+        if self.listen_pinch_starts() {
+            return;
+        }
         if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
             self.end_naming(true);
         }
@@ -5653,7 +5672,12 @@ impl State {
             if !(self.view == View::Lib
                 && matches!(
                     t,
-                    Target::Shelf(_) | Target::ListenHistory | Target::ListenAccount(..) | Target::ListenVis
+                    Target::Shelf(_)
+                        | Target::ListenHistory
+                        | Target::ListenAccount(..)
+                        | Target::ListenVis
+                        | Target::ListenWords
+                        | Target::ListenFilmWake
                 ))
                 && !Self::waits_for_lift(t)
             {
@@ -5956,9 +5980,24 @@ impl State {
                 self.listen_vis = !self.listen_vis;
                 if !self.listen_vis {
                     self.listen_video(false);
+                    self.listen_film = false;
                 }
             }
             Target::ListenFull => self.listen_full = !self.listen_full,
+            Target::ListenFilm => {
+                self.listen_film = !self.listen_film;
+                self.listen.film_woke = Some(std::time::Instant::now());
+                crate::log::note(if self.listen_film {
+                    "full screen asked for the music video by its mark"
+                } else {
+                    "full screen of the music video left by its mark"
+                });
+            }
+            Target::ListenFilmWake => {
+                let now = std::time::Instant::now();
+                let awake = self.listen.film_woke.is_some_and(|t| now.duration_since(t) < crate::listen::FILM_AWAKE);
+                self.listen.film_woke = if awake { None } else { Some(now) };
+            }
             Target::ListenShuffle => self.listen_shuffle(),
             Target::ListenRepeat => {
                 self.listen.repeat = (self.listen.repeat + 1) % 3;
@@ -6716,6 +6755,12 @@ impl State {
 
     pub fn pointer_move(&mut self, id: u64, x: f32, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
+        if let Some(g) = &mut self.listen.pinch
+            && g.moved(id, (x, y))
+        {
+            self.drags[i].last = (x, y);
+            return;
+        }
         let d = &mut self.drags[i];
         let delta = (x - d.last.0, y - d.last.1);
         d.last = (x, y);
@@ -6743,6 +6788,9 @@ impl State {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
         self.listen.liquid.lift(id);
+        if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
+            self.listen_pinch_ends();
+        }
         if matches!(d.target, Some(Target::FindList | Target::FindBox)) {
             self.search_focus = false;
         }
@@ -6889,9 +6937,14 @@ impl State {
                 self.listen.online.open_record(shelf, usize::from(n), from);
                 self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             }
-            Some(t @ (Target::Shelf(_) | Target::ListenHistory | Target::ListenAccount(..) | Target::ListenVis))
-                if !d.moved && self.view == View::Lib =>
-            {
+            Some(
+                t @ (Target::Shelf(_)
+                | Target::ListenHistory
+                | Target::ListenAccount(..)
+                | Target::ListenVis
+                | Target::ListenWords
+                | Target::ListenFilmWake),
+            ) if !d.moved && self.view == View::Lib => {
                 self.press(t, d.start.0, d.start.1);
             }
             // A tap on the bare page leaves a bubble there.
@@ -8712,6 +8765,55 @@ impl State {
     }
 
     /// The window holding `t` opens, if it opens one.
+    /// A second finger came down: on the song's page the two of them are a spread or a pinch of the music
+    /// video, and whatever the first finger had begun is called off. Says whether the gesture began.
+    fn listen_pinch_starts(&mut self) -> bool {
+        let page = self.listen.open || self.listen.film_spot.is_some();
+        if self.view != View::Lib || !page || self.drags.len() != 2 || self.listen.pinch.is_some() {
+            return false;
+        }
+        let (a, b) = (&self.drags[0], &self.drags[1]);
+        let video = self.listen.film_spot.is_some();
+        self.listen.pinch =
+            Some(crate::listen::pinch::Pinch::new((a.id, a.last), (b.id, b.last), self.listen.film_whole, video));
+        for d in &mut self.drags {
+            d.moved = true;
+            d.target = None;
+        }
+        // The cover's slide, the page's pull and a row's swipe all go back as if never begun.
+        self.listen.across = None;
+        self.listen.pull = 0.0;
+        self.listen.queue_pull = 0.0;
+        self.listen.row_swipe = None;
+        self.listen.held = None;
+        true
+    }
+
+    /// One of the two fingers lifted: the video settles at the end the gesture chose.
+    fn listen_pinch_ends(&mut self) {
+        let Some(g) = self.listen.pinch.take() else { return };
+        let whole = g.settle();
+        if !g.video {
+            if whole != g.from_whole {
+                crate::log::note(&format!(
+                    "two fingers {} on the player by {:.0} %, but no music video shows: nothing done",
+                    if whole { "spread" } else { "pinched" },
+                    (g.ratio() - 1.0).abs() * 100.0
+                ));
+            }
+            return;
+        }
+        self.listen_film = whole;
+        if whole != g.from_whole {
+            self.listen.film_woke = Some(std::time::Instant::now());
+            crate::log::note(&format!(
+                "full screen of the music video {} by two fingers, {:.0} % of their starting distance",
+                if whole { "entered" } else { "left" },
+                g.ratio() * 100.0
+            ));
+        }
+    }
+
     fn hold_opens(t: Target) -> Option<crate::float::Win> {
         use crate::float::Win;
         match t {
@@ -9552,5 +9654,82 @@ mod tests {
         assert!(quit_asks(true, true));
         assert!(quit_asks(false, true), "a desk with a deck playing");
         assert!(!quit_asks(false, false), "a silent desk quits at once");
+    }
+
+    #[test]
+    fn the_music_video_goes_full_screen_and_back() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        assert!(s.listen_film);
+        // Covering the window, Back leaves full screen and nothing else.
+        s.listen.film_whole = true;
+        assert!(s.dismiss());
+        assert!(!s.listen_film && s.listen.open);
+        // A song with no video shows the page: Back closes it as before, and full screen waits for the next video.
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        s.listen.film_whole = false;
+        assert!(s.dismiss());
+        assert!(s.listen_film && !s.listen.open);
+        // The mark leads out too.
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        assert!(!s.listen_film);
+        // A tap on the bare picture shows the controls when they are gone, and sends them away when they show.
+        s.listen.film_woke = None;
+        s.press(Target::ListenFilmWake, 0.0, 0.0);
+        assert!(s.listen.film_woke.is_some());
+        s.press(Target::ListenFilmWake, 0.0, 0.0);
+        assert!(s.listen.film_woke.is_none());
+    }
+
+    #[test]
+    fn two_fingers_spread_the_music_video_to_full_screen_and_pinch_it_back() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        let page = sugar_layout::Rect::new(0.0, 0.0, 1080.0, 2316.0);
+        let spot = sugar_layout::Rect::new(100.0, 300.0, 880.0, 880.0);
+        let fingers = |s: &mut State, from: [f32; 2], to: [f32; 2]| {
+            s.hits.clear();
+            crate::sugar::hit(s, page, Target::ListenWords);
+            s.listen.film_spot = Some(spot);
+            s.pointer_down(1, from[0], 700.0);
+            s.pointer_down(2, from[1], 700.0);
+            for k in 1..=4 {
+                let t = k as f32 / 4.0;
+                s.pointer_move(1, from[0] + (to[0] - from[0]) * t, 700.0 + 3.0 * t);
+                s.pointer_move(2, from[1] + (to[1] - from[1]) * t, 700.0);
+            }
+            s.pointer_up(1, 700.0);
+            s.pointer_up(2, 700.0);
+        };
+        // Spread apart by half again on the video: full screen, and the words under the fingers never toggled.
+        fingers(&mut s, [440.0, 640.0], [390.0, 690.0]);
+        assert!(s.listen_film, "a spread opens full screen");
+        assert!(!s.listen_words && s.listen.pinch.is_none() && s.drags.is_empty());
+        assert_eq!(s.listen.swipe, 0.0);
+        // A small pinch from full screen keeps it; a clear one leaves.
+        s.listen.film_whole = true;
+        fingers(&mut s, [400.0, 680.0], [410.0, 670.0]);
+        assert!(s.listen_film);
+        fingers(&mut s, [300.0, 780.0], [450.0, 630.0]);
+        assert!(!s.listen_film && !s.listen_words, "a pinch leaves full screen and taps nothing");
+        // With no video showing the fingers do nothing, and still tap nothing.
+        s.listen.film_whole = false;
+        s.hits.clear();
+        crate::sugar::hit(&mut s, page, Target::ListenWords);
+        s.listen.film_spot = None;
+        s.pointer_down(1, 440.0, 700.0);
+        s.pointer_down(2, 640.0, 700.0);
+        s.pointer_move(2, 900.0, 700.0);
+        s.pointer_up(2, 700.0);
+        s.pointer_up(1, 700.0);
+        assert!(!s.listen_film && !s.listen_words);
+        // One finger alone still opens the words, as it lifts.
+        s.pointer_down(1, 440.0, 700.0);
+        assert!(!s.listen_words);
+        s.pointer_up(1, 700.0);
+        assert!(s.listen_words);
     }
 }

@@ -850,7 +850,21 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
             ui.tap("ListenWords");
             settle(ui, r);
             save(r, &out.join(format!("{name}-lib-video-words.png")));
-            ui.tap("ListenWords");
+            // Over the whole window with the words, then with them folded away, then back on the page.
+            if ui.tap("ListenFilm") {
+                settle(ui, r);
+                settle(ui, r);
+                save(r, &out.join(format!("{name}-lib-film-words.png")));
+                ui.tap("ListenWords");
+                settle(ui, r);
+                save(r, &out.join(format!("{name}-lib-film.png")));
+                if !ui.tap("ListenFilm") {
+                    faults.push(format!("{name}: full screen has no way back"));
+                }
+            } else {
+                faults.push(format!("{name}: the music video has no mark for full screen"));
+                ui.tap("ListenWords");
+            }
             settle(ui, r);
         } else {
             faults.push(format!("{name}: the visualizer's ways have no music video"));
