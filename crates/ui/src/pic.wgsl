@@ -83,14 +83,23 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         let at = i.corner * i.size;
         let p = (i.corner - 0.5) * 2.0 * i.half;
         if i.soft > 0.5 {
-            // Blown up many times, four taps a twentieth of the frame apart smear it to a haze in one pass, and
-            // it darkens toward the window's edges.
+            // Eight taps on two rings a thirtieth and a seventieth of the frame out smear it to a haze in one
+            // pass, without the four ghosts a single ring leaves of a sharp edge; it darkens toward the edges.
             let r = vec2(max(i.size.x, i.size.y) * 0.03);
+            let q = r * 0.45;
             let c = (frame(i, at + r * vec2(-1.0, -0.6)) + frame(i, at + r * vec2(1.0, -0.6))
-                + frame(i, at + r * vec2(-0.6, 1.0)) + frame(i, at + r * vec2(0.6, 1.0))) * 0.25;
+                + frame(i, at + r * vec2(-0.6, 1.0)) + frame(i, at + r * vec2(0.6, 1.0))
+                + frame(i, at + q * vec2(0.0, -1.0)) + frame(i, at + q * vec2(1.0, 0.2))
+                + frame(i, at + q * vec2(-1.0, 0.2)) + frame(i, at + q * vec2(0.0, 1.0))) * 0.125;
             let e = p / i.half;
             let edge = 1.0 - 0.55 * smoothstep(0.35, 1.4, length(e));
-            return vec4(c * i.light * edge, 1.0) * i.shape.y;
+            // Feathered as a sharp picture is, so a softened pane under words has no line where it ends.
+            var k = 1.0;
+            if i.shape.x < 0.0 {
+                let near = i.half - abs(p);
+                k = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
+            }
+            return vec4(c * i.light * edge, 1.0) * k * i.shape.y;
         }
         let step = i.size / (i.half * 2.0) * 0.25;
         let c = (frame(i, at - step) + frame(i, at + step)) * 0.5;

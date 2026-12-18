@@ -403,6 +403,12 @@ impl Painter {
         self.video_as(layer, [x, y, w, h], 0.0, tint, true)
     }
 
+    /// Draws the frame of video `layer` cut to fill the rectangle as [`Self::video`] does, but softened to a haze
+    /// for words to lie on, its edges feathered `feather` far into what is beneath.
+    pub fn video_soft(&mut self, layer: usize, [x, y, w, h]: [f32; 4], feather: f32, tint: u32) -> bool {
+        self.video_as(layer, [x, y, w, h], -feather.max(0.0), tint, true)
+    }
+
     /// The size of the frame video `layer` shows, once it has one.
     pub fn video_size(&self, layer: usize) -> Option<(u32, u32)> {
         self.videos.get(layer).and_then(Option::as_ref).map(|f| (f.width, f.height))
@@ -677,6 +683,17 @@ mod tests {
         );
         // Blown up to an upright phone's height, the ground is the frame's middle 249 texels.
         assert_eq!(pics[1].uv, [0x8000 | 515, 1 << 15 | 1 << 14, 249, 534]);
+    }
+
+    #[test]
+    fn a_video_softened_under_words_is_cut_as_the_sharp_one_and_feathered() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.begin(2.0);
+        p.videos[0] = Some(VideoFrame { width: 1280, height: 534, ..Default::default() });
+        assert!(p.video_soft(0, [10.0, 20.0, 300.0, 300.0], 28.0, 0xff9a_9a9a));
+        let pics = p.pics();
+        assert_eq!(pics[0].uv, [0x8000 | 373, 1 << 15, 534, 534]);
+        assert_eq!(pics[0].radius, -56.0, "the feather is a negative radius, in pixels");
     }
 
     #[test]
