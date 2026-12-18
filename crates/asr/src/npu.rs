@@ -3,6 +3,7 @@
 //! up to [`TOKENS`] embeddings; padding is masked (encoder) or after every real row (causal text model).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use half::f16;
@@ -19,6 +20,20 @@ pub const TOKENS: usize = 768;
 /// A model compiled for the NPU, ready to run.
 pub struct Part(Mutex<Session>);
 
+static COOL: AtomicBool = AtomicBool::new(false);
+static LOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether parts opened from now on run in the NPU's sustained mode rather than in bursts: a hot phone slows
+/// every core, so the app asks for it once the system says the phone is warm.
+pub fn set_cool(on: bool) {
+    COOL.store(on, Ordering::Relaxed);
+}
+
+/// How each part opened since the last call was loaded, one line each, for the log.
+pub fn take_loads() -> Vec<String> {
+    std::mem::take(&mut *LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
 impl Part {
     /// `name` in `dir`, with the runtime and QNN libraries; Err where the NPU refuses it, so the CPU takes over.
     /// The compiled model is kept as `<name>.ctx` and loaded from then on, or made again where it won't load.
@@ -26,10 +41,21 @@ impl Part {
         static RUNTIME: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
         let env = RUNTIME.get_or_init(|| runtime(dir)).as_ref().map_err(Clone::clone)?;
         let kept = dir.join(format!("{name}.ctx"));
+        let cool = COOL.load(Ordering::Relaxed);
+        let (mode, said) = if cool {
+            (ort::ep::qnn::PerformanceMode::SustainedHighPerformance, "sustained")
+        } else {
+            (ort::ep::qnn::PerformanceMode::Burst, "burst")
+        };
+        let began = std::time::Instant::now();
+        let loaded = |how: String| {
+            let line = format!("{name}: {how} in {} ms, {said} mode", began.elapsed().as_millis());
+            LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
+        };
         let session = |file: &Path, keep: bool| -> Result<Session, String> {
             let qnn = ort::ep::qnn::QNN::default()
                 .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
-                .with_performance_mode(ort::ep::qnn::PerformanceMode::Burst)
+                .with_performance_mode(mode)
                 .build()
                 .error_on_failure();
             let mut b = Session::builder(env).map_err(|e| e.to_string())?;
@@ -47,15 +73,23 @@ impl Part {
                 .commit_from_file(file)
                 .map_err(|e| e.to_string())
         };
+        let mut refused = String::new();
         if kept.is_file() {
             match session(&kept, false) {
-                Ok(s) => return Ok(Part(Mutex::new(s))),
-                Err(_) => {
+                Ok(s) => {
+                    loaded("from its kept compiled context".into());
+                    return Ok(Part(Mutex::new(s)));
+                }
+                Err(e) => {
+                    refused = format!(", the kept one refused ({e})");
                     let _ = std::fs::remove_file(&kept);
                 }
             }
         }
-        Ok(Part(Mutex::new(session(&dir.join(name), true)?)))
+        let part = Part(Mutex::new(session(&dir.join(name), true)?));
+        let saved = if kept.is_file() { "kept for the next launch" } else { "not kept" };
+        loaded(format!("compiled from ONNX{refused}, {saved}"));
+        Ok(part)
     }
 
     /// The first output for these inputs, each its shape and values.

@@ -287,7 +287,10 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
             if let Some(dir) = NPU.get() {
                 let at = std::time::Instant::now();
                 crate::note("aligner: onto the NPU");
-                al.use_npu(dir).map_err(|e| format!("the NPU would not take it: {e}"))?;
+                djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
+                let put = al.use_npu(dir).map_err(|e| format!("the NPU would not take it: {e}"));
+                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("aligner: {l}")));
+                put?;
                 crate::note(&format!("aligner: onto the NPU in {} ms", at.elapsed().as_millis()));
             }
             Ok(al)
