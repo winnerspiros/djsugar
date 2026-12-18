@@ -1809,7 +1809,9 @@ mod tests {
     /// Only YouTube's own kept files name a video: other services' names of the same length do not.
     #[test]
     fn a_kept_file_of_another_service_names_no_video() {
-        let id = |name: &str| kept_id(std::path::Path::new(name));
+        fn id(name: &str) -> Option<&str> {
+            kept_id(std::path::Path::new(name))
+        }
         assert_eq!(id("/cache/dQw4w9WgXcQ.webm"), Some("dQw4w9WgXcQ"));
         assert_eq!(id("/cache/scout_AbC-9.m4a"), Some("scout_AbC-9"), "a video's name may begin as a mark does");
         for other in ["am-20500182.m4a", "sc123456789.m4a", "tidal123456.m4a", "au123456789.m4a", "mc-dj-mix01.m4a"] {
