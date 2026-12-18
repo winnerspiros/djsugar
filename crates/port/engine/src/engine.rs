@@ -67,6 +67,57 @@ pub enum Returned {
 
 /// Room for commands and for tracks waiting to be freed.
 const QUEUE: usize = 16;
+/// What the engine keeps to hand back while the loader is too busy to take it.
+const PARKED: usize = 8;
+
+/// The engine's end of what it hands back. With the queue full, a track is kept a while rather than dropped:
+/// dropping the last hold on a song frees a hundred megabytes on the audio thread.
+struct Returns {
+    tx: rtrb::Producer<Returned>,
+    parked: [Option<Returned>; PARKED],
+    /// Things let go of on the audio thread after all, since the last buffer.
+    freed: u8,
+}
+
+impl Returns {
+    fn push(&mut self, r: Returned) -> Result<(), rtrb::PushError<Returned>> {
+        self.flush();
+        let r = match self.tx.push(r) {
+            Ok(()) => return Ok(()),
+            // Its owner takes a measurement back and keeps it.
+            Err(rtrb::PushError::Full(r @ Returned::LatencyHeard { .. })) => return Err(rtrb::PushError::Full(r)),
+            Err(rtrb::PushError::Full(r)) => r,
+        };
+        match self.parked.iter_mut().find(|p| p.is_none()) {
+            Some(slot) => *slot = Some(r),
+            None => self.freed = self.freed.saturating_add(1),
+        }
+        Ok(())
+    }
+
+    /// Hands back what was kept, as far as the queue has room.
+    fn flush(&mut self) {
+        for slot in &mut self.parked {
+            if slot.is_some() && self.tx.slots() > 0 {
+                let _ = self.tx.push(slot.take().expect("checked"));
+            }
+        }
+    }
+}
+
+/// Where the engine's time went over some buffers, in nanoseconds, and what changed in them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Split {
+    /// Taking commands: a track put on or taken off a deck.
+    pub commands_ns: u64,
+    /// The decks: reading, stretching, their EQ, filters and effects.
+    pub decks_ns: u64,
+    pub total_ns: u64,
+    /// Decks given other audio, one bit each.
+    pub swapped: u8,
+    /// Things let go of on the audio thread, the loader being too busy to take them.
+    pub freed: u8,
+}
 
 /// The non-real-time side of the engine's queues.
 pub struct EngineInput {
@@ -1889,7 +1940,12 @@ pub struct Engine {
     measuring: Option<(usize, usize)>,
     looper_supply: Option<crate::looper::LooperSupply>,
     commands: rtrb::Consumer<Command>,
-    returned: rtrb::Producer<Returned>,
+    returned: Returns,
+    /// Hands each deck's audio and play position to the helper that keeps what plays next in memory.
+    ahead: crate::ahead::Feed,
+    ahead_reader: Option<crate::ahead::Reader>,
+    /// Where the time of the buffers since [`Engine::take_split`] went.
+    split: Split,
     master_vu: [f32; 2],
     master_peak_hold: [f32; 2],
     master_gain: f32,
@@ -2137,6 +2193,7 @@ impl Engine {
         let (preview, preview_input) = Preview::new(registry, sample_rate);
         let (commands_tx, commands) = rtrb::RingBuffer::new(QUEUE);
         let (returned, returned_rx) = rtrb::RingBuffer::new(QUEUE * 2);
+        let (ahead, ahead_reader) = crate::ahead::pair();
         let (record, record_feed) = recorder::tap(sample_rate);
         let (meter, meter_feed) = recorder::tap(sample_rate);
         meter_feed.set_active(true);
@@ -2214,7 +2271,10 @@ impl Engine {
                 measuring: None,
                 looper_supply: Some(looper_supply),
                 commands,
-                returned,
+                returned: Returns { tx: returned, parked: Default::default(), freed: 0 },
+                ahead,
+                ahead_reader: Some(ahead_reader),
+                split: Split::default(),
                 master_vu: [0.0; 2],
                 master_peak_hold: [0.0; 2],
                 master_gain: 1.0,
@@ -2281,6 +2341,16 @@ impl Engine {
     /// The other end of the preview player's queues; there is only one.
     pub(crate) fn take_preview_input(&mut self) -> Option<PreviewInput> {
         self.preview_input.take()
+    }
+
+    /// The helper's end of what the decks play (see `crate::ahead`); there is only one.
+    pub(crate) fn take_ahead(&mut self) -> Option<crate::ahead::Reader> {
+        self.ahead_reader.take()
+    }
+
+    /// Where the time of the buffers rendered since the last call went, and what changed in them.
+    pub(crate) fn take_split(&mut self) -> Split {
+        std::mem::take(&mut self.split)
     }
 
     /// The other end of the sampler's queues; there is only one.
@@ -3318,6 +3388,12 @@ impl Engine {
     }
 
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
+        let start = Instant::now();
+        self.render(out, channels);
+        self.split.total_ns += start.elapsed().as_nanos() as u64;
+    }
+
+    fn render(&mut self, out: &mut [f32], channels: usize) {
         let channels = channels.max(1);
         let frames = out.len() / channels;
         if frames == 0 {
@@ -3326,11 +3402,13 @@ impl Engine {
         if frames > BLOCK {
             // Longer buffers than the mix's blocks are rare: play them in parts.
             for part in out.chunks_mut(BLOCK * channels) {
-                self.process(part, channels);
+                self.render(part, channels);
             }
             return;
         }
+        let start = Instant::now();
         crate::dsp::flush_denormals();
+        self.returned.flush();
         let dt = frames as f64 / self.sample_rate;
         // Positions published below are where the decks are at the end of
         // this buffer, which starts playing after the current one.
@@ -3343,6 +3421,8 @@ impl Engine {
         self.eject();
         self.live_inputs();
         self.vinyl_control();
+        let commands = Instant::now();
+        self.split.commands_ns += commands.duration_since(start).as_nanos() as u64;
         for d in &mut self.decks {
             d.change_rate_range();
         }
@@ -4155,6 +4235,7 @@ impl Engine {
             };
             self.fx.process_blocks(&mut blocks);
         }
+        self.split.decks_ns += commands.elapsed().as_nanos() as u64;
         // The sample slots, rendered ahead: those sent to an effect unit go through it as one bus.
         let mut sampler_buf = std::mem::take(&mut self.sampler_buf);
         let mut sampler_dry = std::mem::take(&mut self.sampler_dry);
@@ -4385,6 +4466,12 @@ impl Engine {
         self.sampler_dry = sampler_dry;
         self.tap_buf = tap_buf;
         self.fx.finish(frames);
+        for (i, d) in self.decks.iter().enumerate() {
+            if self.ahead.deck(i, d.audio.as_ref(), d.pos) {
+                self.split.swapped |= 1 << i;
+            }
+        }
+        self.split.freed = self.split.freed.saturating_add(std::mem::take(&mut self.returned.freed));
 
         // Remember where the ramps ended, and publish positions and meters.
         self.clock += dt;
@@ -8437,6 +8524,33 @@ mod tests {
     }
 
     #[test]
+    fn key_lock_at_normal_speed_plays_the_track_as_it_is_and_comes_back_to_it_without_a_click() {
+        let plain = play_tone(false, 40, |_, _| {});
+        let locked = play_tone(true, 40, |_, _| {});
+        assert!(plain == locked, "key lock at +0.0% leaves the samples as they are");
+        // Nudged off normal speed and back: into the stretcher and out again, smoothly.
+        let moved = play_tone(true, 120, |reg, n| {
+            let rate = reg.get("[Channel1]", "rate").unwrap();
+            rate.set(if (30..70).contains(&n) { 0.02 } else { 0.0 });
+        });
+        assert!(roughness(&moved) < 0.0003, "{}", roughness(&moved));
+    }
+
+    #[test]
+    fn a_deck_lined_up_but_stopped_does_no_work() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, long_tone_track(150.0, "", 30.0));
+        load(&mut input, 1, long_tone_track(150.0, "", 30.0));
+        run(&mut engine, 0.01);
+        reg.get("[Channel2]", "keylock").unwrap().set_bool(true);
+        reg.get("[Channel2]", "rate").unwrap().set(0.05);
+        reg.get("[Channel1]", "play").unwrap().set_bool(true);
+        run(&mut engine, 0.3);
+        let d = &engine.decks[1];
+        assert!(d.quiet && !d.shifter.is_active(), "the stopped deck is skipped and its stretcher idle");
+    }
+
+    #[test]
     fn loading_the_master_deck_keeps_the_synced_deck_steady() {
         // Deck 1 syncs to deck 2, which is stopped; deck 2 then loads a
         // faster track, with the master pinned there or picked by DJ Sugar.
@@ -8707,6 +8821,45 @@ mod tests {
         for _ in 0..50 {
             crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, 2));
         }
+    }
+
+    #[test]
+    fn songs_put_on_a_deck_are_not_freed_on_the_audio_thread_while_the_loader_is_busy() {
+        // The loader, busy decoding, takes nothing back: the songs the deck lets go of wait for it, each the
+        // last hold on a hundred megabytes on a phone.
+        let (_, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 4.0));
+        run(&mut engine, 0.2);
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..(QUEUE * 2 + PARKED) / 4 {
+            for _ in 0..4 {
+                load(&mut input, 0, short_track(120.0, 4.0));
+            }
+            crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, 2));
+            assert_eq!(engine.take_split().freed, 0);
+        }
+        let back = std::iter::from_fn(|| input.returned.pop().ok()).count();
+        assert_eq!(back, QUEUE * 2, "the queue full, the rest kept");
+        engine.process(&mut buf, 2);
+        let back = std::iter::from_fn(|| input.returned.pop().ok()).count();
+        assert_eq!(back, PARKED, "handed back once there is room");
+    }
+
+    #[test]
+    fn the_engine_says_where_its_time_went_and_which_deck_got_other_audio() {
+        let (_, mut engine, mut input) = setup();
+        let mut buf = vec![0.0f32; 480 * 2];
+        engine.process(&mut buf, 2);
+        engine.take_split();
+        load(&mut input, 1, short_track(120.0, 4.0));
+        engine.process(&mut buf, 2);
+        let split = engine.take_split();
+        assert_eq!(split.swapped, 0b10);
+        assert!(split.total_ns >= split.commands_ns + split.decks_ns, "{split:?}");
+        assert!(split.total_ns > 0);
+        let reader = engine.take_ahead().expect("the helper's end");
+        assert!(engine.take_ahead().is_none(), "only one");
+        drop(reader);
     }
 
     #[test]

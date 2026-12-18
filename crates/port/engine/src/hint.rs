@@ -18,6 +18,20 @@ impl Hint {
     }
 }
 
+impl Hint {
+    /// Whether a session is open for the thread; `None` before it is first asked for, and always off a phone.
+    pub fn is_open(&self) -> Option<bool> {
+        #[cfg(target_os = "android")]
+        return match self.0 {
+            android::Hint::Unasked => None,
+            android::Hint::None => Some(false),
+            android::Hint::Session { .. } => Some(true),
+        };
+        #[cfg(not(target_os = "android"))]
+        None
+    }
+}
+
 impl std::fmt::Debug for Hint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Hint")
