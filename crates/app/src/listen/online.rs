@@ -355,6 +355,47 @@ pub struct Online {
     /// Each account list's rows from its last look this run, by page, the latest last: shown at once when the
     /// list is opened again. At most KEPT_LISTS lists of KEPT_ROWS rows.
     kept: Vec<(String, Vec<Hit>)>,
+    /// Whether the lists kept by the last launch have been read in.
+    kept_read: bool,
+}
+
+fn kept_file() -> Option<PathBuf> {
+    djsugar_engine::cache::cache_dir().map(|d| d.join("lists-kept.txt"))
+}
+
+/// The lists as kept on disk: a line `#<tab>page` opens each, then a line a row, its fields apart by tabs.
+fn kept_text(kept: &[(String, Vec<Hit>)]) -> String {
+    let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
+    let mut text = String::new();
+    for (key, rows) in kept {
+        text.push_str(&format!("#\t{}\n", clean(key)));
+        for h in rows {
+            let (id, title, artist, art) = (clean(&h.id), clean(&h.title), clean(&h.artist), clean(&h.art));
+            text.push_str(&format!("{id}\t{title}\t{artist}\t{}\t{art}\n", h.seconds));
+        }
+    }
+    text
+}
+
+fn kept_lists(text: &str) -> Vec<(String, Vec<Hit>)> {
+    let mut kept: Vec<(String, Vec<Hit>)> = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match (f.as_slice(), kept.last_mut()) {
+            (["#", key], _) => kept.push(((*key).to_owned(), Vec::new())),
+            ([id, title, artist, seconds, art], Some((_, rows))) if rows.len() < KEPT_ROWS => rows.push(Hit {
+                id: (*id).to_owned(),
+                title: (*title).to_owned(),
+                artist: (*artist).to_owned(),
+                seconds: seconds.parse().unwrap_or(0),
+                art: (*art).to_owned(),
+            }),
+            _ => {}
+        }
+    }
+    let over = kept.len().saturating_sub(KEPT_LISTS);
+    kept.drain(..over);
+    kept
 }
 
 /// How many account lists are kept from their last look, and how many rows of each (about 200 bytes a row:
@@ -402,6 +443,7 @@ impl Default for Online {
             waiting: 0,
             ask_net: !cfg!(test),
             kept: Vec::new(),
+            kept_read: false,
         }
     }
 }
@@ -544,6 +586,18 @@ impl Online {
                                 self.kept.remove(0);
                             }
                             self.kept.push((key.clone(), rows));
+                            if self.ask_net
+                                && let Some(f) = kept_file()
+                            {
+                                let text = kept_text(&self.kept);
+                                let _ = std::thread::Builder::new().name("keep".into()).spawn(move || {
+                                    if let Err(why) = std::fs::write(&f, text) {
+                                        crate::log::note(&format!(
+                                            "the lists were not kept for the next launch: {why}"
+                                        ));
+                                    }
+                                });
+                            }
                             // An unchanged list keeps the rows it shows: nothing moves and nothing is drawn anew.
                             let same = open.top.len() == got.top.len()
                                 && open.top.iter().zip(&got.top).all(|(a, b)| a.id == b.id);
@@ -751,6 +805,10 @@ impl Online {
         let mut page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
         let (key, asking) = (page.key(), page.asking.clone());
         let start = std::time::Instant::now();
+        if !std::mem::replace(&mut self.kept_read, true) && self.ask_net {
+            self.kept =
+                kept_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| kept_lists(&t));
+        }
         if let Some((_, rows)) = self.kept.iter().find(|k| k.0 == key) {
             (page.top, page.held) = (rows.clone(), true);
             let ms = start.elapsed().as_millis();
@@ -1301,6 +1359,23 @@ mod tests {
         settle(&mut online);
         let page = online.page().unwrap();
         assert_eq!((page.top.len(), page.top[0].id.as_str()), (4534, "1"), "the fresh rows are put in whole");
+    }
+
+    #[test]
+    fn the_kept_lists_read_back_as_written_and_stay_bounded() {
+        let row = |i: usize| Hit {
+            id: format!("v{i}"),
+            title: format!("A\tsong {i}"),
+            artist: "Its singer".into(),
+            seconds: 200,
+            art: "http://a/b".into(),
+        };
+        let kept: Vec<(String, Vec<Hit>)> =
+            (0..KEPT_LISTS + 2).map(|n| (format!("ryoutube:L{n}"), (0..50).map(row).collect())).collect();
+        let back = kept_lists(&kept_text(&kept));
+        assert_eq!(back.len(), KEPT_LISTS, "no more lists than the bound");
+        assert_eq!(back[0].0, "ryoutube:L2", "the oldest go first");
+        assert_eq!((back[0].1.len(), back[0].1[7].title.as_str(), back[0].1[7].seconds), (50, "A song 7", 200));
     }
 
     #[test]
