@@ -668,6 +668,8 @@ pub struct Hub {
     pub hits: Vec<Hit>,
     pub more: Option<String>,
     pub searching: bool,
+    /// Services that came to another account by a sign-in while signed in, for their kept lists to go.
+    pub switched: Vec<Service>,
     pub status: String,
     /// Downloads under way: video, deck, done 0..1.
     /// What the service suggests for the track of the Related tab, the track it was asked for, and whether the
@@ -783,6 +785,7 @@ impl Hub {
             hits: Vec::new(),
             more: None,
             searching: false,
+            switched: Vec::new(),
             status: String::new(),
             fetching: Vec::new(),
             suggested: Vec::new(),
@@ -1855,7 +1858,12 @@ impl Hub {
                     match r {
                         Ok(_) if signs != self.signs => {}
                         Ok(name) => {
-                            self.accounts[sv as usize] = Some(name);
+                            // A name not known before counts as another account: the lists are asked afresh.
+                            let had = self.accounts[sv as usize].replace(name.clone());
+                            if fresh && had.is_some_and(|h| h != name) {
+                                crate::log::note(&format!("{} signed in as another account", sv.name()));
+                                self.switched.push(sv);
+                            }
                             if fresh && sv == Service::YouTube {
                                 self.ask_channels();
                             }
@@ -2394,6 +2402,21 @@ mod tests {
             &mut |_| asked.get() < 2,
         );
         assert_eq!((asked.get(), got.map(|g| g.len())), (2, Some(200)), "no page is asked after the list is left");
+    }
+
+    #[test]
+    fn a_sign_in_as_another_account_is_told_once() {
+        let mut hub = Hub::new(std::env::temp_dir().join("djsugar-no-cache"));
+        hub.accounts[Service::Instagram as usize] = Some("ann".into());
+        hub.signing = Some(Service::Instagram);
+        hub.tx.send(Reply::Account(Service::Instagram, Ok("bob".into()), hub.signs)).unwrap();
+        hub.poll();
+        assert_eq!(hub.switched, [Service::Instagram]);
+        hub.switched.clear();
+        hub.signing = Some(Service::Instagram);
+        hub.tx.send(Reply::Account(Service::Instagram, Ok("bob".into()), hub.signs)).unwrap();
+        hub.poll();
+        assert!(hub.switched.is_empty(), "the same account keeps its lists");
     }
 
     #[test]

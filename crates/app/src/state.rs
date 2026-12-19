@@ -2418,7 +2418,11 @@ impl State {
             self.last_msgs[n] = msg;
         }
         laps.lap("alerts and status");
-        for (path, title, artist, deck, service) in self.hub.poll() {
+        let ready = self.hub.poll();
+        for sv in std::mem::take(&mut self.hub.switched) {
+            self.listen.online.signed_out(sv);
+        }
+        for (path, title, artist, deck, service) in ready {
             let key = path.to_string_lossy().into_owned();
             if !self.streamed.iter().any(|t| t.0 == key) {
                 self.streamed.push((key, vec![title.clone(), artist.clone(), service.to_string()]));
