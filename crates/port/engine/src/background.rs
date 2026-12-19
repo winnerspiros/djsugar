@@ -532,6 +532,11 @@ pub fn set_away(away: bool) {
     AWAY.1.notify_all();
 }
 
+/// Whether the app is off the screen now.
+pub fn away() -> bool {
+    AWAY.0.lock().unwrap_or_else(PoisonError::into_inner).0
+}
+
 /// How many times the app has gone off the screen: a piece the NPU refused while this changed is tried again.
 pub fn times_away() -> u32 {
     AWAY.0.lock().unwrap_or_else(PoisonError::into_inner).1

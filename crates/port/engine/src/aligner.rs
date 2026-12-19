@@ -220,6 +220,21 @@ type Ask = (Vec<f32>, Vec<String>, std::sync::mpsc::Sender<Result<Vec<(f64, f64)
 
 /// How long the loaded aligner waits for the next song before letting its memory go.
 const KEPT: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long it waits once the app is off the screen: its gigabyte and more is what the phone ends the app for.
+const KEPT_AWAY: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often the idle aligner looks whether to let go.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Why the aligner, idle `idle`, lets its memory go now, or None to keep it.
+fn let_go(idle: std::time::Duration, away: bool) -> Option<&'static str> {
+    if idle >= KEPT {
+        Some("no song came for it")
+    } else if away && idle >= KEPT_AWAY {
+        Some("the app went to the background")
+    } else {
+        None
+    }
+}
 
 /// The aligner's own thread, which loads the model once and keeps it between songs: loading takes seconds, and
 /// the model can't move between threads. Started on first use, gone after [`KEPT`] idle.
@@ -312,16 +327,23 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
         }
         crate::note(&format!("aligner: loaded on {on} in {} ms, kept for the next song", began.elapsed().as_millis()));
         drop(busy);
+        let mut idle = std::time::Instant::now();
         loop {
-            let ask = match asks.recv_timeout(KEPT) {
+            let ask = match asks.recv_timeout(LOOK) {
                 Ok(ask) => ask,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let why = let_go(idle.elapsed(), crate::background::away());
+                    let Some(why) = why else { continue };
                     // Gone from the slot before the last look, so nothing is asked of a thread that has left.
                     let mut slot = ear();
                     match asks.try_recv() {
                         Ok(ask) => ask,
                         Err(_) => {
                             *slot = None;
+                            crate::note(&format!(
+                                "aligner: its memory let go after {} s idle, {why}",
+                                idle.elapsed().as_secs()
+                            ));
                             return;
                         }
                     }
@@ -338,6 +360,7 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
                 Err(e) => Err(e.clone()),
             };
             let _ = answer.send(placed);
+            idle = std::time::Instant::now();
             if loaded.is_err() {
                 *ear() = None;
                 return;
@@ -415,6 +438,15 @@ impl Sung {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_idle_aligner_lets_its_memory_go_soon_once_the_app_is_away() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(let_go(s(60), false), None, "kept for the next song while on screen");
+        assert_eq!(let_go(s(5), true), None, "a glance at another app keeps it");
+        assert_eq!(let_go(s(10), true), Some("the app went to the background"));
+        assert_eq!(let_go(s(300), false), Some("no song came for it"));
+    }
 
     #[test]
     fn reads_the_free_memory() {
