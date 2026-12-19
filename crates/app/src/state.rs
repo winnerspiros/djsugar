@@ -272,6 +272,10 @@ pub enum Target {
     FindBack,
     FindGrow,
     FindEdge,
+    /// The divider under band `.1` of the DJ view in view shape `.0`.
+    Pane(u8, u8),
+    /// The sidebar's inner edge.
+    ListsEdge,
     FindReset,
     HubClear,
     Lyrics,
@@ -1451,6 +1455,14 @@ pub struct State {
     /// The browser's lists column: which tab shows, whether it is hidden, and whether the filter chips show.
     pub lists_tab: u8,
     pub lists_hidden: bool,
+    /// The sidebar's width as last dragged, and what the last frame left it room for: the most and the start-out.
+    pub lists_width: Option<f32>,
+    pub lists_room: (f32, f32),
+    /// The DJ view's split kept per view shape as shares of the room, none where it starts out; what the last frame
+    /// laid out for each shape; and the divider held with the heights and the height it was taken at.
+    pub splits: [Option<[f32; 3]>; crate::sugar::panes::SHAPES],
+    pub pane_rooms: [crate::sugar::panes::Room; crate::sugar::panes::SHAPES],
+    pub pane_grab: Option<([f32; 3], f32)>,
     pub filter_bar: bool,
     /// The words are typed in the list's own search, so the top bar's box stays shut.
     pub list_typing: bool,
@@ -1684,6 +1696,7 @@ fn peaks(t: &Track, bins: usize, per: usize) -> Box<[u8]> {
 
 impl State {
     pub fn new(control: Option<Control>, read: Reader, status: Option<String>, out_rate: u32) -> Self {
+        let panes_kept = crate::store::load_panes().map(|t| crate::sugar::panes::read(&t)).unwrap_or_default();
         let fx = std::array::from_fn(|d| control.as_ref().map_or(([(0, false, 0.5); 3], 1.0), |c| c.fx(d)));
         let mut pads = [[0; 8 * BANKS]; 2];
         for (i, p) in pads.iter_mut().flatten().enumerate() {
@@ -1853,6 +1866,11 @@ impl State {
             beat_menu: false,
             lists_tab: 0,
             lists_hidden: false,
+            lists_width: panes_kept.1,
+            lists_room: (crate::sugar::panes::LISTS_MOST, 0.0),
+            splits: panes_kept.0,
+            pane_rooms: Default::default(),
+            pane_grab: None,
             filter_bar: false,
             list_typing: false,
             fx_edit: None,
@@ -5868,8 +5886,29 @@ impl State {
                 self.station.iso[k] = 0.0;
                 self.send(Command::Station(Set::Isolate(self.station.iso)));
             }
+            Target::Pane(shape, _) => {
+                self.splits[usize::from(shape)] = None;
+                self.keep_panes();
+            }
+            Target::ListsEdge => {
+                self.lists_width = None;
+                self.lists_hidden = false;
+                self.keep_panes();
+            }
             _ => {}
         }
+    }
+
+    /// Keeps the DJ view's split and the sidebar's width for the next run.
+    pub fn keep_panes(&self) {
+        crate::store::save_panes(&crate::sugar::panes::written(&self.splits, self.lists_width));
+    }
+
+    /// The heights the DJ view's bands have in view shape `shape` now.
+    pub fn pane_heights(&self, shape: usize) -> [f32; 3] {
+        let h = crate::sugar::panes::heights(&self.pane_rooms[shape], self.splits[shape]);
+        // The waveforms put away from the bar of the wide view give their room to the decks.
+        if shape == 0 && !self.show_waves { [0.0, h[0] + h[1], h[2]] } else { h }
     }
 
     /// Lets go of every finger and the mouse, as when the window loses focus.
@@ -5894,6 +5933,17 @@ impl State {
         }
         // Asked to clear the history, anything else touched lets it be.
         self.clear_ask &= t == Target::HistoryClear;
+        // A divider held is dragged from the heights it had as it was taken, so letting the finger wander and
+        // come back puts it back.
+        if let Target::Pane(shape, _) = t {
+            self.pane_grab = Some((self.pane_heights(usize::from(shape)), y));
+            return;
+        }
+        if t == Target::ListsEdge {
+            let w = if self.lists_hidden { 0.0 } else { self.lists_width.unwrap_or(self.lists_room.1) };
+            self.pane_grab = Some(([w, 0.0, 0.0], x));
+            return;
+        }
         match t {
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
@@ -6989,6 +7039,9 @@ impl State {
             }
             Some(Target::FindList) => self.find.scroll.release(),
             Some(Target::FindEdge) if std::mem::take(&mut self.find.resizing) => self.find.keep(),
+            Some(Target::Pane(..) | Target::ListsEdge) if self.pane_grab.take().is_some() && d.moved => {
+                self.keep_panes()
+            }
             _ => {}
         }
         let aside = matches!(d.target, Some(Target::SideRow(_)));
@@ -7478,6 +7531,21 @@ impl State {
             Target::FindEdge => {
                 let room = self.find.room;
                 self.find.resize(delta.1, room);
+            }
+            Target::Pane(shape, i) => {
+                let Some((start, from)) = self.pane_grab else { return };
+                let shape = usize::from(shape);
+                let h = crate::sugar::panes::drag(&self.pane_rooms[shape], start, usize::from(i), y - from);
+                self.splits[shape] = Some(crate::sugar::panes::shares(h));
+                // Pulled open from the top, the waveforms are shown again.
+                self.show_waves |= shape == 0 && h[0] > 0.0;
+            }
+            Target::ListsEdge => {
+                let Some((start, from)) = self.pane_grab else { return };
+                let (most, default) = self.lists_room;
+                let w = crate::sugar::panes::lists_drag(start[0] + x - from, most, default);
+                self.lists_hidden = w == 0.0;
+                self.lists_width = Some(w);
             }
             Target::RelatedRow(_) | Target::SuggestRow(_) => self.related_scroll_by(-delta.1),
             Target::Lyrics => self.lyrics_pull -= delta.1,
@@ -10044,6 +10112,215 @@ mod tests {
         s.tick();
         p.begin(1.0);
         crate::sugar::paint(p, s, 1920.0, 1080.0);
+    }
+
+    /// The middle of where `t` answers in the last frame.
+    fn spot(s: &super::State, t: super::Target) -> (f32, f32) {
+        let r = s.hits.iter().rev().find(|h| h.target == t).expect("laid out").rect;
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    fn dj_at(w: f32, h: f32) -> (super::State, sugar_ui::Painter) {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Dj;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        s.tick();
+        p.begin(1.0);
+        crate::sugar::paint(&mut p, &mut s, w, h);
+        (s, p)
+    }
+
+    fn frame(s: &mut super::State, p: &mut sugar_ui::Painter, w: f32, h: f32) {
+        p.begin(1.0);
+        crate::sugar::paint(p, s, w, h);
+    }
+
+    #[test]
+    fn a_divider_dragged_gives_one_band_what_the_other_loses_and_is_kept() {
+        use super::*;
+        let (mut s, mut p) = dj_at(1920.0, 1080.0);
+        let before = s.pane_heights(0);
+        let (x, y) = spot(&s, Target::Pane(0, 1));
+        s.pointer_down(1, x, y);
+        for k in 1..=10 {
+            s.pointer_move(1, x, y - 12.0 * k as f32);
+            frame(&mut s, &mut p, 1920.0, 1080.0);
+        }
+        s.pointer_up(1, y - 120.0);
+        let after = s.pane_heights(0);
+        assert_eq!(before[1] - after[1], 120.0, "{before:?} {after:?}");
+        assert_eq!(after[2] - before[2], 120.0);
+        assert_eq!(after[0], before[0]);
+        let kept = crate::sugar::panes::written(&s.splits, s.lists_width);
+        let (splits, _) = crate::sugar::panes::read(&kept);
+        assert_eq!(crate::sugar::panes::heights(&s.pane_rooms[0], splits[0]), after, "read back as it was");
+    }
+
+    #[test]
+    fn a_band_dragged_shut_takes_no_layout_and_comes_back_from_its_handle() {
+        use super::*;
+        let (mut s, mut p) = dj_at(1920.0, 1080.0);
+        assert!(s.hits.iter().any(|h| h.target == Target::Play(0)));
+        let (x, y) = spot(&s, Target::Pane(0, 1));
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x, 0.0);
+        s.pointer_up(1, 0.0);
+        s.last_press = None;
+        frame(&mut s, &mut p, 1920.0, 1080.0);
+        let h = s.pane_heights(0);
+        assert_eq!((h[0], h[1]), (0.0, 0.0), "pushed to the top, the decks and the waveforms are gone: {h:?}");
+        assert!(!s.hits.iter().any(|h| matches!(h.target, Target::Play(_) | Target::Overview(_))), "nothing laid out");
+        // Both handles sit at the top: the lower one brings the decks back.
+        let (x, y) = spot(&s, Target::Pane(0, 1));
+        s.pointer_down(2, x, y);
+        s.pointer_move(2, x, y + 300.0);
+        s.pointer_up(2, y + 300.0);
+        frame(&mut s, &mut p, 1920.0, 1080.0);
+        assert_eq!(s.pane_heights(0)[1], 300.0);
+        assert!(s.hits.iter().any(|h| h.target == Target::Play(0)), "the decks are back");
+    }
+
+    #[test]
+    fn a_double_click_on_a_divider_puts_the_split_back() {
+        use super::*;
+        let (mut s, mut p) = dj_at(1280.0, 720.0);
+        let start = s.pane_heights(0);
+        let (x, y) = spot(&s, Target::Pane(0, 0));
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x, y + 60.0);
+        s.pointer_up(1, y + 60.0);
+        s.last_press = None;
+        frame(&mut s, &mut p, 1280.0, 720.0);
+        assert_ne!(s.pane_heights(0), start);
+        let (x, y) = spot(&s, Target::Pane(0, 0));
+        for _ in 0..2 {
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+        }
+        assert_eq!(s.splits[0], None);
+        assert_eq!(s.pane_heights(0), start);
+    }
+
+    #[test]
+    fn the_sidebar_edge_drags_shuts_and_resets() {
+        use super::*;
+        let (mut s, mut p) = dj_at(1920.0, 1080.0);
+        let (x, y) = spot(&s, Target::ListsEdge);
+        let start = s.lists_room.1;
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x + 100.0, y);
+        s.pointer_up(1, y);
+        assert_eq!(s.lists_width, Some(start + 100.0));
+        s.last_press = None;
+        frame(&mut s, &mut p, 1920.0, 1080.0);
+        let (x, y) = spot(&s, Target::ListsEdge);
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x - 5000.0, y);
+        s.pointer_up(1, y);
+        assert!(s.lists_hidden, "dragged past its least the sidebar shuts");
+        s.last_press = None;
+        frame(&mut s, &mut p, 1920.0, 1080.0);
+        let (x, y) = spot(&s, Target::ListsEdge);
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x + 5000.0, y);
+        s.pointer_up(1, y);
+        assert_eq!(s.lists_width, Some(s.lists_room.0), "and opens to its most");
+        s.last_press = None;
+        frame(&mut s, &mut p, 1920.0, 1080.0);
+        let (x, y) = spot(&s, Target::ListsEdge);
+        for _ in 0..2 {
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+        }
+        assert_eq!((s.lists_width, s.lists_hidden), (None, false));
+    }
+
+    #[test]
+    fn the_bands_tile_the_view_at_every_size_with_any_band_gone() {
+        use super::*;
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (2560.0, 1440.0), (1080.0, 2316.0), (800.0, 600.0)] {
+            let (mut s, mut p) = dj_at(w, h);
+            let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
+            for mask in 0..8u8 {
+                let mut sh = [0.25, 0.35, 0.4];
+                for (n, v) in sh.iter_mut().enumerate() {
+                    if mask & (1 << n) != 0 {
+                        *v = 0.0;
+                    }
+                }
+                s.splits[shape] = (mask != 7).then_some(sh);
+                frame(&mut s, &mut p, w, h);
+                let hs = s.pane_heights(shape);
+                assert!((hs.iter().sum::<f32>() - s.pane_rooms[shape].total).abs() < 0.01, "{w}x{h} {mask} {hs:?}");
+                let strips: Vec<_> = s.hits.iter().filter(|h| matches!(h.target, Target::Pane(..))).collect();
+                assert_eq!(strips.len(), 2, "both dividers answer at {w}x{h} with mask {mask}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_dragging_costs_what_a_still_one_does() {
+        use super::*;
+        let (mut s, mut p) = dj_at(1920.0, 1080.0);
+        frame(&mut s, &mut p, 1920.0, 1080.0);
+        let still = (p.quads().len(), p.glyphs().len(), s.hits.len());
+        let (x, y) = spot(&s, Target::Pane(0, 1));
+        s.pointer_down(1, x, y);
+        let mut most = still;
+        for k in 1..=20 {
+            s.pointer_move(1, x, y + k as f32);
+            frame(&mut s, &mut p, 1920.0, 1080.0);
+            let now = (p.quads().len(), p.glyphs().len(), s.hits.len());
+            most = (most.0.max(now.0), most.1.max(now.1), most.2.max(now.2));
+        }
+        s.pointer_up(1, y + 20.0);
+        println!("still (quads, glyphs, hits) {still:?}, most while dragging {most:?}");
+        assert!(most.0 <= still.0 + 8 && most.1 <= still.1 + 8, "{still:?} against {most:?}");
+    }
+
+    /// Draws the DJ view at a few splits on the software GPU, as PPM pictures in `shots/` for a person to look at.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_dj_views_splits() {
+        use super::*;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = [
+            ("default", None, None, (1920.0, 1080.0, 1.0)),
+            ("library-tall", Some([0.1, 0.22, 0.68]), None, (1920.0, 1080.0, 1.0)),
+            ("waves-gone", Some([0.0, 0.4, 0.6]), None, (1920.0, 1080.0, 1.0)),
+            ("decks-only", Some([0.0, 1.0, 0.0]), None, (1920.0, 1080.0, 1.0)),
+            ("decks-slim", Some([0.25, 0.13, 0.62]), None, (1920.0, 1080.0, 1.0)),
+            ("sidebar-wide", None, Some(480.0), (1920.0, 1080.0, 1.0)),
+            ("sidebar-narrow", None, Some(150.0), (1920.0, 1080.0, 1.0)),
+            ("phone-upright", None, None, (1080.0, 2316.0, 2.6)),
+        ];
+        for (name, split, lists, (w, h, scale)) in cases {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Dj;
+            s.lists_width = lists;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            for _ in 0..3 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
+                s.splits[shape] = split;
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+        }
     }
 
     fn keys(list: &[(String, Vec<String>)]) -> String {

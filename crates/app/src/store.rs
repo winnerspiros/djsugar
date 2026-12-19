@@ -368,6 +368,18 @@ pub fn load_find_size() -> Option<String> {
     std::fs::read_to_string(dir()?.join("search-box.txt")).ok()
 }
 
+/// The DJ view's split and the sidebar's width as the DJ left them.
+pub fn save_panes(text: &str) {
+    if let Some(d) = dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("panes.txt"), text);
+    }
+}
+
+pub fn load_panes() -> Option<String> {
+    std::fs::read_to_string(dir()?.join("panes.txt")).ok()
+}
+
 /// Tracks got from the streaming services, each a file with its title, artist and service.
 pub fn save_streamed(tracks: &[(String, Vec<String>)]) {
     save_lists("streamed.tsv", tracks);
