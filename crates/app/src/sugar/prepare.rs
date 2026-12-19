@@ -1475,16 +1475,17 @@ impl Prepare {
     fn suggestions(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let g = self.gap.unwrap_or(0);
         p.text(r.x, r.y + 16.0, HEAD, &format!("For place {}", g + 1));
-        p.text_in(
-            r.x,
-            r.y + 34.0,
-            r.w - 70.0,
-            SOFT,
-            "Ranked by chemistry with the songs either side. Search above for any other.",
-        );
+        // The line is cut into its two sentences when it does not fit beside the close button.
+        let says = ["Ranked by chemistry with the songs either side.", "Search above for any other."];
+        let one = says.join(" ");
+        let lines: Vec<&str> = if p.text_width(SOFT, &one) <= r.w - 70.0 { vec![&one] } else { says.to_vec() };
+        for (k, l) in lines.iter().enumerate() {
+            p.text_in(r.x, r.y + 34.0 + 16.0 * k as f32, r.w - 70.0, SOFT, l);
+        }
+        let down = 16.0 * (lines.len() - 1) as f32;
         let bh = if r.w < WIDE { 44.0 } else { 30.0 };
-        chips(p, s, r.x, r.y + 44.0, bh, &[("BRIDGE HERE", false, Prep::Bridge)]);
-        let top = r.y + 52.0 + bh;
+        chips(p, s, r.x, r.y + 44.0 + down, bh, &[("BRIDGE HERE", false, Prep::Bridge)]);
+        let top = r.y + 52.0 + bh + down;
         let rh = if r.w < 600.0 { 60.0 } else { 52.0 };
         if self.offers.is_empty() {
             return empty(p, Rect::new(r.x, top, r.w, 120.0), "Nothing to offer yet", "Suggestions need mapped songs.");
