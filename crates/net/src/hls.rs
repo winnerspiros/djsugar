@@ -204,6 +204,12 @@ pub struct Pieces {
 }
 
 impl Pieces {
+    /// Every H.264 size the playlist offered, the one taken first, as `1280x720 of 1280x720 1920x1080 640x360`.
+    pub fn offered(&self) -> String {
+        let rest = self.rest.iter().map(|r| format!(" {}x{}", r.1, r.2)).collect::<String>();
+        format!("{}x{} of {}x{}{rest}", self.width, self.height, self.width, self.height)
+    }
+
     /// The bytes of piece `n`.
     pub fn read(&self, n: usize) -> Result<Vec<u8>> {
         let headers: Vec<(&str, &str)> = self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();

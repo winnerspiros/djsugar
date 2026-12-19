@@ -1355,9 +1355,10 @@ impl YouTube {
             match crate::hls::picture_at(&list.url, &plain, lines).and_then(|p| p.opens().map(|()| p)) {
                 Ok(p) => {
                     crate::note(&format!(
-                        "youtube {video}: picture {} lines, streamed in {} pieces",
+                        "youtube {video}: picture {} lines, streamed in {} pieces; {lines} wanted, took {} H.264 offered",
                         p.height,
-                        p.links.len()
+                        p.links.len(),
+                        p.offered()
                     ));
                     let until = list_expires(&list.url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
                     let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until };
@@ -1434,10 +1435,11 @@ impl YouTube {
             Ok(p) => {
                 crate::note(&format!(
                     "youtube {video}: picture {} lines, streamed in {} pieces, from the playlist kept from before \
-                     in {} ms, no client asked",
+                     in {} ms, no client asked; {lines} wanted, took {} H.264 offered",
                     p.height,
                     p.links.len(),
-                    at.elapsed().as_millis()
+                    at.elapsed().as_millis(),
+                    p.offered()
                 ));
                 Some(p)
             }
