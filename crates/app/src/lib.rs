@@ -237,11 +237,11 @@ impl Ui {
         self.state.tick();
         let ticked = std::time::Instant::now();
         self.fit();
-        self.painter.begin(self.scale);
         // The player keeps its own colours; the DJ's screens go black behind their panels.
         self.painter.oled =
             self.state.settings.on(crate::settings::Opt::Oled) && self.state.view != crate::state::View::Lib;
-        sugar::paint(&mut self.painter, &mut self.state, self.size.0, self.size.1);
+        let (state, (w, h)) = (&mut self.state, self.size);
+        self.painter.frame(self.scale, |p| sugar::paint(p, state, w, h));
         let painted = std::time::Instant::now();
         renderer.timed(log::on());
         // The music's pictures cost the GPU most of a frame on a hot phone: drawn smaller there, a quarter or a ninth

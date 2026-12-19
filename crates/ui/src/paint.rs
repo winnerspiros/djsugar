@@ -206,6 +206,18 @@ impl Painter {
         self.pictures.tick();
         self.scale = scale;
         self.ground = 0;
+        self.fonts.wiped = false;
+    }
+
+    /// Paints a frame with `draw`, again when the glyph atlas filled and was emptied partway: letters placed
+    /// before that point at wiped space, and on a still screen they would stay wrong until something moved.
+    pub fn frame(&mut self, scale: f32, mut draw: impl FnMut(&mut Self)) {
+        self.begin(scale);
+        draw(self);
+        if self.fonts.wiped {
+            self.begin(scale);
+            draw(self);
+        }
     }
 
     /// The colour under everything: the screen is cleared to it, which costs a phone's GPU nothing, where a
@@ -679,6 +691,51 @@ mod tests {
         assert_ne!(a, frame(&mut p, 11.0));
         frame(&mut p, 10.0);
         assert_ne!(a, p.fingerprint(1), "the ground colour counts");
+    }
+
+    #[test]
+    fn letters_drawn_before_the_atlas_fills_keep_their_own_place() {
+        let style = |px: f32| Style { px, weight: Weight::Regular, colour: 0xffff_ffff };
+        let line = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        // Many sizes, as lines in other scripts at every size of the app would ask for.
+        let sizes = |from: f32, n: usize| (0..n).map(move |i| from + i as f32);
+        let draw = |p: &mut Painter, from: f32, n: usize| {
+            for px in sizes(from, n) {
+                p.text(0.0, px, style(px), line);
+            }
+        };
+        // Each glyph's place must hold ink, and no other glyph's: wiped space is blank, reused space is shared.
+        let wrong = |p: &Painter| {
+            let mut uv: Vec<[u16; 4]> = p.glyphs().iter().map(|g| g.uv).collect();
+            uv.sort_unstable();
+            uv.dedup();
+            let ink = |u: &[u16; 4]| {
+                let row = |y: usize| &p.fonts.pixels[y * ATLAS + usize::from(u[0])..][..usize::from(u[2])];
+                (usize::from(u[1])..usize::from(u[1] + u[3])).any(|y| row(y).iter().any(|&a| a > 0))
+            };
+            let meet = |a: &[u16; 4], b: &[u16; 4]| {
+                a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+            };
+            uv.iter().enumerate().any(|(i, a)| !ink(a) || uv[i + 1..].iter().any(|b| meet(a, b)))
+        };
+        let fresh = || Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        // The first frame fills more than half the atlas; the next, as big, fills it partway through.
+        let mut p = fresh();
+        p.begin(1.0);
+        let mut n = 0;
+        while p.fonts.rows_used() < ATLAS * 6 / 10 {
+            n += 1;
+            p.text(0.0, 30.0 + n as f32, style(30.0 + n as f32), line);
+        }
+        p.begin(1.0);
+        draw(&mut p, 30.25, n);
+        assert!(p.fonts.wiped, "the second frame fills the atlas");
+        assert!(wrong(&p), "a frame painted once points at wiped space");
+        let mut p = fresh();
+        p.frame(1.0, |p| draw(p, 31.0, n));
+        p.frame(1.0, |p| draw(p, 30.25, n));
+        assert!(!wrong(&p), "every glyph drawn has its own place in the atlas");
+        assert_eq!(p.glyphs().len(), n * line.len());
     }
 
     #[test]
