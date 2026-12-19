@@ -1788,10 +1788,11 @@ mod tests {
         found(&mut search);
         let mut history = player();
         songs(&mut history, 120);
-        for n in 0..120u64 {
+        // Oldest first, as plays are kept, and at set times: the rows read the same whenever the test runs.
+        for n in (0..120u64).rev() {
             let key = format!("/m/{n}.mp3");
             let play = crate::plays::Play {
-                at: crate::plays::now() - n * 600,
+                at: 1_797_508_800 - n * 600,
                 decks: false,
                 key,
                 title: format!("Song {n}"),

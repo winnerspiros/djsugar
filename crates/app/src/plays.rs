@@ -157,8 +157,9 @@ pub fn days(all: &[Play], keep: impl Fn(&Play) -> bool, now: u64, offset: i64) -
         let Some(d) = out.last_mut() else { continue };
         let apart = last.filter(|l| l.0 == day).is_none_or(|l| l.1.saturating_sub(p.at) > SITTING_GAP);
         match d.sittings.last_mut() {
+            // A play stamped earlier than the one before it (the clock was set back) still lies inside its sitting.
             Some(s) if !apart => {
-                s.from = p.at;
+                (s.from, s.to) = (s.from.min(p.at), s.to.max(p.at));
                 s.plays.push(n);
             }
             _ => d.sittings.push(Sitting { from: p.at, to: p.at, plays: vec![n] }),
@@ -293,6 +294,9 @@ mod tests {
         assert_eq!(names, ["Today", "Yesterday", "Saturday 7 November"]);
         assert_eq!(days[0].sittings.iter().map(|s| s.plays.clone()).collect::<Vec<_>>(), [vec![5, 4], vec![3, 2]]);
         assert_eq!((days[0].sittings[1].from, days[0].sittings[1].to), (now - 3 * hour, now - 3 * hour + 240));
+        let back = [play(now - 300, "d"), play(now - 600, "c")];
+        let set_back = &super::days(&back, |_| true, now, 0)[0].sittings[0];
+        assert_eq!((set_back.from, set_back.to), (now - 600, now - 300), "a clock set back between two plays");
         let only_a = super::days(&all, |p| p.key == "a", now, 0);
         assert_eq!(only_a.len(), 1);
         assert_eq!(super::days(&all, |_| true, now, 13 * 3600)[0].name, "Today");
