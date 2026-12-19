@@ -2026,6 +2026,34 @@ mod tests {
     }
 
     #[test]
+    fn two_fingers_spread_on_the_timeline_zoom_it() {
+        let (mut s, mut p) = state();
+        let mut m = Mix::new("z", 120.0);
+        m.lanes.push(crate::prepare::mix::Lane { name: "a".into(), gain_db: 0.0, mute: false, clips: Vec::new() });
+        let i = s.prepare.mix.mixes.add(m);
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        frame(&mut s, &mut p);
+        let tl = s.prepare.mix.timeline;
+        let (cx, cy) = (tl.x + tl.w / 2.0, tl.y + tl.h / 2.0);
+        let z0 = s.prepare.mix.zoom;
+        s.pointer_down(1, cx - 50.0, cy);
+        s.pointer_move(1, cx - 60.0, cy);
+        s.pointer_down(2, cx + 50.0, cy);
+        for k in 1..=10 {
+            let k = k as f32 * 5.0;
+            s.pointer_move(1, cx - 60.0 - k, cy);
+            s.pointer_move(2, cx + 50.0 + k, cy);
+        }
+        let z1 = s.prepare.mix.zoom;
+        // The pinch starts at the first move of two fingers, a gap of 115, and ends at 210.
+        assert!((z1 / z0 - 210.0 / 115.0).abs() < 0.01, "the zoom follows the gap: {z0} to {z1}");
+        s.pointer_up(2, cy);
+        s.pointer_up(1, cy);
+        assert!(s.prepare.mix.pinch.is_none(), "the pinch ends with the fingers");
+    }
+
+    #[test]
     fn a_seconds_clip_trims_at_the_mix_tempo_there() {
         let m = Mix::new("t", 60.0);
         let (a, b, at) = trim_seconds(&m, 2.0, 10.0, 50.0, 1.0, true);
