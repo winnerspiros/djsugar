@@ -373,6 +373,12 @@ pub const QUEUE_ROW: f32 = 58.0;
 const HEARD: usize = 120;
 
 impl Player {
+    /// What eases goes by steps a test hands in, so its frames do not wait on the clock.
+    #[cfg(test)]
+    pub fn stepped(&mut self, dt: f32) {
+        self.springs.step = Some(dt);
+    }
+
     /// A song heard, by its key: remembered, the oldest forgotten past HEARD of them so a long session stays small.
     pub fn heard_one(&mut self, key: String) {
         self.heard.push(key);

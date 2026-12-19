@@ -4186,8 +4186,9 @@ mod notice_tests {
                 continue;
             };
             s.pointer_down(7, strip.x + strip.w * 0.5, strip.y + strip.h * 0.5);
+            // The press eases by steps the test hands in: by the clock a slow machine held it long enough to count.
+            s.listen.stepped(1.0 / 120.0);
             for _ in 0..30 {
-                std::thread::sleep(std::time::Duration::from_millis(8));
                 frame(&mut p, &mut s);
                 let held = notice_floor(&s, lw, lh);
                 assert!((held - rest).abs() < 0.01, "{name}: the notice moved from {rest} to {held} under a finger");
