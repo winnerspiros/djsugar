@@ -55,6 +55,29 @@ pub struct Point {
     pub shape: Shape,
 }
 
+/// Puts a point on a line at the beat nearest `bar` (a point already there takes the new value); its index.
+pub fn put_point(points: &mut Vec<Point>, bar: f64, value: f32) -> usize {
+    let bar = snap(bar.max(0.0));
+    if let Some(k) = points.iter().position(|p| (p.bar - bar).abs() < 1e-9) {
+        points[k].value = value;
+        return k;
+    }
+    let k = points.partition_point(|p| p.bar < bar);
+    points.insert(k, Point { bar, value, shape: Shape::Line });
+    k
+}
+
+/// Moves a line's point `k` to the beat nearest `bar` and to `value`, keeping its shape; its new index.
+pub fn move_point(points: &mut Vec<Point>, k: usize, bar: f64, value: f32) -> Option<usize> {
+    if k >= points.len() {
+        return None;
+    }
+    let shape = points.remove(k).shape;
+    let n = put_point(points, bar, value);
+    points[n].shape = shape;
+    Some(n)
+}
+
 /// The value of a line of points at `bar`: `none` without points, the first value before them, the last after.
 pub fn value_at(points: &[Point], bar: f64, none: f32) -> f32 {
     let Some(first) = points.first() else { return none };

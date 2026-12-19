@@ -110,6 +110,35 @@ pub enum Mx {
     Cancel,
     SaveCopy,
     CloseMenu,
+    /// A list row's menu: rename (0), duplicate (1) or delete (2) that mix.
+    RowDo(u16, u8),
+    /// A line of points to tap a point onto: an effect clip's amount (lane, clip), or the tempo (TEMPO, TEMPO).
+    Curve(u16, u16),
+    /// A point of such a line: dragged it moves, held it goes.
+    Pt(u16, u16, u16),
+}
+
+/// The lane and clip numbers that name the mix's tempo line in `Mx::Curve` and `Mx::Pt`.
+pub const TEMPO: u16 = u16::MAX;
+
+/// Where a line of points was drawn: its box, the values at its bottom and top, and the mix bar of its start.
+#[derive(Clone, Copy, Debug)]
+struct Curve {
+    l: u16,
+    c: u16,
+    r: Rect,
+    lo: f32,
+    hi: f32,
+    bar0: f64,
+}
+
+impl Curve {
+    /// The line's bar and value under a point of the screen.
+    fn at(&self, pos: (f32, f32), pan: f64, zoom: f32, left: f32) -> (f64, f32) {
+        let bar = pan + f64::from((pos.0 - left) / zoom) - self.bar0;
+        let k = (1.0 - (pos.1 - self.r.y) / self.r.h.max(1.0)).clamp(0.0, 1.0);
+        (bar, self.lo + (self.hi - self.lo) * k)
+    }
 }
 
 /// An edit of the clip chosen.
@@ -204,6 +233,12 @@ pub struct Mixer {
     heard: Option<(Instant, f64, usize)>,
     sheet: Option<Sheet>,
     menu: Option<(At, (f32, f32))>,
+    /// A list row held, or right clicked: its menu, and where.
+    row_menu: Option<(usize, (f32, f32))>,
+    /// The lines of points drawn last frame, to tap and drag on.
+    curves: Vec<Curve>,
+    /// A point held by a finger: its line, its index, where it is now.
+    point: Option<(u16, u16, u16, f64, f32)>,
     panel: bool,
     grab: Option<Grab>,
     pinch: Option<(f32, f32)>,
@@ -249,6 +284,9 @@ impl Default for Mixer {
             heard: None,
             sheet: None,
             menu: None,
+            row_menu: None,
+            curves: Vec::new(),
+            point: None,
             panel: false,
             grab: None,
             pinch: None,
@@ -308,6 +346,32 @@ fn trim_seconds(m: &Mix, at: f64, a: f64, b: f64, bars: f64, start: bool) -> (f6
         let end = m.bar_at(t1);
         let sec = m.seconds((end + bars).max(0.0)) - t1;
         (a, (b + sec).max(a + 1.0), at)
+    }
+}
+
+/// Draws a line's points as dots a finger can take, each 24 points at least, the held one where the finger is.
+fn points(
+    p: &mut Painter,
+    s: &mut State,
+    cv: &Curve,
+    line: &[Point],
+    held: Option<(u16, u16, u16, f64, f32)>,
+    bx: &dyn Fn(f64) -> f32,
+    span: (f32, f32),
+) {
+    let y_of = |v: f32| cv.r.y + cv.r.h * (1.0 - (v - cv.lo) / (cv.hi - cv.lo).max(1e-6));
+    for (k, pt) in line.iter().enumerate() {
+        let (bar, v) = match held {
+            Some((l, c, n, bar, v)) if l == cv.l && c == cv.c && usize::from(n) == k => (bar, v),
+            _ => (pt.bar, pt.value),
+        };
+        let (px, py) = (bx(cv.bar0 + bar), y_of(v));
+        if px < span.0 - 1.0 || px > span.1 + 1.0 {
+            continue;
+        }
+        p.rect(px - 5.0, py - 5.0, 10.0, 10.0, 5.0, AMBER);
+        let half = TOUCH * 0.5;
+        hit(s, Rect::new(px - half, py - half, TOUCH, TOUCH), Target::Prepare(t(Mx::Pt(cv.l, cv.c, k as u16))));
     }
 }
 
@@ -459,6 +523,26 @@ impl Mixer {
             sh.options.artist = name.into();
         }
         export::remember_artist(name);
+    }
+
+    /// Changes a line of points as one undoable step: the tempo, or the amount of an effect clip of the open mix.
+    fn edit_line(&mut self, l: u16, c: u16, f: impl FnOnce(&mut Vec<Point>)) -> bool {
+        let Some(i) = self.open.filter(|&i| i < self.mixes.mixes.len()) else { return false };
+        if l == TEMPO {
+            let mut line = self.mixes.mixes[i].tempo.clone();
+            f(&mut line);
+            if line.is_empty() || line == self.mixes.mixes[i].tempo {
+                return false;
+            }
+            self.mixes.set_tempo(i, line);
+            return true;
+        }
+        let at = At { mix: i, lane: usize::from(l), clip: usize::from(c) };
+        self.mixes.edit_effect(at, |e| f(&mut e.amount))
+    }
+
+    fn curve(&self, l: u16, c: u16) -> Option<Curve> {
+        self.curves.iter().find(|v| v.l == l && v.c == c).copied()
     }
 
     fn edited(&mut self) {
@@ -914,7 +998,49 @@ impl Prepare {
                     x.sheet = None;
                 }
             }
-            Mx::CloseMenu => x.menu = None,
+            Mx::CloseMenu => {
+                x.menu = None;
+                x.row_menu = None;
+            }
+            Mx::Curve(l, c) => {
+                if let Some(cv) = x.curve(l, c) {
+                    let (bar, v) = cv.at(x.tap, x.pan, x.zoom, x.timeline.x);
+                    if x.edit_line(l, c, |line| {
+                        mx::put_point(line, bar, v);
+                    }) {
+                        x.edited();
+                    }
+                }
+            }
+            Mx::Pt(..) => {}
+            Mx::RowDo(k, what) => {
+                x.row_menu = None;
+                let k = usize::from(k);
+                if k < x.mixes.mixes.len() {
+                    match what {
+                        0 => {
+                            s.name_buf = x.mixes.mixes[k].name.clone();
+                            s.naming = Some(crate::state::Shelf::Recordings);
+                            s.naming_mix = Some(k);
+                        }
+                        1 => {
+                            x.mixes.duplicate(k);
+                            x.edited();
+                        }
+                        _ => {
+                            let name = x.mixes.mixes[k].name.clone();
+                            x.mixes.delete(k);
+                            x.open = x.open.and_then(|o| match o.cmp(&k) {
+                                std::cmp::Ordering::Less => Some(o),
+                                std::cmp::Ordering::Equal => None,
+                                std::cmp::Ordering::Greater => Some(o - 1),
+                            });
+                            x.edited();
+                            s.toast = Some((format!("Deleted {name}: UNDO brings it back"), Instant::now()));
+                        }
+                    }
+                }
+            }
             Mx::Go => {
                 if let (Some(m), Some(sh)) = (x.mix().cloned(), x.sheet.as_mut())
                     && sh.job.is_none()
@@ -992,15 +1118,36 @@ impl Prepare {
             self.mix.chosen = Some(a);
             self.mix.grab = None;
             self.mix.menu = Some((a, at));
+        } else if let Mx::Pt(l, c, k) = m {
+            let x = &mut self.mix;
+            x.point = None;
+            if x.edit_line(l, c, |line| {
+                if usize::from(k) < line.len() && (l != TEMPO || line.len() > 1) {
+                    line.remove(usize::from(k));
+                }
+            }) {
+                x.edited();
+            }
+        } else if let Mx::Open(k) = m
+            && usize::from(k) < self.mix.mixes.mixes.len()
+        {
+            self.mix.grab = None;
+            self.mix.row_menu = Some((usize::from(k), at));
         }
     }
 
-    pub(super) fn mix_drag(&mut self, m: Mx, _x: f32, y: f32, delta: (f32, f32)) {
+    pub(super) fn mix_drag(&mut self, m: Mx, px: f32, y: f32, delta: (f32, f32)) {
         let x = &mut self.mix;
         if x.pinch.is_some() {
             return;
         }
         match m {
+            Mx::Pt(l, c, k) => {
+                if let Some(cv) = x.curve(l, c) {
+                    let (bar, v) = cv.at((px, y), x.pan, x.zoom, x.timeline.x);
+                    x.point = Some((l, c, k, mx::snap(bar.max(0.0)), v));
+                }
+            }
             Mx::Clip(l, c) | Mx::Edge(l, c, _) if x.open.is_some() && x.menu.is_none() => {
                 let what = match m {
                     Mx::Edge(_, _, false) => 1,
@@ -1031,6 +1178,14 @@ impl Prepare {
     pub(super) fn mix_release(&mut self) -> bool {
         let x = &mut self.mix;
         x.pinch = None;
+        if let Some((l, c, k, bar, v)) = x.point.take() {
+            if x.edit_line(l, c, |line| {
+                mx::move_point(line, usize::from(k), bar, v);
+            }) {
+                x.edited();
+            }
+            return true;
+        }
         let Some(g) = x.grab.take() else { return false };
         if g.bars.abs() < 1.0 / 32.0 && g.lane == g.at.lane {
             return false;
@@ -1290,6 +1445,9 @@ impl Prepare {
         if let Some((a, at)) = self.mix.menu {
             self.clip_menu(p, s, a, at, r);
         }
+        if let Some((k, at)) = self.mix.row_menu {
+            self.row_menu(p, s, k, at, r);
+        }
         if self.mix.sheet.is_some() {
             self.export_sheet(p, s, r);
         }
@@ -1526,6 +1684,8 @@ impl Prepare {
         let flags = &x.flags;
         let chosen = x.chosen;
         let grab = x.grab;
+        let held = x.point;
+        let mut curves = Vec::new();
         for (l, lane) in m.lanes.iter().enumerate() {
             if y + lh > bottom {
                 break;
@@ -1666,6 +1826,16 @@ impl Prepare {
                         p.rect(b.x + b.w - 6.0, b.y + b.h * 0.3, 3.0, b.h * 0.4, 1.5, fade(TEXT, 0x90));
                     }
                 }
+                // The chosen effect's amount: a tap adds a point, a drag moves one, a hold takes it away.
+                if let (true, Clip::Effect(e)) = (on, clip)
+                    && b.h >= 2.0 * TOUCH
+                {
+                    let cr = Rect::new(b.x, b.y + 20.0, b.w, b.h - 24.0);
+                    let cv = Curve { l: l as u16, c: c as u16, r: cr, lo: 0.0, hi: 1.0, bar0: e.at };
+                    curves.push(cv);
+                    hit(s, cr, Target::Prepare(t(Mx::Curve(cv.l, cv.c))));
+                    points(p, s, &cv, &e.amount, held, &bx, (area.x, right));
+                }
             }
             y += lh + 4.0;
         }
@@ -1702,6 +1872,7 @@ impl Prepare {
             p.rect(ph - 5.0, r.y, 10.0, 8.0, 3.0, ACCENT);
         }
         self.mix.lanes_at = lanes_at;
+        self.mix.curves = curves;
     }
 
     /// The panel of options: the clip chosen, its lane, the mix, the model's warnings and the builder's reasons.
@@ -1964,6 +2135,26 @@ impl Prepare {
         }
     }
 
+    fn row_menu(&mut self, p: &mut Painter, s: &mut State, k: usize, at: (f32, f32), r: Rect) {
+        if k >= self.mix.mixes.mixes.len() {
+            self.mix.row_menu = None;
+            return;
+        }
+        p.layer();
+        hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::CloseMenu)));
+        let items = [("RENAME", 0u8), ("DUPLICATE", 1), ("DELETE", 2)];
+        let w = 200.0f32.min(r.w - 16.0);
+        let h = items.len() as f32 * GOOD + 12.0;
+        let x0 = at.0.clamp(r.x + 8.0, r.x + r.w - w - 8.0);
+        let y0 = at.1.clamp(r.y + 8.0, (r.y + r.h - h - 8.0).max(r.y + 8.0));
+        p.glass(x0, y0, w, h, 10.0, theme::PANEL, theme::BORDER, 1.0);
+        hit(s, Rect::new(x0, y0, w, h), Target::Prepare(t(Mx::Sheet)));
+        for (n, (label, what)) in items.iter().enumerate() {
+            let b = Rect::new(x0 + 6.0, y0 + 6.0 + n as f32 * GOOD, w - 12.0, GOOD - 4.0);
+            chip(p, s, b, label, false, t(Mx::RowDo(k as u16, *what)));
+        }
+    }
+
     fn export_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let name = self.mix.mix().map(|m| m.name.clone()).unwrap_or_default();
         let Some(sh) = &self.mix.sheet else { return };
@@ -2119,6 +2310,74 @@ mod tests {
         st.key(Key::Escape, Mods::default());
         assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
         assert!(st.naming.is_none() && st.naming_mix.is_none());
+    }
+
+    #[test]
+    fn a_list_row_held_renames_duplicates_and_deletes() {
+        use crate::state::{Key, Mods};
+        let (mut s, mut p) = state();
+        let a = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        s.prepare.mix.mixes.add(Mix::new("b", 120.0));
+        s.prepare.mix_hold(Mx::Open(a as u16), (40.0, 200.0));
+        assert_eq!(s.prepare.mix.row_menu.map(|m| m.0), Some(a), "a hold on a row opens its menu");
+        frame(&mut s, &mut p);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::RowDo(a as u16, 0));
+        st.prepare = prep;
+        assert!(st.prepare.mix.row_menu.is_none());
+        assert_eq!(st.name_buf, "a", "Rename opens the name window with the present name");
+        st.name_buf.clear();
+        st.type_text("renamed");
+        st.key(Key::Enter, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[a].name, "renamed");
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::RowDo(a as u16, 1));
+        assert_eq!(prep.mix.mixes.mixes.len(), 3, "Duplicate adds a copy");
+        prep.mix_press(&mut st, Mx::RowDo(0, 2));
+        assert_eq!(prep.mix.mixes.mixes.len(), 2, "Delete takes it away");
+        assert!(st.toast.is_some());
+        prep.mix_press(&mut st, Mx::Undo);
+        assert_eq!(prep.mix.mixes.mixes.len(), 3, "and undo brings it back");
+        assert_eq!(prep.mix.mixes.mixes[0].name, "renamed");
+    }
+
+    #[test]
+    fn an_effect_takes_automation_points_by_tap_drag_and_hold() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("fx", 120.0));
+        let l = s.prepare.mix.mixes.add_lane(i, "fx");
+        let mut e = Move::FilterSweep.clip(0.0, 8.0);
+        e.amount = vec![Point { bar: 0.0, value: 0.5, shape: Shape::Line }];
+        let a = s.prepare.mix.mixes.add_clip(i, l, Clip::Effect(e));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.chosen = Some(a);
+        frame(&mut s, &mut p);
+        let cv = s.prepare.mix.curve(l as u16, 0).expect("the chosen effect's line is drawn");
+        assert!(cv.r.h >= 24.0);
+        let amount = |s: &State| match &s.prepare.mix.mixes.mixes[i].lanes[l].clips[0] {
+            Clip::Effect(e) => e.amount.clone(),
+            _ => Vec::new(),
+        };
+        let x = &s.prepare.mix;
+        let x4 = x.timeline.x + ((4.1 - x.pan) as f32) * x.zoom;
+        s.prepare.mix.tap = (x4, cv.r.y + 1.0);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Curve(l as u16, 0));
+        st.prepare = prep;
+        let got = amount(&st);
+        assert_eq!(got.len(), 2, "a tap adds a point");
+        assert_eq!(got[1].bar, 4.0, "on the nearest beat");
+        assert!(got[1].value > 0.9);
+        let x = &st.prepare.mix;
+        let x6 = x.timeline.x + ((6.05 - x.pan) as f32) * x.zoom;
+        st.prepare.mix_drag(Mx::Pt(l as u16, 0, 1), x6, cv.r.y + cv.r.h, (1.0, 1.0));
+        assert!(st.prepare.mix_release());
+        let got = amount(&st);
+        assert_eq!((got[1].bar, got[1].value), (6.0, 0.0), "a drag moves it, snapped");
+        st.prepare.mix_hold(Mx::Pt(l as u16, 0, 1), (0.0, 0.0));
+        assert_eq!(amount(&st).len(), 1, "a hold takes it away");
+        assert!(st.prepare.mix.mixes.undo() && st.prepare.mix.mixes.undo());
+        assert_eq!(amount(&st)[1].bar, 4.0, "each was one step to undo");
     }
 
     #[test]
