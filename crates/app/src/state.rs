@@ -7388,9 +7388,12 @@ impl State {
     }
 
     pub fn pointer_move(&mut self, id: u64, x: f32, y: f32) {
-        // A finger never moves without a drag, so a move with none is a pen or a mouse hovering.
+        // A move with no drag hovers only for the pen or mouse (id u64::MAX): a finger the pen's hand rested
+        // with was never let down, and lit nothing would put it out when it lifts.
         let Some(i) = self.drags.iter().position(|d| d.id == id) else {
-            self.hovered = self.hit(x, y);
+            if id == u64::MAX {
+                self.hovered = self.hit(x, y);
+            }
             return;
         };
         if let Some(g) = &mut self.listen.pinch
@@ -11231,6 +11234,18 @@ mod tests {
         s.pointer_up(1, 300.0);
         s.pointer_move(u64::MAX, f32::NEG_INFINITY, f32::NEG_INFINITY);
         assert!(!s.lit(t), "gone out of reach");
+    }
+
+    #[test]
+    fn a_resting_finger_that_was_never_let_down_lights_nothing() {
+        use super::*;
+        let (mut s, _) = looked(20);
+        let t = Target::PrefsClose;
+        s.hits.push(Hit { rect: Rect::new(10.0, 10.0, 50.0, 30.0), target: t });
+        // The palm under the pen: its down was refused, its moves still come, its lift finds no drag.
+        s.pointer_move(7, 20.0, 20.0);
+        s.pointer_up(7, 20.0);
+        assert!(!s.lit(t), "nothing stays lit where the palm was");
     }
 
     /// A state with a 60 s song on deck 0 and its moving waveform across the screen under the library.
