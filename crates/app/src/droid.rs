@@ -482,9 +482,14 @@ impl Shell {
         };
         self.dirty = true;
         match e.action() {
-            MotionAction::HoverMove | MotionAction::HoverEnter | MotionAction::HoverExit => {
+            MotionAction::HoverMove | MotionAction::HoverEnter => {
                 self.cursor = (x, y);
                 self.ui.pointer_move(MOUSE, x, y);
+            }
+            // Gone out of reach: nothing stays lit under where the pen was last.
+            MotionAction::HoverExit => {
+                self.cursor = (x, y);
+                self.ui.pointer_move(MOUSE, f32::NEG_INFINITY, f32::NEG_INFINITY);
             }
             MotionAction::Scroll => {
                 let (v, h) = (p.axis_value(Axis::Vscroll), p.axis_value(Axis::Hscroll));
