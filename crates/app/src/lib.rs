@@ -39,6 +39,21 @@ pub use store::set_dir as set_data_dir;
 mod automix;
 #[cfg(test)]
 mod bench;
+
+/// Points the cache at one folder of the system's temporary ones, so tests never fill the user's cache; a fixed
+/// name, so runs reuse it rather than leave a new one each time.
+#[cfg(test)]
+pub(crate) fn no_test_cache() {
+    djsugar_engine::cache::set_dir(std::env::temp_dir().join("djsugar-tests-cache"));
+}
+
+#[cfg(test)]
+#[test]
+fn tests_keep_their_cache_out_of_the_users() {
+    no_test_cache();
+    let dir = djsugar_engine::cache::analysis_dir().expect("a cache folder");
+    assert!(dir.starts_with(std::env::temp_dir()), "{dir:?}");
+}
 mod sugar;
 mod sugardeck;
 mod theme;

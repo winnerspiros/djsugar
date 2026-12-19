@@ -1863,6 +1863,8 @@ fn peaks(t: &Track, bins: usize, per: usize) -> Box<[u8]> {
 
 impl State {
     pub fn new(control: Option<Control>, read: Reader, status: Option<String>, out_rate: u32) -> Self {
+        #[cfg(test)]
+        crate::no_test_cache();
         let panes_kept = crate::store::load_panes().map(|t| crate::sugar::panes::read(&t)).unwrap_or_default();
         let fx = std::array::from_fn(|d| control.as_ref().map_or(([(0, false, 0.5); 3], 1.0), |c| c.fx(d)));
         let mut pads = [[0; 8 * BANKS]; 2];

@@ -594,6 +594,8 @@ const PREVIEW_DIR: &str = "mix-preview";
 
 /// Renders `bars` from `bar` to a WAV in the cache for the preview player: the path once done.
 pub fn preview(mix: Mix, songs: Arc<dyn Songs + Send + Sync>, bar: f64, bars: f64) -> Arc<Job> {
+    #[cfg(test)]
+    crate::no_test_cache();
     let dir = djsugar_engine::cache::cache_dir().unwrap_or_else(std::env::temp_dir).join(PREVIEW_DIR);
     let mut o = Options::new(dir);
     (o.format, o.part, o.exists, o.track_list, o.cover) =
