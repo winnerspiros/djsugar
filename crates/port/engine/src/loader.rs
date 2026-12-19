@@ -579,7 +579,11 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         Source::File(p) => Some(p.as_path()),
         Source::Synth { .. } => None,
     };
-    let cached = path.and_then(cache::load);
+    // Only the front of what was kept is read before the song plays; its waveform follows beside the decoding.
+    let (cached, kept_seconds) = match path.and_then(cache::head) {
+        Some((c, seconds)) => (Some(c), seconds),
+        None => (None, 0.0),
+    };
     let kept_read = ms();
     let detected = key_is_detected(base);
     // A key found by another detector is found again once the audio is in.
@@ -602,7 +606,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         (_, Some(path)) => {
             let mut d = Decoder::open(path)?;
             // A file that does not say its length (opus in webm) plays from its front on the one known elsewhere.
-            let known = cached.as_ref().map(|c| c.waveform.seconds()).filter(|&s| s > 0.0).unwrap_or(base.duration);
+            let known = if kept_seconds > 0.0 { kept_seconds } else { base.duration };
             d.assume_seconds(known);
             if d.length_known() {
                 let audio = d.audio().clone();
@@ -662,6 +666,15 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     };
     let decoding = AtomicBool::new(decoder.is_some() || filled_elsewhere);
     let analysis = std::thread::scope(|scope| -> Result<Analysis, String> {
+        let first_now = &first;
+        let whole_kept = path.filter(|_| cached.is_some()).map(|path| {
+            scope.spawn(move || {
+                let whole = cache::load(path)?;
+                let waveform = Arc::new(whole.waveform.clone());
+                shared.modify(deck, first_now, |t| t.waveform = waveform);
+                Some(whole)
+            })
+        });
         if let Some(source) = path.and_then(stems::find) {
             if let StemSource::Files(files) = &source {
                 // Used now, so the cache limit keeps them longest.
@@ -756,6 +769,10 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             None => None,
         };
 
+        let cached = match whole_kept {
+            Some(w) => w.join().ok().flatten().or(cached),
+            None => cached,
+        };
         Ok(match (cached, analyser) {
             (Some(mut c), _) if redetect => {
                 c.key = detect_key(&audio, detector).or(c.key);
@@ -769,6 +786,8 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             (None, Some(a)) => {
                 #[cfg(test)]
                 drop(tests::HOLD_ANALYSIS.lock());
+                #[cfg(test)]
+                tests::ANALYSED.lock().unwrap().push(path.map(std::path::Path::to_path_buf));
                 let analysis = a.finish(&audio, analysis_hint(base));
                 if let Some(path) = path {
                     cache::store(path, &analysis);
@@ -901,6 +920,9 @@ mod tests {
     /// Held by a test that must see a track on its deck before the analysis lands, however
     /// slow the machine is to look.
     pub(super) static HOLD_ANALYSIS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The files each load worked out the analysis of, for tests counting that work.
+    pub(super) static ANALYSED: std::sync::Mutex<Vec<Option<std::path::PathBuf>>> = std::sync::Mutex::new(Vec::new());
 
     /// Runs the engine like an audio callback until `done` holds.
     fn run_until(engine: &mut Engine, mut done: impl FnMut() -> bool) {
@@ -1067,6 +1089,12 @@ mod tests {
                     }
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                let t = Instant::now();
+                let head = cache::head(&path).is_some();
+                let head_ms = ms(t);
+                let t = Instant::now();
+                let whole = cache::load(&path).is_some();
+                println!("  kept analysis: front read {head_ms:.2} ms ({head}), whole read {:.1} ms ({whole})", ms(t));
                 println!(
                     "  {round}: on the deck (UI) {ui:.1} ms, in the engine {deck:.1} ms, first callback with sound \
                      {sound:.1} ms after {callbacks} callbacks playing, at {:.0} ms into the song; usable (grid) \
@@ -1119,18 +1147,30 @@ mod tests {
         let cue = reg.get("[Channel1]", "cue_point").unwrap();
         assert_eq!(cue.get(), analysed.first_beat);
 
-        // Loaded again: the cached tempo and waveform come with it.
-        requests.send(LoadRequest { deck: 0, track }).unwrap();
+        // Loaded again: the cached tempo comes with it at once, read from the front of what was kept, and the
+        // waveform follows; nothing is worked out again.
+        let analyses =
+            |p: &std::path::Path| ANALYSED.lock().unwrap().iter().filter(|a| a.as_deref() == Some(p)).count();
+        let Source::File(path) = &track.source else { unreachable!() };
+        assert_eq!(analyses(path), 1);
+        let (head, seconds) = cache::head(path).unwrap();
+        assert_eq!((head.bpm, head.first_beat, &head.grid), (analysed.bpm, analysed.first_beat, &analysed.grid));
+        assert_eq!((head.key, head.loudness), (cache::load(path).unwrap().key, cache::load(path).unwrap().loudness));
+        assert!(head.waveform.is_empty() && (seconds - analysed.duration).abs() < 0.01, "{seconds}");
+        requests.send(LoadRequest { deck: 0, track: track.clone() }).unwrap();
         run_until(&mut engine, || {
-            deck(&loaded).is_some_and(|t| !Arc::ptr_eq(t.audio.as_ref().unwrap(), analysed.audio.as_ref().unwrap()))
+            deck(&loaded).is_some_and(|t| {
+                !Arc::ptr_eq(t.audio.as_ref().unwrap(), analysed.audio.as_ref().unwrap())
+                    && t.audio.as_ref().unwrap().is_complete()
+                    && t.waveform.levels == analysed.waveform.levels
+            })
         });
         let again = deck(&loaded).unwrap();
         assert_eq!(again.bpm, analysed.bpm);
-        assert_eq!(again.waveform.levels, analysed.waveform.levels);
+        assert_eq!(analyses(path), 1, "a second load works nothing out");
 
         // The library's mini waveform was kept with the analysis, and is
         // made again from it when its file is gone.
-        let Source::File(path) = &again.source else { unreachable!() };
         let overview = cache::overview(path).unwrap();
         assert_eq!(overview, analysed.waveform.overview(cache::OVERVIEW_SLICES));
         assert!(overview.iter().any(|s| s[0] > 100));

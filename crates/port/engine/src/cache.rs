@@ -251,6 +251,21 @@ pub fn load(path: &Path) -> Option<Analysis> {
     decode(&data)
 }
 
+/// The stored analysis of `path` without its waveform, and the seconds its waveform covers: only the front of the
+/// entry is inflated, so a load has the grid, key and loudness in well under a millisecond.
+pub fn head(path: &Path) -> Option<(Analysis, f64)> {
+    let mut z = ZlibDecoder::new(fs::File::open(entry(path)?).ok()?);
+    // Magic, tempo, first beat, bins a second, key, loudness twice, then the count of grid markers.
+    let mut data = vec![0; 8 * 8];
+    z.read_exact(&mut data).ok()?;
+    let markers = u64::from_le_bytes(data[56..].try_into().ok()?);
+    // Each marker's two numbers, then the grid's flags and the waveform's length.
+    let more = usize::try_from(markers).ok()?.checked_mul(16)?.checked_add(16).filter(|&n| n < 1 << 24)?;
+    data.resize(data.len() + more, 0);
+    z.read_exact(&mut data[64..]).ok()?;
+    decode_part(&data, false)
+}
+
 /// Stores `analysis` of `path`. Failures are ignored: the cache only saves time.
 pub fn store(path: &Path, analysis: &Analysis) {
     let Some(entry) = entry(path) else { return };
@@ -313,6 +328,12 @@ fn encode(a: &Analysis) -> Vec<u8> {
 }
 
 fn decode(data: &[u8]) -> Option<Analysis> {
+    decode_part(data, true).map(|(a, _)| a)
+}
+
+/// The analysis in `data`, with its waveform when `waveform` (else `data` need only reach the waveform's length), and
+/// the seconds the waveform covers.
+fn decode_part(data: &[u8], waveform: bool) -> Option<(Analysis, f64)> {
     let (magic, rest) = data.split_first_chunk::<8>()?;
     if magic != MAGIC {
         return None;
@@ -340,12 +361,18 @@ fn decode(data: &[u8]) -> Option<Analysis> {
     }
     let flags = u64::from_le_bytes(num()?);
     let len = u64::from_le_bytes(num()?) as usize;
-    let bytes = len.checked_mul(8).filter(|&b| b > 0 && b <= rest.len())?;
-    let (bins, after) = rest.split_at(bytes);
-    let finest: Vec<WaveformBin> = bins.as_chunks::<8>().0.to_vec();
-    let mut waveform = Waveform::from_finest(bins_per_second, finest);
-    waveform.chroma = decode_chroma(after).unwrap_or_default();
-    Some(Analysis {
+    let seconds = if bins_per_second > 0.0 { len as f64 / bins_per_second } else { 0.0 };
+    let waveform = if waveform {
+        let bytes = len.checked_mul(8).filter(|&b| b > 0 && b <= rest.len())?;
+        let (bins, after) = rest.split_at(bytes);
+        let finest: Vec<WaveformBin> = bins.as_chunks::<8>().0.to_vec();
+        let mut waveform = Waveform::from_finest(bins_per_second, finest);
+        waveform.chroma = decode_chroma(after).unwrap_or_default();
+        waveform
+    } else {
+        Waveform { bins_per_second, ..Waveform::default() }
+    };
+    let analysis = Analysis {
         waveform,
         key,
         key_detector,
@@ -355,7 +382,8 @@ fn decode(data: &[u8]) -> Option<Analysis> {
         grid_unsure: flags & 1 != 0,
         neural_beats: flags & 2 != 0,
         loudness,
-    })
+    };
+    Some((analysis, seconds))
 }
 
 /// The chroma stored after the waveform; None for entries from before.
