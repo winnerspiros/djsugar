@@ -36,11 +36,11 @@ pub fn take_loads() -> Vec<String> {
 
 impl Part {
     /// `name` in `dir`, with the runtime and QNN libraries; Err where the NPU refuses it, so the CPU takes over.
-    /// The compiled model is kept as `<name>.ctx` and loaded from then on, or made again where it won't load.
+    /// Each part is published already compiled for its Hexagon generation: the `.onnx` file is a stub naming the
+    /// context binary beside it, so there is nothing left to compile or keep, only that binary to load.
     pub fn open(dir: &Path, name: &str) -> Result<Self, String> {
         static RUNTIME: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
         let env = RUNTIME.get_or_init(|| runtime(dir)).as_ref().map_err(Clone::clone)?;
-        let kept = dir.join(format!("{name}.ctx"));
         let cool = COOL.load(Ordering::Relaxed);
         let (mode, said) = if cool {
             (ort::ep::qnn::PerformanceMode::SustainedHighPerformance, "sustained")
@@ -48,48 +48,24 @@ impl Part {
             (ort::ep::qnn::PerformanceMode::Burst, "burst")
         };
         let began = std::time::Instant::now();
-        let loaded = |how: String| {
-            let line = format!("{name}: {how} in {} ms, {said} mode", began.elapsed().as_millis());
-            LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
-        };
-        let session = |file: &Path, keep: bool| -> Result<Session, String> {
-            let qnn = ort::ep::qnn::QNN::default()
-                .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
-                .with_performance_mode(mode)
-                .build()
-                .error_on_failure();
-            let mut b = Session::builder(env).map_err(|e| e.to_string())?;
-            if keep {
-                for (key, value) in [
-                    ("ep.context_enable", "1".into()),
-                    ("ep.context_embed_mode", "1".into()),
-                    ("ep.context_file_path", kept.to_string_lossy()),
-                ] {
-                    b = b.with_config_entry(key, value).map_err(|e| e.to_string())?;
-                }
-            }
-            b.with_execution_providers([qnn])
-                .map_err(|e| e.to_string())?
-                .commit_from_file(file)
-                .map_err(|e| e.to_string())
-        };
-        let mut refused = String::new();
-        if kept.is_file() {
-            match session(&kept, false) {
-                Ok(s) => {
-                    loaded("from its kept compiled context".into());
-                    return Ok(Part(Mutex::new(s)));
-                }
-                Err(e) => {
-                    refused = format!(", the kept one refused ({e})");
-                    let _ = std::fs::remove_file(&kept);
-                }
-            }
-        }
-        let part = Part(Mutex::new(session(&dir.join(name), true)?));
-        let saved = if kept.is_file() { "kept for the next launch" } else { "not kept" };
-        loaded(format!("compiled from ONNX{refused}, {saved}"));
-        Ok(part)
+        let qnn = ort::ep::qnn::QNN::default()
+            .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
+            .with_performance_mode(mode)
+            .build()
+            .error_on_failure();
+        let session = Session::builder(env)
+            .map_err(|e| e.to_string())?
+            .with_execution_providers([qnn])
+            .map_err(|e| e.to_string())?
+            .commit_from_file(dir.join(name))
+            .map_err(|e| e.to_string())?;
+        let mb = std::fs::metadata(dir.join(name).with_extension("bin")).map_or(0, |m| m.len() >> 20);
+        let line = format!(
+            "{name}: loaded its precompiled context ({mb} MB) in {} ms, {said} mode",
+            began.elapsed().as_millis()
+        );
+        LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
+        Ok(Part(Mutex::new(session)))
     }
 
     /// The first output for these inputs, each its shape and values.

@@ -125,8 +125,6 @@ pub fn npu() {
                 }
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
                 crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
-                // What was compiled from the part it replaces is not of it.
-                let _ = std::fs::remove_file(dir.join(format!("{name}.ctx")));
             }
             djsugar_engine::beatthis::set_npu(dir.clone());
             Ok(dir)
