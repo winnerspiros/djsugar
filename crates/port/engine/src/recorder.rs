@@ -1086,9 +1086,14 @@ mod tests {
 
             let cue = std::fs::read_to_string(sibling(&base, ".cue")).unwrap();
             assert!(cue.contains("TITLE \"Test 'Tone'\""), "{cue}");
-            assert!(cue.contains("INDEX 01 00:00:"), "{cue}");
+            // The song counts from the poll that first sees it playing: after play was pressed at 0.6 s, and on a
+            // busy machine late, though never after the recording's end.
+            let index = cue.lines().find_map(|l| l.trim().strip_prefix("INDEX 01 00:0")).expect("an index");
+            let (s, f) = index.split_once(':').expect("seconds and 75ths");
+            let at = s.parse::<f64>().unwrap() + f.parse::<f64>().unwrap() / 75.0;
+            assert!((0.55..=2.5).contains(&at), "{cue}");
             let list = std::fs::read_to_string(sibling(&base, ".tracklist.txt")).unwrap();
-            assert!(list.starts_with("0:00 Someone - Test \"Tone\"\n"), "{list}");
+            assert!(list.starts_with("0:0") && list.ends_with(" Someone - Test \"Tone\"\n"), "{list}");
             let (n, files) = rec.finished();
             assert_eq!(n, 1);
             assert_eq!(files, vec![file.clone()]);
