@@ -1572,7 +1572,11 @@ impl Hub {
             // A song kept on the phone is handed on at once: its picture, kept beside it, is not asked again, and
             // what viewers marked comes for the next time rather than holding up the sound.
             let had = youtube.then(|| kept(&dir, &id)).flatten();
-            let had_art = had.as_ref().is_some_and(|f| f.with_extension("jpg").is_file());
+            // A kept picture too small or a wide frame is looked for again, once: the `.tried` mark says it was.
+            let had_art = had.as_ref().is_some_and(|f| {
+                let (jpg, tried) = (f.with_extension("jpg"), f.with_extension("tried"));
+                tried.is_file() || std::fs::read(jpg).is_ok_and(|b| worth(&b) >= GOOD)
+            });
             let picture = (!had_art).then(|| {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
@@ -1672,8 +1676,12 @@ impl Hub {
                 let keep = move || {
                     if let Some(bytes) = picture.and_then(|p| p.join().ok().flatten()) {
                         let to = path.with_extension("jpg");
-                        if !to.is_file() {
-                            let _ = std::fs::write(to, bytes);
+                        let was = std::fs::read(&to).map_or(0, |b| worth(&b));
+                        if worth(&bytes) > was {
+                            let _ = std::fs::write(to, &bytes);
+                        }
+                        if was > 0 {
+                            let _ = std::fs::write(path.with_extension("tried"), b"");
                         }
                     }
                     // Asked once a track; a failed ask is made again the next time it is got. Not kept for a
