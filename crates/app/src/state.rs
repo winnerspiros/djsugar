@@ -11553,7 +11553,7 @@ mod tests {
     }
 
     #[test]
-    fn a_song_a_look_put_in_anothers_place_is_found_by_its_key() {
+    fn a_song_put_in_the_place_of_another_is_found_by_its_key() {
         let mut s = State::new(None, |_| None, None, 48_000);
         let song = |n: &str| crate::library::file(format!("/m/{n}.mp3").into(), n, "Its singer", "m");
         s.entries.push(song("gone"));
