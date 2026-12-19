@@ -290,6 +290,8 @@ pub struct Online {
     file: Option<PathBuf>,
     /// How many answers are still awaited.
     waiting: usize,
+    /// Whether the charts are asked of the net: never in tests, which must not touch it.
+    pub ask_net: bool,
 }
 
 impl std::fmt::Debug for Online {
@@ -345,6 +347,7 @@ impl Default for Online {
             follows,
             file,
             waiting: 0,
+            ask_net: !cfg!(test),
         }
     }
 }
@@ -431,6 +434,9 @@ impl Online {
 
     /// Asks for what is played most right now, once.
     pub fn chart(&mut self) {
+        if !self.ask_net {
+            return;
+        }
         if !std::mem::replace(&mut self.charted, true) {
             self.ask(|| {
                 let (songs, artists) = catalog::chart().unwrap_or_default();
@@ -756,6 +762,13 @@ impl Online {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_charts_are_not_asked_of_the_net_in_tests() {
+        let mut o = Online::default();
+        o.chart();
+        assert_eq!(o.waiting, 0);
+    }
 
     #[test]
     fn follows_are_kept_as_written() {
