@@ -46,6 +46,8 @@ enum Got {
     Albums(String, Vec<Album>),
     /// For the words, a page from one source: which, and the page or nothing when it failed.
     Songs(String, usize, Option<crate::hub::Page>),
+    /// More rows of an account's list as they come, by the page's key; whether they are the first of an ask.
+    Rows(String, Vec<Hit>, bool),
     /// A page's songs and the rest, by the page's key.
     Page(String, Option<ArtistPage>),
     Picture(String, Option<Art>),
@@ -69,6 +71,8 @@ pub struct Page {
     pub playlists: bool,
     /// The account's list it shows, by the service's own name for it, to ask for it again.
     pub list: String,
+    /// Set while its rows are asked for; cleared when the page is left, to stop the asking.
+    pub asking: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What its head draws, made once when first drawn and again when who it is of comes, not every frame.
     pub head: std::cell::OnceCell<std::rc::Rc<Head>>,
 }
@@ -87,6 +91,14 @@ impl Page {
         self.album.as_ref().map_or_else(|| format!("a{}", self.who.id), |a| format!("r{}", a.id))
     }
 }
+
+/// Asks for an account's list, handing each page's new rows to the sink as they come (the sink answers
+/// false once nobody looks), and gives all the rows at the end, or nothing when the first page failed.
+pub trait Asker: FnOnce(&mut dyn FnMut(Vec<Hit>) -> bool) -> Option<Vec<Hit>> + Send + 'static {}
+impl<F: FnOnce(&mut dyn FnMut(Vec<Hit>) -> bool) -> Option<Vec<Hit>> + Send + 'static> Asker for F {}
+
+/// Empty pages in a row after which a source's results end, though it names a next page.
+const EMPTIES: u8 = 5;
 
 /// What a search found: the songs of every source, best match first and each song once, which source each is
 /// got from and which others have it, the artists, and where each source's next page starts.
@@ -111,6 +123,9 @@ pub struct Found {
     next: Vec<Option<Option<String>>>,
     /// Each song's place, by [`same`].
     seen: HashMap<String, usize>,
+    /// Each source's empty pages in a row, and whether its last page failed.
+    empties: Vec<u8>,
+    failed: Vec<bool>,
     /// Whether a page is on its way, and whether any has come.
     pub getting: bool,
     pub any: bool,
@@ -119,6 +134,31 @@ pub struct Found {
 }
 
 impl Found {
+    /// Where the `n`th source's next page starts after `page` came (`None`: it failed). An empty page that
+    /// names a next one is gone on from, up to [`EMPTIES`] in a row; a failed page is asked once more, at the
+    /// next reach of the list's end.
+    fn next_after(&mut self, n: usize, sv: Service, page: Option<&crate::hub::Page>) {
+        if self.empties.len() <= n {
+            self.empties.resize(n + 1, 0);
+            self.failed.resize(n + 1, false);
+        }
+        let Some(next) = self.next.get_mut(n) else { return };
+        let Some(page) = page else {
+            if std::mem::replace(&mut self.failed[n], true) || next.is_none() {
+                crate::log::note(&format!("search: {} failed twice for a next page, its results end", sv.title()));
+                *next = None;
+            }
+            return;
+        };
+        self.failed[n] = false;
+        self.empties[n] = if page.hits.is_empty() { self.empties[n] + 1 } else { 0 };
+        *next = page.more.clone().map(Some);
+        if self.empties[n] >= EMPTIES && next.is_some() {
+            crate::log::note(&format!("search: {} gave {EMPTIES} empty pages in a row, its results end", sv.title()));
+            *next = None;
+        }
+    }
+
     pub fn more(&self) -> bool {
         self.next.iter().zip(&self.asking).any(|(n, a)| n.is_some() && !a)
     }
@@ -126,17 +166,15 @@ impl Found {
     /// Takes in a page of `sv`'s, the `n`th of the sources; new songs go below those held, by how well they
     /// match, and a song had already is got from the better of the two sources.
     fn merge(&mut self, n: usize, sv: Service, page: Option<crate::hub::Page>) {
-        let page = page.unwrap_or_default();
         if !self.tally.iter().any(|t| t.0 == sv) {
             let ms = self.since.map_or(0, |t| t.elapsed().as_millis());
-            self.tally.push((sv, page.hits.len(), ms));
+            self.tally.push((sv, page.as_ref().map_or(0, |p| p.hits.len()), ms));
         }
         if let Some(a) = self.asking.get_mut(n) {
             *a = false;
         }
-        if let Some(next) = self.next.get_mut(n) {
-            *next = page.more.filter(|_| !page.hits.is_empty()).map(Some);
-        }
+        self.next_after(n, sv, page.as_ref());
+        let page = page.unwrap_or_default();
         self.any = true;
         self.getting = self.asking.iter().any(|&a| a);
         if !page.hits.is_empty() && !self.answered.contains(&sv) {
@@ -459,6 +497,17 @@ impl Online {
                 }
                 Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
                 Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
+                Got::Rows(key, rows, first) => {
+                    // Not an answer: the list's last word is still to come.
+                    self.waiting += 1;
+                    if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
+                        if first {
+                            open.top = rows;
+                        } else {
+                            open.top.extend(rows);
+                        }
+                    }
+                }
                 Got::Page(key, got) => {
                     let blank = got.as_ref().map_or(0, |g| g.top.iter().filter(|h| h.title.trim().is_empty()).count());
                     if blank > 0 {
@@ -659,33 +708,51 @@ impl Online {
     }
 
     /// Opens a page of an account's list: `title` over what `ask` brings.
-    pub fn open_list(
-        &mut self,
-        title: &str,
-        (sv, list): (Service, &str),
-        playlists: bool,
-        ask: impl FnOnce() -> Option<Vec<Hit>> + Send + 'static,
-        from: f32,
-    ) {
+    pub fn open_list(&mut self, title: &str, (sv, list): (Service, &str), playlists: bool, ask: impl Asker, from: f32) {
         let album = Album { id: format!("{}:{title}", sv.name()), title: title.to_owned(), ..Album::default() };
         let who = Artist { name: sv.title().to_owned(), ..Artist::default() };
         let (service, list) = (Some(sv), list.to_owned());
         let page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
-        let key = page.key();
+        let (key, asking) = (page.key(), page.asking.clone());
         self.over(page, from);
-        self.ask(move || Got::Page(key, ask().map(|top| ArtistPage { top, ..ArtistPage::default() })));
+        self.ask_list(key, asking, ask);
+    }
+
+    /// Asks for an account's list on a thread of its own (it may take thirty pages, one after another, and
+    /// must not hold one of the pool's few workers): each page's rows are sent as they come, and the asking
+    /// stops once the page is left.
+    fn ask_list(&mut self, key: String, asking: std::sync::Arc<std::sync::atomic::AtomicBool>, ask: impl Asker) {
+        use std::sync::atomic::Ordering;
+        asking.store(true, Ordering::Release);
+        self.waiting += 1;
+        let tx = self.tx.clone();
+        let spawned = std::thread::Builder::new().name("list".into()).spawn(move || {
+            let mut first = true;
+            let mut sink = |rows: Vec<Hit>| {
+                let open = asking.load(Ordering::Acquire);
+                if open {
+                    let _ = tx.send(Got::Rows(key.clone(), rows, std::mem::take(&mut first)));
+                }
+                open
+            };
+            let top = ask(&mut sink);
+            let _ = tx.send(Got::Page(key, top.map(|top| ArtistPage { top, ..ArtistPage::default() })));
+        });
+        if spawned.is_err() {
+            self.waiting -= 1;
+        }
     }
 
     /// Asks again for the page shown, keeping what it shows until the answer replaces it: an account's list
     /// by `ask`, the others as they were first asked for.
-    pub fn page_again(&mut self, ask: impl FnOnce() -> Option<Vec<Hit>> + Send + 'static) {
+    pub fn page_again(&mut self, ask: impl Asker) {
         let Some(page) = self.pages.last_mut() else { return };
         page.loading = true;
-        let (key, listed) = (page.key(), page.service.is_some());
+        let (key, listed, asking) = (page.key(), page.service.is_some(), page.asking.clone());
         let (id, album) = (page.who.id.clone(), page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())));
         let name = page.who.name.clone();
         if listed {
-            self.ask(move || Got::Page(key, ask().map(|top| ArtistPage { top, ..ArtistPage::default() })));
+            self.ask_list(key, asking, ask);
         } else if let Some((id, art)) = album {
             self.ask(move || {
                 let top = catalog::album_songs(&id, &art).ok();
@@ -731,7 +798,9 @@ impl Online {
 
     /// Goes back from the page shown; returns how far down the one under it was, if there is one.
     pub fn back(&mut self) -> Option<f32> {
-        self.pages.pop();
+        if let Some(left) = self.pages.pop() {
+            left.asking.store(false, std::sync::atomic::Ordering::Release);
+        }
         self.pages.last().map(|p| p.at)
     }
 
@@ -1061,6 +1130,72 @@ mod tests {
         let asked = words("strobe");
         assert!(score(&asked, &hit("Strobe", "deadmau5"), 3) > score(&asked, &hit("Strobe (Remix)", "deadmau5"), 0));
         assert!(score(&words("strobe remix"), &hit("Strobe Remix", "x"), 0) > score(&asked, &hit("Lights", "x"), 0));
+    }
+
+    #[test]
+    fn a_long_list_shows_its_first_page_at_once_and_grows_without_moving_a_row() {
+        use std::sync::mpsc;
+        let (go, wait) = mpsc::channel::<()>();
+        let mut online = Online::default();
+        let ask = move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
+            let mut all = Vec::new();
+            for n in 0..7 {
+                wait.recv().ok()?;
+                let rows: Vec<Hit> = (0..100).map(|i| Hit { id: format!("{n}-{i}"), ..Hit::default() }).collect();
+                all.extend(rows.iter().cloned());
+                if !sink(rows) {
+                    break;
+                }
+            }
+            Some(all)
+        };
+        online.open_list("Liked", (Service::YouTube, "liked"), false, ask, 0.0);
+        let shows = |online: &mut Online, want: usize| {
+            for _ in 0..2000 {
+                online.poll();
+                let page = online.page().unwrap();
+                if page.top.len() >= want && (want < 700 || !page.loading) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("{want} rows never showed");
+        };
+        go.send(()).unwrap();
+        shows(&mut online, 100);
+        let page = online.page().unwrap();
+        assert!(page.loading, "more are coming");
+        let finger = page.top[37].id.clone();
+        for n in 2..=7 {
+            go.send(()).unwrap();
+            shows(&mut online, n * 100);
+            assert_eq!(online.page().unwrap().top[37].id, finger, "the row under the finger keeps its place");
+        }
+        let page = online.page().unwrap();
+        assert_eq!((page.top.len(), page.loading), (700, false));
+        assert_eq!(page.top[699].id, "6-99");
+    }
+
+    #[test]
+    fn a_search_goes_on_past_an_empty_or_failed_page() {
+        let mut f = found("x");
+        let n = at(Service::SoundCloud);
+        let more = |hits, t: &str| Some(crate::hub::Page { hits, more: Some(t.into()) });
+        f.merge(n, Service::SoundCloud, more(Vec::new(), "2"));
+        assert_eq!(f.next[n], Some(Some("2".into())), "an empty page that names a next one goes on");
+        f.merge(n, Service::SoundCloud, None);
+        assert_eq!(f.next[n], Some(Some("2".into())), "a failed page is asked once more");
+        f.merge(n, Service::SoundCloud, more(vec![hit("a", "b")], "3"));
+        assert_eq!(f.next[n], Some(Some("3".into())));
+        for _ in 0..EMPTIES {
+            f.merge(n, Service::SoundCloud, more(Vec::new(), "4"));
+        }
+        assert_eq!(f.next[n], None, "five empty pages in a row end it");
+        let mut f = found("x");
+        f.merge(n, Service::SoundCloud, more(vec![hit("a", "b")], "2"));
+        f.merge(n, Service::SoundCloud, None);
+        f.merge(n, Service::SoundCloud, None);
+        assert_eq!(f.next[n], None, "twice failed ends it");
     }
 
     #[test]

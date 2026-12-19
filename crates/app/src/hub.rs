@@ -903,9 +903,11 @@ impl Hub {
 
     /// Asks for one of an account's lists (its liked songs, its playlists, or a playlist), away from the DJ's
     /// own view of the service.
-    pub fn list_asker(&self, sv: Service, list: &str) -> impl FnOnce() -> Option<Vec<Hit>> + Send + 'static {
+    pub fn list_asker(&self, sv: Service, list: &str) -> impl crate::listen::online::Asker {
         let (c, list) = (self.clients.clone(), list.to_owned());
-        move || every_page(&format!("{} {list}", sv.title()), |more| c.search(sv, &list, more, true))
+        move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
+            every_page(&format!("{} {list}", sv.title()), |more| c.search(sv, &list, more, true), sink)
+        }
     }
 
     /// The shown service's account: its name, empty until the service has told it.
@@ -1191,14 +1193,17 @@ impl Hub {
         });
     }
 
+    /// The token of the next page to ask, kept until its page comes: a failed page leaves it for the next
+    /// reach of the list's end.
+    fn next_token(&mut self) -> Option<String> {
+        let token = self.more.clone().filter(|_| !self.searching)?;
+        self.searching = true;
+        Some(token)
+    }
+
     /// The next page, when the list is scrolled to its end.
     pub fn more(&mut self) {
-        let Some(token) = self.more.take() else { return };
-        if self.searching {
-            self.more = Some(token);
-            return;
-        }
-        self.searching = true;
+        let Some(token) = self.next_token() else { return };
         let (q, listed) = self.request();
         let (c, tx, sv, era) = (self.clients.clone(), self.tx.clone(), self.service, self.era);
         crate::pool::run("search", move || {
@@ -2279,7 +2284,12 @@ const LIST_PAGES: usize = 1000;
 /// A whole list, page after page until the service says there is no more: an empty page that still names a
 /// next one is gone on from, a failed page is asked once more, and a token given twice ends it. Logs once how
 /// it ended. `None` only when not even the first page came.
-fn every_page(name: &str, mut ask: impl FnMut(Option<&str>) -> Result<Page>) -> Option<Vec<Hit>> {
+fn every_page(
+    name: &str,
+    mut ask: impl FnMut(Option<&str>) -> Result<Page>,
+    sink: &mut dyn FnMut(Vec<Hit>) -> bool,
+) -> Option<Vec<Hit>> {
+    let start = std::time::Instant::now();
     let (mut hits, mut more, mut pages): (Vec<Hit>, Option<String>, usize) = (Vec::new(), None, 0);
     let mut seen = std::collections::HashSet::new();
     let mut tokens = std::collections::HashSet::new();
@@ -2293,10 +2303,16 @@ fn every_page(name: &str, mut ask: impl FnMut(Option<&str>) -> Result<Page>) -> 
             Err(e) => break format!("page {} failed twice: {e}", pages + 1),
         };
         pages += 1;
-        hits.extend(page.hits.into_iter().filter(|h| seen.insert(h.id.clone())));
+        let new: Vec<Hit> = page.hits.into_iter().filter(|h| seen.insert(h.id.clone())).collect();
+        hits.extend(new.iter().cloned());
+        // The first page is handed on even when empty, so the page's old rows give way to this answer.
+        if (pages == 1 || !new.is_empty()) && !sink(new) {
+            break "the page was left".into();
+        }
         match page.more {
             None => {
-                crate::log::note(&format!("list {name}: all {} rows here after {pages} pages", hits.len()));
+                let ms = start.elapsed().as_millis();
+                crate::log::note(&format!("list {name}: all {} rows here after {pages} pages in {ms} ms", hits.len()));
                 return Some(hits);
             }
             Some(t) if !tokens.insert(t.clone()) => break "the service gave the same next page twice".into(),
@@ -2304,7 +2320,8 @@ fn every_page(name: &str, mut ask: impl FnMut(Option<&str>) -> Result<Page>) -> 
             Some(t) => more = Some(t),
         }
     };
-    crate::log::note(&format!("list {name}: {} rows, stopped after {pages} pages: {why}", hits.len()));
+    let ms = start.elapsed().as_millis();
+    crate::log::note(&format!("list {name}: {} rows, stopped after {pages} pages in {ms} ms: {why}", hits.len()));
     Some(hits)
 }
 
@@ -2318,25 +2335,65 @@ mod tests {
     fn an_account_list_is_followed_to_its_last_page() {
         // Seven pages of 100, the third empty but going on, the fifth failing once.
         let mut failed = false;
-        let got = every_page("made up", |more| {
-            let n: usize = more.map_or(0, |t| t.parse().unwrap());
-            if n == 4 && !failed {
-                failed = true;
-                return Err(sugar_net::Error::Status(503));
-            }
-            let hits = if n == 2 { Vec::new() } else { rows(n, 100) };
-            Ok(Page { hits, more: (n < 6).then(|| (n + 1).to_string()) })
-        })
+        let got = every_page(
+            "made up",
+            |more| {
+                let n: usize = more.map_or(0, |t| t.parse().unwrap());
+                if n == 4 && !failed {
+                    failed = true;
+                    return Err(sugar_net::Error::Status(503));
+                }
+                let hits = if n == 2 { Vec::new() } else { rows(n, 100) };
+                Ok(Page { hits, more: (n < 6).then(|| (n + 1).to_string()) })
+            },
+            &mut |_| true,
+        )
         .unwrap();
         assert_eq!(got.len(), 600);
         assert!(got.iter().any(|h| h.id == "6-99"));
     }
 
     #[test]
+    fn an_account_list_hands_each_page_on_as_it_comes_and_stops_when_left() {
+        let page = |more: Option<&str>| {
+            let n: usize = more.map_or(0, |t| t.parse().unwrap());
+            Ok(Page { hits: rows(n, 100), more: (n < 6).then(|| (n + 1).to_string()) })
+        };
+        let mut sizes = Vec::new();
+        every_page("made up", page, &mut |rows| {
+            sizes.push(rows.len());
+            true
+        });
+        assert_eq!(sizes, [100; 7], "seven pages, each handed on by itself");
+        let asked = std::cell::Cell::new(0);
+        let got = every_page(
+            "left",
+            |more| {
+                asked.set(asked.get() + 1);
+                page(more)
+            },
+            &mut |_| asked.get() < 2,
+        );
+        assert_eq!((asked.get(), got.map(|g| g.len())), (2, Some(200)), "no page is asked after the list is left");
+    }
+
+    #[test]
+    fn a_failed_next_page_keeps_its_token_for_the_next_reach() {
+        let mut hub = Hub::new(std::env::temp_dir().join("djsugar-no-cache"));
+        hub.more = Some("page 2".into());
+        assert_eq!(hub.next_token().as_deref(), Some("page 2"));
+        assert_eq!(hub.next_token(), None, "one ask at a time");
+        hub.tx.send(Reply::Failed(None, "down".into())).unwrap();
+        hub.poll();
+        assert_eq!(hub.next_token().as_deref(), Some("page 2"));
+    }
+
+    #[test]
     fn an_account_list_ends_when_a_token_comes_twice_or_no_first_page() {
-        let got = every_page("loop", |_| Ok(Page { hits: rows(0, 3), more: Some("same".into()) })).unwrap();
+        let got =
+            every_page("loop", |_| Ok(Page { hits: rows(0, 3), more: Some("same".into()) }), &mut |_| true).unwrap();
         assert_eq!(got.len(), 3);
-        assert!(every_page("down", |_| Err(sugar_net::Error::Status(500))).is_none());
+        assert!(every_page("down", |_| Err(sugar_net::Error::Status(500)), &mut |_| true).is_none());
     }
 
     use super::*;

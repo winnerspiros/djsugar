@@ -1697,8 +1697,63 @@ pub fn parse_search(v: &Value, cap: usize) -> Vec<Hit> {
     out
 }
 
-/// The first continuation token in a reply.
+/// The next page's token of the list a reply holds: that of its longest run of song rows (outside a shelf of
+/// related things), from the last row or the shelf's own "continuations", so a chip bar's, a menu's or a
+/// related shelf's token is never taken for it. A reply without song rows gives its first token.
 pub fn continuation(v: &Value) -> Option<String> {
+    let mut best: Option<(usize, Option<String>)> = None;
+    lists(v, None, false, None, &mut best);
+    match best {
+        Some((_, token)) => token,
+        None => first_token(v),
+    }
+}
+
+/// What makes a row a song (or a playlist on the list of playlists).
+const ROWS: [&str; 7] = [
+    "musicResponsiveListItemRenderer",
+    "playlistVideoRenderer",
+    "videoRenderer",
+    "compactVideoRenderer",
+    "playlistPanelVideoRenderer",
+    "musicTwoRowItemRenderer",
+    "lockupViewModel",
+];
+
+/// Walks a reply for runs of rows; `owner` is the object holding an array, for its "continuations", and
+/// `outer` the token closing the nearest array around it (a search's sections end with one).
+fn lists<'a>(
+    v: &'a Value,
+    owner: Option<&'a Value>,
+    aside: bool,
+    outer: Option<&'a Value>,
+    best: &mut Option<(usize, Option<String>)>,
+) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                let aside = aside || k == "musicCarouselShelfRenderer" || k == "chipCloudRenderer";
+                lists(x, Some(v), aside, outer, best);
+            }
+        }
+        Value::Array(a) => {
+            let tail = a.last().filter(|x| x.get("continuationItemRenderer").is_some());
+            let rows = a.iter().filter(|x| ROWS.iter().any(|r| x.get(r).is_some())).count();
+            if rows > 0 && !aside && best.as_ref().is_none_or(|b| rows > b.0) {
+                let shelf = owner.and_then(|o| o.get("continuations"));
+                let token = tail.or(shelf).or(outer).and_then(first_token);
+                *best = Some((rows, token));
+            }
+            for x in a {
+                lists(x, None, aside, tail.or(outer), best);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The first continuation token anywhere in a reply.
+fn first_token(v: &Value) -> Option<String> {
     match v {
         Value::Object(m) => {
             if let Some(t) = m.get("nextContinuationData").and_then(|n| n["continuation"].as_str()) {
@@ -1707,9 +1762,9 @@ pub fn continuation(v: &Value) -> Option<String> {
             if let Some(t) = m.get("continuationCommand").and_then(|n| n["token"].as_str()) {
                 return Some(t.to_string());
             }
-            m.values().find_map(continuation)
+            m.values().find_map(first_token)
         }
-        Value::Array(a) => a.iter().find_map(continuation),
+        Value::Array(a) => a.iter().find_map(first_token),
         _ => None,
     }
 }
@@ -2222,6 +2277,54 @@ mod tests {
     fn live_three_frames_come_for_a_video() {
         let [a, b, c] = frames("suXe0BpNk7s").unwrap();
         assert!([&a, &b, &c].iter().all(|f| f.len() > 500 && f.len() < 20_000), "{} {} {}", a.len(), b.len(), c.len());
+    }
+
+    fn song(id: &str) -> Value {
+        json!({"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": id}}})
+    }
+
+    fn next_row(t: &str) -> Value {
+        json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": t}}}})
+    }
+
+    #[test]
+    fn the_lists_own_token_is_read_past_a_chip_bar_a_menu_and_a_related_shelf() {
+        let chips = json!({"chipCloudRenderer": {"chips": [{"chipCloudChipRenderer":
+            {"navigationEndpoint": {"continuationCommand": {"token": "CHIP"}}}}]}});
+        let menu = json!({"menuRenderer": {"items": [{"continuationCommand": {"token": "MENU"}}]}});
+        let related = json!({"musicCarouselShelfRenderer": {"contents": [song("r1"), song("r2"), song("r3")],
+            "continuations": [{"nextContinuationData": {"continuation": "RELATED"}}]}});
+        // The liked list's first page: its token under the shelf's "continuations".
+        let liked = json!({"header": menu, "contents": {"chips": chips, "sectionListRenderer": {"contents": [
+            {"musicPlaylistShelfRenderer": {"contents": [song("a"), song("b")],
+                "continuations": [{"nextContinuationData": {"continuation": "P2"}}]}}, related]}}});
+        assert_eq!(continuation(&liked).as_deref(), Some("P2"));
+        // A playlist's first page: its token as the last row.
+        let list = json!({"header": menu, "chips": chips, "contents": {"musicPlaylistShelfRenderer": {"contents":
+            [song("a"), song("b"), next_row("P2")]}}});
+        assert_eq!(continuation(&list).as_deref(), Some("P2"));
+        // Next pages: under "continuationContents", then under "onResponseReceivedActions"; then the end.
+        let p2 = json!({"header": menu, "continuationContents": {"musicPlaylistShelfContinuation": {
+            "contents": [song("c")], "continuations": [{"nextContinuationData": {"continuation": "P3"}}]}}});
+        let p3 = json!({"chips": chips, "onResponseReceivedActions": [{"appendContinuationItemsAction":
+            {"continuationItems": [song("d"), song("e"), next_row("P4")]}}]});
+        let end = json!({"chips": chips, "related": related, "onResponseReceivedActions":
+            [{"appendContinuationItemsAction": {"continuationItems": [song("f")]}}]});
+        let pages = [("P1", &liked), ("P2", &p2), ("P3", &p3), ("P4", &end)];
+        let mut at = Some("P1".to_string());
+        let mut walked = Vec::new();
+        while let Some(t) = at {
+            let page = pages.iter().find(|p| p.0 == t).unwrap().1;
+            walked.push(t);
+            at = continuation(page);
+        }
+        assert_eq!(walked, ["P1", "P2", "P3", "P4"], "chained to the end, never to a chip's or menu's token");
+        // A search: the rows in a section, the token after it.
+        let search = json!({"chips": chips, "contents": [{"itemSectionRenderer": {"contents": [song("s")]}},
+            next_row("S2")]});
+        assert_eq!(continuation(&search).as_deref(), Some("S2"));
+        // A reply with no song rows still gives its token.
+        assert_eq!(continuation(&json!({"x": [next_row("ONLY")]})).as_deref(), Some("ONLY"));
     }
 
     #[test]

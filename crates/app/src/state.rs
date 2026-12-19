@@ -10177,7 +10177,7 @@ impl State {
                         let ask = self.hub.list_asker(sv, &list);
                         self.listen.online.page_again(ask);
                     }
-                    None => self.listen.online.page_again(|| None),
+                    None => self.listen.online.page_again(|_| None),
                 }
                 "opened list"
             }
