@@ -613,6 +613,31 @@ mod digest {
     }
 
     #[test]
+    fn a_kept_connection_the_server_closed_is_not_an_error() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            // Each connection gets one answer and is then closed without saying so, as a server's idle limit does.
+            for conn in listener.incoming().flatten() {
+                let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+                let mut conn = conn;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/x");
+        for n in 0..3 {
+            let got = super::read(super::agent().get(&url).call());
+            assert!(got.is_ok(), "ask {n}: {:?}", got.err());
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+
+    #[test]
     fn side_by_side_asks_to_one_host_keep_their_connections() {
         use std::io::{BufRead, Write};
         use std::sync::{
