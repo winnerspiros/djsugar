@@ -15,6 +15,8 @@ const BEHIND: f64 = 1.0;
 const AHEAD: f64 = 8.0;
 /// How often the helper reads the window again.
 const EVERY: Duration = Duration::from_millis(100);
+/// How often while no deck moves: the window stays in memory with a tenth of the wake-ups.
+const STILL: Duration = Duration::from_secs(1);
 /// Frames between reads: one in each 4 kB page of stems (16 bytes a frame), two in each of the audio's.
 const STEP: usize = 256;
 
@@ -64,22 +66,34 @@ pub(crate) fn start(reader: Reader) {
 
 fn run(mut reader: Reader) {
     let mut decks: [Option<Arc<Audio>>; NUM_DECKS] = Default::default();
+    let mut last = [u64::MAX; NUM_DECKS];
     loop {
-        // Audio a deck lets go of is dropped here, so a song's memory is given back on this thread.
-        while let Ok((deck, audio)) = reader.rx.pop() {
-            decks[deck] = audio;
-        }
-        if reader.rx.is_abandoned() {
-            return;
-        }
-        for (deck, audio) in decks.iter().enumerate() {
-            if let Some(a) = audio {
-                let pos = f64::from_bits(reader.at[deck].load(Ordering::Relaxed));
-                std::hint::black_box(touch(a, pos));
-            }
-        }
-        std::thread::sleep(EVERY);
+        let Some(moved) = pass(&mut reader, &mut decks, &mut last) else { return };
+        std::thread::sleep(if moved { EVERY } else { STILL });
     }
+}
+
+/// Takes in what the decks hand over and reads their windows once: whether anything changed since the last pass
+/// (new audio, a deck moved), or None once the engine is gone.
+fn pass(reader: &mut Reader, decks: &mut [Option<Arc<Audio>>; NUM_DECKS], last: &mut [u64; NUM_DECKS]) -> Option<bool> {
+    let mut moved = false;
+    // Audio a deck lets go of is dropped here, so a song's memory is given back on this thread.
+    while let Ok((deck, audio)) = reader.rx.pop() {
+        decks[deck] = audio;
+        moved = true;
+    }
+    if reader.rx.is_abandoned() {
+        return None;
+    }
+    for (deck, audio) in decks.iter().enumerate() {
+        let at = reader.at[deck].load(Ordering::Relaxed);
+        if let Some(a) = audio {
+            moved |= at != last[deck];
+            std::hint::black_box(touch(a, f64::from_bits(at)));
+        }
+        last[deck] = at;
+    }
+    Some(moved)
 }
 
 /// Reads one frame a page of `audio` (and of its stems) around frame `pos`, so they are in memory; their sum,
@@ -116,6 +130,22 @@ mod tests {
         assert_eq!(touch(&a, 50_000.0), 9000f32.div_euclid(256.0) + 1.0);
         // Past the end, nothing.
         assert_eq!(touch(&a, 200_000.0), 0.0);
+    }
+
+    #[test]
+    fn rests_longer_while_no_deck_moves() {
+        let (mut feed, mut reader) = pair();
+        let (mut decks, mut last) = (Default::default(), [u64::MAX; NUM_DECKS]);
+        assert_eq!(pass(&mut reader, &mut decks, &mut last), Some(false), "nothing loaded");
+        let a = audio(10.0);
+        feed.deck(0, Some(&a), 100.0);
+        assert_eq!(pass(&mut reader, &mut decks, &mut last), Some(true), "a song came");
+        feed.deck(0, Some(&a), 100.0);
+        assert_eq!(pass(&mut reader, &mut decks, &mut last), Some(false), "paused");
+        feed.deck(0, Some(&a), 164.0);
+        assert_eq!(pass(&mut reader, &mut decks, &mut last), Some(true), "playing");
+        drop(feed);
+        assert_eq!(pass(&mut reader, &mut decks, &mut last), None);
     }
 
     #[test]

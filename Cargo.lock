@@ -5330,10 +5330,6 @@ name = "sugar-analysis"
 version = "0.1.0"
 
 [[package]]
-name = "sugar-core"
-version = "0.1.0"
-
-[[package]]
 name = "sugar-decode"
 version = "0.1.0"
 dependencies = [
@@ -5348,11 +5344,6 @@ dependencies = [
 [[package]]
 name = "sugar-engine"
 version = "0.1.0"
-dependencies = [
- "rtrb",
- "sugar-stretch",
- "triple_buffer",
-]
 
 [[package]]
 name = "sugar-interop"
@@ -5362,14 +5353,6 @@ dependencies = [
  "flate2",
  "quick-xml",
  "rusqlite",
-]
-
-[[package]]
-name = "sugar-io"
-version = "0.1.0"
-dependencies = [
- "ndk",
- "sugar-engine",
 ]
 
 [[package]]
@@ -5395,13 +5378,6 @@ name = "sugar-shell"
 version = "0.1.0"
 dependencies = [
  "x11rb 0.14.0",
-]
-
-[[package]]
-name = "sugar-stretch"
-version = "0.1.0"
-dependencies = [
- "realfft",
 ]
 
 [[package]]
@@ -6013,15 +5989,6 @@ checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
 dependencies = [
  "num-integer",
  "strength_reduce",
-]
-
-[[package]]
-name = "triple_buffer"
-version = "9.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ebd806b3ef7a896384cf1e718e7c010e49a80394df74f94a67f6a3037a5749c"
-dependencies = [
- "crossbeam-utils",
 ]
 
 [[package]]

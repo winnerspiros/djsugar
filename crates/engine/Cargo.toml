@@ -1,15 +1,12 @@
 [package]
 name = "sugar-engine"
-description = "Real-time decks, mixer and command rings."
+description = "The commands, telemetry and scenes the app hands its sound engine."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 publish = false
 
 [dependencies]
-rtrb = "0.4"
-sugar-stretch = { path = "../stretch" }
-triple_buffer = "9"
 
 [lints]
 workspace = true
