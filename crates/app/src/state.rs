@@ -11412,13 +11412,12 @@ mod tests {
 
     type Draw = fn(&mut sugar_ui::Painter, &mut super::State, f32, f32);
 
-    /// Draws with `draw` on the laptop shape, the mouse over the first target `want` picks (or away), and gives the
-    /// pixels of that target with its rect; a picture goes to /tmp/rows when `name` is given.
+    /// Draws with `draw` on the laptop shape, the mouse over the first target `want` picks (or away), and gives what
+    /// is painted on that target's rect; a picture goes to /tmp/rows when `name` is given (that alone needs a GPU).
     fn hovered_pixels(draw: Draw, want: fn(super::Target) -> bool, over: bool, name: &str) -> Vec<u8> {
         let (w, h) = (1440.0, 900.0);
         let (mut s, _) = looked(20);
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-        let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
         let mut at = None;
         for _ in 0..4 {
             s.tick();
@@ -11432,14 +11431,15 @@ mod tests {
             s.pointer_move(u64::MAX, if over { b.x + b.w * 0.5 } else { -10.0 }, b.y + b.h * 0.5);
         }
         let b = at.unwrap();
-        let ground = p.ground();
-        r.render(&mut p, ground);
-        let mut got = Vec::new();
-        r.read(|px| {
-            for row in px.bytes.chunks(px.stride).skip(b.y as usize).take(b.h as usize) {
-                got.extend_from_slice(&row[b.x as usize * 4..(b.x + b.w) as usize * 4]);
-            }
-            if !name.is_empty() {
+        let on = |r: [f32; 4]| r[0] < b.x + b.w && r[0] + r[2] > b.x && r[1] < b.y + b.h && r[1] + r[3] > b.y;
+        let quads: Vec<_> = p.quads().iter().filter(|q| on(q.rect)).collect();
+        let panes: Vec<_> = p.panes().iter().filter(|q| on(q.rect)).collect();
+        let got = format!("{quads:?} {panes:?}").into_bytes();
+        if !name.is_empty() {
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
                 let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
                 for row in px.bytes.chunks(px.stride).take(px.height as usize) {
                     for c in row[..px.width as usize * 4].chunks(4) {
@@ -11448,8 +11448,8 @@ mod tests {
                 }
                 std::fs::create_dir_all("/tmp/rows").unwrap();
                 std::fs::write(format!("/tmp/rows/{name}.ppm"), out).unwrap();
-            }
-        });
+            });
+        }
         got
     }
 
@@ -11476,6 +11476,8 @@ mod tests {
         let row = |t| matches!(t, Target::ListenPick(0));
         let pics = std::env::var_os("ROWS_PICS").is_some();
         let n = |s: &'static str| if pics { s } else { "" };
+        assert!(hovered_pixels(dj, play, false, "") == hovered_pixels(dj, play, false, ""), "drawn alike twice");
+        assert!(hovered_pixels(list, row, false, "") == hovered_pixels(list, row, false, ""), "drawn alike twice");
         let lit = hovered_pixels(dj, play, false, "") != hovered_pixels(dj, play, true, n("play-lit"));
         assert!(lit, "the play button lights under the mouse");
         let lit = hovered_pixels(list, row, false, "") != hovered_pixels(list, row, true, n("row-lit"));
