@@ -288,6 +288,11 @@ impl<'a> Renderer<'a> {
         r
     }
 
+    /// How many decoded songs the render holds now.
+    pub fn songs_held(&self) -> usize {
+        self.cache.len()
+    }
+
     pub fn mix(&self) -> &Mix {
         &self.mix
     }
@@ -320,6 +325,9 @@ impl<'a> Renderer<'a> {
             self.play_voice(vi, f0, out.len(), bar0, bar1);
         }
         self.voices.retain(|v| v.end > f1);
+        // A song no clip still to come plays is let go: a long set holds the songs playing now, not all it met.
+        let voices = &self.voices;
+        self.cache.retain(|(path, _), _| voices.iter().any(|v| v.clip.path == *path));
         for h in &self.hits {
             let lane = &mut self.lanes[h.lane];
             for (i, o) in lane.iter_mut().enumerate() {

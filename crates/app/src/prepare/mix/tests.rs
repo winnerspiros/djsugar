@@ -227,6 +227,13 @@ fn a_ready_mix_from_a_set_never_lays_a_voice_over_a_voice() {
     let got = read_back(&path);
     assert!(got.len().abs_diff(want) <= 1, "{} frames against {want}", got.len());
     assert!(got.iter().all(|f| f[0].is_finite() && f[0].abs() <= 1.0 && f[1].abs() <= 1.0));
+    let mut r = Renderer::new(&mix, &songs, 0.0, None);
+    let mut buf = vec![[0f32; 2]; BLOCK];
+    let mut most = 0;
+    while r.next(&mut buf) {
+        most = most.max(r.songs_held());
+    }
+    assert!(most <= 2 && r.songs_held() == 0, "held {most}, {} at the end", r.songs_held());
     let bar = mix.frame(1.0) as usize;
     let quiet = got.chunks(bar).filter(|b| rms(b) < 1e-4).count();
     assert!(quiet <= 1, "{quiet} silent bars in the set");
@@ -513,8 +520,7 @@ fn an_export_that_cannot_write_says_so_in_words() {
     // The folder is a file: every write fails, as on a full disk.
     std::fs::write(d.join("out"), b"x").unwrap();
     let e = export::export(&mix, &songs, &Options::new(d.join("out")), &export::Job::default()).unwrap_err();
-    assert!(!e.is_empty());
-    eprintln!("cannot write: {e}");
+    assert!(e.contains("cannot make the folder"), "{e}");
     let _ = std::fs::remove_dir_all(d);
 }
 

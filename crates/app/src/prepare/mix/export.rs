@@ -205,7 +205,8 @@ pub struct Measured {
 
 /// Exports as `options` say; the files made.
 pub fn export(mix: &Mix, songs: &dyn Songs, options: &Options, job: &Job) -> Result<Vec<PathBuf>, String> {
-    std::fs::create_dir_all(&options.dir).map_err(|e| format!("{}: {e}", options.dir.display()))?;
+    std::fs::create_dir_all(&options.dir)
+        .map_err(|e| format!("cannot make the folder {}: {e}", options.dir.display()))?;
     let mut mix = mix.clone();
     mix.rate = options.rate.unwrap_or(mix.rate);
     let date = today();
@@ -293,7 +294,7 @@ fn two_passes(
     job: &Job,
     span: (u32, u32),
 ) -> Result<Measured, String> {
-    let io = |e: io::Error| e.to_string();
+    let io = |e: io::Error| format!("cannot write the export (is the disk full?): {e}");
     let (from, to) = match options.part {
         Part::Range(a, b) => (a, Some(b)),
         _ => (0.0, None),
