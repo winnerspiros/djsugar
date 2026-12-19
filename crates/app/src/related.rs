@@ -375,6 +375,8 @@ pub struct Run {
     pub presses: u32,
     pub first: std::time::Instant,
     pub last: std::time::Instant,
+    /// The song of the list being played that the run is on, when it is one: loaded, not fetched.
+    pub entry: Option<usize>,
 }
 
 /// The run of next presses under way, if any.
@@ -390,8 +392,17 @@ impl Presses {
                 r.deck = deck;
                 r.presses += 1;
                 r.last = now;
+                r.entry = None;
             }
-            None => self.0 = Some(Run { hit, deck, was, presses: 1, first: now, last: now }),
+            None => self.0 = Some(Run { hit, deck, was, presses: 1, first: now, last: now, entry: None }),
+        }
+    }
+
+    /// One press more on the list being played: its song `entry`, named by `hit`, is gone on to.
+    pub fn press_entry(&mut self, hit: sugar_net::Hit, entry: usize, deck: usize, was: u64, now: std::time::Instant) {
+        self.press(hit, deck, was, now);
+        if let Some(r) = &mut self.0 {
+            r.entry = Some(entry);
         }
     }
 

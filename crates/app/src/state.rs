@@ -9350,8 +9350,11 @@ impl State {
             self.listen.station.len()
         ));
         self.listen_settle();
-        self.hub.fetch_hit(&run.hit, crate::hub::SUGGESTER, run.deck);
         self.listen_start = Some((run.deck, run.was, run.first));
+        if let Some(i) = run.entry {
+            return self.load_deck(run.deck, i);
+        }
+        self.hub.fetch_hit(&run.hit, crate::hub::SUGGESTER, run.deck);
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
 
@@ -9481,8 +9484,15 @@ impl State {
                     self.listen.pressed.press(next, other, was, std::time::Instant::now());
                 }
             } else if let Some(i) = self.auto_next(&mut a, other) {
-                self.listen_start = Some((other, was, std::time::Instant::now()));
-                self.load_deck(other, i);
+                // A list being played gathers presses the same way: only the song they end on is loaded.
+                if let Some(e) = self.entries.get(i) {
+                    let hit = sugar_net::Hit {
+                        title: e.title.to_string(),
+                        artist: e.artist.to_string(),
+                        ..Default::default()
+                    };
+                    self.listen.pressed.press_entry(hit, i, other, was, std::time::Instant::now());
+                }
             }
             self.auto = Some(a);
             return;
@@ -11081,19 +11091,18 @@ mod tests {
         play_on(&mut s, 0, line[0], 200);
         s.telemetry.decks[0].position = 44_100.0 * 20.0;
         s.listen_begin(0);
-        let mut numbers = Vec::new();
-        // Pressed fast: each load still under way when the next press comes.
+        // Pressed fast: each press shows its song at once and loads nothing until the presses stop.
         for (k, &want) in line.iter().enumerate().take(11).skip(1) {
             s.listen_next();
-            assert!(s.decks[1].loading, "press {k} asks for a song");
-            assert_eq!(asked_for(&s), Some(title(&s, want)), "press {k} goes one song on in the line");
-            numbers.push(s.decks[1].load_number);
+            let shown = s.listen.pressed.song().map(|h| h.title.clone());
+            assert_eq!(shown, Some(title(&s, want)), "press {k} goes one song on in the line");
+            assert!(!s.decks[1].loading, "press {k} loads nothing yet");
             assert_eq!(s.auto.map(|a| a.next), Some(k + 1));
         }
-        // The answers come late and out of order: only the newest lands.
-        for (k, &n) in numbers.iter().enumerate().rev() {
-            s.jobs.0.send((Job::Deck(1, n), Some(song_of(&s, line[k + 1], 200)))).unwrap();
-        }
+        s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
+        assert_eq!(asked_for(&s), Some(title(&s, line[10])), "only the tenth is asked for");
+        let n = s.decks[1].load_number;
+        s.jobs.0.send((Job::Deck(1, n), Some(song_of(&s, line[10], 200)))).unwrap();
         s.tick();
         let on = |s: &State, d: usize| s.decks[d].loaded.as_ref().map(|l| l.entry.title.to_string());
         assert_eq!(on(&s, 1), Some(title(&s, line[10])), "the tenth press's song is on the deck");
@@ -11109,6 +11118,7 @@ mod tests {
             a.now = false;
         }
         s.listen_next();
+        s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
         assert!(!s.telemetry.decks[0].playing && s.telemetry.decks[1].playing, "the decks are not swapped back");
         assert_eq!(asked_for(&s), Some(title(&s, line[11])), "the song left does not come back");
         assert!(s.auto.is_some_and(|a| !a.now && a.fade.is_none()));
@@ -12443,6 +12453,31 @@ mod tests {
         assert_eq!(shown, ["Net 0", "Net 1", "Net 2", "Net 3", "Net 4"]);
         s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
         assert_eq!(s.hub.fetching.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["n4"], "one load");
+        assert!(s.listen.pressed.song().is_none());
+    }
+
+    #[test]
+    fn five_presses_on_a_played_list_show_five_names_and_load_one() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.telemetry.decks[0].position = 44_100.0 * 20.0;
+        s.listen_begin(0);
+        let loads = s.decks[1].load_number;
+        let mut shown = Vec::new();
+        for _ in 0..5 {
+            s.listen_next();
+            s.listen_pressed(std::time::Instant::now());
+            shown.push(s.listen.pressed.song().map(|h| h.title.clone()).unwrap_or_default());
+            assert_eq!(s.decks[1].load_number, loads, "nothing loads while the presses go on");
+        }
+        let want: Vec<String> = line[1..6].iter().map(|&i| s.entries[i].title.to_string()).collect();
+        assert_eq!(shown, want);
+        s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
+        assert_eq!(s.decks[1].load_number, loads + 1, "one load");
         assert!(s.listen.pressed.song().is_none());
     }
 
