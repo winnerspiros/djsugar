@@ -25,8 +25,10 @@ const MOST: f32 = 0.4;
 const SOFT: u32 = 2;
 /// A jump of the middle's brightness by this much from one frame to the next is taken for a cut of scene.
 const SCENE: u32 = 24;
-/// Frames a decision waits for a cut of scene or a seek before it is shown anyway.
+/// Frames a decision waits for a cut of scene or a seek before the frame then passing is asked instead.
 const WAIT: u32 = 240;
+/// Times a decision may be undone by the scene after it before the video is shown whole for good.
+const RETRIES: u32 = 2;
 /// Frames looked at without a lit one before it is said, once, that nothing is decided yet.
 const UNLIT: u32 = 50;
 /// Videos whose bands are kept for the session.
@@ -216,6 +218,7 @@ pub struct Trim {
     decided: bool,
     pending: Option<Bands>,
     waited: u32,
+    retried: u32,
     mid: Option<u32>,
     shown: Bands,
 }
@@ -235,6 +238,7 @@ impl Trim {
             decided: false,
             pending: None,
             waited: 0,
+            retried: 0,
             mid: None,
             shown: Bands::default(),
         };
@@ -270,8 +274,8 @@ impl Trim {
             let jump = self.mid.is_some_and(|m| m.abs_diff(mid) >= SCENE);
             self.mid = Some(mid);
             self.waited += 1;
-            if jump || self.waited >= WAIT {
-                (self.shown, self.pending) = (b, None);
+            if (jump || self.waited >= WAIT) && mid >= u32::from(black) + LIT {
+                self.confirm(b, raw, &l, black);
             }
         } else if !self.decided && n.is_multiple_of(EVERY) {
             self.look(raw, &l, black);
@@ -318,10 +322,32 @@ impl Trim {
         }
         crate::log::note(&format!(
             "video {name}: black bands left out, {}, decided after {f} frames in {ms} ms, shown from the next \
-             cut of scene",
+             scene if it has them too",
             b.told()
         ));
         (self.pending, self.waited, self.mid) = (Some(b), 0, None);
+    }
+
+    /// The scene after the one the bands were found in: black there too, they are left out from this frame on.
+    /// Picture there, they were that scene's own dark, and the looking starts over, `RETRIES` times at most.
+    fn confirm(&mut self, b: Bands, raw: &[u8], l: &Layout, black: u8) {
+        self.pending = None;
+        let at = b.at(l.width, l.height);
+        let cuts = [at.top, at.foot, at.left, at.right];
+        if Self::sides(raw, l, black).iter().zip(cuts).all(|(s, cut)| cut == 0 || s.run + SOFT + 1 >= cut) {
+            self.shown = b;
+            crate::log::note(&format!("video {}: black bands in the next scene too, left out from here", self.name));
+            return;
+        }
+        self.retried += 1;
+        let over = self.retried >= RETRIES;
+        (self.decided, self.seen, self.looked) = (over, [Seen::default(); 4], 0);
+        keep(&self.key, over.then(|| Bands { width: l.width, height: l.height, ..Bands::default() }));
+        let then = if over { "the video is shown whole" } else { "looking again" };
+        crate::log::note(&format!(
+            "video {}: the next scene has picture where black bands were found, they were that scene's dark; {then}",
+            self.name
+        ));
     }
 
     /// Picture where a band was thought to be: that side is shown whole again at once, and nothing kept.
@@ -520,6 +546,27 @@ mod tests {
         let l = run(&mut t, 38, |_, x, y| still(1, x, y));
         assert!(t.decision().is_some_and(|b| !b.none()));
         assert_eq!(l.height, H);
+    }
+
+    #[test]
+    fn dark_at_the_edges_of_one_scene_only_is_never_cut() {
+        let mut t = trim();
+        let banded = letterbox(46, None);
+        for n in 0..200 {
+            let (l, raw) = frame(W, H, |x, y| if n < 40 { banded(n, x, y) } else { picture(n, x, y) });
+            assert_eq!(t.laid(l, &raw, false).height, H, "frame {n}");
+        }
+        assert_eq!(t.decision(), Some(Bands { width: W, height: H, ..Bands::default() }));
+    }
+
+    #[test]
+    fn a_decision_is_not_shown_on_a_cut_to_black() {
+        let mut t = trim();
+        let banded = letterbox(46, None);
+        let l = run(&mut t, 60, |n, x, y| if n < 38 { banded(1, x, y) } else { 16 });
+        assert_eq!(l.height, H);
+        let l = run(&mut t, 2, |n, x, y| banded(30 + n, x, y));
+        assert!(near(l.height, 268), "{l:?}");
     }
 
     /// Frames of real videos made with ffmpeg: raw frames in files `<name>.<w>x<h>.nv12`, in the folder named
