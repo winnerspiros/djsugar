@@ -261,6 +261,16 @@ impl<'w> Renderer<'w> {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let side = (SIDE * CELL) as u32;
@@ -1042,6 +1052,7 @@ fn bind(
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&colours) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&haze) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&film.sampler) },
+            wgpu::BindGroupEntry { binding: 6, resource: film.sizes.as_entire_binding() },
         ],
     })
 }
@@ -1880,7 +1891,7 @@ mod tests {
     }
 
     /// A grey picture with black sides, its mask over them or not, drawn at its own size over a red ground.
-    fn barred(bars: [f32; 4]) -> Option<Vec<u8>> {
+    fn barred(bars: [f32; 4], radius: f32) -> Option<Vec<u8>> {
         let (w, h) = (64u32, 32u32);
         let _gpu = gpu();
         let mut r = Renderer::offscreen(w, h).ok()?;
@@ -1901,7 +1912,7 @@ mod tests {
         p.videos[0] = Some(f);
         p.begin(1.0);
         p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_0000);
-        p.video(0, 0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_ffff);
+        p.video(0, 0.0, 0.0, w as f32, h as f32, radius, 0xffff_ffff);
         r.render(&mut p, 0);
         Some(pixels(&r))
     }
@@ -1909,7 +1920,7 @@ mod tests {
     /// The black bars of a video are see-through: the red ground shows there, the picture inside is untouched.
     #[test]
     fn a_videos_black_bars_show_the_ground_behind() {
-        let (Some(open), Some(whole)) = (barred([0.0, 0.0, 0.25, 0.25]), barred([0.0; 4])) else { return };
+        let (Some(open), Some(whole)) = (barred([0.0, 0.0, 0.25, 0.25], 0.0), barred([0.0; 4], 0.0)) else { return };
         let at = |px: &[u8], x: u32| px[((16 * 64 + x) * 4) as usize..][..3].to_vec();
         assert_eq!(at(&whole, 4), at(&whole, 60));
         assert!(at(&whole, 4)[2] < 40, "without a mask the bar is black: {:?}", at(&whole, 4));
@@ -1982,12 +1993,23 @@ mod tests {
         }
     }
 
+    /// A small picture with round corners keeps them under the mask: the picture inside the bars is rounded.
+    #[test]
+    fn a_rounded_videos_picture_inside_its_bars_keeps_round_corners() {
+        let Some(open) = barred([0.0, 0.0, 0.25, 0.25], 8.0) else { return };
+        let at = |x: u32, y: u32| open[((y * 64 + x) * 4) as usize..][..3].to_vec();
+        assert_eq!(at(16, 0), vec![255, 0, 0], "the inside's top left corner is cut round");
+        assert_eq!(at(47, 31), vec![255, 0, 0], "the inside's foot right corner is cut round");
+        assert_ne!(at(16, 16), vec![255, 0, 0], "the inside's left edge is picture");
+        assert_ne!(at(24, 0), vec![255, 0, 0], "the inside's top edge is picture");
+    }
+
     /// A picture of the bar mask to look at, run by hand: a frame with black sides over its own blurred ground,
     /// whole, small with round corners, feathered, and an HDR frame with bars, each over a striped ground.
     #[test]
     #[ignore = "writes a picture to look at"]
     fn picture_of_the_bar_mask() {
-        let (w, h) = (640u32, 760u32);
+        let (w, h) = (640u32, 940u32);
         let _gpu = gpu();
         let Ok(mut r) = Renderer::offscreen(w, h) else { return };
         let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
@@ -2029,6 +2051,8 @@ mod tests {
         p.video(0, 20.0, 400.0, 260.0, 146.0, 24.0, 0xffff_ffff);
         p.video_soft(0, [330.0, 400.0, 290.0, 163.0], 24.0, 0xffff_ffff);
         p.video(1, 0.0, 580.0, 640.0, 160.0, 0.0, 0xffff_ffff);
+        p.video(1, 20.0, 760.0, 260.0, 160.0, 24.0, 0xffff_ffff);
+        p.video_soft(1, [330.0, 760.0, 290.0, 160.0], 24.0, 0xffff_ffff);
         r.render(&mut p, 0);
         let px = pixels(&r);
         let dir = "/tmp/bars";
