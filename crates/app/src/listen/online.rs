@@ -373,6 +373,27 @@ pub struct Online {
     kept: Vec<(String, Vec<Hit>)>,
     /// Whether the lists kept by the last launch have been read in.
     kept_read: bool,
+    /// The opened list the player goes on down, read in place when its next song is wanted.
+    pub line: Option<Line>,
+}
+
+/// The player's place in an account's list: which list, by its page key, the service its songs come from, the
+/// next place in it, and its order: straight, or a stride through it from a start, so no copy of its rows is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub key: String,
+    pub service: Service,
+    /// How many songs of the list have been taken since it began.
+    pub at: usize,
+    /// Shuffled: the row it began at and the stride through the rows.
+    pub shuffle: Option<(usize, usize)>,
+}
+
+impl Line {
+    /// The row of the place `n` in a list of `len` rows, if there is one.
+    pub fn row(&self, n: usize, len: usize) -> Option<usize> {
+        (n < len).then(|| self.shuffle.map_or(n, |(start, stride)| (start + n * (stride % len.max(1))) % len))
+    }
 }
 
 fn kept_file() -> Option<PathBuf> {
@@ -484,6 +505,7 @@ impl Default for Online {
             ask_net: !cfg!(test),
             kept: Vec::new(),
             kept_read: false,
+            line: None,
         }
     }
 }
@@ -811,6 +833,20 @@ impl Online {
                 Got::Songs(words, n, page)
             });
         }
+    }
+
+    /// The page key of the page shown, to tell its list by.
+    pub fn page_key(&self) -> Option<String> {
+        self.page().map(Page::key)
+    }
+
+    /// An account list's rows by its page key: an open page's, else those kept from its last look; and whether
+    /// more may still come.
+    pub fn list_rows(&self, key: &str) -> Option<(&[Hit], bool)> {
+        if let Some(p) = self.pages.iter().rev().find(|p| p.key() == key) {
+            return Some((&p.top, p.loading));
+        }
+        self.kept.iter().find(|k| k.0 == key).map(|k| (k.1.as_slice(), false))
     }
 
     /// The page shown, if one is open.
