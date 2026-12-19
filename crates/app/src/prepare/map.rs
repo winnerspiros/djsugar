@@ -212,7 +212,7 @@ fn work() {
                     break x;
                 }
                 if made + read + refused > 0 {
-                    crate::log::note(&format!("song maps: {made} made in {ms} ms, {read} read from disk, all done"));
+                    crate::log::note(&end_line(made, ms, read, refused));
                     (made, read, refused, ms) = (0, 0, 0, 0);
                 }
                 q = p.wake.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -284,6 +284,11 @@ fn work() {
     }
 }
 
+/// The pass's end line: songs made, the seconds they took, those read as kept, and those that would not map.
+fn end_line(made: u32, ms: u128, kept: u32, refused: u32) -> String {
+    format!("{made} songs mapped in {} s, {kept} skipped, {refused} refused", ms.div_ceil(1000))
+}
+
 /// Puts a made map in, as the pass does.
 #[cfg(test)]
 pub fn put(path: &Path, map: SongMap) {
@@ -319,6 +324,11 @@ mod tests {
         assert!(s.line(Rule::Stop("x"), t).is_some());
         assert_eq!(s.line(Rule::Free, t + Duration::from_secs(10)), None, "within the minute: held back");
         assert!(s.line(Rule::Free, t + Duration::from_secs(61)).is_some(), "said when the minute is up");
+    }
+
+    #[test]
+    fn the_end_line_counts_songs_seconds_skips_and_refusals() {
+        assert_eq!(super::end_line(3, 4500, 700, 2), "3 songs mapped in 5 s, 700 skipped, 2 refused");
     }
 
     #[test]
