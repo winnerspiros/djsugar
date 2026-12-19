@@ -44,6 +44,12 @@ def keep(target, part, hexagon):
                 for a in node.attribute:
                     if a.name == "ep_cache_context":
                         a.s = f"./{part}.bin".encode()
+            # A part whose outputs come renamed output_<k> lists them in k order: an app reading by place gets them right.
+            outs = list(m.graph.output)
+            if all(o.name.rsplit("_", 1)[-1].isdigit() for o in outs):
+                outs.sort(key=lambda o: int(o.name.rsplit("_", 1)[1]))
+                del m.graph.output[:]
+                m.graph.output.extend(outs)
             onnx.save(m, os.path.join(out, f"{part}.onnx"))
             with z.open(binary) as src, open(os.path.join(out, f"{part}.bin"), "wb") as dst:
                 while chunk := src.read(1 << 24):
