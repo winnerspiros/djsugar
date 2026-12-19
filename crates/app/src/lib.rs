@@ -1018,16 +1018,14 @@ pub(crate) mod android {
     /// Whether the app may use all that `names` names for this system version; the user is asked, in one go, for
     /// what it may not: the system shows one question at a time and drops a second one asked meanwhile.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
-    fn permit(app: &AndroidApp, names: impl Fn(i32) -> Vec<&'static str>) -> jni::errors::Result<bool> {
+    fn permit(app: &AndroidApp, names: &[&str]) -> jni::errors::Result<bool> {
         use jni::objects::{JObject, JValue};
         use jni::{jni_sig, jni_str};
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
         vm.attach_current_thread(|env| {
             let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-            let sdk =
-                env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
             let mut missing = Vec::new();
-            for name in names(sdk) {
+            for &name in names {
                 let perm = env.new_string(name)?;
                 let sig = jni_sig!("(Ljava/lang/String;)I");
                 let args = [JValue::Object(&perm)];
@@ -1083,14 +1081,13 @@ pub(crate) mod android {
     /// Asks, where the phone wants it asked, that what plays may be shown among its notifications.
     pub(crate) fn notices() {
         if let Some(app) = APP.get() {
-            let _ =
-                permit(app, |sdk| if sdk >= 33 { vec!["android.permission.POST_NOTIFICATIONS"] } else { Vec::new() });
+            let _ = permit(app, &["android.permission.POST_NOTIFICATIONS"]);
         }
     }
 
     /// Whether the microphone may be used; when not, the user is asked.
     pub(crate) fn mic() -> bool {
-        APP.get().is_some_and(|app| permit(app, |_| vec!["android.permission.RECORD_AUDIO"]).unwrap_or(false))
+        APP.get().is_some_and(|app| permit(app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
     }
 
     /// Keeps the screen on while `on` (a deck plays), lets it sleep again after.
@@ -1109,48 +1106,30 @@ pub(crate) mod android {
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
         let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
             let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-            let sdk =
-                env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
             let window =
                 env.call_method(&activity, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
-            let out = if sdk >= 30 {
-                (|| {
-                    let c = env
-                        .call_method(
-                            &window,
-                            jni_str!("getInsetsController"),
-                            jni_sig!("()Landroid/view/WindowInsetsController;"),
-                            &[],
-                        )?
-                        .l()?;
-                    let bars = env
-                        .call_static_method(
-                            jni_str!("android/view/WindowInsets$Type"),
-                            jni_str!("systemBars"),
-                            jni_sig!("()I"),
-                            &[],
-                        )?
-                        .i()?;
-                    // Bars shown by a swipe hide again by themselves.
-                    env.call_method(&c, jni_str!("setSystemBarsBehavior"), jni_sig!("(I)V"), &[JValue::Int(2)])?;
-                    env.call_method(&c, jni_str!("hide"), jni_sig!("(I)V"), &[JValue::Int(bars)])?;
-                    Ok(())
-                })()
-            } else {
-                (|| {
-                    let decor = env
-                        .call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?
-                        .l()?;
-                    // Immersive sticky, hide navigation and status, laid out under both.
-                    env.call_method(
-                        &decor,
-                        jni_str!("setSystemUiVisibility"),
-                        jni_sig!("(I)V"),
-                        &[JValue::Int(0x1706)],
-                    )?;
-                    Ok(())
-                })()
-            };
+            let out = (|| {
+                let c = env
+                    .call_method(
+                        &window,
+                        jni_str!("getInsetsController"),
+                        jni_sig!("()Landroid/view/WindowInsetsController;"),
+                        &[],
+                    )?
+                    .l()?;
+                let bars = env
+                    .call_static_method(
+                        jni_str!("android/view/WindowInsets$Type"),
+                        jni_str!("systemBars"),
+                        jni_sig!("()I"),
+                        &[],
+                    )?
+                    .i()?;
+                // Bars shown by a swipe hide again by themselves.
+                env.call_method(&c, jni_str!("setSystemBarsBehavior"), jni_sig!("(I)V"), &[JValue::Int(2)])?;
+                env.call_method(&c, jni_str!("hide"), jni_sig!("(I)V"), &[JValue::Int(bars)])?;
+                Ok(())
+            })();
             if out.is_err() {
                 env.exception_clear();
             }
@@ -1220,17 +1199,12 @@ pub(crate) mod android {
         Some((text.to_owned(), a.parse().ok()?, b.parse().ok()?, enter == "1"))
     }
 
-    /// How the app's last run ended, as the system tells from Android 11 on: killed for memory, crashed in native
+    /// How the app's last run ended, as the system tells: killed for memory, crashed in native
     /// code, stopped by the user. A run that stopped with no word in the log says why here, at the next start.
     pub(crate) fn last_exit(app: &AndroidApp) -> Option<String> {
         use jni::objects::{JObject, JString, JValue};
         use jni::{jni_sig, jni_str};
         let said = stage(app, |env, activity| {
-            let sdk =
-                env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
-            if sdk < 30 {
-                return Ok(String::new());
-            }
             let name = env.new_string("activity")?;
             let manager = env
                 .call_method(
@@ -1382,19 +1356,13 @@ pub(crate) mod android {
             crate::store::set_dir(dir);
         }
         unpack_mappings(&app);
-        // The music, and from Android 12 the Bluetooth controllers: those paired with the phone and those nearby.
-        let _ = permit(&app, |sdk| {
-            let music = if sdk >= 33 {
-                "android.permission.READ_MEDIA_AUDIO"
-            } else {
-                "android.permission.READ_EXTERNAL_STORAGE"
-            };
-            if sdk >= 31 {
-                vec![music, "android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"]
-            } else {
-                vec![music]
-            }
-        });
+        // The music, and the Bluetooth controllers: those paired with the phone and those nearby.
+        let wanted = [
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_SCAN",
+        ];
+        let _ = permit(&app, &wanted);
         sugar_net::youtube::set_po_token_source(crate::potoken::mint);
         crate::stage("permissions");
         crate::droid::run(app, read);

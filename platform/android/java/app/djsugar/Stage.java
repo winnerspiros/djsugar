@@ -39,10 +39,16 @@ public class Stage extends NativeActivity {
         addContentView(field, new ViewGroup.LayoutParams(1, 1));
     }
 
+    /** A new resolution, another screen or a desk's monitor: the quickest refresh is asked of what is there now. */
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        fastest();
+    }
+
     /** Asks for the screen's quickest refresh at its own size; frames are drawn only while something moves. */
     private void fastest() {
-        @SuppressWarnings("deprecation")
-        android.view.Display d = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+        android.view.Display d = getDisplay();
         android.view.Display.Mode now = d.getMode(), best = now;
         for (android.view.Display.Mode m : d.getSupportedModes()) {
             boolean same = m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight();

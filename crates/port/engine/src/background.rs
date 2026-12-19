@@ -578,7 +578,7 @@ pub fn threads(most: usize) -> usize {
 pub const HOT: u8 = 2;
 
 /// How hot the system says the device is: 0 none, 1 light, 2 moderate, 3 severe, 4 critical and up. Asked at most
-/// every few seconds; 0 where the system does not tell (all but Android 11 and later).
+/// every few seconds; 0 off a phone.
 pub fn heat() -> u8 {
     use std::sync::atomic::AtomicU64;
     static LEVEL: AtomicU8 = AtomicU8::new(0);
@@ -594,25 +594,20 @@ pub fn heat() -> u8 {
 
 #[cfg(target_os = "android")]
 fn ask_heat() -> u8 {
-    type Acquire = unsafe extern "C" fn() -> *mut std::ffi::c_void;
-    type Status = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
-    static API: std::sync::OnceLock<Option<(usize, Status)>> = std::sync::OnceLock::new();
-    // Looked up rather than linked: the calls came with Android 11, and the app runs on older ones too.
-    let api = API.get_or_init(|| unsafe {
-        let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
-        if lib.is_null() {
-            return None;
-        }
-        let acquire = libc::dlsym(lib, c"AThermal_acquireManager".as_ptr());
-        let status = libc::dlsym(lib, c"AThermal_getCurrentThermalStatus".as_ptr());
-        if acquire.is_null() || status.is_null() {
-            return None;
-        }
-        let acquire = std::mem::transmute::<*mut std::ffi::c_void, Acquire>(acquire);
-        let manager = acquire();
-        (!manager.is_null()).then(|| (manager as usize, std::mem::transmute::<*mut std::ffi::c_void, Status>(status)))
-    });
-    api.map_or(0, |(manager, status)| unsafe { status(manager as *mut _) }.clamp(0, 4) as u8)
+    use std::ffi::c_void;
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn AThermal_acquireManager() -> *mut c_void;
+        fn AThermal_getCurrentThermalStatus(manager: *mut c_void) -> i32;
+    }
+    static MANAGER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: the manager is the system's own, lives as long as the app and may be asked from any thread.
+    let manager = *MANAGER.get_or_init(|| unsafe { AThermal_acquireManager() } as usize);
+    if manager == 0 {
+        return 0;
+    }
+    // SAFETY: as above; the manager is not null.
+    unsafe { AThermal_getCurrentThermalStatus(manager as *mut c_void) }.clamp(0, 4) as u8
 }
 
 #[cfg(not(target_os = "android"))]

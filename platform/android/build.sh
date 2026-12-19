@@ -23,7 +23,7 @@ llvm-strip --strip-unneeded "$OUT/lib/$ABI/libdjsugar.so"
 JAR=$(ls -d "$SDK"/platforms/* | sort -V | tail -1)/android.jar
 mkdir -p "$OUT/classes"
 javac -nowarn --release 11 -cp "$JAR" -d "$OUT/classes" platform/android/java/app/djsugar/*.java
-find "$OUT/classes" -name '*.class' -print0 | xargs -0 "$BT/d8" --release --min-api 29 --lib "$JAR" --output "$OUT"
+find "$OUT/classes" -name '*.class' -print0 | xargs -0 "$BT/d8" --release --min-api 33 --lib "$JAR" --output "$OUT"
 (cd "$OUT" && zip -q -9 base.apk classes.dex)
 # Packed small: the download is about half, and the phone unpacks the library when it installs the app.
 (cd "$OUT" && zip -q -9 base.apk "lib/$ABI/libdjsugar.so")

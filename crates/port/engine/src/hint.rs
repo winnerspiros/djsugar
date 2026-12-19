@@ -1,4 +1,4 @@
-//! Android's performance hints (13 and later): a thread says how long each piece of its work may take and how
+//! Android's performance hints: a thread says how long each piece of its work may take and how
 //! long it took, and the scheduler picks its core and clock to make it, rather than judging the thread light by its
 //! sleeps and letting the clock sink. Elsewhere nothing is said.
 
@@ -43,10 +43,13 @@ mod android {
     use std::ffi::c_void;
     use std::time::Duration;
 
-    type Manager = unsafe extern "C" fn() -> *mut c_void;
-    type Create = unsafe extern "C" fn(*mut c_void, *const i32, usize, i64) -> *mut c_void;
-    type Target = unsafe extern "C" fn(*mut c_void, i64) -> i32;
-    type Report = unsafe extern "C" fn(*mut c_void, i64) -> i32;
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn APerformanceHint_getManager() -> *mut c_void;
+        fn APerformanceHint_createSession(manager: *mut c_void, threads: *const i32, n: usize, ns: i64) -> *mut c_void;
+        fn APerformanceHint_updateTargetWorkDuration(session: *mut c_void, ns: i64) -> i32;
+        fn APerformanceHint_reportActualWorkDuration(session: *mut c_void, ns: i64) -> i32;
+    }
 
     #[derive(Default)]
     pub(super) enum Hint {
@@ -55,8 +58,6 @@ mod android {
         None,
         Session {
             session: *mut c_void,
-            target: Target,
-            report: Report,
             asked: i64,
         },
     }
@@ -69,49 +70,31 @@ mod android {
         if let Hint::Unasked = hint {
             *hint = open(wanted);
         }
-        if let Hint::Session { session, target, report, asked } = hint {
-            // SAFETY: the session and functions came from libandroid for this thread, and are used on it alone.
+        if let Hint::Session { session, asked } = hint {
+            // SAFETY: the session was made for this thread and is used on it alone.
             unsafe {
                 if *asked != wanted {
-                    target(*session, wanted);
+                    APerformanceHint_updateTargetWorkDuration(*session, wanted);
                     *asked = wanted;
                 }
-                report(*session, took.as_nanos() as i64);
+                APerformanceHint_reportActualWorkDuration(*session, took.as_nanos() as i64);
             }
         }
     }
 
     fn open(target: i64) -> Hint {
-        // SAFETY: libandroid is always present; each symbol is checked before it is called with its NDK signature.
+        // SAFETY: the manager is the system's own; a null manager or session is checked before use.
         unsafe {
-            let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
-            if lib.is_null() {
-                return Hint::None;
-            }
-            let [manager, create, update, report] = [
-                c"APerformanceHint_getManager",
-                c"APerformanceHint_createSession",
-                c"APerformanceHint_updateTargetWorkDuration",
-                c"APerformanceHint_reportActualWorkDuration",
-            ]
-            .map(|name| libc::dlsym(lib, name.as_ptr()));
-            if [manager, create, update, report].iter().any(|f| f.is_null()) {
-                return Hint::None;
-            }
-            let manager = std::mem::transmute::<*mut c_void, Manager>(manager)();
+            let manager = APerformanceHint_getManager();
             if manager.is_null() {
                 return Hint::None;
             }
             let tid = libc::gettid();
-            let session = std::mem::transmute::<*mut c_void, Create>(create)(manager, &tid, 1, target);
+            let session = APerformanceHint_createSession(manager, &tid, 1, target);
             if session.is_null() {
-                return Hint::None;
-            }
-            Hint::Session {
-                session,
-                target: std::mem::transmute::<*mut c_void, Target>(update),
-                report: std::mem::transmute::<*mut c_void, Report>(report),
-                asked: target,
+                Hint::None
+            } else {
+                Hint::Session { session, asked: target }
             }
         }
     }
