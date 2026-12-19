@@ -1422,4 +1422,32 @@ pub mod tests {
         eprintln!("map alone {} ms for {:.0} s", t.elapsed().as_millis(), m.duration);
         eprintln!("{}", describe(&again));
     }
+    /// Where one map's time goes, on the song named by DJSUGAR_MAP_BENCH: decode, key, the map itself.
+    #[test]
+    #[ignore]
+    fn where_a_maps_time_goes() {
+        let Ok(song) = std::env::var("DJSUGAR_MAP_BENCH") else { return };
+        let path = std::path::Path::new(&song);
+        let t = std::time::Instant::now();
+        let mono = mono_of(path, || true).unwrap();
+        let decode = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut k = crate::key::KeyDetector::new(f64::from(RATE));
+        for &x in &mono {
+            k.push(x);
+        }
+        let key = k.key();
+        let keyed = t.elapsed();
+        let t = std::time::Instant::now();
+        let m = map(&mono, &Known { key, ..Known::default() }).unwrap();
+        let mapped = t.elapsed();
+        println!(
+            "map bench: {:.0} s song, decode {} ms, key {} ms, map {} ms, {} sections",
+            m.duration,
+            decode.as_millis(),
+            keyed.as_millis(),
+            mapped.as_millis(),
+            m.sections.len()
+        );
+    }
 }
