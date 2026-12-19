@@ -297,6 +297,39 @@ fn sure(word: &[(String, bool)]) -> Option<String> {
     runs.filter(|run| run.len() >= 2).max_by_key(String::len)
 }
 
+/// A Latin query cut to the letters every common spelling of its Greek shares (y or i, ou or u, ch or h, ph or f,
+/// ks or x), so one more ask finds the songs written the other way; none when that would ask the same again.
+pub fn loose(query: &str) -> Option<String> {
+    let word = |w: &str| {
+        let l: Vec<char> = w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let unsure = |n: usize| {
+            let next = l.get(n + 1).copied();
+            matches!(l[n], 'i' | 'y' | 'u' | 'h' | 'w' | 'x' | 'f')
+                || (matches!(l[n], 'p' | 'c') && next == Some('h'))
+                || (l[n] == 'k' && next == Some('s'))
+                || (l[n] == 'o' && next == Some('u'))
+        };
+        let pieces: Vec<(String, bool)> = (0..l.len()).map(|n| (l[n].to_string(), !unsure(n))).collect();
+        sure(&pieces)
+    };
+    if query.chars().any(is_greek) {
+        return None;
+    }
+    let asked: Vec<String> = query.split_whitespace().filter_map(word).collect();
+    let asked = asked.join(" ");
+    (!asked.is_empty() && asked != query.trim().to_lowercase()).then_some(asked)
+}
+
+/// The songs among `hits` whose artist and title hold every word of `query` however its Greek is spelled.
+pub fn alike(query: &str, hits: Vec<Hit>) -> Vec<Hit> {
+    let words: Vec<String> = query.split_whitespace().map(fold).collect();
+    let meant = |h: &Hit| {
+        let name = fold(&format!("{} {}", h.artist, h.title));
+        words.iter().all(|w| name.contains(w.as_str()))
+    };
+    hits.into_iter().filter(meant).collect()
+}
+
 /// A Latin name with the ways of writing one Greek sound made one, so two spellings of a word read the same.
 fn fold(name: &str) -> String {
     let name = name.to_lowercase().replace("ch", "x").replace("ks", "x");
@@ -350,6 +383,18 @@ mod tests {
         assert!(url.ends_with("Pollous.mp3"));
         let radio = json!({"mp3": "https://panik.cast-control.eu:2000/stream/PanikLove", "track_title": "Panik Love"});
         assert!(played(&radio).is_none());
+    }
+
+    #[test]
+    fn a_latin_name_is_asked_again_in_the_letters_its_spellings_share() {
+        assert_eq!(loose("Argiros Dimitris").as_deref(), Some("ros tr"));
+        assert_eq!(loose("Argyros"), loose("Argiros"));
+        assert_eq!(loose("ros"), None, "nothing is asked twice");
+        assert_eq!(loose("Νύχτα"), None);
+        let hit = |a: &str| Hit { artist: a.into(), title: "Song".into(), ..Default::default() };
+        let kept = alike("Konstantinos Argiros", vec![hit("Konstantinos Argyros"), hit("Kostas Rosis")]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].artist, "Konstantinos Argyros");
     }
 
     #[test]

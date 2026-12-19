@@ -1937,11 +1937,28 @@ const GOOD: u32 = 600;
 /// the slower ones are waited for.
 const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
 const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Fewer finds than this from the label's site count as little.
+const LITTLE: usize = 3;
 /// The label's songs named like `q`. The site finds words in a song's title only, so "artist title" finds
 /// nothing: then the words after the first one or two are asked, and only songs whose artist and title hold
 /// every word asked are kept.
 fn panik_search(p: &sugar_net::panik::Panik, q: &str, more: Option<&str>) -> Result<Page> {
-    let (hits, next) = p.search(q, more)?;
+    let (mut hits, next) = p.search(q, more)?;
+    // The site matches spellings exactly: a Latin name that finds little is asked once more in the letters its
+    // spellings share, and only the songs that read the same are kept.
+    if more.is_none()
+        && hits.len() < LITTLE
+        && let Some(loose) = sugar_net::panik::loose(q)
+    {
+        let (found, _) = p.search(&loose, None)?;
+        let had = hits.len();
+        for h in sugar_net::panik::alike(q, found) {
+            if !hits.iter().any(|x| x.id == h.id) {
+                hits.push(h);
+            }
+        }
+        crate::log::note(&format!("Panik: \"{q}\" asked again as \"{loose}\", {} more songs.", hits.len() - had));
+    }
     let words: Vec<&str> = q.split_whitespace().collect();
     if !hits.is_empty() || more.is_some() || words.len() < 2 {
         return Ok(Page { hits, more: next });
@@ -2301,8 +2318,15 @@ mod panik_tests {
     #[ignore = "asks the label's site"]
     fn the_label_answers_its_artists_in_either_spelling_and_nothing_for_others() {
         let p = sugar_net::panik::Panik;
-        for q in ["Josephine", "Anastasia Mi Milas", "Konstantinos Argiros", "Κωνσταντίνος Αργυρός", "Aphex Twin"]
-        {
+        for q in [
+            "Josephine",
+            "Anastasia Mi Milas",
+            "Konstantinos Argiros",
+            "Konstantinos Argyros",
+            "Argyros",
+            "Κωνσταντίνος Αργυρός",
+            "Aphex Twin",
+        ] {
             let at = std::time::Instant::now();
             let page = panik_search(&p, q, None).unwrap();
             let first = page.hits.first().map(|h| format!("{} - {}", h.artist, h.title)).unwrap_or_default();
