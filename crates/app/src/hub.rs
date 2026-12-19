@@ -664,7 +664,7 @@ pub struct Hub {
     pub suggested_for: (String, Service),
     pub suggesting: bool,
     /// The player's asks for related songs, side by side; their answers by song, not yet taken; and whether
-    /// asks go to the net, which tests turn off to answer themselves.
+    /// asks and fetches go to the net, which tests turn off to answer themselves.
     pub asks: crate::related::Asks,
     pub related_got: Vec<(String, Vec<Hit>, u128)>,
     pub ask_net: bool,
@@ -1581,6 +1581,9 @@ impl Hub {
         self.fetching.push((id.clone(), deck, 0.0));
         self.names.push((id.clone(), h.title.clone(), h.artist.clone()));
         self.status = format!("Getting \"{}\" for {}", h.title, Self::place(deck));
+        if !self.ask_net {
+            return;
+        }
         let (c, tx, dir) = (self.clients.clone(), self.tx.clone(), self.cache.clone());
         std::thread::spawn(move || {
             let last = std::sync::Mutex::new(0u8);

@@ -399,6 +399,11 @@ impl Presses {
         self.0.is_some()
     }
 
+    /// The song gone on to, without taking it: its name and picture are shown at once, its sound follows.
+    pub fn song(&self) -> Option<&sugar_net::Hit> {
+        self.0.as_ref().map(|r| &r.hit)
+    }
+
     /// The run, once no press has come for [`PRESS_GAP`] by `now`.
     pub fn due(&mut self, now: std::time::Instant) -> Option<Run> {
         if self.0.as_ref().is_some_and(|r| now.saturating_duration_since(r.last) >= PRESS_GAP) {

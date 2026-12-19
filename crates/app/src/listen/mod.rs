@@ -1150,9 +1150,19 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         }
         None => ("Nothing playing", "Pick a song to start", 0.0),
     };
+    // Next pressed: the song gone on to shows at once, before its sound.
+    let pending = s.listen.pressed.song().map(|h| (h.title.clone(), h.artist.clone(), h.art.clone()));
+    let mut art = loaded.and_then(|(_, l)| l.art.clone());
+    let (title, artist, gone) = match &pending {
+        Some((t, a, url)) => {
+            art = s.listen.online.art(url);
+            (t.as_str(), a.as_str(), 0.0)
+        }
+        None => (title, artist, gone),
+    };
     // What the song's page is bringing down to here is left out until it has arrived.
     let (cover, name) = s.listen.carried;
-    match loaded.and_then(|(_, l)| l.art.as_ref()) {
+    match &art {
         _ if cover => {}
         Some(a) => a.draw(p, c, 12.0),
         None => blank(p, c, 12.0, title),

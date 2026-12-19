@@ -12367,6 +12367,37 @@ mod tests {
     }
 
     #[test]
+    fn five_presses_in_200_ms_show_five_names_in_turn_and_load_one() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.listen.radio = true;
+        s.hub.ask_net = false;
+        s.listen.station = (0..12)
+            .map(|n| sugar_net::Hit {
+                id: format!("n{n}"),
+                title: format!("Net {n}"),
+                seconds: 200,
+                ..Default::default()
+            })
+            .collect();
+        s.decks[0].load_number += 1;
+        play_on(&mut s, 0, 1, 200);
+        let mut shown = Vec::new();
+        for n in 0..5u64 {
+            // A frame right after each press: the presses are closer than the gap.
+            s.listen_next();
+            s.listen_pressed(std::time::Instant::now());
+            shown.push(s.listen.pressed.song().map(|h| h.title.clone()).unwrap_or_default());
+            assert!(s.hub.fetching.is_empty(), "nothing loads while the presses go on: {n} {:?}", s.hub.fetching);
+        }
+        assert_eq!(shown, ["Net 0", "Net 1", "Net 2", "Net 3", "Net 4"]);
+        s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
+        assert_eq!(s.hub.fetching.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["n4"], "one load");
+        assert!(s.listen.pressed.song().is_none());
+    }
+
+    #[test]
     fn related_songs_are_asked_side_by_side_and_kept_whatever_order_they_come_in() {
         use super::*;
         let (mut s, _) = looked(8);
