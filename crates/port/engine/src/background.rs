@@ -432,7 +432,9 @@ impl Pace {
     /// `waited_for`. False (the work stops) once `wanted` says the result is no longer wanted.
     pub fn between(&mut self, waited_for: bool, wanted: impl Fn() -> bool) -> bool {
         let took = self.last.elapsed();
-        let mix = || cfg!(target_os = "android") && mixing(PLAYING_DECKS.load(Ordering::Relaxed));
+        let mix = || {
+            cfg!(target_os = "android") && mixing(PLAYER.load(Ordering::Relaxed), PLAYING_DECKS.load(Ordering::Relaxed))
+        };
         if !wait_out_mix(self.what, mix, &wanted, std::thread::sleep, crate::note) {
             return false;
         }
@@ -497,9 +499,10 @@ impl Pace {
     }
 }
 
-/// Whether the decks playing, one bit each, make a mix: two or more sound at once.
-fn mixing(decks: u8) -> bool {
-    decks.count_ones() >= 2
+/// Whether the decks playing, one bit each, make a mix the player page blends: two or more sound at once. The DJ
+/// view keeps two decks going for as long as he likes and wants a deck's beats while he mixes it in.
+fn mixing(player: bool, decks: u8) -> bool {
+    player && decks.count_ones() >= 2
 }
 
 /// Pauses `what` while a mix is under way, so the blend has every core and the phone's heat to itself; false if
@@ -1029,8 +1032,13 @@ mod tests {
     }
 
     #[test]
+    fn work_in_the_dj_view_never_waits_for_its_two_decks_to_stop() {
+        assert!(!mixing(false, 0b11), "the DJ view may play two decks for an hour");
+    }
+
+    #[test]
     fn work_pauses_while_two_decks_sound_and_goes_on_after() {
-        assert!(!mixing(0b01) && mixing(0b11) && mixing(0b1010));
+        assert!(!mixing(true, 0b01) && mixing(true, 0b11) && mixing(true, 0b1010));
         let left = std::cell::Cell::new(3);
         let mix = || left.get() > 0;
         let mut said = Vec::new();

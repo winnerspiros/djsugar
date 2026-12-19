@@ -111,7 +111,6 @@ fn artists(artist: &str) -> Vec<String> {
     all.split([',', ';', '/', '+']).map(joined).filter(|a| a.len() >= 2).collect()
 }
 
-/// The title without what a catalogue adds in brackets or after a dash: a featured artist, a remaster.
 /// The song's own name in a title that may start with its artist, as a video's "Artist - Title (Official Video)"
 /// does: the artist and its dash are passed over first, else [`core`] would keep the artist and lose the song.
 pub(crate) fn core_by<'a>(artist: &str, title: &'a str) -> &'a str {
@@ -128,6 +127,7 @@ pub(crate) fn core_by<'a>(artist: &str, title: &'a str) -> &'a str {
     core(title)
 }
 
+/// The title without what a catalogue adds in brackets or after a dash: a featured artist, a remaster.
 pub(crate) fn core(title: &str) -> &str {
     let cut = title.find(['(', '[']).unwrap_or(title.len());
     let cut = title.find(" - ").map_or(cut, |d| d.min(cut));

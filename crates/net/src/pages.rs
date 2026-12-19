@@ -138,7 +138,10 @@ fn links<'a>(html: &'a str, at: &str) -> Vec<&'a str> {
 /// Tone's songs of `title` among an artist's: its address is the title, or the title and a number after a dash.
 fn tone_songs<'a>(html: &'a str, title: &str) -> Vec<&'a str> {
     let t = dashed(title);
-    let of = |p: &&str| p.strip_prefix(t.as_str()).is_some_and(|r| r.is_empty() || r[1..].parse::<u32>().is_ok());
+    let of = |p: &&str| {
+        let rest = p.strip_prefix(t.as_str());
+        rest.is_some_and(|r| r.is_empty() || r.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok()))
+    };
     links(html, "/en/song/").into_iter().filter(|p| !t.is_empty() && of(p)).collect()
 }
 
@@ -460,6 +463,12 @@ mod tests {
             <div data-line-id=\"s2-l2\"><span data-slot=\"lyrics-line-text\" class=\"b\">Ποτέ δεν ήσουν</span></div>";
         assert_eq!(tone_words(song, "Snik").unwrap(), "Σου 'πα θα ανεβούμε μαζί\nΘα πέσεις μόνος\n\nΠοτέ δεν ήσουν");
         assert_eq!(tone_words(song, "Light"), None, "another artist's song of the name is not taken");
+    }
+
+    #[test]
+    fn a_tone_address_after_the_title_must_be_a_dash_and_a_number() {
+        let list = "<a href=\"/en/song/levitating\u{e9}5\">a</a><a href=\"/en/song/levitatingx2\">b</a>";
+        assert!(tone_songs(list, "Levitating").is_empty());
     }
 
     #[test]
