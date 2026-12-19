@@ -399,12 +399,15 @@ fn name_band(tile: Rect, top: f32) -> Option<(f32, bool)> {
 fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
     const CARD: f32 = 78.0;
     let gap = 12.0;
-    let most = artists(s);
+    artists_ready(s);
+    // Lent out for the frame and put back, so no copy of the list is made.
+    let most = std::mem::take(&mut s.listen.artists.1);
     let across = if r.w > 620.0 { 4 } else { 2 };
     let cw = (r.w - gap * (across as f32 - 1.0)) / across as f32;
     for (n, &(i, k, count)) in most.iter().enumerate() {
-        let Some(e) = s.entries.get(i as usize) else { continue };
-        let Some(name) = crate::library::credits(&e.artist).nth(usize::from(k)).map(str::to_owned) else { continue };
+        if s.entries.get(i as usize).is_none_or(|e| crate::library::credits(&e.artist).nth(usize::from(k)).is_none()) {
+            continue;
+        }
         let t = Target::ListenArtist(i, k);
         let cell =
             Rect::new(r.x + (n % across) as f32 * (cw + gap), r.y + (n / across) as f32 * (CARD + gap), cw, CARD);
@@ -417,20 +420,26 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
         );
         let card = glass::scaled(cell, size);
         // Clear glass with a breath of the artist's own colour, and a cover of theirs for a face.
-        let c = glass::named(&name);
-        p.gradient(card.x, card.y, card.w, card.h, 18.0, fade(c, 0x1c), fade(c, 0x06), 1.0, 0);
-        glass::film(p, card, 18.0, 0x12, 1.0);
         let face = card.h - 24.0;
-        cover(p, s, i, Rect::new(card.x + 12.0, card.y + 12.0, face, face), face * 0.5);
         let (tx, tw) = (card.x + face + 24.0, card.w - face - 36.0);
-        p.text_in(tx, card.y + 35.0, tw, Style::new(16.0, Weight::Bold, TEXT), &name);
+        if let Some(name) =
+            s.entries.get(i as usize).and_then(|e| crate::library::credits(&e.artist).nth(usize::from(k)))
+        {
+            let c = glass::named(name);
+            p.gradient(card.x, card.y, card.w, card.h, 18.0, fade(c, 0x1c), fade(c, 0x06), 1.0, 0);
+            glass::film(p, card, 18.0, 0x12, 1.0);
+            p.text_in(tx, card.y + 35.0, tw, Style::new(16.0, Weight::Bold, TEXT), name);
+        }
+        cover(p, s, i, Rect::new(card.x + 12.0, card.y + 12.0, face, face), face * 0.5);
         let songs = crate::short::short(format_args!("{count} {}", if count == 1 { "song" } else { "songs" }));
         p.text_in(tx, card.y + 56.0, tw, Style::new(13.0, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
         if cell.y + cell.h * 0.5 < r.h {
             touch(s, cell, t);
         }
     }
-    r.y + most.len().div_ceil(across) as f32 * (CARD + gap)
+    let rows = most.len().div_ceil(across);
+    s.listen.artists.1 = most;
+    r.y + rows as f32 * (CARD + gap)
 }
 
 /// The library's songs the words find, found again only when the words or the library change.

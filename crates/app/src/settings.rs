@@ -1076,19 +1076,26 @@ impl Settings {
 
     /// A key as the DJ chose to read keys.
     pub fn key(&self, k: Key) -> String {
+        let mut out = String::new();
+        self.write_key(&mut out, k);
+        out
+    }
+
+    /// A key as the DJ chose to read keys, written into `out` so a painted frame makes no string of it.
+    pub fn write_key(&self, out: &mut impl std::fmt::Write, k: Key) {
         const SHARPS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
         const FLATS: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
         let m = if k.minor { "m" } else { "" };
-        match self.get(Opt::KeyNotation) {
+        let _ = match self.get(Opt::KeyNotation) {
             1 => {
                 // Open Key counts from C major as 1d, a fifth a step, as Camelot does from B.
                 let n = (k.camelot_number() + 4) % 12 + 1;
-                format!("{n}{}", if k.minor { 'm' } else { 'd' })
+                write!(out, "{n}{}", if k.minor { 'm' } else { 'd' })
             }
-            2 => format!("{}{m}", SHARPS[usize::from(k.tonic) % 12]),
-            3 => format!("{}{m}", FLATS[usize::from(k.tonic) % 12]),
-            _ => k.camelot(),
-        }
+            2 => write!(out, "{}{m}", SHARPS[usize::from(k.tonic) % 12]),
+            3 => write!(out, "{}{m}", FLATS[usize::from(k.tonic) % 12]),
+            _ => write!(out, "{}{}", k.camelot_number(), if k.minor { 'A' } else { 'B' }),
+        };
     }
 }
 

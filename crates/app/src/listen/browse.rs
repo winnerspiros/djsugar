@@ -247,7 +247,17 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     s.listen.areas[SCROLL_ARTIST] = r;
     touch(s, r, Target::ListenScroll(SCROLL_ARTIST as u8));
     let Some(page) = s.listen.online.page() else { return };
-    let (who, album, loading) = (page.who.clone(), page.album.clone(), page.loading);
+    // Only what the page draws is copied out of it, not the artist and the album whole.
+    let (has_album, loading) = (page.album.is_some(), page.loading);
+    let (art, name, round_face) = match &page.album {
+        Some(a) => (a.art.clone(), a.title.clone(), false),
+        None => (page.who.art.clone(), page.who.name.clone(), true),
+    };
+    let under = match &page.album {
+        Some(a) => format!("{} \u{b7} {}", page.who.name, a.date.get(..4).unwrap_or_default()),
+        None => fans(page.who.fans),
+    };
+    let follows = s.listen.online.follows(&page.who.id);
     let (songs, near) = (page.top.len(), page.near.len());
     let (albums, singles) =
         (page.albums.iter().filter(|a| !a.single).count(), page.albums.iter().filter(|a| a.single).count());
@@ -258,14 +268,10 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let mut y = start + 8.0;
     // A face as wide as the page allows, round for an artist, square for an album.
     let face = (w * 0.62).min(320.0);
-    let (art, name, round_face) = match &album {
-        Some(a) => (a.art.clone(), a.title.clone(), false),
-        None => (who.art.clone(), who.name.clone(), true),
-    };
     let fx = x + (w - face) * 0.5;
     // What has gone up past the page's top is not drawn: there is nothing over it there to hide it.
     if y + face > r.y {
-        let large = if art.is_empty() { art.clone() } else { format!("{art}{}", super::online::LARGE) };
+        let large = if art.is_empty() { String::new() } else { format!("{art}{}", super::online::LARGE) };
         picture(p, s, &large, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
     }
     y += face + 16.0;
@@ -274,16 +280,11 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         middle(p, Rect::new(x, y, w, 30.0), title, &name);
     }
     y += 30.0;
-    let under = match &album {
-        Some(a) => format!("{} \u{b7} {}", who.name, a.date.get(..4).unwrap_or_default()),
-        None => fans(who.fans),
-    };
     if y + 4.0 >= r.y {
         middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
     }
     y += 40.0;
     // The buttons, side by side in the middle.
-    let follows = s.listen.online.follows(&who.id);
     let said = if follows { (Mark::HeartFull, "Following", false) } else { (Mark::Heart, "Follow", false) };
     let width = if songs > 0 { 260.0 } else { 130.0 };
     let mut cx = x + (w - width) * 0.5;
@@ -293,14 +294,9 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     pill(p, s, (cx, y), said, 70, Target::ListenFollow);
     y += 42.0 + 26.0;
     if songs > 0 {
-        y = head(p, x, y, if album.is_some() { "Songs" } else { "Popular" });
-        y = rows(
-            p,
-            s,
-            Rect::new(x, y, w, 0.0),
-            Shelf { most: if album.is_some() { 200 } else { 10 }, ..shelf },
-            pal.lit,
-        ) + 22.0;
+        y = head(p, x, y, if has_album { "Songs" } else { "Popular" });
+        y = rows(p, s, Rect::new(x, y, w, 0.0), Shelf { most: if has_album { 200 } else { 10 }, ..shelf }, pal.lit)
+            + 22.0;
     } else {
         let said = if loading { "Looking\u{2026}" } else { "Nothing of theirs could be found." };
         p.text(x, y + 20.0, Style::new(14.5, Weight::Regular, SOFT), said);
