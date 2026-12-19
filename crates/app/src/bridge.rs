@@ -91,6 +91,7 @@ struct DeckSeen {
     sync_lock: Seen,
     sync_leader: Seen,
     stems: Seen,
+    scratch: Seen,
     loads: Seen,
     volume: Seen,
     pregain: Seen,
@@ -126,6 +127,7 @@ impl DeckSeen {
             sync_lock: deck("sync_enabled"),
             sync_leader: deck("sync_leader"),
             stems: deck("stem_count"),
+            scratch: deck("scratch2_enable"),
             loads: deck("loads"),
             volume: deck("volume"),
             pregain: deck("pregain"),
@@ -785,6 +787,7 @@ impl Bridge {
                 sync_lock: c.sync_lock.on(reg),
                 sync_leader: c.sync_leader.get(reg).round() as u8,
                 stems: c.stems.get(reg) as u8,
+                scratched: c.scratch.on(reg),
             };
         }
         t.main_peak = [self.main_seen[1].get(&self.reg) as f32, self.main_seen[2].get(&self.reg) as f32];
