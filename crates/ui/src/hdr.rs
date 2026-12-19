@@ -44,6 +44,19 @@ impl Described {
         Self { wide: primaries.starts_with("bt2020"), transfer, peak: 0 }
     }
 
+    /// The colours and peak from FFprobe's `key=value` lines of a stream and its first frame: the content's
+    /// brightest pixel (max_content) first, else the mastering display's max_luminance (a fraction like 4000/1).
+    pub fn from_probe(text: &str) -> Self {
+        let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
+        let nits = |v: &str| {
+            let (n, d) = v.split_once('/').unwrap_or((v, "1"));
+            let n = n.trim().parse::<f64>().ok()? / d.trim().parse::<f64>().ok()?;
+            (n.is_finite() && n >= 1.0).then(|| n.min(f64::from(u16::MAX)) as u16)
+        };
+        let peak = nits(get("max_content")).or_else(|| nits(get("max_luminance"))).unwrap_or(0);
+        Self { peak, ..Self::from_names(get("color_primaries"), get("color_transfer")) }
+    }
+
     /// The peak to tone map to: the stream's own, or 1000 nits when it says none or one under 100 or over 10 000.
     pub fn peak_nits(self) -> f32 {
         if (100..=10_000).contains(&self.peak) { self.peak as f32 } else { 1000.0 }
@@ -190,6 +203,21 @@ mod tests {
             assert!((a[k] - b[k]).abs() < 2e-3, "{a:?} {b:?}");
         }
         assert!(to_sdr(d(4000), [thousand; 3], 4000.0)[1] < a[1], "1000 nits is under white in a 4000 nit stream");
+    }
+
+    #[test]
+    fn ffprobe_s_side_data_tells_the_peak() {
+        let pq = "max_luminance=40000000/10000\nmax_content=1600\ncolor_transfer=smpte2084\ncolor_primaries=bt2020";
+        let d = Described::from_probe(pq);
+        assert_eq!((d.wide, d.transfer, d.peak), (true, Transfer::Pq, 1600), "the brightest pixel first");
+        let d = Described::from_probe("max_luminance=40000000/10000\nmax_content=0\ncolor_transfer=smpte2084");
+        assert_eq!(d.peak, 4000, "the mastering display's max when no brightest pixel is told");
+        assert_eq!(d.peak_nits(), 4000.0);
+        let d = Described::from_probe("color_transfer=smpte2084\nmax_luminance=1/0");
+        assert_eq!(d.peak_nits(), 1000.0, "1000 when absent or absurd");
+        assert_eq!(Described::from_probe("max_content=20").peak_nits(), 1000.0);
+        assert_eq!(Described::from_probe("max_content=90000").peak_nits(), 1000.0);
+        assert_eq!(Described::from_probe("color_transfer=bt709").transfer, Transfer::Sdr);
     }
 
     #[test]

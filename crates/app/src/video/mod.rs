@@ -1028,8 +1028,8 @@ mod desk {
         probe(file)?.3
     }
 
-    /// The stream's colours as FFprobe names them, SDR when it says nothing.
-    /// The stream's colours, and whether its samples have more than 8 bits.
+    /// The stream's colours and peak as FFprobe tells them from the stream and its first frame (SDR when it says
+    /// nothing), and whether its samples have more than 8 bits.
     fn colours(file: &Path) -> (sugar_ui::hdr::Described, bool) {
         let out = Command::new("ffprobe")
             .args([
@@ -1037,8 +1037,11 @@ mod desk {
                 "error",
                 "-select_streams",
                 "v:0",
+                "-read_intervals",
+                "%+#1",
                 "-show_entries",
-                "stream=color_primaries,color_transfer,pix_fmt",
+                "stream=color_primaries,color_transfer,pix_fmt:stream_side_data=max_luminance,max_content:\
+                 frame_side_data=max_luminance,max_content",
             ])
             .args(["-of", "default=noprint_wrappers=1"])
             .arg(file)
@@ -1047,7 +1050,7 @@ mod desk {
         let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
         let deep = get("pix_fmt").contains("10") || get("pix_fmt").contains("12");
-        (sugar_ui::hdr::Described::from_names(get("color_primaries"), get("color_transfer")), deep)
+        (sugar_ui::hdr::Described::from_probe(&text), deep)
     }
 
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
