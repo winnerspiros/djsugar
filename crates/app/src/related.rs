@@ -95,3 +95,336 @@ mod alike_tests {
         assert_eq!(alike(("", 0.0, None), ("", 0.0, None)), None, "nothing known");
     }
 }
+
+/// What the owner's listening says of artists: those he let play to the end, and those he passed over in a
+/// song's first seconds, newest last and few, so the line follows his mood of now.
+#[derive(Clone, Debug, Default)]
+pub struct Taste {
+    pub liked: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+/// How many artists of each kind [`Taste`] keeps.
+const TASTE_KEEP: usize = 8;
+/// A song left before this many seconds was passed over; one heard to within this many of its end was liked.
+pub const SKIPPED_BEFORE: f64 = 30.0;
+pub const LIKED_WITHIN: f64 = 20.0;
+
+impl Taste {
+    /// Notes how a song by `artist` ended: played to the end, passed over early, or neither.
+    pub fn heard(&mut self, artist: &str, played: f64, length: f64) {
+        let who = sound(artist);
+        if who.is_empty() {
+            return;
+        }
+        let list = if played < SKIPPED_BEFORE {
+            &mut self.skipped
+        } else if length > 0.0 && length - played <= LIKED_WITHIN {
+            &mut self.liked
+        } else {
+            return;
+        };
+        list.retain(|a| *a != who);
+        list.push(who);
+        if list.len() > TASTE_KEEP {
+            list.remove(0);
+        }
+    }
+}
+
+/// A name as it sounds, for telling one song in other spellings: Greek and Georgian letters spelled in Latin,
+/// accents, case and marks dropped, and the spellings Latin has for one sound made one.
+pub fn sound(name: &str) -> String {
+    let latin = sugar_net::latin::latin(&georgian(name)).to_lowercase();
+    let mut plain = String::with_capacity(latin.len());
+    for c in latin.chars() {
+        if c.is_alphanumeric() {
+            plain.push(c);
+        } else if !plain.ends_with(' ') && !plain.is_empty() {
+            plain.push(' ');
+        }
+    }
+    let mut out = plain.trim_end().to_string();
+    for (from, to) in [("ou", "u"), ("ph", "f"), ("th", "t"), ("kh", "h"), ("ch", "h"), ("ck", "k")] {
+        out = out.replace(from, to);
+    }
+    let mut keyed = String::with_capacity(out.len());
+    for c in out.chars() {
+        let c = match c {
+            'y' | 'j' => 'i',
+            'w' => 'v',
+            'c' | 'q' => 'k',
+            c => c,
+        };
+        if !keyed.ends_with(c) || c == ' ' {
+            keyed.push(c);
+        }
+    }
+    keyed
+}
+
+/// Georgian letters spelled in Latin as the uploads do; the rest as it was.
+fn georgian(s: &str) -> String {
+    const LETTERS: [&str; 33] = [
+        "a", "b", "g", "d", "e", "v", "z", "t", "i", "k", "l", "m", "n", "o", "p", "zh", "r", "s", "t", "u", "p", "k",
+        "gh", "q", "sh", "ch", "ts", "dz", "ts", "ch", "kh", "j", "h",
+    ];
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match (c as u32).checked_sub(0x10D0).map(|n| n as usize).and_then(|n| LETTERS.get(n)) {
+            Some(l) => out.push_str(l),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// Words that make an upload another cut of a song, or not a song to play next at all.
+const CUTS: [&str; 14] = [
+    "live",
+    "sped up",
+    "speed up",
+    "slowed",
+    "reverb",
+    "nightcore",
+    "type beat",
+    "1 hour",
+    "one hour",
+    "8d",
+    "karaoke",
+    "instrumental",
+    "bass boosted",
+    "extended mix",
+];
+
+/// Whether an upload is another cut of a song (live, faster, slower, an hour of it, a beat made like it).
+pub fn a_cut(title: &str) -> bool {
+    let t = format!(" {} ", sound(title));
+    // The words are said as the title is, so a spelling of either side cannot hide one.
+    CUTS.iter().any(|w| t.contains(&format!(" {} ", sound(w)))) || crate::listen::not_a_song(title)
+}
+
+/// The song an upload is, by its name as it sounds: its title without what is in brackets or after a bar, and
+/// without the artist written into it.
+pub fn song_key(title: &str) -> String {
+    sound(&crate::listen::plain_title(title))
+}
+
+/// Why a song offered is not lined up, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Known,
+    Cut,
+    Length,
+    Twice,
+}
+
+impl Refused {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Known => "played or lined up already",
+            Self::Cut => "another cut of a song (live, sped up, slowed, an hour of it, a type beat)",
+            Self::Length => "too short or too long for a song",
+            Self::Twice => "the same song offered twice",
+        }
+    }
+}
+
+/// The app's choice of what comes next from the songs offered for `seed_title`: the played or lined up
+/// (`known`), other cuts, odd lengths and repeats refused, the rest weighted by order and [`Taste`] and
+/// spread so one artist does not follow itself, `last_artist` lined up last.
+pub fn line_up(
+    seed_title: &str,
+    offered: Vec<sugar_net::Hit>,
+    known: &std::collections::HashSet<String>,
+    taste: &Taste,
+    last_artist: &str,
+) -> (Vec<sugar_net::Hit>, Vec<(String, Refused)>) {
+    let cuts_too = a_cut(seed_title);
+    let mut seen = std::collections::HashSet::new();
+    let mut refused = Vec::new();
+    let mut kept: Vec<(f32, String, sugar_net::Hit)> = Vec::new();
+    let n = offered.len().max(1) as f32;
+    for (at, h) in offered.into_iter().enumerate() {
+        let key = song_key(&h.title);
+        let why = if key.is_empty() || known.contains(&key) {
+            Some(Refused::Known)
+        } else if !cuts_too && a_cut(&h.title) {
+            Some(Refused::Cut)
+        } else if h.seconds != 0 && !(90..=540).contains(&h.seconds) {
+            Some(Refused::Length)
+        } else if !seen.insert(key) {
+            Some(Refused::Twice)
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            refused.push((h.title, why));
+            continue;
+        }
+        let who = sound(&h.artist);
+        let mut score = 1.0 - at as f32 / n;
+        if taste.liked.contains(&who) {
+            score += 0.5;
+        }
+        if taste.skipped.contains(&who) {
+            score -= 0.8;
+        }
+        kept.push((score, who, h));
+    }
+    // Best first, keeping the service's order among equals.
+    kept.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = Vec::with_capacity(kept.len());
+    let mut last = sound(last_artist);
+    while !kept.is_empty() {
+        let at = kept.iter().position(|k| k.1.is_empty() || k.1 != last).unwrap_or(0);
+        let (_, who, h) = kept.remove(at);
+        last = who;
+        out.push(h);
+    }
+    (out, refused)
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    fn hit(title: &str, artist: &str, seconds: u32) -> sugar_net::Hit {
+        sugar_net::Hit {
+            id: format!("{artist}/{title}"),
+            title: title.into(),
+            artist: artist.into(),
+            seconds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_name_in_greek_georgian_and_latin_sounds_the_same() {
+        assert_eq!(sound("Φοίβος Δεληβοριάς"), sound("Foivos Delivorias"));
+        assert_eq!(sound("ΝΙΝΟ"), sound("Nino"));
+        assert_eq!(sound("ნინო"), sound("Nino"));
+        assert_eq!(sound("Thanasis Papakonstantinou"), sound("Θανάσης Παπακωνσταντίνου"));
+        assert_ne!(sound("Nino"), sound("Nina"));
+    }
+
+    #[test]
+    fn other_cuts_and_known_songs_are_refused_and_artists_spread() {
+        let known: std::collections::HashSet<String> = [song_key("Gia Emas")].into_iter().collect();
+        let offered = vec![
+            hit("Γιά Εμάς (Official Video)", "Lobo", 200),
+            hit("Ta Kalokairia (Live)", "Mario", 210),
+            hit("Ta Kalokairia sped up", "Mario", 150),
+            hit("Ta Kalokairia", "Mario", 210),
+            hit("Τα Καλοκαίρια", "Mario", 210),
+            hit("PLIGES type beat", "JK Beats", 180),
+            hit("Deep House Mix 1 hour", "Mixes", 3600),
+            hit("Second", "Mario", 200),
+            hit("Other", "Lena", 200),
+            hit("Short", "Lena", 20),
+        ];
+        let (out, refused) = line_up("Gia Emas", offered, &known, &Taste::default(), "Mario");
+        let titles: Vec<_> = out.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["Other", "Ta Kalokairia", "Second"], "{refused:?}");
+        let why = |t: &str| refused.iter().find(|r| r.0 == t).map(|r| r.1);
+        assert_eq!(why("Γιά Εμάς (Official Video)"), Some(Refused::Known));
+        assert_eq!(why("Ta Kalokairia (Live)"), Some(Refused::Cut));
+        assert_eq!(why("Ta Kalokairia sped up"), Some(Refused::Cut));
+        assert_eq!(why("Τα Καλοκαίρια"), Some(Refused::Twice));
+        assert_eq!(why("PLIGES type beat"), Some(Refused::Cut));
+        assert_eq!(why("Short"), Some(Refused::Length));
+    }
+
+    #[test]
+    fn a_line_begun_from_a_cut_keeps_cuts() {
+        let (out, _) = line_up(
+            "Song (Slowed + Reverb)",
+            vec![hit("Other slowed", "A", 200)],
+            &Default::default(),
+            &Taste::default(),
+            "",
+        );
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn artists_let_play_come_first_and_those_skipped_last() {
+        let mut taste = Taste::default();
+        taste.heard("Λένα", 195.0, 200.0);
+        taste.heard("Bore", 4.0, 200.0);
+        taste.heard("Middle", 100.0, 200.0);
+        assert_eq!(taste.liked, [sound("Lena")]);
+        assert_eq!(taste.skipped, [sound("Bore")]);
+        let offered = vec![hit("One", "Bore", 200), hit("Two", "X", 200), hit("Three", "Lena", 200)];
+        let (out, _) = line_up("Seed", offered, &Default::default(), &taste, "");
+        let titles: Vec<_> = out.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["Three", "Two", "One"]);
+    }
+}
+
+/// How long after the last press of next the song it ended on is fetched: presses closer than this are one run.
+pub const PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A run of next presses not yet acted on: the song it ends on, for which deck, that deck's load before it, and
+/// how many presses since when.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub hit: sugar_net::Hit,
+    pub deck: usize,
+    pub was: u64,
+    pub presses: u32,
+    pub first: std::time::Instant,
+    pub last: std::time::Instant,
+}
+
+/// The run of next presses under way, if any.
+#[derive(Clone, Debug, Default)]
+pub struct Presses(Option<Run>);
+
+impl Presses {
+    /// One press more: `hit` is now the song gone on to, the one before it let go unfetched.
+    pub fn press(&mut self, hit: sugar_net::Hit, deck: usize, was: u64, now: std::time::Instant) {
+        match &mut self.0 {
+            Some(r) => {
+                r.hit = hit;
+                r.deck = deck;
+                r.presses += 1;
+                r.last = now;
+            }
+            None => self.0 = Some(Run { hit, deck, was, presses: 1, first: now, last: now }),
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The run, once no press has come for [`PRESS_GAP`] by `now`.
+    pub fn due(&mut self, now: std::time::Instant) -> Option<Run> {
+        if self.0.as_ref().is_some_and(|r| now.saturating_duration_since(r.last) >= PRESS_GAP) {
+            return self.0.take();
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+
+    #[test]
+    fn twenty_presses_fifty_ms_apart_are_one_run_ending_on_the_last_song() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut p = Presses::default();
+        for n in 0..20u64 {
+            let hit = sugar_net::Hit { id: format!("s{n}"), ..Default::default() };
+            p.press(hit, 1, 7, ms(n * 50));
+            assert!(p.due(ms(n * 50 + 49)).is_none(), "nothing fetched while the presses go on");
+        }
+        let run = p.due(ms(19 * 50 + 150)).expect("due once they stop");
+        assert_eq!((run.hit.id.as_str(), run.presses, run.was, run.deck), ("s19", 20, 7, 1));
+        assert_eq!(run.last.duration_since(run.first), std::time::Duration::from_millis(950));
+        assert!(!p.waiting() && p.due(ms(5000)).is_none(), "taken once");
+    }
+}
