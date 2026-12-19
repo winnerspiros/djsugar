@@ -1439,7 +1439,7 @@ impl Prepare {
         let mut y = ruler.y + ruler.h + 4.0;
         let bottom = r.y + r.h;
         let mut lanes_at = Vec::new();
-        let flags = x.flags.clone();
+        let flags = &x.flags;
         let chosen = x.chosen;
         let grab = x.grab;
         for (l, lane) in m.lanes.iter().enumerate() {
@@ -1627,12 +1627,12 @@ impl Prepare {
         let h = if r.w < 340.0 { GOOD - 4.0 } else { TOUCH + 4.0 };
         let mut f = Flow::new(r, self.mix.side_scroll, h);
         let x = &self.mix;
-        let m = x.mixes.mixes[i].clone();
+        let Some(m) = x.mixes.mixes.get(i) else { return };
         if let Some(a) = x.chosen
-            && let Some(c) = x.clip(a).cloned()
+            && let Some(c) = x.clip(a)
         {
             f.text(p, HEAD, "Clip");
-            match &c {
+            match c {
                 Clip::Song(sc) => {
                     f.text(p, BODY, &format!("{} - {}", sc.artist, sc.title));
                     let span = match sc.span {
