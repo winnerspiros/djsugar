@@ -796,6 +796,8 @@ pub mod native {
                     self.mods = Mods { shift: m.shift_key(), ctrl: m.control_key() || m.super_key(), alt: m.alt_key() };
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
+                    self.ui.state.wheel_mods = self.mods;
+                    self.ui.state.wheel_pixels = matches!(delta, MouseScrollDelta::PixelDelta(_));
                     let dy = match delta {
                         MouseScrollDelta::LineDelta(x, y) => (if y == 0.0 { x } else { y }) * 44.0,
                         MouseScrollDelta::PixelDelta(p) => (if p.y == 0.0 { p.x } else { p.y }) as f32,
