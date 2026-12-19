@@ -1710,9 +1710,10 @@ const WAVE_LEAST: f32 = 34.0;
 fn waveforms(p: &mut Painter, s: &mut State, r: Rect) {
     // All four where there is room for them, else the two decks that are forward.
     let all = s.four() && r.h >= 4.0 * WAVE_LEAST;
-    let decks = if all { vec![0, 1, 2, 3] } else { s.fore().to_vec() };
+    let (four, fore) = ([0, 1, 2, 3], s.fore());
+    let decks = if all { &four[..] } else { &fore[..] };
     let h = (r.h / decks.len() as f32).floor();
-    for (n, d) in decks.into_iter().enumerate() {
+    for (n, &d) in decks.iter().enumerate() {
         scrolling(p, s, Rect::new(r.x, r.y + n as f32 * h, r.w, h - 1.0), d);
     }
 }
@@ -1885,11 +1886,6 @@ fn grid_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         op("Lock grid", GridOp::Lock, true).mark(Mark::Check(locked)),
     ];
     theme::menu(p, s, at, screen, &lines);
-}
-
-pub(crate) fn clock(secs: f64) -> String {
-    let t = secs.max(0.0);
-    format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }
 
 fn mini_deck(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
@@ -3983,17 +3979,16 @@ fn info(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             p.text_in(tx, r.y + r.h * 0.42 + 14.0, tw, ARTIST, &l.entry.folder);
             let remain = deck.seconds(deck.length() - t.position);
             let rx = r.x + r.w - right;
-            let time = format!("-{}", clock(remain));
+            let time = crate::short::clock("-", remain);
             p.text(r.x + r.w - 4.0 - p.text_width(TIME, &time), r.y + r.h * 0.42, TIME, &time);
-            let mut parts = Vec::with_capacity(3);
+            let mut line = crate::short::short(format_args!(""));
             if let Some(g) = l.grid {
-                parts.push(format!("{:.2} BPM", g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range())));
+                let _ = write!(line, "{:.2} BPM  ", g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range()));
             }
             if let Some(k) = l.key {
-                parts.push(s.settings.key(k));
+                let _ = write!(line, "{}  ", s.settings.key(k));
             }
-            parts.push(format!("{:+.1}%", deck.rate * 8.0));
-            let line = parts.join("  ");
+            let _ = write!(line, "{:+.1}%", deck.rate * 8.0);
             let lw = p.text_width(SMALL, &line);
             p.text_in(
                 (r.x + r.w - 4.0 - lw).max(rx),

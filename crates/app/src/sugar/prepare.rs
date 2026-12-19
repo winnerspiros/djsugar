@@ -985,8 +985,10 @@ impl Prepare {
             }
             let b = Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, rh - 4.0);
             let e = &s.entries[row];
-            let path = e.path().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            let on = self.picked.as_deref() == Some(path.as_str());
+            // Borrowed: a row on screen costs no copy of its path or names.
+            let path = e.path().map(|x| x.to_string_lossy());
+            let path: &str = path.as_deref().unwrap_or("");
+            let on = self.picked.as_deref() == Some(path);
             let fill = if on {
                 fade(ACCENT, 0x30)
             } else if k == self.cursor && self.section == SONGS {
@@ -995,18 +997,18 @@ impl Prepare {
                 theme::PANEL
             };
             p.rect(b.x, b.y, b.w, b.h, 8.0, fill);
-            let (title, artist) = (e.title.to_string(), e.artist.to_string());
+            let (title, artist) = (&*e.title, &*e.artist);
             let fig = Rect::new(b.x + 8.0, b.y + (b.h - 22.0) * 0.5, 34.0, 22.0);
             figure(p, fig, self.fit.get(k).copied().flatten());
             let tx = fig.x + fig.w + 10.0;
             let facts_w = if narrow { 0.0 } else { 150.0 };
             let mini_w = (b.w * 0.3).clamp(70.0, 260.0);
             let text_w = b.w - (tx - b.x) - mini_w - facts_w - 20.0;
-            p.text_in(tx, b.y + b.h * 0.5 - 2.0, text_w, BODY, &title);
-            p.text_in(tx, b.y + b.h * 0.5 + 12.0, text_w, SOFT, &artist);
-            let m = self.mini(&path);
+            p.text_in(tx, b.y + b.h * 0.5 - 2.0, text_w, BODY, title);
+            p.text_in(tx, b.y + b.h * 0.5 + 12.0, text_w, SOFT, artist);
+            let m = self.mini(path);
             let mr = Rect::new(b.x + b.w - mini_w - 8.0, b.y + 8.0, mini_w, b.h - 16.0);
-            let full = self.pooled.get(&path).and_then(|&k| self.pool[k].map.clone());
+            let full = self.pooled.get(path).and_then(|&k| self.pool[k].map.clone());
             match (&m, full) {
                 (Some(mini), Some(full)) => {
                     miniature(p, mini, mr);

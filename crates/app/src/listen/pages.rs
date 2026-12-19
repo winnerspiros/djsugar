@@ -162,7 +162,8 @@ fn pick_streamed(s: &mut State) {
 }
 
 /// What [`suggest`] picks today, picked again only when the library, the song last played or the day changes.
-fn suggested(s: &mut State, want: usize) -> Vec<u32> {
+/// They are left in the state; the page borrows them by taking them out for the frame and putting them back.
+fn suggested(s: &mut State, want: usize) {
     let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
     let of = (s.entries.len(), s.history.first().copied().unwrap_or(u32::MAX), day, want);
     if s.listen.suggested.0 != of {
@@ -170,7 +171,42 @@ fn suggested(s: &mut State, want: usize) -> Vec<u32> {
         let picks = suggest(&artists, &s.history, day, want);
         s.listen.suggested = (of, picks);
     }
-    s.listen.suggested.1.clone()
+}
+
+/// A count written on the stack.
+struct Digits([u8; 20], usize);
+
+impl Digits {
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.0[self.1..]).unwrap_or("")
+    }
+}
+
+fn itoa(mut n: usize) -> Digits {
+    let mut d = Digits([0; 20], 20);
+    loop {
+        d.1 -= 1;
+        d.0[d.1] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return d;
+        }
+    }
+}
+
+/// `parts` joined in `buf`, so a line drawn each frame needs no allocation; one too long for it is cut short.
+fn joined<'b>(buf: &'b mut [u8; 128], parts: &[&str]) -> &'b str {
+    let mut at = 0;
+    for part in parts {
+        for c in part.chars() {
+            let Some(to) = buf.get_mut(at..at + c.len_utf8()) else {
+                return std::str::from_utf8(&buf[..at]).unwrap_or("");
+            };
+            c.encode_utf8(to);
+            at += c.len_utf8();
+        }
+    }
+    std::str::from_utf8(&buf[..at]).unwrap_or("")
 }
 
 /// Home: ways to start, a dial of covers (the songs last played first), and the artists with the most songs.
@@ -183,16 +219,19 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let top = r.y - s.listen.scroll[SCROLL_HOME].at + rise;
     let mut y = top + 16.0;
     p.text(x, y + 34.0, Style::new(34.0, Weight::Bold, TEXT), "Listen");
-    let songs = match s.shown.len() {
-        1 => "1 song".to_string(),
-        n => format!("{n} songs"),
+    let mut buf = [0u8; 128];
+    let (songs, lists) = (itoa(s.shown.len()), itoa(s.playlists.len()));
+    let count = match (s.shown.len(), s.playlists.len()) {
+        (n, 0) => [songs.text(), if n == 1 { " song" } else { " songs" }, "", "", ""],
+        (n, l) => [
+            songs.text(),
+            if n == 1 { " song" } else { " songs" },
+            " \u{b7} ",
+            lists.text(),
+            if l == 1 { " list" } else { " lists" },
+        ],
     };
-    let lists = match s.playlists.len() {
-        0 => String::new(),
-        1 => " \u{b7} 1 list".to_string(),
-        n => format!(" \u{b7} {n} lists"),
-    };
-    p.text(x, y + 58.0, Style::new(14.5, Weight::Regular, SOFT), &format!("{songs}{lists}"));
+    p.text(x, y + 58.0, Style::new(14.5, Weight::Regular, SOFT), joined(&mut buf, &count));
     // The way to the decks and the app's menu, when no bar over the player has them.
     let mut cx = x + w - 24.0;
     if r.y < 1.0 {
@@ -226,22 +265,29 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     let head = Style::new(21.0, Weight::Bold, TEXT);
     let gap = 12.0;
     let cols = (((w + gap) / (168.0 + gap)).floor() as usize).clamp(2, 6);
-    let mut dial: Vec<u32> = Vec::with_capacity(cols * 3);
+    // Kept on the stack: at most six columns of three rows.
+    let (mut dial_at, mut dial_n) = ([0u32; 18], 0);
     for &i in &s.history {
-        if dial.len() == cols * 3 {
+        if dial_n == cols * 3 {
             break;
         }
-        if (i as usize) < s.entries.len() && !dial.contains(&i) {
-            dial.push(i);
+        if (i as usize) < s.entries.len() && !dial_at[..dial_n].contains(&i) {
+            dial_at[dial_n] = i;
+            dial_n += 1;
         }
     }
+    let dial = &dial_at[..dial_n];
     // Picked for the listener from what is streamed, by whom they play; the library's own only until those come.
     pick_streamed(s);
     let streamed = !s.listen.online.songs(browse::PICKS).is_empty();
-    let picks = if streamed { Vec::new() } else { suggested(s, cols * 2) };
+    if !streamed {
+        suggested(s, cols * 2);
+    }
+    let picks = if streamed { Vec::new() } else { std::mem::take(&mut s.listen.suggested.1) };
     let side = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-    let mut names = Vec::with_capacity(dial.len() + picks.len());
-    for (from, name, tiles) in [(0, "Jump back in", &dial), (64, "Picked for you", &picks)] {
+    let mut names = [(Rect::new(0.0, 0.0, 0.0, 0.0), 0u32); 18 + 12];
+    let mut named_n = 0;
+    for (from, name, tiles) in [(0, "Jump back in", dial), (64, "Picked for you", &picks[..])] {
         if tiles.is_empty() {
             continue;
         }
@@ -255,12 +301,18 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             let size = s.listen.springs.from(key(K_TILE, from + n as u32), 1.0, to, BOUNCE, 0.001);
             let tile = glass::scaled(cell, size);
             cover(p, s, i, tile, 18.0);
-            names.push((tile, i));
+            if let Some(at) = names.get_mut(named_n) {
+                *at = (tile, i);
+                named_n += 1;
+            }
             if cell.y + cell.h * 0.5 < r.y + r.h - foot {
                 touch(s, cell, t);
             }
         }
         y += tiles.len().div_ceil(cols) as f32 * (side + gap) + 22.0;
+    }
+    if !streamed {
+        s.listen.suggested.1 = picks;
     }
     // What is not the library's: those followed, then what the world is playing.
     s.listen.online.chart();
@@ -270,9 +322,6 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         y = browse::head(p, x, y, "Picked for you");
         y = browse::tiles(p, s, Rect::new(x, y, w, 0.0), Shelf { of: browse::PICKS, most: 14, ..shelf }) + 10.0;
     }
-    let country = &s.listen.online.local.0;
-    let local = if country.is_empty() { "Trending near you".to_string() } else { format!("Trending in {country}") };
-    let near = if country.is_empty() { "near you".to_string() } else { format!("in {country}") };
     // Each shelf: of which, its name, and whether it holds songs, albums or artists.
     #[derive(Clone, Copy, PartialEq)]
     enum Holds {
@@ -280,24 +329,33 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         Albums,
         Artists,
     }
+    // Each name in two parts, the second the country's name where one is known.
     let shelves = [
-        (FOLLOWED, "Following".to_string(), Holds::Artists),
-        (browse::LOCAL, local, Holds::Songs),
-        (browse::LOCAL, format!("Top albums {near}"), Holds::Albums),
-        (browse::NEW, "New releases".to_string(), Holds::Songs),
-        (CHART, "Trending worldwide".to_string(), Holds::Songs),
-        (CHART, "Top albums worldwide".to_string(), Holds::Albums),
-        (CHART, "Popular artists".to_string(), Holds::Artists),
+        (FOLLOWED, ["Following", ""], false, Holds::Artists),
+        (browse::LOCAL, ["Trending in ", "Trending near you"], true, Holds::Songs),
+        (browse::LOCAL, ["Top albums in ", "Top albums near you"], true, Holds::Albums),
+        (browse::NEW, ["New releases", ""], false, Holds::Songs),
+        (CHART, ["Trending worldwide", ""], false, Holds::Songs),
+        (CHART, ["Top albums worldwide", ""], false, Holds::Albums),
+        (CHART, ["Popular artists", ""], false, Holds::Artists),
     ];
-    for (of, name, holds) in shelves {
+    for (of, [first, near], local, holds) in shelves {
         let online = &s.listen.online;
+        let country = online.local.0.as_str();
+        let parts = match (local, country.is_empty()) {
+            (false, _) => [first, ""],
+            (true, true) => [near, ""],
+            (true, false) => [first, country],
+        };
+        let mut buf = [0u8; 128];
+        let name = joined(&mut buf, &parts);
         let any = match holds {
             Holds::Songs => !online.songs(of).is_empty(),
             Holds::Albums => !online.records(of).is_empty(),
             Holds::Artists => !online.artists(of).is_empty(),
         };
         if any {
-            y = browse::head(p, x, y, &name);
+            y = browse::head(p, x, y, name);
             let at = Rect::new(x, y, w, 0.0);
             y = match holds {
                 Holds::Songs => browse::tiles(p, s, at, Shelf { of, most: 14, ..shelf }),
@@ -312,7 +370,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     }
     // Each tile's name on a shade over its cover's foot, drawn once the covers are down.
     p.layer();
-    for (tile, i) in names {
+    for &(tile, i) in &names[..named_n] {
         let Some(e) = s.entries.get(i as usize) else { continue };
         let Some((shade, named)) = name_band(tile, r.y) else { continue };
         p.gradient(tile.x, shade, tile.w, tile.y + tile.h - shade, 18.0, fade(BLACK, 0), fade(BLACK, 0xc8), 0.0, 0);
@@ -366,7 +424,7 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
         cover(p, s, i, Rect::new(card.x + 12.0, card.y + 12.0, face, face), face * 0.5);
         let (tx, tw) = (card.x + face + 24.0, card.w - face - 36.0);
         p.text_in(tx, card.y + 35.0, tw, Style::new(16.0, Weight::Bold, TEXT), &name);
-        let songs = if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
+        let songs = crate::short::short(format_args!("{count} {}", if count == 1 { "song" } else { "songs" }));
         p.text_in(tx, card.y + 56.0, tw, Style::new(13.0, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
         if cell.y + cell.h * 0.5 < r.h {
             touch(s, cell, t);
@@ -894,6 +952,15 @@ type ListRow = (String, String, Mark, Target);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lines_joined_on_the_stack_read_as_written_and_cut_whole() {
+        let mut buf = [0u8; 128];
+        assert_eq!(super::joined(&mut buf, &[super::itoa(1204).text(), " songs"]), "1204 songs");
+        assert_eq!(super::itoa(0).text(), "0");
+        let long = "\u{e9}".repeat(80);
+        assert_eq!(super::joined(&mut buf, &["Trending in ", &long]).len(), 12 + 2 * 58);
+    }
+
     #[test]
     fn a_tiles_name_never_lies_on_the_bar_over_the_page() {
         use super::name_band;

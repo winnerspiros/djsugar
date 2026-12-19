@@ -76,6 +76,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measure: prints allocations per painted frame of the DJ views with songs on both decks"]
+    fn allocations_per_frame_with_songs_loaded() {
+        let (w, h, scale) = (2316.0, 1080.0, 2.6);
+        for view in [View::Dj, View::Wave] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            many(&mut s, 2);
+            s.view = view;
+            for d in 0..2 {
+                let frames: Box<[[f32; 2]]> =
+                    (0..60 * 48_000).map(|n| [((n % 100) as f32 / 100.0 - 0.5) * 0.5; 2]).collect();
+                let t = sugar_engine::Track::new(48_000, frames);
+                let mut l = crate::state::Loaded::drawn(s.entries[d].clone(), 60, crate::lyrics::Lyrics::default());
+                l.overview = (0..1024).map(|n| (n * 7 % 200) as u8).collect();
+                l.detail = crate::state::bands(&t, crate::state::DETAIL_FRAMES);
+                s.decks[d].loaded = Some(l);
+            }
+            let mut p = painter();
+            for _ in 0..5 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            p.begin(scale);
+            let frame = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+            println!("MEASURE {view:?} with songs on both decks: {frame} allocations per painted frame");
+        }
+    }
+
+    #[test]
+    #[ignore = "a measure: prints allocations and time per painted frame of the long lists with 20000 tracks"]
+    fn long_lists_per_frame() {
+        let (w, h, scale) = (2316.0, 1080.0, 2.6);
+        for view in [View::Dj, View::Prepare, View::Lib] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            many(&mut s, 20_000);
+            s.search(String::new());
+            s.view = view;
+            let mut p = painter();
+            for _ in 0..5 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            p.begin(scale);
+            let t = std::time::Instant::now();
+            let frame = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            println!("MEASURE {view:?} with 20000 tracks: {frame} allocations, {ms:.2} ms per painted frame");
+        }
+    }
+
+    #[test]
     #[ignore = "a measure: prints the time of a search and a sort over 20000 tracks"]
     fn search_twenty_thousand() {
         let mut s = State::new(None, |_| None, None, 48_000);

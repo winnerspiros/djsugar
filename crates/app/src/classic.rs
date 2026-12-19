@@ -220,7 +220,7 @@ fn header(p: &mut Painter, s: &mut State, r: Rect, d: usize, mirrored: bool) {
     if loaded {
         let left = deck.seconds((deck.length() - s.telemetry.decks[d].position).max(0.0));
         let big = bold((line * 0.5).clamp(12.0, 24.0), if left < 30.0 { CUE } else { WHITE });
-        let t = format!("-{}", mmss(left));
+        let t = crate::short::mmss("-", left);
         let w = p.text_width(big, &t);
         p.text(time.x + time.w - w, time.y + big.px, big, &t);
         let small = Style::new((big.px * 0.45).max(8.0).round(), Weight::Regular, DIM);
@@ -289,7 +289,7 @@ fn tempo(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     fader(p, s, f, ((up + 1.0) * 0.5, false, true), DECK[d], Target::Rate(d));
     let lock = Rect::new(r.x, f.y + f.h + 4.0, r.w, kl);
     button(p, s, lock, "KEY", (s.decks[d].key_lock, DECK[d]), Target::KeyLock(d));
-    let pct = format!("{:+.1}%", f64::from(rate) * s.settings.rate_range() * 100.0);
+    let pct = crate::short::short(format_args!("{:+.1}%", f64::from(rate) * s.settings.rate_range() * 100.0));
     centred(p, Rect::new(r.x - 4.0, r.y + r.h - foot, r.w + 8.0, foot), Style::new(10.0, Weight::Semibold, DIM), &pct);
 }
 
@@ -749,18 +749,23 @@ fn spinny(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     let rate = f64::from(deck.rate) * s.settings.rate_range();
     let bpm = deck.loaded.as_ref().and_then(|l| l.grid).map(|g| g.bpm * (1.0 + rate));
     let known = bpm.is_some();
-    let bpm = bpm.map_or_else(|| "--.--".to_string(), |b| format!("{b:.2}"));
+    let bpm =
+        bpm.map_or_else(|| crate::short::short(format_args!("--.--")), |b| crate::short::short(format_args!("{b:.2}")));
     let big = bold((rad * 0.3).clamp(10.0, 26.0), if known { WHITE } else { FAINT });
     let sm = Style::new((rad * 0.13).clamp(8.0, 13.0).round(), Weight::Semibold, DIM);
     let line = |dy: f32, h: f32| Rect::new(cx - face, cy + dy, face * 2.0, h);
-    centred(p, line(-big.px * 0.6 - sm.px * 1.5, sm.px * 1.3), sm, &format!("{:+.1}%", rate * 100.0));
+    centred(
+        p,
+        line(-big.px * 0.6 - sm.px * 1.5, sm.px * 1.3),
+        sm,
+        &crate::short::short(format_args!("{:+.1}%", rate * 100.0)),
+    );
     centred(p, line(-big.px * 0.6, big.px * 1.2), big, &bpm);
     if let Some(l) = &deck.loaded {
         let gone = deck.seconds(at);
         let left = (l.frames as f64 / f64::from(l.rate) - gone).max(0.0);
-        let clock = crate::sugar::clock;
-        centred(p, line(big.px * 0.62, sm.px * 1.3), Style { colour: WHITE, ..sm }, &clock(gone));
-        centred(p, line(big.px * 0.62 + sm.px * 1.3, sm.px * 1.3), sm, &format!("-{}", clock(left)));
+        centred(p, line(big.px * 0.62, sm.px * 1.3), Style { colour: WHITE, ..sm }, &crate::short::clock("", gone));
+        centred(p, line(big.px * 0.62 + sm.px * 1.3, sm.px * 1.3), sm, &crate::short::clock("-", left));
     }
     hit(s, r, Target::Jog(d));
 }
