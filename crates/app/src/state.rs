@@ -2714,7 +2714,10 @@ impl State {
     /// The track Automix loads next: the head of its list, or the next of the list on screen
     /// when it was started with nothing on its own.
     fn auto_next(&mut self, a: &mut Auto, deck: usize) -> Option<usize> {
-        if !a.listed && self.view == View::Lib && !self.listen.up_next.is_empty() {
+        // The player's line is its own whichever view is up: a switch to the DJ view in a mix must not turn it into
+        // the list on screen, which began a net song's line with the collection's first row.
+        let player = !a.listed && (self.view == View::Lib || self.listen.radio);
+        if player && !self.listen.up_next.is_empty() {
             return match self.listen.up_next.remove(0) {
                 crate::listen::Up::Track(i) => Some(i as usize),
                 crate::listen::Up::Hit(h, sv) => {
@@ -2731,8 +2734,12 @@ impl State {
             {
                 return Some(i as usize);
             }
-            // A song picked by itself is followed by songs like it, which come when they are found.
-            if self.view == View::Lib && self.listen.radio {
+            // A song picked by itself is followed by songs like it, which come when they are found; never by one
+            // of the collection's, in any view.
+            if self.listen.radio {
+                if self.listen.station.is_empty() {
+                    crate::log::note("the player's line waits for related songs: no song of the collection is taken");
+                }
                 return None;
             }
             // Songs moved up into Next up have played from there.
@@ -8802,10 +8809,16 @@ impl State {
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
     }
 
+    /// Whether the player's line goes on: on its own page, or in another view while its Automix still drives
+    /// the decks (a DJ's own Automix list stops it).
+    fn listen_drives(&self) -> bool {
+        self.view == View::Lib || self.auto.is_some_and(|a| !a.listed)
+    }
+
     /// Songs like the one playing, for when it was picked by itself: asked about once it has played a while, and
     /// the first not heard lately put on the other deck for Automix to go on to.
     fn listen_radio(&mut self) {
-        if !self.listen.radio || self.view != View::Lib || self.listen.repeat == crate::listen::REPEAT_ONE {
+        if !self.listen.radio || !self.listen_drives() || self.listen.repeat == crate::listen::REPEAT_ONE {
             return;
         }
         let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else { return };
@@ -8858,7 +8871,7 @@ impl State {
     /// Songs like the radio's song playing: asked for once, as soon as it plays, and kept by song, so that going
     /// back to it or on again asks nothing; the station is topped up from them as it runs low.
     fn listen_related(&mut self) {
-        if !self.listen.radio || self.view != View::Lib {
+        if !self.listen.radio || !self.listen_drives() {
             return;
         }
         let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else { return };
@@ -11827,6 +11840,30 @@ mod tests {
     fn middle(s: &super::State, t: super::Target) -> (f32, f32) {
         let r = s.hits.iter().rev().find(|h| h.target == t).unwrap_or_else(|| panic!("no {t:?}")).rect;
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    #[test]
+    fn a_net_songs_line_never_takes_the_collections_first_row_in_any_view() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.listen.radio = true;
+        // The DJ view comes up in a mix, the related songs not there yet: nothing of the collection comes next.
+        for view in [View::Lib, View::Dj, View::Ctl] {
+            s.view = view;
+            let mut a = Auto::new(false);
+            assert_eq!(s.auto_next(&mut a, 1), None, "{view:?}");
+            assert_eq!(a.next, 0);
+        }
+        // A song the owner lined up himself still comes, by the DJ view too.
+        s.listen.up_next.push(crate::listen::Up::Track(3));
+        let mut a = Auto::new(false);
+        assert_eq!(s.auto_next(&mut a, 1), Some(3));
+        // Begun from his files, the list on screen goes on as before.
+        s.listen.radio = false;
+        s.view = View::Lib;
+        let mut a = Auto::new(false);
+        assert!(s.auto_next(&mut a, 1).is_some());
     }
 
     #[test]
