@@ -673,7 +673,12 @@ pub fn brought() -> bool {
 /// The log's words for a video's colours, said once a video.
 fn colours_told(d: sugar_ui::hdr::Described) -> String {
     if d.is_hdr() {
-        format!("the video is {d}; it is tone mapped to the screen")
+        let peak = match d.peak {
+            0 => "a peak of 1000 nits taken, the video tells none".to_string(),
+            n if d.peak_nits() == f32::from(n) => format!("its peak of {n} nits as the video tells"),
+            n => format!("a peak of 1000 nits taken, the video's {n} nits not believed"),
+        };
+        format!("the video is {d}; it is tone mapped to the screen for {peak}")
     } else {
         format!("the video is {d}, shown as it is")
     }
@@ -1616,6 +1621,17 @@ mod droid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_colours_line_tells_the_peak_once_a_video() {
+        use sugar_ui::hdr::{Described, Transfer};
+        let pq = |peak| colours_told(Described { wide: true, transfer: Transfer::Pq, peak });
+        assert!(pq(1600).contains("peak of 1600 nits as the video tells"), "{}", pq(1600));
+        assert!(pq(0).contains("peak of 1000 nits taken, the video tells none"), "{}", pq(0));
+        assert!(pq(20).contains("peak of 1000 nits taken, the video's 20 nits not believed"), "{}", pq(20));
+        let sdr = colours_told(Described::default());
+        assert!(!sdr.contains("peak"), "{sdr}");
+    }
 
     #[test]
     fn a_lap_tells_how_evenly_pictures_came() {
