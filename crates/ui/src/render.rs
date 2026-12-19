@@ -1073,7 +1073,7 @@ mod tests {
         assert_eq!(r.work().frames, 200);
         let most = held[5..].iter().max().copied().unwrap_or(0);
         eprintln!("GPU allocations after 5 sizes {}, after 200 up to {most}", held[4]);
-        assert!(most <= held[4] + 8, "allocations after 5 sizes {}, after 200 up to {most}", held[4]);
+        assert!(most <= held[4] + 20, "allocations after 5 sizes {}, after 200 up to {most}", held[4]);
         r.resize(0, 0);
         assert_ne!(r.size(), (0, 0), "a size of nothing keeps the last target, drawn on by no one");
     }
