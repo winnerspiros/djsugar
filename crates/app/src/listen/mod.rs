@@ -1688,6 +1688,47 @@ mod tests {
     }
 
     #[test]
+    fn the_queue_sheet_moves_its_rows_as_one_while_it_slides_up() {
+        for scale in [2.6f32, 2.36] {
+            let mut s = player();
+            for n in 0..30 {
+                let hit = sugar_net::Hit {
+                    id: format!("v{n}"),
+                    title: format!("Song {n}"),
+                    artist: "Its singer".to_owned(),
+                    seconds: 180,
+                    art: String::new(),
+                };
+                s.listen.up_next.push(Up::Hit(hit, crate::hub::Service::Archive));
+            }
+            let r = Rect::new(0.0, 0.0, 1080.0 / scale, 2316.0 / scale);
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            let mut frames = Vec::new();
+            for k in 0..30 {
+                // The sheet coming up a third of a device pixel a frame.
+                let shown = 1.0 - (40.0 - k as f32 / 3.0) / scale / r.h;
+                p.begin(scale);
+                now::queue(&mut p, &mut s, r, None, Palette::default(), shown);
+                frames.push(parts(&p));
+            }
+            for (step, pair) in frames.windows(2).enumerate() {
+                let mut by = std::collections::BTreeSet::new();
+                for (key, ys) in &pair[1] {
+                    let Some(was) = pair[0].get(key).filter(|w| w.len() == ys.len()) else { continue };
+                    for (a, b) in was.iter().zip(ys) {
+                        let d = b - a;
+                        assert!((d - d.round()).abs() < 1e-2, "at {scale} step {step}: {key} moved {d} device pixels");
+                        if d.abs() > 1e-3 {
+                            by.insert(d.round() as i32);
+                        }
+                    }
+                }
+                assert!(by.len() <= 1, "at {scale} step {step}: parts moved by {by:?} pixels apart");
+            }
+        }
+    }
+
+    #[test]
     fn a_tap_on_the_library_is_read_against_the_rows_as_drawn() {
         let mut s = player();
         s.listen_tab = LISTEN_LIBRARY;
