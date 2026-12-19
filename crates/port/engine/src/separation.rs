@@ -464,10 +464,10 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     }
     let net = spleeter_net()?;
     // Between pieces a warm device gets half its cores, a hot one one core. On a phone each piece waits its turn
-    // behind a song's beats and words and takes one core while a song plays; HTDemucs on the NPU waits for none.
+    // behind a song's beats and words and takes one core while a song plays; HTDemucs on the NPU waits too, as it
+    // warms the same chip.
     let npu = demucs();
-    let mine = crate::background::Work::Stems;
-    let take = || if npu.is_some() { None } else { crate::background::turn(mine) };
+    let take = || crate::background::turn(crate::background::Work::Stems);
     let turn = std::cell::RefCell::new(take());
     // Paced to the heat between pieces; in the DJ view the owner waits for them, so they are only slowed.
     let pace = std::cell::RefCell::new(crate::background::Pace::new("stems"));

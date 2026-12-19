@@ -129,6 +129,10 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
     if crate::aligner::MODELS.iter().any(|(name, _)| crate::separation::model(name).is_none()) {
         report(Stage::Downloading);
     }
+    // The aligner is heavy work like Whisper: it waits its turn behind the song's beats.
+    let Some(_turn) = crate::background::turn_while(crate::background::Work::Words, going) else {
+        return Err("stopped".into());
+    };
     let began = std::time::Instant::now();
     let samples = vocals(path)?;
     let read = began.elapsed();

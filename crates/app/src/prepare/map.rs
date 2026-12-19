@@ -108,6 +108,8 @@ fn work() {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                 }
                 pace.between(false, || true);
+                // Song by song, after any work for a song heard: one heavy job at a time on a phone.
+                let _turn = djsugar_engine::background::turn(djsugar_engine::background::Work::Maps);
                 let t = std::time::Instant::now();
                 match songmap::map_file(&path, || djsugar_engine::background::heat() < HOLD_HEAT) {
                     Ok(m) => {
