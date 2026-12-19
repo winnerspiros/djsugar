@@ -552,6 +552,10 @@ impl Ui {
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
         self.state.wheel(x / self.scale, y / self.scale, dy);
     }
+
+    pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
+        self.state.pinch(x / self.scale, y / self.scale, by);
+    }
 }
 
 /// A line for the system's own log: Android's, under the tag `djsugar`, on phones and stderr elsewhere.
@@ -829,6 +833,10 @@ pub mod native {
                         MouseScrollDelta::PixelDelta(p) => (if p.y == 0.0 { p.x } else { p.y }) as f32,
                     };
                     self.ui.wheel(self.cursor.0, self.cursor.1, dy);
+                    self.redraw();
+                }
+                WindowEvent::PinchGesture { delta, .. } => {
+                    self.ui.pinch(self.cursor.0, self.cursor.1, delta as f32);
                     self.redraw();
                 }
                 WindowEvent::KeyboardInput { event, .. } => {

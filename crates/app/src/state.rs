@@ -919,6 +919,14 @@ struct Jog {
 
 /// A hand on a moving waveform: where it took hold, the song's place then, where it put the song since, and how
 /// fast it was going there, in frames a second.
+/// Two fingers on one deck's moving waveform: which fingers, the gap between them and the zoom when they met.
+#[derive(Clone, Copy, Debug)]
+struct WavePinch {
+    ids: [u64; 2],
+    gap: f32,
+    zoom: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct WaveGrab {
     x: f32,
@@ -1571,6 +1579,7 @@ pub struct State {
     wave_grab: [Option<WaveGrab>; DECKS],
     wave_bend: [Option<std::time::Instant>; DECKS],
     wave_coast: [Option<WaveGrab>; DECKS],
+    wave_pinch: Option<WavePinch>,
     /// The large waveforms' height, each step a fifth taller; 0 is the default.
     pub wave_height: i8,
     /// The library's filter chips that are on, one bit per `FILTERS` entry.
@@ -1911,6 +1920,7 @@ impl State {
             wave_grab: [None; DECKS],
             wave_bend: [None; DECKS],
             wave_coast: [None; DECKS],
+            wave_pinch: None,
             wave_height: 0,
             filters: 0,
             search_focus: false,
@@ -5993,7 +6003,7 @@ impl State {
         if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
             self.listen.film_woke = Some(std::time::Instant::now());
         }
-        if self.listen_pinch_starts() {
+        if self.listen_pinch_starts() || self.wave_pinch_starts(id) {
             return;
         }
         if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
@@ -7178,6 +7188,13 @@ impl State {
             self.drags[i].last = (x, y);
             return;
         }
+        if let Some(p) = self.wave_pinch
+            && p.ids.contains(&id)
+        {
+            self.drags[i].last = (x, y);
+            self.wave_pinched(p);
+            return;
+        }
         let d = &mut self.drags[i];
         let delta = (x - d.last.0, y - d.last.1);
         d.last = (x, y);
@@ -7207,6 +7224,17 @@ impl State {
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
             self.listen_pinch_ends();
+        }
+        // The finger left of a pinch does nothing until it lifts: had it gone on as a drag, the song would leap
+        // under a hand that only meant to zoom.
+        if let Some(p) = self.wave_pinch.filter(|p| p.ids.contains(&id)) {
+            self.wave_pinch = None;
+            for g in &mut self.drags {
+                if p.ids.contains(&g.id) {
+                    (g.target, g.moved) = (None, true);
+                }
+            }
+            return;
         }
         if matches!(d.target, Some(Target::FindList | Target::FindBox)) {
             self.search_focus = false;
@@ -7493,10 +7521,54 @@ impl State {
     /// on it and a turning wheel writes once.
     fn keep_zoom(&mut self) {
         let turning = self.wheel_last.is_some_and(|(_, _, at)| at.elapsed().as_secs_f64() < WHEEL_LATCH);
-        if self.wave_zoom != self.zoom_kept && !turning {
+        if self.wave_zoom != self.zoom_kept && !turning && self.wave_pinch.is_none() {
             self.zoom_kept = self.wave_zoom;
             crate::store::save_wave_zoom(&format!("{:.3}", self.wave_zoom));
         }
+    }
+
+    /// A second finger on the moving waveform another already holds starts a pinch: the song stays where the
+    /// first finger left it, and from now the two only zoom.
+    fn wave_pinch_starts(&mut self, id: u64) -> bool {
+        let Some(&Drag { target: Some(Target::WaveDeck(deck)), last: b, .. }) = self.drags.iter().find(|d| d.id == id)
+        else {
+            return false;
+        };
+        let held = self.drags.iter().find(|d| d.id != id && d.target == Some(Target::WaveDeck(deck)));
+        let Some(&Drag { id: other, last: a, .. }) = held else { return false };
+        if self.wave_pinch.is_some() {
+            return false;
+        }
+        if let Some(g) = self.wave_grab[deck].take() {
+            self.send(Command::Seek(deck, g.to));
+            self.send(Command::Scratch(deck, None));
+        }
+        let gap = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
+        self.wave_pinch = Some(WavePinch { ids: [other, id], gap, zoom: self.wave_zoom });
+        for d in &mut self.drags {
+            if d.id == id || d.id == other {
+                d.moved = true;
+            }
+        }
+        true
+    }
+
+    /// The pinch's zoom follows the gap between its fingers, a doubling of the gap a doubling of the zoom.
+    fn wave_pinched(&mut self, p: WavePinch) {
+        let at: Vec<(f32, f32)> = self.drags.iter().filter(|d| p.ids.contains(&d.id)).map(|d| d.last).collect();
+        let [a, b] = at[..] else { return };
+        let gap = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
+        self.wave_zoom = (p.zoom + (gap / p.gap).log2()).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS);
+    }
+
+    /// A trackpad's pinch over a waveform zooms it as Ctrl and the wheel do, by the magnification it reports.
+    pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
+        if self.prefs.is_some() || !matches!(self.hit(x, y), Some(Target::WaveDeck(_) | Target::Overview(_))) {
+            return;
+        }
+        self.wheel_last = Some((x, y, std::time::Instant::now()));
+        let by = (1.0 + by).max(0.01).log2();
+        self.wave_zoom = (self.wave_zoom + by).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS);
     }
 
     /// A wheel on a waveform: with Ctrl it zooms; on a playing deck it pulls the tempo for a moment, as a hand on
@@ -10354,6 +10426,66 @@ mod tests {
         }
         assert!(s.wave_coast[0].is_none(), "and settles");
         assert!(s.telemetry.decks[0].position > let_go, "further on than where it was let go");
+    }
+
+    #[test]
+    fn two_fingers_on_a_waveform_zoom_it_and_move_nothing() {
+        let mut s = waving(true);
+        let at = s.telemetry.decks[0].position;
+        s.pointer_down(1, 350.0, 350.0);
+        s.pointer_move(1, 340.0, 350.0);
+        s.pointer_down(2, 440.0, 350.0);
+        let held = s.telemetry.decks[0].position;
+        for k in 1..=10 {
+            let k = k as f32 * 5.0;
+            s.pointer_move(1, 340.0 - k, 350.0);
+            s.pointer_move(2, 440.0 + k, 350.0);
+            assert_eq!(s.telemetry.decks[0].position, held, "the song stays put while two fingers zoom");
+        }
+        assert!((s.wave_zoom - 1.0).abs() < 1e-4, "twice the gap is one doubling closer, got {}", s.wave_zoom);
+        s.keep_zoom();
+        assert_eq!(s.zoom_kept, 0.0, "nothing is written while the fingers are down");
+        s.pointer_up(2, 350.0);
+        s.pointer_move(1, 100.0, 350.0);
+        s.pointer_move(1, 50.0, 350.0);
+        s.pointer_up(1, 350.0);
+        assert_eq!(s.telemetry.decks[0].position, held, "the finger left behind moves nothing");
+        assert!((held - at).abs() <= 10.0 * s.wave_per_px(0) * 2.0, "only the first finger's own drag moved it");
+        s.keep_zoom();
+        assert_eq!(s.zoom_kept, s.wave_zoom, "the zoom is kept once the fingers are off");
+    }
+
+    #[test]
+    fn two_decks_dragged_at_once_each_follow_their_finger() {
+        use super::*;
+        let mut s = waving(false);
+        play_on(&mut s, 1, 1, 60);
+        s.telemetry.decks[1].playing = false;
+        s.telemetry.decks[1].position = 44_100.0 * 30.0;
+        s.hits.push(Hit { rect: Rect::new(0.0, 500.0, 800.0, 100.0), target: Target::WaveDeck(1) });
+        let per_px = [s.wave_per_px(0), s.wave_per_px(1)];
+        s.pointer_down(1, 400.0, 350.0);
+        s.pointer_down(2, 400.0, 550.0);
+        for k in 1..=5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.pointer_move(1, 400.0 - 20.0 * k as f32, 350.0);
+            s.pointer_move(2, 400.0 + 10.0 * k as f32, 550.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        s.pointer_up(1, 350.0);
+        s.pointer_up(2, 550.0);
+        assert!((s.telemetry.decks[0].position - (44_100.0 * 20.0 + 100.0 * per_px[0])).abs() < 1e-6);
+        assert!((s.telemetry.decks[1].position - (44_100.0 * 30.0 - 50.0 * per_px[1])).abs() < 1e-6);
+        assert_eq!(s.wave_zoom, 0.0, "fingers on two decks are no pinch");
+    }
+
+    #[test]
+    fn a_trackpad_pinch_zooms_the_waveform_under_it() {
+        let mut s = waving(true);
+        s.pinch(400.0, 350.0, 1.0);
+        assert!((s.wave_zoom - 1.0).abs() < 1e-6, "twice the size is one doubling");
+        s.pinch(400.0, 50.0, 1.0);
+        assert!((s.wave_zoom - 1.0).abs() < 1e-6, "a pinch away from the waveforms leaves them");
     }
 
     #[test]
