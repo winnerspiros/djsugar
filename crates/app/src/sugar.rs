@@ -211,6 +211,13 @@ fn mini(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     button(p, s, at(2.0), "FULL", false, ACCENT, Target::Mini);
 }
 
+/// Where the player's download panel ends: above its bar of page buttons (the search button heads the page alone),
+/// but at the screen's foot beside a column of them, whose lowest would lift it halfway up.
+fn above_the_pages(tops: impl Iterator<Item = f32> + Clone, h: f32) -> f32 {
+    let Some(low) = tops.clone().reduce(f32::max) else { return h };
+    if tops.filter(|y| low - y < 1.0).count() >= 2 { low - NOTICE_GAP } else { h }
+}
+
 pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     s.hits.clear();
     s.pull_gap();
@@ -275,15 +282,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     picker(p, s, w, h);
     tour(p, s, w, h);
     let foot = if w >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
-    // In the player the download's panel stands above its bar of pages, the lowest of its page buttons, which
-    // it covered on the phone.
-    let pages = s
-        .hits
-        .iter()
-        .filter(|t| s.view == View::Lib && matches!(t.target, Target::ListenTab(_)))
-        .map(|t| t.rect.y)
-        .reduce(f32::max)
-        .map_or(h, |y| y - NOTICE_GAP);
+    let tabs = s.hits.iter().filter(|t| s.view == View::Lib && matches!(t.target, Target::ListenTab(_)));
+    let pages = above_the_pages(tabs.map(|t| t.rect.y), h);
     notices(p, s, w, h, clear_of_status(s.view, h, foot).min(pages), crate::models::getting());
     pulled(p, s);
     carried(p, s);
@@ -4101,6 +4101,14 @@ mod notice_tests {
     use super::*;
 
     #[test]
+    fn the_download_panel_stands_above_a_bar_of_pages_but_not_beside_a_column() {
+        let gap = NOTICE_GAP;
+        assert_eq!(above_the_pages([36.0, 2200.0, 2200.0, 2200.0].into_iter(), 2316.0), 2200.0 - gap);
+        assert_eq!(above_the_pages([100.0, 300.0, 500.0, 700.0].into_iter(), 1080.0), 1080.0, "a column at the side");
+        assert_eq!(above_the_pages(std::iter::empty(), 1080.0), 1080.0);
+    }
+
+    #[test]
     fn notices_stack_above_the_status_lines() {
         let h = 1080.0;
         let clear = clear_of_status(View::Dj, h, FOOTER);
@@ -4161,9 +4169,11 @@ mod notice_tests {
     fn pictures_of_notices_over_the_library() {
         let dir = std::path::Path::new("/tmp/notices");
         std::fs::create_dir_all(dir).unwrap();
-        for (name, (w, h, scale)) in [("phone-lying", (2316.0, 1080.0, 1.27)), ("desk", (1920.0, 1080.0, 1.0))] {
+        let shapes = [("phone-lying", (2316.0, 1080.0, 1.27)), ("desk", (1920.0, 1080.0, 1.0))];
+        let player = [("player-upright", (1080.0, 2316.0, 2.6)), ("player-lying", (2316.0, 1080.0, 2.6))];
+        for (name, (w, h, scale)) in shapes.into_iter().chain(player) {
             let mut s = State::new(None, |_| None, None, 48_000);
-            s.view = View::Dj;
+            s.view = if name.starts_with("player") { View::Lib } else { View::Dj };
             s.status = Some("Loading 1 track".into());
             s.toast = Some(("The lyrics model is downloading".into(), std::time::Instant::now()));
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
@@ -4175,15 +4185,10 @@ mod notice_tests {
                 let toast = s.toast.take();
                 paint(&mut p, &mut s, lw, lh);
                 s.toast = toast;
-                let foot = if lw >= 1100.0 { FOOTER } else { 0.0 };
-                notices(
-                    &mut p,
-                    &mut s,
-                    lw,
-                    lh,
-                    clear_of_status(View::Dj, lh, foot),
-                    Some(("the lyrics model", 3 << 20, 9 << 20)),
-                );
+                let foot = if lw >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
+                let tabs = s.hits.iter().filter(|t| s.view == View::Lib && matches!(t.target, Target::ListenTab(_)));
+                let floor = clear_of_status(s.view, lh, foot).min(above_the_pages(tabs.map(|t| t.rect.y), lh));
+                notices(&mut p, &mut s, lw, lh, floor, Some(("the lyrics model", 3 << 20, 9 << 20)));
             }
             let ground = p.ground();
             r.render(&mut p, ground);
