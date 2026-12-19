@@ -9068,12 +9068,9 @@ mod tests {
 
     #[test]
     fn the_first_block_after_warm_up_neither_allocates_nor_faults() {
-        // The phone's first callback took 45 ms for its first touch of the engine's memory; warmed up, it is as
-        // cheap as the later ones.
-        //
-        // The system may take a page from a busy machine at any moment and hand it back as a fault that is none
-        // of the engine's doing (a shared build runner counted one in two runs of three). Memory the warm-up
-        // missed faults every time, so the first block must be clean for one fresh engine of five.
+        // The phone's first callback took 45 ms touching the engine's memory for the first time. A busy machine
+        // may fault a page at any moment through no doing of the engine's, where memory the warm-up missed
+        // faults every time: so the first block must be clean for one fresh engine of five.
         let mut seen = Vec::new();
         for _ in 0..5 {
             let (_, mut engine, _input) = setup();
