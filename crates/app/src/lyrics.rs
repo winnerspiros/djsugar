@@ -5,6 +5,8 @@ use djsugar_engine::word_timing::CHECKED;
 #[derive(Debug, Default)]
 pub struct Lyrics {
     pub lines: Vec<Line>,
+    /// How many lines the final-sigma rule changed, for the log.
+    pub mended: usize,
 }
 
 impl Lyrics {
@@ -14,13 +16,14 @@ impl Lyrics {
 
     /// Lyrics of `lines` as they are to be shown: every way in passes here, so each line is mended once.
     pub fn of(mut lines: Vec<Line>) -> Self {
+        let mut mended = 0;
         for l in &mut lines {
-            final_sigmas(&mut l.text);
+            mended += usize::from(final_sigmas(&mut l.text));
             for w in &mut l.words {
                 final_sigmas(&mut w.text);
             }
         }
-        Self { lines }
+        Self { lines, mended }
     }
 
     /// The line sung at `seconds`.
@@ -42,14 +45,18 @@ impl Lyrics {
 
 /// Gives a small sigma that ends a word its final form, as Greek is written: services and ears hand over words
 /// typed or lower-cased with the inner form everywhere. One inside a word, alone, or a capital is left.
-pub fn final_sigmas(text: &mut String) {
+pub fn final_sigmas(text: &mut String) -> bool {
     if !text.contains('σ') {
-        return;
+        return false;
     }
     let chars: Vec<char> = text.chars().collect();
     let ends = |i: usize| chars.get(i + 1).is_none_or(|c| !c.is_alphabetic());
     let starts = |i: usize| i == 0 || !chars[i - 1].is_alphabetic();
-    *text = chars.iter().enumerate().map(|(i, &c)| if c == 'σ' && ends(i) && !starts(i) { 'ς' } else { c }).collect();
+    let mended: String =
+        chars.iter().enumerate().map(|(i, &c)| if c == 'σ' && ends(i) && !starts(i) { 'ς' } else { c }).collect();
+    let changed = mended != *text;
+    *text = mended;
+    changed
 }
 
 /// Words in a title's brackets that say which version of the song it is, and so stay.
@@ -866,7 +873,7 @@ mod tests {
         want(0, path);
         call_off(path);
         let said: Said = std::sync::Arc::new(|_| panic!("listened"));
-        assert!(by_ear(path, Lyrics { lines: Vec::new() }, said, Lyrics::default).is_none());
+        assert!(by_ear(path, Lyrics::default(), said, Lyrics::default).is_none());
     }
 
     /// Run with `DJSUGAR_TRACK` naming a sung track that has untimed words in the `.lrc` beside it.
@@ -999,7 +1006,7 @@ mod tests {
     fn a_sigma_ending_a_greek_word_takes_its_final_form() {
         let mended = |t: &str| {
             let mut t = t.to_owned();
-            final_sigmas(&mut t);
+            let _ = final_sigmas(&mut t);
             t
         };
         assert_eq!(mended("σαν τουσ φίλουσ μασ"), "σαν τους φίλους μας");

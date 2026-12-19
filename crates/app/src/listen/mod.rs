@@ -91,6 +91,10 @@ pub struct Player {
     pub queue: bool,
     /// How far a finger has pulled the open page down.
     pub pull: f32,
+    /// Which song's words the log was told the width of, by where they are held and how many lines.
+    pub words_told: (usize, usize),
+    /// Where the floating player last drew the cover, and its title as left, baseline, width and size.
+    pub mini_at: (Rect, Rect),
     /// How far a finger has pulled what plays next down by its head.
     pub queue_pull: f32,
     /// Which way that finger was last going, down being more than nothing; and how tall the sheet it pulls is.
@@ -210,6 +214,8 @@ impl Default for Player {
             open: false,
             queue: false,
             pull: 0.0,
+            words_told: (0, 0),
+            mini_at: (Rect::default(), Rect::default()),
             queue_pull: 0.0,
             queue_way: 0.0,
             queue_tall: 0.0,
@@ -1111,6 +1117,7 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     }
     let tx = c.x + c.w + 13.0;
     let tw = r.x + r.w - tx - 112.0;
+    s.listen.mini_at = (c, Rect::new(tx, r.y + r.h * 0.5 - 3.0, tw, 15.5));
     p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(15.5, Weight::Bold, TEXT), title);
     p.text_in(tx, r.y + r.h * 0.5 + 16.0, tw, Style::new(13.0, Weight::Regular, SOFT), artist);
     // How far the song is, along the strip's foot.

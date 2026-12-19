@@ -101,6 +101,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
     let pic = loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())).cloned();
     // A card afloat on the haze, drawn back a little while the song is paused.
+    let hand = if sheet { handing(s, r) } else { 0.0 };
     let rest = s.listen.springs.from(key(K_ART, 0), 1.0, if on || live.is_none() { 1.0 } else { 0.94 }, SETTLE, 0.001);
     let card = Rect::new(r.x + (r.w - side) * 0.5, r.y + top + ((r.h - below - top - side) * 0.4).max(0.0), side, side);
     // Slid by a finger, the cover goes with it.
@@ -141,6 +142,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 visual(p, s, (r, shown.y + shown.h * 0.5), live.unwrap_or(0), pal, (line, 1.0 - open));
                 shade(p, r, shown.y + shown.h);
             } else {
+                // At the foot of a pull down the cover travels into the floating player's, which takes over.
+                let (shown, radius) = (toward(shown, s.listen.mini_at.0, hand), radius + (12.0 - radius) * hand);
                 // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
                 let rim = |n: f32| (n * (1.0 - open)) as u32;
                 p.glow(
@@ -211,7 +214,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     // On a long page what room is left over is shared out above the names and below the last button.
     let mut y = under.max(r.y + r.h - below - (r.y + r.h - below - under).max(0.0) * 0.55);
     let big = if compact { 19.0 } else { 24.0 };
-    p.text_in(x, y + big, w - 58.0, Style::new(big, Weight::Bold, TEXT), &title);
+    // The title goes with the cover to where the floating player writes it.
+    let named = toward(Rect::new(x, y + big, w - 58.0, big), s.listen.mini_at.1, hand);
+    p.text_in(named.x, named.y, named.w, Style::new(named.h, Weight::Bold, TEXT), &title);
     // Each of those the song credits is a name to touch, and opens their page.
     let by = Style::new(14.5, Weight::Semibold, mix(SOFT, TEXT, 0.35));
     let (mut ax, end) = (x, x + w - 58.0);
@@ -238,6 +243,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 // One row, so nothing under it moves: a long line slides with the singing, its ends fading out.
                 let st = Style::new(14.0, Weight::Semibold, dim(pal.lit, k));
                 let wide = p.text_width(st, &line);
+                told_widest(p, s, live, st, w);
                 p.text_through(x, y + 17.0, w, sugar_ui::slide(wide, w, wide * reach), 28.0, st, &line);
             }
         }
@@ -1381,6 +1387,40 @@ fn under_words(p: &mut Painter, s: &State, r: Rect, pal: Palette, open: f32) -> 
     drawn
 }
 
+/// How far the page pulled down is through handing its cover and title to the floating player: nothing until
+/// seven tenths of the way, all of it at the foot, eased at both ends.
+fn handing(s: &State, r: Rect) -> f32 {
+    let b = s.listen.bounds;
+    if s.listen.mini_at.0.w <= 0.0 || b.h <= 0.0 {
+        return 0.0;
+    }
+    let k = (((r.y - b.y) / b.h - 0.7) / 0.3).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// `a` moved `k` of the way to `b`.
+fn toward(a: Rect, b: Rect, k: f32) -> Rect {
+    let at = |a: f32, b: f32| a + (b - a) * k;
+    Rect::new(at(a.x, b.x), at(a.y, b.y), at(a.w, b.w), at(a.h, b.h))
+}
+
+/// Says once per song's words how wide its widest line is against the room under the artist, so a phone log shows
+/// whether lines slide there.
+fn told_widest(p: &Painter, s: &mut State, live: Option<usize>, st: Style, room: f32) {
+    let Some(lines) = live.and_then(|d| s.decks[d].loaded.as_ref()).map(|l| &l.lyrics.lines) else { return };
+    let of = (lines.as_ptr() as usize, lines.len());
+    if s.listen.words_told == of {
+        return;
+    }
+    let widths = lines.iter().map(|l| p.text_width(st, &l.text));
+    let (widest, sliding) = widths.fold((0.0f32, 0), |(m, n), w| (m.max(w), n + usize::from(w > room)));
+    crate::log::note(&format!(
+        "the widest sung line is {widest:.0} pt in {room:.0} pt under the artist; {sliding} of {} lines slide",
+        lines.len()
+    ));
+    s.listen.words_told = of;
+}
+
 /// How far through line `n` of `lines` the singing is at `heard`, 0 to 1: by its words' times where it has them,
 /// counted in letters, else by the time to the next line.
 fn reached(lines: &[djsugar_engine::lyrics::Line], n: usize, heard: f64) -> f32 {
@@ -1451,7 +1491,7 @@ fn film(p: &mut Painter, s: &State, r: Rect, radius: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, fitted};
+    use super::{Painter, Rect, State, fitted, rgb};
 
     fn on(frame: (f32, f32), w: f32, h: f32) -> (Rect, bool) {
         fitted(frame, Rect::new(0.0, 0.0, w, h))
@@ -1490,39 +1530,103 @@ mod tests {
         assert_eq!(on((0.0, 0.0), 1920.0, 1080.0), (whole, false));
     }
 
-    /// Pictures of the playing page pulled down a quarter, half and three quarters of the way, upright and lying,
-    /// written to /tmp/sheet-pull to be looked at.
+    /// A phone's player as a picture: `shape` names it, `set` readies the state each frame, and `over` may draw
+    /// on top before the frame is written to /tmp/sheet-pull.
+    fn picture(name: &str, (w, h): (f32, f32), set: impl Fn(&mut State), over: impl Fn(&mut Painter, &mut State)) {
+        let dir = std::path::Path::new("/tmp/sheet-pull");
+        std::fs::create_dir_all(dir).unwrap();
+        let scale = 2.6;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        s.listen.open = true;
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(font));
+        let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+        for _ in 0..60 {
+            set(&mut s);
+            s.tick();
+            p.begin(scale);
+            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+        }
+        p.layer();
+        over(&mut p, &mut s);
+        let ground = p.ground();
+        r.render(&mut p, ground);
+        r.read(|px| {
+            let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+            for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                for b in row[..px.width as usize * 4].chunks(4) {
+                    out.extend_from_slice(&[b[2], b[1], b[0]]);
+                }
+            }
+            std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+        });
+    }
+
+    const UPRIGHT: (f32, f32) = (1080.0, 2316.0);
+    const LYING: (f32, f32) = (2316.0, 1080.0);
+
+    /// Pictures of the playing page pulled down part of the way, upright and lying, and handing over at the foot.
     #[test]
     #[ignore = "writes pictures"]
     fn pictures_of_the_playing_page_pulled_down() {
-        use crate::state::{State, View};
-        let dir = std::path::Path::new("/tmp/sheet-pull");
-        std::fs::create_dir_all(dir).unwrap();
-        for (shape, (w, h, scale)) in [("upright", (1080.0, 2316.0, 2.6)), ("lying", (2316.0, 1080.0, 2.6))] {
-            for k in [0.0, 0.25, 0.5, 0.75] {
-                let mut s = State::new(None, |_| None, None, 48_000);
-                s.view = View::Lib;
-                s.listen.open = true;
-                let font = include_bytes!("../../../../res/fonts/Inter.ttf");
-                let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(font));
-                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
-                for _ in 0..60 {
-                    s.listen.pull = k * h / scale;
-                    s.tick();
-                    p.begin(scale);
-                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
-                }
-                let ground = p.ground();
-                r.render(&mut p, ground);
-                r.read(|px| {
-                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
-                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
-                        for b in row[..px.width as usize * 4].chunks(4) {
-                            out.extend_from_slice(&[b[2], b[1], b[0]]);
-                        }
+        for (shape, size) in [("upright", UPRIGHT), ("lying", LYING)] {
+            for k in [0.0, 0.25, 0.5, 0.75, 0.85, 0.95] {
+                let pull = k * size.1 / 2.6;
+                picture(&format!("{shape}-{}", (k * 100.0) as u32), size, |s| s.listen.pull = pull, |_, _| {});
+            }
+        }
+        picture("upright-shut", UPRIGHT, |s| s.listen.open = false, |_, _| {});
+    }
+
+    /// A song of four lines, each word timed: short, long Greek, long Georgian, and mixed.
+    fn sung(s: &mut State) {
+        let lines = [
+            (2.0, "Hold on"),
+            (10.0, "Βάζω τα χέρια στον κώλο και την πιάνω και το σηκώνει και μετά το ρίχνει κάτω"),
+            (20.0, "ჩემთან ერთად იცეკვე ამაღამ სანამ მთვარე ანათებს ჩვენს ძველ ქალაქს"),
+            (30.0, "Σ' αγαπώ baby, μείνε εδώ tonight, γιατί χωρίς εσένα δεν μπορώ"),
+        ];
+        let lines = lines
+            .iter()
+            .map(|&(at, text)| {
+                let n = text.split_whitespace().count() as f64;
+                let words = text
+                    .split_whitespace()
+                    .enumerate()
+                    .map(|(i, w)| djsugar_engine::lyrics::Word {
+                        start: at + 8.0 * i as f64 / n,
+                        text: format!("{w} "),
+                    })
+                    .collect();
+                djsugar_engine::lyrics::Line { start: Some(at), text: text.into(), words, end: Some(at + 8.0) }
+            })
+            .collect();
+        let entry = crate::library::file("/t/song.mp3".into(), "Ο κόσμος μας", "Σάκης", "");
+        s.decks[0].loaded = Some(crate::state::Loaded::drawn(entry, 240, crate::lyrics::Lyrics::of(lines)));
+    }
+
+    /// Pictures of a long sung line under the artist at its start, middle and end, and of the lines over the
+    /// video at full screen, upright and lying.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn pictures_of_the_sung_lines() {
+        for (shape, size) in [("upright", UPRIGHT), ("lying", LYING)] {
+            for (at, name) in [(10.2, "start"), (14.0, "middle"), (17.9, "end"), (24.0, "georgian"), (34.0, "mixed")] {
+                let set = |s: &mut State| {
+                    if s.decks[0].loaded.is_none() {
+                        sung(s);
                     }
-                    std::fs::write(dir.join(format!("{shape}-{}.ppm", (k * 100.0) as u32)), out).unwrap();
-                });
+                    s.telemetry.decks[0].position = at * 48_000.0;
+                };
+                picture(&format!("words-{shape}-{name}"), size, set, |_, _| {});
+                let video = |p: &mut Painter, s: &mut State| {
+                    let win = Rect::new(0.0, 0.0, size.0 / 2.6, size.1 / 2.6);
+                    p.rect(win.x, win.y, win.w, win.h, 0.0, rgb(0x203040));
+                    p.layer();
+                    super::subtitles(p, s, win, 0, 1.0, 0.0);
+                };
+                picture(&format!("video-{shape}-{name}"), size, set, video);
             }
         }
     }
