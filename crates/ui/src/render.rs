@@ -1920,6 +1920,34 @@ mod tests {
         }
     }
 
+    /// An HDR frame's black bars are see-through as an SDR frame's are, in either layer.
+    #[test]
+    fn an_hdr_videos_black_bars_show_the_ground_behind() {
+        for (layer, zoom, both) in [(0, 1, false), (1, 1, false), (0, 3, false), (1, 3, false), (1, 3, true)] {
+            let mut f = hdr_frame();
+            f.bars = [0.5, 0.0, 0.0, 0.0];
+            let (w, h) = (f.width, f.height * zoom);
+            let _gpu = gpu();
+            let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+            let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            if both {
+                p.videos[0] = Some(sdr_twin());
+            }
+            p.videos[layer] = Some(f);
+            p.begin(1.0);
+            p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_0000);
+            p.video(layer, 0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_ffff);
+            r.render(&mut p, 0);
+            let px = pixels(&r);
+            let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize..][..3].to_vec();
+            assert_eq!(
+                at(w / 2, h / 8),
+                vec![255, 0, 0],
+                "layer {layer} at {zoom}x, both {both}: the top bar shows the red ground"
+            );
+        }
+    }
+
     /// A picture of the bar mask to look at, run by hand: a frame with black sides over its own blurred ground,
     /// whole, small with round corners, feathered, and an HDR frame with bars, each over a striped ground.
     #[test]
