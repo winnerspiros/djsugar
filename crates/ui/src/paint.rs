@@ -222,7 +222,9 @@ impl Painter {
         draw(self);
         if self.fonts.wiped {
             self.begin(scale);
+            self.fonts.grow = true;
             draw(self);
+            self.fonts.grow = false;
         }
     }
 
@@ -748,6 +750,13 @@ mod tests {
         p.frame(1.0, |p| draw(p, 30.25, n));
         assert!(!wrong(&p), "every glyph drawn has its own place in the atlas");
         assert_eq!(p.glyphs().len(), n * line.len());
+        // One frame alone needs more letters than the whole atlas holds: it grows, and the last ones keep ink.
+        let mut p = fresh();
+        p.fonts.most = 8 * ATLAS;
+        p.frame(1.0, |p| draw(p, 30.5, 2 * n));
+        assert!(p.fonts.height > ATLAS, "the atlas grew");
+        assert!(!wrong(&p), "a frame bigger than the atlas still has every glyph in place");
+        assert_eq!(p.glyphs().len(), 2 * n * line.len());
     }
 
     #[test]

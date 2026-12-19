@@ -273,17 +273,7 @@ impl<'w> Renderer<'w> {
             texture_binding_view_dimension: None,
         });
         let pictures_view = pictures.create_view(&Default::default());
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d { width: ATLAS as u32, height: ATLAS as u32, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let atlas = atlas_texture(&device, ATLAS);
         let atlas_view = atlas.create_view(&Default::default());
         let film = Film::new(&device, kept.cache());
         let views = [atlas_view, pictures_view];
@@ -654,7 +644,14 @@ impl<'w> Renderer<'w> {
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             );
         });
-        if let Some((row, pixels)) = painter.atlas_update(fresh) {
+        painter.fonts.most = self.device.limits().max_texture_dimension_2d as usize;
+        let grown = self.atlas.height() as usize != painter.fonts.height;
+        if grown {
+            self.atlas = atlas_texture(&self.device, painter.fonts.height);
+            self.views[0] = self.atlas.create_view(&Default::default());
+            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
+        }
+        if let Some((row, pixels)) = painter.atlas_update(fresh || grown) {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.atlas,
@@ -987,6 +984,21 @@ fn plane_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         },
         count: None,
     }
+}
+
+/// The glyph atlas on the GPU, `rows` high.
+fn atlas_texture(device: &wgpu::Device, rows: usize) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: ATLAS as u32, height: rows as u32, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
 }
 
 fn bind(
