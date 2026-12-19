@@ -160,6 +160,8 @@ pub struct Player {
     pub related_asks: u32,
     /// Which artists the owner lets play and which he passes over, for choosing the songs to line up.
     pub taste: crate::related::Taste,
+    /// Next pressed again and again: only the song the presses end on is fetched.
+    pub pressed: crate::related::Presses,
     /// Each deck's load that has been heard: a song that has played is never the next one again.
     pub spent: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
@@ -245,6 +247,7 @@ impl Default for Player {
             spent: [0; 2],
             related: Vec::new(),
             taste: crate::related::Taste::default(),
+            pressed: crate::related::Presses::default(),
             related_asked: None,
             related_asks: 0,
             up_next: Vec::new(),
@@ -417,6 +420,7 @@ impl Player {
         self.springs.moving()
             || self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0)
             || self.covers.waiting > 0
+            || self.pressed.waiting()
             || self.smooth
             || self.online.waiting()
             || self.swipe != 0.0

@@ -361,3 +361,70 @@ mod line_tests {
         assert_eq!(titles, ["Three", "Two", "One"]);
     }
 }
+
+/// How long after the last press of next the song it ended on is fetched: presses closer than this are one run.
+pub const PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A run of next presses not yet acted on: the song it ends on, for which deck, that deck's load before it, and
+/// how many presses since when.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub hit: sugar_net::Hit,
+    pub deck: usize,
+    pub was: u64,
+    pub presses: u32,
+    pub first: std::time::Instant,
+    pub last: std::time::Instant,
+}
+
+/// The run of next presses under way, if any.
+#[derive(Clone, Debug, Default)]
+pub struct Presses(Option<Run>);
+
+impl Presses {
+    /// One press more: `hit` is now the song gone on to, the one before it let go unfetched.
+    pub fn press(&mut self, hit: sugar_net::Hit, deck: usize, was: u64, now: std::time::Instant) {
+        match &mut self.0 {
+            Some(r) => {
+                r.hit = hit;
+                r.deck = deck;
+                r.presses += 1;
+                r.last = now;
+            }
+            None => self.0 = Some(Run { hit, deck, was, presses: 1, first: now, last: now }),
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The run, once no press has come for [`PRESS_GAP`] by `now`.
+    pub fn due(&mut self, now: std::time::Instant) -> Option<Run> {
+        if self.0.as_ref().is_some_and(|r| now.saturating_duration_since(r.last) >= PRESS_GAP) {
+            return self.0.take();
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+
+    #[test]
+    fn twenty_presses_fifty_ms_apart_are_one_run_ending_on_the_last_song() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut p = Presses::default();
+        for n in 0..20u64 {
+            let hit = sugar_net::Hit { id: format!("s{n}"), ..Default::default() };
+            p.press(hit, 1, 7, ms(n * 50));
+            assert!(p.due(ms(n * 50 + 49)).is_none(), "nothing fetched while the presses go on");
+        }
+        let run = p.due(ms(19 * 50 + 150)).expect("due once they stop");
+        assert_eq!((run.hit.id.as_str(), run.presses, run.was, run.deck), ("s19", 20, 7, 1));
+        assert_eq!(run.last.duration_since(run.first), std::time::Duration::from_millis(950));
+        assert!(!p.waiting() && p.due(ms(5000)).is_none(), "taken once");
+    }
+}

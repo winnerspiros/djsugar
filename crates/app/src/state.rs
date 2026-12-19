@@ -8844,6 +8844,7 @@ impl State {
             || self.decks[1 - d].loading
             || self.telemetry.decks[1 - d].playing
             || self.listen_start.is_some()
+            || self.listen.pressed.waiting()
         {
             return;
         }
@@ -9175,6 +9176,23 @@ impl State {
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
     }
 
+    /// Fetches the song a run of next presses ended on, once they have stopped by `now`.
+    fn listen_pressed(&mut self, now: std::time::Instant) {
+        let Some(run) = self.listen.pressed.due(now) else { return };
+        crate::log::note(&format!(
+            "next pressed {} times in {} ms: playing \"{}\", {} passed over unfetched ({} more lined up)",
+            run.presses,
+            run.last.duration_since(run.first).as_millis(),
+            run.hit.title,
+            run.presses - 1,
+            self.listen.station.len()
+        ));
+        self.listen_settle();
+        self.hub.fetch_hit(&run.hit, crate::hub::SUGGESTER, run.deck);
+        self.listen_start = Some((run.deck, run.was, run.first));
+        self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
+    }
+
     /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.
     fn listen_begin(&mut self, d: usize) {
         let next = self.listen_index(d).map_or(0, |i| self.listen_from(i as usize));
@@ -9210,6 +9228,7 @@ impl State {
                 self.listen_begin(d);
             }
         }
+        self.listen_pressed(std::time::Instant::now());
         self.listen_related();
         self.listen_radio();
         if self.listen.words_rest() && self.view == View::Lib && self.listen_tab == LISTEN_SEARCH {
@@ -9289,16 +9308,13 @@ impl State {
             let mut a = self.auto.take().unwrap_or_else(|| Auto::new(false));
             let was = self.decks[other].load_number;
             if !a.listed && self.view == View::Lib && self.listen.radio && self.listen.up_next.is_empty() {
-                if !self.listen.station.is_empty() {
+                if self.listen.station.is_empty() {
+                    crate::log::note("next pressed with nothing lined up yet: the related songs are still coming");
+                } else {
+                    // Presses close together are gathered: only the song they end on is fetched, once they stop.
                     let next = self.listen.station.remove(0);
-                    crate::log::note(&format!(
-                        "the player goes on to \"{}\" ({} more lined up)",
-                        next.title,
-                        self.listen.station.len()
-                    ));
                     self.listen.heard.push(crate::related::song_key(&next.title));
-                    self.hub.fetch_hit(&next, crate::hub::SUGGESTER, other);
-                    self.listen_start = Some((other, was, std::time::Instant::now()));
+                    self.listen.pressed.press(next, other, was, std::time::Instant::now());
                 }
             } else if let Some(i) = self.auto_next(&mut a, other) {
                 self.listen_start = Some((other, was, std::time::Instant::now()));
@@ -11917,6 +11933,33 @@ mod tests {
         s.view = View::Lib;
         let mut a = Auto::new(false);
         assert!(s.auto_next(&mut a, 1).is_some());
+    }
+
+    #[test]
+    fn next_pressed_twenty_times_fetches_nothing_until_the_presses_stop() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.listen.radio = true;
+        s.listen.station = (0..25)
+            .map(|n| sugar_net::Hit {
+                id: format!("n{n}"),
+                title: format!("Net {n}"),
+                seconds: 200,
+                ..Default::default()
+            })
+            .collect();
+        s.decks[0].load_number += 1;
+        play_on(&mut s, 0, 1, 200);
+        for _ in 0..20 {
+            s.listen_next();
+        }
+        assert!(s.hub.fetching.is_empty(), "none of the songs passed over is fetched");
+        assert!(!s.decks[1].loading && s.decks[1].loaded.is_none(), "no song of the collection comes");
+        assert_eq!(s.listen.station.len(), 5);
+        assert!(s.listen.pressed.waiting());
+        assert_eq!(s.listen.heard.len(), 20, "the songs passed over do not come again");
+        assert!(s.listen.heard.contains(&crate::related::song_key("Net 19")));
     }
 
     #[test]
