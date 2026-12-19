@@ -409,6 +409,9 @@ fn checks_say_what_is_wrong_in_words() {
     let d = dir("check");
     let mut songs = Fake::default();
     let a = made(&d, "pop", &pop(), &mut songs);
+    // The synthesised song's key is not sure enough to be found; give its map one so a shift can clash.
+    let keyed = songs.maps.get_mut(&a.song.path).unwrap();
+    Arc::make_mut(keyed).key = Some(djsugar_engine::key::Key { tonic: 0, minor: false });
     let mut mix = Mix::new("c", 120.0);
     let mut late = SongClip::new(&a.song.path, "", "pop", Span::Bars(40, 60), 0.0);
     late.stems = VOCALS;
@@ -442,6 +445,63 @@ fn ready_edits_loop_clean_parts() {
     assert!(build::extend_loop(&a, 0, 4, 4).is_some());
     let (t, why) = build::transition(&a, &a, build::SetOptions::default()).unwrap();
     assert!(!why.is_empty() && t.lanes.len() == 2);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn an_export_too_long_says_so_and_writes_nothing() {
+    let d = dir("long");
+    let mut songs = Fake::default();
+    let a = made(&d, "pop", &pop(), &mut songs);
+    let mut mix = Mix::new("long", 20.0);
+    mix.rate = RATE;
+    // At 20 bpm, bar 3000 is ten hours in.
+    let c = SongClip::new(&a.song.path, "", "pop", Span::Seconds(0.0, 1.0), 3000.0);
+    mix.lanes = vec![Lane { clips: vec![Clip::Song(c)], ..Lane::default() }];
+    let o = Options::new(d.join("out"));
+    let e = export::export(&mix, &songs, &o, &export::Job::default()).unwrap_err();
+    assert!(e.contains("hours"), "{e}");
+    mix.rate = 0;
+    assert!(export::export(&mix, &songs, &o, &export::Job::default()).unwrap_err().contains("rate"));
+    let left = std::fs::read_dir(d.join("out")).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "nothing left in the folder");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_cancelled_export_stops_and_leaves_no_file() {
+    let d = dir("cancel");
+    let mut songs = Fake::default();
+    let a = made(&d, "pop", &pop(), &mut songs);
+    let mut mix = Mix::new("cancel", 120.0);
+    mix.rate = RATE;
+    let c = SongClip::new(&a.song.path, "", "pop", Span::Bars(0, 48), 0.0);
+    mix.lanes = vec![Lane { clips: vec![Clip::Song(c)], ..Lane::default() }];
+    let o = Options::new(d.join("out"));
+    let job = export::Job::default();
+    job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let e = export::export(&mix, &songs, &o, &job).unwrap_err();
+    assert!(e.contains("cancel"), "{e}");
+    let left: Vec<_> =
+        std::fs::read_dir(d.join("out")).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn an_export_that_cannot_write_says_so_in_words() {
+    let d = dir("nowrite");
+    let mut songs = Fake::default();
+    let a = made(&d, "pop", &pop(), &mut songs);
+    let mut mix = Mix::new("w", 120.0);
+    mix.rate = RATE;
+    let c = SongClip::new(&a.song.path, "", "pop", Span::Bars(0, 8), 0.0);
+    mix.lanes = vec![Lane { clips: vec![Clip::Song(c)], ..Lane::default() }];
+    // The folder is a file: every write fails, as on a full disk.
+    std::fs::write(d.join("out"), b"x").unwrap();
+    let e = export::export(&mix, &songs, &Options::new(d.join("out")), &export::Job::default()).unwrap_err();
+    assert!(!e.is_empty());
+    eprintln!("cannot write: {e}");
     let _ = std::fs::remove_dir_all(d);
 }
 

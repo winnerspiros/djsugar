@@ -298,9 +298,20 @@ fn two_passes(
         Part::Range(a, b) => (a, Some(b)),
         _ => (0.0, None),
     };
+    if !(8_000..=384_000).contains(&mix.rate) {
+        return Err(format!("the mix's rate of {} frames a second cannot be exported", mix.rate));
+    }
     let mut r = Renderer::new(mix, songs, from, solo);
     let stop = to.map_or(r.end, |b| mix.frame(b).min(r.end));
     let start = r.frame();
+    let seconds = (stop - start) as f64 / f64::from(mix.rate);
+    if seconds > super::render::MAX_SECONDS {
+        return Err(format!(
+            "the mix would last {:.1} hours, longer than the {:.0} an export may; check its tempo and clips",
+            seconds / 3600.0,
+            super::render::MAX_SECONDS / 3600.0
+        ));
+    }
     let total = (stop - start).max(1) as f64;
     let mut meter = LoudnessMeter::new(f64::from(mix.rate));
     let mut raw = BufWriter::new(std::fs::File::create(raw_path).map_err(io)?);

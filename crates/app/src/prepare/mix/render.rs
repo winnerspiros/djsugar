@@ -131,6 +131,10 @@ impl std::fmt::Debug for Renderer<'_> {
     }
 }
 
+/// The longest render or export, in seconds: four hours. Past it a mix is surely a mistake (a tempo line or a span
+/// gone wrong), and an export says so in words instead of filling the disk.
+pub const MAX_SECONDS: f64 = 4.0 * 3600.0;
+
 /// What a render plays: a mix, from a bar, with some lanes or all.
 pub struct Renderer<'a> {
     mix: Mix,
@@ -259,6 +263,8 @@ impl<'a> Renderer<'a> {
     pub fn next(&mut self, out: &mut [[f32; 2]]) -> bool {
         out.fill([0.0; 2]);
         if self.frame >= self.end {
+            // Past the end the frame still moves on, so a caller that loops until a frame always gets there.
+            self.frame += out.len() as i64;
             return false;
         }
         let n = out.len() as i64;
