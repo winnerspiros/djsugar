@@ -13,6 +13,8 @@ pub(crate) trait Net: Sync {
     fn search(&self, words: &str) -> (Result<Vec<Hit>, String>, u64);
     /// Whether the video `id` moves, rather than being a still under its sound.
     fn moves(&self, id: &str) -> (Result<bool, String>, u64);
+    /// The music video the service itself pairs the song's own upload `own` with, and its artists' channels.
+    fn counterpart(&self, own: &str) -> (Result<sugar_net::ytmusic::Counterpart, String>, u64);
 }
 
 /// Of what one search finds, the likeliest this many are looked at for one that moves.
@@ -181,10 +183,17 @@ struct Step {
 
 /// Asks one rung, once more where the search was not answered, and judges what it found; logs one line.
 fn step(net: &dyn Net, rung: &Rung, track: &Hit, own: &str) -> Step {
-    let (mut answer, mut ms) = net.search(&rung.words);
+    step_by(net, &|| net.search(&rung.words), rung, track, own)
+}
+
+type Asked = (Result<Vec<Hit>, String>, u64);
+
+/// As `step`, with what the rung finds asked by `asking`.
+fn step_by(net: &dyn Net, asking: &(dyn Fn() -> Asked + Sync), rung: &Rung, track: &Hit, own: &str) -> Step {
+    let (mut answer, mut ms) = asking();
     if let Err(e) = &answer {
         crate::log::note(&format!("video search \"{}\": not answered ({e}) in {ms} ms, asked once more", rung.words));
-        let (again, more) = net.search(&rung.words);
+        let (again, more) = asking();
         (answer, ms) = (again, ms + more);
     }
     let hits = match answer {
@@ -254,26 +263,47 @@ pub(crate) struct Found {
 /// the others side by side, as each costs one ask whichever order they run in.
 pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
     let rungs = ladder(&track.artist, &track.title);
-    let first = step(net, &rungs[0], track, own);
-    let mut found = Found { id: first.found.clone(), sure: first.found.is_some(), ms: first.ms, asks: 1 };
-    if found.sure {
-        return said(found, track, 1);
+    let mut found = Found { id: None, sure: false, ms: 0, asks: 0 };
+    let mut steps = Vec::new();
+    if !own.is_empty() {
+        // The service's own pairing goes first: the one answer that is about this very song, still judged.
+        let paired = Rung { words: format!("the service's pairing of {own}"), what: "the service's own counterpart" };
+        let asking = || {
+            let (answer, ms) = net.counterpart(own);
+            (answer.map(|c| c.video.into_iter().collect()), ms)
+        };
+        let first = step_by(net, &asking, &paired, track, own);
+        (found.ms, found.asks) = (first.ms, 1);
+        if let Some(id) = first.found.clone() {
+            found.id = Some(id);
+            found.sure = true;
+            return said(found, track);
+        }
+        steps.push(first);
     }
+    let first = step(net, &rungs[0], track, own);
+    (found.ms, found.asks) = (found.ms + first.ms, found.asks + 1);
+    if let Some(id) = first.found.clone() {
+        found.id = Some(id);
+        found.sure = true;
+        return said(found, track);
+    }
+    steps.push(first);
     let rest: Vec<Step> = std::thread::scope(|s| {
         let all: Vec<_> = rungs[1..].iter().map(|r| s.spawn(move || step(net, r, track, own))).collect();
         all.into_iter().map(|h| h.join().unwrap_or(Step { failed: true, ..Step::default() })).collect()
     });
     found.asks += rest.len();
     found.ms += rest.iter().map(|s| s.ms).max().unwrap_or(0);
-    let steps: Vec<&Step> = std::iter::once(&first).chain(&rest).collect();
+    steps.extend(rest);
     found.id = steps.iter().find_map(|s| s.found.clone()).or_else(|| steps.iter().find_map(|s| s.untested.clone()));
     found.sure = steps.iter().any(|s| s.found.is_some()) || steps.iter().all(|s| !s.failed && s.untested.is_none());
-    said(found, track, rungs.len())
+    said(found, track)
 }
 
-fn said(found: Found, track: &Hit, rungs: usize) -> Found {
+fn said(found: Found, track: &Hit) -> Found {
     crate::log::note(&format!(
-        "video hunt for \"{} - {}\": {} after {} of {rungs} rungs, {} asks, in {} ms",
+        "video hunt for \"{} - {}\": {} after {} asks, in {} ms",
         track.artist,
         track.title,
         match (&found.id, found.sure) {
@@ -282,7 +312,6 @@ fn said(found: Found, track: &Hit, rungs: usize) -> Found {
             (None, true) => "none there".to_owned(),
             (None, false) => "none, some not answered, to be asked again".to_owned(),
         },
-        if found.sure && found.asks == 1 { 1 } else { rungs },
         found.asks,
         found.ms
     ));
@@ -371,6 +400,7 @@ mod tests {
     struct Slow {
         answers: Vec<(String, Result<Vec<Hit>, String>)>,
         stills: Vec<&'static str>,
+        paired: Option<Hit>,
         ms: u64,
         asked: Mutex<Vec<String>>,
     }
@@ -384,10 +414,14 @@ mod tests {
         fn moves(&self, id: &str) -> (Result<bool, String>, u64) {
             (Ok(!self.stills.contains(&id)), self.ms / 4)
         }
+        fn counterpart(&self, _: &str) -> (Result<sugar_net::ytmusic::Counterpart, String>, u64) {
+            let video = self.paired.clone();
+            (Ok(sugar_net::ytmusic::Counterpart { video, artists: Vec::new() }), self.ms)
+        }
     }
 
     fn slow(answers: Vec<(String, Result<Vec<Hit>, String>)>) -> Slow {
-        Slow { answers, stills: vec!["own"], ms: 800, asked: Mutex::default() }
+        Slow { answers, stills: vec!["own"], paired: None, ms: 800, asked: Mutex::default() }
     }
 
     #[test]
@@ -561,9 +595,20 @@ mod tests {
         let words = "Kosmas Pames official music video".to_owned();
         let net = slow(vec![(words, Ok(vec![hit("vid", "Kosmas - Pames (Official Video)", "Kosmas", 200)]))]);
         let found = hunt(&net, &hit("", "Pames", "Kosmas feat. Lola", 198), "own");
-        assert_eq!((found.id.as_deref(), found.sure, found.asks), (Some("vid"), true, 1));
-        assert_eq!(found.ms, 800 + 200, "one search and one look at its frames");
+        assert_eq!((found.id.as_deref(), found.sure, found.asks), (Some("vid"), true, 2));
+        assert_eq!(found.ms, 800 + 800 + 200, "the service's pairing, one search and one look at its frames");
         assert_eq!(net.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_services_own_pairing_goes_first_and_is_still_judged() {
+        let mut net = slow(Vec::new());
+        net.paired = Some(hit("mv", "Pames", "Kosmas", 203));
+        let found = hunt(&net, &hit("", "Pames", "Kosmas", 198), "own");
+        assert_eq!((found.id.as_deref(), found.asks, found.ms), (Some("mv"), 1, 800 + 200));
+        assert!(net.asked.lock().unwrap().is_empty(), "no search once the service names it");
+        net.paired = Some(hit("mv", "Pames (Lyric Video)", "Kosmas", 203));
+        assert_eq!(hunt(&net, &hit("", "Pames", "Kosmas", 198), "own").id, None);
     }
 
     #[test]

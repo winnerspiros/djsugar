@@ -407,6 +407,52 @@ pub fn radio(video: &str) -> Result<Vec<Hit>> {
     Ok(out)
 }
 
+/// What YouTube Music says of a song for its music video: the video it pairs an audio-only track with, where
+/// it gives one, and the channels of the artists it credits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counterpart {
+    pub video: Option<Hit>,
+    pub artists: Vec<String>,
+}
+
+/// The music video YouTube Music pairs `video` with, and its artists' channels. Nobody need be signed in.
+pub fn counterpart(video: &str) -> Result<Counterpart> {
+    let list = format!("RDAMVM{video}");
+    Ok(paired(&ask("next", json!({ "videoId": video, "playlistId": list, "isAudioOnly": true }))?, video))
+}
+
+fn panel_hit(v: &Value) -> Hit {
+    Hit {
+        id: v["videoId"].as_str().unwrap_or_default().to_owned(),
+        title: text(&v["title"]),
+        artist: byline(&v["longBylineText"]),
+        seconds: clock(&text(&v["lengthText"])),
+        art: picture(&v["thumbnail"]),
+    }
+}
+
+fn paired(next: &Value, video: &str) -> Counterpart {
+    let mut out = Counterpart::default();
+    walk(next, &mut |m| {
+        let wrapped = m.get("playlistPanelVideoWrapperRenderer");
+        let own = wrapped.map_or_else(
+            || m.get("playlistPanelVideoRenderer"),
+            |w| w["primaryRenderer"].get("playlistPanelVideoRenderer"),
+        );
+        let Some(own) = own.filter(|o| o["videoId"].as_str() == Some(video)) else { return wrapped.is_some() };
+        let other = &wrapped.map_or(&Value::Null, |w| &w["counterpart"])[0]["counterpartRenderer"]["playlistPanelVideoRenderer"];
+        out.video = Some(panel_hit(other)).filter(|h| !h.id.is_empty() && h.id != video);
+        for run in own["longBylineText"]["runs"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            let id = run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().unwrap_or_default();
+            if id.starts_with("UC") && !out.artists.iter().any(|a| a == id) {
+                out.artists.push(id.to_owned());
+            }
+        }
+        true
+    });
+    out
+}
+
 /// What YouTube Music calls `video` as a song, with its words when it has them. Nobody need be signed in.
 pub fn song_of(video: &str) -> Result<Song> {
     let (mut song, lyrics) = playing(&ask("next", json!({ "videoId": video }))?);
@@ -703,5 +749,24 @@ mod tests {
         again.sign_out();
         assert!(!Account::open(file.clone()).signed_in());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn an_audio_track_names_its_video_and_its_artists() {
+        let byline = json!({"runs": [{"text": "Mira", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCmira"}}},
+            {"text": " & "}, {"text": "Lola", "navigationEndpoint": {"browseEndpoint": {"browseId": "UClola"}}},
+            {"text": " \u{2022} "}, {"text": "Album", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb"}}}]});
+        let next = json!({"contents": [{"playlistPanelVideoWrapperRenderer": {
+            "primaryRenderer": {"playlistPanelVideoRenderer": {"videoId": "audioaudio1", "longBylineText": byline}},
+            "counterpart": [{"counterpartRenderer": {"playlistPanelVideoRenderer": {"videoId": "videovideo1",
+                "title": {"runs": [{"text": "Ksexnas"}]}, "longBylineText": {"runs": [{"text": "Mira"}]},
+                "lengthText": {"runs": [{"text": "3:12"}]}}}}]}},
+            {"playlistPanelVideoRenderer": {"videoId": "otherother1"}}]});
+        let found = paired(&next, "audioaudio1");
+        assert_eq!(found.video.map(|h| (h.id, h.seconds)), Some(("videovideo1".to_owned(), 192)));
+        assert_eq!(found.artists, ["UCmira", "UClola"]);
+        let plain =
+            json!({"contents": [{"playlistPanelVideoRenderer": {"videoId": "audioaudio1", "longBylineText": {}}}]});
+        assert_eq!(paired(&plain, "audioaudio1"), Counterpart::default());
     }
 }
