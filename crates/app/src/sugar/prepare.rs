@@ -154,6 +154,10 @@ pub struct Prepare {
     worked: Worked,
     rev: u64,
     worked_rev: u64,
+    /// A set was made or changed since the joins were last worked out: the next working out is logged.
+    edited: bool,
+    /// How long the joins of the open set took to work out, in ms.
+    worked_ms: f64,
     scroll: [f32; 3],
     /// Where each pane was drawn, for the wheel: list, journey, inspector.
     areas: [Rect; 3],
@@ -249,6 +253,7 @@ impl Prepare {
 
     fn touched(&mut self) {
         self.rev += 1;
+        self.edited = true;
         self.changed = Some(Instant::now());
         if !cfg!(test) {
             set::save(&self.sets);
@@ -310,6 +315,7 @@ impl Prepare {
             self.offers.clear();
             return self.fit_rows(s);
         };
+        let t = Instant::now();
         let at: Vec<Option<usize>> = st.songs.iter().map(|x| set::find(x, &self.pool)).collect();
         let found = set::joins(st, &self.pool);
         let joins = (0..st.songs.len().saturating_sub(1))
@@ -324,6 +330,16 @@ impl Prepare {
         let sung = at.iter().map(|a| a.map_or(0, |a| (self.pool[a].traits.sung * 100.0) as u8)).collect();
         self.worked =
             Worked { flags: set::check(st, &self.pool), totals: set::totals(st, &self.pool), at, joins, sung };
+        self.worked_ms = t.elapsed().as_secs_f64() * 1e3;
+        if std::mem::take(&mut self.edited) {
+            crate::log::note(&format!(
+                "Prepare set \"{}\" made or changed: {} songs, {:.0} min, joins worked out in {:.1} ms",
+                st.name,
+                st.songs.len(),
+                self.worked.totals.seconds / 60.0,
+                self.worked_ms
+            ));
+        }
         self.offers = self.gap.map(|g| set::suggest(st, g.min(st.songs.len()), &self.pool, OFFER)).unwrap_or_default();
         self.fit_rows(s);
     }
@@ -611,7 +627,12 @@ impl Prepare {
             .collect();
         let n = keys.len();
         s.queue = keys.into_iter().map(|k| (k, Vec::new())).collect();
-        crate::log::note(&format!("Prepare hands the set \"{}\" to the automix: {n} songs in order", st.name));
+        crate::log::note(&format!(
+            "Prepare plays the set \"{}\": {n} songs in order to the automix, {:.0} min, joins worked out in {:.1} ms",
+            st.name,
+            self.worked.totals.seconds / 60.0,
+            self.worked_ms
+        ));
         s.toast =
             Some((format!("{n} songs of {} are in the automix list: start the automix", st.name), Instant::now()));
         s.view = View::Dj;
@@ -891,6 +912,10 @@ impl Prepare {
         for k in first..(first + count).min(self.rows.len()) {
             let row = self.rows[k];
             let y = r.y + k as f32 * rh - self.scroll[0];
+            // Nothing clips, so a row that would hang past the foot waits until it fits.
+            if y + rh > r.y + r.h + 0.5 {
+                break;
+            }
             let b = Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, rh - 4.0);
             let e = &s.entries[row];
             let path = e.path().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1031,8 +1056,9 @@ impl Prepare {
         for i in 0..st.songs.len() {
             let c = Rect::new(area.x + 10.0, yy, area.w - 20.0, card);
             self.places.push(c);
-            if c.y + c.h >= area.y && c.y <= area.y + area.h {
-                let lifted = self.moving.is_some_and(|(f, _)| f == i);
+            // Nothing clips: a card scrolled partly above the journey would lie over the chart, so it waits.
+            let lifted = self.moving.is_some_and(|(f, _)| f == i);
+            if (lifted || c.y >= area.y - 0.5) && c.y <= area.y + area.h {
                 let c = match self.moving {
                     Some((f, fy)) if f == i => Rect::new(c.x, fy - card * 0.5, c.w, c.h),
                     _ => c,
@@ -1048,12 +1074,12 @@ impl Prepare {
                 self.card(p, s, &st, i, Rect::new(c.x + offset, c.y, c.w, c.h));
             }
             yy += card;
-            if i + 1 < st.songs.len() && yy + gap >= area.y && yy <= area.y + area.h {
+            if i + 1 < st.songs.len() && yy >= area.y - 0.5 && yy <= area.y + area.h {
                 self.join_row(p, s, i, Rect::new(area.x + 10.0, yy, area.w - 20.0, gap));
             }
             yy += gap;
         }
-        if yy - gap < area.y + area.h {
+        if yy - gap < area.y + area.h && yy - gap >= area.y - 0.5 {
             chip(p, s, Rect::new(area.x + 12.0, yy - gap + 6.0, 120.0, bh.min(gap - 8.0)), "+ ADD", false, {
                 Prep::Gap(st.songs.len())
             });
@@ -1572,6 +1598,63 @@ mod tests {
 
     fn songs(s: &State) -> Vec<String> {
         s.prepare.set().map(|x| x.songs.iter().map(|x| x.title.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Pictures of both sections with a set of five at the owner's shapes, for eyes; written to /tmp/prep/.
+    #[test]
+    #[ignore]
+    fn pictures_of_prepare() {
+        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
+        let phones = [("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6), ("small", 800.0, 600.0, 1.0)];
+        std::fs::create_dir_all("/tmp/prep").unwrap();
+        // PREP_SHAPE=<name> draws only that shape.
+        let only = std::env::var("PREP_SHAPE").ok();
+        for (name, w, h, scale) in shapes.into_iter().chain(phones) {
+            if only.as_deref().is_some_and(|o| o != name) {
+                continue;
+            }
+            let size = (w / scale, h / scale);
+            let (mut s, mut p) = state(40, size.0, size.1);
+            let row = s.prepare.rows[2];
+            tap(&mut s, &mut p, Prep::Row(row), size);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-songs"));
+            shut(&mut s, &mut p, size);
+            tap(&mut s, &mut p, Prep::Section(SETS), size);
+            tap(&mut s, &mut p, Prep::NewSet, size);
+            for n in 0..5 {
+                shut(&mut s, &mut p, size);
+                // The journey's foot, as a finger would scroll to it on a short screen.
+                s.prepare.scroll[1] = f32::MAX;
+                frame(&mut s, &mut p, size.0, size.1);
+                tap(&mut s, &mut p, Prep::Gap(n), size);
+                tap(&mut s, &mut p, Prep::Offer(0), size);
+            }
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-sets"));
+        }
+    }
+
+    fn shut(s: &mut State, p: &mut Painter, size: (f32, f32)) {
+        if s.hits.iter().any(|h| h.target == Target::Prepare(Prep::CloseSheet)) {
+            tap(s, p, Prep::CloseSheet, size);
+        }
+    }
+
+    fn shoot(s: &mut State, p: &mut Painter, (w, h, scale): (f32, f32, f32), name: &str) {
+        let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+        s.tick();
+        p.begin(scale);
+        crate::sugar::paint(p, s, w / scale, h / scale);
+        let ground = p.ground();
+        r.render(p, ground);
+        r.read(|px| {
+            let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+            for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                for b in row[..px.width as usize * 4].chunks(4) {
+                    out.extend_from_slice(&[b[2], b[1], b[0]]);
+                }
+            }
+            std::fs::write(format!("/tmp/prep/{name}.ppm"), out).unwrap();
+        });
     }
 
     #[test]

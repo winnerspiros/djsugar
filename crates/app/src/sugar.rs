@@ -243,8 +243,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     };
     if wide {
         top_bar(p, s, Rect::new(0.0, 0.0, w, bar));
-        // The decks' footer is theirs: the player runs to the foot of the screen.
-        let foot = if s.view == View::Lib { 0.0 } else { FOOTER };
+        // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
+        let foot = if matches!(s.view, View::Lib | View::Prepare) { 0.0 } else { FOOTER };
         if foot > 0.0 {
             footer(p, s, Rect::new(0.0, h - foot, w, foot));
         }
