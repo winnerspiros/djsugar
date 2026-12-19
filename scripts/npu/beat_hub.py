@@ -23,6 +23,8 @@ DEVICES = [hub.Device(d) for d in sys.argv[4:]] or every_npu()
 if os.environ.get("ONLY"):
     DEVICES = [d for d in DEVICES if f"hexagon:{os.environ['ONLY']}" in d.attributes]
 RATE, FRAMES, MELS = 22050, 1500, 128
+# The HTP compiler at its default level 3 runs past AI Hub's time limit on this model; this level finishes.
+OPTIONS = "--target_runtime precompiled_qnn_onnx --qnn_options default_graph_htp_optimizations=O=1"
 
 
 def fixed(path):
@@ -74,7 +76,7 @@ jobs = []
 for d in DEVICES:
     try:
         c = hub.submit_compile_job(model, device=d, input_specs={"spectrogram": (1, FRAMES, MELS)},
-                                   options="--target_runtime precompiled_qnn_onnx", name="beat this small")
+                                   options=OPTIONS, name="beat this small")
         print(f"{d.name}: compile job {c.job_id}", flush=True)
         jobs.append((d, c))
     except Exception as e:  # noqa: BLE001 - reported and the next device tried
