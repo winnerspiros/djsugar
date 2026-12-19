@@ -42,7 +42,13 @@ impl Pool {
             crate::log::note(&format!("asks: {BOUND} asks wait already, so a {kind} ask was refused"));
             return false;
         }
-        q.jobs.push_back((kind, Box::new(job)));
+        // A search or other ask the user waits on goes ahead of the pictures queued before it.
+        let at = if kind == "picture" {
+            q.jobs.len()
+        } else {
+            q.jobs.iter().position(|j| j.0 == "picture").unwrap_or(q.jobs.len())
+        };
+        q.jobs.insert(at, (kind, Box::new(job)));
         cv.notify_one();
         true
     }
@@ -118,5 +124,21 @@ mod tests {
         assert!(pool.run("test", || panic!("a test panic")));
         assert!(pool.run("test", move || tx.send(7).unwrap()));
         assert_eq!(rx.recv().unwrap(), 7);
+    }
+
+    #[test]
+    fn a_search_goes_ahead_of_pictures_waiting() {
+        let pool = Pool::new(1, 64);
+        let (hold, held) = channel::<()>();
+        let (tx, rx) = channel();
+        assert!(pool.run("picture", move || held.recv().unwrap()));
+        for i in 0..30 {
+            let tx = tx.clone();
+            assert!(pool.run("picture", move || tx.send(i).unwrap()));
+        }
+        assert!(pool.run("search", move || tx.send(99).unwrap()));
+        hold.send(()).unwrap();
+        assert_eq!(rx.recv().unwrap(), 99, "the search is answered before the pictures");
+        assert_eq!(rx.recv().unwrap(), 0, "the pictures keep their order");
     }
 }
