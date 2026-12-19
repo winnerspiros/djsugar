@@ -9492,6 +9492,14 @@ impl State {
         (self.decks[d].seconds(at) + on - djsugar_engine::output_delay()).max(0.0)
     }
 
+    /// Puts deck `d` at `frames` of its song as the engine would tell of it, for pictures of what is drawn in
+    /// time with a song where no engine runs.
+    #[cfg(test)]
+    pub fn put_at(&mut self, d: usize, frames: f64) {
+        self.telemetry.decks[d].position = frames;
+        self.told[d] = (frames, std::time::Instant::now());
+    }
+
     /// Where the song on deck `d` is in the library.
     pub fn listen_index(&self, d: usize) -> Option<u32> {
         let of = &self.decks[d].loaded.as_ref()?.entry.source;

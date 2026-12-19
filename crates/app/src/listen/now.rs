@@ -66,6 +66,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             Rect::new(r.x, r.y.max(s.listen.bounds.y), r.w, s.listen.bounds.h - (r.y - s.listen.bounds.y)),
             Target::ListenSheet,
         );
+        s.listen.carried = (false, false);
     }
     let compact = r.h < 560.0;
     let pad = (r.w * 0.06).clamp(16.0, 30.0);
@@ -143,6 +144,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 shade(p, r, shown.y + shown.h);
             } else {
                 // At the foot of a pull down the cover travels into the floating player's, which takes over.
+                s.listen.carried.0 = sheet;
                 let (shown, radius) = (toward(shown, s.listen.mini_at.0, hand), radius + (12.0 - radius) * hand);
                 // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
                 let rim = |n: f32| (n * (1.0 - open)) as u32;
@@ -215,6 +217,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let mut y = under.max(r.y + r.h - below - (r.y + r.h - below - under).max(0.0) * 0.55);
     let big = if compact { 19.0 } else { 24.0 };
     // The title goes with the cover to where the floating player writes it.
+    s.listen.carried.1 = sheet;
     let named = toward(Rect::new(x, y + big, w - 58.0, big), s.listen.mini_at.1, hand);
     p.text_in(named.x, named.y, named.w, Style::new(named.h, Weight::Bold, TEXT), &title);
     // Each of those the song credits is a name to touch, and opens their page.
@@ -1542,7 +1545,8 @@ mod tests {
         s.view = crate::state::View::Lib;
         s.listen.open = true;
         let font = include_bytes!("../../../../res/fonts/Inter.ttf");
-        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(font));
+        // With the fonts of the machine behind the app's own, as the app has them.
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(font).with_spare(crate::spare_font));
         let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
         for _ in 0..60 {
             set(&mut s);
@@ -1619,7 +1623,7 @@ mod tests {
                     if s.decks[0].loaded.is_none() {
                         sung(s);
                     }
-                    s.telemetry.decks[0].position = at * 48_000.0;
+                    s.put_at(0, at * 48_000.0);
                 };
                 picture(&format!("words-{shape}-{name}"), size, set, |_, _| {});
                 let video = |p: &mut Painter, s: &mut State| {

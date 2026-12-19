@@ -1590,7 +1590,7 @@ const FONT_FOLDERS: [&str; 5] =
 /// A font of the system's that has `c`, for the painter's chain: by the script's own files first, else the first
 /// font in the system's folders whose letters include it. Each block of 128 letters is looked for once, as one
 /// script may lie in several fonts; what was found or not is kept, and said in the log once.
-fn spare_font(c: char) -> Option<&'static [u8]> {
+pub(crate) fn spare_font(c: char) -> Option<&'static [u8]> {
     use std::collections::HashMap;
     type Known = HashMap<u32, Option<&'static [u8]>>;
     static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);

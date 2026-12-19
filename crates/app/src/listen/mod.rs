@@ -96,6 +96,9 @@ pub struct Player {
     pub words_told: (usize, usize),
     /// Where the floating player last drew the cover, and its title as left, baseline, width and size.
     pub mini_at: (Rect, Rect),
+    /// Whether the song's page, on its way down, drew the cover and the title on their way to the floating
+    /// player last frame: it leaves its own out meanwhile, or each would show twice.
+    pub carried: (bool, bool),
     /// How far a finger has pulled what plays next down by its head.
     pub queue_pull: f32,
     /// Which way that finger was last going, down being more than nothing; and how tall the sheet it pulls is.
@@ -227,6 +230,7 @@ impl Default for Player {
             pull: 0.0,
             words_told: (0, 0),
             mini_at: (Rect::default(), Rect::default()),
+            carried: (false, false),
             queue_pull: 0.0,
             queue_way: 0.0,
             queue_tall: 0.0,
@@ -736,6 +740,9 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         }
         return;
     }
+    if side || !song {
+        s.listen.carried = (false, false);
+    }
     if under {
         pages(p, s, r, live, pal, true);
         song_menu(p, s, r);
@@ -1145,15 +1152,20 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         }
         None => ("Nothing playing", "Pick a song to start", 0.0),
     };
+    // What the song's page is bringing down to here is left out until it has arrived.
+    let (cover, name) = s.listen.carried;
     match loaded.and_then(|(_, l)| l.art.as_ref()) {
+        _ if cover => {}
         Some(a) => a.draw(p, c, 12.0),
         None => blank(p, c, 12.0, title),
     }
     let tx = c.x + c.w + 13.0;
     let tw = r.x + r.w - tx - 112.0;
-    s.listen.mini_at = (c, Rect::new(tx, r.y + r.h * 0.5 - 3.0, tw, 15.5));
-    p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(15.5, Weight::Bold, TEXT), title);
+    if !name {
+        p.text_in(tx, r.y + r.h * 0.5 - 3.0, tw, Style::new(15.5, Weight::Bold, TEXT), title);
+    }
     p.text_in(tx, r.y + r.h * 0.5 + 16.0, tw, Style::new(13.0, Weight::Regular, SOFT), artist);
+    s.listen.mini_at = (c, Rect::new(tx, r.y + r.h * 0.5 - 3.0, tw, 15.5));
     // How far the song is, along the strip's foot.
     let line = Rect::new(r.x + 18.0, r.y + r.h - 3.5, r.w - 36.0, 2.0);
     p.rect(line.x, line.y, line.w, line.h, 1.0, fade(WHITE, 0x22));

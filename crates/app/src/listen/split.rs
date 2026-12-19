@@ -133,14 +133,15 @@ pub fn seam(p: &mut Painter, s: &mut State, r: Rect, left: f32, pal: super::glas
     }
     let x = r.x + left;
     p.layer();
-    // In bands down the page, each the colour the page has there, the two sides meet under a soft-edged veil.
+    // In bands down the page, each the colour the page has there, the two sides meet under a soft-edged veil. It
+    // lies on the player's side of the seam and ends short of the rows, whose first letters it would dim.
     const BANDS: usize = 4;
     let band = r.h / BANDS as f32;
     let alpha = (f32::from(0xc8u8) * k) as u32;
     for n in 0..BANDS {
         let y = r.y + band * n as f32;
         let colour = fade(super::page_colour(r, y + band * 0.5, pal), alpha);
-        p.glow(x - FADE, y - FADE * 0.5, FADE * 2.0, band + FADE, 0.0, FADE, colour);
+        p.glow(x - FADE * 2.0, y - FADE * 0.5, FADE * 1.6, band + FADE, 0.0, FADE * 0.8, colour);
     }
     // The song's light lies across the seam and drifts along it.
     let ((_, dy), swell) = super::liquid::sway(2, s.listen.liquid.clock);
