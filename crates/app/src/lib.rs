@@ -194,9 +194,9 @@ impl Ui {
         self.state.mini
     }
 
-    /// The player is shown, so the window may be turned upright.
+    /// The player or Prepare is shown, so the window may be turned upright.
     pub fn upright_allowed(&self) -> bool {
-        listen::shown(&self.state)
+        may_stand(&self.state)
     }
 
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
@@ -1758,6 +1758,12 @@ fn let_go(data: &'static [u8]) {
     let _ = data;
 }
 
+/// Whether the phone may turn upright for the view shown: the player and Prepare lay themselves out for either
+/// shape, while the decks need the phone on its side.
+fn may_stand(s: &State) -> bool {
+    !s.mini && matches!(s.view, state::View::Lib | state::View::Prepare)
+}
+
 #[cfg(test)]
 mod spare_tests {
     /// Whatever the machine carries, a font handed over has the letter asked for, and asking again gives the same.
@@ -1820,5 +1826,31 @@ mod fit_tests {
             assert!(frames.abs_diff(hz) <= 1, "{hz} Hz: {frames}");
         }
         assert_eq!(refresh_gap(None), refresh_gap(Some(240_000)));
+    }
+}
+
+#[cfg(test)]
+mod stand_tests {
+    use crate::state::{State, View};
+
+    /// Upright the player and Prepare are laid out for the tall shape; the decks keep the phone on its side.
+    #[test]
+    fn the_phone_turns_upright_for_the_player_and_prepare_only() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        for (view, stands) in [
+            (View::Lib, true),
+            (View::Prepare, true),
+            (View::Dj, false),
+            (View::Wave, false),
+            (View::Fx, false),
+            (View::Stream, false),
+            (View::Ctl, false),
+        ] {
+            s.view = view;
+            assert_eq!(super::may_stand(&s), stands, "{view:?}");
+        }
+        s.view = View::Prepare;
+        s.mini = true;
+        assert!(!super::may_stand(&s), "the mini player keeps the window as it is");
     }
 }
