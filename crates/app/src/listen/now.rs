@@ -72,7 +72,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let side = (r.w - pad * 2.0).min(r.h - below - top - 6.0).max(0.0);
     let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
-    let (title, artist, gone, total, kind, line) = match loaded {
+    let (title, artist, gone, total, kind, (line, reach)) = match loaded {
         Some((d, l)) => {
             let total = l.frames as f64 / f64::from(l.rate.max(1));
             let gone = s.decks[d].seconds(s.telemetry.decks[d].position).clamp(0.0, total);
@@ -82,8 +82,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             };
             let kind = format!("{ext} \u{b7} {:.1} kHz", f64::from(l.rate) / 1000.0);
             let heard = s.heard(d);
-            let line = l.lyrics.lines.iter().rev().find(|ln| ln.start.is_some_and(|t| t <= heard));
-            let line = line.map(|ln| ln.text.clone()).unwrap_or_default();
+            let lines = &l.lyrics.lines;
+            let n = lines.iter().rposition(|ln| ln.start.is_some_and(|t| t <= heard));
+            let line = n.map(|n| (lines[n].text.clone(), reached(lines, n, heard))).unwrap_or_default();
             (l.entry.title.to_string(), l.entry.artist.to_string(), gone, total, kind, line)
         }
         None => (
@@ -92,7 +93,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             0.0,
             0.0,
             String::new(),
-            String::new(),
+            (String::new(), 0.0),
         ),
     };
     let has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
@@ -180,7 +181,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             touch(s, card, Target::ListenCover);
         }
     }
-    // A small mark in the video's corner gives it the whole screen; the rest of it still opens the words.
+    // A small mark in the video's 0.0 gives it the whole screen; the rest of it still opens the words.
     if let Some(f) = filmed_at {
         s.listen.film_spot = Some(f);
         let c = (f.x + f.w - 24.0, f.y + f.h - 24.0);
@@ -232,7 +233,10 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let k =
                 1.0 - s.listen.springs.from(key(K_WORDS, 1), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
             if k > 0.01 {
-                p.text_in(x, y + 17.0, w, Style::new(14.0, Weight::Semibold, dim(pal.lit, k)), &line);
+                // One row, so nothing under it moves: a long line slides with the singing, its ends fading out.
+                let st = Style::new(14.0, Weight::Semibold, dim(pal.lit, k));
+                let wide = p.text_width(st, &line);
+                p.text_through(x, y + 17.0, w, sugar_ui::slide(wide, w, wide * reach), 28.0, st, &line);
             }
         }
         if has_words {
@@ -304,7 +308,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         };
         centred(p, Rect::new(x, pill.y + pill.h + 8.0, w, 18.0), Style::new(10.5, Weight::Semibold, FAINT), &note);
     }
-    // On its side, a corner button gives the player the whole screen, and takes it back.
+    // On its side, a 0.0 button gives the player the whole screen, and takes it back.
     if !sheet {
         let c = (r.x + r.w - 30.0, r.y + 30.0);
         let b = Rect::new(c.0 - 22.0, c.1 - 22.0, 44.0, 44.0);
@@ -1143,15 +1147,22 @@ fn visual(p: &mut Painter, s: &State, (r, cy): (Rect, f32), d: usize, pal: Palet
         }
     }
     if !line.is_empty() {
-        // A long line is set smaller so that all of it is read.
         let size = (r.w.min(r.h) * 0.06).clamp(14.0, 26.0);
-        let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), line);
-        let size = size * ((r.w - 32.0) / wide.max(1.0)).clamp(0.55, 1.0);
+        // A long line breaks at a word into two rows near one width, then is set smaller so all of it is read.
+        let room = r.w - 32.0;
+        let rows = sugar_ui::balanced(line, room, 2, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
+        let widest =
+            rows.iter().map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &line[b])).fold(0.0, f32::max);
+        let size = size * (room / widest.max(1.0)).min(1.0);
         let st = Style::new(size, Weight::Bold, fade(WHITE, 0xf0));
-        let w = p.text_width(st, line).min(r.w - 24.0);
-        let foot = cy + r.w.min(r.h) * 0.36;
-        p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, foot - 26.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
-        p.text_in(r.x + r.w * 0.5 - w * 0.5, foot, r.w - 24.0, st, line);
+        let lead = size * 1.3;
+        let foot = cy + r.w.min(r.h) * 0.36 - lead * (rows.len().max(1) - 1) as f32 * 0.5;
+        for (i, b) in rows.iter().enumerate() {
+            let y = foot + lead * i as f32;
+            let w = p.text_width(st, &line[b.clone()]);
+            p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, y - 26.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
+            p.text(r.x + r.w * 0.5 - w * 0.5, y, st, &line[b]);
+        }
     }
 }
 
@@ -1246,7 +1257,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let lerp = |a: f32, b: f32| a + (b - a) * k;
     let at = Rect::new(lerp(from.x, fit.x), lerp(from.y, fit.y), lerp(from.w, fit.w), lerp(from.h, fit.h));
     let feather = (fit.w.min(fit.h) * 0.08).min(48.0);
-    // Round corners straighten out on the way, then the edges soften into the ground.
+    // Round 0.0s straighten out on the way, then the edges soften into the ground.
     let edge = if k < 0.5 {
         radius * (1.0 - k * 2.0)
     } else if ground {
@@ -1361,11 +1372,28 @@ fn under_words(p: &mut Painter, s: &State, r: Rect, pal: Palette, open: f32) -> 
     let Some(v) = s.videos.as_ref() else { return false };
     let mut drawn = false;
     for (layer, k) in v.layers(p) {
-        // Wider than the page by its feather, so it eases out off the screen's sides and has no corner.
+        // Wider than the page by its feather, so it eases out off the screen's sides and has no 0.0.
         let wide = [r.x - FEATHER, r.y, r.w + FEATHER * 2.0, r.h];
         drawn |= p.video_soft(layer, wide, FEATHER, softened(pal, k * open));
     }
     drawn
+}
+
+/// How far through line `n` of `lines` the singing is at `heard`, 0 to 1: by its words' times where it has them,
+/// counted in letters, else by the time to the next line.
+fn reached(lines: &[djsugar_engine::lyrics::Line], n: usize, heard: f64) -> f32 {
+    let ln = &lines[n];
+    let start = ln.start.unwrap_or(heard);
+    let until = ln.end.or_else(|| lines.get(n + 1).and_then(|l| l.start)).unwrap_or(start + 4.0);
+    let through = |a: f64, b: f64| ((heard - a) / (b - a).max(0.05)).clamp(0.0, 1.0);
+    let letters: usize = ln.words.iter().map(|w| w.text.chars().count()).sum();
+    let Some(i) = ln.words.iter().rposition(|w| w.start <= heard).filter(|_| letters > 0) else {
+        return through(start, until) as f32;
+    };
+    let before: usize = ln.words[..i].iter().map(|w| w.text.chars().count()).sum();
+    let ends = ln.words.get(i + 1).map_or(until, |w| w.start);
+    let word = ln.words[i].text.chars().count() as f64 * through(ln.words[i].start, ends);
+    ((before as f64 + word) / letters as f64) as f32
 }
 
 /// The line sung and the one to come over the foot of the full-screen video, each on its own soft shadow, `k` of
@@ -1388,19 +1416,23 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
         (lines[n].text.as_str(), big, 1.0, base - big * 1.5 * (1.0 - fresh)),
         (next.map_or("", |ln| ln.text.as_str()), big * 0.78, 0.55, base + big * 1.45),
     ];
-    for (text, size, light, y) in shown {
-        if text.trim().is_empty() {
-            continue;
-        }
-        let st = Style::new(size, Weight::Bold, WHITE);
-        let wide = p.text_width(st, text);
-        // A long line is set smaller to fit rather than cut, down to three quarters of its size.
-        let size = if wide > w { size * (w / wide).max(0.75) } else { size };
-        let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), text).min(w);
-        let x = win.x + (win.w - wide) * 0.5;
+    for (i, (text, size, light, y)) in shown.into_iter().enumerate() {
+        // A long line breaks at a word into rows near one width, three at most, and is never cut: what still runs
+        // over is set smaller. The line sung grows upward from its place, the one to come downward.
+        let rows = sugar_ui::balanced(text, w, 3, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
+        let widest =
+            rows.iter().map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &text[b])).fold(0.0, f32::max);
+        let size = size * (w / widest.max(1.0)).min(1.0);
+        let lead = size * 1.25;
+        let y = if i == 0 { y - lead * (rows.len().max(1) - 1) as f32 } else { y };
         let a = k * light * if light < 1.0 { fresh } else { 0.4 + 0.6 * fresh };
-        shadow(p, (x, y, w), Style::new(size, Weight::Bold, BLACK), a, text);
-        p.text_in(x, y, w, Style::new(size, Weight::Bold, dim(WHITE, a)), text);
+        for (r, b) in rows.iter().enumerate() {
+            let row = &text[b];
+            let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), row);
+            let (x, y) = (win.x + (win.w - wide) * 0.5, y + lead * r as f32);
+            shadow(p, (x, y, f32::INFINITY), Style::new(size, Weight::Bold, BLACK), a, row);
+            p.text(x, y, Style::new(size, Weight::Bold, dim(WHITE, a)), row);
+        }
     }
 }
 

@@ -241,6 +241,32 @@ impl Painter {
         w / s
     }
 
+    /// [`Self::text`] seen through `room` from `x`, moved `shift` left: what runs past a side is left out, and what
+    /// nears a side it runs past fades over `edge`, so a long line slides by rather than being cut.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_through(&mut self, x: f32, baseline: f32, room: f32, shift: f32, edge: f32, style: Style, text: &str) {
+        let s = self.scale;
+        let wide = self.fonts.width(text, style.px, style.weight);
+        let (lo, hi, edge) = (x * s, (x + room) * s, (edge * s).max(1.0));
+        let (past_lo, past_hi) = (shift > 0.5, wide - shift > room + 0.5);
+        let (glyphs, colour) = (&mut self.glyphs, style.colour);
+        let px = style.px * s;
+        self.fonts.layout(text, (x - shift) * s, baseline * s, px, style.weight, f32::INFINITY, |r| {
+            let mid = r.x + f32::from(r.uv[2]) * 0.5;
+            let mut k: f32 = if mid < lo || mid > hi { 0.0 } else { 1.0 };
+            if past_lo {
+                k = k.min((mid - lo) / edge);
+            }
+            if past_hi {
+                k = k.min((hi - mid) / edge);
+            }
+            let a = ((colour >> 24) as f32 * k.clamp(0.0, 1.0)) as u32;
+            if a > 0 {
+                glyphs.push(Glyph { pos: [r.x, r.y], uv: r.uv, colour: colour & 0x00ff_ffff | a << 24, turn: UPRIGHT });
+            }
+        });
+    }
+
     pub fn text_width(&self, style: Style, text: &str) -> f32 {
         self.fonts.width(text, style.px, style.weight)
     }

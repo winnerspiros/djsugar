@@ -305,6 +305,94 @@ impl Fonts {
     }
 }
 
+/// A line of words broken at spaces into rows: each row's bytes in the line, three at most. Kept by value, so
+/// breaking a line again each frame asks for no memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rows {
+    ends: [(usize, usize); 3],
+    n: usize,
+}
+
+impl Rows {
+    /// Each row's bytes, its spaces trimmed off.
+    pub fn iter(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        self.ends[..self.n].iter().map(|&(a, b)| a..b)
+    }
+
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
+
+/// `text`'s bytes `a..b` without the spaces at either end.
+fn trimmed(text: &str, a: usize, b: usize) -> (usize, usize) {
+    let t = &text[a..b];
+    let lead = t.len() - t.trim_start().len();
+    (a + lead, a + lead + t.trim().len())
+}
+
+/// Breaks `text` into as few rows as fit in `room`, up to `most` (one to three), each broken at a space so that
+/// the rows come out as near one width as can be; `wide` measures a piece. A line that fits stays whole; one that
+/// fits in no number of rows is given the most and the narrowest widest row, for the caller to set smaller.
+pub fn balanced(text: &str, room: f32, most: usize, wide: impl Fn(&str) -> f32) -> Rows {
+    let mut rows = Rows { ends: [(0, 0); 3], n: 1 };
+    rows.ends[0] = trimmed(text, 0, text.len());
+    if rows.ends[0].0 == rows.ends[0].1 {
+        rows.n = 0;
+        return rows;
+    }
+    let row = |a: usize, b: usize| {
+        let (a, b) = trimmed(text, a, b);
+        wide(&text[a..b])
+    };
+    if most < 2 || row(0, text.len()) <= room {
+        return rows;
+    }
+    let spaces = || text.char_indices().filter(|c| c.1 == ' ').map(|c| c.0);
+    let mut best = f32::INFINITY;
+    for s in spaces() {
+        let w = row(0, s).max(row(s + 1, text.len()));
+        if w < best && row(0, s) > 0.0 && row(s + 1, text.len()) > 0.0 {
+            best = w;
+            rows.ends[..2].copy_from_slice(&[trimmed(text, 0, s), trimmed(text, s + 1, text.len())]);
+            rows.n = 2;
+        }
+    }
+    if most < 3 || best <= room {
+        return rows;
+    }
+    for i in spaces() {
+        let first = row(0, i);
+        if first == 0.0 || first >= best {
+            continue;
+        }
+        for j in spaces().filter(|&j| j > i + 1) {
+            let (mid, last) = (row(i + 1, j), row(j + 1, text.len()));
+            let w = first.max(mid).max(last);
+            if w < best && mid > 0.0 && last > 0.0 {
+                best = w;
+                rows.ends = [trimmed(text, 0, i), trimmed(text, i + 1, j), trimmed(text, j + 1, text.len())];
+                rows.n = 3;
+            }
+        }
+    }
+    rows
+}
+
+/// How far left a line `wide` across is moved in `room` so that the place `at` along it, where the singing has
+/// come to, stays in sight: not at all while it fits, else the singing held a little left of the middle, the
+/// line's ends never brought in past the room's.
+pub fn slide(wide: f32, room: f32, at: f32) -> f32 {
+    if wide <= room {
+        return 0.0;
+    }
+    (at - room * 0.4).clamp(0.0, wide - room)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +440,59 @@ mod tests {
         let w = f.layout("we drive until the city sleeps", 0.0, 20.0, 16.0, Weight::Bold, full * 0.5, |_| {});
         assert!(w <= full * 0.5 + 0.01, "{w} > {}", full * 0.5);
         assert!(w > full * 0.3);
+    }
+
+    fn rows_of(text: &str, room: f32, most: usize) -> Vec<String> {
+        let f = Fonts::new(FONT);
+        let r = balanced(text, room, most, |t| f.width(t, 16.0, Weight::Bold));
+        r.iter().map(|b| text[b].to_owned()).collect()
+    }
+
+    #[test]
+    fn a_line_that_fits_stays_whole() {
+        let f = Fonts::new(FONT);
+        let line = "Το σηκώνει και μετά";
+        assert_eq!(rows_of(line, f.width(line, 16.0, Weight::Bold) + 1.0, 3), [line]);
+        assert!(rows_of("   ", 100.0, 3).is_empty());
+    }
+
+    #[test]
+    fn a_long_line_breaks_into_rows_near_one_width() {
+        let f = Fonts::new(FONT);
+        let greek = "Βάζω τα χέρια στον κώλο και την πιάνω και το σηκώνει και μετά το ρίχνει κάτω";
+        let full = f.width(greek, 16.0, Weight::Bold);
+        let two = rows_of(greek, full * 0.6, 3);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two.join(" "), greek);
+        let w: Vec<f32> = two.iter().map(|r| f.width(r, 16.0, Weight::Bold)).collect();
+        assert!(w.iter().all(|&w| w <= full * 0.6), "{w:?}");
+        let three = rows_of(greek, full * 0.4, 3);
+        assert_eq!(three.len(), 3);
+        assert_eq!(three.join(" "), greek);
+        // Georgian, set from the spare font or not at all, still breaks at its spaces.
+        let georgian = "მე შენ მიყვარხარ ძალიან ძალიან";
+        assert_eq!(rows_of(georgian, 0.0, 2).join(" "), georgian);
+        let mixed = "Σ' αγαπώ baby, μείνε εδώ tonight";
+        let full = f.width(mixed, 16.0, Weight::Bold);
+        let rows = rows_of(mixed, full * 0.7, 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.join(" "), mixed);
+        // One word too long for the room stays one row: it is set smaller, never cut.
+        assert_eq!(rows_of("Supercalifragilistic", 10.0, 3).len(), 1);
+    }
+
+    #[test]
+    fn a_line_slides_only_when_it_runs_past_the_room() {
+        assert_eq!(slide(100.0, 200.0, 90.0), 0.0);
+        assert_eq!(slide(400.0, 200.0, 10.0), 0.0);
+        assert_eq!(slide(400.0, 200.0, 180.0), 100.0);
+        assert_eq!(slide(400.0, 200.0, 400.0), 200.0);
+        let mut was = 0.0;
+        for at in 0..=400 {
+            let now = slide(400.0, 200.0, at as f32);
+            assert!(now >= was && (at as f32) - now >= 0.0 && (at as f32) - now <= 200.0);
+            was = now;
+        }
     }
 
     #[test]
