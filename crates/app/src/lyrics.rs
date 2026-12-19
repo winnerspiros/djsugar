@@ -167,17 +167,18 @@ fn alike(a: &str, b: &str) -> f64 {
 
 /// The writing most of a text's letters are in: 0 for Latin and whatever is not told apart.
 fn writing(text: &str) -> u8 {
-    let mut seen = [0usize; 5];
+    let mut seen = [0usize; 6];
     for c in text.chars().filter(|c| c.is_alphabetic()) {
         seen[match c as u32 {
             0x370..=0x3ff | 0x1f00..=0x1fff => 1,
             0x400..=0x52f => 2,
             0x3040..=0x30ff | 0x3400..=0x9fff => 3,
             0xac00..=0xd7af => 4,
+            0x10a0..=0x10ff | 0x1c90..=0x1cbf | 0x2d00..=0x2d2f => 5,
             _ => 0,
         }] += 1;
     }
-    (0..5).max_by_key(|&i| (seen[i], 5 - i)).unwrap_or(0) as u8
+    (0..6).max_by_key(|&i| (seen[i], 6 - i)).unwrap_or(0) as u8
 }
 
 /// Whether lyrics may be those of a song so named: a name not in Latin letters is of a song in its own.
@@ -273,63 +274,146 @@ fn timed(text: Option<&str>) -> bool {
     text.is_some_and(|t| t.contains('['))
 }
 
+/// Where the Instagram account is kept, once the hub has said.
+static INSTAGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Tells where the Instagram account is kept, so its timed lyrics can be asked for from anywhere.
+pub fn instagram_kept_in(file: &std::path::Path) {
+    let _ = INSTAGRAM.set(file.to_path_buf());
+}
+
+/// Instagram's timed lines for a song, only while the owner is signed in to Instagram in the app: the session is
+/// read from where the hub keeps it at each asking, so signing out stops it at once. None for no account, track
+/// or lyrics; a refusal is logged.
+fn instagram(artist: &str, title: &str, seconds: f64) -> Option<String> {
+    let kept = std::fs::read_to_string(INSTAGRAM.get()?).ok()?;
+    let account = sugar_net::instagram::Account::default();
+    account.restore(&kept);
+    if !account.signed_in() || seconds <= 0.0 {
+        return None;
+    }
+    account
+        .timed_words(artist, title, seconds)
+        .inspect_err(|e| crate::log::note(&format!("lyrics instagram \"{artist}\" \"{title}\": {e}")))
+        .ok()
+        .flatten()
+}
+
 /// The YouTube video a downloaded file is of, from its name.
 pub fn video(path: &std::path::Path) -> Option<&str> {
     sugar_net::youtube::kept_id(path)
 }
 
-/// The sites with plain words only, in the order they are trusted.
-const PAGES: [(&str, Page); 10] = [
-    ("genius", sugar_net::genius::find),
-    ("lyrics.ovh", sugar_net::lyricsovh::find),
-    ("azlyrics", sugar_net::pages::azlyrics),
-    ("lyricsweb", sugar_net::pages::lyricsweb),
-    ("tone", sugar_net::pages::tone),
-    ("lyricstranslate", sugar_net::pages::lyricstranslate),
-    ("stixoi.info", sugar_net::pages::stixoi),
-    ("greeklyrics", sugar_net::pages::greeklyrics),
-    ("hiphoplyrics", sugar_net::pages::hiphoplyrics),
-    ("j-lyric", sugar_net::pages::jlyric),
+/// The sites with plain words only, in the order they are trusted, with about how long each takes to answer with
+/// a song, in ms: Tone reads two pages, the searched ones a search and a page.
+const PAGES: [(&str, Page, u64); 12] = [
+    ("genius", sugar_net::genius::find, 1200),
+    ("lyrics.ovh", sugar_net::lyricsovh::find, 1000),
+    ("azlyrics", sugar_net::pages::azlyrics, 600),
+    ("lyricsweb", sugar_net::pages::lyricsweb, 600),
+    ("tone", sugar_net::pages::tone, 2500),
+    ("azlyrics.biz", sugar_net::pages::azlyrics_biz, 1000),
+    ("lyrics.lol", sugar_net::pages::lyrics_lol, 1200),
+    ("lyricstranslate", sugar_net::pages::lyricstranslate, 1500),
+    ("stixoi.info", sugar_net::pages::stixoi, 1500),
+    ("greeklyrics", sugar_net::pages::greeklyrics, 1500),
+    ("hiphoplyrics", sugar_net::pages::hiphoplyrics, 1200),
+    ("j-lyric", sugar_net::pages::jlyric, 1500),
 ];
 
-/// Each of [`PAGES`] asked by `names` (the likeliest two), all at once: what each had, in their order. One log
-/// line says how each answered.
-fn plain_pages(names: &[(String, String)]) -> Vec<(&'static str, Option<String>)> {
+/// How many plain sites are asked at once: the next ones only when these had nothing.
+const AT_ONCE: usize = 4;
+/// How many times a site may fail in a session before it is left out of it.
+const FAILS: u8 = 2;
+/// Each plain site's failures this session, in [`PAGES`]' order.
+static FAILED: std::sync::Mutex<[u8; 12]> = std::sync::Mutex::new([0; 12]);
+
+/// How long, after a wave of sites began, the answer of site `i` asked by `names` names is waited for: what it is
+/// known to take for each, and half again, never past [`WAIT`].
+fn pace(i: usize, names: usize) -> std::time::Duration {
+    let known = std::time::Duration::from_millis(PAGES[i].2 * 3 / 2) * names.max(1) as u32;
+    known.max(LATE).min(WAIT)
+}
+
+/// Asks [`PAGES`] by `names` (the likeliest two), [`AT_ONCE`] at a time in their order, until one of a wave has
+/// the words: what each had. In a wave, once one has answered, those trusted more are each waited for as long as
+/// they are known to take, and no longer; the best of the wave answering ends it at once. A site failed
+/// [`FAILS`] times is left out for the session. One log line says how each answered.
+fn plain_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'static str, Option<String>)> {
     let began = std::time::Instant::now();
-    let jobs: Vec<Job<Result<String, String>>> = PAGES
-        .iter()
-        .map(|&(_, find)| {
-            let names = names.to_vec();
-            Box::new(move || {
+    let mut said: Vec<String> = Vec::new();
+    let mut out: Vec<(&'static str, Option<String>)> = Vec::new();
+    let failed = |i: usize| FAILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] >= FAILS;
+    let asked: Vec<usize> = (0..PAGES.len()).filter(|&i| !failed(i)).collect();
+    for wave in asked.chunks(AT_ONCE) {
+        let start = std::time::Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for &i in wave {
+            let (tx, names, find) = (tx.clone(), names.to_vec(), PAGES[i].1);
+            std::thread::spawn(move || {
                 let mut why = None;
                 for (a, t) in &names {
                     match find(a, t) {
-                        Ok(Some(text)) => return Some(Ok(text)),
+                        Ok(Some(text)) => return tx.send((i, Some(Ok(text)))),
                         Ok(None) => {}
                         Err(e) => why = Some(e.to_string()),
                     }
                 }
-                why.map(Err)
-            }) as Job<Result<String, String>>
-        })
-        .collect();
-    let got = at_once(jobs);
-    let said: Vec<String> = PAGES
-        .iter()
-        .zip(&got)
-        .map(|((who, _), g)| match g {
-            Some(Ok(_)) => format!("{who} plain"),
-            Some(Err(why)) => format!("{who} refused ({why})"),
-            None => format!("{who} none"),
-        })
-        .collect();
+                tx.send((i, why.map(Err)))
+            });
+        }
+        drop(tx);
+        let mut got: Vec<(usize, Option<Result<String, String>>)> = Vec::new();
+        let done = |got: &[(usize, Option<Result<String, String>>)], i: usize| got.iter().any(|g| g.0 == i);
+        loop {
+            // The most trusted answer so far, and the sites above it still out.
+            let best = got.iter().filter(|g| matches!(g.1, Some(Ok(_)))).map(|g| g.0).min();
+            let above: Vec<usize> =
+                wave.iter().copied().filter(|&i| best.is_none_or(|b| i < b) && !done(&got, i)).collect();
+            if above.is_empty() {
+                break;
+            }
+            let until = match best {
+                Some(_) => above.iter().map(|&i| start + pace(i, names.len())).max().unwrap_or(start),
+                None => start + WAIT,
+            };
+            match rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+                // Words in another writing than the title's are no answer, and end no wave.
+                Ok((i, Some(Ok(text)))) if !fits(&text) => got.push((i, None)),
+                Ok(g) => got.push(g),
+                Err(_) => break,
+            }
+        }
+        for &i in wave {
+            let who = PAGES[i].0;
+            match got.iter().find(|g| g.0 == i).map(|g| &g.1) {
+                Some(Some(Ok(_))) => said.push(format!("{who} plain")),
+                Some(Some(Err(why))) => {
+                    let mut fails = FAILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    fails[i] = fails[i].saturating_add(1);
+                    let out = if fails[i] >= FAILS { ", left out for the session" } else { "" };
+                    said.push(format!("{who} refused ({why}){out}"));
+                }
+                Some(None) => said.push(format!("{who} none")),
+                None => said.push(format!("{who} not waited for")),
+            }
+        }
+        let had = got.iter().any(|g| matches!(g.1, Some(Ok(_))));
+        for &i in wave {
+            let text = got.iter_mut().find(|g| g.0 == i).and_then(|g| g.1.take()).and_then(Result::ok);
+            out.push((PAGES[i].0, text));
+        }
+        if had {
+            break;
+        }
+    }
     crate::log::note(&format!(
         "lyrics pages: asked {} sites in {} ms: {}",
-        PAGES.len(),
+        said.len(),
         began.elapsed().as_millis(),
         said.join(", ")
     ));
-    PAGES.iter().map(|p| p.0).zip(got.into_iter().map(|g| g.and_then(Result::ok))).collect()
+    out
 }
 
 /// What was found online for a track.
@@ -549,14 +633,11 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     }
     let first = names.first().cloned();
     let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
+    let instagram = first.clone().filter(|n| !n.0.is_empty()).map(|(a, t)| started(move || instagram(&a, &t, seconds)));
     let under = {
         let (video, name) = (video.map(str::to_owned), first.clone().filter(|n| !n.0.is_empty()));
         started(move || written(video.as_deref(), name.as_ref(), seconds))
     };
-    let pages = (sure.is_none()).then(|| {
-        let two: Vec<_> = names.iter().take(2).cloned().collect();
-        started(move || plain_pages(&two))
-    });
     // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
     let until = std::time::Instant::now() + WAIT * 2;
     for (round, answers) in asking.into_iter().flatten() {
@@ -601,6 +682,14 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         }
         plain = plain.or(got);
     }
+    if let (Some((a, t)), Some(instagram)) = (names.first(), instagram) {
+        let got = taken(instagram, until).flatten().filter(|text| fits("instagram", text));
+        if timed(got.as_deref()) {
+            crate::log::note(&format!("lyrics timed from instagram as \"{a}\" \"{t}\""));
+            found.text = got;
+            return found;
+        }
+    }
     let under = taken(under, until).flatten().filter(|text| fits("YouTube", text));
     if timed(under.as_deref()) {
         crate::log::note("lyrics timed from what is written under an upload of the song, or in its captions");
@@ -608,7 +697,9 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         return found;
     }
     if plain.is_none() {
-        let got = pages.and_then(|p| taken(p, until)).unwrap_or_default();
+        // Asked only now that no timed words came: the plain pages are the last resort.
+        let two: Vec<_> = names.iter().take(2).cloned().collect();
+        let got = if sure.is_none() { plain_pages(&two, &|t| spoken(title, t)) } else { Vec::new() };
         let had = got.into_iter().find_map(|(who, text)| Some((who, text.filter(|t| spoken(title, t))?)));
         if let Some((who, text)) = had {
             crate::log::note(&format!("lyrics: plain words from {who}"));
@@ -874,6 +965,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plain_sites_are_asked_few_at_once_and_a_slow_one_is_waited_for_fairly() {
+        let tone = PAGES.iter().position(|p| p.0 == "tone").unwrap();
+        let genius = PAGES.iter().position(|p| p.0 == "genius").unwrap();
+        // Tone takes two pages, about 2 s: when a site after it answers first, it gets that and more, not 1.5 s.
+        assert!(pace(tone, 1) > std::time::Duration::from_millis(2500) && pace(tone, 2) <= WAIT);
+        assert!(pace(genius, 1) >= LATE);
+        assert!(AT_ONCE <= 4 && PAGES.len().div_ceil(AT_ONCE) == 3);
+        assert_eq!(FAILED.lock().unwrap().len(), PAGES.len());
+    }
+
+    #[test]
     fn a_service_that_cannot_be_reached_is_left_out_for_a_while_then_asked_again() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         static ASKED: AtomicUsize = AtomicUsize::new(0);
@@ -976,6 +1078,9 @@ mod tests {
         assert!(!spoken("Το Γράμμα", "[00:24.600]欠二两笔墨债\n[00:27.390]闲听梅雨窗外"));
         assert!(spoken("Το Γράμμα", "[00:19.23] Ήρθες εχθές μετά από χρόνια"));
         assert!(spoken("Lemon", "[00:01.00]夢ならばどれほどよかったでしょう"));
+        // Georgian is a writing of its own: a Georgian title takes no Greek words, and its own.
+        assert!(!spoken("შორს სადღაც შორს", "Θα πέσεις μόνος τώρα"));
+        assert!(spoken("შორს სადღაც შორს", "მა, რატო ხარ ესეთი?"));
     }
 
     #[test]

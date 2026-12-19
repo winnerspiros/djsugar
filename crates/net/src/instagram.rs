@@ -213,6 +213,36 @@ impl Account {
         }
     }
 
+    /// The timed lines Instagram shows under a song, as LRC: the track of this name that runs as long, to three
+    /// seconds, with its lyrics where the search carried them and else asked for by the track. None where no such
+    /// track or no lyrics; refused without an account.
+    pub fn timed_words(&self, artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
+        let query = format!("{artist} {title}");
+        let global = format!(
+            "music/audio_global_search/?query={}&browse_session_id={}&search_session_id={}",
+            crate::soundcloud::encode(query.trim()),
+            session(),
+            session()
+        );
+        let answer = self.ask(&global, None)?;
+        let Some(track) = same_track(&answer, title, seconds) else { return Ok(None) };
+        if let Some(lrc) = phrases(&track["lyrics"]) {
+            return Ok(Some(lrc));
+        }
+        if track["has_lyrics"].as_bool() == Some(false) {
+            return Ok(None);
+        }
+        let ids = [&track["id"], &track["audio_asset_id"]]
+            .into_iter()
+            .filter_map(|i| i.as_str().map(str::to_owned).or_else(|| i.as_u64().map(|n| n.to_string())));
+        for id in ids.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) {
+            if let Some(lrc) = phrases(&self.ask(&format!("music/track/{id}/lyrics/"), None)?["lyrics"]) {
+                return Ok(Some(lrc));
+            }
+        }
+        Ok(None)
+    }
+
     /// The sounds the account saved.
     pub fn list(&self, _list: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
         let mut form = vec![("_uuid", device()), ("product", "story_camera_music_overlay_post_capture")];
@@ -300,10 +330,76 @@ fn tracks(v: &Value, out: &mut Vec<(Hit, String)>) {
     }
 }
 
+/// The track in an answer named `title` (folded, either holding the other) that runs `seconds`, to three.
+fn same_track(v: &Value, title: &str, seconds: f64) -> Option<Value> {
+    let fold = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let want = fold(title);
+    let long = seconds.round() as u64;
+    let mut found = None;
+    /// Walks every object of an answer, not into those `f` says are a track.
+    fn each(v: &Value, f: &mut dyn FnMut(&Value) -> bool) {
+        if f(v) {
+            return;
+        }
+        match v {
+            Value::Object(o) => o.values().for_each(|inner| each(inner, f)),
+            Value::Array(a) => a.iter().for_each(|inner| each(inner, f)),
+            _ => {}
+        }
+    }
+    each(v, &mut |v| {
+        let (Some(t), Some(ms)) = (v["title"].as_str(), v["duration_in_ms"].as_u64()) else { return false };
+        let t = fold(t);
+        let named = !t.is_empty() && !want.is_empty() && (t.contains(&want) || want.contains(&t));
+        if named && long > 0 && (ms / 1000).abs_diff(long) <= 3 && found.is_none() {
+            found = Some(v.clone());
+        }
+        true
+    });
+    found
+}
+
+/// Instagram's lyric phrases (`{"phrases": [{"phrase", "start_time_in_ms"}]}`) as LRC lines; None for none.
+fn phrases(lyrics: &Value) -> Option<String> {
+    let lines: Vec<String> = lyrics["phrases"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| {
+            let (text, ms) = (p["phrase"].as_str()?.trim(), p["start_time_in_ms"].as_u64()?);
+            Some(format!("[{:02}:{:02}.{:02}]{text}", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10))
+        })
+        .collect();
+    (lines.iter().filter(|l| !l.ends_with(']')).count() >= 2).then(|| lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_timed_phrases_of_the_track_that_runs_as_long() {
+        // Cut from the shape the app's search gives: a track with its lyrics inline, and one of another length.
+        let v = json!({"items": [
+            {"track": {"id": "1", "title": "Levitating", "duration_in_ms": 120_000, "has_lyrics": true}},
+            {"track": {"id": "756771613246540", "title": "Levitating", "display_artist": "Dua Lipa",
+                "duration_in_ms": 203_064, "has_lyrics": true, "lyrics": {"phrases": [
+                    {"phrase": "If you wanna run away with me", "start_time_in_ms": 61_250, "end_time_in_ms": 63_000},
+                    {"phrase": "I know a galaxy", "start_time_in_ms": 63_100, "end_time_in_ms": 64_000}]}}}]});
+        let track = same_track(&v, "Levitating (feat. DaBaby)", 203.4).expect("the one as long");
+        assert_eq!(track["id"], "756771613246540");
+        assert_eq!(
+            phrases(&track["lyrics"]).as_deref(),
+            Some("[01:01.25]If you wanna run away with me\n[01:03.10]I know a galaxy")
+        );
+        assert!(same_track(&v, "Physical", 203.0).is_none(), "another name is another song");
+        assert!(phrases(&json!({"phrases": []})).is_none());
+    }
+
+    #[test]
+    fn timed_words_take_an_account() {
+        assert!(matches!(Account::default().timed_words("a", "b", 200.0), Err(Error::Refused(_))));
+    }
 
     #[test]
     fn reads_tracks_wherever_they_lie() {
