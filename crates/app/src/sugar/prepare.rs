@@ -1815,6 +1815,57 @@ mod tests {
         assert!(s.prepare.mix.zoom_now() > zoom * 1.5, "Ctrl and the wheel zoom");
     }
 
+    fn wait(s: &mut State, p: &mut Painter, size: (f32, f32), until: impl Fn(&State) -> bool) {
+        let t0 = std::time::Instant::now();
+        while !until(s) {
+            assert!(t0.elapsed().as_secs() < 60, "waited a minute");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            frame(s, p, size.0, size.1);
+        }
+    }
+
+    /// The export sheet writes the file where it was asked, says where and how big, cancels, and shows the
+    /// model's own sentence when it cannot write; a preview is rendered and handed to a deck.
+    #[test]
+    fn a_mix_exports_cancels_says_its_errors_and_previews() {
+        let size = (1366.0, 768.0);
+        let (mut s, mut p) = mixing(size.0, size.1);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+        s.prepare.mix.play_head = 60.0;
+        tap(&mut s, &mut p, Prep::Mix(Mx::Export), size);
+        let out = std::env::temp_dir().join(format!("djsugar-mixview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        s.prepare.mix.sheet_dir(out.clone());
+        tap(&mut s, &mut p, Prep::Mix(Mx::Format(0)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Whole(2)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
+        wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());
+        let said = s.prepare.mix.said().unwrap();
+        let made: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).collect();
+        assert!(said.as_ref().is_ok_and(|w| w.contains("Saved") && (w.contains("KB") || w.contains("MB"))), "{said:?}");
+        assert!(made.iter().any(|f| f.extension().is_some_and(|e| e == "wav")), "{made:?}");
+        // Cancelled at once, nothing is left behind.
+        tap(&mut s, &mut p, Prep::Mix(Mx::Whole(0)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Exists(1)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Cancel), size);
+        wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());
+        assert_eq!(s.prepare.mix.said(), Some(Err("cancelled".into())));
+        // A folder that is a file: the model's sentence, shown as it is.
+        let file = out.join("a file");
+        std::fs::write(&file, b"x").unwrap();
+        s.prepare.mix.sheet_dir(file.join("inside"));
+        tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
+        wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());
+        let e = s.prepare.mix.said().unwrap().unwrap_err();
+        assert!(e.starts_with("cannot make the folder"), "{e}");
+        tap(&mut s, &mut p, Prep::Mix(Mx::CloseSheet), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Preview), size);
+        wait(&mut s, &mut p, size, |s| !s.prepare.mix.previewing());
+        assert!(s.decks.iter().any(|d| d.loading || d.loaded.is_some()), "the preview went to a deck");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     fn shut(s: &mut State, p: &mut Painter, size: (f32, f32)) {
         if s.hits.iter().any(|h| h.target == Target::Prepare(Prep::CloseSheet)) {
             tap(s, p, Prep::CloseSheet, size);

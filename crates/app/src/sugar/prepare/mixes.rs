@@ -1101,6 +1101,24 @@ impl Prepare {
 
 impl Mixer {
     #[cfg(test)]
+    pub(crate) fn sheet_dir(&mut self, d: PathBuf) {
+        if let Some(sh) = &mut self.sheet {
+            sh.options.dir = d;
+            sh.said = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn said(&self) -> Option<Result<String, String>> {
+        self.sheet.as_ref()?.said.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn zoom_now(&self) -> f32 {
         self.zoom
     }
