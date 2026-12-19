@@ -1,5 +1,5 @@
 //! YouTube as DJ Sugar does it: InnerTube search and player clients in its order,
-//! then Piped. AAC first; paced 200 ms apart, 8 per 10 s; bot flags rest 30 s to 10 min.
+//! then Piped. The fullest stream first; paced 200 ms apart; bot flags rest 30 s to 10 min.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -51,10 +51,115 @@ const PLAYSTATION: Client = client(
     "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15",
 );
 
-/// The client whose links last gave a file, as a place in [`order`]'s count.
+/// The client whose links last gave a video's picture, as a place in [`order`]'s count. Songs learn apart.
 static WON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What the session learnt of the clients asked for songs, kept between runs beside the songs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Learned {
+    /// The client whose links last gave a song, once one has.
+    won: Option<usize>,
+    /// How often each answered with an advert ahead since it last gave a song: it is asked after the others.
+    adverts: [u8; SLOTS],
+    /// The best full sound each offered when last asked, in kbit/s; 0 where never asked.
+    best: [u32; SLOTS],
+}
+
+impl Learned {
+    fn read(text: &str) -> Self {
+        let mut out = Self::default();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let key = words.next().unwrap_or("");
+            let nums: Vec<u32> = words.filter_map(|w| w.parse().ok()).collect();
+            match key {
+                "won" => out.won = nums.first().map(|&n| n as usize).filter(|&n| n < SLOTS),
+                "adverts" => nums.iter().take(SLOTS).enumerate().for_each(|(i, &n)| out.adverts[i] = n.min(9) as u8),
+                "best" => nums.iter().take(SLOTS).enumerate().for_each(|(i, &n)| out.best[i] = n),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn text(&self) -> String {
+        let join = |v: &mut dyn Iterator<Item = u32>| v.map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
+        format!(
+            "won {}\nadverts {}\nbest {}\n",
+            self.won.map_or_else(|| "-".to_owned(), |w| w.to_string()),
+            join(&mut self.adverts.iter().map(|&n| u32::from(n))),
+            join(&mut self.best.iter().copied())
+        )
+    }
+}
+
+static LEARNED: Mutex<Option<Learned>> = Mutex::new(None);
+/// Where [`LEARNED`] is kept, set by the first song fetched.
+static LEARNED_AT: OnceLock<PathBuf> = OnceLock::new();
+/// The signed in clients whose best offer the log has told of this session.
+static OFFER_TOLD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// A full sound at this many kbit/s or more is above what YouTube gives everybody: an account's paid stream.
+const HIGH_KBIT: u32 = 200;
+
+fn learned() -> Learned {
+    let mut l = LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    l.get_or_insert_with(|| {
+        LEARNED_AT
+            .get()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map_or_else(Learned::default, |t| Learned::read(&t))
+    })
+    .clone()
+}
+
+fn learn(change: impl FnOnce(&mut Learned)) {
+    let mut now = learned();
+    change(&mut now);
+    let mut l = LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if l.as_ref() != Some(&now) {
+        if let Some(p) = LEARNED_AT.get() {
+            let _ = std::fs::write(p, now.text());
+        }
+        *l = Some(now);
+    }
+}
+
+/// Who to ask for a song, as places in the count: a signed in client that offers the account's paid stream, then
+/// the one that last gave a song, then those not failing nor showing adverts lately, those given up on last.
+fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<usize> {
+    let mut slots = order(l.won.unwrap_or(0), fails, signed, resting);
+    let n = PLAYER_CLIENTS.len();
+    slots.sort_by_key(|&s| {
+        let ok = fails[s] < GIVE_UP;
+        (!(ok && s >= n && l.best[s] >= HIGH_KBIT), !(ok && l.won == Some(s)), fails[s] >= GIVE_UP, l.adverts[s] > 0)
+    });
+    slots
+}
+
+/// How many are asked at once for a song: one where a client has given songs before, as the others are asked only
+/// if it fails or is slow; three where nothing is known. A signed in client never asked yet joins the first ones,
+/// once a session, to learn what the account is offered.
+fn first_asks(l: &Learned, slots: &mut Vec<usize>, fresh: usize) -> usize {
+    let n = PLAYER_CLIENTS.len();
+    let first = slots.first().copied();
+    let known = first.is_some_and(|s| l.won == Some(s) || l.best[s] >= HIGH_KBIT);
+    let base = if known { 1 } else { slots.len().min(3).min(fresh.max(1)) };
+    let music = n + SIGNED_CLIENTS.iter().position(|c| *c == MUSIC).unwrap_or(0);
+    match slots.iter().take(fresh).position(|&s| s == music && l.best[s] == 0) {
+        Some(at) if at >= base => {
+            let s = slots.remove(at);
+            slots.insert(base, s);
+            base + 1
+        }
+        _ => base,
+    }
+}
 /// The player clients and then the signed in ones, counted as one.
 const SLOTS: usize = PLAYER_CLIENTS.len() + SIGNED_CLIENTS.len();
+/// How long the first client asked for a song is given before the next is asked too.
+const HEDGE: Duration = Duration::from_millis(700);
+/// How long a song's answer holding only a lesser stream waits for another client's better one.
+const LESSER_WAIT: Duration = Duration::from_millis(800);
 /// How often each client failed this session since it last gave a file.
 static FAILS: [std::sync::atomic::AtomicU8; SLOTS] = [const { std::sync::atomic::AtomicU8::new(0) }; SLOTS];
 /// Failures after which a client is asked only once the others failed too.
@@ -175,9 +280,9 @@ pub const PLAYER_CLIENTS: [Client; 8] = [
     PLAYSTATION,
 ];
 
-/// Who to ask as a signed in account, in order: the television, whose files need no token, then the browser
-/// that is given a stream of pieces.
-pub const SIGNED_CLIENTS: [Client; 2] = [
+/// Who to ask as a signed in account, in order: the television, whose files need no token, the browser that is
+/// given a stream of pieces, and YouTube Music's own page, the one that lists a paid account's 256 kbit/s streams.
+pub const SIGNED_CLIENTS: [Client; 3] = [
     PLAYER_CLIENTS[0],
     Client {
         js: true,
@@ -188,7 +293,19 @@ pub const SIGNED_CLIENTS: [Client; 2] = [
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)",
         )
     },
+    MUSIC,
 ];
+
+/// YouTube Music's page: the client a paid account is handed its fullest streams by.
+const MUSIC: Client = Client {
+    js: true,
+    ..client(
+        "WEB_REMIX",
+        "1.20260708.01.00",
+        "67",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    )
+};
 
 /// Who to ask for searches, in order.
 pub const SEARCH_CLIENTS: [Client; 3] = [
@@ -204,8 +321,8 @@ pub const SEARCH_CLIENTS: [Client; 3] = [
 
 pub const PIPED: [&str; 2] = ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"];
 
-/// How long after a kept file starts playing it is fetched again at the best quality.
-const UPGRADE_AFTER: Duration = Duration::from_secs(45);
+/// How long after a kept file starts playing it is fetched again at the best quality: the deck's own start first.
+const UPGRADE_AFTER: Duration = Duration::from_secs(2);
 /// How long the servers holding a file are given to send its first byte before the next answer is taken.
 const FIRST_BYTE: Duration = Duration::from_millis(1500);
 /// Loads under way: a kept file is fetched again at the best quality only once there are none.
@@ -246,9 +363,33 @@ fn expires(url: &str) -> Option<Instant> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     Some(Instant::now() + Duration::from_secs(at.checked_sub(now)?.checked_sub(60)?))
 }
-/// How long an ask waits after `sent` from `now`: a song's ask counts only the songs' asks, a video's counts all.
-fn wait_for(sent: &VecDeque<(Instant, bool)>, behind: bool, now: Instant, jitter: Duration) -> Duration {
-    let mut counted: Vec<Instant> = sent.iter().filter(|(_, video)| behind || !video).map(|(t, _)| *t).collect();
+/// Whose ask it is, in the order asks are served: the song a deck waits for, a song got ahead of its turn, a
+/// video's picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Ask {
+    #[default]
+    Wanted,
+    Ahead,
+    Picture,
+}
+
+thread_local! {
+    /// Set while a song is got ahead of its turn on this thread: see [`ahead`].
+    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` as the getting of a song ahead of its turn: its asks wait behind those of a song a deck waits for.
+pub fn ahead<T>(f: impl FnOnce() -> T) -> T {
+    let before = AHEAD.with(|a| a.replace(true));
+    let out = f();
+    AHEAD.with(|a| a.set(before));
+    out
+}
+
+/// How long an ask waits after `sent` from `now`: it counts only the asks served before or with its own kind, so a
+/// song a deck waits for never waits on those of songs got ahead or of videos.
+fn wait_for(sent: &VecDeque<(Instant, Ask)>, mine: Ask, now: Instant, jitter: Duration) -> Duration {
+    let mut counted: Vec<Instant> = sent.iter().filter(|(_, ask)| *ask <= mine).map(|(t, _)| *t).collect();
     counted.sort();
     let after_last = counted.last().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now));
     let after_burst = match counted.len().checked_sub(BURST) {
@@ -332,8 +473,8 @@ impl Format {
 
 #[derive(Debug, Default)]
 struct Pacing {
-    /// When each ask of the last [`WINDOW`] went or will go, and whether it was asked for a video's picture.
-    sent: VecDeque<(Instant, bool)>,
+    /// When each ask of the last [`WINDOW`] went or will go, and whose it was.
+    sent: VecDeque<(Instant, Ask)>,
     rest_until: Option<Instant>,
     rest: Duration,
     visitor: String,
@@ -355,6 +496,8 @@ pub struct YouTube {
     masters: Arc<Mutex<std::collections::HashMap<String, Link>>>,
     /// Asks for a video's picture: they wait behind every song's ask, and a song's ask never waits for them.
     behind: bool,
+    /// Asks for a song got ahead of its turn: they wait behind those of a song a deck waits for.
+    early: bool,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -433,17 +576,26 @@ impl YouTube {
 
     /// Waits for a slot: `MIN_GAP` to `MAX_GAP` after the last request, at most `BURST` in a `WINDOW`.
     fn pace(&self) {
+        let ask = match (self.behind, self.early) {
+            (true, _) => Ask::Picture,
+            (_, true) => Ask::Ahead,
+            _ => Ask::Wanted,
+        };
         let wait = {
             let mut p = self.lock();
             let now = Instant::now();
             p.sent.retain(|(t, _)| t.checked_add(WINDOW).is_some_and(|end| end >= now));
             let jitter = MIN_GAP + (MAX_GAP - MIN_GAP).mul_f64(jitter());
-            let wait = wait_for(&p.sent, self.behind, now, jitter);
-            p.sent.push_back((now + wait, self.behind));
+            let wait = wait_for(&p.sent, ask, now, jitter);
+            p.sent.push_back((now + wait, ask));
             wait
         };
         if wait >= Duration::from_secs(1) {
-            let whose = if self.behind { " (a video's ask, behind the songs')" } else { "" };
+            let whose = match ask {
+                Ask::Picture => " (a video's ask, behind the songs')",
+                Ask::Ahead => " (a song got ahead, behind the one a deck waits for)",
+                Ask::Wanted => "",
+            };
             crate::note(&format!("youtube: {} ms held back by the pacing of asks{whose}", wait.as_millis()));
         }
         std::thread::sleep(wait);
@@ -575,8 +727,10 @@ impl YouTube {
     ) -> Result<(u16, Value, String)> {
         self.pace();
         body["context"] = self.context(c);
+        // YouTube Music's page asks of its own site, and an account's cookies are signed for it.
+        let site = if c.name == MUSIC.name { "https://music.youtube.com" } else { "https://www.youtube.com" };
         let mut req = agent()
-            .post(format!("https://www.youtube.com/youtubei/v1/{endpoint}"))
+            .post(format!("{site}/youtubei/v1/{endpoint}"))
             .config()
             .timeout_global(Some(timeout))
             .build()
@@ -584,14 +738,14 @@ impl YouTube {
             .header("User-Agent", c.agent)
             .header("X-YouTube-Client-Name", c.id)
             .header("X-YouTube-Client-Version", c.version)
-            .header("Origin", "https://www.youtube.com");
+            .header("Origin", site);
         let visitor = self.visitor();
         if !cookies.is_empty() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             req = req
                 .header("Cookie", cookies)
-                .header("Authorization", crate::ytmusic::signed(cookies, now, "https://www.youtube.com"))
-                .header("X-Origin", "https://www.youtube.com")
+                .header("Authorization", crate::ytmusic::signed(cookies, now, site))
+                .header("X-Origin", site)
                 .header("X-Goog-AuthUser", "0");
         } else if !visitor.is_empty() {
             req = req.header("X-Goog-Visitor-Id", &visitor);
@@ -695,16 +849,25 @@ impl YouTube {
         // what gets flagged.
         // The client that last got a file goes first: the ones before it are mostly refused alike again.
         let fails = std::array::from_fn(|i| FAILS[i].load(std::sync::atomic::Ordering::Relaxed));
-        let last_won = WON.load(std::sync::atomic::Ordering::Relaxed);
-        let slots = order(last_won, &fails, !cookies.is_empty(), self.resting());
+        // A song's clients are ordered by what the songs taught, a video's by which last gave a picture.
+        let song = !self.behind;
+        let known = if song { learned() } else { Learned::default() };
+        let mut slots = if song {
+            song_order(&known, &fails, !cookies.is_empty(), self.resting())
+        } else {
+            order(WON.load(std::sync::atomic::Ordering::Relaxed), &fails, !cookies.is_empty(), self.resting())
+        };
         // Those given up on come last in the order: with a link held for an advert they are not asked at all.
         let fresh = slots.iter().filter(|&&s| fails[s] < GIVE_UP).count();
-        let asked: Vec<(&'static Client, bool)> = slots.into_iter().map(at).collect();
+        let first = if song { first_asks(&known, &mut slots, fresh) } else { slots.len().min(3).min(fresh.max(1)) };
+        let asked: Vec<(&'static Client, bool)> = slots.iter().map(|&s| at(s)).collect();
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
         // without the advert answers at once; still held when none does, they are taken once it would end.
         let mut held: Option<(Vec<Format>, &'static Client, bool)> = None;
         // A client offering only thin sound is kept back while the others are asked for a full one.
         let mut thin: Option<(Vec<Format>, &'static Client, bool)> = None;
+        // A song's answer of a lesser stream than another client may give waits a moment for that one.
+        let mut lesser: Option<(Vec<Format>, &'static Client, bool, Instant)> = None;
         let cookies = cookies.as_str();
         // Each client is asked on a thread of its own that nobody waits for: once one's file has come, the
         // answers still on their way are let fall.
@@ -730,11 +893,48 @@ impl YouTube {
             };
             // Three clients not given up on are asked at once, and three more each time an answer is no use: they
             // are heard in the order they answer, so a slow one holds nobody up.
-            let (mut sent, mut back) = (asked.len().min(3).min(fresh.max(1)), 0);
+            let (mut sent, mut back) = (first, 0);
             (0..sent).for_each(&ask);
             while back < sent {
                 let ready = held.as_ref().map(|(f, ..)| f.first().and_then(|f| f.ready));
                 let answer = match ready {
+                    // A song's first client is given a moment alone before the next is asked: most often it
+                    // answers well, and every ask counts towards YouTube's bot detection.
+                    None if song => {
+                        let left = lesser.as_ref().map(|l| LESSER_WAIT.saturating_sub(l.3.elapsed()));
+                        let wait = match (left, sent < asked.len()) {
+                            (Some(l), more) => Some(if more { l.min(HEDGE) } else { l }),
+                            (None, true) => Some(HEDGE),
+                            (None, false) => None,
+                        };
+                        match wait.map(|w| rx.recv_timeout(w)) {
+                            None => rx.recv().ok(),
+                            Some(Ok(answer)) => Some(answer),
+                            Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => {
+                                if let Some((f, c, signed, at)) = &lesser {
+                                    if at.elapsed() >= LESSER_WAIT || sent >= asked.len() {
+                                        crate::note(&format!(
+                                            "youtube {video} as {}: no better stream than {} came in {} ms; taking it",
+                                            who(c, *signed),
+                                            f.first().map(told).unwrap_or_default(),
+                                            at.elapsed().as_millis()
+                                        ));
+                                        break;
+                                    }
+                                } else if sent < asked.len() {
+                                    crate::note(&format!(
+                                        "youtube {video}: asking {} too, none answered in {} ms",
+                                        who(asked[sent].0, asked[sent].1),
+                                        HEDGE.as_millis()
+                                    ));
+                                    ask(sent);
+                                    sent += 1;
+                                }
+                                continue;
+                            }
+                            Some(Err(_)) => None,
+                        }
+                    }
                     None => rx.recv().ok(),
                     Some(at) => {
                         let left = at.map(|at| at.saturating_duration_since(Instant::now()));
@@ -768,6 +968,8 @@ impl YouTube {
                 let (c, signed) = asked[i];
                 let on = |sent: usize, held: bool| {
                     let more = asked_on(sent, fresh, asked.len(), held);
+                    // A song asks on one at a time: the next is asked too if that one is slow.
+                    let more = if song { more.start..more.end.min(more.start + 1) } else { more };
                     more.clone().for_each(&ask);
                     more.len()
                 };
@@ -788,7 +990,14 @@ impl YouTube {
                         continue;
                     }
                 };
+                let place = slot(c, signed);
+                if song && let Some(s) = place {
+                    offered(&formats, s, c, signed);
+                }
                 if formats.first().is_some_and(|f| f.ready.is_some()) {
+                    if song && let Some(s) = place {
+                        learn(|l| l.adverts[s] = l.adverts[s].saturating_add(1));
+                    }
                     if held.is_none() {
                         let wait =
                             formats[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
@@ -807,8 +1016,21 @@ impl YouTube {
                     sent += on(sent, held.is_some());
                     continue;
                 }
+                if song && lesser.is_none() && !good(&formats) && (sent < fresh || back < sent) {
+                    crate::note(&format!(
+                        "youtube {video} as {}: only {} here; another client is given {} ms to offer better",
+                        who(c, signed),
+                        formats.first().map(told).unwrap_or_default(),
+                        LESSER_WAIT.as_millis()
+                    ));
+                    lesser = Some((formats, c, signed, Instant::now()));
+                    if back == sent {
+                        sent += on(sent, held.is_some());
+                    }
+                    continue;
+                }
                 match take(formats, c.agent) {
-                    Ok(t) => return Some(Ok(won(c, signed, t))),
+                    Ok(t) => return Some(Ok(won(c, signed, song, t))),
                     Err(Error::Stopped) => return Some(Err(Error::Stopped)),
                     Err(e) => {
                         failing(c, signed);
@@ -823,9 +1045,10 @@ impl YouTube {
         if let Some(r) = got {
             return r;
         }
-        for (f, c, signed) in [held, thin].into_iter().flatten() {
+        let lesser = lesser.map(|(f, c, signed, _)| (f, c, signed));
+        for (f, c, signed) in [lesser, held, thin].into_iter().flatten() {
             match take(f, c.agent) {
-                Ok(t) => return Ok(won(c, signed, t)),
+                Ok(t) => return Ok(won(c, signed, song, t)),
                 Err(Error::Stopped) => return Err(Error::Stopped),
                 Err(e) => {
                     crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
@@ -866,6 +1089,10 @@ impl YouTube {
     /// Downloads a video's audio into `dir` as `<id>.m4a` or `<id>.webm`,
     /// trying each offered format until one arrives. Returns the file.
     pub fn fetch(&self, video: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
+        let _ = LEARNED_AT.set(dir.join("youtube-clients.txt"));
+        if AHEAD.with(std::cell::Cell::get) {
+            return Self { early: true, ..self.clone() }.fetch_as(video, dir, progress, false);
+        }
         self.fetch_as(video, dir, progress, false)
     }
 
@@ -883,18 +1110,16 @@ impl YouTube {
         if let Some(f) = &kept
             && !upgrade
         {
-            crate::note(&format!("youtube {video}: playing the kept file; the best quality comes later"));
-            let (me, video, dir) = (self.clone(), video.to_owned(), dir.to_path_buf());
+            crate::note(&format!(
+                "youtube {video}: playing the kept file, {}, from before the best stream was taken; the best is \
+                 fetched in {} ms for the next play",
+                kept_kind(f),
+                UPGRADE_AFTER.as_millis()
+            ));
+            let (me, video, dir) = (Self { early: true, ..self.clone() }, video.to_owned(), dir.to_path_buf());
             std::thread::spawn(move || {
                 std::thread::sleep(UPGRADE_AFTER);
-                // One at a time, and never while a song is being got: it would take its bandwidth.
-                let _one = UPGRADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                while LOADS.load(std::sync::atomic::Ordering::Acquire) > 0 {
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                if !dir.join(format!("{video}.best")).is_file() {
-                    let _ = me.fetch_as(&video, &dir, &|_, _| true, true);
-                }
+                me.better(&video, &dir);
             });
             return Ok(f.clone());
         }
@@ -1044,6 +1269,35 @@ impl YouTube {
         match (out, minted) {
             (Err(e), Err(why)) if PO_TOKEN_SOURCE.get().is_some() => Err(Error::Refused(format!("{e} (token: {why})"))),
             (out, _) => out,
+        }
+    }
+
+    /// Fetches a song kept from before the best stream was taken again at the best quality, as when it is lined up
+    /// next: one at a time, never while a song is being got, and the kept file stays should it fail.
+    pub fn better(&self, video: &str, dir: &Path) {
+        let kept = ["m4a", "webm", "aac"].iter().any(|ext| dir.join(format!("{video}.{ext}")).is_file());
+        if !kept || !valid_id(video) {
+            return;
+        }
+        let waited = Instant::now();
+        let _one = UPGRADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while LOADS.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if dir.join(format!("{video}.best")).is_file() {
+            return;
+        }
+        let waited = waited.elapsed().as_millis();
+        let began = Instant::now();
+        let me = Self { early: true, ..self.clone() };
+        match me.fetch_as(video, dir, &|_, _| true, true) {
+            Ok(f) if dir.join(format!("{video}.best")).is_file() => crate::note(&format!(
+                "youtube {video}: the best quality, {}, kept in {} ms after {waited} ms waiting for other loads; \
+                 every play from now on has it",
+                kept_kind(&f),
+                began.elapsed().as_millis()
+            )),
+            _ => {}
         }
     }
 
@@ -1224,6 +1478,15 @@ impl YouTube {
     }
 }
 
+/// What a kept file holds, by how it is packed: YouTube's AAC is at 44.1 kHz, its opus at 48 kHz.
+fn kept_kind(f: &Path) -> &'static str {
+    match f.extension().and_then(|e| e.to_str()) {
+        Some("webm") => "opus at 48 kHz",
+        Some("m4a" | "aac") => "AAC at 44.1 kHz",
+        _ => "of another kind",
+    }
+}
+
 /// A file's link with the streaming token on it. Proxied mirror links (no `ua`) carry no signature, so they
 /// take none.
 fn with_token(f: &Format, tokens: Option<&PoTokens>, ua: &str) -> String {
@@ -1258,13 +1521,50 @@ fn who(c: &Client, signed: bool) -> String {
     out
 }
 
-fn won<T>(c: &Client, signed: bool, t: T) -> T {
+fn won<T>(c: &Client, signed: bool, song: bool, t: T) -> T {
     // By the whole of it: three televisions go by one name.
     if let Some(i) = slot(c, signed) {
-        WON.store(i, std::sync::atomic::Ordering::Relaxed);
+        if song {
+            learn(|l| {
+                l.won = Some(i);
+                l.adverts[i] = 0;
+            });
+        } else {
+            WON.store(i, std::sync::atomic::Ordering::Relaxed);
+        }
         FAILS[i].store(0, std::sync::atomic::Ordering::Relaxed);
     }
     t
+}
+
+/// How the log names a stream: `opus at 147 kbit/s, 48000 Hz`.
+fn told(f: &Format) -> String {
+    format!("{} at {} kbit/s, {} Hz", if f.codec.is_empty() { f.ext() } else { &f.codec }, f.bitrate / 1000, f.hz)
+}
+
+/// The fullest sound among a client's `formats`, none where it lists only pictures or pieces.
+fn fullest(f: &[Format]) -> Option<&Format> {
+    f.iter().filter(|f| f.height == 0 && !f.pieces && !f.low).max_by_key(|f| f.bitrate)
+}
+
+/// Whether a client's list holds sound as good as YouTube gives: opus, or a paid account's fuller stream. AAC at
+/// 128 kbit/s and 44.1 kHz alone is not, while another client may list opus at 48 kHz.
+fn good(f: &[Format]) -> bool {
+    let sound = || f.iter().filter(|f| f.height == 0 && !f.pieces && !f.low);
+    sound().next().is_none() || sound().any(|f| f.codec == "opus" || f.bitrate >= u64::from(HIGH_KBIT) * 1000)
+}
+
+/// Notes what a client offered for a song, and once a session, what an account is offered at best.
+fn offered(formats: &[Format], s: usize, c: &Client, signed: bool) {
+    let Some(best) = fullest(formats) else { return };
+    let kbit = u32::try_from(best.bitrate / 1000).unwrap_or(u32::MAX);
+    learn(|l| l.best[s] = kbit);
+    let mut told_of = OFFER_TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if signed && !told_of.contains(&s) {
+        told_of.push(s);
+        let paid = if kbit >= HIGH_KBIT { "a paid account's stream" } else { "no more than anybody is given" };
+        crate::note(&format!("youtube: the account is offered at best {} as {}, {paid}", told(best), who(c, signed)));
+    }
 }
 
 /// The three small frames YouTube takes from a video at three places, as image files: a still picture with the
@@ -1455,8 +1755,9 @@ fn unlocked(f: Format) -> Result<Format> {
 }
 
 fn rank(mut f: Vec<Format>) -> Vec<Format> {
-    // The fullest first, whatever it is packed in; of two as full, the AAC. A thin stream only when nothing else is.
-    f.sort_by(|a, b| a.low.cmp(&b.low).then(b.bitrate.cmp(&a.bitrate)).then(b.m4a.cmp(&a.m4a)));
+    // The fullest first, whatever it is packed in; of two as full, the one at the output's 48 kHz, then the AAC.
+    // A thin stream only when nothing else is.
+    f.sort_by(|a, b| a.low.cmp(&b.low).then(b.bitrate.cmp(&a.bitrate)).then(b.hz.cmp(&a.hz)).then(b.m4a.cmp(&a.m4a)));
     f
 }
 
@@ -1840,14 +2141,27 @@ mod tests {
         let now = Instant::now();
         let gap = Duration::from_millis(300);
         // Videos' asks lined up for seconds ahead: a song's waits only for the songs' asks before it.
-        let mut sent: VecDeque<(Instant, bool)> = (1..=8).map(|i| (now + gap * i, true)).collect();
-        assert_eq!(wait_for(&sent, false, now, gap), Duration::ZERO);
-        assert_eq!(wait_for(&sent, true, now, gap), gap * 9);
-        sent.push_back((now, false));
-        assert_eq!(wait_for(&sent, false, now, gap), gap);
+        let mut sent: VecDeque<(Instant, Ask)> = (1..=8).map(|i| (now + gap * i, Ask::Picture)).collect();
+        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
+        assert_eq!(wait_for(&sent, Ask::Picture, now, gap), gap * 9);
+        sent.push_back((now, Ask::Wanted));
+        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
         // A full window of songs' asks holds a song's back, as before.
-        let full: VecDeque<(Instant, bool)> = (0..BURST).map(|_| (now, false)).collect();
-        assert_eq!(wait_for(&full, false, now, Duration::ZERO), WINDOW);
+        let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Wanted)).collect();
+        assert_eq!(wait_for(&full, Ask::Wanted, now, Duration::ZERO), WINDOW);
+    }
+
+    #[test]
+    fn a_song_got_ahead_never_holds_back_the_one_a_deck_waits_for() {
+        let now = Instant::now();
+        let gap = Duration::from_millis(400);
+        // Three asks for songs lined up, as in the owner's log, went out just before the tap.
+        let sent: VecDeque<(Instant, Ask)> = (1..=3).map(|i| (now + gap * i, Ask::Ahead)).collect();
+        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
+        assert_eq!(wait_for(&sent, Ask::Ahead, now, gap), gap * 4);
+        assert_eq!(wait_for(&sent, Ask::Picture, now, gap), gap * 4);
+        assert!(ahead(|| AHEAD.with(std::cell::Cell::get)));
+        assert!(!AHEAD.with(std::cell::Cell::get));
     }
 
     #[test]
@@ -1943,9 +2257,76 @@ mod tests {
         }
         assert_eq!(order(0, &fails, true, false)[..4], [5, 6, 7, n]);
         // Resting from a flag, only the account asks; a signed in client that won goes first.
-        assert_eq!(order(n + 1, &[0; SLOTS], true, true), [n + 1, n]);
+        assert_eq!(order(n + 1, &[0; SLOTS], true, true), [n + 1, n, n + 2]);
         assert_eq!(at(n), (&SIGNED_CLIENTS[0], true));
         assert_eq!(slot(&SIGNED_CLIENTS[1], true), Some(n + 1));
+    }
+
+    #[test]
+    fn the_client_that_gives_songs_is_asked_first_and_alone() {
+        let n = PLAYER_CLIENTS.len();
+        let fails = [0; SLOTS];
+        // As in the owner's log: the Samsung answers with an advert six times, VISIONOS gives every song.
+        let mut l = Learned::default();
+        let mut slots = song_order(&l, &fails, false, false);
+        assert_eq!(slots[0], 0, "nothing known yet: the first in its own order");
+        assert_eq!(first_asks(&l, &mut slots, n), 3, "and three asked at once");
+        l.adverts[0] = 1;
+        assert_eq!(song_order(&l, &fails, false, false)[..2], [1, 2], "an advert puts it after the others");
+        l.won = Some(1);
+        let mut slots = song_order(&l, &fails, false, false);
+        assert_eq!(slots[0], 1);
+        assert_eq!(slots[n - 1], 0, "the advert client is the last one asked");
+        assert_eq!(first_asks(&l, &mut slots, n), 1, "one ask where one has given songs before");
+        // Kept between runs, as a few words beside the songs.
+        assert_eq!(Learned::read(&l.text()), l);
+        assert_eq!(Learned::read("won 99\nnonsense"), Learned::default());
+    }
+
+    #[test]
+    fn an_accounts_paid_stream_is_asked_for_first() {
+        let n = PLAYER_CLIENTS.len();
+        let music = slot(&MUSIC, true).unwrap();
+        assert_eq!(at(music), (&MUSIC, true));
+        let fails = [0; SLOTS];
+        let mut l = Learned { won: Some(1), ..Learned::default() };
+        // Signed in and never asked: YouTube Music's page joins the first ask, once, to learn what is offered.
+        let mut slots = song_order(&l, &fails, true, false);
+        let first = first_asks(&l, &mut slots, SLOTS);
+        assert_eq!((first, &slots[..2]), (2, &[1, music][..]));
+        // Offered no more than anybody: asked after the others from then on.
+        l.best[music] = 160;
+        let mut slots = song_order(&l, &fails, true, false);
+        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (1, 1));
+        assert!(slots.iter().position(|&s| s == music).unwrap() >= n);
+        // Offered 256 kbit/s: asked first, and alone.
+        l.best[music] = 256;
+        let mut slots = song_order(&l, &fails, true, false);
+        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (1, music));
+        // Signed out, it is never asked.
+        assert!(!song_order(&l, &fails, false, false).contains(&music));
+    }
+
+    #[test]
+    fn a_paid_streams_256_kbits_are_taken_over_opus_at_160() {
+        let v = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "u251", "bitrate": 160_000,
+             "audioSampleRate": "48000"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "u140", "bitrate": 130_000,
+             "audioSampleRate": "44100"},
+            {"itag": 774, "mimeType": "audio/webm; codecs=\"opus\"", "signatureCipher": "s=AB&sp=sig&url=u774",
+             "bitrate": 260_000, "averageBitrate": 256_000, "audioSampleRate": "48000"},
+            {"itag": 141, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "u141", "bitrate": 256_000,
+             "audioSampleRate": "44100"}]}});
+        let f = player_formats(&v).unwrap();
+        let order: Vec<&str> = f.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(order, ["u774", "u141", "u251", "u140"], "a scrambled link is kept, to be unlocked");
+        assert_eq!(f[0].sig, Some(("AB".to_owned(), "sig".to_owned())));
+        assert_eq!(told(&f[0]), "opus at 256 kbit/s, 48000 Hz");
+        assert!(good(&f));
+        // AAC alone at 128 kbit/s is a lesser answer, worth a moment's wait for another client's opus.
+        assert!(!good(&f[3..]));
+        assert!(good(&f[2..]));
     }
 
     #[test]

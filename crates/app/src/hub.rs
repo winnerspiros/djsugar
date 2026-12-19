@@ -306,7 +306,7 @@ impl Clients {
     }
 
     fn fetch(
-        &self,
+        self: &Arc<Self>,
         sv: Service,
         hit: &Hit,
         dir: &std::path::Path,
@@ -346,7 +346,7 @@ impl Clients {
     /// and title; the finds that run as long come first, then those bearing the name, nearest source first.
     /// Each is downloaded in turn until one whose sound runs as long as the track is had.
     fn elsewhere(
-        &self,
+        self: &Arc<Self>,
         tried: Service,
         hit: &Hit,
         dir: &std::path::Path,
@@ -367,14 +367,36 @@ impl Clients {
         ];
         let words = format!("{} {}", hit.artist, hit.title);
         let words = words.trim();
-        let pages: Vec<(Service, Vec<Hit>)> = std::thread::scope(|s| {
-            let asked: Vec<_> = OWN
-                .into_iter()
-                .filter(|&sv| sv != tried)
-                .map(|sv| (sv, s.spawn(move || self.search(sv, words, None, false))))
-                .collect();
-            asked.into_iter().filter_map(|(sv, t)| Some((sv, t.join().ok()?.ok()?.hits))).collect()
-        });
+        let began = std::time::Instant::now();
+        let (tx, rx) = channel();
+        let asked: Vec<Service> = OWN.into_iter().filter(|&sv| sv != tried).collect();
+        for &sv in &asked {
+            let (me, tx, words) = (self.clone(), tx.clone(), words.to_owned());
+            std::thread::spawn(move || {
+                let _ = tx.send((sv, me.search(sv, &words, None, false).map(|p| p.hits).unwrap_or_default()));
+            });
+        }
+        drop(tx);
+        // Every source is heard out only while none has the track: once one has, the slower ones are given
+        // a moment more, as a nearer source's find comes first, and then are let go.
+        let mut pages: Vec<(Service, Vec<Hit>)> = Vec::new();
+        let mut found_at: Option<std::time::Instant> = None;
+        while pages.len() < asked.len() {
+            let wait = found_at.map_or(ELSEWHERE_ALL, |at| ELSEWHERE_MORE.saturating_sub(at.elapsed()));
+            let Ok((sv, hits)) = rx.recv_timeout(wait) else { break };
+            if found_at.is_none() && crate::spotify::closest(&hits, hit).is_some() {
+                found_at = Some(std::time::Instant::now());
+            }
+            pages.push((sv, hits));
+        }
+        pages.sort_by_key(|(sv, _)| asked.iter().position(|a| a == sv));
+        crate::log::note(&format!(
+            "{} of {} other sources answered for \"{words}\" in {} ms{}",
+            pages.len(),
+            asked.len(),
+            began.elapsed().as_millis(),
+            if pages.len() < asked.len() { ", the rest let go as one had the track" } else { "" }
+        ));
         let picked = |pick: for<'a> fn(&'a [Hit], &Hit) -> Option<&'a Hit>| {
             pages.iter().filter_map(|(sv, hits)| Some((*sv, pick(hits, hit)?))).collect::<Vec<_>>()
         };
@@ -383,9 +405,11 @@ impl Clients {
             if !seen.insert((sv as usize, &found.id)) {
                 continue;
             }
+            let at = std::time::Instant::now();
             match self.fetch_from(sv, found, dir, progress) {
                 Ok(file) if right(&file, hit) => {
-                    crate::log::note(&format!("got \"{words}\" from {} instead", sv.name()));
+                    let ms = at.elapsed().as_millis();
+                    crate::log::note(&format!("got \"{words}\" from {} instead, its file in {ms} ms", sv.name()));
                     return Some(file);
                 }
                 Ok(file) => {
@@ -465,6 +489,47 @@ impl Clients {
 }
 
 impl Clients {
+    /// After a track named by a catalogue was got as its match on YouTube, the same recording from TIDAL when an
+    /// account there streams it whole, lossless where it can: kept for every play after this one, so the song
+    /// that waits for it is never the one a deck waits for.
+    fn better_source(&self, sv: Service, hit: &Hit, dir: &std::path::Path) {
+        let named = matches!(sv, Service::Deezer | Service::AppleMusic | Service::Beatport | Service::Spotify);
+        let found = elsewhere_note(sv, hit, dir);
+        if !named || !self.tidal.signed_in() || found.is_file() {
+            return;
+        }
+        let began = std::time::Instant::now();
+        let words = format!("{} {}", hit.artist, hit.title);
+        let why = match self.tidal.search(words.trim(), None) {
+            Err(e) => e.to_string(),
+            Ok((hits, _)) => match crate::spotify::closest(&hits, hit) {
+                None => "no recording there that runs as long".to_owned(),
+                Some(t) => match self.tidal.fetch(&t.id, dir, &|_, _| true) {
+                    Ok(file) if right(&file, hit) => {
+                        let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
+                        crate::log::note(&format!(
+                            "TIDAL {}: {} kept in {} ms; every play from now on takes it over YouTube's",
+                            hit.id,
+                            file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
+                            began.elapsed().as_millis()
+                        ));
+                        return;
+                    }
+                    Ok(file) => {
+                        let _ = std::fs::remove_file(file);
+                        "its sound runs another length".to_owned()
+                    }
+                    Err(e) => e.to_string(),
+                },
+            },
+        };
+        crate::log::note(&format!(
+            "TIDAL {}: not kept, YouTube's stays, after {} ms: {why}",
+            hit.id,
+            began.elapsed().as_millis()
+        ));
+    }
+
     /// Takes the cookies a sign-in page left; the account's name, or nothing when they are no sign-in.
     fn signed(&self, sv: Service, cookies: &str) -> Option<String> {
         if sv == Service::YouTube {
@@ -574,6 +639,8 @@ pub struct Hub {
     pub suggesting: bool,
     /// Tracks lined up whose sound was got ahead, by ID.
     prepared: std::collections::HashSet<String>,
+    /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
+    bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
     /// What calls each download off, by its id.
     stops: Vec<(String, Arc<std::sync::atomic::AtomicBool>)>,
@@ -678,6 +745,7 @@ impl Hub {
             suggested_for: (String::new(), Service::YouTube),
             suggesting: false,
             prepared: std::collections::HashSet::new(),
+            bettered: std::collections::HashSet::new(),
             stops: Vec::new(),
             names: Vec::new(),
             scroll: 0.0,
@@ -1448,9 +1516,15 @@ impl Hub {
         let had: Vec<(Hit, PathBuf)> = (next.iter().take(AHEAD).filter(fresh))
             .filter_map(|h| Some((h.clone(), kept(&self.cache, &h.id)?)))
             .collect();
-        if todo.is_empty() && had.is_empty() {
+        // Those kept from before the best stream was taken are fetched again while they wait their turn.
+        let thinner: Vec<String> = (next.iter().take(AHEAD))
+            .filter(|h| !self.bettered.contains(&h.id) && kept(&self.cache, &h.id).is_some())
+            .map(|h| h.id.clone())
+            .collect();
+        if todo.is_empty() && had.is_empty() && thinner.is_empty() {
             return;
         }
+        self.bettered.extend(thinner.iter().cloned());
         self.prepared.extend(todo.iter().chain(had.iter().map(|h| &h.0)).map(|h| h.id.clone()));
         let (c, dir) = (self.clients.clone(), self.cache.clone());
         std::thread::spawn(move || {
@@ -1460,13 +1534,18 @@ impl Hub {
             let mut got = had;
             for h in todo {
                 let began = std::time::Instant::now();
-                match c.fetch(sv, &h, &dir, &|_, _| true) {
+                match sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true)) {
                     Ok(file) => {
                         crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis()));
+                        let (c, track, dir) = (c.clone(), h.clone(), dir.clone());
+                        std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &track, &dir)));
                         got.push((h, file));
                     }
                     Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
                 }
+            }
+            for id in &thinner {
+                sugar_net::youtube::ahead(|| c.youtube.better(id, &dir));
             }
             for (h, file) in &got {
                 look_ahead(&c, &video, file, h);
@@ -1516,7 +1595,11 @@ impl Hub {
             };
             // The picture and what viewers marked are asked for while the audio comes, not after it.
             let youtube = sv == Service::YouTube;
-            let picture = {
+            // A song kept on the phone is handed on at once: its picture, kept beside it, is not asked again, and
+            // what viewers marked comes for the next time rather than holding up the sound.
+            let had = youtube.then(|| kept(&dir, &id)).flatten();
+            let had_art = had.as_ref().is_some_and(|f| f.with_extension("jpg").is_file());
+            let picture = (!had_art).then(|| {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
                 std::thread::spawn(move || {
@@ -1544,7 +1627,7 @@ impl Hub {
                     }
                     best
                 })
-            };
+            });
             let marked = (youtube && crate::skips::enabled()).then(|| {
                 let id = id.clone();
                 std::thread::spawn(move || sugar_net::sponsorblock::segments(&id))
@@ -1557,8 +1640,12 @@ impl Hub {
                 let secs = f64::from(wanted.seconds);
                 std::thread::spawn(move || {
                     use std::sync::atomic::Ordering::Acquire;
+                    // A track a catalogue names comes as its match's video, by whose name its file is written.
+                    let pick = dir.join(format!("{}-{id}.pick.txt", sv.name().to_ascii_lowercase().replace(' ', "")));
+                    let matched =
+                        || std::fs::read_to_string(&pick).ok().and_then(|v| sugar_net::growing::named(&dir, v.trim()));
                     while !fetched.load(Acquire) && !stop.load(Acquire) {
-                        if let Some(g) = sugar_net::growing::named(&dir, &id)
+                        if let Some(g) = sugar_net::growing::named(&dir, &id).or_else(matched)
                             && g.ready() >= FRONT.min(g.total)
                         {
                             crate::log::note(&format!(
@@ -1578,21 +1665,26 @@ impl Hub {
             // A deck reading a try that stops short waits on the song as a whole: another try may bring it.
             let song = sugar_net::growing::fetching(&dir, &id);
             let r = c.fetch(sv, &wanted, &dir, &progress);
+            if r.is_ok() {
+                let (c, wanted, dir) = (c.clone(), wanted.clone(), dir.clone());
+                std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &wanted, &dir)));
+            }
             song.0.ended(r.as_ref().ok().cloned());
             fetched.store(true, std::sync::atomic::Ordering::Release);
             let early = early.is_some_and(|e| e.join().unwrap_or(false));
             if let Ok(path) = &r {
                 // The sound does not wait on the picture nor on what viewers marked: what is not there within a
                 // moment is kept once it comes, for the next time.
-                let until = std::time::Instant::now() + LATE;
-                while !(picture.is_finished() && marked.as_ref().is_none_or(std::thread::JoinHandle::is_finished))
+                let until = std::time::Instant::now() + if had.is_some() { std::time::Duration::ZERO } else { LATE };
+                let marks_in = || marked.as_ref().is_none_or(std::thread::JoinHandle::is_finished);
+                while !(picture.as_ref().is_none_or(std::thread::JoinHandle::is_finished) && marks_in())
                     && std::time::Instant::now() < until
                 {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 let (path, id) = (path.clone(), id.clone());
                 let keep = move || {
-                    if let Some(bytes) = picture.join().ok().flatten() {
+                    if let Some(bytes) = picture.and_then(|p| p.join().ok().flatten()) {
                         let to = path.with_extension("jpg");
                         if !to.is_file() {
                             let _ = std::fs::write(to, bytes);
@@ -1799,6 +1891,10 @@ pub fn expected(path: &std::path::Path) -> Option<(f64, std::time::Instant)> {
 
 /// A cover this many pixels on a side is sharp across a phone; smaller, others are looked for.
 const GOOD: u32 = 600;
+/// How long the other sources are heard out for a track none of its own had, and once one has it, how long
+/// the slower ones are waited for.
+const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
+const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(400);
 /// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.

@@ -1703,8 +1703,8 @@ pub(crate) fn read<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
 }
 
 /// Taps and phases of the reader for a track at another rate than the output's.
-const FINE_TAPS: usize = 16;
-const FINE_PHASES: usize = 256;
+const FINE_TAPS: usize = 72;
+const FINE_PHASES: usize = 512;
 
 /// The reader's table: for each phase between two frames (and the one past the last, the same as the first
 /// a frame on), a sinc under a Kaiser window, summing to one.
@@ -1720,7 +1720,9 @@ fn fine_table() -> &'static [[f32; FINE_TAPS]] {
             }
             sum
         };
-        const BETA: f64 = 9.0;
+        // Images 104 dB down from 2 kHz past the track's highest note on: a 20 kHz tone in a 44.1 kHz track at
+        // 48 kHz casts its image at 24.1 kHz, as far above the track's top as the tone is below it.
+        const BETA: f64 = 10.5;
         let half = FINE_TAPS as f64 / 2.0;
         (0..=FINE_PHASES)
             .map(|n| {
@@ -1743,7 +1745,7 @@ fn fine_table() -> &'static [[f32; FINE_TAPS]] {
     })
 }
 
-/// Reads a stereo frame at a fractional position as [`read`] does, by sixteen frames about it instead of four:
+/// Reads a stereo frame at a fractional position as [`read`] does, by 72 frames about it instead of four:
 /// a track at another rate than the output's keeps its highs and gains no false ones. On a frame exactly, it
 /// is that frame.
 #[inline]
@@ -6645,8 +6647,66 @@ mod tests {
         };
         let (fine, coarse) = (off(read_fine::<Tone>), off(read::<Tone>));
         assert!(fine < 0.01, "the fine reader is off by {fine}");
-        assert!(coarse > fine * 10.0, "four frames are off by {coarse}, sixteen by {fine}");
+        assert!(coarse > fine * 10.0, "four frames are off by {coarse}, the fine reader by {fine}");
         assert_eq!(read_fine(&Tone, 7.0), Tone.frame_at(7));
+    }
+
+    /// A tone at `hz` in a 44.1 kHz track read for a 48 kHz output: its level and everything else the reader made
+    /// (images, aliases, noise) against it, both in dB.
+    fn converted(hz: f64) -> (f64, f64) {
+        struct Tone(f64);
+        impl Frames for Tone {
+            fn frame(&self, i: usize) -> [f32; 2] {
+                self.frame_at(i as isize)
+            }
+            fn frame_at(&self, k: isize) -> [f32; 2] {
+                [(k as f64 * std::f64::consts::TAU * self.0 / 44_100.0).sin() as f32; 2]
+            }
+        }
+        let out: Vec<f64> =
+            (0..48_000).map(|n| f64::from(read_fine(&Tone(hz), 1000.0 + n as f64 * 44_100.0 / 48_000.0)[0])).collect();
+        let w = std::f64::consts::TAU * hz / 48_000.0;
+        let (mut s, mut c) = (0.0, 0.0);
+        for (n, y) in out.iter().enumerate() {
+            s += y * (w * n as f64).sin();
+            c += y * (w * n as f64).cos();
+        }
+        let (s, c) = (2.0 * s / out.len() as f64, 2.0 * c / out.len() as f64);
+        let rest: f64 = out
+            .iter()
+            .enumerate()
+            .map(|(n, y)| (y - s * (w * n as f64).sin() - c * (w * n as f64).cos()).powi(2))
+            .sum();
+        let level = (s * s + c * c).sqrt();
+        (20.0 * level.log10(), 10.0 * (rest / out.len() as f64 / (level * level / 2.0)).log10())
+    }
+
+    #[test]
+    fn a_track_at_44_1_khz_is_flat_to_20_khz_with_no_images_heard() {
+        let mut said = String::new();
+        let mut worst = (0.0f64, f64::MIN);
+        for hz in [1_000.0, 10_000.0, 16_000.0, 18_000.0, 19_000.0, 20_000.0] {
+            let (level, rest) = converted(hz);
+            said += &format!("{hz} Hz: {level:.3} dB, the rest {rest:.1} dB; ");
+            worst = (worst.0.min(level), worst.1.max(rest));
+        }
+        struct Flat(Vec<f32>);
+        impl Frames for Flat {
+            fn frame(&self, i: usize) -> [f32; 2] {
+                let v = self.0.get(i).copied().unwrap_or(0.0);
+                [v, -v]
+            }
+        }
+        let track = Flat((0..1 << 16).map(|i| (i % 7) as f32 * 0.1).collect());
+        let began = std::time::Instant::now();
+        let mut sum = 0.0;
+        for n in 0..1_000_000 {
+            sum += read_fine(&track, 100.0 + (n % 60_000) as f64 * 0.918_75)[0];
+        }
+        let ns = began.elapsed().as_nanos() as f64 / 1e6;
+        eprintln!("{said}worst level {:.3} dB, worst rest {:.1} dB, {ns:.1} ns a frame ({sum})", worst.0, worst.1);
+        assert!(worst.0 > -0.1, "{said}");
+        assert!(worst.1 < -100.0, "{said}");
     }
 
     #[test]
