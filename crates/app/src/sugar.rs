@@ -8,9 +8,14 @@ use sugar_engine::station::Scene;
 
 use crate::theme::{self, Line, Mark};
 
+pub(crate) mod panes;
+
 const INK: u32 = rgb(0x000000);
 /// Behind the library and its side lists.
 const BROWSER: u32 = rgb(0x101112);
+/// How much of what is behind the sidebar shows through it, out of 255: a little.
+const SIDEBAR_SEE: u32 = 26;
+const SIDEBAR: u32 = fade(BROWSER, 255 - SIDEBAR_SEE);
 const SURFACE: u32 = rgb(0x161618);
 const DEEP: u32 = rgb(0x0c0c0c);
 const EDGE: u32 = rgb(0x28282b);
@@ -311,22 +316,30 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
     let rest = h - y;
     match s.view {
         View::Dj => {
-            // The Classic phone layout: waveforms, decks around the mixer, the library below.
+            // The Classic phone layout: waveforms, decks around the mixer, the library below, the DJ's to share.
+            let total = panes::usable(rest);
             let tall_by = 1.0 + 0.2 * f32::from(s.wave_height);
-            let wh = (rest * 0.22 * tall_by).round().clamp(40.0, (160.0 * tall_by).max(56.0)).min(rest * 0.5);
-            waveforms(p, s, Rect::new(0.0, y, w, wh));
-            let y = y + wh + 4.0;
-            let lower = h - y;
+            let wh = (total * 0.22 * tall_by).round().clamp(40.0, (160.0 * tall_by).max(56.0)).min(total * 0.5);
+            let lower = total - wh;
             let dh = if tall {
                 if lower < 900.0 { lower } else { (lower * 0.75).min(1000.0) }
             } else {
                 crate::classic::height(lower * 0.62).max(150.0)
             }
             .min(lower);
-            crate::classic::dj(p, s, Rect::new(0.0, y, w, dh), tall);
-            if lower - dh > 60.0 {
-                under_decks(p, s, Rect::new(0.0, y + dh + 4.0, w, lower - dh - 4.0));
+            let least = [40.0, if tall { CLASSIC_LEAST.1 } else { CLASSIC_LEAST.0 }, LIBRARY_LEAST];
+            let shape = if tall { 2 } else { 1 };
+            let (bands, h) = bands(s, shape, Rect::new(0.0, y, w, rest), ([wh, dh, total - wh - dh], least));
+            if h[0] > 0.0 {
+                waveforms(p, s, bands[0]);
             }
+            if h[1] > 0.0 {
+                crate::classic::dj(p, s, bands[1], tall);
+            }
+            if h[2] > 0.0 {
+                under_decks(p, s, bands[2]);
+            }
+            dividers(p, s, shape, Rect::new(0.0, y, w, rest), h);
         }
         View::Wave => {
             let bar = (rest * 0.38).round().clamp(86.0, 115.0);
@@ -363,44 +376,91 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
 /// samplers bars, then the library with the side panel on its right.
 fn perform(p: &mut Painter, s: &mut State, r: Rect) {
     const STEPS: [f32; 10] = [99.0, 123.0, 144.0, 167.0, 189.0, 209.0, 229.0, 249.0, 271.0, 291.0];
-    let mut y = r.y;
-    let bottom = r.y + r.h;
-    if !s.lib_expanded {
-        if s.show_waves {
-            // Four decks' waves need the height for four.
-            let least = if s.four() { 4.0 * WAVE_LEAST } else { 0.0 };
-            let wh = STEPS[(s.wave_height + 1).clamp(0, 9) as usize].max(least).min(r.h * 0.25).round();
-            waveforms(p, s, Rect::new(r.x, y, r.w, wh));
-            y += wh;
-            p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
-            y += 1.0;
+    if s.lib_expanded {
+        return lower_band(p, s, r);
+    }
+    let total = panes::usable(r.h);
+    // Four decks' waves need the height for four.
+    let wave_least = if s.four() { 4.0 * WAVE_LEAST } else { WAVE_LEAST };
+    let wh = if s.show_waves {
+        STEPS[(s.wave_height + 1).clamp(0, 9) as usize].max(wave_least).min(r.h * 0.25).round()
+    } else {
+        0.0
+    };
+    let fx = if s.show_fx { FX_ROW + 1.0 } else { 0.0 };
+    let sm = if s.show_samplers { ROW + 1.0 } else { 0.0 };
+    // Four decks take two rows where the screen has them to give, and leave the library the rest.
+    let (rows, share) = if s.four() { (2.0, 0.74) } else { (1.0, 0.6) };
+    let room = total - wh;
+    let dh = ((rows * crate::sugardeck::HEIGHT).min(room * share).max(190.0) + fx + sm).min(room);
+    let least = [wave_least, crate::sugardeck::LEAST, LIBRARY_LEAST];
+    let (bands, h) = bands(s, 0, r, ([wh, dh, room - dh], least));
+    if h[0] > 0.0 {
+        waveforms(p, s, bands[0]);
+    }
+    if h[1] > 0.0 {
+        // The bars go first when the band is short, then the decks shrink.
+        let b = bands[1];
+        let fx = if b.h - fx >= crate::sugardeck::LEAST { fx } else { 0.0 };
+        let sm = if b.h - fx - sm >= crate::sugardeck::LEAST { sm } else { 0.0 };
+        let dh = b.h - fx - sm;
+        crate::sugardeck::row(p, s, Rect::new(b.x, b.y, b.w, dh));
+        let mut y = b.y + dh;
+        if fx > 0.0 {
+            p.rect(b.x, y, b.w, 1.0, 0.0, theme::SEPARATOR);
+            effects(p, s, Rect::new(b.x, y + 1.0, b.w, FX_ROW));
+            y += fx;
         }
-        // Four decks take two rows where the screen has them to give, and leave the library the rest.
-        let (rows, share) = if s.four() { (2.0, 0.74) } else { (1.0, 0.6) };
-        let dh = (rows * crate::sugardeck::HEIGHT).min((bottom - y) * share).max(190.0).min(bottom - y);
-        crate::sugardeck::row(p, s, Rect::new(r.x, y, r.w, dh));
-        y += dh;
-        if s.show_fx && bottom - y > FX_ROW + 60.0 {
-            p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
-            effects(p, s, Rect::new(r.x, y + 1.0, r.w, FX_ROW));
-            y += FX_ROW + 1.0;
-        }
-        if s.show_samplers && bottom - y > ROW + 60.0 {
-            p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
-            samplers(p, s, Rect::new(r.x, y + 1.0, r.w, ROW));
-            y += ROW + 1.0;
+        if sm > 0.0 {
+            p.rect(b.x, y, b.w, 1.0, 0.0, theme::SEPARATOR);
+            samplers(p, s, Rect::new(b.x, y + 1.0, b.w, ROW));
         }
     }
-    if bottom - y < 60.0 {
-        return;
+    if h[2] > 0.0 {
+        lower_band(p, s, bands[2]);
     }
-    p.rect(r.x, y, r.w, 1.0, 0.0, theme::SEPARATOR);
-    let lh = bottom - y - 1.0;
-    let side = if s.side_panel { (r.w * 0.24).clamp(260.0, 360.0) } else { 0.0 };
-    under_decks(p, s, Rect::new(r.x, y + 1.0, r.w - side, lh));
+    dividers(p, s, 0, r, h);
+}
+
+/// The library under the decks with the side panel on its right.
+fn lower_band(p: &mut Painter, s: &mut State, r: Rect) {
+    let side = if s.side_panel { (r.w * 0.24).clamp(260.0, 360.0).min(r.w * 0.5) } else { 0.0 };
+    under_decks(p, s, Rect::new(r.x, r.y, r.w - side, r.h));
     if side > 0.0 {
-        p.rect(r.x + r.w - side, y + 1.0, 1.0, lh, 0.0, theme::SEPARATOR);
-        side_panel(p, s, Rect::new(r.x + r.w - side + 1.0, y + 1.0, side - 1.0, lh));
+        p.rect(r.x + r.w - side, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
+        side_panel(p, s, Rect::new(r.x + r.w - side + 1.0, r.y, side - 1.0, r.h));
+    }
+}
+
+/// The least height the library is still of use in: its column heads and three rows.
+const LIBRARY_LEAST: f32 = 90.0;
+/// The least height of the Classic skin's decks, on its side and upright.
+const CLASSIC_LEAST: (f32, f32) = (150.0, 300.0);
+
+/// The DJ view's bands in `area` for view shape `shape`, from where they start out and their least heights, as the
+/// DJ has dragged them; the room is noted for the dividers' drag to work in.
+fn bands(s: &mut State, shape: usize, area: Rect, (default, least): ([f32; 3], [f32; 3])) -> ([Rect; 3], [f32; 3]) {
+    let total = panes::usable(area.h);
+    s.pane_rooms[shape] = panes::Room { total, default, least };
+    let h = s.pane_heights(shape);
+    (panes::tile(area, h).0, h)
+}
+
+/// The dividers between the bands: a quiet line with a grip, lit while held, answering a finger a little beyond.
+fn dividers(p: &mut Painter, s: &mut State, shape: usize, area: Rect, h: [f32; 3]) {
+    let (bands, strips) = panes::tile(area, h);
+    for (i, d) in strips.iter().enumerate() {
+        if d.h <= 0.0 {
+            continue;
+        }
+        let t = Target::Pane(shape as u8, i as u8);
+        let held = s.pressed(t);
+        p.rect(d.x, d.y, d.w, d.h, 0.0, INK);
+        let ink = if held { ACCENT } else { EDGE };
+        p.rect(d.x, d.y + (d.h * 0.5).floor(), d.w, 1.0, 0.0, ink);
+        let grip = if held { ACCENT } else { fade(TEXT, 0x50) };
+        p.rect(d.x + d.w * 0.5 - 22.0, d.y + d.h * 0.5 - 1.5, 44.0, 3.0, 1.5, grip);
+        hit(s, panes::grab(&bands, &strips, i), t);
     }
 }
 
@@ -1809,7 +1869,7 @@ fn rail_width(w: f32) -> f32 {
 /// services. Labelled where the window is wide, icons alone where it is not.
 fn rail(p: &mut Painter, s: &mut State, r: Rect) {
     use crate::state::Shelf;
-    p.rect(r.x, r.y, r.w, r.h, 0.0, BROWSER);
+    p.rect(r.x, r.y, r.w, r.h, 0.0, SIDEBAR);
     p.rect(r.x + r.w - 1.0, r.y, 1.0, r.h, 0.0, EDGE);
     let labelled = r.w > 100.0;
     let services = crate::hub::Service::ALL;
@@ -1866,7 +1926,7 @@ fn rail(p: &mut Painter, s: &mut State, r: Rect) {
 /// the history and the streaming services to it.
 pub(crate) fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
     use crate::state::Shelf;
-    p.rect(r.x, r.y, r.w, r.h, 0.0, BROWSER);
+    p.rect(r.x, r.y, r.w, r.h, 0.0, SIDEBAR);
     p.rect(r.x + r.w - 1.0, r.y, 1.0, r.h, 0.0, EDGE);
     let rh = 26.0;
     let bottom = r.y + r.h;
@@ -2556,26 +2616,35 @@ fn chips(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
 
 pub fn library(p: &mut Painter, s: &mut State, r: Rect) {
     let r = if r.h > 220.0 && !s.search_in_bar { library_head(p, s, r) } else { r };
-    let r = if r.w >= 640.0 {
-        let rw = rail_width(r.w);
-        if rw > 0.0 {
-            rail(p, s, Rect::new(r.x, r.y, rw, r.h));
-        }
-        let sw = if s.lists_hidden { 0.0 } else { ((r.w - rw) * 0.2).clamp(160.0, 260.0) };
-        if sw > 0.0 {
-            lists(p, s, Rect::new(r.x + rw, r.y, sw, r.h), rw > 0.0);
-        }
-        Rect::new(r.x + rw + sw, r.y, r.w - rw - sw, r.h)
-    } else {
-        r
-    };
-    table(p, s, r);
+    if r.w < 640.0 {
+        return table(p, s, r);
+    }
+    let rw = rail_width(r.w);
+    if rw > 0.0 {
+        rail(p, s, Rect::new(r.x, r.y, rw, r.h));
+    }
+    let most = ((r.w - rw) * panes::LISTS_SHARE).min(panes::LISTS_MOST);
+    let start = ((r.w - rw) * 0.2).clamp(160.0, 260.0);
+    s.lists_room = (most, start);
+    let sw = if s.lists_hidden { 0.0 } else { s.lists_width.unwrap_or(start).min(most) };
+    if sw > 0.0 {
+        lists(p, s, Rect::new(r.x + rw, r.y, sw, r.h), rw > 0.0);
+    }
+    let t = Rect::new(r.x + rw + sw, r.y, r.w - rw - sw, r.h);
+    table(p, s, t);
+    // The sidebar's edge, laid over the table's so a finger finds it; shut, a grip is left to pull it out by.
+    let held = s.pressed(Target::ListsEdge);
+    if held || sw == 0.0 {
+        let ink = if held { ACCENT } else { fade(TEXT, 0x50) };
+        p.rect(t.x, t.y + t.h * 0.5 - 22.0, 3.0, 44.0, 1.5, ink);
+    }
+    hit(s, Rect::new(t.x - 5.0, t.y, 12.0, t.h), Target::ListsEdge);
 }
 
 /// The column beside the rail: the lists, or the history, on two tabs over it.
 fn lists(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
     let head = 36.0;
-    p.rect(r.x, r.y, r.w, head, 0.0, BROWSER);
+    p.rect(r.x, r.y, r.w, head, 0.0, SIDEBAR);
     p.rect(r.x + r.w - 1.0, r.y, 1.0, head, 0.0, EDGE);
     let well = Rect::new(r.x + 8.0, r.y + 6.0, r.w - 17.0, head - 12.0);
     p.outlined(well.x, well.y, well.w, well.h, well.h * 0.5, theme::WELL, 1.0, theme::BORDER);

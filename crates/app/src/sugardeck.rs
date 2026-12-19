@@ -20,6 +20,11 @@ pub const MIXER: f32 = 236.0;
 pub const HEIGHT: f32 = 281.0;
 /// The least height a deck is drawn in when all four are shown.
 pub const SPREAD: f32 = 208.0;
+/// Under this height the decks and the mixer are a slim row: the title, the readouts and the transport, the
+/// crossfader alone between them; the unit every size is drawn from stops shrinking here.
+const FULL: f32 = 26.0 * 8.0;
+/// The least height the slim row is laid out in; under it the band shuts.
+pub const LEAST: f32 = 100.0;
 
 pub fn row(p: &mut Painter, s: &mut State, r: Rect) {
     let side = ((r.w - MIXER - 2.0) * 0.5).floor();
@@ -87,6 +92,9 @@ fn candy(p: &mut Painter, s: &mut State, b: Rect, (u, round): (f32, f32), (lit, 
 fn deck(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     let mirrored = d % 2 == 1;
     p.rect(r.x, r.y, r.w, r.h, 0.0, PANEL);
+    if r.h < FULL {
+        return slim(p, s, r, d);
+    }
     let u = (r.h / 26.0).clamp(8.0, 15.0);
     let dia = (r.h - 2.0 * u).min(r.w * if r.w > 700.0 { 0.36 } else { 0.27 });
     let px = if mirrored { r.x + r.w - u - dia } else { r.x + u };
@@ -135,6 +143,26 @@ fn deck(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     }
     pads(p, s, Rect::new(pane.x, y, pane.w, bottom - bh - gap - y), d, u);
     transport(p, s, Rect::new(pane.x, bottom - bh, pane.w, bh), d, u, false);
+}
+
+/// A deck in a short band: the title, the readouts if they fit, the transport at the foot.
+fn slim(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
+    let u = 8.0;
+    let pane = Rect::new(r.x + u, r.y + u, r.w - 2.0 * u, r.h - 2.0 * u);
+    if pane.w < 120.0 || pane.h <= 0.0 {
+        return;
+    }
+    let gap = (u * 0.7).round();
+    let head = (u * 3.1).round();
+    let th = (u * 2.9).round();
+    let bh = (u * 3.2).round().min(pane.h - head - gap).max(0.0);
+    title(p, s, Rect::new(pane.x, pane.y, pane.w, head), d, u);
+    if pane.h >= head + th + bh + 2.0 * gap {
+        readout(p, s, Rect::new(pane.x, pane.y + head + gap, pane.w, th), d, u);
+    }
+    if bh >= 16.0 {
+        transport(p, s, Rect::new(pane.x, pane.y + pane.h - bh, pane.w, bh), d, u, false);
+    }
 }
 
 /// The deck's letter on its colour, then the title over the artist.
@@ -542,6 +570,14 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect, pair: [usize; 2], xfader: bool
     p.rect(r.x, r.y, r.w, r.h, 0.0, PANEL);
     let size = (r.h / 14.0).clamp(14.0, 22.0) * 2.0;
     let xf = 24.0;
+    if r.h < FULL {
+        if xfader {
+            let x = Rect::new(r.x + 18.0, r.y + (r.h - xf) * 0.5, r.w - 36.0, xf);
+            let tint = if s.auto.is_some() { crate::theme::AUTOMIX } else { PINK };
+            fader(p, s, x, ((s.crossfader + 1.0) * 0.5, true, true), tint, Target::Crossfader);
+        }
+        return;
+    }
     let foot = if xfader { xf + 6.0 } else { 0.0 };
     let body = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0 - foot);
     // EQ and filter knobs down the outsides.
