@@ -14,18 +14,38 @@ const PANE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Float32x4, 5 => Float32x4
 ];
 
-/// A picture to draw into and to look at.
+/// A picture to draw into and to look at, and how much of it is in use, told to the shaders that read it.
 #[derive(Debug)]
 struct Sheet {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     seen: wgpu::BindGroup,
+    fit: wgpu::Buffer,
+    cap: (u32, u32),
 }
 
-/// The scene and its halved copies, for one size of window.
+impl Sheet {
+    /// Tells the shaders that the top left `used` of the picture is the part in use: the share of the picture it is,
+    /// and the last place within it to sample, so nothing beyond it bleeds in.
+    fn fit(&self, queue: &wgpu::Queue, used: (u32, u32)) {
+        let (cw, ch) = (self.cap.0.max(1) as f32, self.cap.1.max(1) as f32);
+        let (uw, uh) = (used.0.max(1) as f32, used.1.max(1) as f32);
+        queue.write_buffer(&self.fit, 0, bytemuck::cast_slice(&[uw / cw, uh / ch, (uw - 0.5) / cw, (uh - 0.5) / ch]));
+    }
+}
+
+/// How long a window's size has to rest before the pictures behind glass are made at exactly it: while a window is
+/// dragged to a new size, larger ones are used in part, as making them anew is a stall at each size.
+pub(crate) const RESIZE_REST: std::time::Duration = std::time::Duration::from_millis(300);
+/// The pictures made while the size moves are this many pixels larger, rounded up, so a growing window outgrows
+/// them only every so often.
+const RESIZE_SLACK: u32 = 256;
+
+/// The scene and its halved copies, for one size of window, in pictures that may be larger.
 #[derive(Debug)]
 struct Behind {
     size: (u32, u32),
+    cap: (u32, u32),
     scene: Sheet,
     /// The scene as it was when a clear pane came, for that pane to look at.
     clear: Sheet,
@@ -82,6 +102,10 @@ pub(crate) struct Glass {
     unused: Option<std::time::Instant>,
     /// Bind groups made since the renderer last counted them.
     pub(crate) bound: u32,
+    /// When the window's size last changed under the pictures.
+    moved: Option<std::time::Instant>,
+    /// How often the pictures behind glass were made.
+    pub(crate) rebuilt: u32,
 }
 
 /// How long the pictures behind glass are kept with no pane: making them again is four pictures the size of the
@@ -112,6 +136,16 @@ impl Glass {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                     count: None,
                 },
             ],
@@ -182,10 +216,12 @@ impl Glass {
             behind: None,
             unused: None,
             bound: 0,
+            moved: None,
+            rebuilt: 0,
         }
     }
 
-    fn sheet(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Sheet {
+    fn sheet(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32) -> Sheet {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
@@ -200,6 +236,12 @@ impl Glass {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
+        let fit = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         self.bound += 1;
         let seen = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -207,9 +249,12 @@ impl Glass {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: fit.as_entire_binding() },
             ],
         });
-        Sheet { texture, view, seen }
+        let sheet = Sheet { texture, view, seen, fit, cap: (width, height) };
+        sheet.fit(queue, (width, height));
+        sheet
     }
 
     /// Makes ready for a frame with panes: the pictures at the window's size, the panes sent to the GPU. A screen
@@ -223,11 +268,27 @@ impl Glass {
         on_screen: bool,
     ) -> Option<wgpu::TextureView> {
         self.unused = None;
-        if self.behind.as_ref().is_none_or(|b| b.size != size) {
-            let scene = self.sheet(device, size.0, size.1);
-            let halved = (1..=HALVES).map(|n| self.sheet(device, size.0 >> n, size.1 >> n)).collect();
-            let clear = self.sheet(device, size.0, size.1);
-            self.behind = Some(Behind { size, scene, clear, halved });
+        if self.behind.as_ref().is_some_and(|b| b.size != size) {
+            self.moved = Some(std::time::Instant::now());
+        }
+        let resting = self.moved.is_none_or(|at| at.elapsed() >= RESIZE_REST);
+        let outgrown = |b: &Behind| b.cap.0 < size.0 || b.cap.1 < size.1 || (resting && b.cap != size);
+        if self.behind.as_ref().is_none_or(outgrown) {
+            let up = |n: u32| if resting { n } else { n.next_multiple_of(RESIZE_SLACK) };
+            let cap = (up(size.0), up(size.1));
+            let scene = self.sheet(device, queue, cap.0, cap.1);
+            let halved = (1..=HALVES).map(|n| self.sheet(device, queue, cap.0 >> n, cap.1 >> n)).collect();
+            let clear = self.sheet(device, queue, cap.0, cap.1);
+            self.behind = Some(Behind { size: cap, cap, scene, clear, halved });
+            self.rebuilt += 1;
+        }
+        if let Some(b) = self.behind.as_mut().filter(|b| b.size != size) {
+            b.size = size;
+            b.scene.fit(queue, size);
+            b.clear.fit(queue, size);
+            for (n, h) in b.halved.iter().enumerate() {
+                h.fit(queue, (size.0 >> (n + 1), size.1 >> (n + 1)));
+            }
         }
         self.instances.send(device, queue, bytemuck::cast_slice(panes));
         if on_screen {
@@ -237,11 +298,11 @@ impl Glass {
     }
 
     /// A picture of `size` to draw the music's pictures into, kept from frame to frame.
-    pub(crate) fn small(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+    pub(crate) fn small(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> wgpu::TextureView {
         match &self.small {
             Some((had, sheet)) if *had == size => sheet.view.clone(),
             _ => {
-                let sheet = self.sheet(device, size.0, size.1);
+                let sheet = self.sheet(device, queue, size.0, size.1);
                 let view = sheet.view.clone();
                 self.small = Some((size, sheet));
                 view
@@ -262,6 +323,13 @@ impl Glass {
         pass.set_scissor_rect(0, 0, size.0, size.1);
     }
 
+    /// Keeps a pass over the scene to the part of its picture in use.
+    pub(crate) fn fit_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(b) = &self.behind {
+            pass.set_viewport(0.0, 0.0, b.size.0.max(1) as f32, b.size.1.max(1) as f32, 0.0, 1.0);
+        }
+    }
+
     /// Lets go of the small picture, when no frame draws into it.
     pub(crate) fn unshrink(&mut self) {
         self.small = None;
@@ -280,7 +348,7 @@ impl Glass {
         to: &wgpu::TextureView,
         with: &wgpu::RenderPipeline,
         of: &Sheet,
-        within: Option<[u32; 4]>,
+        (used, within): ((u32, u32), Option<[u32; 4]>),
         timed: Option<(&Timing, Kind)>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -296,6 +364,7 @@ impl Glass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        pass.set_viewport(0.0, 0.0, used.0.max(1) as f32, used.1.max(1) as f32, 0.0, 1.0);
         if let Some([x, y, w, h]) = within {
             if w == 0 || h == 0 {
                 return;
@@ -324,9 +393,10 @@ impl Glass {
             Self::copy_in(encoder, screen, b, seen);
         }
         if clear {
-            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, Some(seen), timed);
+            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, (b.size, Some(seen)), timed);
         }
-        let part = |n: usize| Some(halved(seen, n as u32 + 1, (b.size.0 >> (n + 1), b.size.1 >> (n + 1))));
+        let used = |n: usize| (b.size.0 >> (n + 1), b.size.1 >> (n + 1));
+        let part = |n: usize| (used(n), Some(halved(seen, n as u32 + 1, used(n))));
         let mut from = &b.scene;
         for (n, to) in b.halved.iter().enumerate() {
             Self::fill(encoder, &to.view, &self.down, from, part(n), timed);
@@ -367,7 +437,7 @@ impl Glass {
     /// Copies the finished scene to the screen.
     pub(crate) fn show(&self, encoder: &mut wgpu::CommandEncoder, screen: &wgpu::TextureView, timing: Option<&Timing>) {
         if let Some(b) = &self.behind {
-            Self::fill(encoder, screen, &self.copy, &b.scene, None, timing.map(|t| (t, Kind::Copy)));
+            Self::fill(encoder, screen, &self.copy, &b.scene, (b.size, None), timing.map(|t| (t, Kind::Copy)));
         }
     }
 }

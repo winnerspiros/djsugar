@@ -29,6 +29,8 @@ struct Out {
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
 @group(1) @binding(0) var behind: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
+// The share of the picture behind in use, and the farthest place in it to sample.
+@group(1) @binding(2) var<uniform> fit: vec4<f32>;
 
 // How far the shadow reaches past the pane, as a share of the curve's width.
 const REACH: f32 = 1.6;
@@ -104,7 +106,7 @@ fn glint(p: vec2<f32>, half: vec2<f32>, r: f32, light: vec2<f32>) -> f32 {
 }
 
 fn seen(px: vec2<f32>, view: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(behind, samp, clamp(px / view, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    return textureSampleLevel(behind, samp, min(clamp(px / view, vec2(0.0), vec2(1.0)) * fit.xy, fit.zw), 0.0).rgb;
 }
 
 @fragment

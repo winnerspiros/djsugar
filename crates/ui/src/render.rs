@@ -616,7 +616,7 @@ impl<'w> Renderer<'w> {
             return None;
         };
         let (w, h) = self.size();
-        let small = self.glass.small(&self.device, (w.div_ceil(self.shrink), h.div_ceil(self.shrink)));
+        let small = self.glass.small(&self.device, &self.queue, (w.div_ceil(self.shrink), h.div_ceil(self.shrink)));
         let mut pass = open(encoder, &small, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), self.timing.as_ref());
         self.work.passes += 1;
         pass.set_bind_group(0, &self.bind_group, &[]);
@@ -691,6 +691,9 @@ impl<'w> Renderer<'w> {
         let onto = scene.as_ref().unwrap_or(view);
         let timing = self.timing.as_ref();
         let mut pass = open(encoder, onto, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), timing);
+        if scene.is_some() {
+            self.glass.fit_pass(&mut pass);
+        }
         self.work.passes += 1;
         pass.set_bind_group(0, &self.bind_group, &[]);
         for (n, [q, p, g]) in painter.spans().enumerate() {
@@ -699,6 +702,7 @@ impl<'w> Renderer<'w> {
                 let under = &painter.panes()[panes.start as usize..panes.end as usize];
                 self.glass.blur(encoder, under, clear, timing, self.seen.then_some(screen));
                 pass = open(encoder, onto, wgpu::LoadOp::Load, timing);
+                self.glass.fit_pass(&mut pass);
                 self.work.passes += 1;
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 self.glass.draw(&mut pass, panes, clear);
@@ -1072,6 +1076,45 @@ mod tests {
         assert!(most <= held[4] + 8, "allocations after 5 sizes {}, after 200 up to {most}", held[4]);
         r.resize(0, 0);
         assert_ne!(r.size(), (0, 0), "a size of nothing keeps the last target, drawn on by no one");
+    }
+
+    /// A window dragged through sixty sizes: the pictures behind glass are made a few times, not sixty, each frame is
+    /// at its size, and once the size rests they are made at exactly it and draw the very same frame.
+    #[test]
+    fn a_live_resize_makes_the_glass_pictures_a_few_times() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(320, 240) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut draw = |r: &mut Renderer<'_>, (w, h): (u32, u32)| {
+            r.resize(w, h);
+            p.begin(1.0);
+            p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xff10_2030);
+            p.rect(w as f32 - 60.0, h as f32 - 50.0, 50.0, 40.0, 8.0, 0xffe0_8040);
+            p.glass(w as f32 - 90.0, h as f32 - 70.0, 90.0, 70.0, 6.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+            r.render(&mut p, 0);
+        };
+        draw(&mut r, (320, 240));
+        let first = r.glass.rebuilt;
+        let mut size = (320, 240);
+        for n in 1..=60u32 {
+            size = if n % 7 == 0 { (size.0 - 9, size.1 - 4) } else { (size.0 + 6, size.1 + 3) };
+            draw(&mut r, size);
+            assert_eq!(r.size(), size);
+        }
+        let during = r.glass.rebuilt - first;
+        let moving = pixels(&r);
+        std::thread::sleep(crate::glass::RESIZE_REST);
+        draw(&mut r, size);
+        let rested = pixels(&r);
+        eprintln!(
+            "glass pictures made {during} times over 60 sizes, then {} once rested",
+            r.glass.rebuilt - first - during
+        );
+        assert!(during <= 4, "made {during} times over 60 sizes");
+        assert_eq!(r.glass.rebuilt, first + during + 1, "made at exactly the size once it rests");
+        assert_eq!(r.size(), size);
+        let most = moving.iter().zip(&rested).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(moving.len() == rested.len() && most <= 2, "drawn on larger pictures it differs by up to {most}");
     }
 
     #[test]
