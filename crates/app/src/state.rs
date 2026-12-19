@@ -79,6 +79,12 @@ const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
 const JOG_STILL: f64 = 0.04;
+/// The waveforms' zoom as kept on disk, within its ends; anything unreadable is the default.
+fn zoom_read(text: &str) -> f32 {
+    let z = text.trim().parse::<f32>().ok().filter(|z| z.is_finite());
+    z.map_or(0.0, |z| z.clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS))
+}
+
 /// How long after the last wheel step a wheel stays with what it began on, so it never drifts onto a deck.
 const WHEEL_LATCH: f64 = 0.35;
 /// How much a wheel notch on a playing deck's waveform pulls its tempo, as a hand on a platter's rim does.
@@ -1488,6 +1494,8 @@ pub struct State {
     pub name_buf: String,
     /// The large waveforms' zoom, in doublings closer; 0 is the default.
     pub wave_zoom: f32,
+    /// The zoom as last written to disk.
+    zoom_kept: f32,
     /// The modifiers held as the last wheel step came, and whether it came in pixels from a trackpad.
     pub wheel_mods: Mods,
     pub wheel_pixels: bool,
@@ -1727,6 +1735,7 @@ impl State {
         let desk = control.as_ref().map(Control::desk);
         let fresh = control.is_some();
         let sounds = crate::store::sounds();
+        let zoom_kept = crate::store::load_wave_zoom().map_or(0.0, |z| zoom_read(&z));
         let mut s = Self {
             desk,
             control,
@@ -1824,7 +1833,8 @@ impl State {
             lib_expanded: false,
             lib_hub: false,
             hub_pick: None,
-            wave_zoom: 0.0,
+            wave_zoom: zoom_kept,
+            zoom_kept,
             wheel_mods: Mods::default(),
             wheel_pixels: false,
             wheel_last: None,
@@ -2182,6 +2192,7 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
+        self.keep_zoom();
         laps.lap("the editor");
         self.calibrate_tick();
         self.carry_past_ends();
@@ -7222,6 +7233,16 @@ impl State {
         DETAIL_FRAMES as f64 * 0.5 * f64::from(speed * 2f32.powf(-self.wave_zoom))
     }
 
+    /// Writes the waveforms' zoom to disk once the wheel that changed it has come to rest, so the next run opens
+    /// on it and a turning wheel writes once.
+    fn keep_zoom(&mut self) {
+        let turning = self.wheel_last.is_some_and(|(_, _, at)| at.elapsed().as_secs_f64() < WHEEL_LATCH);
+        if self.wave_zoom != self.zoom_kept && !turning {
+            self.zoom_kept = self.wave_zoom;
+            crate::store::save_wave_zoom(&format!("{:.3}", self.wave_zoom));
+        }
+    }
+
     /// A wheel on a waveform: with Ctrl it zooms; on a playing deck it pulls the tempo for a moment, as a hand on
     /// a platter's rim; on a stopped one, or with Shift, it moves the song. Down or left goes on in the song.
     fn wave_wheel(&mut self, t: Target, dy: f32) {
@@ -9799,6 +9820,22 @@ mod tests {
             s.wheel(400.0, 350.0, -44.0);
         }
         assert_eq!(s.wave_zoom, -super::WAVE_ZOOM_ENDS, "within its ends");
+    }
+
+    #[test]
+    fn the_zoom_is_kept_once_the_wheel_rests_and_read_back_within_its_ends() {
+        let mut s = waving(true);
+        s.wheel_mods = super::Mods { ctrl: true, ..Default::default() };
+        s.wheel(400.0, 350.0, 44.0);
+        s.keep_zoom();
+        assert_eq!(s.zoom_kept, 0.0, "a turning wheel writes nothing");
+        s.wheel_last = None;
+        s.keep_zoom();
+        assert_eq!(s.zoom_kept, super::WHEEL_ZOOM);
+        assert_eq!(super::zoom_read(&format!("{:.3}", s.wave_zoom)), super::WHEEL_ZOOM);
+        assert_eq!(super::zoom_read("9"), super::WAVE_ZOOM_ENDS);
+        assert_eq!(super::zoom_read("junk"), 0.0);
+        assert_eq!(super::zoom_read("nan"), 0.0);
     }
 
     #[test]
