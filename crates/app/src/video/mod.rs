@@ -2,6 +2,7 @@
 //! a small picture first to start at once, a sharper one after, decoded by the device's video hardware where it
 //! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
 
+mod bands;
 mod planes;
 pub mod stream;
 pub mod sync;
@@ -180,7 +181,7 @@ impl Videos {
     /// Stops decoding and deletes every video fetched, as when they are turned off.
     pub fn clear(&mut self) {
         for d in &mut self.decoders {
-            d.open(None);
+            d.open(None, "");
         }
         self.shown = [None, None];
         self.leaving = None;
@@ -279,7 +280,7 @@ impl Videos {
         }
         // Faded out, the old video stops.
         if self.blend() >= 1.0 && self.shown[1 - self.front].is_some() {
-            self.decoders[1 - self.front].open(None);
+            self.decoders[1 - self.front].open(None, "");
             self.shown[1 - self.front] = None;
             painter.videos[1 - self.front] = None;
             self.leaving = None;
@@ -382,7 +383,7 @@ impl Videos {
             crate::log::note(&format!("video for {key}: sharper picture, {lines} lines, before the first was seen"));
             for n in 0..2 {
                 if self.shown[n].as_deref() == Some(key) {
-                    self.decoders[n].open(Some(file.clone()));
+                    self.decoders[n].open(Some(file.clone()), key);
                 }
             }
             return;
@@ -392,7 +393,7 @@ impl Videos {
         ));
         let back = 1 - front;
         self.leaving = was;
-        self.decoders[back].open(Some(file));
+        self.decoders[back].open(Some(file), key);
         self.shown[back] = Some(key.to_owned());
         painter.videos[back] = None;
         self.front = back;
@@ -545,7 +546,7 @@ impl Videos {
                 self.front = 1 - self.front;
                 self.framed[self.front] = false;
                 self.opened[self.front] = Instant::now();
-                self.decoders[self.front].open(Some(file));
+                self.decoders[self.front].open(Some(file), &now.key);
                 self.shown[self.front] = Some(now.key.clone());
                 self.pace[self.front] = (0.0, Instant::now(), 1.0);
                 painter.videos[self.front] = None;
@@ -553,7 +554,7 @@ impl Videos {
             }
             None if self.shown.iter().any(Option::is_some) => {
                 for d in &mut self.decoders {
-                    d.open(None);
+                    d.open(None, "");
                 }
                 self.shown = [None, None];
                 self.leaving = None;
@@ -613,6 +614,8 @@ fn beside(song: &Path) -> Option<PathBuf> {
 #[derive(Default)]
 struct Shared {
     file: Option<PathBuf>,
+    /// The song the file is the video of, under which its black bands are kept.
+    key: String,
     /// Bumped with each new file, so the thread drops the one it has.
     round: u64,
     /// Where in the video the song was when last told, when that was, whether it moves, and how fast.
@@ -853,9 +856,10 @@ impl Decoder {
         Self { link }
     }
 
-    pub fn open(&mut self, file: Option<PathBuf>) {
+    pub fn open(&mut self, file: Option<PathBuf>, key: &str) {
         let mut s = lock(&self.link);
         s.file = file;
+        key.clone_into(&mut s.key);
         s.round += 1;
         s.frame = None;
         drop(s);
@@ -898,7 +902,7 @@ impl Decoder {
 /// Waits for a file, decodes it, and starts over with each new one.
 fn run(link: &Link) {
     loop {
-        let (file, round) = {
+        let (file, key, round) = {
             let mut s = lock(link);
             while !s.quit && s.file.is_none() {
                 s = link.1.wait(s).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -906,9 +910,9 @@ fn run(link: &Link) {
             if s.quit {
                 return;
             }
-            (s.file.clone().unwrap_or_default(), s.round)
+            (s.file.clone().unwrap_or_default(), s.key.clone(), s.round)
         };
-        if let Err(why) = play(link, &file, round) {
+        if let Err(why) = play(link, &file, &key, round) {
             // Given another meanwhile, the last one's end is no news.
             if lock(link).round == round {
                 crate::log::note(&format!("video {}: {why}", file.display()));
@@ -971,6 +975,7 @@ mod desk {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use super::bands::Trim;
     use super::planes::Layout;
     use super::{CATCH, JUMP, LATE, Link, hand, lock, wait_for, wanted};
 
@@ -1013,7 +1018,8 @@ mod desk {
         probe(file)?.3
     }
 
-    pub fn play(link: &Link, file: &Path, round: u64) -> Result<(), String> {
+    pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
+        let mut trim = Trim::new(&file.display().to_string(), key);
         let (w, h, fps, _) = probe(file).ok_or("not a video FFprobe reads")?;
         let (w, h) = (w & !1, h & !1);
         if w < 2 || h < 2 {
@@ -1030,6 +1036,7 @@ mod desk {
                 return Ok(());
             }
             let start = target.max(0.0);
+            trim.sought();
             let mut child = Command::new("ffmpeg")
                 .args(["-v", "error", "-hwaccel", "auto", "-ss", &format!("{start:.3}"), "-i"])
                 .arg(file)
@@ -1067,7 +1074,7 @@ mod desk {
                     break;
                 }
                 last = pts;
-                hand(link, |f| layout.fill(&raw, f))?;
+                hand(link, |f| trim.laid(layout, &raw, false).fill(&raw, f))?;
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -1089,6 +1096,7 @@ mod droid {
     };
     use ndk::media::media_format::MediaFormat;
 
+    use super::bands::Trim;
     use super::planes::Layout;
     use super::stream::Reader;
     use super::ts::Reel;
@@ -1300,10 +1308,11 @@ mod droid {
     const BLIND_SECS: f64 = 6.0;
 
     /// Plays `file`, falling back on the video's other pictures, best first, while one gives no picture.
-    pub fn play(link: &Link, file: &Path, round: u64) -> Result<(), String> {
+    pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
         let mut tried = 1;
+        let mut trim = Trim::new(&file.display().to_string(), key);
         loop {
-            let why = match play_one(link, file, round) {
+            let why = match play_one(link, file, round, &mut trim) {
                 Err(why) if why.starts_with(NO_PICTURE) => why,
                 done => return done,
             };
@@ -1321,7 +1330,7 @@ mod droid {
         }
     }
 
-    fn play_one(link: &Link, file: &Path, round: u64) -> Result<(), String> {
+    fn play_one(link: &Link, file: &Path, round: u64, trim: &mut Trim) -> Result<(), String> {
         let (mut x, format, mime) = Samples::open(file, wanted(link, round).1)?;
         let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
         let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
@@ -1337,6 +1346,7 @@ mod droid {
         let begun = std::time::Instant::now();
         let mut told = false;
         let mut laid: Option<Layout> = None;
+        let mut full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
         let name = file.display().to_string();
         let mut resting: Option<Instant> = None;
         let mut lap = Lap::new(n.lap());
@@ -1378,6 +1388,7 @@ mod droid {
             // Far from the deck, behind or ahead: back to the key frame before it, and on from there.
             if chase.seek(target, begun.elapsed().as_secs_f64()) {
                 x.seek(target);
+                trim.sought();
                 if n.queued > 0 {
                     codec.flush().map_err(|e| e.to_string())?;
                 }
@@ -1425,7 +1436,7 @@ mod droid {
                             laid = Some(l);
                             crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                         }
-                        hand(link, |f| l.fill(raw, f))
+                        hand(link, |f| trim.laid(l, raw, full).fill(raw, f))
                     }) {
                         Ok(missed) => {
                             n.untaken += u32::from(missed);
@@ -1451,6 +1462,7 @@ mod droid {
                     }
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                    full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
                     crate::log::note(&format!("video {name}: decoder output now {}", codec.output_format()));
                 }
                 Ok(_) => {}
@@ -1472,6 +1484,8 @@ mod droid {
     /// of their own, or sample by sample in one.
     const APART: [i32; 2] = [19, 20];
     const JOINED: [i32; 2] = [21, 39];
+    /// The decoder's word for frames whose black is 0, not 16.
+    const FULL_RANGE: i32 = 1;
 
     /// Where the pixels lie in a decoded frame: as told with the frame itself, else made out from what the
     /// decoder says of all its frames, cut to the picture in them.
