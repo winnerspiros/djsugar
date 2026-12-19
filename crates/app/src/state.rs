@@ -4102,7 +4102,7 @@ impl State {
     }
 
     /// Closes the list open on the player's Lists page, back to all of them and the library whole.
-    fn close_listen_list(&mut self) {
+    pub(crate) fn close_listen_list(&mut self) {
         self.listen_list = false;
         self.shelf = Shelf::Tracks;
         let q = std::mem::take(&mut self.query);
@@ -6076,8 +6076,7 @@ impl State {
         self.search_focus =
             results || matches!(target, Some(Target::SearchFocus | Target::SearchClear | Target::ListSearch));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
-        self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe))
-            || target == Some(Target::ListenTab(LISTEN_SEARCH)) && self.listen_tab == LISTEN_SEARCH;
+        self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe));
         self.keys_asked |=
             self.search_focus || self.hub.focus || self.listen.typing || target == Some(Target::NameField);
         // A field touched again puts its caret under the finger, twice quickly chooses all; newly touched, its
@@ -6370,6 +6369,10 @@ impl State {
             }
             Target::MixNow => self.mix_now(),
             Target::MixSkip => self.mix_skip(),
+            // The tab of the page shown, pressed again, takes that page to its top or looks again.
+            Target::ListenTab(n) if n == self.listen_tab && self.view == View::Lib && !self.listen.open => {
+                self.tab_again(std::time::Instant::now());
+            }
             Target::ListenTab(n) => {
                 // The library is all of it; a list left open on the Lists page closes as it is touched again.
                 if (n == LISTEN_LIBRARY || n == LISTEN_LISTS && self.listen_tab == LISTEN_LISTS) && self.listen_list {
@@ -9755,7 +9758,7 @@ impl State {
 
     /// Reads the plays again, as another copy of the app may have added to them; Home also asks again for the
     /// songs picked for the listener.
-    fn listen_refresh(&mut self, page: usize) {
+    pub(crate) fn listen_refresh(&mut self, page: usize) {
         self.plays.reload();
         self.history_from_plays();
         if page == crate::listen::SCROLL_HOME {

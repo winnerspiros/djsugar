@@ -196,6 +196,9 @@ pub struct Player {
     pub pinch: Option<pinch::Pinch>,
     /// Where the music video shows this frame, on the page or over the window; none while it does not.
     pub film_spot: Option<Rect>,
+    /// The tab of the bar of pages last pressed while it was shown, and when: a second press soon after is
+    /// the quicker one that also looks again.
+    tab_tap: Option<(u8, Instant)>,
 }
 
 impl Default for Player {
@@ -257,6 +260,7 @@ impl Default for Player {
             film_from: (Rect::default(), 0.0),
             pinch: None,
             film_spot: None,
+            tab_tap: None,
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
@@ -1218,6 +1222,55 @@ pub fn shown(s: &State) -> bool {
     s.view == View::Lib && !s.mini
 }
 
+/// How soon a second press of the tab shown counts as pressed twice.
+const TWICE: std::time::Duration = std::time::Duration::from_millis(300);
+
+impl State {
+    /// The list of the page shown in the player, the one its tab in the bar of pages takes to the top.
+    pub(crate) fn shown_list(&self) -> usize {
+        if self.listen.online.page().is_some() {
+            return SCROLL_ARTIST;
+        }
+        match self.listen_tab {
+            LISTEN_SEARCH => SCROLL_SEARCH,
+            LISTEN_LISTS if self.history_page() => SCROLL_HISTORY,
+            LISTEN_LISTS if self.listen_list => SCROLL_LIBRARY,
+            LISTEN_LISTS => SCROLL_LISTS,
+            LISTEN_LIBRARY => SCROLL_LIBRARY,
+            _ => SCROLL_HOME,
+        }
+    }
+
+    /// The tab of the page shown pressed again at `now`. Once: the page glides to its top, or at its top a list
+    /// opened in it goes back to the tab's own page. Twice quickly: a quicker glide, and the page looks again.
+    /// The first press acts at once; a second only adds to it.
+    pub(crate) fn tab_again(&mut self, now: Instant) {
+        let tab = self.listen_tab;
+        let twice = self.listen.tab_tap.is_some_and(|(n, t)| n == tab && now.saturating_duration_since(t) < TWICE);
+        self.listen.tab_tap = if twice { None } else { Some((tab, now)) };
+        let n = self.shown_list();
+        // The library's place at rest is its own; the glide takes it from there.
+        if n == SCROLL_LIBRARY && !self.listen.scroll[n].busy() {
+            self.listen.scroll[n].at = self.scroll;
+        }
+        let l = &mut self.listen.scroll[n];
+        let top = l.at_top();
+        if twice {
+            if !top {
+                l.glide_up(0.15);
+            }
+            self.listen_refresh(n);
+        } else if !top {
+            l.glide_up(0.3);
+        } else if !self.listen.online.pages.is_empty() {
+            self.listen.online.pages.clear();
+            self.listen.scroll[SCROLL_ARTIST] = Scroll::default();
+        } else if tab == LISTEN_LISTS && self.listen_list {
+            self.close_listen_list();
+        }
+    }
+}
+
 /// Pulled down past the top: a ring that fills as it is pulled and turns once it is far enough; after a look
 /// again it says so as it fades.
 pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) {
@@ -1242,6 +1295,123 @@ pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn player() -> State {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s
+    }
+
+    /// Steps list `n` by `secs` in frames of a 120 Hz screen.
+    fn run(s: &mut State, n: usize, secs: f32) {
+        for _ in 0..(secs * 120.0).round() as usize {
+            s.listen.scroll[n].step(1.0 / 120.0);
+        }
+    }
+
+    fn down(s: &mut State, n: usize) {
+        s.listen.scroll[n].max = 9000.0;
+        s.listen.scroll[n].at = 2400.0;
+    }
+
+    #[test]
+    fn the_tab_shown_pressed_once_glides_its_page_to_the_top_and_does_not_look_again() {
+        for (tab, n) in [(LISTEN_HOME, SCROLL_HOME), (LISTEN_SEARCH, SCROLL_SEARCH), (LISTEN_LISTS, SCROLL_LISTS)] {
+            let mut s = player();
+            s.listen_tab = tab;
+            down(&mut s, n);
+            let t = Instant::now();
+            s.tab_again(t);
+            run(&mut s, n, 0.15);
+            let half = s.listen.scroll[n].at;
+            assert!(half > 0.0 && half < 1200.0, "tab {tab}: eased, past half way at half time: {half}");
+            run(&mut s, n, 0.2);
+            assert!(s.listen.scroll[n].at_top() && !s.listen.scroll[n].moving(), "tab {tab}: at rest on top");
+            assert!(s.refreshed.is_none(), "tab {tab}: one press does not look again");
+            // At the top, one more press later on does nothing.
+            s.tab_again(t + Duration::from_secs(2));
+            assert!(s.refreshed.is_none() && s.listen.scroll[n].at_top(), "tab {tab}");
+            assert!(!s.listen.typing, "tab {tab}: no keyboard");
+        }
+    }
+
+    #[test]
+    fn the_tab_shown_pressed_twice_glides_quicker_and_looks_again() {
+        for (tab, n) in [(LISTEN_HOME, SCROLL_HOME), (LISTEN_SEARCH, SCROLL_SEARCH), (LISTEN_LISTS, SCROLL_LISTS)] {
+            let mut s = player();
+            s.listen_tab = tab;
+            down(&mut s, n);
+            let t = Instant::now();
+            s.tab_again(t);
+            run(&mut s, n, 0.05);
+            s.tab_again(t + Duration::from_millis(50));
+            assert!(s.refreshed.is_some(), "tab {tab}: twice looks again at once");
+            run(&mut s, n, 0.16);
+            assert!(s.listen.scroll[n].at_top(), "tab {tab}: the quicker glide is over in about 150 ms");
+            // Twice at the top only looks again.
+            s.refreshed = None;
+            s.tab_again(t + Duration::from_secs(3));
+            s.tab_again(t + Duration::from_millis(3200));
+            assert!(s.refreshed.is_some() && s.listen.scroll[n].at_top(), "tab {tab}");
+            // Two presses farther apart than that are each a first.
+            s.refreshed = None;
+            s.tab_again(t + Duration::from_secs(5));
+            s.tab_again(t + Duration::from_secs(6));
+            assert!(s.refreshed.is_none(), "tab {tab}");
+        }
+    }
+
+    #[test]
+    fn the_library_glides_from_its_own_place_to_the_top() {
+        let mut s = player();
+        s.listen_tab = LISTEN_LIBRARY;
+        s.listen.scroll[SCROLL_LIBRARY].max = 9000.0;
+        s.scroll = 1800.0;
+        s.tab_again(Instant::now());
+        assert!(s.listen.scroll[SCROLL_LIBRARY].busy(), "the glide has the list, not its place at rest");
+        assert_eq!(s.listen.scroll[SCROLL_LIBRARY].at, 1800.0);
+        let mut frames = 0;
+        while s.listen.scroll[SCROLL_LIBRARY].at > 0.0 {
+            run(&mut s, SCROLL_LIBRARY, 1.0 / 120.0);
+            frames += 1;
+        }
+        assert!((34..=38).contains(&frames), "about 300 ms: {frames} frames");
+        assert!(s.listen.scroll[SCROLL_LIBRARY].moving(), "one frame more, for the page to take the top");
+        run(&mut s, SCROLL_LIBRARY, 1.0 / 120.0);
+        assert!(!s.listen.scroll[SCROLL_LIBRARY].moving(), "then at rest, costing nothing");
+    }
+
+    #[test]
+    fn a_list_opened_in_a_tab_goes_to_its_top_first_and_then_back() {
+        let mut s = player();
+        s.listen_tab = LISTEN_LISTS;
+        s.listen_list = true;
+        s.shelf = crate::state::Shelf::Recordings;
+        assert_eq!(s.shown_list(), SCROLL_LIBRARY);
+        s.listen.scroll[SCROLL_LIBRARY].max = 9000.0;
+        s.scroll = 900.0;
+        let t = Instant::now();
+        s.tab_again(t);
+        run(&mut s, SCROLL_LIBRARY, 0.4);
+        assert!(s.listen_list, "its own top first");
+        s.scroll = 0.0;
+        s.tab_again(t + Duration::from_secs(1));
+        assert!(!s.listen_list, "at its top, back to the Lists page");
+        // An account's list opened over a page: the same.
+        let mut s = player();
+        s.listen_tab = LISTEN_HOME;
+        s.listen.online.pages.push(online::Page::default());
+        assert_eq!(s.shown_list(), SCROLL_ARTIST);
+        down(&mut s, SCROLL_ARTIST);
+        s.tab_again(t);
+        run(&mut s, SCROLL_ARTIST, 0.4);
+        assert!(s.listen.online.page().is_some(), "its own top first");
+        s.tab_again(t + Duration::from_secs(1));
+        assert!(s.listen.online.page().is_none(), "at its top, back to Home");
+    }
+
     #[test]
     fn a_held_song_lands_on_the_row_under_the_finger() {
         let p = super::Player { queued_top: 100.0, ..Default::default() };
@@ -1250,8 +1420,6 @@ mod tests {
         // Above the first or past the last, it goes first or last.
         assert_eq!((p.held_slot(0.0, 3), p.held_slot(5000.0, 3)), (0, 2));
     }
-
-    use super::*;
 
     #[test]
     fn one_song_uploaded_twice_is_told_apart_from_another() {
