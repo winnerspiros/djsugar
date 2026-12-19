@@ -1454,6 +1454,12 @@ impl Prepare {
             if warn > 0 { format!(", {warn} warnings") } else { String::new() }
         );
         f.text(p, if warn > 0 { Style { colour: AMBER, ..SOFT } } else { SOFT }, &words);
+        // A tap on the title renames the mix, one on the line under it types its notes; each 24 points high.
+        let wide = f.right - f.left;
+        hit(s, Rect::new(f.left, f.y - 21.0, wide, 24.0), Target::Prepare(t(Mx::Rename)));
+        let note = self.mix.mix().map(|m| m.notes.clone()).filter(|n| !n.is_empty());
+        f.text(p, SOFT, note.as_deref().unwrap_or("Add a note"));
+        hit(s, Rect::new(f.left, f.y - 21.0 + 3.0, wide, 24.0), Target::Prepare(t(Mx::Notes)));
         if let Some((job, ..)) = &self.mix.preview {
             f.text(p, SOFT, &format!("Rendering the preview: {:.0} %", job.progress() * 100.0));
         }
@@ -1901,8 +1907,6 @@ impl Prepare {
         }
         f.line();
         f.chip(p, s, "RENAME", false, Mx::Rename);
-        let note = if m.notes.is_empty() { "ADD A NOTE".to_string() } else { m.notes.to_uppercase() };
-        f.chip(p, s, &note, false, Mx::Notes);
         f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
         f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
         f.chip(p, s, "DELETE MIX", false, Mx::Delete);
