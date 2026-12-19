@@ -1232,8 +1232,7 @@ impl Hub {
     }
 
     fn video_fetch(c: Arc<Clients>) -> crate::video::Fetch {
-        // Of what a search finds, the likeliest this many are looked at for one that moves.
-        const LOOKED: usize = 6;
+        use crate::video::hunt::{self, Net};
         Arc::new(move |ask: &crate::video::Ask| {
             let shown = || c.videos.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let known = |id: &str| shown().get(id).cloned();
@@ -1245,120 +1244,59 @@ impl Hub {
                 }
             };
             let own = ask.id.as_deref().unwrap_or("");
-            let named = format!("{} {}", ask.artist, ask.title);
             // Asked behind the songs' own asks: a song's sound never waits for a video.
             let yt = c.youtube.behind();
-            // Whether a video moves, by its three small frames; an error where they could not be had or read.
-            let moves = |id: &str| -> std::result::Result<bool, String> {
-                if let Some(&m) = c.moving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id) {
-                    let what = if m { "moves" } else { "a still" };
-                    crate::log::note(&format!("video {id}: {what}, as its frames showed earlier this session"));
-                    return Ok(m);
-                }
-                let at = std::time::Instant::now();
-                let files = sugar_net::youtube::frames(id).map_err(|e| e.to_string())?;
-                let greys: Option<Vec<Vec<f32>>> = files.iter().map(|f| crate::pick::grey(f)).collect();
-                let change = greys.and_then(|g| crate::pick::change(&g)).ok_or("its frames could not be read")?;
-                let m = change >= crate::pick::STILL;
-                crate::log::note(&format!(
-                    "video {id}: {} by its three frames, which differ by {change:.1} at most (under {:.1} is a \
-                     still), in {} ms",
-                    if m { "moves" } else { "a still" },
-                    crate::pick::STILL,
-                    at.elapsed().as_millis()
-                ));
-                c.moving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_owned(), m);
-                Ok(m)
-            };
-            // The song's music video among what a search gives, the likeliest that moves, and whether that is
-            // sure; an error when the search did not answer, to be asked again.
-            let find = || -> std::result::Result<(Option<String>, bool), ()> {
-                let words = format!("{} official music video", named.trim());
-                let at = std::time::Instant::now();
-                let hits = match yt.search(&words, None) {
-                    Ok(page) => page.hits,
-                    Err(e) => {
-                        crate::log::note(&format!("video search \"{words}\": {e}"));
-                        return Err(());
-                    }
-                };
-                let length = hits.iter().find(|h| h.id == own).map_or(0, |h| h.seconds);
-                let secs = if ask.secs > 0 { ask.secs } else { length };
-                let track =
-                    Hit { title: ask.title.clone(), artist: ask.artist.clone(), seconds: secs, ..Hit::default() };
-                let mut likely = crate::pick::videos(&hits, &track, own);
-                // A song with no video of its own to fall back on tries the first found: its sound decides.
-                if likely.is_empty() && own.is_empty() {
-                    likely.extend(hits.first());
-                }
-                let (mut stills, mut untested, mut found) = (0, None, None);
-                for h in likely.iter().take(LOOKED) {
-                    match moves(&h.id) {
-                        Ok(true) => {
-                            found = Some(*h);
-                            break;
-                        }
-                        Ok(false) => stills += 1,
-                        Err(e) => {
-                            crate::log::note(&format!("video {}: whether it moves is not known: {e}", h.id));
-                            untested = untested.or(Some(*h));
-                        }
-                    }
-                }
-                let sure = found.is_some() || untested.is_none();
-                let ms = at.elapsed().as_millis();
-                let looked = likely.len().min(LOOKED);
-                match found.or(untested) {
-                    Some(h) => crate::log::note(&format!(
-                        "video search \"{words}\": {} \"{}\" by \"{}\", {} s, of {} found, {looked} looked at, \
-                         {stills} stills passed over, in {ms} ms{}",
-                        h.id,
-                        h.title,
-                        h.artist,
-                        h.seconds,
-                        hits.len(),
-                        if sure { "" } else { "; taken though whether it moves is not known" }
-                    )),
-                    None => crate::log::note(&format!(
-                        "video search \"{words}\": none of {} found is it: {looked} looked like it, {stills} of them \
-                         stills, in {ms} ms",
-                        hits.len()
-                    )),
-                }
-                Ok((found.or(untested).map(|h| h.id.clone()), sure))
-            };
-            let id = match known(own) {
+            let tube = Tube { yt: yt.clone(), c: c.clone() };
+            let track =
+                Hit { title: ask.title.clone(), artist: ask.artist.clone(), seconds: ask.secs, ..Hit::default() };
+            let key = hunt::key(&track, own);
+            let id = match known(own).or_else(|| hunt::kept(&key)) {
                 Some(video) => {
                     let shown = video.as_deref().unwrap_or("none, its pictures");
-                    crate::log::note(&format!("video {own}: shown as decided earlier this session: {shown}"));
+                    crate::log::note(&format!("video {own}: shown as decided earlier: {shown}"));
                     video?
                 }
                 None if own.is_empty() => {
-                    let (found, sure) = find().ok()?;
-                    let found = found?;
-                    if sure {
-                        keep(&found, Some(&found));
+                    let found = hunt::hunt(&tube, &track, own);
+                    if found.sure {
+                        hunt::keep(&key, found.id.as_deref());
                     }
-                    found
+                    found.id?
                 }
-                None => match moves(own) {
-                    Ok(false) => {
-                        crate::log::note(&format!("video {own}: the song's own has only a still to show"));
-                        let (found, sure) = find().ok()?;
-                        if sure {
-                            keep(own, found.as_deref());
+                None => {
+                    // The hunt starts beside the check of the song's own: a still then waits for no search.
+                    let hunting = std::thread::spawn({
+                        let (tube, track, own) = (tube.clone(), track.clone(), own.to_owned());
+                        move || hunt::hunt(&tube, &track, &own)
+                    });
+                    match tube.moves(own).0 {
+                        Ok(false) => {
+                            crate::log::note(&format!(
+                                "video {own}: the song's own has only a still to show; the hunt beside it decides"
+                            ));
+                            let found = hunting.join().ok()?;
+                            if found.sure {
+                                keep(own, found.id.as_deref());
+                                hunt::keep(&key, found.id.as_deref());
+                            }
+                            found.id?
                         }
-                        found?
+                        Ok(true) => {
+                            crate::log::note(&format!(
+                                "video {own}: the song's own moves and is shown; the hunt beside it goes unused"
+                            ));
+                            keep(own, Some(own));
+                            hunt::keep(&key, Some(own));
+                            own.to_owned()
+                        }
+                        Err(e) => {
+                            crate::log::note(&format!(
+                                "video {own}: whether it moves is not known: {e}; shown as it is"
+                            ));
+                            own.to_owned()
+                        }
                     }
-                    Ok(true) => {
-                        keep(own, Some(own));
-                        own.to_owned()
-                    }
-                    Err(e) => {
-                        crate::log::note(&format!("video {own}: whether it moves is not known: {e}; shown as it is"));
-                        own.to_owned()
-                    }
-                },
+                }
             };
             let other = id != own;
             // Skipped past while it was looked for: nothing is asked of YouTube's player for it.
@@ -1913,6 +1851,50 @@ fn ahead<'a>(next: &'a [Hit], done: &std::collections::HashSet<String>, dir: &st
 fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
     let named = |ext: &&str| dir.join(format!("{id}.{ext}"));
     ["m4a", "webm", "aac", "mp3", "opus", "ogg", "flac"].iter().map(named).find(|f| f.is_file())
+}
+
+/// What a video hunt asks: YouTube's search, behind the songs' own asks, and a video's three small frames.
+#[derive(Clone)]
+struct Tube {
+    yt: sugar_net::youtube::YouTube,
+    c: Arc<Clients>,
+}
+
+impl crate::video::hunt::Net for Tube {
+    fn search(&self, words: &str) -> (std::result::Result<Vec<Hit>, String>, u64) {
+        let at = std::time::Instant::now();
+        let hits = self.yt.search(words, None).map(|p| p.hits).map_err(|e| e.to_string());
+        (hits, at.elapsed().as_millis() as u64)
+    }
+
+    fn moves(&self, id: &str) -> (std::result::Result<bool, String>, u64) {
+        let at = std::time::Instant::now();
+        let moving = || self.c.moving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&m) = moving().get(id) {
+            let what = if m { "moves" } else { "a still" };
+            crate::log::note(&format!("video {id}: {what}, as its frames showed earlier this session"));
+            return (Ok(m), 0);
+        }
+        let read = || -> std::result::Result<f32, String> {
+            let files = sugar_net::youtube::frames(id).map_err(|e| e.to_string())?;
+            let greys: Option<Vec<Vec<f32>>> = files.iter().map(|f| crate::pick::grey(f)).collect();
+            Ok(greys.and_then(|g| crate::pick::change(&g)).ok_or("its frames could not be read")?)
+        };
+        let change = match read() {
+            Ok(c) => c,
+            Err(e) => return (Err(e), at.elapsed().as_millis() as u64),
+        };
+        let m = change >= crate::pick::STILL;
+        let ms = at.elapsed().as_millis() as u64;
+        crate::log::note(&format!(
+            "video {id}: {} by its three frames, which differ by {change:.1} at most (under {:.1} is a still), in \
+             {ms} ms",
+            if m { "moves" } else { "a still" },
+            crate::pick::STILL,
+        ));
+        moving().insert(id.to_owned(), m);
+        (Ok(m), ms)
+    }
 }
 
 /// Looks for the music video of a song lined up, its sound in `file`, while videos are shown: which video it

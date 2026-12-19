@@ -3,6 +3,7 @@
 //! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
 
 mod bands;
+pub(crate) mod hunt;
 mod planes;
 pub mod stream;
 pub mod sync;
