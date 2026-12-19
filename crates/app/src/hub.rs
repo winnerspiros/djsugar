@@ -1683,7 +1683,7 @@ impl Hub {
                     let matched =
                         || std::fs::read_to_string(&pick).ok().and_then(|v| sugar_net::growing::named(&dir, v.trim()));
                     while !fetched.load(Acquire) && !stop.load(Acquire) {
-                        if let Some(g) = sugar_net::growing::named(&dir, &id).or_else(matched)
+                        if let Some(g) = sugar_net::growing::named(&dir, &own_stem(sv, &id)).or_else(matched)
                             && g.ready() >= FRONT.min(g.total)
                         {
                             crate::log::note(&format!(
@@ -2239,9 +2239,28 @@ fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path)
     )));
 }
 
+/// The name, without its ending, under which a source writes a track's file while it downloads.
+fn own_stem(sv: Service, id: &str) -> String {
+    let before = match sv {
+        Service::Audiomack => "am-",
+        Service::Instagram => "ig-",
+        Service::Archive => "ia-",
+        Service::Panik => "panik-",
+        Service::Vk => "vk-",
+        _ => "",
+    };
+    format!("{before}{id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deck_finds_a_prefixed_download_by_its_own_name() {
+        assert_eq!(own_stem(Service::Audiomack, "104575524"), "am-104575524");
+        assert_eq!(own_stem(Service::YouTube, "JP2kVv1hABw"), "JP2kVv1hABw");
+    }
 
     #[test]
     fn a_picture_address_is_asked_once() {
