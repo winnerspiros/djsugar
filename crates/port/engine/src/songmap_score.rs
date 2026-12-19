@@ -237,7 +237,7 @@ fn score(dir: &Path, kind: &str, t: &mut Totals) -> Option<String> {
 
 /// Scores every song folder under `SONGMAP_DIR`, whose `songs.tsv` names each folder's kind.
 #[test]
-#[ignore]
+#[ignore = "needs real songs in SONGMAP_DIR"]
 fn scores_real_songs() {
     let root = PathBuf::from(std::env::var("SONGMAP_DIR").expect("SONGMAP_DIR"));
     let list = std::fs::read_to_string(root.join("songs.tsv")).expect("songs.tsv");
@@ -291,7 +291,7 @@ fn resident_kb() -> u64 {
 /// Maps the songs under `SONGMAP_DIR` round after round until 100 maps are made, printing time and resident memory
 /// after each round, to show the map neither slows nor grows over a long run.
 #[test]
-#[ignore]
+#[ignore = "needs real songs in SONGMAP_DIR"]
 fn maps_a_hundred_songs_in_a_row() {
     let root = PathBuf::from(std::env::var("SONGMAP_DIR").expect("SONGMAP_DIR"));
     let list = std::fs::read_to_string(root.join("songs.tsv")).expect("songs.tsv");

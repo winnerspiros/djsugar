@@ -588,7 +588,7 @@ mod tests {
 
     /// How long laying out a line takes once its glyphs are in the atlas, as the painter does each frame.
     #[test]
-    #[ignore]
+    #[ignore = "a timing, not a check"]
     fn how_long_a_line_takes_to_lay_out() {
         fn spare(_: char) -> Option<&'static [u8]> {
             None
