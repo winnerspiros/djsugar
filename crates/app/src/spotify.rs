@@ -190,6 +190,13 @@ pub fn fetch(
     Ok(sound)
 }
 
+/// The file a match is remembered in: the id comes from the net, so only its letters, digits, `-` and `_` go
+/// into the name, and it can never reach outside the cache.
+fn judged_name(service: &str, id: &str) -> String {
+    let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    format!("{}-{id}.judged.txt", service.to_ascii_lowercase().replace(' ', ""))
+}
+
 /// The sound of a track a catalogue names: its match on YouTube, looked for once and remembered under `service`.
 pub fn matched(
     youtube: &YouTube,
@@ -200,7 +207,7 @@ pub fn matched(
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
     // Matches remembered before the one judge are under another name, and are left behind.
-    let known = cache.join(format!("{}-{}.judged.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
+    let known = cache.join(judged_name(service, &hit.id));
     let video = match std::fs::read_to_string(&known) {
         Ok(video) => video,
         Err(_) => {
@@ -260,6 +267,12 @@ fn judged<'a>(picks: Vec<crate::pick::Pick<'a>>, track: &Hit) -> Vec<crate::pick
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_is_remembered_inside_the_cache_whatever_the_id() {
+        assert_eq!(judged_name("Spotify", "4uLU6hMCjMI75M1A2tKUQC"), "spotify-4uLU6hMCjMI75M1A2tKUQC.judged.txt");
+        assert_eq!(judged_name("Apple Music", "../../etc/x"), "applemusic-etcx.judged.txt");
+    }
 
     #[test]
     fn a_match_the_judge_refuses_is_not_taken() {
