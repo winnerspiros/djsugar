@@ -73,6 +73,9 @@ pub struct Page {
     pub list: String,
     /// Set while its rows are asked for; cleared when the page is left, to stop the asking.
     pub asking: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Its rows are the last look's, standing until the fresh fetch has come whole: pages coming in are not
+    /// shown one by one over them.
+    pub held: bool,
     /// What its head draws, made once when first drawn and again when who it is of comes, not every frame.
     pub head: std::cell::OnceCell<std::rc::Rc<Head>>,
 }
@@ -349,7 +352,15 @@ pub struct Online {
     waiting: usize,
     /// Whether the charts are asked of the net: never in tests, which must not touch it.
     pub ask_net: bool,
+    /// Each account list's rows from its last look this run, by page, the latest last: shown at once when the
+    /// list is opened again. At most KEPT_LISTS lists of KEPT_ROWS rows.
+    kept: Vec<(String, Vec<Hit>)>,
 }
+
+/// How many account lists are kept from their last look, and how many rows of each (about 200 bytes a row:
+/// 8 lists of 20 000 rows stay under 32 MB, and a list of 4534 rows under 1 MB).
+const KEPT_LISTS: usize = 8;
+const KEPT_ROWS: usize = 20_000;
 
 impl std::fmt::Debug for Online {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -390,6 +401,7 @@ impl Default for Online {
             file,
             waiting: 0,
             ask_net: !cfg!(test),
+            kept: Vec::new(),
         }
     }
 }
@@ -500,7 +512,7 @@ impl Online {
                 Got::Rows(key, rows, first) => {
                     // Not an answer: the list's last word is still to come.
                     self.waiting += 1;
-                    if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
+                    if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key && !p.held) {
                         if first {
                             open.top = rows;
                         } else {
@@ -515,6 +527,30 @@ impl Online {
                     }
                     if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
                         open.loading = false;
+                        let held = std::mem::take(&mut open.held);
+                        if let (Some(got), true) = (&got, open.service.is_some()) {
+                            let had: std::collections::HashSet<&str> = open.top.iter().map(|h| h.id.as_str()).collect();
+                            let now: std::collections::HashSet<&str> = got.top.iter().map(|h| h.id.as_str()).collect();
+                            let came = now.difference(&had).count();
+                            let went = had.difference(&now).count();
+                            if held {
+                                crate::log::note(&format!(
+                                    "list {key}: fetched behind, {came} rows came new and {went} went"
+                                ));
+                            }
+                            let rows: Vec<Hit> = got.top.iter().take(KEPT_ROWS).cloned().collect();
+                            self.kept.retain(|k| k.0 != key);
+                            if self.kept.len() >= KEPT_LISTS {
+                                self.kept.remove(0);
+                            }
+                            self.kept.push((key.clone(), rows));
+                            // An unchanged list keeps the rows it shows: nothing moves and nothing is drawn anew.
+                            let same = open.top.len() == got.top.len()
+                                && open.top.iter().zip(&got.top).all(|(a, b)| a.id == b.id);
+                            if same {
+                                continue;
+                            }
+                        }
                         if let Some(got) = got {
                             if open.album.is_none() {
                                 open.who = got.who;
@@ -712,8 +748,18 @@ impl Online {
         let album = Album { id: format!("{}:{title}", sv.name()), title: title.to_owned(), ..Album::default() };
         let who = Artist { name: sv.title().to_owned(), ..Artist::default() };
         let (service, list) = (Some(sv), list.to_owned());
-        let page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
+        let mut page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
         let (key, asking) = (page.key(), page.asking.clone());
+        let start = std::time::Instant::now();
+        if let Some((_, rows)) = self.kept.iter().find(|k| k.0 == key) {
+            (page.top, page.held) = (rows.clone(), true);
+            let ms = start.elapsed().as_millis();
+            crate::log::note(&format!(
+                "list {} {title}: {} rows shown from the last look in {ms} ms",
+                sv.name(),
+                rows.len()
+            ));
+        }
         self.over(page, from);
         self.ask_list(key, asking, ask);
     }
@@ -753,6 +799,8 @@ impl Online {
             return;
         }
         page.loading = true;
+        // A list looked at again keeps its rows until the fresh ones have all come.
+        page.held = page.service.is_some() && !page.top.is_empty();
         let (key, listed, asking) = (page.key(), page.service.is_some(), page.asking.clone());
         let (id, album) = (page.who.id.clone(), page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())));
         let name = page.who.name.clone();
@@ -1212,6 +1260,47 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1, "the list being fetched is not asked again");
         assert_eq!(online.page().unwrap().top.len(), 100, "a second look does not empty what is shown");
         go.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_list_opened_again_shows_its_last_look_at_once_and_is_put_in_place_whole() {
+        let page_of = |ids: std::ops::Range<usize>| {
+            move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
+                let rows: Vec<Hit> = ids.map(|i| Hit { id: format!("{i}"), ..Hit::default() }).collect();
+                sink(rows[..rows.len().min(100)].to_vec());
+                Some(rows)
+            }
+        };
+        let settle = |online: &mut Online| {
+            for _ in 0..2000 {
+                online.poll();
+                if !online.page().unwrap().loading {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("the list never came");
+        };
+        let mut online = Online::default();
+        online.open_list("Liked", (Service::YouTube, "liked"), false, page_of(0..4534), 0.0);
+        settle(&mut online);
+        online.back();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let slow = move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
+            let rows: Vec<Hit> = (1..4535).map(|i| Hit { id: format!("{i}"), ..Hit::default() }).collect();
+            sink(rows[..100].to_vec());
+            wait.recv().ok()?;
+            Some(rows)
+        };
+        online.open_list("Liked", (Service::YouTube, "liked"), false, slow, 0.0);
+        assert_eq!(online.page().unwrap().top.len(), 4534, "the last look shows at once");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        online.poll();
+        assert_eq!(online.page().unwrap().top.len(), 4534, "a fresh first page does not cut the rows shown");
+        go.send(()).unwrap();
+        settle(&mut online);
+        let page = online.page().unwrap();
+        assert_eq!((page.top.len(), page.top[0].id.as_str()), (4534, "1"), "the fresh rows are put in whole");
     }
 
     #[test]
