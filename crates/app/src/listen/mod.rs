@@ -1661,6 +1661,17 @@ mod tests {
                     s.listen.scroll[SCROLL_HOME].at = 200.0 + k as f32 * third;
                     k < 30
                 });
+                // Pulled past its top and springing back.
+                moves_as_one("home springing back", &mut s, scale, w, h, &mut |s, k| {
+                    if k == 0 {
+                        s.listen.scroll[SCROLL_HOME].at = 0.0;
+                        s.listen.scroll[SCROLL_HOME].drag(-60.0);
+                        s.listen.scroll[SCROLL_HOME].release();
+                    } else {
+                        s.listen.scroll[SCROLL_HOME].step(1.0 / 120.0);
+                    }
+                    k < 60
+                });
                 let mut s = State::new(None, |_| None, None, 48_000);
                 songs(&mut s, 200);
                 moves_as_one("DJ library", &mut s, scale, w, h, &mut |s, k| {
