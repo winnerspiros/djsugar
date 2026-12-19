@@ -287,6 +287,22 @@ fn songs_in(m: &Mix) -> usize {
     seen.len()
 }
 
+/// Trims a clip kept in seconds by `bars` of the mix at its own tempo there: the start (moving the clip's
+/// place with it) or the end. Gives the new start and end seconds and the new place in bars.
+fn trim_seconds(m: &Mix, at: f64, a: f64, b: f64, bars: f64, start: bool) -> (f64, f64, f64) {
+    let t0 = m.seconds(at.max(0.0));
+    if start {
+        let sec = m.seconds((at + bars).max(0.0)) - t0;
+        let na = (a + sec).clamp(0.0, (b - 1.0).max(0.0));
+        (na, b, m.bar_at(t0 + (na - a)).max(0.0))
+    } else {
+        let t1 = t0 + (b - a);
+        let end = m.bar_at(t1);
+        let sec = m.seconds((end + bars).max(0.0)) - t1;
+        (a, (b + sec).max(a + 1.0), at)
+    }
+}
+
 fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     if s >= 3600 {
@@ -939,6 +955,7 @@ impl Prepare {
             return false;
         }
         let whole = g.bars.round() as i64;
+        let Some(tempo) = x.mixes.mixes.get(g.at.mix).cloned() else { return false };
         let done = match (g.what, x.clip(g.at).cloned()) {
             (0, Some(c)) => {
                 let to = (c.at() + g.bars).max(0.0);
@@ -952,13 +969,10 @@ impl Prepare {
                     *a = na;
                 }
                 (Span::Bars(a, b), _) => *b = (i64::from(*b) + whole).max(i64::from(*a) + 1) as u32,
-                (Span::Seconds(a, b), 1) => {
-                    let sec = g.bars * 240.0 / 120.0;
-                    let na = (*a + sec).clamp(0.0, *b - 1.0);
-                    c.at += (na - *a) * 120.0 / 240.0;
-                    *a = na;
+                (Span::Seconds(a, b), w) => {
+                    let (na, nb, at) = trim_seconds(&tempo, c.at, *a, *b, g.bars, w == 1);
+                    (*a, *b, c.at) = (na, nb, at);
                 }
-                (Span::Seconds(a, b), _) => *b = (*b + g.bars * 2.0).max(*a + 1.0),
             }),
             (1, Some(Clip::Effect(_))) => x.mixes.edit_effect(g.at, |c| {
                 let d = mx::snap(g.bars).min(c.bars - 0.25);
@@ -1982,6 +1996,15 @@ mod tests {
     fn frame(s: &mut State, p: &mut Painter) {
         p.begin(1.0);
         crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn a_seconds_clip_trims_at_the_mix_tempo_there() {
+        let m = Mix::new("t", 60.0);
+        let (a, b, at) = trim_seconds(&m, 2.0, 10.0, 50.0, 1.0, true);
+        assert!((a - 14.0).abs() < 1e-6 && b == 50.0 && (at - 3.0).abs() < 1e-6, "{a} {b} {at}");
+        let (a, b, at) = trim_seconds(&m, 2.0, 10.0, 50.0, -2.0, false);
+        assert!(a == 10.0 && (b - 42.0).abs() < 1e-6 && at == 2.0, "{a} {b} {at}");
     }
 
     #[test]
