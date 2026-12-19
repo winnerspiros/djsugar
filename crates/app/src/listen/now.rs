@@ -30,7 +30,9 @@ pub(crate) const STATION_SHOWN: usize = 30;
 /// The song on `live` over `r`. As a `sheet` it is a page pulled up over the rest, to be sent back down; else it
 /// is a pane that stays.
 pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, sheet: bool) {
-    p.gradient(r.x, r.y, r.w, r.h, 0.0, pal.deep, mix(pal.foot, NIGHT, 0.5), 0.0, 0);
+    // Pulled down, the page is a card whose top corners round as it leaves the top, its ground going with it.
+    let corner = if sheet { ((r.y - s.listen.bounds.y) * 0.25).clamp(0.0, 28.0) } else { 0.0 };
+    p.gradient(r.x, r.y, r.w, r.h, corner, pal.deep, mix(pal.foot, NIGHT, 0.5), 0.0, 0);
     // Behind it all the cover as a haze over the whole page, darker toward the foot for the buttons to read on.
     // Blurred once a song, it costs a frame no more than any picture.
     // A new song's haze fades in over the last one's, which stays until it has one: no flash of bare ground.
@@ -43,13 +45,13 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if let Some((_, haze)) = s.listen.haze.as_ref().filter(|_| live.is_some()) {
         let k = arriving(s.listen.haze_was.1);
         if let Some(was) = s.listen.haze_was.0.as_ref().filter(|_| k < 1.0) {
-            was.draw(p, r, 0.0);
+            was.draw(p, r, corner);
             s.listen.smooth = true;
         }
-        faded(p, haze, r, 0.0, k);
+        faded(p, haze, r, corner, k);
         // Shapes are drawn under the pictures of their layer: what darkens the haze needs one above it.
         p.layer();
-        p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(NIGHT, 0x30), fade(NIGHT, 0x98), 0.0, 0);
+        p.gradient(r.x, r.y, r.w, r.h, corner, fade(NIGHT, 0x30), fade(NIGHT, 0x98), 0.0, 0);
     }
     // With pages beside it, its ground runs into theirs with no line between: their colour comes in over it.
     let beside = s.listen.bounds.x + s.listen.bounds.w - (r.x + r.w);
@@ -72,7 +74,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let side = (r.w - pad * 2.0).min(r.h - below - top - 6.0).max(0.0);
     let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
-    let (title, artist, gone, total, kind, line) = match loaded {
+    let (title, artist, gone, total, kind, (line, reach)) = match loaded {
         Some((d, l)) => {
             let total = l.frames as f64 / f64::from(l.rate.max(1));
             let gone = s.decks[d].seconds(s.telemetry.decks[d].position).clamp(0.0, total);
@@ -82,8 +84,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             };
             let kind = format!("{ext} \u{b7} {:.1} kHz", f64::from(l.rate) / 1000.0);
             let heard = s.heard(d);
-            let line = l.lyrics.lines.iter().rev().find(|ln| ln.start.is_some_and(|t| t <= heard));
-            let line = line.map(|ln| ln.text.clone()).unwrap_or_default();
+            let lines = &l.lyrics.lines;
+            let n = lines.iter().rposition(|ln| ln.start.is_some_and(|t| t <= heard));
+            let line = n.map(|n| (lines[n].text.clone(), reached(lines, n, heard))).unwrap_or_default();
             (l.entry.title.to_string(), l.entry.artist.to_string(), gone, total, kind, line)
         }
         None => (
@@ -92,7 +95,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             0.0,
             0.0,
             String::new(),
-            String::new(),
+            (String::new(), 0.0),
         ),
     };
     let has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
@@ -232,7 +235,10 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let k =
                 1.0 - s.listen.springs.from(key(K_WORDS, 1), 0.0, if s.listen_words { 1.0 } else { 0.0 }, SNAP, 0.002);
             if k > 0.01 {
-                p.text_in(x, y + 17.0, w, Style::new(14.0, Weight::Semibold, dim(pal.lit, k)), &line);
+                // One row, so nothing under it moves: a long line slides with the singing, its ends fading out.
+                let st = Style::new(14.0, Weight::Semibold, dim(pal.lit, k));
+                let wide = p.text_width(st, &line);
+                p.text_through(x, y + 17.0, w, sugar_ui::slide(wide, w, wide * reach), 28.0, st, &line);
             }
         }
         if has_words {
@@ -1143,15 +1149,22 @@ fn visual(p: &mut Painter, s: &State, (r, cy): (Rect, f32), d: usize, pal: Palet
         }
     }
     if !line.is_empty() {
-        // A long line is set smaller so that all of it is read.
         let size = (r.w.min(r.h) * 0.06).clamp(14.0, 26.0);
-        let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), line);
-        let size = size * ((r.w - 32.0) / wide.max(1.0)).clamp(0.55, 1.0);
+        // A long line breaks at a word into two rows near one width, then is set smaller so all of it is read.
+        let room = r.w - 32.0;
+        let rows = sugar_ui::balanced(line, room, 2, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
+        let widest =
+            rows.iter().map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &line[b])).fold(0.0, f32::max);
+        let size = size * (room / widest.max(1.0)).min(1.0);
         let st = Style::new(size, Weight::Bold, fade(WHITE, 0xf0));
-        let w = p.text_width(st, line).min(r.w - 24.0);
-        let foot = cy + r.w.min(r.h) * 0.36;
-        p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, foot - 26.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
-        p.text_in(r.x + r.w * 0.5 - w * 0.5, foot, r.w - 24.0, st, line);
+        let lead = size * 1.3;
+        let foot = cy + r.w.min(r.h) * 0.36 - lead * (rows.len().max(1) - 1) as f32 * 0.5;
+        for (i, b) in rows.iter().enumerate() {
+            let y = foot + lead * i as f32;
+            let w = p.text_width(st, &line[b.clone()]);
+            p.glow(r.x + r.w * 0.5 - w * 0.5 - 10.0, y - 26.0, w + 20.0, 36.0, 18.0, 16.0, fade(BLACK, 0x70));
+            p.text(r.x + r.w * 0.5 - w * 0.5, y, st, &line[b]);
+        }
     }
 }
 
@@ -1368,6 +1381,23 @@ fn under_words(p: &mut Painter, s: &State, r: Rect, pal: Palette, open: f32) -> 
     drawn
 }
 
+/// How far through line `n` of `lines` the singing is at `heard`, 0 to 1: by its words' times where it has them,
+/// counted in letters, else by the time to the next line.
+fn reached(lines: &[djsugar_engine::lyrics::Line], n: usize, heard: f64) -> f32 {
+    let ln = &lines[n];
+    let start = ln.start.unwrap_or(heard);
+    let until = ln.end.or_else(|| lines.get(n + 1).and_then(|l| l.start)).unwrap_or(start + 4.0);
+    let through = |a: f64, b: f64| ((heard - a) / (b - a).max(0.05)).clamp(0.0, 1.0);
+    let letters: usize = ln.words.iter().map(|w| w.text.chars().count()).sum();
+    let Some(i) = ln.words.iter().rposition(|w| w.start <= heard).filter(|_| letters > 0) else {
+        return through(start, until) as f32;
+    };
+    let before: usize = ln.words[..i].iter().map(|w| w.text.chars().count()).sum();
+    let ends = ln.words.get(i + 1).map_or(until, |w| w.start);
+    let word = ln.words[i].text.chars().count() as f64 * through(ln.words[i].start, ends);
+    ((before as f64 + word) / letters as f64) as f32
+}
+
 /// The line sung and the one to come over the foot of the full-screen video, each on its own soft shadow, `k` of
 /// the way shown; `up` is how much the controls show, which the lines make room for.
 fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f32) {
@@ -1388,19 +1418,23 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
         (lines[n].text.as_str(), big, 1.0, base - big * 1.5 * (1.0 - fresh)),
         (next.map_or("", |ln| ln.text.as_str()), big * 0.78, 0.55, base + big * 1.45),
     ];
-    for (text, size, light, y) in shown {
-        if text.trim().is_empty() {
-            continue;
-        }
-        let st = Style::new(size, Weight::Bold, WHITE);
-        let wide = p.text_width(st, text);
-        // A long line is set smaller to fit rather than cut, down to three quarters of its size.
-        let size = if wide > w { size * (w / wide).max(0.75) } else { size };
-        let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), text).min(w);
-        let x = win.x + (win.w - wide) * 0.5;
+    for (i, (text, size, light, y)) in shown.into_iter().enumerate() {
+        // A long line breaks at a word into rows near one width, three at most, and is never cut: what still runs
+        // over is set smaller. The line sung grows upward from its place, the one to come downward.
+        let rows = sugar_ui::balanced(text, w, 3, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
+        let widest =
+            rows.iter().map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &text[b])).fold(0.0, f32::max);
+        let size = size * (w / widest.max(1.0)).min(1.0);
+        let lead = size * 1.25;
+        let y = if i == 0 { y - lead * (rows.len().max(1) - 1) as f32 } else { y };
         let a = k * light * if light < 1.0 { fresh } else { 0.4 + 0.6 * fresh };
-        shadow(p, (x, y, w), Style::new(size, Weight::Bold, BLACK), a, text);
-        p.text_in(x, y, w, Style::new(size, Weight::Bold, dim(WHITE, a)), text);
+        for (r, b) in rows.iter().enumerate() {
+            let row = &text[b];
+            let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), row);
+            let (x, y) = (win.x + (win.w - wide) * 0.5, y + lead * r as f32);
+            shadow(p, (x, y, f32::INFINITY), Style::new(size, Weight::Bold, BLACK), a, row);
+            p.text(x, y, Style::new(size, Weight::Bold, dim(WHITE, a)), row);
+        }
     }
 }
 
@@ -1454,5 +1488,42 @@ mod tests {
         assert!(ground && r.h == 1080.0 && r.w == 1440.0, "{r:?}");
         // No frame yet: nothing to fit.
         assert_eq!(on((0.0, 0.0), 1920.0, 1080.0), (whole, false));
+    }
+
+    /// Pictures of the playing page pulled down a quarter, half and three quarters of the way, upright and lying,
+    /// written to /tmp/sheet-pull to be looked at.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn pictures_of_the_playing_page_pulled_down() {
+        use crate::state::{State, View};
+        let dir = std::path::Path::new("/tmp/sheet-pull");
+        std::fs::create_dir_all(dir).unwrap();
+        for (shape, (w, h, scale)) in [("upright", (1080.0, 2316.0, 2.6)), ("lying", (2316.0, 1080.0, 2.6))] {
+            for k in [0.0, 0.25, 0.5, 0.75] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Lib;
+                s.listen.open = true;
+                let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+                let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(font));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                for _ in 0..60 {
+                    s.listen.pull = k * h / scale;
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{shape}-{}.ppm", (k * 100.0) as u32)), out).unwrap();
+                });
+            }
+        }
     }
 }

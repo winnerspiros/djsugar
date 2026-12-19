@@ -496,7 +496,12 @@ impl Player {
         if pulled > 0.0 && (way > 1.5 || (way > -1.5 && pulled > self.queue_tall * 0.5)) {
             self.queue = false;
         }
-        if std::mem::take(&mut self.pull) > 110.0 {
+        // The page goes on from where the finger left it, down to the floating player or back up, with no jump.
+        let pulled = std::mem::take(&mut self.pull);
+        if pulled > 0.0 {
+            self.springs.set(key(K_SHEET, 0), (1.0 - pulled / self.bounds.h.max(1.0)).clamp(0.0, 1.0));
+        }
+        if pulled > 110.0 {
             self.open = false;
             self.queue = false;
         }
@@ -664,7 +669,8 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     let side = r.w > r.h * 1.05;
     let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
     // The pages, and the bubbles behind them, are drawn only while some of them shows.
-    let under = if side { full < 0.999 } else { sheet < 0.999 };
+    // Held and pulled down, the song's page shows the pages it leaves: they are drawn as soon as it moves.
+    let under = if side { full < 0.999 } else { sheet < 0.999 || s.listen.pull > 0.5 };
     let (bass, beat, tint) = live.map_or((0.0, 0.0, pal.lit), |d| now::stir(s, d, pal));
     s.listen.liquid.music = (bass, beat);
     s.listen.bubble_tint = tint;
@@ -698,8 +704,14 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         song_menu(p, s, r);
     }
     if song {
-        p.layer();
         let down = (1.0 - sheet) * r.h + s.listen.pull.max(0.0);
+        if under {
+            // The pages come out of the song's shade as it leaves them.
+            let shade = (1.0 - down / r.h.max(1.0)).clamp(0.0, 1.0);
+            p.layer();
+            p.rect(r.x, 0.0, r.w, r.y + r.h, 0.0, crate::sugar::fade(0, (shade * 0xa0 as f32) as u32));
+        }
+        p.layer();
         now::playing(p, s, Rect::new(r.x, r.y + down, r.w, r.h), live, pal, true);
         let q = s.listen.springs.unit(key(K_QUEUE, 0), if s.listen.queue { 1.0 } else { 0.0 }, GLIDE);
         if q > 0.001 {
