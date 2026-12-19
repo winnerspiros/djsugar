@@ -264,7 +264,8 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let fx = x + (w - face) * 0.5;
     // What has gone up past the page's top is not drawn: there is nothing over it there to hide it.
     if y + face > r.y {
-        picture(p, s, &art, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+        let large = if art.is_empty() { art.clone() } else { format!("{art}{}", super::online::LARGE) };
+        picture(p, s, &large, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
     }
     y += face + 16.0;
     let title = Style::new(30.0, Weight::Bold, TEXT);

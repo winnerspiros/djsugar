@@ -17,6 +17,8 @@ use crate::state::Art;
 const HANDS: usize = 4;
 /// The side of the pictures asked for, in pixels: the catalogue names its sizes in the address.
 const SIDE: &str = "250x250";
+/// The mark on a picture's address that asks for it large, for a page's head.
+pub const LARGE: &str = "#large";
 /// The services a search asks, each on its own thread, a page of each at a time.
 pub const SOURCES: [Service; 9] = [
     Service::YouTube,
@@ -284,10 +286,17 @@ impl Default for Online {
             let fetch = move || {
                 loop {
                     let Ok(url) = wants.lock().map_err(drop).and_then(|w| w.recv().map_err(drop)) else { return };
-                    let art = sugar_net::http::picture(&url.replace("500x500", SIDE))
+                    // A page's head asks for its picture large, marked so; a row's comes at the row's size.
+                    let (asked, side) = match url.strip_suffix(LARGE) {
+                        Some(base) => (sugar_net::catalog::larger(base), sugar_ui::BIG),
+                        None => (url.replace("500x500", SIDE), sugar_ui::CELL),
+                    };
+                    let base = url.strip_suffix(LARGE).unwrap_or(&url);
+                    let art = sugar_net::http::picture(&asked)
+                        .or_else(|_| sugar_net::http::picture(base))
                         .ok()
-                        .and_then(|bytes| djsugar_engine::cover::decode(&bytes, sugar_ui::CELL as u32))
-                        .and_then(|c| Art::square(&url, &c, sugar_ui::CELL));
+                        .and_then(|bytes| djsugar_engine::cover::decode(&bytes, side as u32))
+                        .and_then(|c| Art::square(&url, &c, side));
                     if tx.send(Got::Picture(url, art)).is_err() {
                         return;
                     }
