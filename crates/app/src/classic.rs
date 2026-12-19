@@ -488,14 +488,32 @@ pub(crate) fn mmss(secs: f64) -> String {
     format!("{}:{:02}", t / 60, t % 60)
 }
 
+/// The words in a deck's overview while its song is loaded but not yet looked through.
+pub(crate) fn coming(p: &mut Painter, r: Rect) {
+    let px = (r.h * 0.42).clamp(8.0, 13.0).round();
+    if r.h >= px && r.w > 40.0 {
+        p.text_in(
+            r.x + 8.0,
+            r.y + (r.h + px) * 0.5 - 1.0,
+            r.w - 16.0,
+            Style::new(px, Weight::Regular, DIM),
+            "Still coming",
+        );
+    }
+}
+
 pub(crate) fn overview(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     p.outlined(r.x, r.y, r.w, r.h, 6.0, WELL, 1.0, BORDER);
     let deck = &s.decks[d];
     if let Some(l) = &deck.loaded {
         let len = deck.length().max(1.0);
         let played = (s.telemetry.decks[d].position / len) as f32;
-        let n = l.overview.len().max(1);
-        let cols = r.w.max(1.0) as usize;
+        // A song still decoding from its download has no overview yet: say so, not an empty well.
+        if l.overview.is_empty() {
+            coming(p, r);
+        }
+        let n = l.overview.len();
+        let cols = if n == 0 { 0 } else { r.w.max(1.0) as usize };
         for c in 0..cols {
             let a = f32::from(l.overview[c * n / cols]) / 255.0 * r.h * 0.46;
             let ink = if (c as f32) < played * cols as f32 { fade(WHITE, 0x50) } else { DECK[d] };

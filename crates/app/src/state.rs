@@ -11602,6 +11602,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_deck_whose_song_is_still_decoding_paints_in_every_dj_layout() {
+        use super::*;
+        let sizes = [(1920.0, 1080.0, 1.0), (2316.0, 1080.0, 2.6), (1080.0, 2316.0, 2.6), (900.0, 600.0, 1.0)];
+        for (w, h, scale) in sizes {
+            for view in [View::Dj, View::Wave] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = view;
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+                play_on(&mut s, 0, 0, 3);
+                play_on(&mut s, 1, 1, 3);
+                for frame in 0..3 {
+                    // The second frame finds deck 0's song swapped for one with nothing looked through yet.
+                    if frame == 1 {
+                        let mut bare = song_of(&s, 2, 0);
+                        (bare.overview, bare.detail) = (Box::default(), Box::default());
+                        s.decks[0].loaded = Some(bare);
+                        s.decks[1].loaded.as_mut().unwrap().overview = Box::default();
+                    }
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+            }
+        }
+    }
+
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
     }

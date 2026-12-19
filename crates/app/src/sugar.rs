@@ -3940,8 +3940,11 @@ fn overview(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     let Some(l) = &deck.loaded else { return };
     let len = deck.length().max(1.0);
     let played = (s.telemetry.decks[d].position / len) as f32;
-    let n = l.overview.len().max(1);
-    let cols = r.w.max(1.0) as usize;
+    if l.overview.is_empty() {
+        crate::classic::coming(p, r);
+    }
+    let n = l.overview.len();
+    let cols = if n == 0 { 0 } else { r.w.max(1.0) as usize };
     for c in 0..cols {
         let i = c * n / cols;
         let a = f32::from(l.overview[i]) / 255.0 * r.h * 0.48;
