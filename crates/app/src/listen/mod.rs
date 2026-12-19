@@ -75,7 +75,7 @@ pub const SCROLL_LISTS: usize = 4;
 /// The library's place, which the DJ's library keeps: this only carries a fling of it.
 pub const SCROLL_LIBRARY: usize = 5;
 pub const SCROLL_HISTORY: usize = 6;
-/// How far the History page is pulled past its top to look again.
+/// How far a page of the player (Home, History) is pulled past its top to look again.
 pub const PULL_TO_REFRESH: f32 = 56.0;
 
 /// What the player keeps between frames.
@@ -125,6 +125,12 @@ pub struct Player {
     pub smooth: bool,
     /// The song's cover blurred to a haze for its page to lie on, and the cover it was made from.
     haze: Option<(u64, crate::state::Art)>,
+    /// The haze it took the place of and when, fading out under it.
+    haze_was: (Option<crate::state::Art>, Option<Instant>),
+    /// The picture in the cover's place before, the one now, and when that one came.
+    cover_slot: (Option<crate::state::Art>, Option<crate::state::Art>, Option<Instant>),
+    /// Each song's temper as first seen, by its key's hash: what comes of it later must not move its words.
+    tempers: std::cell::RefCell<Vec<(u64, now::Temper)>>,
     /// The words of the song as laid out, and what for.
     words_laid: Option<now::Words>,
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
@@ -147,6 +153,13 @@ pub struct Player {
     pub station: Vec<sugar_net::Hit>,
     /// The songs the station was last topped up from.
     pub station_from: Option<String>,
+    /// Songs like each song, as asked for it, kept so going back or on asks nothing again; the ask under way, for
+    /// which song and since when; and how many asks there have been.
+    pub related: Vec<(String, Vec<sugar_net::Hit>)>,
+    pub related_asked: Option<(String, Instant)>,
+    pub related_asks: u32,
+    /// Each deck's load that has been heard: a song that has played is never the next one again.
+    pub spent: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
     /// own and the station's.
     pub up_next: Vec<Up>,
@@ -213,6 +226,9 @@ impl Default for Player {
             smooth: false,
             haze: None,
             words_laid: None,
+            haze_was: (None, None),
+            cover_slot: (None, None, None),
+            tempers: std::cell::RefCell::new(Vec::new()),
             nav_was: 0.0,
             online: online::Online::default(),
             typing: false,
@@ -224,6 +240,10 @@ impl Default for Player {
             heard: Vec::new(),
             station: Vec::new(),
             station_from: None,
+            spent: [0; 2],
+            related: Vec::new(),
+            related_asked: None,
+            related_asks: 0,
             up_next: Vec::new(),
             held: None,
             passed: Vec::new(),
@@ -443,6 +463,18 @@ impl Player {
     /// stopped it.
     pub fn catch(&mut self) -> bool {
         self.scroll.iter_mut().fold(false, |fast, l| l.catch() | fast)
+    }
+
+    /// The rows of the song's words as last laid out, each by its width.
+    #[cfg(test)]
+    pub fn words_widths(&self) -> Vec<f32> {
+        self.words_laid.as_ref().map(now::Words::widths).unwrap_or_default()
+    }
+
+    /// Pulled down at its top, Home picks its songs for the listener anew.
+    pub fn look_again(&mut self) {
+        self.picked_for = None;
+        self.suggested.0 = (usize::MAX, 0, 0, 0);
     }
 
     /// The fingers are off: lists keep their speed, and the open page falls shut if pulled far enough. Returns
@@ -1184,6 +1216,28 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 /// Whether the player is shown, so the phone may be turned upright.
 pub fn shown(s: &State) -> bool {
     s.view == View::Lib && !s.mini
+}
+
+/// Pulled down past the top: a ring that fills as it is pulled and turns once it is far enough; after a look
+/// again it says so as it fades.
+pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) {
+    let since = s.refreshed.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
+    if at >= -2.0 && since > 1.2 {
+        return;
+    }
+    let pulled = (-at / PULL_TO_REFRESH).clamp(0.0, 1.0);
+    let ready = pulled >= 1.0;
+    let (alpha, fill) = if since < 1.2 { (1.0 - since / 1.2, 1.0) } else { (pulled, pulled) };
+    let a = (alpha * 255.0) as u32;
+    glass::button(p, (cx, cy), 16.0, WHITE, (0x18 as f32 * alpha) as u32);
+    let turn = if ready || since < 1.2 { (s.listen.springs.clock * 1.2).fract() } else { 0.0 };
+    p.arc(cx, cy, 9.0, 2.5, turn, 0.8 * fill, fade(WHITE, a));
+    if since < 1.2 {
+        let st = Style::new(12.5, Weight::Semibold, fade(SOFT, a));
+        let text = "Up to date";
+        p.text(cx - p.text_width(st, text) * 0.5, cy + 34.0, st, text);
+    }
+    s.listen.smooth = true;
 }
 
 #[cfg(test)]

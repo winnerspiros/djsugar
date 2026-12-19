@@ -139,6 +139,8 @@ pub struct Scroll {
     gliding: f32,
     /// When it last moved, for its bar to fade after.
     stirred: Option<Instant>,
+    /// The finger now on it came down with the list at its top: only such a pull looks again.
+    from_top: bool,
 }
 
 /// The fastest a list glides, in points a second.
@@ -160,6 +162,7 @@ impl Scroll {
         if !self.held {
             self.gliding = self.vel;
             self.vel = 0.0;
+            self.from_top = self.at <= 0.0;
         }
         let past = self.at < 0.0 || self.at > self.max;
         let step = if past { d / 3.0 } else { d };
@@ -182,10 +185,16 @@ impl Scroll {
             return false;
         }
         let fast = self.vel.abs() > CAUGHT;
+        self.from_top = at <= 0.0;
         self.gliding = self.vel;
         self.vel = 0.0;
         self.held = true;
         fast
+    }
+
+    /// Whether the finger on it, come down at the top, has pulled it down past `PULL_TO_REFRESH`.
+    pub fn pulled(&self) -> bool {
+        self.held && self.from_top && self.at < -super::PULL_TO_REFRESH
     }
 
     /// The finger lifts: the list keeps the speed it had, and what it was gliding at before if the same way,

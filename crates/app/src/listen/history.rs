@@ -8,7 +8,7 @@ use sugar_ui::{Painter, Style, Weight};
 use super::glass::{self, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{GLIDE, SNAP, key};
 use super::pages::{Field, glass_field};
-use super::{K_HISTORY, K_PRESS, PULL_TO_REFRESH, SCROLL_HISTORY, backdrop, blank, cover, pal_red, round, touch};
+use super::{K_HISTORY, K_PRESS, SCROLL_HISTORY, backdrop, blank, cover, pal_red, round, touch};
 use crate::plays::{self, Day};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
@@ -133,7 +133,7 @@ pub fn page(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
     if shown == 0 {
         empty(p, s, Rect::new(x, top, w, bottom - top));
     }
-    refresher(p, s, (r.x + r.w * 0.5, top + 30.0), at);
+    super::refresher(p, s, (r.x + r.w * 0.5, top + 30.0), at);
     // The head over the rows that go under it.
     p.layer();
     backdrop(p, r, Rect::new(r.x, r.y, r.w, top - r.y), pal);
@@ -281,26 +281,4 @@ fn empty(p: &mut Painter, s: &State, r: Rect) {
         let tw = p.text_width(st, text).min(r.w);
         p.text_in(r.x + (r.w - tw) * 0.5, r.y + y, r.w, st, text);
     }
-}
-
-/// Pulled down past the top: a ring that fills as it is pulled and turns once it is far enough; after a look
-/// again it says so as it fades.
-fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) {
-    let since = s.refreshed.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
-    if at >= -2.0 && since > 1.2 {
-        return;
-    }
-    let pulled = (-at / PULL_TO_REFRESH).clamp(0.0, 1.0);
-    let ready = pulled >= 1.0;
-    let (alpha, fill) = if since < 1.2 { (1.0 - since / 1.2, 1.0) } else { (pulled, pulled) };
-    let a = (alpha * 255.0) as u32;
-    glass::button(p, (cx, cy), 16.0, WHITE, (0x18 as f32 * alpha) as u32);
-    let turn = if ready || since < 1.2 { (s.listen.springs.clock * 1.2).fract() } else { 0.0 };
-    p.arc(cx, cy, 9.0, 2.5, turn, 0.8 * fill, fade(WHITE, a));
-    if since < 1.2 {
-        let st = Style::new(12.5, Weight::Semibold, fade(SOFT, a));
-        let text = "Up to date";
-        p.text(cx - p.text_width(st, text) * 0.5, cy + 34.0, st, text);
-    }
-    s.listen.smooth = true;
 }

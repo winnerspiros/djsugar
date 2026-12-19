@@ -328,6 +328,9 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         p.text_in(tile.x + 12.0, tile.y + tile.h - 13.0, tile.w - 24.0, Style::new(14.5, Weight::Bold, TEXT), &e.title);
     }
     s.listen.scroll[SCROLL_HOME].max = (y - top + foot + 12.0 - r.h).max(0.0);
+    // In the gap a pull opens over the page, as on History.
+    let at = s.listen.scroll[SCROLL_HOME].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, r.y + rise + 30.0), at);
 }
 
 /// The artists with the most songs as cards from `r`'s top, none touched below its foot; `from` tells their
