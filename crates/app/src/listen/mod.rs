@@ -940,8 +940,10 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     backdrop(p, r, r, pal);
     // Light behind the page for the bubbles to bend, each drifting and swelling at its own slow pace.
     let (clock, bass) = (s.listen.liquid.clock, s.listen.liquid.music.0);
+    // Beside the song playing, the lower light keeps off the seam: the song's pane would cut it there.
+    let low = if strip { 0.1 } else { 0.32 };
     for (n, (x, y, size, colour)) in
-        [(0.82, 0.2, 0.5, fade(pal.glow, 0x58)), (0.1, 0.62, 0.42, fade(pal.lit, 0x34))].into_iter().enumerate()
+        [(0.82, 0.2, 0.5, fade(pal.glow, 0x58)), (low, 0.62, 0.42, fade(pal.lit, 0x34))].into_iter().enumerate()
     {
         let ((dx, dy), swell) = liquid::sway(n, clock);
         let d = r.w.min(r.h) * size * (swell + bass * 0.06);

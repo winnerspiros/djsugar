@@ -205,6 +205,89 @@ mod tests {
         assert!(read("12 0.9\nnonsense\n17 0.5\n") == vec![(17, 0.5)], "what is out of its ends is not taken");
     }
 
+    /// Pictures of the lying phone's player at three places of the seam and a desktop's, then what a frame with
+    /// only the bubbles and lights moving costs: `cargo test --lib -- --ignored pictures_of_the_lying_players_seam`.
+    #[test]
+    #[ignore = "draws pictures to /tmp/lively"]
+    fn pictures_of_the_lying_players_seam() {
+        use crate::state::View;
+        let dir = std::path::Path::new("/tmp/lively");
+        std::fs::create_dir_all(dir).unwrap();
+        let cases = [
+            ("phone-seam-standard", None, (2316.0, 1080.0, 2.6)),
+            ("phone-seam-least", Some(LEAST), (2316.0, 1080.0, 2.6)),
+            ("phone-seam-most", Some(MOST), (2316.0, 1080.0, 2.6)),
+            ("desktop-seam-standard", None, (1920.0, 1080.0, 1.0)),
+            ("desktop-seam-wide", Some(0.55), (1920.0, 1080.0, 1.0)),
+        ];
+        for (name, share, (w, h, scale)) in cases {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Lib;
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            let paint = |s: &mut State, p: &mut Painter| {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(p, s, w / scale, h / scale);
+            };
+            for _ in 0..3 {
+                paint(&mut s, &mut p);
+                s.listen.split.loaded = true;
+                let room = s.listen.split.room;
+                s.listen.split.kept = share.map(|k| vec![(shape(room), k)]).unwrap_or_default();
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+            if name != "phone-seam-standard" {
+                continue;
+            }
+            // Only the bubbles and the lights move from frame to frame: what does each frame cost?
+            for _ in 0..5 {
+                paint(&mut s, &mut p);
+                r.render(&mut p, ground);
+            }
+            r.work();
+            let frames = 60;
+            let mut sum = [0.0f64; 4];
+            for _ in 0..frames {
+                s.listen.liquid.clock += 0.25;
+                let began = std::time::Instant::now();
+                paint(&mut s, &mut p);
+                sum[0] += began.elapsed().as_secs_f64();
+                let spent = r.render(&mut p, ground);
+                for (k, d) in [spent.drawn_up, spent.drawn[2], spent.sent].iter().enumerate() {
+                    sum[k + 1] += d.as_secs_f64();
+                }
+            }
+            let work = r.work();
+            let f = u64::from(work.frames.max(1));
+            let us = sum.map(|t| t * 1e6 / f64::from(frames));
+            println!(
+                "a drifting frame: {} quads, {} glyphs, {:.0} us laid out, {:.0} us drawn up ({:.0} readying glass), \
+                 {:.0} us submitted; each frame {} draws, {} passes, {} bytes sent, {} bind groups made",
+                p.quads().len(),
+                p.glyphs().len(),
+                us[0],
+                us[1],
+                us[2],
+                us[3],
+                u64::from(work.draws) / f,
+                u64::from(work.passes) / f,
+                work.bytes / f,
+                u64::from(work.bound) / f
+            );
+        }
+    }
+
     #[test]
     fn a_tap_on_the_seam_moves_nothing() {
         let (mut s, r) = lying();
