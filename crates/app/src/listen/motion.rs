@@ -297,6 +297,12 @@ impl Scroll {
         self.held && self.from_top && self.at < -super::PULL_TO_REFRESH
     }
 
+    /// Let go at a speed of the test's choosing, in points a second: a finger's own is read off the clock.
+    #[cfg(test)]
+    pub fn fling(&mut self, speed: f32) {
+        (self.held, self.moved, self.vel) = (false, None, speed);
+    }
+
     /// The finger lifts: the list keeps the speed it had, and what it was gliding at before if the same way,
     /// unless it had come to rest under the finger.
     pub fn release(&mut self) {

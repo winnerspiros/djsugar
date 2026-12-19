@@ -1583,8 +1583,9 @@ mod tests {
     /// Every quad, picture and glyph painted, keyed by what it is and where across, with its height on screen.
     fn parts(p: &sugar_ui::Painter) -> std::collections::HashMap<String, Vec<f32>> {
         let mut m: std::collections::HashMap<String, Vec<f32>> = std::collections::HashMap::new();
-        // A soft glow drifts on its own clock, and a scroll bar's thumb at its own pace: neither is a row.
-        for q in p.quads().iter().filter(|q| q.soft == 0.0 && q.rect[3] < q.rect[2] * 8.0) {
+        // A soft glow drifts on its own clock, a scroll bar's thumb goes at its own pace, and the dots of the ring
+        // a pull past the top fills turn as it is pulled: none is a row.
+        for q in p.quads().iter().filter(|q| q.soft == 0.0 && q.rect[3] < q.rect[2] * 8.0 && q.rect[2] > 6.0) {
             let [x, y, w, h] = q.rect;
             m.entry(format!("q{x:.2} {w:.2} {h:.2} {} {}", q.fill, q.radius)).or_default().push(y);
         }
@@ -1623,34 +1624,52 @@ mod tests {
             .filter(|key| frames.iter().all(|f| f.get(*key).map(Vec::len) == frames[0].get(*key).map(Vec::len)))
             .collect();
         assert!(kept.len() > 20, "{name}: only {} parts painted alike in every frame", kept.len());
-        let mut rows = 0;
-        for (step, pair) in frames.windows(2).enumerate() {
-            // The step is how far the parts that stand alone under their key moved, most of them agreeing.
-            let mut votes = std::collections::BTreeMap::new();
+        // How far each part went to its nearest like in the next frame: a row steps a pixel or two, a part more
+        // than that from any like of its own came into sight, left, or is text that changed by the clock.
+        let near = |pair: &[std::collections::HashMap<String, Vec<f32>>], key: &String, y: f32| {
+            let now = pair[1].get(key).map_or(&[][..], Vec::as_slice);
+            now.iter().map(|n| n - y).min_by(|a, b| a.abs().total_cmp(&b.abs())).filter(|d| d.abs() <= 2.5)
+        };
+        // The keys of the parts that scroll: what stays through every frame is the page around the list.
+        let mut scrolls = std::collections::HashSet::new();
+        for pair in frames.windows(2) {
             for (key, was) in &pair[0] {
-                if let (&[a], Some(&[b])) = (was.as_slice(), pair[1].get(key).map(Vec::as_slice))
-                    && (b - a).abs() > 0.05
-                {
-                    *votes.entry((b - a).round() as i32).or_insert(0usize) += 1;
+                if was.iter().any(|&y| (0.0..h).contains(&y) && near(pair, key, y).is_some_and(|d| d.abs() > 0.05)) {
+                    scrolls.insert(key);
                 }
             }
-            let Some((&by, _)) = votes.iter().max_by_key(|v| *v.1) else { continue };
-            let mut moved = 0;
-            for (key, was) in &pair[0] {
-                let Some(now) = pair[1].get(key) else { continue };
-                let off = |y: f32| now.iter().map(|n| (n - y).abs()).fold(f32::INFINITY, f32::min);
-                for &y in was {
-                    // A part still where it was is no row, and one with nothing near its new place went out of sight.
-                    let d = off(y + by as f32);
-                    if d < 0.02 {
-                        moved += 1;
-                    } else if off(y) > 0.05 {
-                        assert!(
-                            d > 2.5,
-                            "{name} at {scale} step {step}: {key} at {y} is {d} pixels off a step of {by}"
-                        );
+        }
+        let mut rows = 0;
+        for (step, pair) in frames.windows(2).enumerate() {
+            let (mut by, mut moved, mut stayed) = (None, 0, None);
+            for (key, was) in pair[0].iter().filter(|(key, _)| scrolls.contains(key)) {
+                // Only what is in sight: a part painted past the screen's edge shakes for nobody.
+                for &y in was.iter().filter(|y| (0.0..h).contains(*y)) {
+                    let Some(d) = near(pair, key, y) else { continue };
+                    if d.abs() <= 0.05 {
+                        stayed.get_or_insert((key, y));
+                        continue;
                     }
+                    assert!(
+                        (d - d.round()).abs() < 0.02,
+                        "{name} at {scale} step {step}: {key} at {y} moved {d} pixels"
+                    );
+                    let first = *by.get_or_insert((d.round(), key, y));
+                    assert!(
+                        first.0 == d.round(),
+                        "{name} at {scale} step {step}: {key} at {y} moved {d} pixels while {} at {} moved {}",
+                        first.1,
+                        first.2,
+                        first.0
+                    );
+                    moved += 1;
                 }
+            }
+            if let (Some(by), Some(stayed)) = (by, stayed) {
+                panic!(
+                    "{name} at {scale} step {step}: {} at {} stayed while {} moved {} pixels",
+                    stayed.0, stayed.1, by.1, by.0
+                );
             }
             rows = rows.max(moved);
         }
@@ -1723,9 +1742,7 @@ mod tests {
                         s.listen.scroll[SCROLL_LIBRARY].max = 9000.0;
                         s.listen.scroll[SCROLL_LIBRARY].at = 600.0;
                         s.scroll = 600.0;
-                        s.listen.scroll[SCROLL_LIBRARY].drag(-0.5);
-                        s.listen.scroll[SCROLL_LIBRARY].drag(-0.5);
-                        s.listen.scroll[SCROLL_LIBRARY].release();
+                        s.listen.scroll[SCROLL_LIBRARY].fling(100.0);
                     } else {
                         s.listen.scroll[SCROLL_LIBRARY].step(1.0 / 120.0);
                     }
@@ -1823,9 +1840,7 @@ mod tests {
                         if k == 0 {
                             s.listen.scroll[n].max = s.listen.scroll[n].max.max(9000.0);
                             s.listen.scroll[n].at = 600.0;
-                            s.listen.scroll[n].drag(-0.5);
-                            s.listen.scroll[n].drag(-0.5);
-                            s.listen.scroll[n].release();
+                            s.listen.scroll[n].fling(100.0);
                         } else {
                             s.listen.scroll[n].step(1.0 / 120.0);
                         }
