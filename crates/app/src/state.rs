@@ -2412,6 +2412,9 @@ impl State {
                     // The deck plays on as it was: only what is shown and known of the song is filled in.
                     if let Some(was) = &self.decks[d].loaded {
                         l.entry = was.entry.clone();
+                        // A grid or key the deck already had (the DJ's own, restored on load) stays.
+                        l.grid = was.grid.or(l.grid);
+                        l.key = was.key.or(l.key);
                     }
                     self.decks[d].loaded = Some(l);
                     self.set_auto_gain(d, true);
@@ -3267,25 +3270,25 @@ impl State {
             return;
         }
         let (tx, read) = (self.jobs.0.clone(), self.read);
-        let detail = matches!(job, Job::Deck(..));
+        // A song on the phone plays from its first decoded block too, as one still coming does.
+        if let (Job::Deck(d, n), Source::File(_)) = (&job, &entry.source) {
+            let ears = (
+                self.settings.on(crate::settings::Opt::LyricsOnline),
+                self.settings.on(crate::settings::Opt::LyricsByEar),
+            );
+            let (d, n) = (*d, *n);
+            std::thread::spawn(move || {
+                if let Err(back) = from_front(d, n, entry, ears, &tx) {
+                    let (entry, why) = *back;
+                    crate::log::note(&format!("\"{}\" is decoded whole before it plays: {why}", entry.title));
+                    whole(Job::Deck(d, n), entry, read, ears, &tx);
+                }
+            });
+            return;
+        }
         let online = self.settings.on(crate::settings::Opt::LyricsOnline);
         let ear = self.settings.on(crate::settings::Opt::LyricsByEar);
-        std::thread::spawn(move || {
-            let bytes = match &entry.source {
-                Source::Sample(name) => read(name),
-                Source::File(path) => std::fs::read(path).ok(),
-            };
-            let name = entry.title.to_string();
-            let decoded = match bytes {
-                Some(b) => sugar_decode::bytes(b, entry.extension()).map_err(|e| e.to_string()),
-                None => Err("the file could not be read".to_string()),
-            };
-            if let Err(why) = &decoded {
-                let _ = tx.send((Job::Failed(format!("Could not load \"{name}\": {why}")), None));
-            }
-            let loaded = decoded.ok().map(|t| analyse(&t, entry, detail, &job, (online, ear), &tx, true));
-            let _ = tx.send((job, loaded));
-        });
+        std::thread::spawn(move || whole(job, entry, read, (online, ear), &tx));
     }
 
     /// Looks again on coming back to the app, unless a look ended a short while ago: switching away to answer a
@@ -8170,8 +8173,215 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
     }
     let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().copied().collect();
     let t = Track::new(audio.sample_rate, frames);
-    let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false);
+    let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false, None);
     let _ = tx.send((Job::Analysed(d, n), Some(l)));
+}
+
+/// Reads and decodes `entry` whole, then hands it on for `job`, analysed.
+fn whole(job: Job, entry: Entry, read: Reader, ears: (bool, bool), tx: &Sender<Done>) {
+    let detail = matches!(job, Job::Deck(..));
+    let bytes = match &entry.source {
+        Source::Sample(name) => read(name),
+        Source::File(path) => std::fs::read(path).ok(),
+    };
+    let name = entry.title.to_string();
+    let decoded = match bytes {
+        Some(b) => sugar_decode::bytes(b, entry.extension()).map_err(|e| e.to_string()),
+        None => Err("the file could not be read".to_string()),
+    };
+    if let Err(why) = &decoded {
+        let _ = tx.send((Job::Failed(format!("Could not load \"{name}\": {why}")), None));
+    }
+    let loaded = decoded.ok().map(|t| analyse(&t, entry, detail, &job, ears, tx, true, None));
+    let _ = tx.send((job, loaded));
+}
+
+/// Puts a song on the phone on deck `d` (its load number `n`) once its first block is decoded, then analyses it
+/// once all of it is: nothing waits for the whole file. Hands `entry` back when its decoder here cannot read it.
+fn from_front(
+    d: usize,
+    n: u64,
+    entry: Entry,
+    ears: (bool, bool),
+    tx: &Sender<Done>,
+) -> Result<(), Box<(Entry, String)>> {
+    let began = std::time::Instant::now();
+    let since = || began.elapsed().as_millis();
+    let Source::File(path) = &entry.source else { return Err(Box::new((entry, "not a file".into()))) };
+    let mut decoder = match djsugar_engine::decode::Decoder::open(path) {
+        Ok(dec) => dec,
+        Err(why) => return Err(Box::new((entry, why))),
+    };
+    // A file that does not say its length (opus in webm) takes the one the library measured, the engine's last
+    // analysis found or the song's service told.
+    if !decoder.length_known() {
+        let measured = crate::library::meta_cache::get(path).map(|m| f64::from(m.secs)).filter(|&s| s > 0.0);
+        let analysed = || djsugar_engine::cache::head(path).map(|h| h.1).filter(|&s| s > 0.0);
+        if let Some(secs) = measured.or_else(analysed).or_else(|| crate::hub::expected(path).map(|e| e.0)) {
+            decoder.assume_seconds(secs);
+        }
+    }
+    if !decoder.length_known() {
+        return Err(Box::new((entry, "its length is not known".into())));
+    }
+    let opened = since();
+    let audio = decoder.audio().clone();
+    let decoding = std::thread::spawn(move || decoder.run(|_| true));
+    while audio.decoded() == 0 && !decoding.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if audio.decoded() == 0 {
+        let why = match decoding.join() {
+            Ok(Err(why)) => why,
+            _ => "no sound in it".into(),
+        };
+        return Err(Box::new((entry, why)));
+    }
+    let first_block = since();
+    let len = audio.len();
+    let was = KeptDeck::read(path, len);
+    let key = was.as_ref().and_then(|k| k.key).or_else(|| crate::library::meta_cache::get(path).and_then(|m| m.key));
+    let first = Loaded {
+        entry: entry.clone(),
+        frames: len,
+        rate: audio.sample_rate,
+        level: was.as_ref().and_then(|k| k.level),
+        sounding: was.as_ref().map_or((0, len), |k| k.sounding),
+        sound: Some(audio.clone()),
+        overview: was.as_ref().map_or_else(Box::default, |k| k.overview.clone()),
+        detail: was.as_ref().map_or_else(Box::default, |k| k.detail.clone()),
+        grid: was.as_ref().and_then(|k| k.grid).map(crate::settings::fold),
+        key,
+        lyrics: crate::lyrics::Lyrics::default(),
+        art: None,
+        big: None,
+        skips: Vec::new(),
+        phrases: Vec::new(),
+    };
+    let _ = tx.send((Job::Deck(d, n), Some(first)));
+    // What was kept from the last load makes the deck whole at once: only the art, lyrics and marks are read.
+    if let Some(was) = was {
+        let title = entry.title.clone();
+        let l = analyse(
+            &Track::new(audio.sample_rate, Box::default()),
+            entry,
+            true,
+            &Job::Deck(d, n),
+            ears,
+            tx,
+            false,
+            Some(&was),
+        );
+        let _ = tx.send((Job::Analysed(d, n), Some(l)));
+        crate::log::note(&format!(
+            "\"{title}\" on deck {} from the phone: opened at {opened} ms, first block on the deck at {first_block} ms \
+             with the waveforms, grid, key and level kept from its last load, all of it at {} ms; nothing worked out",
+            d + 1,
+            since()
+        ));
+        return Ok(());
+    }
+    let decoded = decoding.join().unwrap_or_else(|_| Err("the decoder stopped".into()));
+    let whole_at = since();
+    if let Err(why) = decoded {
+        crate::log::note(&format!("{} stopped decoding: {why}", entry.title));
+        return Ok(());
+    }
+    let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().copied().collect();
+    let t = Track::new(audio.sample_rate, frames);
+    let title = entry.title.clone();
+    let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false, None);
+    let _ = tx.send((Job::Analysed(d, n), Some(l)));
+    crate::log::note(&format!(
+        "\"{title}\" on deck {} from the phone: opened at {opened} ms, first block on the deck at {first_block} ms, \
+         whole song decoded at {whole_at} ms, waveforms, grid, key and lyrics at {} ms",
+        d + 1,
+        since()
+    ));
+    Ok(())
+}
+
+/// What a deck worked out of a song's sound, kept beside the engine's analysis so its next load is whole at once.
+struct KeptDeck {
+    frames: usize,
+    overview: Box<[u8]>,
+    detail: Box<[[u8; 4]]>,
+    /// As found, before the settings fold it.
+    grid: Option<sugar_analysis::Grid>,
+    key: Option<sugar_analysis::Key>,
+    level: Option<f32>,
+    sounding: (usize, usize),
+}
+
+impl KeptDeck {
+    const MAGIC: &[u8; 8] = b"DJSDECK1";
+
+    /// Where `path`'s is kept: named by its path, size and time, so a changed file is worked out again.
+    fn file(path: &std::path::Path) -> Option<std::path::PathBuf> {
+        let meta = std::fs::metadata(path).ok()?;
+        let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let (size, time) = (meta.len().to_le_bytes(), time.to_le_bytes());
+        for b in path.as_os_str().as_encoded_bytes().iter().chain(&size).chain(&time) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        Some(djsugar_engine::cache::analysis_dir()?.join("deck").join(format!("{h:016x}")))
+    }
+
+    fn keep(&self, path: &std::path::Path) {
+        let Some(to) = Self::file(path) else { return };
+        let mut out = Self::MAGIC.to_vec();
+        let (bpm, beat) = self.grid.map_or((f64::NAN, f64::NAN), |g| (g.bpm, g.first_beat));
+        let key = self.key.map_or(-1, |k| i16::from(k.tonic) * 2 + i16::from(k.minor));
+        for n in [self.frames as u64, self.sounding.0 as u64, self.sounding.1 as u64, bpm.to_bits(), beat.to_bits()] {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        out.extend_from_slice(&self.level.unwrap_or(f32::NAN).to_le_bytes());
+        out.extend_from_slice(&key.to_le_bytes());
+        out.extend_from_slice(&(self.overview.len() as u64).to_le_bytes());
+        out.extend_from_slice(&self.overview);
+        out.extend(self.detail.iter().flatten());
+        let aside = to.with_extension("new");
+        let wrote = std::fs::create_dir_all(to.parent().unwrap_or(&to))
+            .and_then(|()| std::fs::write(&aside, &out))
+            .and_then(|()| std::fs::rename(&aside, &to));
+        if let Err(e) = wrote {
+            crate::log::note(&format!("could not keep the deck's analysis of {}: {e}", path.display()));
+        }
+    }
+
+    /// What was kept of `path`, if it is for the file as it is now and about `frames` long.
+    fn read(path: &std::path::Path, frames: usize) -> Option<KeptDeck> {
+        let data = std::fs::read(Self::file(path)?).ok()?;
+        let mut rest = data.strip_prefix(Self::MAGIC)?;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let (a, b) = rest.split_at_checked(n)?;
+            rest = b;
+            Some(a)
+        };
+        let mut num = || Some(u64::from_le_bytes(take(8)?.try_into().ok()?));
+        let [kept_frames, from, to, bpm, beat] = [num()?, num()?, num()?, num()?, num()?];
+        let level = f32::from_le_bytes(take(4)?.try_into().ok()?);
+        let key = i16::from_le_bytes(take(2)?.try_into().ok()?);
+        let bins = usize::try_from(u64::from_le_bytes(take(8)?.try_into().ok()?)).ok()?;
+        let overview = take(bins)?.into();
+        let (detail, tail) = rest.as_chunks::<4>();
+        // A length far from the one decoding found is another file's.
+        let kept_frames = usize::try_from(kept_frames).ok()?;
+        if !tail.is_empty() || kept_frames.abs_diff(frames) > frames / 50 + 4096 {
+            return None;
+        }
+        let (bpm, first_beat) = (f64::from_bits(bpm), f64::from_bits(beat));
+        Some(KeptDeck {
+            frames: kept_frames,
+            overview,
+            detail: detail.into(),
+            grid: bpm.is_finite().then_some(sugar_analysis::Grid { bpm, first_beat }),
+            key: (0..24).contains(&key).then_some(sugar_analysis::Key { tonic: (key / 2) as u8, minor: key % 2 == 1 }),
+            level: level.is_finite().then_some(level),
+            sounding: (usize::try_from(from).ok()?, usize::try_from(to).ok()?),
+        })
+    }
 }
 
 /// A song read while it came whose download stopped short: the deck keeps what it has and waits for another try
@@ -8222,12 +8432,13 @@ fn whole_instead(
         if playing { "playing on from where it was" } else { "playing it" }
     ));
     let job = if playing { Job::Whole(d, n) } else { Job::Deck(d, n) };
-    let l = analyse(&t, entry, true, &job, ears, tx, true);
+    let l = analyse(&t, entry, true, &job, ears, tx, true, None);
     let _ = tx.send((job, Some(l)));
 }
 
 /// What is shown and kept of a decoded track: its waveforms, grid, key, lyrics, art and the parts that are not music.
-/// With `sound`, its sound too, for the engine.
+/// With `sound`, its sound too, for the engine; with `was`, what an earlier load kept stands for the sound.
+#[allow(clippy::too_many_arguments)]
 fn analyse(
     t: &Track,
     entry: Entry,
@@ -8236,17 +8447,31 @@ fn analyse(
     (online, ear): (bool, bool),
     tx: &Sender<Done>,
     sound: bool,
+    was: Option<&KeptDeck>,
 ) -> Loaded {
-    let overview = if detail { peaks(t, OVERVIEW, 0) } else { Box::default() };
-    let detail = if detail { bands(t, DETAIL_FRAMES) } else { Box::default() };
-    let grid =
-        if detail.is_empty() { None } else { sugar_analysis::grid(t.rate, &t.frames).map(crate::settings::fold) };
+    let overview = match was {
+        Some(k) => k.overview.clone(),
+        None if detail => peaks(t, OVERVIEW, 0),
+        None => Box::default(),
+    };
+    let detail = match was {
+        Some(k) => k.detail.clone(),
+        None if detail => bands(t, DETAIL_FRAMES),
+        None => Box::default(),
+    };
+    let found_grid = match was {
+        Some(k) => k.grid,
+        None if detail.is_empty() => None,
+        None => sugar_analysis::grid(t.rate, &t.frames),
+    };
+    let grid = found_grid.map(crate::settings::fold);
     // The library measured the key with the same function when it looked through the file.
     let kept = match &entry.source {
         Source::File(p) if !detail.is_empty() => crate::library::meta_cache::get(p).map(|m| (p, m)),
         _ => None,
     };
     let key = match (kept, &entry.source) {
+        _ if was.is_some() => was.and_then(|k| k.key),
         (Some((_, m)), _) => m.key,
         _ if detail.is_empty() => None,
         (None, Source::File(p)) => {
@@ -8262,7 +8487,7 @@ fn analyse(
         Source::File(p) if !detail.is_empty() => art(p),
         _ => (None, None),
     };
-    let secs = t.frames.len() as f64 / f64::from(t.rate.max(1));
+    let secs = was.map_or(t.frames.len(), |k| k.frames) as f64 / f64::from(t.rate.max(1));
     let lyrics = match &entry.source {
         Source::File(p) if !detail.is_empty() => {
             let found = crate::lyrics::find(p, &entry.artist, &entry.title, secs, false);
@@ -8286,9 +8511,10 @@ fn analyse(
         }
         _ => crate::lyrics::Lyrics::default(),
     };
-    let sounding = crate::skips::sounding(&t.frames);
+    let sounding = was.map_or_else(|| crate::skips::sounding(&t.frames), |k| k.sounding);
+    let length = was.map_or(t.frames.len(), |k| k.frames);
     let skips = match &entry.source {
-        Source::File(path) if !detail.is_empty() => crate::skips::find(path, t.rate, t.frames.len(), sounding),
+        Source::File(path) if !detail.is_empty() => crate::skips::find(path, t.rate, length, sounding),
         _ => Vec::new(),
     };
     let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
@@ -8297,7 +8523,20 @@ fn analyse(
     if let (Source::File(p), Some(sound)) = (&entry.source, &sound) {
         djsugar_engine::word_timing::give(p, sound.clone());
     }
-    let (frames, rate, level) = (t.frames.len(), t.rate, level(&t.frames, t.rate));
+    let (frames, rate) = (length, t.rate);
+    let level = was.map_or_else(|| level(&t.frames, t.rate), |k| k.level);
+    if let (Source::File(p), None, false) = (&entry.source, was, detail.is_empty()) {
+        let k = KeptDeck {
+            frames,
+            overview: overview.clone(),
+            detail: detail.clone(),
+            grid: found_grid,
+            key,
+            level,
+            sounding,
+        };
+        k.keep(p);
+    }
     Loaded {
         entry,
         frames,
@@ -10197,6 +10436,115 @@ mod tests {
         reading.join().unwrap();
         assert!(rx.try_iter().any(|(j, _)| matches!(j, Job::Failed(_))), "with no fetch to say it, the deck does");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A song on the phone goes on its deck from its first decoded block, its sound still decoding, and is analysed
+    /// after: the deck does not wait for the whole file nor for its waveforms.
+    #[test]
+    fn a_song_on_the_phone_plays_before_it_is_decoded_whole() {
+        use super::*;
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("djsugar-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.wav");
+        let (rate, frames) = (44_100u32, 44_100 * 30);
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let data = frames as u32 * 4;
+        for part in [&b"RIFF"[..], &(36 + data).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes()] {
+            f.write_all(part).unwrap();
+        }
+        for part in [&2u16.to_le_bytes()[..], &rate.to_le_bytes(), &(rate * 4).to_le_bytes(), &4u16.to_le_bytes()] {
+            f.write_all(part).unwrap();
+        }
+        f.write_all(&16u16.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data.to_le_bytes()).unwrap();
+        for n in 0..frames * 2 {
+            f.write_all(&(((n * 7919) % 20_000) as i16 - 10_000).to_le_bytes()).unwrap();
+        }
+        drop(f);
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.entries.push(library::file(path.clone(), "front", "a", "m"));
+        s.meta = vec![None; s.entries.len()];
+        s.load_deck(0, s.entries.len() - 1);
+        let n = s.decks[0].load_number;
+        let next = |s: &State| s.jobs.1.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        let (job, first) = next(&s);
+        assert!(matches!(job, Job::Deck(0, m) if m == n));
+        let first = first.unwrap();
+        assert!(first.overview.is_empty() && first.grid.is_none(), "on the deck before its analysis");
+        assert_eq!(first.frames, frames);
+        let sound = first.sound.unwrap();
+        let (job, analysed) = next(&s);
+        assert!(matches!(job, Job::Analysed(0, m) if m == n));
+        let analysed = analysed.unwrap();
+        assert!(!analysed.overview.is_empty());
+        assert!(sound.is_complete() && sound.decoded() == frames);
+        // Loaded again, the deck is whole from its first block: what was worked out the first time was kept.
+        s.load_deck(0, s.entries.len() - 1);
+        let (_, again) = next(&s);
+        let again = again.unwrap();
+        assert_eq!((&again.overview, &again.detail), (&analysed.overview, &analysed.detail));
+        assert_eq!(again.grid.map(|g| g.bpm), analysed.grid.map(|g| g.bpm));
+        assert_eq!((again.level, again.sounding), (analysed.level, analysed.sounding));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The analysis landing after a song plays fills in what is shown, but a grid and key the deck already had (the
+    /// DJ's, restored as it loaded) stay.
+    #[test]
+    fn the_analysis_after_the_first_block_keeps_the_djs_grid() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.decks[0].load_number = 7;
+        let mine = sugar_analysis::Grid { bpm: 128.0, first_beat: 0.25 };
+        let mut first = song_of(&s, 0, 10);
+        first.grid = Some(mine);
+        s.jobs.0.send((Job::Deck(0, 7), Some(first))).unwrap();
+        s.tick();
+        let mut analysed = song_of(&s, 0, 10);
+        analysed.grid = Some(sugar_analysis::Grid { bpm: 64.0, first_beat: 0.0 });
+        s.jobs.0.send((Job::Analysed(0, 7), Some(analysed))).unwrap();
+        s.tick();
+        let l = s.decks[0].loaded.as_ref().unwrap();
+        assert_eq!(l.grid.map(|g| g.bpm), Some(128.0));
+        assert!(!l.overview.is_empty());
+    }
+
+    /// The time from a tap to the deck being handed the song, for the files in `DJS_LOAD_FILES`: as a song on the
+    /// phone was loaded (read and decoded whole, then analysed) and from its first block.
+    #[test]
+    #[ignore = "a bench: needs real files"]
+    fn load_to_deck_bench() {
+        use super::*;
+        let Ok(files) = std::env::var("DJS_LOAD_FILES") else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        for file in files.split(',') {
+            let entry = library::file(file.into(), "bench", "a", "m");
+            let t = std::time::Instant::now();
+            whole(Job::Deck(0, 1), entry.clone(), |_| None, (false, false), &tx);
+            let whole_ms = t.elapsed().as_secs_f64() * 1000.0;
+            while rx.try_recv().is_ok() {}
+            let t = std::time::Instant::now();
+            let to = tx.clone();
+            let front = std::thread::spawn(move || from_front(0, 1, entry, (false, false), &to).is_ok());
+            let _ = rx.recv();
+            let deck_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let _ = rx.recv();
+            let analysed_ms = t.elapsed().as_secs_f64() * 1000.0;
+            assert!(front.join().unwrap());
+            let t = std::time::Instant::now();
+            let entry = library::file(file.into(), "bench", "a", "m");
+            assert!(from_front(0, 1, entry, (false, false), &tx).is_ok());
+            let kept_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let (_, l) = rx.recv().unwrap();
+            assert!(!l.unwrap().overview.is_empty(), "the second load is whole from its first block");
+            while rx.try_recv().is_ok() {}
+            println!(
+                "{file}: decoded whole and analysed before the deck {whole_ms:.0} ms; from the front: on the deck \
+                 {deck_ms:.1} ms, analysed {analysed_ms:.0} ms; loaded again with what was kept: whole deck {kept_ms:.1} ms"
+            );
+        }
     }
 
     #[test]

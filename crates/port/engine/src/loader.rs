@@ -496,6 +496,66 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
     }
 }
 
+/// Above this from the load to the first decoded block, the load says which stage held it up.
+const SLOW_FIRST_BLOCK_MS: u128 = 100;
+
+/// When each stage of a load was done, in ms from its start.
+struct Stages {
+    kept_read: u128,
+    opened: u128,
+    on_deck: u128,
+    first_block: u128,
+    decoded: u128,
+    usable: u128,
+}
+
+impl Stages {
+    /// The load's one line in the log.
+    fn line(&self, base: &Track, deck: usize, from: &str, audio: &Audio, kept: bool, redetect: bool) -> String {
+        let kind = match &base.source {
+            Source::File(p) => p.extension().and_then(|e| e.to_str()).unwrap_or("?").to_string(),
+            Source::Synth { .. } => "synth".into(),
+        };
+        let found = match (kept, redetect) {
+            (true, false) => "grid, key, loudness and overview were kept from an earlier load, nothing worked out",
+            (true, true) => "grid, loudness and overview were kept; the key was found again by another detector",
+            (false, _) => "nothing was kept: grid, key, loudness and overview were worked out and kept",
+        };
+        format!(
+            "loaded \"{}\" on deck {} from {from} ({kind}, {} Hz, {:.0} s): kept analysis read at {} ms, opened at {} ms, \
+             on the deck at {} ms, first block at {} ms, whole song decoded at {} ms, usable at {} ms; {found}",
+            base.title,
+            deck + 1,
+            audio.sample_rate,
+            audio.duration(),
+            self.kept_read,
+            self.opened,
+            self.on_deck,
+            self.first_block,
+            self.decoded,
+            self.usable,
+        )
+    }
+
+    /// Which stage held up a load whose first block came late, if it did.
+    fn slow(&self) -> Option<String> {
+        if self.first_block <= SLOW_FIRST_BLOCK_MS {
+            return None;
+        }
+        let stages = [
+            ("reading the kept analysis", self.kept_read),
+            ("opening the file and reading its headers", self.opened - self.kept_read),
+            ("handing it to the engine", self.on_deck - self.opened),
+            ("decoding the first block", self.first_block - self.on_deck),
+        ];
+        let (what, took) = stages.iter().max_by_key(|s| s.1).unwrap();
+        Some(format!(
+            "slow load: first block at {} ms, over the {SLOW_FIRST_BLOCK_MS} ms bound, most of it {what} ({took} ms)",
+            self.first_block
+        ))
+    }
+}
+
 /// Tells the analysis that no more audio is coming, however decoding ends: done, cancelled, failed or panicked.
 struct DecodingOver<'a, F: Fn()> {
     decoding: &'a AtomicBool,
@@ -516,11 +576,18 @@ const FILLED_ELSEWHERE_POLL: Duration = Duration::from_millis(50);
 /// decoded and analysed, with the UI and engine kept up to date.
 fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Result<(), String> {
     let latest = || shared.is_latest(deck, generation);
+    let began = Instant::now();
+    let ms = || began.elapsed().as_millis();
     let path = match &base.source {
         Source::File(p) => Some(p.as_path()),
         Source::Synth { .. } => None,
     };
-    let cached = path.and_then(cache::load);
+    // Only the front of what was kept is read before the song plays; its waveform follows beside the decoding.
+    let (cached, kept_seconds) = match path.and_then(cache::head) {
+        Some((c, seconds)) => (Some(c), seconds),
+        None => (None, 0.0),
+    };
+    let kept_read = ms();
     let detected = key_is_detected(base);
     // A key found by another detector is found again once the audio is in.
     let detector = key::detector();
@@ -528,18 +595,31 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     let mut decoder = None;
     // Handed over still decoding, as a download that plays while it comes: the one decoding it goes on.
     let filled_elsewhere = base.audio.as_ref().is_some_and(|a| !a.is_complete() && a.decoded() > 0);
+    let mut from = "its file";
     let audio = match (&base.source, path) {
         // Handed over already decoded: the file is not read again.
-        _ if base.audio.as_ref().is_some_and(|a| a.is_complete()) || filled_elsewhere => base.audio.clone().unwrap(),
-        (Source::Synth { seed }, _) => Arc::new(synth::render(base, *seed)),
+        _ if base.audio.as_ref().is_some_and(|a| a.is_complete()) || filled_elsewhere => {
+            from = if filled_elsewhere { "a download still decoding" } else { "sound handed over decoded" };
+            base.audio.clone().unwrap()
+        }
+        (Source::Synth { seed }, _) => {
+            from = "the synthesiser";
+            Arc::new(synth::render(base, *seed))
+        }
         (_, Some(path)) => {
-            let d = Decoder::open(path)?;
+            let mut d = Decoder::open(path)?;
+            // A file that does not say its length (opus in webm) plays from its front on the one known elsewhere.
+            let known = if kept_seconds > 0.0 { kept_seconds } else { base.duration };
+            d.assume_seconds(known);
             if d.length_known() {
                 let audio = d.audio().clone();
                 decoder = Some(d);
                 audio
             } else {
                 // Without a length the overview can't be laid out; decode first.
+                crate::note(
+                    "a file of unknown length with no length known elsewhere: decoding all of it before it plays",
+                );
                 d.run(|_| latest())?
             }
         }
@@ -550,6 +630,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     if let Some(l) = cached.as_ref().and_then(|c| c.loudness) {
         audio.set_loudness(l);
     }
+    let kept = cached.is_some();
     let mut analyser = cached.is_none().then(|| Analyser::new(audio.sample_rate, audio.len()));
     let waveform = match &cached {
         Some(c) => c.waveform.clone(),
@@ -572,9 +653,13 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         None => {}
     }
     let first = Arc::new(first);
+    let opened = ms();
     if !shared.put_on_deck(deck, generation, first.clone()) {
         return Ok(());
     }
+    let on_deck = ms();
+    let first_block = std::cell::Cell::new((audio.decoded() > 0).then_some(on_deck));
+    let decoded_at = std::cell::Cell::new(None);
 
     // Album art is looked up alongside decoding, so neither waits for the other.
     let cover: OnceLock<Arc<Cover>> = OnceLock::new();
@@ -584,6 +669,15 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     };
     let decoding = AtomicBool::new(decoder.is_some() || filled_elsewhere);
     let analysis = std::thread::scope(|scope| -> Result<Analysis, String> {
+        let first_now = &first;
+        let whole_kept = path.filter(|_| cached.is_some()).map(|path| {
+            scope.spawn(move || {
+                let whole = cache::load(path)?;
+                let waveform = Arc::new(whole.waveform.clone());
+                shared.modify(deck, first_now, |t| t.waveform = waveform);
+                Some(whole)
+            })
+        });
         if let Some(source) = path.and_then(stems::find) {
             if let StemSource::Files(files) = &source {
                 // Used now, so the cache limit keeps them longest.
@@ -659,11 +753,15 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             d.run(|audio| {
                 if audio.decoded() != published {
                     published = audio.decoded();
+                    if first_block.get().is_none() {
+                        first_block.set(Some(ms()));
+                    }
                     wake();
                 }
                 latest()
             })?;
         }
+        decoded_at.set(Some(ms()));
         // A file without stems is separated now, from the cue point.
         if separation::on_load() && path.is_some_and(|p| stems::find(p).is_none()) {
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
@@ -674,6 +772,10 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             None => None,
         };
 
+        let cached = match whole_kept {
+            Some(w) => w.join().ok().flatten().or(cached),
+            None => cached,
+        };
         Ok(match (cached, analyser) {
             (Some(mut c), _) if redetect => {
                 c.key = detect_key(&audio, detector).or(c.key);
@@ -687,6 +789,8 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             (None, Some(a)) => {
                 #[cfg(test)]
                 drop(tests::HOLD_ANALYSIS.lock());
+                #[cfg(test)]
+                tests::ANALYSED.lock().unwrap().push(path.map(std::path::Path::to_path_buf));
                 let analysis = a.finish(&audio, analysis_hint(base));
                 if let Some(path) = path {
                     cache::store(path, &analysis);
@@ -709,6 +813,18 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     let done = Arc::new(with_cover(analysed(base, audio.clone(), analysis, detected)));
     if shared.update(deck, &done) {
         shared.send(Command::Analysed { deck, track: done.clone() });
+    }
+    let stages = Stages {
+        kept_read,
+        opened,
+        on_deck,
+        first_block: first_block.get().unwrap_or(on_deck),
+        decoded: decoded_at.get().unwrap_or(on_deck),
+        usable: ms(),
+    };
+    crate::note(&stages.line(base, deck, from, &audio, kept, redetect));
+    if let Some(slow) = stages.slow() {
+        crate::note(&slow);
     }
     if let (Some(analysis), Some(path)) = (later.as_mut(), path) {
         // A song skipped in seconds in the player page costs no beats; on a very warm phone a song lined up
@@ -808,6 +924,9 @@ mod tests {
     /// slow the machine is to look.
     pub(super) static HOLD_ANALYSIS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// The files each load worked out the analysis of, for tests counting that work.
+    pub(super) static ANALYSED: std::sync::Mutex<Vec<Option<std::path::PathBuf>>> = std::sync::Mutex::new(Vec::new());
+
     /// Runs the engine like an audio callback until `done` holds.
     fn run_until(engine: &mut Engine, mut done: impl FnMut() -> bool) {
         let mut buf = vec![0.0f32; 512 * 2];
@@ -871,6 +990,125 @@ mod tests {
         assert!(!deck(&loaded).unwrap().waveform.is_empty());
     }
 
+    /// Each stage of a load in ms for the files in `DJS_LOAD_FILES` (comma separated), through the real path.
+    #[test]
+    #[ignore = "a bench: needs real files"]
+    fn load_stages_bench() {
+        let Ok(files) = std::env::var("DJS_LOAD_FILES") else { return };
+        let dir = std::env::temp_dir().join(format!("djsugar-loadbench-{}", std::process::id()));
+        let _ = cache::TEST_DIR.set(dir.join("cache"));
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for file in files.split(',') {
+            let path = std::path::PathBuf::from(file);
+            let t = Instant::now();
+            let d = Decoder::open(&path).unwrap();
+            let open = ms(t);
+            let (mut first, mut packets_first, mut packets) = (0.0, 0, 0);
+            let audio = d
+                .run(|a| {
+                    packets += 1;
+                    if first == 0.0 && a.decoded() > 0 {
+                        (first, packets_first) = (ms(t), packets);
+                    }
+                    true
+                })
+                .unwrap();
+            let whole = ms(t);
+            let seconds = audio.duration();
+            let t = Instant::now();
+            let mut a = Analyser::new(audio.sample_rate, audio.len());
+            for c in audio.decoded_chunks() {
+                a.feed(c);
+            }
+            let fed = ms(t);
+            let t = Instant::now();
+            let analysis = a.finish(&audio, TempoHint::default());
+            let finish = ms(t);
+            let t = Instant::now();
+            let tags = scan::read_key(&path);
+            let tags = (ms(t), tags);
+            println!(
+                "{file}: {seconds:.0} s at {} Hz; open+probe {open:.1} ms; first block {first:.1} ms after {packets_first} \
+                 packets; whole decode {whole:.0} ms ({:.0}x realtime); overview+loudness fed {fed:.0} ms; beats, key \
+                 and loudness worked out {finish:.0} ms (bpm {:.1}); tag key read {:.1} ms",
+                audio.sample_rate,
+                seconds * 1000.0 / whole,
+                analysis.bpm,
+                tags.0
+            );
+            for round in ["cold", "kept"] {
+                let reg = ControlRegistry::new();
+                let (mut engine, input) = Engine::new(&reg, 48_000.0);
+                let loaded: LoadedTracks = Default::default();
+                let (requests, rx) = mpsc::channel();
+                {
+                    let loaded = loaded.clone();
+                    std::thread::spawn(move || run(rx, input, loaded, Default::default()));
+                }
+                let track = Arc::new(Track {
+                    bpm: 0.0,
+                    first_beat: 0.0,
+                    key: String::new(),
+                    // As the library has it from its scan.
+                    duration: seconds,
+                    source: Source::File(path.clone()),
+                    ..(*synth::sample_library()[0]).clone()
+                });
+                let (play, on, pos) = (
+                    reg.get("[Channel1]", "play").unwrap(),
+                    reg.get("[Channel1]", "track_loaded").unwrap(),
+                    reg.get("[Channel1]", "playposition").unwrap(),
+                );
+                let bpm = reg.get("[Channel1]", "bpm").unwrap();
+                let mut buf = vec![0.0f32; 480 * 2];
+                let t = Instant::now();
+                requests.send(LoadRequest { deck: 0, track }).unwrap();
+                let (mut ui, mut deck, mut sound, mut callbacks, mut at) = (0.0, 0.0, 0.0, 0, 0.0);
+                while sound == 0.0 {
+                    assert!(t.elapsed() < Duration::from_secs(20));
+                    if ui == 0.0 && loaded.read().unwrap()[0].is_some() {
+                        ui = ms(t);
+                    }
+                    engine.process(&mut buf, 2);
+                    if on.get_bool() {
+                        if deck == 0.0 {
+                            deck = ms(t);
+                        }
+                        callbacks += 1;
+                        play.set_bool(true);
+                    }
+                    if buf.iter().any(|&s| s != 0.0) {
+                        sound = ms(t);
+                        at = pos.get();
+                    }
+                    std::thread::sleep(Duration::from_micros(500));
+                }
+                let mut analysed = 0.0;
+                while analysed == 0.0 {
+                    assert!(t.elapsed() < Duration::from_secs(60));
+                    engine.process(&mut buf, 2);
+                    if bpm.get() > 0.0 && loaded.read().unwrap()[0].as_ref().is_some_and(|t| t.bpm > 0.0) {
+                        analysed = ms(t);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let t = Instant::now();
+                let head = cache::head(&path).is_some();
+                let head_ms = ms(t);
+                let t = Instant::now();
+                let whole = cache::load(&path).is_some();
+                println!("  kept analysis: front read {head_ms:.2} ms ({head}), whole read {:.1} ms ({whole})", ms(t));
+                println!(
+                    "  {round}: on the deck (UI) {ui:.1} ms, in the engine {deck:.1} ms, first callback with sound \
+                     {sound:.1} ms after {callbacks} callbacks playing, at {:.0} ms into the song; usable (grid) \
+                     {analysed:.0} ms",
+                    at * seconds * 1000.0
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn plays_before_analysis_then_reloads_from_cache() {
         let dir = std::env::temp_dir().join(format!("djsugar-loader-{}", std::process::id()));
@@ -912,18 +1150,30 @@ mod tests {
         let cue = reg.get("[Channel1]", "cue_point").unwrap();
         assert_eq!(cue.get(), analysed.first_beat);
 
-        // Loaded again: the cached tempo and waveform come with it.
-        requests.send(LoadRequest { deck: 0, track }).unwrap();
+        // Loaded again: the cached tempo comes with it at once, read from the front of what was kept, and the
+        // waveform follows; nothing is worked out again.
+        let analyses =
+            |p: &std::path::Path| ANALYSED.lock().unwrap().iter().filter(|a| a.as_deref() == Some(p)).count();
+        let Source::File(path) = &track.source else { unreachable!() };
+        assert_eq!(analyses(path), 1);
+        let (head, seconds) = cache::head(path).unwrap();
+        assert_eq!((head.bpm, head.first_beat, &head.grid), (analysed.bpm, analysed.first_beat, &analysed.grid));
+        assert_eq!((head.key, head.loudness), (cache::load(path).unwrap().key, cache::load(path).unwrap().loudness));
+        assert!(head.waveform.is_empty() && (seconds - analysed.duration).abs() < 0.01, "{seconds}");
+        requests.send(LoadRequest { deck: 0, track: track.clone() }).unwrap();
         run_until(&mut engine, || {
-            deck(&loaded).is_some_and(|t| !Arc::ptr_eq(t.audio.as_ref().unwrap(), analysed.audio.as_ref().unwrap()))
+            deck(&loaded).is_some_and(|t| {
+                !Arc::ptr_eq(t.audio.as_ref().unwrap(), analysed.audio.as_ref().unwrap())
+                    && t.audio.as_ref().unwrap().is_complete()
+                    && t.waveform.levels == analysed.waveform.levels
+            })
         });
         let again = deck(&loaded).unwrap();
         assert_eq!(again.bpm, analysed.bpm);
-        assert_eq!(again.waveform.levels, analysed.waveform.levels);
+        assert_eq!(analyses(path), 1, "a second load works nothing out");
 
         // The library's mini waveform was kept with the analysis, and is
         // made again from it when its file is gone.
-        let Source::File(path) = &again.source else { unreachable!() };
         let overview = cache::overview(path).unwrap();
         assert_eq!(overview, analysed.waveform.overview(cache::OVERVIEW_SLICES));
         assert!(overview.iter().any(|s| s[0] > 100));
