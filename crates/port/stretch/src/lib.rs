@@ -480,6 +480,10 @@ impl Stretch {
                 let hi = self.peaks.get(n + 1).map_or(bins, |&next| (p + next).div_ceil(2));
                 let turn = if onset {
                     Complex32::new(1.0, 0.0)
+                } else if t == 1.0 {
+                    // In key (a key-locked deck) the peak's phase moves on by just what was measured, so the turn is
+                    // a product of unit vectors: no angle is taken or made, which is most of a block's cost.
+                    unit(self.src[q]) * unit(x[p] * st.prev[p].conj()) * x[p].conj() / m[p]
                 } else {
                     let expected = p as f32 * bin_step * hop as f32;
                     let dev = wrap((x[p] * st.prev[p].conj()).arg() - expected);
@@ -524,6 +528,16 @@ impl Stretch {
             *f = s * w;
         }
         let _ = self.fwd.process_with_scratch(&mut self.frame, &mut self.spectrum, &mut self.fwd_scratch);
+    }
+}
+
+/// `z` scaled to length one; a zero, whose angle is taken as 0, gives 1.
+fn unit(z: Complex32) -> Complex32 {
+    let n = (z.re * z.re + z.im * z.im).sqrt();
+    if n > 0.0 {
+        z / n
+    } else {
+        Complex32::new(1.0, 0.0)
     }
 }
 
@@ -573,15 +587,22 @@ mod tests {
         out
     }
 
-    /// The split stretcher's dearest 64-frame buffers at 48 kHz, as the phone plays a key-locked deck at 1.0 and
-    /// at 8 % either way: `--ignored --nocapture`.
+    /// The split stretcher's dearest 64-frame buffers at 48 kHz, as the phone plays a key-locked deck 8 % either
+    /// way, and one shifted in key: `--ignored --nocapture`.
     #[test]
     #[ignore = "a timing, not a check"]
     fn times_the_worst_buffers() {
-        let input: Vec<f32> = (0..2 * 48_000 * 12).map(|i| ((i / 2) as f32 * 0.031).sin() * 0.4).collect();
-        for rate in [1.0f64, 0.92, 1.08] {
+        // Noise has a peak in about every third bin, as dense music does; a lone tone has a few.
+        let mut seed = 1u32;
+        let input: Vec<f32> = (0..2 * 48_000 * 12)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1 << 24) as f32 * 0.8 - 0.4
+            })
+            .collect();
+        for rate in [1.0f64, 0.92, 1.08, 1.03] {
             let mut s = Stretch::preset_default_split(2, 48_000);
-            s.set_transpose_factor(1.0 / rate as f32, None);
+            s.set_transpose_factor(if rate == 1.03 { 1.03 } else { 1.0 }, None);
             let mut out = vec![0.0f32; 2 * 64];
             let (mut at, mut fed) = (0usize, 0.0f64);
             let mut took = Vec::new();
@@ -604,6 +625,17 @@ mod tests {
                 q(1.0)
             );
         }
+    }
+
+    #[test]
+    fn in_key_plays_as_the_angles_would() {
+        // A transpose a hair off one takes the path through angles; one itself the path without.
+        let input = sine(440.0, RATE as usize * 2);
+        let (mut a, mut b) = (Stretch::preset_default(2, RATE), Stretch::preset_default(2, RATE));
+        b.set_transpose_factor(1.0 + f32::EPSILON, None);
+        let (x, y) = (run(&mut a, &input, 0.92), run(&mut b, &input, 0.92));
+        let err = rms(&x.iter().zip(&y).map(|(p, q)| p - q).collect::<Vec<_>>());
+        assert!(err < 1e-3 * rms(&x), "{err}");
     }
 
     #[test]
