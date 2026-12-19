@@ -552,7 +552,7 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
                     (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
                 let t = Target::ListenPick(i);
                 let what = super::what_of(mine.len(), &s.listen.words);
-                let line = Rect { x: line.x + super::arriving(s, 3, what, n), ..line };
+                let line = Rect { x: line.x + super::arriving(s, p.scale(), 3, what, n), ..line };
                 let c = row(p, s, line, (&title, &by, ""), key(K_ROW, 500 + n as u32), t);
                 cover(p, s, i, c, 11.0);
                 if reach(y) {
@@ -756,7 +756,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         let swipe = s.listen.row_swipe.filter(|w| w.what == Target::ListenSong(i) && w.across == Some(true));
         let dx = swipe.map_or(0.0, |w| w.dx);
         super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
-        let r = Rect { x: r.x + dx + super::arriving(s, 2, what, n), ..r };
+        let r = Rect { x: r.x + dx + super::arriving(s, p.scale(), 2, what, n), ..r };
         let lit = playing == Some(i);
         if lit {
             glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
@@ -941,7 +941,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
                 continue;
             }
             let b = Rect::new(r.x + pad - 8.0, y, r.w - pad * 2.0 + 16.0, ROW - 4.0);
-            let come = super::arriving(s, 4, 0, n as usize);
+            let come = super::arriving(s, p.scale(), 4, 0, n as usize);
             let c = row(p, s, Rect { x: b.x + come, ..b }, (&title, &by, ""), key(K_ROW, 900 + n), t);
             // A service's lists all wear its colour; the others each their own name's.
             let of = if matches!(t, Target::ListenAccount(..)) { head } else { title.as_str() };

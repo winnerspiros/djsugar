@@ -113,7 +113,7 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         // Drawn out of line as it comes into sight; touched where it rests. The shelf is known by its first
         // song: known by each tile's own, every tile was new content each frame and never came into line.
         let what = super::what_of(count, s.listen.online.songs(shelf.of).first().map_or("", |h| h.id.as_str()));
-        let shown = Rect { x: cell.x + super::arriving(s, 200 + u32::from(shelf.of), what, n), ..cell };
+        let shown = Rect { x: cell.x + super::arriving(s, p.scale(), 200 + u32::from(shelf.of), what, n), ..cell };
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
         picture(p, s, &h.art, glass::scaled(Rect::new(shown.x, cell.y, side, side), size), 16.0, &h.title);
         p.text_in(shown.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &h.title);
@@ -154,7 +154,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
     for (n, h) in (first..).zip(&all) {
         let line = Rect::new(r.x - 8.0, r.y + n as f32 * ROW, r.w + 16.0, ROW);
         let t = Target::ListenOnline(shelf.of, n as u16);
-        let shown = Rect { x: line.x + super::arriving(s, 100 + u32::from(shelf.of), what, n), ..line };
+        let shown = Rect { x: line.x + super::arriving(s, p.scale(), 100 + u32::from(shelf.of), what, n), ..line };
         let getting = s.hub.fetching.iter().find(|f| f.0 == h.id).map(|f| f.2);
         let end = match getting {
             Some(done) => format!("{:.0}%", done * 100.0),
