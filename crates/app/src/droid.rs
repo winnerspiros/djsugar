@@ -98,7 +98,7 @@ mod beat {
     }
 }
 
-/// The highest rate any phone's screen offers: the system gives the app's surface the nearest it has.
+/// The rate asked for when the display's own rates cannot be read: the system gives the nearest it has.
 const TOP_HZ: f32 = 120.0;
 
 /// Asks the system to refresh the screen at its top rate while the app's surface is shown, and says what came of it:
@@ -106,9 +106,10 @@ const TOP_HZ: f32 = 120.0;
 fn top_rate(native: &ndk::native_window::NativeWindow) -> String {
     use ndk::native_window::{ChangeFrameRateStrategy, FrameRateCompatibility};
     let fits = (FrameRateCompatibility::Default, ChangeFrameRateStrategy::OnlyIfSeamless);
-    match native.set_frame_rate_with_change_strategy(TOP_HZ, fits.0, fits.1) {
-        Ok(()) => format!("asked the screen for {TOP_HZ} Hz for the app's surface, its top rate: the system took it"),
-        Err(e) => format!("asked the screen for {TOP_HZ} Hz for the app's surface: the system refused it ({e})"),
+    let hz = top_hz();
+    match native.set_frame_rate_with_change_strategy(hz, fits.0, fits.1) {
+        Ok(()) => format!("asked the screen for {hz} Hz for the app's surface, its top rate: the system took it"),
+        Err(e) => format!("asked the screen for {hz} Hz for the app's surface: the system refused it ({e})"),
     }
 }
 

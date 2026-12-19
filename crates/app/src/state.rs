@@ -8309,7 +8309,7 @@ struct KeptDeck {
     /// As found, before the settings fold it.
     grid: Option<sugar_analysis::Grid>,
     key: Option<sugar_analysis::Key>,
-    level: Option<f32>,
+    level: Option<djsugar_engine::loudness::Loudness>,
     sounding: (usize, usize),
 }
 
@@ -8336,7 +8336,9 @@ impl KeptDeck {
         for n in [self.frames as u64, self.sounding.0 as u64, self.sounding.1 as u64, bpm.to_bits(), beat.to_bits()] {
             out.extend_from_slice(&n.to_le_bytes());
         }
-        out.extend_from_slice(&self.level.unwrap_or(f32::NAN).to_le_bytes());
+        let (lufs, peak) = self.level.map_or((f32::NAN, f32::NAN), |l| (l.lufs, l.peak));
+        out.extend_from_slice(&lufs.to_le_bytes());
+        out.extend_from_slice(&peak.to_le_bytes());
         out.extend_from_slice(&key.to_le_bytes());
         out.extend_from_slice(&(self.overview.len() as u64).to_le_bytes());
         out.extend_from_slice(&self.overview);
@@ -8361,7 +8363,8 @@ impl KeptDeck {
         };
         let mut num = || Some(u64::from_le_bytes(take(8)?.try_into().ok()?));
         let [kept_frames, from, to, bpm, beat] = [num()?, num()?, num()?, num()?, num()?];
-        let level = f32::from_le_bytes(take(4)?.try_into().ok()?);
+        let lufs = f32::from_le_bytes(take(4)?.try_into().ok()?);
+        let peak = f32::from_le_bytes(take(4)?.try_into().ok()?);
         let key = i16::from_le_bytes(take(2)?.try_into().ok()?);
         let bins = usize::try_from(u64::from_le_bytes(take(8)?.try_into().ok()?)).ok()?;
         let overview = take(bins)?.into();
@@ -8378,7 +8381,7 @@ impl KeptDeck {
             detail: detail.into(),
             grid: bpm.is_finite().then_some(sugar_analysis::Grid { bpm, first_beat }),
             key: (0..24).contains(&key).then_some(sugar_analysis::Key { tonic: (key / 2) as u8, minor: key % 2 == 1 }),
-            level: level.is_finite().then_some(level),
+            level: (lufs.is_finite() && peak.is_finite()).then_some(djsugar_engine::loudness::Loudness { lufs, peak }),
             sounding: (usize::try_from(from).ok()?, usize::try_from(to).ok()?),
         })
     }
