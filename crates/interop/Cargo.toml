@@ -7,7 +7,7 @@ version.workspace = true
 publish = false
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 quick-xml = "0.42"
 # Engine DJ and Mixxx keep their libraries in SQLite; built in, so no system library is needed on any platform.
