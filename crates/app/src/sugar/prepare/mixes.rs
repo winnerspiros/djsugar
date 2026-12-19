@@ -60,6 +60,12 @@ pub enum Mx {
     Undo,
     Redo,
     Duplicate,
+    /// The open mix's name, typed in the name window.
+    Rename,
+    /// The open mix's notes, typed in the same window.
+    Notes,
+    /// The export's artist, typed in the same window.
+    Artist,
     Delete,
     Relink,
     NewSeed,
@@ -431,6 +437,30 @@ impl Mixer {
     }
 
     /// An edit was made: the list's facts and the model's flags are worked out again, and the mixes kept.
+    /// Keeps a mix's new name as one undoable step, and saves it.
+    pub fn rename(&mut self, i: usize, name: &str) {
+        if i < self.mixes.mixes.len() && self.mixes.mixes[i].name != name {
+            self.mixes.rename(i, name);
+            self.edited();
+        }
+    }
+
+    /// Keeps a mix's notes as one undoable step, and saves them.
+    pub fn note(&mut self, i: usize, text: &str) {
+        if i < self.mixes.mixes.len() && self.mixes.mixes[i].notes != text {
+            self.mixes.edit(i, |m| m.notes = text.into());
+            self.edited();
+        }
+    }
+
+    /// Keeps the artist typed on the export sheet, for this export and the next.
+    pub fn artist(&mut self, name: &str) {
+        if let Some(sh) = self.sheet.as_mut() {
+            sh.options.artist = name.into();
+        }
+        export::remember_artist(name);
+    }
+
     fn edited(&mut self) {
         self.rev += 1;
         if !cfg!(test) {
@@ -681,6 +711,29 @@ impl Prepare {
             Mx::Redo => {
                 if x.mixes.redo() {
                     x.edited();
+                }
+            }
+            Mx::Rename => {
+                if let Some(m) = open.and_then(|i| x.mixes.mixes.get(i)) {
+                    s.name_buf = m.name.clone();
+                    s.naming = Some(crate::state::Shelf::Recordings);
+                    s.naming_mix = open;
+                }
+            }
+            Mx::Artist => {
+                if let (Some(sh), Some(_)) = (x.sheet.as_ref(), open) {
+                    s.name_buf = sh.options.artist.clone();
+                    s.naming = Some(crate::state::Shelf::Recordings);
+                    s.naming_mix = open;
+                    s.naming_artist = true;
+                }
+            }
+            Mx::Notes => {
+                if let Some(m) = open.and_then(|i| x.mixes.mixes.get(i)) {
+                    s.name_buf = m.notes.clone();
+                    s.naming = Some(crate::state::Shelf::Recordings);
+                    s.naming_mix = open;
+                    s.naming_note = true;
                 }
             }
             Mx::Duplicate => {
@@ -1401,6 +1454,12 @@ impl Prepare {
             if warn > 0 { format!(", {warn} warnings") } else { String::new() }
         );
         f.text(p, if warn > 0 { Style { colour: AMBER, ..SOFT } } else { SOFT }, &words);
+        // A tap on the title renames the mix, one on the line under it types its notes; each 24 points high.
+        let wide = f.right - f.left;
+        hit(s, Rect::new(f.left, f.y - 21.0, wide, 24.0), Target::Prepare(t(Mx::Rename)));
+        let note = self.mix.mix().map(|m| m.notes.clone()).filter(|n| !n.is_empty());
+        f.text(p, SOFT, note.as_deref().unwrap_or("Add a note"));
+        hit(s, Rect::new(f.left, f.y - 21.0 + 3.0, wide, 24.0), Target::Prepare(t(Mx::Notes)));
         if let Some((job, ..)) = &self.mix.preview {
             f.text(p, SOFT, &format!("Rendering the preview: {:.0} %", job.progress() * 100.0));
         }
@@ -1847,6 +1906,7 @@ impl Prepare {
             f.chip(p, s, &format!("{} AT {:.0} X", e.effect.name(), e.at + 1.0), false, Mx::RemoveMaster(k as u16));
         }
         f.line();
+        f.chip(p, s, "RENAME", false, Mx::Rename);
         f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
         f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
         f.chip(p, s, "DELETE MIX", false, Mx::Delete);
@@ -1971,6 +2031,7 @@ impl Prepare {
             f.chip(p, s, name, k == n, Mx::Whole(n as u8));
         }
         f.line();
+        f.chip(p, s, &format!("ARTIST: {}", o.artist.to_uppercase()), false, Mx::Artist);
         f.chip(p, s, if o.pattern == "{name}" { "NAME: THE MIX'S" } else { "NAME: MIX AND DATE" }, false, Mx::Named);
         for (k, n) in ["IF THERE: NUMBER IT", "REPLACE", "STOP"].iter().enumerate() {
             f.chip(p, s, n, [Exists::Number, Exists::Replace, Exists::Stop][k] == o.exists, Mx::Exists(k as u8));
@@ -2032,6 +2093,68 @@ mod tests {
     fn frame(s: &mut State, p: &mut Painter) {
         p.begin(1.0);
         crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn a_mix_is_renamed_in_the_name_window() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("old", 120.0));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Rename);
+        st.prepare = prep;
+        assert_eq!(st.name_buf, "old", "the window opens with the present name");
+        st.name_buf.clear();
+        st.type_text("new");
+        st.key(Key::Enter, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "new");
+        assert!(st.naming.is_none() && st.naming_mix.is_none());
+        assert!(st.prepare.mix.mixes.undo());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "undo brings the old name back");
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::Rename);
+        st.prepare = prep;
+        st.type_text("zzz");
+        st.key(Key::Escape, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
+        assert!(st.naming.is_none() && st.naming_mix.is_none());
+    }
+
+    #[test]
+    fn a_mix_takes_notes_in_the_name_window() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("n", 120.0));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Notes);
+        st.prepare = prep;
+        assert!(st.name_buf.is_empty());
+        st.type_text("for the late set");
+        st.key(Key::Enter, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].notes, "for the late set");
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "n", "the name stays");
+        assert!(!st.naming_note && st.naming.is_none());
+    }
+
+    #[test]
+    fn the_export_sheet_takes_the_artist_in_the_name_window() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        prep.mix_press(&mut st, Mx::Artist);
+        st.prepare = prep;
+        assert!(st.naming_artist);
+        st.name_buf.clear();
+        st.type_text("DJ Test");
+        st.key(Key::Enter, Mods::default());
+        let sh = st.prepare.mix.sheet.as_ref().expect("the sheet stays open");
+        assert_eq!(sh.options.artist, "DJ Test");
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "a", "the mix keeps its name");
     }
 
     #[test]

@@ -112,7 +112,7 @@ impl Options {
             dir,
             pattern: "{name}".into(),
             exists: Exists::Number,
-            artist: "mixed with DJ Sugar".into(),
+            artist: kept_artist().unwrap_or_else(|| "mixed with DJ Sugar".into()),
             cover: true,
             track_list: true,
         }
@@ -125,6 +125,19 @@ pub fn default_dir() -> PathBuf {
     kept.map(|k| PathBuf::from(k.trim())).filter(|p| p.is_dir()).unwrap_or_else(|| {
         djsugar_engine::scan::default_music_dir().unwrap_or_else(std::env::temp_dir).join("DJ Sugar")
     })
+}
+
+fn kept_artist() -> Option<String> {
+    let d = crate::store::dir()?;
+    let a = std::fs::read_to_string(d.join("mix-export-artist.txt")).ok()?;
+    Some(a.trim().to_string()).filter(|a| !a.is_empty())
+}
+
+/// Keeps the artist typed last for the next export.
+pub fn remember_artist(name: &str) {
+    if let Some(d) = crate::store::dir().filter(|_| !cfg!(test)) {
+        let _ = std::fs::write(d.join("mix-export-artist.txt"), name.trim().as_bytes());
+    }
 }
 
 /// Keeps the folder chosen for the next export.
