@@ -615,6 +615,16 @@ mod tests {
             ("SNIK", "1987"),
             ("mamaflex", "Medali (feat. Mvxxpayne)"),
             ("Azo", "Napirebs"),
+            // The ten songs of the owner's log that got no words.
+            ("Dezy Dero", "KAPOTE"),
+            ("Dezy Dero", "Trykimia"),
+            ("Dj Nek", "Amartolo Filaki (Afro House Cover Remix)"),
+            ("Salo_spirito", "მარტო შენია ეს ხელები, ლექსებნათევი"),
+            ("Saly Betli & Miki Mo", "შენ რომ ცხოვრობდე ზღვასთან"),
+            ("Saly Betli & Miki Mo", "შორს სადღაც შორს"),
+            ("Master", "Bavshvoba"),
+            ("Azo", "სადახარ?/Sadaxar?"),
+            ("Streetview2D", "Papaya Salat Male made !"),
         ] {
             let began = std::time::Instant::now();
             let biz = azlyrics_biz(a, t).map(|w| w.map(|w| w.lines().count()));
