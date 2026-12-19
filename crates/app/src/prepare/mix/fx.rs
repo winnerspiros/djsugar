@@ -54,6 +54,8 @@ impl Fx {
 
     /// Works on `buf`, which starts `bar` bars into the clip and lasts `bars`, at `bpm`.
     pub fn process(&mut self, buf: &mut [[f32; 2]], bar: f64, bars: f64, bpm: f64) {
+        // A tempo read from a broken file can be no number at all; the beat length must still be one.
+        let bpm = if bpm.is_finite() && bpm > 0.0 { bpm } else { 120.0 };
         let len = self.delay.len();
         let beat = (60.0 / bpm * self.rate * f64::from(self.clip.beats)).clamp(16.0, len as f64 - 1.0) as usize;
         let inside = bar < self.clip.bars;
@@ -121,5 +123,28 @@ impl Fx {
             self.at = (self.at + 1) % len;
             self.run += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tempo_that_is_no_number_does_not_stop_the_mix() {
+        let clip = crate::prepare::mix::EffectClip {
+            effect: crate::prepare::mix::Effect::Echo,
+            at: 0.0,
+            bars: 4.0,
+            amount: Vec::new(),
+            beats: 1.0,
+            feedback: 0.5,
+        };
+        let mut fx = Fx::new(clip, 48_000, 1);
+        let mut buf = vec![[0.5f32; 2]; 512];
+        for bpm in [f64::NAN, f64::INFINITY, 0.0, -10.0] {
+            fx.process(&mut buf, 0.0, 0.01, bpm);
+        }
+        assert!(buf.iter().all(|x| x[0].is_finite() && x[1].is_finite()));
     }
 }
