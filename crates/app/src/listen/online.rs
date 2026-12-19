@@ -413,8 +413,18 @@ impl Online {
         }
         let owned = owned();
         self.ask(move || {
+            let began = std::time::Instant::now();
             let mut songs = catalog::picks(&artists, 36);
             songs.retain(|h| !owned.contains(&named(&h.title, &h.artist)));
+            // The same choice as for the songs played next: one cut of each song, no artist twice in a row.
+            let offered = songs.len();
+            let (songs, refused) = crate::related::line_up("", songs, &Default::default(), &Default::default(), "");
+            crate::log::note(&format!(
+                "songs picked for the listener: {} of {offered} kept in {} ms, {} refused as other cuts or doubles",
+                songs.len(),
+                began.elapsed().as_millis(),
+                refused.len()
+            ));
             Got::Picks(artists, songs)
         });
     }
