@@ -305,6 +305,8 @@ fn maps_a_hundred_songs_in_a_row() {
             mono_of(&p, || true).ok()
         })
         .collect();
+    // With no song read, no round makes a map and the loop below would never end.
+    assert!(!monos.is_empty(), "no song.mp3 read under {}", root.display());
     let seconds: f64 = monos.iter().map(|m| m.len() as f64 / f64::from(RATE)).sum::<f64>() / monos.len() as f64;
     let decode = clock.elapsed().as_millis() / monos.len().max(1) as u128;
     eprintln!(
