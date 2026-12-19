@@ -10,7 +10,7 @@ use crate::key::Key;
 use crate::phrases::PhraseKind;
 
 /// Bumped whenever the finder changes, so older maps are made again.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The rate the cheap pass reads a song at: everything it measures lies below 5.5 kHz.
 pub const RATE: u32 = 11_025;
 const WIN: usize = 1024;
@@ -667,7 +667,7 @@ fn voice_in(mags: &[Vec<f32>], frames: &[Frame], stats: &mut VoiceStats) -> BarV
             }
         }
         let flat = res.iter().sum::<f32>() / (z - a) as f32;
-        let clear = best_s > flat * 9.0 && e > 0.1 * (f.bands[1] + f.bands[2]) && f.kick < f.onset * 0.5;
+        let clear = best_s > flat * 24.0 && e > 0.3 * (f.bands[1] + f.bands[2]) && f.kick < f.onset * 0.3;
         if clear {
             voiced += 1;
             moving_e += e;
