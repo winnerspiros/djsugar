@@ -156,7 +156,7 @@
 | **Spotify: Android login** | `SpotifyLoginActivity` (browser tab in-app) | **MISSING** | MISSING |
 | **Storage paths** | `QStandardPaths::AppDataLocation` + scoped storage handling | `DJSUGAR_DATA` env / `XDG_DATA_HOME` / `~/Music` + `/storage/emulated/0/{Music,Download}` | PARTIAL PARTIAL |
 | **USB / mass storage scan** | `AndroidUsbDrive` + `UsbMassStorage` (libusb/SCSI) | **MISSING** | MISSING |
-| **Audio output** | `AndroidAudio` (AAudio / OpenSL ES) | `crates/io/src/aaudio.rs` (AAudio) | DONE DONE |
+| **Audio output** | `AndroidAudio` (AAudio / OpenSL ES) | `crates/port/engine/src/output.rs` (AAudio) | DONE DONE |
 
 ---
 

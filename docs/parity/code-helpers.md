@@ -21,7 +21,7 @@
 
 | Feature | DJ Sugar Mixxx | OpenFadeR | OpenDJ (`djsugar-rust`) | `djsugar-next` | Best Basis |
 |---------|----------------|-----------|------------------------|----------------|------------|
-| Multi-deck playback (4+) | `EngineMixer` + `EngineDeck` (4+ decks) | — | `crates/engine/src/mixer.rs:Mixer` + `deck.rs:Deck` (DECKS=4) | `crates/engine/src/mixer.rs:Mixer` + `deck.rs` (DECKS=4) | **OpenDJ** — complete mixer + deck architecture with wait-free command queue |
+| Multi-deck playback (4+) | `EngineMixer` + `EngineDeck` (4+ decks) | — | `crates/engine/src/mixer.rs:Mixer` + `deck.rs:Deck` (DECKS=4) | `crates/port/engine/src/engine.rs` + `crates/engine/src/deck.rs` | **OpenDJ** — complete mixer + deck architecture with wait-free command queue |
 | Sample-accurate position | `FramePos` (u64 frame count) | — | `Deck.position: f64` (frames) | `Deck.position: f64` | **OpenDJ** |
 | Variable rate playback | `RateControl::calculateSpeed()` | — | `Deck.rate` (relative) + `nudge` + `velocity` | `Deck.rate` + `nudge` | **OpenDJ** |
 | Reverse playback | `RateControl` reverse + `m_reverse_old` | — | `Deck.reverse: bool` + negative step | `Deck.reverse` | **OpenDJ** |
@@ -63,7 +63,7 @@
 | Feature | DJ Sugar Mixxx | OpenFadeR | OpenDJ | `djsugar-next` | Best Basis |
 |---------|----------------|-----------|--------|----------------|------------|
 | BPM detection | `AnalyzerBeats` (libbeat/autocorr) | — | `crates/analysis/src/lib.rs:grid()` — flux + autocorr | `crates/analysis/src/lib.rs:grid()` | **OpenDJ** — pure Rust flux+autocorr; `djsugar-next` already ports it |
-| Beat grid (variable tempo) | `AnalyzerBeats` -> `BeatGrid` (markers) | — | `crates/engine/src/beats.rs:BeatGrid` (markers with per-section BPM) | `crates/core/src/time.rs:Grid` (simple) | **OpenDJ** — `BeatGrid` handles tempo changes, nudges to whole beats |
+| Beat grid (variable tempo) | `AnalyzerBeats` -> `BeatGrid` (markers) | — | `crates/engine/src/beats.rs:BeatGrid` (markers with per-section BPM) | `crates/analysis/src/lib.rs:Grid` (simple) | **OpenDJ** — `BeatGrid` handles tempo changes, nudges to whole beats |
 | Grid editing (beat here, shift, tempo adjust, add/remove section, scale, bar here, undo, lock, reset) | `BeatGridControl` + `EngineDeck` edits | — | `crates/engine/src/beats.rs:GridEdit` enum + `BeatGrid::edited()` | MISSING | **OpenDJ** — complete edit enum + pure algorithm |
 | Downbeat detection | `AnalyzerBeats` (energy/onset) | — | MISSING (only first beat) | MISSING | **DJ Sugar** for algorithm; **OpenDJ** `grid` could extend |
 | Tap tempo | `bpm_tap` control | — | `TAP_GAP` + `TAPS` averaging in `effects.rs` | MISSING | **OpenDJ** — tap logic in `effects.rs` |
@@ -75,7 +75,7 @@
 
 | Feature | DJ Sugar Mixxx | OpenFadeR | OpenDJ | `djsugar-next` | Best Basis |
 |---------|----------------|-----------|--------|----------------|------------|
-| Key detection | `AnalyzerKey` (Krumhansl-Schmuckler) | — | `crates/engine/src/key.rs:Key` (K-S profile) | `crates/core/src/key.rs:Key` | **OpenDJ** — `Key::detect()` with major/minor profiles |
+| Key detection | `AnalyzerKey` (Krumhansl-Schmuckler) | — | `crates/engine/src/key.rs:Key` (K-S profile) | `crates/analysis/src/lib.rs:Key` | **OpenDJ** — `Key::detect()` with major/minor profiles |
 | Key notation (Camelot, OpenKey, classic) | `Key` class with multiple notations | — | `Key::notation()` (Camelot, OpenKey, classic) | `Key::notation()` | **OpenDJ** |
 | Key lock (pitch-invariant stretch) | `keylock` + elastique/rubberband | — | `keyshift.rs` + `stretch::Stretch` | `stretch::Stretch` | **OpenDJ** — `keyshift` applies semitone transpose to stretcher |
 | Key shift (+/- 6 semitones, menu to +/-12) | `key_shift` control | — | `Deck.key_shift` + `Key::transpose()` | `Deck.key_shift` | **OpenDJ** |
@@ -267,7 +267,7 @@
 
 ## Top 15 Highest-Value Things to Port (Ranked)
 
-1. **`stretch` crate (phase vocoder with peak phase-locking)** — Core keylock algorithm; already in `djsugar-next/crates/stretch` but verify integration with `keyshift`.
+1. **`stretch` crate (phase vocoder with peak phase-locking)** — Core keylock algorithm; already in `djsugar-next/crates/port/stretch` but verify integration with `keyshift`.
 2. **`analysis::grid()` (flux + autocorr BPM/beatgrid)** — Pure Rust, fast, accurate; `djsugar-next/crates/analysis` has it; ensure `BeatGrid` variable-tempo from OpenDJ `beats.rs` is ported.
 3. **`dsp::Svf` (ZDF state-variable filter)** — Sweepable LPF/HPF/BP for channel filter + EQ crossover; basis for `Isolator`.
 4. **`dsp::Isolator` (3-band LR4 crossover, phase-aligned)** — The DJ EQ sound; copy algorithm (two LR4 crossovers + all-pass for low band).
