@@ -18,8 +18,6 @@ const VERSION: &str = "1.20261104.00.00";
 const AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// Playlists come a page at a time; a library rarely has more.
-const LIST_PAGES: usize = 10;
 /// The search that gives songs, the releases, and not videos.
 const SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
 /// The liked songs, the playlists, and what a playlist's ID starts with among the hits.
@@ -237,7 +235,7 @@ impl Account {
     /// One of the account's lists: the liked songs, the playlists, or a playlist; `more` continues one.
     pub fn list(&self, list: &str, more: Option<&str>) -> Result<Page> {
         if list == LISTS {
-            return self.playlists();
+            return self.playlists(more);
         }
         if let Some(token) = more {
             let v = self.post("browse", json!({ "continuation": token }), true)?;
@@ -259,15 +257,15 @@ impl Account {
         Ok(Page { hits, more: continuation(&v) })
     }
 
-    fn playlists(&self) -> Result<Page> {
-        let mut v = self.post("browse", json!({ "browseId": "FEmusic_liked_playlists" }), true)?;
+    /// A page of the account's playlists; the caller follows `more` to the end, with no cap of its own here.
+    fn playlists(&self, more: Option<&str>) -> Result<Page> {
+        let v = match more {
+            Some(token) => self.post("browse", json!({ "continuation": token }), true)?,
+            None => self.post("browse", json!({ "browseId": "FEmusic_liked_playlists" }), true)?,
+        };
         let mut hits = Vec::new();
-        for _ in 0..LIST_PAGES {
-            playlists(&v, &mut hits);
-            let Some(token) = continuation(&v) else { break };
-            v = self.post("browse", json!({ "continuation": token }), true)?;
-        }
-        Ok(Page { hits, more: None })
+        playlists(&v, &mut hits);
+        Ok(Page { hits, more: continuation(&v) })
     }
 
     /// The account's channels, the main one among them.
