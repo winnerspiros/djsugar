@@ -1746,7 +1746,7 @@ mod tests {
             luma_stride: w * 2,
             chroma: chroma.collect(),
             chroma_stride: cw * 4,
-            colours: crate::hdr::Described { wide: true, transfer: crate::hdr::Transfer::Pq },
+            colours: crate::hdr::Described { wide: true, transfer: crate::hdr::Transfer::Pq, peak: 0 },
             sample: 2,
             low: false,
             fresh: true,
@@ -1793,7 +1793,7 @@ mod tests {
     fn an_hdr_video_is_tone_mapped_on_the_gpu_as_the_maths_says() {
         let Some((px, w, _)) = hdr_beside_sdr() else { return };
         let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize..][..3].to_vec();
-        let d = crate::hdr::Described { wide: true, transfer: crate::hdr::Transfer::Pq };
+        let d = crate::hdr::Described { wide: true, transfer: crate::hdr::Transfer::Pq, peak: 0 };
         let srgb = |l: f32| if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
         let mut last = 0;
         for (n, nits) in NITS.iter().enumerate() {

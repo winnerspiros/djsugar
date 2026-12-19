@@ -257,7 +257,7 @@ impl Film {
                     wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
                 );
             }
-            let size = [f.width as f32, f.height as f32, kind(f), 0.0];
+            let size = [f.width as f32, f.height as f32, kind(f), f.colours.peak_nits()];
             queue.write_buffer(&self.sizes, layer as u64 * 16, bytemuck::cast_slice(&size));
         }
         grown
