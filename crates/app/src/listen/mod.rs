@@ -218,6 +218,8 @@ pub struct Player {
     tab_tap: Option<(u8, Instant)>,
     /// Rows sliding into line as they first come into sight, for every list.
     pub arrivals: motion::Arrivals,
+    /// When a page last looked again, for the ring that turns until the answer is in to give up in time.
+    pub looked: Option<Instant>,
 }
 
 impl Default for Player {
@@ -288,6 +290,7 @@ impl Default for Player {
             film_spot: None,
             tab_tap: None,
             arrivals: motion::Arrivals::default(),
+            looked: None,
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
@@ -1382,7 +1385,8 @@ impl State {
 pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) {
     // While the answer is still to come the ring turns on; it settles from when it is in. A look that never
     // answers lets it go after a while.
-    let asked = s.refreshed.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
+    // Timed from the look itself: timed from `refreshed`, which this moves on, it would never run out.
+    let asked = s.refreshed.and(s.listen.looked).map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
     if asked < 8.0 && (s.scanning() || s.listen.online.waiting()) {
         s.refreshed = Some(Instant::now());
     }
