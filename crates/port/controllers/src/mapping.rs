@@ -251,6 +251,17 @@ fn byte(s: Option<&str>, default: u8) -> u8 {
 
 /// Parses XML, allowing a DTD: some mappings (the Behringer CMD MM-1) name
 /// their MIDI numbers with entities declared in one.
+/// How much of a mapping file [`Mapping::read_name`] reads first.
+const HEAD: usize = 8 << 10;
+
+/// The mapping's name from its `<info>` block alone, when that block is whole within `head`.
+fn name_in_head(head: &str) -> Option<String> {
+    let start = head.find("<info>")?;
+    let end = head[start..].find("</info>")? + start + "</info>".len();
+    let doc = parse_xml(&head[start..end]).ok()?;
+    text(doc.root_element(), "name").map(str::to_string)
+}
+
 fn parse_xml(xml: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     roxmltree::Document::parse_with_options(xml, options)
@@ -308,6 +319,16 @@ impl Mapping {
         if is_djsugar_file(path) {
             let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
             return v["name"].as_str().map(str::to_string);
+        }
+        // Only the head of the file is read and parsed: the name sits in the first few hundred bytes of a file that
+        // can be 300 KB, and every bundled mapping is named this way at launch.
+        let mut head = Vec::with_capacity(HEAD);
+        std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).ok()?, HEAD as u64), &mut head)
+            .ok()?;
+        // A cut through a character at the end of the head leaves the text before it.
+        let text_head = std::str::from_utf8(&head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()]));
+        if let Some(name) = text_head.ok().and_then(name_in_head) {
+            return Some(name);
         }
         let xml = std::fs::read_to_string(path).ok()?;
         let doc = parse_xml(&xml).ok()?;
@@ -465,6 +486,39 @@ fn parse_setting(o: roxmltree::Node) -> Option<(String, SettingValue)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_from_the_head_match_the_whole_file() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../res/controllers");
+        let mut checked = 0;
+        for p in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()) {
+            if !p.to_string_lossy().ends_with(".midi.xml") {
+                continue;
+            }
+            let xml = std::fs::read_to_string(&p).unwrap();
+            let whole =
+                parse_xml(&xml).ok().and_then(|d| text(child(d.root_element(), "info")?, "name").map(str::to_string));
+            assert_eq!(Mapping::read_name(&p), whole, "{}", p.display());
+            checked += 1;
+        }
+        assert!(checked > 100);
+    }
+
+    /// Times the listing of every bundled mapping by name, as the app does once at launch.
+    #[test]
+    #[ignore = "a timing: run with --ignored --nocapture"]
+    fn times_listing_bundled_mappings() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../res/controllers");
+        let mut best = std::time::Duration::MAX;
+        let mut count = 0;
+        for _ in 0..6 {
+            let start = std::time::Instant::now();
+            count = crate::manager::list_mappings(&dir).len();
+            count += crate::hid::list_mappings(&dir).len();
+            best = best.min(start.elapsed());
+        }
+        println!("listed {count} mappings in {best:?} (best of 6)");
+    }
 
     const XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <ControllerPreset appVersion="" schemaVersion="1">
