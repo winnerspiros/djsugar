@@ -399,6 +399,11 @@ impl Presses {
         self.0.is_some()
     }
 
+    /// The song gone on to, without taking it: its name and picture are shown at once, its sound follows.
+    pub fn song(&self) -> Option<&sugar_net::Hit> {
+        self.0.as_ref().map(|r| &r.hit)
+    }
+
     /// The run, once no press has come for [`PRESS_GAP`] by `now`.
     pub fn due(&mut self, now: std::time::Instant) -> Option<Run> {
         if self.0.as_ref().is_some_and(|r| now.saturating_duration_since(r.last) >= PRESS_GAP) {
@@ -426,5 +431,69 @@ mod press_tests {
         assert_eq!((run.hit.id.as_str(), run.presses, run.was, run.deck), ("s19", 20, 7, 1));
         assert_eq!(run.last.duration_since(run.first), std::time::Duration::from_millis(950));
         assert!(!p.waiting() && p.due(ms(5000)).is_none(), "taken once");
+    }
+}
+
+/// How many songs' related lists are kept, the newest.
+pub const KEEP_RELATED: usize = 300;
+
+/// How many asks for related songs may be under way at once.
+pub const ASKS_AT_ONCE: usize = 2;
+
+/// The asks for related songs of the player's line, keyed by song: those under way, and those wanted next,
+/// the newest first.
+#[derive(Clone, Debug, Default)]
+pub struct Asks {
+    flying: Vec<(String, std::time::Instant)>,
+    waiting: Vec<String>,
+}
+
+impl Asks {
+    /// The songs now wanted, the newest first, those already answered left out: returns the asks to start now
+    /// and how many waiting were overtaken and dropped.
+    pub fn want(&mut self, wanted: &[String]) -> (Vec<String>, usize) {
+        let dropped = self.waiting.iter().filter(|k| !wanted.contains(k)).count();
+        self.waiting = wanted.iter().filter(|k| !self.flying.iter().any(|f| f.0 == **k)).cloned().collect();
+        let mut start = Vec::new();
+        while self.flying.len() < ASKS_AT_ONCE && !self.waiting.is_empty() {
+            let k = self.waiting.remove(0);
+            self.flying.push((k.clone(), std::time::Instant::now()));
+            start.push(k);
+        }
+        (start, dropped)
+    }
+
+    /// An answer came for `key`, so its place is free; how long it took, in ms.
+    pub fn done(&mut self, key: &str) -> u128 {
+        let took = self.flying.iter().find(|f| f.0 == key).map_or(0, |f| f.1.elapsed().as_millis());
+        self.flying.retain(|f| f.0 != key);
+        took
+    }
+
+    #[cfg(test)]
+    pub fn flying(&self) -> Vec<&str> {
+        self.flying.iter().map(|f| f.0.as_str()).collect()
+    }
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    fn keys(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn two_at_once_the_newest_first_and_the_overtaken_dropped() {
+        let mut a = Asks::default();
+        assert_eq!(a.want(&keys(&["a", "b", "c"])), (keys(&["a", "b"]), 0));
+        assert_eq!(a.want(&keys(&["d", "e", "f"])), (keys(&[]), 1), "c is overtaken");
+        a.done("b");
+        assert_eq!(a.want(&keys(&["d", "e", "f"])), (keys(&["d"]), 0));
+        a.done("a");
+        a.done("d");
+        assert_eq!(a.want(&keys(&["e", "f"])), (keys(&["e", "f"]), 0));
+        assert_eq!(a.flying(), ["e", "f"]);
     }
 }

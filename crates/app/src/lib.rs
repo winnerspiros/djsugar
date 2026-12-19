@@ -26,6 +26,7 @@ mod prefs;
 /// Song maps, chemistry and sets, for the Prepare view.
 pub mod prepare;
 mod related;
+mod related_kept;
 mod settings;
 mod signin;
 mod skips;

@@ -165,15 +165,16 @@ pub struct Player {
     pub station: Vec<sugar_net::Hit>,
     /// The songs the station was last topped up from.
     pub station_from: Option<String>,
-    /// Songs like each song, as asked for it, kept so going back or on asks nothing again; the ask under way, for
-    /// which song and since when; and how many asks there have been.
+    /// Songs like each song, as asked for it, kept so going back or on asks nothing again; and how many asks
+    /// there have been.
     pub related: Vec<(String, Vec<sugar_net::Hit>)>,
-    pub related_asked: Option<(String, Instant)>,
     pub related_asks: u32,
     /// Which artists the owner lets play and which he passes over, for choosing the songs to line up.
     pub taste: crate::related::Taste,
     /// Next pressed again and again: only the song the presses end on is fetched.
     pub pressed: crate::related::Presses,
+    /// The related songs and Home's picks as kept across launches.
+    pub kept: crate::related_kept::Kept,
     /// Each deck's load that has been heard: a song that has played is never the next one again.
     pub spent: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
@@ -270,7 +271,7 @@ impl Default for Player {
             related: Vec::new(),
             taste: crate::related::Taste::default(),
             pressed: crate::related::Presses::default(),
-            related_asked: None,
+            kept: crate::related_kept::Kept::default(),
             related_asks: 0,
             up_next: Vec::new(),
             held: None,
@@ -1152,9 +1153,19 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         }
         None => ("Nothing playing", "Pick a song to start", 0.0),
     };
+    // Next pressed: the song gone on to shows at once, before its sound.
+    let pending = s.listen.pressed.song().map(|h| (h.title.clone(), h.artist.clone(), h.art.clone()));
+    let mut art = loaded.and_then(|(_, l)| l.art.clone());
+    let (title, artist, gone) = match &pending {
+        Some((t, a, url)) => {
+            art = s.listen.online.art(url);
+            (t.as_str(), a.as_str(), 0.0)
+        }
+        None => (title, artist, gone),
+    };
     // What the song's page is bringing down to here is left out until it has arrived.
     let (cover, name) = s.listen.carried;
-    match loaded.and_then(|(_, l)| l.art.as_ref()) {
+    match &art {
         _ if cover => {}
         Some(a) => a.draw(p, c, 12.0),
         None => blank(p, c, 12.0, title),

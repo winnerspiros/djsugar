@@ -99,8 +99,17 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             (String::new(), 0.0),
         ),
     };
-    let has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
-    let pic = loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())).cloned();
+    let mut has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
+    let mut pic = loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())).cloned();
+    // Next pressed: the song gone on to shows at once, its small picture, no words or time until it is in.
+    let pending = s.listen.pressed.song().map(|h| (h.title.clone(), h.artist.clone(), h.seconds, h.art.clone()));
+    let (title, artist, gone, total, kind, line, reach) = match pending {
+        Some((t, a, secs, url)) => {
+            (has_words, pic) = (false, s.listen.online.art(&url));
+            (t, a, 0.0, f64::from(secs), String::new(), String::new(), 0.0)
+        }
+        None => (title, artist, gone, total, kind, line, reach),
+    };
     // A card afloat on the haze, drawn back a little while the song is paused.
     let hand = if sheet { handing(s, r) } else { 0.0 };
     let rest = s.listen.springs.from(key(K_ART, 0), 1.0, if on || live.is_none() { 1.0 } else { 0.94 }, SETTLE, 0.001);
