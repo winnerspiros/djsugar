@@ -1648,7 +1648,7 @@ impl Hub {
                             }
                         }
                     };
-                    take(&[sugar_net::catalog::larger(&art), art], &mut best);
+                    take(&once_each(vec![sugar_net::catalog::larger(&art), art]), &mut best);
                     if best.as_ref().is_none_or(|b| b.0 < GOOD) {
                         take(&sugar_net::catalog::covers(&artist, &title), &mut best);
                     }
@@ -2120,6 +2120,13 @@ pub(crate) fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     djsugar_engine::cover::side(b).map(|s| (s, s))
 }
 
+/// The picture's addresses without a repeat: a larger form that is the address itself is asked once, not twice.
+fn once_each(mut urls: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    urls.retain(|u| seen.insert(u.clone()));
+    urls
+}
+
 /// What a picture is worth as a cover: its shorter side when it is about square, a third of that when it is
 /// a wide video frame, whose middle square is often the cover inside a blurred copy of itself.
 pub(crate) fn worth(b: &[u8]) -> u32 {
@@ -2234,6 +2241,15 @@ fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path)
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_address_is_asked_once() {
+        let u = "https://f4.bcbits.com/img/1_3.jpg".to_owned();
+        assert_eq!(once_each(vec![u.clone(), u.clone()]), vec![u.clone()]);
+        let big = "https://f4.bcbits.com/img/1_10.jpg".to_owned();
+        assert_eq!(once_each(vec![big.clone(), u.clone()]), vec![big, u]);
+    }
 
     #[test]
     fn the_next_few_lined_up_are_got_ahead_once() {
