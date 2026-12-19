@@ -237,10 +237,26 @@ struct Writer {
     looks: Vec<(usize, NodeId)>,
 }
 
+thread_local! {
+    static PACE: std::cell::RefCell<Option<crate::background::Pace>> = const { std::cell::RefCell::new(None) };
+}
+/// A pause between runs this long starts another piece of work, paced afresh.
+const NEXT_JOB: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The threads the model runs on, its own and never more pressing than the sound or the screen: half the cores,
 /// four at most; a single one while a deck plays or the device runs hot, when the words can wait.
 fn threads() -> RunOptions {
     crate::background::pause_while_away("whisper");
+    // Each run is a piece the heat budget paces; the words of the song heard are waited for, so only slowed.
+    PACE.with(|pace| {
+        let mut pace = pace.borrow_mut();
+        if pace.as_ref().is_none_or(|p| p.idle() > NEXT_JOB) {
+            *pace = Some(crate::background::Pace::new("whisper"));
+        }
+        if let Some(p) = pace.as_mut() {
+            p.between(crate::background::playing(), || true);
+        }
+    });
     static POOLS: [OnceLock<Arc<ThreadPool>>; 2] = [OnceLock::new(), OnceLock::new()];
     let gentle = crate::background::playing() || crate::background::heat() >= crate::background::HOT;
     let pool = POOLS[usize::from(gentle)].get_or_init(|| {
