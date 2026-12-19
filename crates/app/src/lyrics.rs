@@ -9,7 +9,18 @@ pub struct Lyrics {
 
 impl Lyrics {
     pub fn parse(text: &str) -> Self {
-        Self { lines: lrc::parse(text).unwrap_or_default() }
+        Self::of(lrc::parse(text).unwrap_or_default())
+    }
+
+    /// Lyrics of `lines` as they are to be shown: every way in passes here, so each line is mended once.
+    pub fn of(mut lines: Vec<Line>) -> Self {
+        for l in &mut lines {
+            final_sigmas(&mut l.text);
+            for w in &mut l.words {
+                final_sigmas(&mut w.text);
+            }
+        }
+        Self { lines }
     }
 
     /// The line sung at `seconds`.
@@ -27,6 +38,18 @@ impl Lyrics {
         let until = self.lines.get(n + 1).and_then(|l| l.start);
         self.lines[n].fill_at(seconds, until)
     }
+}
+
+/// Gives a small sigma that ends a word its final form, as Greek is written: services and ears hand over words
+/// typed or lower-cased with the inner form everywhere. One inside a word, alone, or a capital is left.
+pub fn final_sigmas(text: &mut String) {
+    if !text.contains('σ') {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let ends = |i: usize| chars.get(i + 1).is_none_or(|c| !c.is_alphabetic());
+    let starts = |i: usize| i == 0 || !chars[i - 1].is_alphabetic();
+    *text = chars.iter().enumerate().map(|(i, &c)| if c == 'σ' && ends(i) && !starts(i) { 'ς' } else { c }).collect();
 }
 
 /// Words in a title's brackets that say which version of the song it is, and so stay.
@@ -666,7 +689,7 @@ fn report(said: Said) -> djsugar_engine::word_timing::Report {
         said(match stage {
             Stage::Downloading => News::Now("Getting ready to listen".to_owned()),
             Stage::Listening(part) => News::Now(format!("Listening {part}%")),
-            Stage::Timed(lines) => News::Timed(Lyrics { lines }),
+            Stage::Timed(lines) => News::Timed(Lyrics::of(lines)),
         });
     })
 }
@@ -783,7 +806,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
         None => kept.strip_prefix(UNSURE).unwrap_or(&kept).trim_start().to_owned(),
     };
     let _ = std::fs::write(lrc, format!("{CHECKED}\n{kept}"));
-    Ok(Some(mended.map(|lines| Lyrics { lines })))
+    Ok(Some(mended.map(Lyrics::of)))
 }
 
 /// Times a file's untimed lyrics and keeps them beside it as an `.lrc`: each word where it is heard sung, or, when
@@ -791,7 +814,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
 pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Lyrics, String> {
     let began = std::time::Instant::now();
     match djsugar_engine::word_timing::time_words(path, &lyrics.lines, report(said)) {
-        Ok(lines) => lyrics.lines = lines,
+        Ok(lines) => lyrics = Lyrics::of(lines),
         Err(why) if called_off(path) => return Err(why),
         Err(why) => {
             crate::log::note(&format!("lyrics not timed by word: {why}"));
@@ -970,6 +993,23 @@ mod tests {
         assert_eq!(l.current(0.5), None);
         assert_eq!(l.current(5.0), Some(1));
         assert_eq!(l.current(60.0), Some(2));
+    }
+
+    #[test]
+    fn a_sigma_ending_a_greek_word_takes_its_final_form() {
+        let mended = |t: &str| {
+            let mut t = t.to_owned();
+            final_sigmas(&mut t);
+            t
+        };
+        assert_eq!(mended("σαν τουσ φίλουσ μασ"), "σαν τους φίλους μας");
+        assert_eq!(mended("είσαι εσύ, ο κόσμοσ!"), "είσαι εσύ, ο κόσμος!");
+        assert_eq!(mended("πωσ? ναι... ποιοσ"), "πως? ναι... ποιος");
+        assert_eq!(mended("σ' αγαπώ σ ΣΑΣ"), "σ' αγαπώ σ ΣΑΣ");
+        assert_eq!(mended("ο λόγοσ-μασ (τέλοσ) ok σας"), "ο λόγος-μας (τέλος) ok σας");
+        let l = Lyrics::parse("[00:10.00]<00:10.00>Είσαι <00:10.40>ο κόσμοσ<00:11.50>");
+        assert_eq!(l.lines[0].text, "Είσαι ο κόσμος");
+        assert_eq!(l.lines[0].words.last().unwrap().text.trim(), "ο κόσμος");
     }
 
     #[test]
