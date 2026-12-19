@@ -767,7 +767,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     for (m, h) in s.listen.station.iter().take(shown).enumerate() {
         lines.push(Line::Other(h.title.clone(), h.artist.clone(), Target::ListenStation(m as u16)));
     }
-    let at = s.listen.scroll[SCROLL_QUEUE].at;
+    let at = s.listen.scroll[SCROLL_QUEUE].shown(p.scale());
     let clock = s.listen.springs.clock;
     s.listen.queued_top = list.y + 4.0 + queued as f32 * ROW - at;
     s.listen.queued_lines = queued;
