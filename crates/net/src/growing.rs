@@ -172,6 +172,11 @@ impl Drop for SongGuard {
     }
 }
 
+/// Whether the song `stem` in `dir` is being fetched now, so that it is not asked for twice at once.
+pub fn under_way(dir: &Path, stem: &str) -> bool {
+    SONGS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|s| s.dir == dir && s.stem == stem)
+}
+
 /// The fetch under way of the song a file at `to` is a try of.
 fn song(to: &Path) -> Option<Arc<Song>> {
     let (dir, stem) = (to.parent()?, to.file_stem()?.to_str()?);
@@ -217,6 +222,17 @@ pub fn named(dir: &Path, stem: &str) -> Option<Arc<Growing>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_is_under_way_while_its_fetch_lasts() {
+        let dir = Path::new("/under-way-test");
+        assert!(!under_way(dir, "s1"));
+        let guard = fetching(dir, "s1");
+        assert!(under_way(dir, "s1"));
+        assert!(!under_way(dir, "s2"));
+        drop(guard);
+        assert!(!under_way(dir, "s1"));
+    }
 
     #[test]
     fn the_front_counts_only_unbroken_pieces() {

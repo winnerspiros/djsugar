@@ -112,6 +112,9 @@ impl SoundCloud {
         }
         std::fs::create_dir_all(dir).map_err(net)?;
         let t = self.api(&format!("{API}/tracks/{id}"))?;
+        if preview(&t) {
+            return Err(Error::Refused("SoundCloud gives only a preview of this track".into()));
+        }
         let auth = t["track_authorization"].as_str().unwrap_or("");
         let list = t["media"]["transcodings"].as_array().ok_or(Error::Parse("no transcodings"))?;
         let (url, hls, ext) = pick(list).ok_or_else(|| {
@@ -175,6 +178,13 @@ fn scrape() -> Result<String> {
         }
     }
     Err(Error::Parse("no client ID in the player"))
+}
+
+/// Whether the stream holds only a cut of the song, as for a subscribers' track asked without the account:
+/// known before the download, which would otherwise be taken whole and then turned down for its length.
+fn preview(t: &Value) -> bool {
+    let (now, full) = (t["duration"].as_u64().unwrap_or(0), t["full_duration"].as_u64().unwrap_or(0));
+    t["policy"] == "SNIPPET" || (now > 0 && full > now + 5_000)
 }
 
 /// The best open stream: an AAC playlist of the best quality, which holds more of the song than the MP3s do,
@@ -307,6 +317,14 @@ pub(crate) fn encode(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_preview_is_known_before_its_download() {
+        assert!(preview(&json!({"policy": "SNIPPET", "duration": 30_000, "full_duration": 30_000})));
+        assert!(preview(&json!({"policy": "MONETIZE", "duration": 30_000, "full_duration": 240_000})));
+        assert!(!preview(&json!({"policy": "MONETIZE", "duration": 240_000, "full_duration": 240_000})));
+        assert!(!preview(&json!({"policy": "ALLOW", "duration": 240_000})));
+    }
 
     #[test]
     fn picks_the_fullest_stream_and_skips_locked_ones() {
