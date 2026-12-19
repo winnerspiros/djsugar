@@ -1673,4 +1673,158 @@ mod tests {
             std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
         }
     }
+
+    /// The FNV-1a hash of what is drawn: to tell two drawings equal to the byte.
+    fn hash(px: &[u8]) -> u64 {
+        px.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// An 8-bit SDR video, a made-up frame of gradients, edges and patches full screen over its ground, is drawn
+    /// to the same bytes as before 10-bit and HDR video were taken: the hash was recorded on the commit before.
+    #[test]
+    fn an_sdr_video_is_drawn_exactly_as_before_hdr_video_was_taken() {
+        let (w, h) = (432.0, 928.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.videos[0] = Some(words_frame(None));
+        full_screen(&mut p, (w, h));
+        r.render(&mut p, 0);
+        let got = hash(&pixels(&r));
+        println!("an SDR video drawn: hash {got:#018x}");
+        assert_eq!(got, SDR_BEFORE, "an SDR video's pixels changed");
+    }
+
+    const SDR_BEFORE: u64 = 0x1502_c3b7_6df7_51b9;
+
+    /// PQ's code (0 to 1) for light in nits, the inverse of `hdr::pq_to_nits`.
+    fn pq_code(nits: f32) -> f32 {
+        let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
+        let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 4096.0 * 32.0, 2392.0 / 4096.0 * 32.0);
+        let y = (nits / 10_000.0f32).powf(m1);
+        ((c1 + c2 * y) / (1.0 + c3 * y)).powf(m2)
+    }
+
+    /// Greys of these lights in nits, a bar of 64 texels each.
+    const NITS: [f32; 12] = [0.5, 5.0, 20.0, 50.0, 100.0, 150.0, 203.0, 300.0, 500.0, 700.0, 1000.0, 4000.0];
+
+    /// A P010 frame, PQ in BT.2020, as a phone's decoder hands an HDR music video: the greys of `NITS` above, and
+    /// below them BT.2020's red, green and blue each at 203 and at 1000 nits, white between.
+    fn hdr_frame() -> crate::VideoFrame {
+        let (w, h) = (64 * NITS.len() as u32, 64u32);
+        let ten = |e: [f32; 3]| {
+            // R'G'B' to BT.2020's studio-range Y'CbCr codes (BT.2100's non-constant luminance).
+            let y = 0.2627 * e[0] + 0.678 * e[1] + 0.0593 * e[2];
+            let (cb, cr) = ((e[2] - y) / 1.8814, (e[0] - y) / 1.4746);
+            [64.0 + 876.0 * y, 512.0 + 896.0 * cb, 512.0 + 896.0 * cr].map(|v| v.round() as u16)
+        };
+        let pixel = |x: u32, y: u32| {
+            let bar = (x / 64) as usize;
+            if y < 32 {
+                return ten([pq_code(NITS[bar]); 3]);
+            }
+            let (lit, hue) = (if bar < 6 { 203.0 } else { 1000.0 }, bar % 6);
+            let e = pq_code(lit);
+            ten(match hue {
+                0 => [e, 0.0, 0.0],
+                2 => [0.0, e, 0.0],
+                4 => [0.0, 0.0, e],
+                _ => [e; 3],
+            })
+        };
+        let (cw, ch) = (w / 2, h / 2);
+        let luma =
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| (pixel(x, y)[0] << 6).to_le_bytes());
+        let chroma = (0..ch).flat_map(|y| (0..cw).map(move |x| (x, y))).flat_map(|(x, y)| {
+            let p = pixel(x * 2, y * 2);
+            [(p[1] << 6).to_le_bytes(), (p[2] << 6).to_le_bytes()].concat()
+        });
+        crate::VideoFrame {
+            width: w,
+            height: h,
+            luma: luma.collect(),
+            luma_stride: w * 2,
+            chroma: chroma.collect(),
+            chroma_stride: cw * 4,
+            colours: crate::hdr::Described { wide: true, transfer: crate::hdr::Transfer::Pq },
+            sample: 2,
+            low: false,
+            fresh: true,
+        }
+    }
+
+    /// The SDR twin of `hdr_frame`'s greys: the same light over SDR white (203 nits) in 8-bit studio range,
+    /// through the sRGB curve the SDR path decodes with, so what is over white clips flat.
+    fn sdr_twin() -> crate::VideoFrame {
+        let (w, h) = (64 * NITS.len() as u32, 64u32);
+        let srgb = |l: f32| if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let luma =
+            (0..w * h).map(|i| (16.0 + 219.0 * srgb((NITS[(i % w / 64) as usize] / 203.0).min(1.0))).round() as u8);
+        let (cw, ch) = (w / 2, h / 2);
+        crate::VideoFrame {
+            width: w,
+            height: h,
+            luma: luma.collect(),
+            luma_stride: w,
+            chroma: vec![128; (cw * ch * 2) as usize],
+            chroma_stride: cw * 2,
+            fresh: true,
+            ..Default::default()
+        }
+    }
+
+    /// The HDR frame drawn at its own size above its SDR twin; the screen's 8-bit sRGB bytes, BGRA.
+    fn hdr_beside_sdr() -> Option<(Vec<u8>, u32, u32)> {
+        let (w, h) = (64 * NITS.len() as u32, 160u32);
+        let _gpu = gpu();
+        let mut r = Renderer::offscreen(w, h).ok()?;
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.videos = [Some(hdr_frame()), Some(sdr_twin())];
+        p.begin(1.0);
+        p.video(0, 0.0, 0.0, w as f32, 64.0, 0.0, 0xffff_ffff);
+        p.video(1, 0.0, 80.0, w as f32, 64.0, 0.0, 0xffff_ffff);
+        r.render(&mut p, 0);
+        Some((pixels(&r), w, h))
+    }
+
+    /// A PQ video's greys come out as `hdr::to_sdr` says, within 2 of 255: SDR white (203 nits) near the top but
+    /// under it, each brighter grey up to the 1000 nit peak still brighter, the darks as the SDR twin's.
+    #[test]
+    fn an_hdr_video_is_tone_mapped_on_the_gpu_as_the_maths_says() {
+        let Some((px, w, _)) = hdr_beside_sdr() else { return };
+        let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize..][..3].to_vec();
+        let d = crate::hdr::Described { wide: true, transfer: crate::hdr::Transfer::Pq };
+        let srgb = |l: f32| if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let mut last = 0;
+        for (n, nits) in NITS.iter().enumerate() {
+            let x = n as u32 * 64 + 32;
+            let got = at(x, 16);
+            // The 10-bit code the frame holds, as the shader reads it.
+            let e = ((64.0 + 876.0 * pq_code(*nits)).round() - 64.0) / 876.0;
+            let want = (srgb(crate::hdr::to_sdr(d, [e; 3], 1000.0)[1]) * 255.0).round() as i32;
+            assert!(got.iter().all(|&c| (i32::from(c) - want).abs() <= 2), "{nits} nits: {got:?}, {want} wanted");
+            if *nits <= 1000.0 {
+                assert!(i32::from(got[1]) > last || *nits < 1.0, "{nits} nits is no brighter than the grey before");
+                last = i32::from(got[1]);
+            }
+            if *nits <= 100.0 {
+                let twin = at(x, 96)[1];
+                assert!((i32::from(twin) - i32::from(got[1])).abs() <= 3, "{nits} nits: {got:?} beside {twin} in SDR");
+            }
+        }
+        let (white, bright) = (at(6 * 64 + 32, 16)[1], at(9 * 64 + 32, 16)[1]);
+        assert!(white < bright && bright < 255, "700 nits at {bright} over SDR white at {white}: not clipped flat");
+    }
+
+    /// A picture of the HDR frame above its SDR twin, to look at: run by hand.
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn picture_of_hdr_beside_sdr() {
+        let Some((px, w, h)) = hdr_beside_sdr() else { return };
+        let dir = "/tmp/hdr";
+        std::fs::create_dir_all(dir).unwrap();
+        let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+        out.extend(px.chunks(4).flat_map(|c| [c[2], c[1], c[0]]));
+        std::fs::write(format!("{dir}/hdr-beside-sdr.ppm"), out).unwrap();
+    }
 }

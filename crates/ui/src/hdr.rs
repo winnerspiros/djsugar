@@ -102,6 +102,18 @@ pub fn tone_map(x: f32, peak: f32) -> f32 {
     knee + (1.0 - knee) * t * (1.0 + t / (top * top)) / (1.0 + t)
 }
 
+/// A pixel's 10-bit studio-range codes (Y' 64 to 940, Cb and Cr about 512) to its R'G'B' (0 to 1), with BT.2020's
+/// coefficients when `wide`, else BT.709's: as film.wgsl does before `to_sdr`'s maths.
+pub fn from_codes([y, cb, cr]: [f32; 3], wide: bool) -> [f32; 3] {
+    let (y, u, v) = ((y - 64.0) / 876.0, (cb - 512.0) / 896.0, (cr - 512.0) / 896.0);
+    let e = if wide {
+        [y + 1.4746 * v, y - 0.16455 * u - 0.57135 * v, y + 1.8814 * u]
+    } else {
+        [y + 1.5748 * v, y - 0.1873 * u - 0.4681 * v, y + 1.8556 * u]
+    };
+    e.map(|c| c.clamp(0.0, 1.0))
+}
+
 /// One pixel of decoded video, its three components in the stream's transfer, to linear BT.709 light for an SDR
 /// screen (0 to 1). `peak` is the brightest the stream holds in nits; 1000 when the stream does not say.
 pub fn to_sdr(d: Described, rgb: [f32; 3], peak: f32) -> [f32; 3] {
@@ -174,6 +186,29 @@ mod tests {
         let bright = to_sdr(d, [0.7; 3], 1000.0)[1];
         let brighter = to_sdr(d, [0.74; 3], 1000.0)[1];
         assert!(brighter > bright && brighter < 1.0, "{bright} {brighter}");
+    }
+
+    #[test]
+    fn ten_bit_codes_give_the_published_levels_and_primaries() {
+        // A grey ramp: black at 64, nominal peak at 940, mid at 502 (BT.2100 table 9).
+        for (code, level) in [(64.0, 0.0), (502.0, 0.5), (940.0, 1.0)] {
+            let e = from_codes([code, 512.0, 512.0], true);
+            assert!(e.iter().all(|&c| near(c, level, 1e-3)), "{code}: {e:?}");
+        }
+        // BT.2020's primaries as 10-bit codes: red 294/387/960, green 658/189/100, blue 116/960/476.
+        let red = from_codes([294.0, 387.0, 960.0], true);
+        let green = from_codes([658.0, 189.0, 100.0], true);
+        let blue = from_codes([116.0, 960.0, 476.0], true);
+        for (got, want) in [(red, [1.0, 0.0, 0.0]), (green, [0.0, 1.0, 0.0]), (blue, [0.0, 0.0, 1.0])] {
+            assert!(got.iter().zip(want).all(|(&g, w)| (g - w).abs() < 4e-3), "{got:?} for {want:?}");
+        }
+        // A 1000 nit PQ white (code 0.7518, 10-bit 723) is the peak: white on an SDR screen, not over it.
+        let d = Described { wide: true, transfer: Transfer::Pq };
+        let white = to_sdr(d, from_codes([723.0, 512.0, 512.0], true), 1000.0);
+        assert!(white.iter().all(|&c| c > 0.99 && c <= 1.0), "{white:?}");
+        // BT.2020's pure red at SDR white lands outside BT.709: red clips at most to 1, green and blue to 0.
+        let r = to_sdr(d, [0.5806, 0.0, 0.0], 1000.0);
+        assert!(r[0] > r[1] && r[1] == 0.0 && r[2] == 0.0, "{r:?}");
     }
 
     #[test]

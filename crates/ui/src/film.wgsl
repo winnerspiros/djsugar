@@ -5,8 +5,11 @@
 @group(0) @binding(1) var chroma: texture_2d_array<f32>;
 @group(0) @binding(2) var rgb: texture_2d_array<f32>;
 @group(0) @binding(3) var linear_sampler: sampler;
-// Each layer's picture size in texels.
+// Each layer's picture size in texels, and in z what kind of picture it is (`kind` in film.rs; 0: 8-bit SDR).
 @group(0) @binding(4) var<uniform> sizes: array<vec4<f32>, 2>;
+// 10-bit pictures' planes: each 16-bit word as the two bytes of a texel.
+@group(0) @binding(5) var luma16: texture_2d_array<f32>;
+@group(0) @binding(6) var chroma16: texture_2d_array<f32>;
 
 // How many times smaller each way the haze is than the colours, as `HAZE` in film.rs.
 const HAZE: f32 = 8.0;
@@ -32,11 +35,92 @@ fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) layer: u32) -> Out
 fn convert(i: Out) -> @location(0) vec4<f32> {
     let size = sizes[i.layer].xy;
     let t = vec2<i32>(min(floor(i.pos.xy), size - 1.0));
+    let kind = u32(sizes[i.layer].z);
+    if kind != 0u {
+        return vec4(hdr(i, t, kind), 1.0);
+    }
     let y = (textureLoad(luma, t, i.layer, 0).r - 0.0627) * 1.164;
     let uv = textureLoad(chroma, t / 2, i.layer, 0).rg - 0.5;
     let rgb = vec3(y + 1.793 * uv.y, y - 0.213 * uv.x - 0.533 * uv.y, y + 2.112 * uv.x);
     let s = clamp(rgb, vec3(0.0), vec3(1.0));
     return vec4(select(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, s <= vec3(0.04045)), 1.0);
+}
+
+// A 16-bit word from the two bytes of a texel, 0 to 65535, exact.
+fn word(lo: f32, hi: f32) -> f32 {
+    return round(lo * 255.0) + round(hi * 255.0) * 256.0;
+}
+
+// PQ (ST 2084) code to light in nits, as `pq_to_nits` in hdr.rs.
+fn pq(e: vec3<f32>) -> vec3<f32> {
+    let p = pow(clamp(e, vec3(0.0), vec3(1.0)), vec3(32.0 / 2523.0));
+    let m = max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p);
+    return 10000.0 * pow(m, vec3(16384.0 / 2610.0));
+}
+
+// HLG code to scene light, as `hlg_to_scene` in hdr.rs.
+fn hlg(e: vec3<f32>) -> vec3<f32> {
+    let a = 0.17883277;
+    let c = 0.5 - a * log(4.0 * a);
+    let x = clamp(e, vec3(0.0), vec3(1.0));
+    return select((exp((x - c) / a) + 1.0 - 4.0 * a) / 12.0, x * x / 3.0, x <= vec3(0.5));
+}
+
+// The shoulder of `tone_map` in hdr.rs.
+fn tone(x: f32, peak: f32) -> f32 {
+    let knee = 0.75;
+    if x <= knee || peak <= 1.0 {
+        return min(x, 1.0);
+    }
+    let t = (x - knee) / (1.0 - knee);
+    let top = (peak - knee) / (1.0 - knee);
+    return knee + (1.0 - knee) * t * (1.0 + t / (top * top)) / (1.0 + t);
+}
+
+// Any picture but 8-bit SDR: its codes (8 or 10 bits) to Y'CbCr, to R'G'B' with BT.709's or BT.2020's
+// coefficients, then to linear BT.709 light for an SDR screen as `from_codes` and `to_sdr` in hdr.rs do: the
+// SDR curve as above, or PQ and HLG to light, BT.2020 to BT.709, and the shoulder up to a 1000 nit peak.
+fn hdr(i: Out, t: vec2<i32>, kind: u32) -> vec3<f32> {
+    var c: vec3<f32>;
+    if (kind & 32u) != 0u {
+        let l = textureLoad(luma16, t, i.layer, 0).rg;
+        let ch = textureLoad(chroma16, t / 2, i.layer, 0);
+        let k = select(1.0 / 64.0, 1.0, (kind & 2u) != 0u);
+        c = floor(vec3(word(l.r, l.g), word(ch.r, ch.g), word(ch.b, ch.a)) * k);
+    } else {
+        let l = textureLoad(luma, t, i.layer, 0).r;
+        let ch = textureLoad(chroma, t / 2, i.layer, 0).rg;
+        c = round(vec3(l, ch) * 255.0) * 4.0;
+    }
+    let y = (c.x - 64.0) / 876.0;
+    let uv = (c.yz - 512.0) / 896.0;
+    let wide = (kind & 4u) != 0u;
+    var e: vec3<f32>;
+    if wide {
+        e = vec3(y + 1.4746 * uv.y, y - 0.16455 * uv.x - 0.57135 * uv.y, y + 1.8814 * uv.x);
+    } else {
+        e = vec3(y + 1.5748 * uv.y, y - 0.1873 * uv.x - 0.4681 * uv.y, y + 1.8556 * uv.x);
+    }
+    e = clamp(e, vec3(0.0), vec3(1.0));
+    var light: vec3<f32>;
+    if (kind & 8u) != 0u {
+        light = pq(e) / 203.0;
+    } else if (kind & 16u) != 0u {
+        let s = hlg(e);
+        let ys = dot(s, vec3(0.2627, 0.678, 0.0593));
+        light = s * pow(max(ys, 1e-6), 0.2) * 1000.0 / 203.0;
+    } else {
+        return select(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, e <= vec3(0.04045));
+    }
+    if wide {
+        light = mat3x3<f32>(
+            vec3(1.6605, -0.1246, -0.0182),
+            vec3(-0.5876, 1.1329, -0.1006),
+            vec3(-0.0728, -0.0083, 1.1187),
+        ) * light;
+    }
+    let lum = max(dot(light, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+    return clamp(light * (tone(lum, 1000.0 / 203.0) / lum), vec3(0.0), vec3(1.0));
 }
 
 fn one(i: Out, p: vec2<f32>) -> vec3<f32> {
