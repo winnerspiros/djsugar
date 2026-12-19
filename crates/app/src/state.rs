@@ -2243,6 +2243,7 @@ impl State {
             video: lib && self.videos.as_ref().is_some_and(crate::video::Videos::moving),
             woken: crate::video::WAKES,
             ambient: lib && self.listen.smooth,
+            drift: lib && self.listen.drift,
             playing: self.telemetry.decks.iter().any(|d| d.playing),
             moving: lib && self.listen.moving(),
             heat: djsugar_engine::background::heat(),
@@ -10227,6 +10228,8 @@ pub struct Pace {
     pub woken: bool,
     /// Bubbles adrift, the sung word, the music's pictures: slow, soft movements.
     pub ambient: bool,
+    /// The player's bubbles and lights wandering by themselves: a background, drawn thirty times a second at most.
+    pub drift: bool,
     /// A song plays, so its bar creeps on.
     pub playing: bool,
     /// Something else on the page still comes in: covers, the catalogue's answer.
@@ -10264,6 +10267,8 @@ impl Pace {
             (self.touch, 0, "touch"),
             (self.video, Self::VIDEO, "the video"),
             (self.ambient, ambient, "bubbles or words"),
+            // Slow wandering needs no more than thirty frames a second; warm, twenty; hot, none.
+            (self.drift && self.heat < 3, if self.heat < 2 { 33 } else { 50 }, "drifting bubbles"),
             (self.playing || self.moving, 50, "the song's bar"),
             (true, 100, "nothing moving"),
         ]
@@ -10309,6 +10314,10 @@ mod tests {
         assert_eq!(Pace { heat: 4, ..page }.gap().0, ms(33));
         // A finger gets every frame at any heat.
         assert_eq!(Pace { touch: true, heat: 4, ..page }.gap(), (ms(0), "touch"));
+        let drift = Pace { lib: true, drift: true, ..Pace::default() };
+        assert_eq!(drift.gap(), (ms(33), "drifting bubbles"));
+        assert_eq!(Pace { heat: 2, ..drift }.gap().0, ms(50));
+        assert_eq!(Pace { heat: 3, ..drift }.gap(), (ms(100), "nothing moving"));
         // A video alone is drawn at about its own rate; bubbles on a cool phone ask more.
         let video = Pace { lib: true, playing: true, video: true, ..Pace::default() };
         assert_eq!(video.gap(), (ms(30), "the video"));

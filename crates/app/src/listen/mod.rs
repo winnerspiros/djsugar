@@ -119,6 +119,8 @@ pub struct Player {
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
+    /// The bubbles and lights wander slowly by themselves: paced apart from what a finger moves.
+    pub drift: bool,
     /// The colour the bubbles lean to: the cover's, warmed or cooled by the song's temper.
     pub bubble_tint: u32,
     /// Something drawn last frame is smooth at sixty frames a second: bubbles adrift, words sung, the music's pictures.
@@ -222,6 +224,7 @@ impl Default for Player {
             picked_for: None,
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
+            drift: false,
             bubble_tint: WHITE,
             smooth: false,
             haze: None,
@@ -435,6 +438,7 @@ impl Player {
             (self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0), "a list"),
             (self.covers.waiting > 0, "covers"),
             (self.smooth, "bubbles or words"),
+            (self.drift, "drifting bubbles"),
             (self.online.waiting(), "the catalogue"),
             (self.swipe != 0.0, "the cover slide"),
             (self.typed.is_some(), "typing"),
@@ -668,12 +672,14 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     let (bass, beat, tint) = live.map_or((0.0, 0.0, pal.lit), |d| now::stir(s, d, pal));
     s.listen.liquid.music = (bass, beat);
     s.listen.bubble_tint = tint;
-    if under {
-        s.listen.liquid.step(dt, r, lively);
+    // A hot phone lets them rest unless a finger or a turn stirs them: drawing them would only heat it more.
+    let hot = djsugar_engine::background::heat() >= liquid::HOT;
+    if under && (!hot || s.listen.liquid.moving()) {
+        s.listen.liquid.step(dt, r, lively && !hot);
     }
     let song = side || sheet > 0.001;
-    s.listen.smooth =
-        (under && (lively || s.listen.liquid.moving())) || (song && lively && (s.listen_words || s.listen_vis));
+    s.listen.smooth = (under && s.listen.liquid.moving()) || (song && lively && (s.listen_words || s.listen_vis));
+    s.listen.drift = under && !hot && (lively || s.listen.liquid.drifting());
     if side {
         // On its side: the song playing on the left, the pages on the right; full screen, the player widens over
         // the pages, which slide away to the right.
@@ -925,10 +931,15 @@ fn backdrop(p: &mut Painter, full: Rect, part: Rect, pal: Palette) {
 /// The pages behind the bar at the foot, the song playing in a strip above it when `strip`.
 fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, strip: bool) {
     backdrop(p, r, r, pal);
-    // Light behind the page for the bubbles to bend.
-    for (x, y, size, colour) in [(0.82, 0.2, 0.5, fade(pal.glow, 0x58)), (0.1, 0.62, 0.42, fade(pal.lit, 0x34))] {
-        let d = r.w.min(r.h) * size;
-        p.glow(r.x + r.w * x - d * 0.5, r.y + r.h * y - d * 0.5, d, d, d * 0.5, d * 0.45, colour);
+    // Light behind the page for the bubbles to bend, each drifting and swelling at its own slow pace.
+    let (clock, bass) = (s.listen.liquid.clock, s.listen.liquid.music.0);
+    for (n, (x, y, size, colour)) in
+        [(0.82, 0.2, 0.5, fade(pal.glow, 0x58)), (0.1, 0.62, 0.42, fade(pal.lit, 0x34))].into_iter().enumerate()
+    {
+        let ((dx, dy), swell) = liquid::sway(n, clock);
+        let d = r.w.min(r.h) * size * (swell + bass * 0.06);
+        let (cx, cy) = (r.x + r.w * (x + dx), r.y + r.h * (y + dy));
+        p.glow(cx - d * 0.5, cy - d * 0.5, d, d, d * 0.5, d * 0.45, colour);
     }
     // The far ones shift less as the phone leans, which reads as depth.
     let lean = s.listen.liquid.lean;
