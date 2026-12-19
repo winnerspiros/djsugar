@@ -138,6 +138,8 @@ struct Shell {
     cursor: (f32, f32),
     /// A right or middle click is down; its release is not a tap.
     side_click: bool,
+    /// The mouse or the pen is pressed as a tap or drag: fingers that touch meanwhile are the hand holding it.
+    pen_down: bool,
     keyboard: bool,
     /// The last key press taken, by key, when it went down and when it came (a held key repeats with one down time): a keyboard that hands the same press over twice
     /// (some do, when the app has no text box of Android's own) types it once.
@@ -458,10 +460,26 @@ impl Shell {
     }
 
     fn motion(&mut self, e: &MotionEvent<'_>) -> InputStatus {
+        use crate::pointer::Tool;
         let index = e.pointer_index();
         let p = e.pointer_at_index(index);
-        let mouse = matches!(p.tool_type(), ToolType::Mouse);
+        let tool = match p.tool_type() {
+            ToolType::Finger => Tool::Finger,
+            ToolType::Stylus => Tool::Pen,
+            ToolType::Eraser => Tool::Eraser,
+            ToolType::Mouse => Tool::Mouse,
+            _ => Tool::Other,
+        };
+        let mouse = crate::pointer::precise(tool);
         let (x, y) = (p.x(), p.y());
+        let b = e.button_state();
+        let buttons = crate::pointer::Buttons {
+            primary: b.primary(),
+            secondary: b.secondary(),
+            middle: b.teriary(),
+            back: b.back(),
+            pen_side: b.stylus_primary(),
+        };
         self.dirty = true;
         match e.action() {
             MotionAction::HoverMove | MotionAction::HoverEnter | MotionAction::HoverExit => {
@@ -472,22 +490,16 @@ impl Shell {
                 let (v, h) = (p.axis_value(Axis::Vscroll), p.axis_value(Axis::Hscroll));
                 self.ui.wheel(x, y, if v == 0.0 { h } else { v } * NOTCH);
             }
-            MotionAction::ButtonPress if mouse => {
-                let b = e.button_state();
-                if b.secondary() && !b.primary() {
-                    self.side_click = true;
-                    self.ui.context(x, y);
-                } else if b.back() {
-                    self.side_click = true;
-                    self.ui.back();
-                } else if b.teriary() {
-                    self.side_click = true;
-                }
+            // A button pressed while the pointer is already down, or hovering: the press that went down with it
+            // was decided there.
+            MotionAction::ButtonPress if mouse && !self.side_click && !self.pen_down => {
+                self.side(tool, buttons, x, y);
             }
-            MotionAction::ButtonRelease if mouse => {}
+            MotionAction::ButtonPress | MotionAction::ButtonRelease if mouse => {}
             MotionAction::Down | MotionAction::PointerDown if mouse => {
                 self.cursor = (x, y);
-                if !self.side_click {
+                if !self.side_click && !self.side(tool, buttons, x, y) {
+                    self.pen_down = true;
                     self.ui.pointer_down(MOUSE, x, y);
                 }
             }
@@ -496,10 +508,12 @@ impl Shell {
                 self.ui.pointer_move(MOUSE, x, y);
             }
             MotionAction::Up | MotionAction::PointerUp | MotionAction::Cancel if mouse => {
+                self.pen_down = false;
                 if !std::mem::take(&mut self.side_click) {
                     self.ui.pointer_up(MOUSE, y);
                 }
             }
+            MotionAction::Down | MotionAction::PointerDown if !crate::pointer::finger_taken(self.pen_down) => {}
             MotionAction::Down | MotionAction::PointerDown => self.ui.pointer_down(p.pointer_id() as u64, x, y),
             MotionAction::Up | MotionAction::PointerUp => self.ui.pointer_up(p.pointer_id() as u64, y),
             MotionAction::Move => {
@@ -517,6 +531,20 @@ impl Shell {
             crate::android::finish(&self.app);
         }
         InputStatus::Handled
+    }
+
+    /// Does what a press other than the main one asks (the long press's menu, Back); false for a main press.
+    fn side(&mut self, tool: crate::pointer::Tool, buttons: crate::pointer::Buttons, x: f32, y: f32) -> bool {
+        match crate::pointer::click(tool, buttons) {
+            crate::pointer::Click::Main => return false,
+            crate::pointer::Click::Context => self.ui.context(x, y),
+            crate::pointer::Click::Back => {
+                self.ui.back();
+            }
+            crate::pointer::Click::Ignored => {}
+        }
+        self.side_click = true;
+        true
     }
 
     fn key(&mut self, e: &android_activity::input::KeyEvent<'_>) -> InputStatus {
@@ -622,6 +650,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         placed: Placed { dpi: 0, display: -1, shared: false },
         redrawn: (None, None),
         cursor: (0.0, 0.0),
+        pen_down: false,
         side_click: false,
         keyboard: false,
         pressed: (Keycode::Unknown, 0, 0),

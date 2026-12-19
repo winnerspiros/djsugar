@@ -1032,6 +1032,8 @@ mod potoken;
 
 #[cfg(target_os = "android")]
 mod droid;
+#[cfg(any(target_os = "android", test))]
+mod pointer;
 
 #[cfg(target_os = "android")]
 pub(crate) mod android {
