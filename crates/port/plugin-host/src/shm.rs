@@ -118,10 +118,6 @@ pub struct Shm {
     max_frames: usize,
 }
 
-// The mapping is plain memory, and the protocol above says who may write it.
-unsafe impl Send for Shm {}
-unsafe impl Sync for Shm {}
-
 /// Bytes a mapping for `max_frames` takes.
 pub fn size_for(max_frames: usize) -> usize {
     std::mem::size_of::<Header>() + 2 * CHANNELS * max_frames * std::mem::size_of::<f32>()

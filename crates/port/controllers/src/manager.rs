@@ -20,6 +20,9 @@ use crate::mapping::Mapping;
 const CLIENT: &str = "DJ Sugar";
 /// On Android each look asks the system's MIDI service across Java, so it is made less often.
 const RESCAN: Duration = Duration::from_secs(if cfg!(target_os = "android") { 3 } else { 1 });
+/// The longest the device thread sleeps between looks. On macOS CoreMIDI's news of devices comes through this thread's
+/// run loop, which a wake-up cannot cut short; elsewhere a change of choice wakes the thread at once.
+const IDLE: Duration = if cfg!(target_os = "macos") { Duration::from_millis(100) } else { RESCAN };
 /// LEDs and connection callbacks are refreshed at least this often.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -146,6 +149,13 @@ impl Controllers {
         Self { connected, shared, mappings, dir: mappings_dir, stop, thread: Some(thread) }
     }
 
+    /// Has the device thread look now rather than at its next scan.
+    fn wake(&self) {
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
+    }
+
     fn listed(&self) -> &[(String, PathBuf)] {
         self.mappings.get_or_init(|| list_mappings(&self.dir))
     }
@@ -219,6 +229,7 @@ impl Controllers {
             choices.insert(device_key(port), choice);
         }
         self.shared.rescan.store(true, Ordering::Relaxed);
+        self.wake();
     }
 
     /// Runs the DJ's own mapping in the file `own` (see [`crate::own`]) in
@@ -238,6 +249,7 @@ impl Controllers {
     pub fn reload(&self, based_on: &str) {
         self.shared.stale.lock().unwrap().insert(based_on.to_string());
         self.shared.rescan.store(true, Ordering::Relaxed);
+        self.wake();
     }
 
     /// Looks for devices now, closing and reopening every controller: for a
@@ -247,6 +259,7 @@ impl Controllers {
         #[cfg(target_os = "android")]
         djsugar_hid::android::forget();
         self.shared.reconnect.store(true, Ordering::Relaxed);
+        self.wake();
     }
 
     /// How looking for Bluetooth controllers stands, and each one known with how it stands. Empty where the system
@@ -258,6 +271,7 @@ impl Controllers {
     /// Listens for Bluetooth controllers nearby now, leaving those open as they are.
     pub fn search_bluetooth(&self) {
         self.shared.rescan.store(true, Ordering::Relaxed);
+        self.wake();
     }
 
     /// Lets Bluetooth scans start by themselves while no Bluetooth controller is connected.
@@ -321,6 +335,7 @@ fn monitor(port: &str, msg: &[u8]) {
 impl Drop for Controllers {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -671,7 +686,8 @@ fn watch_devices(
                 devices.insert(port, Device { stop: d_stop, thread, mapping: path, own });
             }
         }
-        wait_for_system(Duration::from_millis(100));
+        // Nothing happens between scans unless a choice changes, and that wakes the thread.
+        wait_for_system(last_scan.map_or(Duration::ZERO, |t| RESCAN.saturating_sub(t.elapsed())).min(IDLE));
     }
     for (_, d) in devices.drain() {
         d.stop.store(true, Ordering::Relaxed);
@@ -849,7 +865,7 @@ fn wait_for_system(time: Duration) {
 
 #[cfg(not(target_os = "macos"))]
 fn wait_for_system(time: Duration) {
-    std::thread::sleep(time);
+    std::thread::park_timeout(time);
 }
 
 fn run_device(
@@ -1122,6 +1138,19 @@ fn stand_in_devices() -> Vec<StandIn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change of choice must not wait for the next scan: the wait between scans ends when the thread is woken.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_wait_between_scans_ends_when_woken() {
+        let t = std::thread::spawn(|| {
+            let start = Instant::now();
+            wait_for_system(Duration::from_secs(600));
+            start.elapsed()
+        });
+        t.thread().unpark();
+        assert!(t.join().unwrap() < Duration::from_secs(300));
+    }
 
     /// Every bundled mapping parses, and binds something.
     #[test]
