@@ -1777,7 +1777,8 @@ impl Prepare {
             // Each name keeps to the room before the next marker.
             let next = marks.get(k + 1).map_or(right, |n| bx(n.0).min(right));
             if px >= area.x && px < right - 4.0 {
-                p.rect(px, ruler.y, 2.0, ruler.h, 0.0, AMBER);
+                // The line starts under the row of bar numbers so a marker on a numbered bar leaves it readable.
+                p.rect(px, ruler.y + 14.0, 2.0, ruler.h - 14.0, 0.0, AMBER);
                 p.text_in(
                     px + 4.0,
                     ruler.y + 24.0,
