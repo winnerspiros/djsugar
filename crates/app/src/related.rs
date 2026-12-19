@@ -469,6 +469,9 @@ pub const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 /// How many asks for related songs may be under way at once.
 pub const ASKS_AT_ONCE: usize = 2;
 
+/// How long an ask for related songs may go unanswered before its place is freed.
+const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The asks for related songs of the player's line, keyed by song: those under way, and those wanted next,
 /// the newest first.
 #[derive(Clone, Debug, Default)]
@@ -481,6 +484,16 @@ impl Asks {
     /// The songs now wanted, the newest first, those already answered left out: returns the asks to start now
     /// and how many waiting were overtaken and dropped.
     pub fn want(&mut self, wanted: &[String]) -> (Vec<String>, usize) {
+        // An ask that never answers (a hung connection, a panic) must not hold its place for the session.
+        let before = self.flying.len();
+        self.flying.retain(|f| f.1.elapsed() < STUCK);
+        if self.flying.len() < before {
+            crate::log::note(&format!(
+                "related songs: {} asks gave no answer in {} s and were given up",
+                before - self.flying.len(),
+                STUCK.as_secs()
+            ));
+        }
         let dropped = self.waiting.iter().filter(|k| !wanted.contains(k)).count();
         self.waiting = wanted.iter().filter(|k| !self.flying.iter().any(|f| f.0 == **k)).cloned().collect();
         let mut start = Vec::new();
@@ -524,5 +537,15 @@ mod ask_tests {
         a.done("d");
         assert_eq!(a.want(&keys(&["e", "f"])), (keys(&["e", "f"]), 0));
         assert_eq!(a.flying(), ["e", "f"]);
+    }
+
+    #[test]
+    fn an_ask_that_never_answers_frees_its_place() {
+        let mut a = Asks::default();
+        assert_eq!(a.want(&keys(&["a", "b"])), (keys(&["a", "b"]), 0));
+        let long_ago = std::time::Instant::now().checked_sub(STUCK + std::time::Duration::from_secs(1));
+        a.flying[0].1 = long_ago.expect("the clock goes back that far");
+        assert_eq!(a.want(&keys(&["c"])), (keys(&["c"]), 0), "a's place went to c");
+        assert_eq!(a.flying(), ["b", "c"]);
     }
 }
