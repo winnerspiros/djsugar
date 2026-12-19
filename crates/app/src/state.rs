@@ -9111,7 +9111,7 @@ impl State {
             && let Some(key) = self.listen.online.page_key()
         {
             let rows = self.listen.online.songs(shelf).len();
-            let shuffle = self.listen.shuffle.is_some().then(|| (n, crate::listen::Player::stride(rows)));
+            let shuffle = self.listen.shuffle.is_some().then(|| crate::listen::online::Round::new(0, rows, 0, n));
             let at = if shuffle.is_some() { 1 } else { n + 1 };
             self.listen.online.line = Some(crate::listen::online::Line { key, service: from, at, shuffle });
             let order = if shuffle.is_some() { "shuffled" } else { "in order" };
@@ -9154,7 +9154,7 @@ impl State {
     pub fn listen_lined_count(&self, limit: usize) -> usize {
         let Some(line) = &self.listen.online.line else { return 0 };
         let len = self.listen.online.list_rows(&line.key).map_or(0, |r| r.0.len());
-        len.saturating_sub(line.at).min(limit)
+        line.left(len).min(limit)
     }
 
     /// Plays the opened list's song `m` places after its place now, and goes on from there.
@@ -9174,7 +9174,16 @@ impl State {
     /// The next song of the opened list the player goes on down, read from the list's rows where they are kept;
     /// none while more rows are still coming, and the line ends when the list is gone or over without repeat.
     fn listen_line_next(&mut self) -> Option<(sugar_net::Hit, crate::hub::Service)> {
-        let line = self.listen.online.line.clone()?;
+        let mut line = self.listen.online.line.clone()?;
+        let known = self.listen.online.list_rows(&line.key).map_or(0, |r| r.0.len());
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos());
+        if line.next_round(known, seed as usize) {
+            let span = known - line.shuffle.map_or(0, |r| r.base);
+            crate::log::note(&format!(
+                "the {span} rows that came while the list played are shuffled in a round of their own"
+            ));
+            self.listen.online.line = Some(line.clone());
+        }
         let Some((rows, loading)) = self.listen.online.list_rows(&line.key) else {
             crate::log::note("the list played is no longer kept: songs like the last one follow");
             self.listen.online.line = None;
@@ -9192,7 +9201,7 @@ impl State {
             return None;
         }
         if self.listen.repeat == crate::listen::REPEAT_ALL && len > 0 {
-            let shuffle = line.shuffle.map(|_| (0, crate::listen::Player::stride(len)));
+            let shuffle = line.shuffle.map(|_| crate::listen::online::Round::new(0, len, 0, 0));
             let again = crate::listen::online::Line { at: 1, shuffle, ..line };
             let hit = again.row(0, len).map(|r| rows[r].clone())?;
             crate::log::note(&format!("the list played is over: it starts again from its first of {len} rows"));
@@ -13646,6 +13655,28 @@ mod tests {
         s.listen.repeat = crate::listen::REPEAT_ALL;
         s.listen_online(crate::listen::browse::PAGE, 48);
         assert_eq!(line_ids(&mut s, 3), ["49", "0", "1"], "repeat-all starts the list over at its end");
+    }
+
+    #[test]
+    fn a_shuffled_list_still_coming_plays_every_row_once() {
+        let mut s = opened_list(100);
+        s.listen.repeat = crate::listen::REPEAT_OFF;
+        s.listen.shuffle = Some((0, 1));
+        s.listen_online(crate::listen::browse::PAGE, 37);
+        s.listen.online.pages.last_mut().unwrap().loading = true;
+        let mut got = vec!["37".to_owned()];
+        for page in 0..9 {
+            got.extend(line_ids(&mut s, 50));
+            let top = &mut s.listen.online.pages.last_mut().unwrap().top;
+            let first = 100 + page * 100;
+            top.extend((first..first + 100).map(|i| sugar_net::Hit { id: i.to_string(), ..Default::default() }));
+        }
+        s.listen.online.pages.last_mut().unwrap().loading = false;
+        got.extend(line_ids(&mut s, 2000));
+        let mut once = got.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!((got.len(), once.len()), (1000, 1000), "1000 songs played, none twice");
     }
 
     #[test]

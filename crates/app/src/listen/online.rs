@@ -389,14 +389,53 @@ pub struct Line {
     pub service: Service,
     /// How many songs of the list have been taken since it began.
     pub at: usize,
-    /// Shuffled: the row it began at and the stride through the rows.
-    pub shuffle: Option<(usize, usize)>,
+    /// Shuffled: the round played now.
+    pub shuffle: Option<Round>,
+}
+
+/// A shuffled round: the rows known when it began, each once, by a stride from a start; rows that come later
+/// make the next round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Round {
+    /// The first row of the round and how many it has.
+    pub base: usize,
+    pub span: usize,
+    /// The place of the line the round began at.
+    pub from: usize,
+    pub start: usize,
+    pub stride: usize,
+}
+
+impl Round {
+    /// A round over the rows `base..len` from the line's place `from`, its first song the row `first`.
+    pub fn new(base: usize, len: usize, from: usize, first: usize) -> Self {
+        let span = len.saturating_sub(base);
+        Self { base, span, from, start: first.saturating_sub(base), stride: crate::listen::Player::stride(span) }
+    }
 }
 
 impl Line {
     /// The row of the place `n` in a list of `len` rows, if there is one.
     pub fn row(&self, n: usize, len: usize) -> Option<usize> {
-        (n < len).then(|| self.shuffle.map_or(n, |(start, stride)| (start + n * (stride % len.max(1))) % len))
+        let Some(r) = self.shuffle else { return (n < len).then_some(n) };
+        let k = n.checked_sub(r.from).filter(|k| *k < r.span)?;
+        Some(r.base + (r.start + k * (r.stride % r.span.max(1))) % r.span).filter(|row| *row < len)
+    }
+
+    /// Begins the next shuffled round when this one is played out and rows came since it began; whether it did.
+    pub fn next_round(&mut self, len: usize, seed: usize) -> bool {
+        let Some(r) = self.shuffle else { return false };
+        let base = r.base + r.span;
+        if self.at < r.from + r.span || len <= base {
+            return false;
+        }
+        self.shuffle = Some(Round::new(base, len, self.at, base + seed % (len - base)));
+        true
+    }
+
+    /// How many places are left in the round played now, or in the list when it is played straight.
+    pub fn left(&self, len: usize) -> usize {
+        self.shuffle.map_or(len, |r| r.from + r.span).saturating_sub(self.at)
     }
 }
 
