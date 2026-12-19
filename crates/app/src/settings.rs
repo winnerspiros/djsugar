@@ -252,7 +252,7 @@ pub const OPTIONS: [Spec; 56] = [
         opt: Opt::GainTarget,
         key: "auto_gain_target",
         title: "Auto gain level",
-        detail: "The loudness auto gain aims for.",
+        detail: "The loudness auto gain aims for on DJ decks, in LUFS; the music player brings every song to -11.",
         kind: Kind::Menu(&GAIN_NAMES),
         default: 3,
     },

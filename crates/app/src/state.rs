@@ -895,8 +895,8 @@ pub struct Loaded {
     /// How long it is, in frames at `rate`.
     pub frames: usize,
     pub rate: u32,
-    /// How loud it is, in dB; none for silence.
-    level: Option<f32>,
+    /// How loud it is, as ears hear it, and its peak; none for silence.
+    level: Option<djsugar_engine::loudness::Loudness>,
     /// Where its sound begins and ends; see [`crate::skips::sounding`].
     sounding: (usize, usize),
     /// Its decoded sound, until the engine takes it.
@@ -1020,8 +1020,9 @@ pub struct DeckUi {
     pub pfl: bool,
     /// The CUE button is held from the cue, in Hold mode.
     pub previewing: bool,
-    /// Auto gain's level change for the loaded track, as a factor.
+    /// Auto gain's level change for the loaded track, as a factor, and where it glides to.
     pub auto_gain: f32,
+    auto_gain_to: f32,
     pub semitones: i8,
 }
 
@@ -1032,6 +1033,7 @@ impl DeckUi {
             knobs: [0.5; 4],
             gain: 0.5,
             auto_gain: 1.0,
+            auto_gain_to: 1.0,
             jump: 4,
             loop_size: 4,
             quantize: true,
@@ -1943,10 +1945,8 @@ impl State {
         {
             c.load_at(d, &path, sound, at, was.playing);
         }
-        if self.settings.on(crate::settings::Opt::AutoGain) || self.player_mix() {
-            self.decks[d].auto_gain = auto_gain(l.level, self.settings.gain_target());
-        }
         self.decks[d].loaded = Some(l);
+        self.set_auto_gain(d, true);
     }
 
     fn on_disk(&self, source: &Source) -> Option<std::path::PathBuf> {
@@ -2137,6 +2137,7 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
+        self.glide_gains();
         laps.lap("the editor");
         self.calibrate_tick();
         self.carry_past_ends();
@@ -2258,11 +2259,8 @@ impl State {
                     if let Some(was) = &self.decks[d].loaded {
                         l.entry = was.entry.clone();
                     }
-                    let player = self.player_mix();
-                    if self.settings.on(crate::settings::Opt::AutoGain) || player {
-                        self.decks[d].auto_gain = auto_gain(l.level, self.settings.gain_target());
-                    }
                     self.decks[d].loaded = Some(l);
+                    self.set_auto_gain(d, true);
                 }
                 (Job::Whole(d, n), Some(l)) if n == self.decks[d].load_number => self.whole(d, l),
                 (Job::Analysed(..) | Job::Whole(..), _) => {}
@@ -4513,12 +4511,7 @@ impl State {
         if s.on(Opt::ResetGain) {
             self.decks[d].gain = 0.5;
         }
-        self.decks[d].auto_gain = if s.on(Opt::AutoGain) || player {
-            self.decks[d].loaded.as_ref().map_or(1.0, |l| auto_gain(l.level, s.gain_target()))
-        } else {
-            1.0
-        };
-        self.send_gain(d);
+        self.set_auto_gain(d, false);
         if s.on(Opt::TempoMatch) && !player && !synced && self.telemetry.decks[o].playing {
             self.match_tempo(d);
         }
@@ -4537,6 +4530,42 @@ impl State {
     /// The device playing, or why nothing is.
     pub fn audio_device(&self) -> String {
         self.control.as_ref().map(Control::status).unwrap_or_default()
+    }
+
+    /// Sets deck `d`'s auto gain for its song: at once, or `glide` toward it when the song plays on and its level
+    /// was only now known in full, so the change is not heard as a jump.
+    fn set_auto_gain(&mut self, d: usize, glide: bool) {
+        let player = self.player_mix();
+        let on = self.settings.on(crate::settings::Opt::AutoGain) || player;
+        let level = self.decks[d].loaded.as_ref().and_then(|l| l.level).filter(|_| on);
+        let g = auto_gain(level, if player { PLAYER_LUFS } else { self.settings.gain_target() }, player);
+        if let Some(l) = level {
+            let (peak, given) = (20.0 * l.peak.max(1e-9).log10(), 20.0 * g.log10());
+            crate::log::note(&format!(
+                "loudness: deck {} plays a song at {:.1} LUFS with peaks at {peak:.1} dB, given {given:+.1} dB, \
+                 so the limiter takes at most {:.1} dB.",
+                d + 1,
+                l.lufs,
+                (peak + given + 0.5).max(0.0)
+            ));
+        }
+        self.decks[d].auto_gain_to = g;
+        if !glide || self.decks[d].auto_gain == g {
+            self.decks[d].auto_gain = g;
+            self.send_gain(d);
+        }
+    }
+
+    /// Moves each deck's auto gain a small step toward where it is going, a couple of dB a second.
+    fn glide_gains(&mut self) {
+        let step = 10f32.powf(0.02 / 20.0);
+        for d in 0..self.decks.len() {
+            let (now, to) = (self.decks[d].auto_gain, self.decks[d].auto_gain_to);
+            if now != to {
+                self.decks[d].auto_gain = if to > now { (now * step).min(to) } else { (now / step).max(to) };
+                self.send_gain(d);
+            }
+        }
     }
 
     fn send_gain(&mut self, d: usize) {
@@ -5030,13 +5059,7 @@ impl State {
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {
-                    let target = self.settings.gain_target();
-                    let on = self.settings.on(Opt::AutoGain);
-                    self.decks[d].auto_gain = match &self.decks[d].loaded {
-                        Some(l) if on => auto_gain(l.level, target),
-                        _ => 1.0,
-                    };
-                    self.send_gain(d);
+                    self.set_auto_gain(d, false);
                 }
             }
             _ => {}
@@ -7703,7 +7726,7 @@ fn analyse(
     if let (Source::File(p), Some(sound)) = (&entry.source, &sound) {
         djsugar_engine::word_timing::give(p, sound.clone());
     }
-    let (frames, rate, level) = (t.frames.len(), t.rate, level(&t.frames));
+    let (frames, rate, level) = (t.frames.len(), t.rate, level(&t.frames, t.rate));
     Loaded {
         entry,
         frames,
@@ -7723,18 +7746,43 @@ fn analyse(
     }
 }
 
-fn level(frames: &[[f32; 2]]) -> Option<f32> {
-    // Every 16th frame is plenty to measure a whole track.
-    let (sum, n) = frames.iter().step_by(16).fold((0.0f64, 0u32), |(s, n), f| {
-        let m = f64::from(f[0] + f[1]) * 0.5;
-        (s + m * m, n + 1)
-    });
-    (n != 0 && sum != 0.0).then(|| 10.0 * (sum / f64::from(n)).log10() as f32)
+/// How loud a track is as ears hear it (EBU R128, quiet intros and silence not counted), and its peak.
+fn level(frames: &[[f32; 2]], rate: u32) -> Option<djsugar_engine::loudness::Loudness> {
+    let mut meter = djsugar_engine::loudness::LoudnessMeter::new(f64::from(rate));
+    frames.iter().for_each(|f| meter.push(*f));
+    meter.finish()
 }
 
-/// The level change that brings a track as loud as `level` to `target` dB, within 12 dB either way.
-fn auto_gain(level: Option<f32>, target: f32) -> f32 {
-    level.map_or(1.0, |db| 10f32.powf((target - db) / 20.0).clamp(0.25, 4.0))
+/// The loudness the music player brings every song to, in LUFS: fuller than a DJ's usual, for a phone and earbuds.
+const PLAYER_LUFS: f32 = -11.0;
+/// How far the music player lets a quiet song's loudest peaks go past full scale into the master limiter, in dB,
+/// to bring it nearer the others rather than leave it quiet.
+const LIMITER_DRIVE_DB: f32 = 3.0;
+
+/// The level change that brings a track as loud as `level` to `target` LUFS; a quiet one is lifted only as far as
+/// its peaks allow (full scale on DJ decks, [`LIMITER_DRIVE_DB`] past it in the player).
+fn auto_gain(level: Option<djsugar_engine::loudness::Loudness>, target: f32, player: bool) -> f32 {
+    let ceiling = if player { 10f32.powf(LIMITER_DRIVE_DB / 20.0) } else { 1.0 };
+    level.map_or(1.0, |l| l.gain(target, ceiling))
+}
+
+#[cfg(test)]
+mod auto_gain_tests {
+    use super::*;
+
+    #[test]
+    fn the_player_brings_songs_to_its_loudness_within_the_limiters_drive() {
+        let song = |lufs, peak| Some(djsugar_engine::loudness::Loudness { lufs, peak });
+        let db = |g: f32| 20.0 * g.log10();
+        // A loud master is turned down, in the player and on a DJ deck alike.
+        assert!((db(auto_gain(song(-7.0, 1.0), PLAYER_LUFS, true)) + 4.0).abs() < 0.01);
+        // A dynamic one is lifted until its peaks are the drive past full scale, and on a deck only to full scale.
+        assert!((db(auto_gain(song(-18.0, 0.9), PLAYER_LUFS, true)) - (LIMITER_DRIVE_DB + 0.92)).abs() < 0.05);
+        assert!((db(auto_gain(song(-18.0, 0.9), -14.0, false)) - 0.92).abs() < 0.05);
+        // A quiet one with room is brought all the way.
+        assert!((db(auto_gain(song(-20.0, 0.25), PLAYER_LUFS, true)) - 9.0).abs() < 0.01);
+        assert_eq!(auto_gain(None, PLAYER_LUFS, true), 1.0);
+    }
 }
 
 pub fn knob_gain(v: f32) -> f32 {
