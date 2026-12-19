@@ -1036,6 +1036,9 @@ impl Prepare {
         chip(p, s, Rect::new(r.x + 10.0, y, r.w - 20.0, bh), "NEW SET", false, Prep::NewSet);
         y += bh + 10.0;
         let rh = bh + 8.0;
+        // Scrolled no further than the last set showing at the foot, above the buttons.
+        let room = r.y + r.h - 2.0 * (bh + 8.0) - y;
+        self.scroll[0] = self.scroll[0].min((self.sets.sets.len() as f32 * rh - room).max(0.0));
         for i in 0..self.sets.sets.len() {
             let yy = y + i as f32 * rh - self.scroll[0];
             if yy + rh < r.y || yy > r.y + r.h - 2.0 * (bh + 8.0) {
@@ -1463,6 +1466,8 @@ impl Prepare {
         }
         let settle = self.changed.map_or(1.0, |t| ease(t.elapsed().as_secs_f32() / SETTLE.as_secs_f32()));
         let a = (0x60 as f32 + 0x9f as f32 * settle) as u32;
+        // Scrolled no further than the last offer showing at the foot.
+        self.scroll[2] = self.scroll[2].min((self.offers.len() as f32 * rh - (r.y + r.h - top)).max(0.0));
         let first = (self.scroll[2] / rh) as usize;
         for k in first..self.offers.len() {
             let y = top + (k - first) as f32 * rh;
@@ -1932,6 +1937,21 @@ mod tests {
         assert_eq!(parts, 8, "each section of the map can be touched");
         tap(&mut s, &mut p, Prep::Part(3), size);
         assert!(s.toast.as_ref().is_some_and(|t| t.0.starts_with("Chorus")));
+    }
+
+    #[test]
+    fn the_sets_and_the_offers_scroll_no_further_than_their_last_row() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = state(40, size.0, size.1);
+        tap(&mut s, &mut p, Prep::Section(SETS), size);
+        tap(&mut s, &mut p, Prep::NewSet, size);
+        tap(&mut s, &mut p, Prep::Gap(0), size);
+        assert!(!s.prepare.offers.is_empty());
+        s.prepare.drag(Prep::Sets, 10.0, 10.0, (0.0, -5000.0));
+        s.prepare.drag(Prep::Offer(0), 10.0, 10.0, (0.0, -50_000.0));
+        frame(&mut s, &mut p, size.0, size.1);
+        assert_eq!(s.prepare.scroll[0], 0.0, "one set fits: nothing to scroll");
+        assert!(s.prepare.scroll[2] < 50_000.0 - 1.0, "the offers stop at their last");
     }
 
     #[test]
