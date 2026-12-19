@@ -9,6 +9,7 @@ use sugar_engine::station::Scene;
 use crate::theme::{self, Line, Mark};
 
 pub(crate) mod panes;
+pub(crate) mod prepare;
 
 const INK: u32 = rgb(0x000000);
 /// Behind the library and its side lists.
@@ -242,8 +243,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     };
     if wide {
         top_bar(p, s, Rect::new(0.0, 0.0, w, bar));
-        // The decks' footer is theirs: the player runs to the foot of the screen.
-        let foot = if s.view == View::Lib { 0.0 } else { FOOTER };
+        // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
+        let foot = if matches!(s.view, View::Lib | View::Prepare) { 0.0 } else { FOOTER };
         if foot > 0.0 {
             footer(p, s, Rect::new(0.0, h - foot, w, foot));
         }
@@ -303,6 +304,9 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
     if s.view == View::Lib {
         return crate::listen::listen(p, s, area);
     }
+    if s.view == View::Prepare {
+        return prepare::draw(p, s, area);
+    }
     let (w, h) = (area.w, area.y + area.h);
     let mut y = area.y;
     if s.show_fx {
@@ -350,7 +354,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
-        View::Lib => {}
+        View::Lib | View::Prepare => {}
         View::Fx => {
             let wh = (rest * 0.2).round().clamp(48.0, 90.0);
             waveforms(p, s, Rect::new(0.0, y, w, wh));
@@ -1220,7 +1224,7 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, mb, Target::AppMenu);
     x += mb.w + 10.0;
     // The modes: performing on the decks, preparing tracks, or just listening through the library.
-    let modes = [("Perform", View::Dj), ("Prepare", View::Ctl), ("Listen", View::Lib)];
+    let modes = [("Perform", View::Dj), ("Prepare", View::Prepare), ("Listen", View::Lib)];
     let tw = 78.0;
     p.outlined(x, r.y + 10.0, tw * 3.0, 32.0, 16.0, theme::CONTROL, 1.0, theme::BORDER);
     for (n, (label, v)) in modes.into_iter().enumerate() {
