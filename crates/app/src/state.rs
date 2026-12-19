@@ -9699,6 +9699,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The time from a tap to the deck being handed the song, for the files in `DJS_LOAD_FILES`: as a song on the
+    /// phone was loaded (read and decoded whole, then analysed) and from its first block.
+    #[test]
+    #[ignore = "a bench: needs real files"]
+    fn load_to_deck_bench() {
+        use super::*;
+        let Ok(files) = std::env::var("DJS_LOAD_FILES") else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        for file in files.split(',') {
+            let entry = library::file(file.into(), "bench", "a", "m");
+            let t = std::time::Instant::now();
+            whole(Job::Deck(0, 1), entry.clone(), |_| None, (false, false), &tx);
+            let whole_ms = t.elapsed().as_secs_f64() * 1000.0;
+            while rx.try_recv().is_ok() {}
+            let t = std::time::Instant::now();
+            let (tx, rx) = (tx.clone(), &rx);
+            let front = std::thread::spawn(move || from_front(0, 1, entry, (false, false), &tx).is_ok());
+            let _ = rx.recv();
+            let deck_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let _ = rx.recv();
+            let analysed_ms = t.elapsed().as_secs_f64() * 1000.0;
+            assert!(front.join().unwrap());
+            println!(
+                "{file}: decoded whole and analysed before the deck {whole_ms:.0} ms; from the front: on the deck \
+                 {deck_ms:.1} ms, analysed {analysed_ms:.0} ms"
+            );
+        }
+    }
+
     #[test]
     fn the_measures_of_a_library_come_in_one_tick_and_sort_the_list() {
         use super::*;
