@@ -1783,6 +1783,8 @@ mod tests {
             tap(&mut s, &mut p, Prep::Mix(Mx::CloseMenu), size);
             tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-editor"));
+            tap(&mut s, &mut p, Prep::Mix(Mx::Clip(0, 0)), size);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-clip"));
             let fx = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes.len() - 1).unwrap();
             if !s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(fx, 0)))) {
                 let (x, y) = spot(&s, Prep::Mix(Mx::Lane(0)));
@@ -1795,15 +1797,6 @@ mod tests {
                 tap(&mut s, &mut p, Prep::Mix(Mx::Clip(fx, 0)), size);
                 shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-fxclip"));
             }
-            if !s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(0, 0)))) {
-                let (x, y) = spot(&s, Prep::Mix(Mx::Timeline));
-                s.pointer_down(3, x, y);
-                s.pointer_move(3, x, y + 400.0);
-                s.pointer_up(3, y + 400.0);
-                frame(&mut s, &mut p, size.0, size.1);
-            }
-            tap(&mut s, &mut p, Prep::Mix(Mx::Clip(0, 0)), size);
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-clip"));
             if s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Panel))) && s.prepare.mix_panel() {
                 tap(&mut s, &mut p, Prep::Mix(Mx::Panel), size);
             }
@@ -1852,6 +1845,17 @@ mod tests {
         s.pointer_up(3, y - 160.0);
         frame(&mut s, &mut p, size.0, size.1);
         assert!(shown(&s), "the last lane is on screen after dragging the lanes up");
+        let (x, y) = spot(&s, Prep::Mix(Mx::Lane(last)));
+        s.pointer_down(3, x, y);
+        for k in 1..=8 {
+            s.pointer_move(3, x, y + 160.0 * k as f32 / 8.0);
+        }
+        s.pointer_up(3, y + 160.0);
+        frame(&mut s, &mut p, size.0, size.1);
+        assert!(
+            s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(0, 0)))),
+            "the first lane is back after dragging down"
+        );
     }
 
     /// A clip dragged a bar on is moved as one step to undo; Ctrl and the wheel zoom the timeline.
