@@ -116,7 +116,12 @@ pub enum Mx {
     Curve(u16, u16),
     /// A point of such a line: dragged it moves, held it goes.
     Pt(u16, u16, u16),
+    /// A sound file of the user's own, asked of the system's chooser, as a sample clip.
+    AddFile,
 }
+
+/// What the file chooser answered: a path, nothing when closed, or why it failed.
+type Chosen = Result<Option<PathBuf>, String>;
 
 /// The lane and clip numbers that name the mix's tempo line in `Mx::Curve` and `Mx::Pt`.
 pub const TEMPO: u16 = u16::MAX;
@@ -207,6 +212,9 @@ struct Facts {
 pub struct Mixer {
     loaded: bool,
     coming: Arc<Mutex<Option<Mixes>>>,
+    /// The chooser's answer for a sample file, put here by its thread; when it was asked.
+    file: Arc<Mutex<Option<Chosen>>>,
+    choosing: Option<Instant>,
     pub mixes: Mixes,
     pub(crate) open: Option<usize>,
     chosen: Option<At>,
@@ -261,6 +269,8 @@ impl Default for Mixer {
         Mixer {
             loaded: false,
             coming: Arc::default(),
+            file: Arc::default(),
+            choosing: None,
             mixes: Mixes::default(),
             open: None,
             chosen: None,
@@ -493,6 +503,7 @@ impl Mixer {
         self.preview.is_some()
             || self.heard.is_some()
             || self.grab.is_some()
+            || self.choosing.is_some()
             || self.sheet.as_ref().is_some_and(|x| x.job.is_some())
     }
 
@@ -937,6 +948,26 @@ impl Prepare {
                     x.edited();
                 }
             }
+            Mx::AddFile => {
+                let into = crate::store::dir().map(|d| d.join("mix-samples"));
+                match into {
+                    _ if open.is_none() || x.choosing.is_some() => {}
+                    None => crate::log::note("Prepare mix sample file not asked: the app has no folder to keep it in"),
+                    Some(into) => {
+                        x.choosing = Some(t0);
+                        crate::log::note("Prepare mix sample file asked of the chooser");
+                        if !cfg!(test) {
+                            let slot = x.file.clone();
+                            let _ = std::thread::Builder::new().name("mix-choose".into()).spawn(move || {
+                                let got = crate::choose::sound(&into);
+                                if let Ok(mut c) = slot.lock() {
+                                    *c = Some(got);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
             Mx::AddSample(n) => {
                 if let Some(i) = open {
                     let c = SampleClip {
@@ -1274,6 +1305,36 @@ impl Prepare {
 
     pub(super) fn mix_tick(&mut self, s: &mut State) {
         let x = &mut self.mix;
+        if let Some(got) = x.file.lock().ok().and_then(|mut c| c.take()) {
+            let ms = x.choosing.take().map_or(0.0, |t0| t0.elapsed().as_secs_f64() * 1e3);
+            match (got, x.open) {
+                (Ok(Some(path)), Some(i)) if i < x.mixes.mixes.len() => {
+                    let c = SampleClip {
+                        sound: Sound::File(path.to_string_lossy().into_owned()),
+                        at: mx::snap(x.play_head),
+                        gain_db: -6.0,
+                        pitch: 0.0,
+                        every: 0.0,
+                        times: 1,
+                    };
+                    let lane = x.chosen_lane.min(x.mixes.mixes[i].lanes.len().saturating_sub(1));
+                    x.chosen = Some(x.mixes.add_clip(i, lane, Clip::Sample(c)));
+                    x.edited();
+                    crate::log::note(&format!(
+                        "Prepare mix sample file {} laid on lane {lane}, {ms:.0} ms after asking",
+                        path.display()
+                    ));
+                }
+                (Ok(Some(_)), _) => crate::log::note("Prepare mix sample file came after its mix was shut: not laid"),
+                (Ok(None), _) => crate::log::note(&format!(
+                    "Prepare mix sample file not chosen: the chooser was closed after {ms:.0} ms"
+                )),
+                (Err(e), _) => {
+                    crate::log::note(&format!("Prepare mix sample file could not be chosen: {e}"));
+                    s.toast = Some((format!("The sound file could not be opened: {e}"), Instant::now()));
+                }
+            }
+        }
         if let Some((job, t0, from)) = &x.preview
             && let Some(got) = job.take()
         {
@@ -2069,6 +2130,8 @@ impl Prepare {
             for k in 0..4u8 {
                 f.chip(p, s, &format!("SOUND {}", k + 1), false, Mx::AddSample(k));
             }
+            let mine = if self.mix.choosing.is_some() { "CHOOSING A FILE..." } else { "YOUR OWN FILE" };
+            f.chip(p, s, mine, self.mix.choosing.is_some(), Mx::AddFile);
             f.line();
             f.chip(p, s, "ADD LANE", false, Mx::AddLane);
             f.chip(p, s, "REMOVE LANE", false, Mx::RemoveLane);
@@ -2432,6 +2495,38 @@ mod tests {
         assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 1, "a hold removes one, never the last");
         assert!(st.prepare.mix.mixes.undo());
         assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 2);
+    }
+
+    #[test]
+    fn a_chosen_sound_file_becomes_a_clip_on_the_sample_lane() {
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("f", 120.0));
+        s.prepare.mix.mixes.add_lane(i, "a");
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.play_head = 8.1;
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::AddFile);
+        if crate::store::dir().is_some() {
+            assert!(prep.mix.choosing.is_some(), "the chooser is asked, on its own thread outside tests");
+        }
+        *prep.mix.file.lock().unwrap() = Some(Ok(Some(PathBuf::from("/x/hit.wav"))));
+        prep.mix_tick(&mut st);
+        assert!(prep.mix.choosing.is_none());
+        let a = prep.mix.chosen.expect("the new clip is chosen");
+        match prep.mix.clip(a) {
+            Some(Clip::Sample(c)) => {
+                assert_eq!(c.sound, Sound::File("/x/hit.wav".into()));
+                assert_eq!(c.at, 8.0, "at the play head, on the beat");
+            }
+            other => panic!("not a sample clip: {other:?}"),
+        }
+        *prep.mix.file.lock().unwrap() = Some(Err("no access".into()));
+        prep.mix_tick(&mut st);
+        assert!(st.toast.as_ref().is_some_and(|t| t.0.contains("no access")), "a failure is said");
+        *prep.mix.file.lock().unwrap() = Some(Ok(None));
+        let n = prep.mix.mixes.mixes[i].lanes.iter().map(|l| l.clips.len()).sum::<usize>();
+        prep.mix_tick(&mut st);
+        assert_eq!(n, prep.mix.mixes.mixes[i].lanes.iter().map(|l| l.clips.len()).sum::<usize>(), "closed: nothing");
     }
 
     #[test]
