@@ -776,8 +776,13 @@ impl YouTube {
                     if !hits.is_empty() {
                         return Ok(Page { hits, more: continuation(&v) });
                     }
-                    // Answered, with nothing by those words: an empty page, not a fault.
-                    answered = true;
+                    // Answered with a page of results holding nothing by those words: an empty page, not a
+                    // fault. A reply with no results part at all is a refusal in disguise: the next client is asked.
+                    if searched(&v) {
+                        answered = true;
+                    } else {
+                        last = Error::Refused(format!("{} answered a search with no results part", c.name));
+                    }
                 }
                 Ok((status, ..)) => last = Error::Status(status),
                 Err(e) => last = e,
@@ -1642,6 +1647,11 @@ fn clock(s: &str) -> Option<u32> {
     s.split(':').try_fold(0u32, |acc, p| Some(acc * 60 + p.trim().parse::<u32>().ok()?))
 }
 
+/// Whether a search reply carries a part for results, even an empty one.
+fn searched(v: &Value) -> bool {
+    !v["contents"].is_null() || !v["onResponseReceivedCommands"].is_null() || !v["estimatedResults"].is_null()
+}
+
 /// Videos in a search reply (`compactVideoRenderer` or `videoRenderer`),
 /// in order, without live streams or repeats.
 pub fn parse_search(v: &Value, cap: usize) -> Vec<Hit> {
@@ -1660,7 +1670,12 @@ pub fn parse_search(v: &Value, cap: usize) -> Vec<Hit> {
                     if artist.is_empty() {
                         artist = text(&r["shortBylineText"]);
                     }
-                    if let Some(seconds) = clock(&text(&r["lengthText"]))
+                    // Some clients give the length only on the picture, as its time overlay.
+                    let overlay = r["thumbnailOverlays"].as_array().and_then(|o| {
+                        o.iter().map(|x| text(&x["thumbnailOverlayTimeStatusRenderer"]["text"])).find(|t| !t.is_empty())
+                    });
+                    let length = Some(text(&r["lengthText"])).filter(|t| !t.is_empty()).or(overlay).unwrap_or_default();
+                    if let Some(seconds) = clock(&length)
                         && valid_id(id)
                         && !title.is_empty()
                         && seen.insert(id.to_string())
@@ -2199,6 +2214,15 @@ mod tests {
         );
         assert_eq!(continuation(&v).as_deref(), Some("NEXT"));
         assert_eq!(parse_search(&v, 1).len(), 1);
+    }
+
+    #[test]
+    fn a_length_on_the_picture_counts_and_a_reply_without_results_is_no_empty_page() {
+        let v = json!({"contents": [{"videoRenderer": {"videoId": "ddddddddddd", "title": {"simpleText": "Three"},
+            "thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {"text": {"simpleText": "4:05"}}}]}}]});
+        assert_eq!(parse_search(&v, 60).iter().map(|h| h.seconds).collect::<Vec<_>>(), [245]);
+        assert!(searched(&v) && searched(&json!({"estimatedResults": "0", "contents": {}})));
+        assert!(!searched(&json!({"responseContext": {"visitorData": "x"}})));
     }
 
     #[test]
