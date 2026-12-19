@@ -172,10 +172,28 @@ fn artist(a: &Value) -> Option<Artist> {
     Some(Artist {
         id: a["id"].as_u64()?.to_string(),
         name: a["name"].as_str()?.to_owned(),
-        // With no picture of them Deezer gives a grey head, told by the empty name in its address.
-        art: a["picture_big"].as_str().filter(|u| !u.contains("/artist//")).unwrap_or_default().to_owned(),
+        // With no picture of them Deezer gives a grey head, told by the empty name in its address: then the
+        // address names them for [`face`] to find one.
+        art: match a["picture_big"].as_str().filter(|u| !u.contains("/artist//")) {
+            Some(u) => u.to_owned(),
+            None => format!("{FACE}{}", a["id"].as_u64()?),
+        },
         fans: a["nb_fan"].as_u64().unwrap_or(0) as u32,
     })
+}
+
+/// The start of the picture address of an artist Deezer has no picture of; their number follows.
+pub const FACE: &str = "deezer-face:";
+
+/// A picture standing for an artist Deezer has none of, by their number: the cover of their most played song,
+/// or else of their newest record. Theirs by number, so no stranger's record is taken for them.
+pub fn face(id: &str) -> Result<Option<String>> {
+    let top = listed(&get(&format!("https://api.deezer.com/artist/{id}/top?limit=5"))?, deezer);
+    if let Some(h) = top.into_iter().find(|h| !h.art.is_empty()) {
+        return Ok(Some(h.art));
+    }
+    let albums = listed(&get(&format!("https://api.deezer.com/artist/{id}/albums?limit=5"))?, album);
+    Ok(albums.into_iter().map(|a| a.art).find(|a| !a.is_empty()))
 }
 
 fn listed<T>(v: &Value, one: fn(&Value) -> Option<T>) -> Vec<T> {
@@ -414,7 +432,7 @@ pub fn artist_page(id: &str) -> Result<ArtistPage> {
         top.truncate(20);
     }
     // Without a picture of them, their newest record's cover stands for it.
-    let faceless = who.art.is_empty();
+    let faceless = who.art.starts_with(FACE);
     let near = listed(&get(&format!("https://api.deezer.com/artist/{id}/related?limit=20"))?, artist);
     let mut albums = listed(&get(&format!("https://api.deezer.com/artist/{id}/albums?limit=100"))?, album);
     albums.sort_by(|a, b| b.date.cmp(&a.date));
@@ -485,7 +503,11 @@ mod tests {
         assert_eq!(names, ["Stan", "STAN", "Alexandra Stan", "Stan Getz"]);
         let grey =
             json!({"id": 1, "name": "N", "picture_big": "https://cdn-images.dzcdn.net/images/artist//500x500.jpg"});
-        assert_eq!(artist(&grey).map(|a| a.art), Some(String::new()));
+        assert_eq!(
+            artist(&grey).map(|a| a.art).as_deref(),
+            Some("deezer-face:1"),
+            "a grey head is looked for by number"
+        );
     }
 
     #[test]

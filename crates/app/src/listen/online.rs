@@ -312,14 +312,17 @@ impl Default for Online {
                 loop {
                     let Ok(url) = wants.lock().map_err(drop).and_then(|w| w.recv().map_err(drop)) else { return };
                     // A page's head asks for its picture large, marked so; a row's comes at the row's size.
-                    let (asked, side) = match url.strip_suffix(LARGE) {
-                        Some(base) => (sugar_net::catalog::larger(base), sugar_ui::BIG),
-                        None => (url.replace("500x500", SIDE), sugar_ui::CELL),
-                    };
-                    let base = url.strip_suffix(LARGE).unwrap_or(&url);
+                    let side = if url.ends_with(LARGE) { sugar_ui::BIG } else { sugar_ui::CELL };
                     let file = kept_as(&url);
                     let bytes = file.as_ref().and_then(|f| std::fs::read(f).ok()).or_else(|| {
-                        let got = sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(base)).ok()?;
+                        let large = url.ends_with(LARGE);
+                        let base = url.strip_suffix(LARGE).unwrap_or(&url);
+                        let base = match base.strip_prefix(catalog::FACE) {
+                            Some(id) => face(id)?,
+                            None => base.to_owned(),
+                        };
+                        let asked = if large { catalog::larger(&base) } else { base.replace("500x500", SIDE) };
+                        let got = sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(&base)).ok()?;
                         if let Some(f) = &file {
                             let _ = f.parent().map(std::fs::create_dir_all);
                             let _ = std::fs::write(f, &got);
@@ -787,6 +790,21 @@ impl Online {
         self.send_queued();
         None
     }
+}
+
+/// The address of a picture standing for an artist Deezer has none of, said in the log either way.
+fn face(id: &str) -> Option<String> {
+    let at = std::time::Instant::now();
+    let found = catalog::face(id);
+    let ms = at.elapsed().as_millis();
+    match &found {
+        Ok(Some(_)) => {
+            crate::log::note(&format!("Artist {id} has no picture: their record's cover stands in ({ms} ms)."))
+        }
+        Ok(None) => crate::log::note(&format!("Artist {id} has no picture and no record cover either ({ms} ms).")),
+        Err(e) => crate::log::note(&format!("Artist {id} has no picture, and looking for a cover failed: {e}.")),
+    }
+    found.ok().flatten()
 }
 
 /// Where a row's picture is kept once fetched, named by its address, so it is fetched once for good.
