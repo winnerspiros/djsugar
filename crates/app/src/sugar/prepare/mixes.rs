@@ -1967,7 +1967,7 @@ impl Prepare {
         let ph = bx(x.play_head);
         if ph >= area.x && ph <= right {
             p.rect(ph - 1.0, r.y, 2.0, (y - r.y).max(ruler.h), 0.0, ACCENT);
-            p.rect(ph - 5.0, r.y, 10.0, 8.0, 3.0, ACCENT);
+            p.rect(ph - 5.0, ruler.y, 10.0, 8.0, 3.0, ACCENT);
         }
         self.mix.lanes_at = lanes_at;
         self.mix.curves = curves;
