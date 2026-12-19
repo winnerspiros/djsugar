@@ -169,17 +169,29 @@ fn slim(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         let w = p.text_width(st, &time) + gap;
         let x = if mirrored { tx + tw + gap } else { tx - gap - w };
         p.text(x, y + h * 0.5 + st.px * 0.36, st, &time);
+        // On a narrow pane the transport and time can take it all: then no name, not one of no width.
         let rest = pane.w - tw - w - 2.0 * gap;
-        let nx = if mirrored { pane.x + pane.w - rest } else { pane.x };
-        title(p, s, Rect::new(nx, y, rest, h), d, u);
+        if rest >= 1.0 {
+            let nx = if mirrored { pane.x + pane.w - rest } else { pane.x };
+            title(p, s, Rect::new(nx, y, rest, h), d, u);
+        }
         return;
     };
     // The readouts shrink to leave the name at least a third of the row.
     let mut u = (top / 2.75).clamp(8.0, 14.0);
-    while u > 8.0 && readout_of(p, s, d, u).total > pane.w * 0.66 {
-        u -= 1.0;
+    let most = pane.w * 0.66;
+    let mut wide = readout_of(p, s, d, u).total;
+    if u > 8.0 && wide > most {
+        // The readouts grow with the size of their letters: one measure tells the size that fits, near enough,
+        // so a frame measures them twice or so rather than once for every size tried.
+        u = (u * most / wide).floor().min(u - 1.0).max(8.0);
+        wide = readout_of(p, s, d, u).total;
+        while u > 8.0 && wide > most {
+            u -= 1.0;
+            wide = readout_of(p, s, d, u).total;
+        }
     }
-    let rw = readout_of(p, s, d, u).total.min(pane.w - KEYS.0 - gap);
+    let rw = wide.min(pane.w - KEYS.0 - gap);
     let rx = if mirrored { pane.x } else { pane.x + pane.w - rw };
     readout(p, s, Rect::new(rx, pane.y, rw, top), d, u);
     let nx = if mirrored { pane.x + rw + gap } else { pane.x };

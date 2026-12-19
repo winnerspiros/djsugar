@@ -307,6 +307,13 @@ pub(crate) struct Found {
 pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
     let rungs = ladder(&track.artist, &track.title);
     let mut found = Found { id: None, sure: false, ms: 0, asks: 0 };
+    // A song with no name has nothing to search by: the words alone would bring any video at all.
+    if own.is_empty()
+        && format!("{} {}", main_artist(&track.artist), core(&track.title, &track.artist)).trim().is_empty()
+    {
+        crate::log::note("no music video is looked for: the song has neither artist nor title");
+        return found;
+    }
     let mut steps = Vec::new();
     // The artists' channels the service names with its pairing: their pages are browsed beside the searches.
     let channels = Mutex::new(Vec::new());
@@ -685,6 +692,9 @@ mod tests {
         assert_eq!((found.id, found.sure), (None, false), "a search not answered never says there is none");
         let empty = slow(Vec::new());
         assert!(hunt(&empty, &hit("", "Sun", "Lia", 200), "").sure);
+        let nameless = slow(Vec::new());
+        let found = hunt(&nameless, &hit("", "", "", 200), "");
+        assert_eq!((found.id, found.sure, nameless.asked.lock().unwrap().len()), (None, false, 0), "nothing asked");
     }
 
     #[test]

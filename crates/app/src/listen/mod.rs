@@ -145,6 +145,8 @@ pub struct Player {
     tempers: std::cell::RefCell<Vec<(u64, now::Temper)>>,
     /// The words of the song as laid out, and what for.
     words_laid: Option<now::Words>,
+    /// The sung lines over the video as last broken into rows, by deck, song, line, width and size.
+    subs_laid: [Option<(now::SubKey, sugar_ui::Rows, f32)>; 2],
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
     nav_was: f32,
     /// What is shown from outside the library.
@@ -169,6 +171,8 @@ pub struct Player {
     /// there have been.
     pub related: Vec<(String, Vec<sugar_net::Hit>)>,
     pub related_asks: u32,
+    /// Songs whose ask for related songs came back empty, and when: asked again after a while, never kept.
+    pub related_failed: Vec<(String, std::time::Instant)>,
     /// Which artists the owner lets play and which he passes over, for choosing the songs to line up.
     pub taste: crate::related::Taste,
     /// Next pressed again and again: only the song the presses end on is fetched.
@@ -255,6 +259,7 @@ impl Default for Player {
             smooth: false,
             haze: None,
             words_laid: None,
+            subs_laid: [None; 2],
             haze_was: (None, None),
             cover_slot: (None, None, None),
             tempers: std::cell::RefCell::new(Vec::new()),
@@ -275,6 +280,7 @@ impl Default for Player {
             pressed: crate::related::Presses::default(),
             kept: crate::related_kept::Kept::default(),
             related_asks: 0,
+            related_failed: Vec::new(),
             up_next: Vec::new(),
             held: None,
             passed: Vec::new(),
@@ -354,7 +360,18 @@ pub const QUEUE_SWIPE: f32 = 88.0;
 /// The height of a row of the queue.
 pub const QUEUE_ROW: f32 = 58.0;
 
+/// How many songs heard are remembered so the player's line does not bring them again.
+const HEARD: usize = 120;
+
 impl Player {
+    /// A song heard, by its key: remembered, the oldest forgotten past HEARD of them so a long session stays small.
+    pub fn heard_one(&mut self, key: String) {
+        self.heard.push(key);
+        if self.heard.len() > HEARD {
+            let over = self.heard.len() - HEARD;
+            self.heard.drain(..over);
+        }
+    }
     /// Row `m` of those that can be moved, swiped `dx` along, has come off Next up: it slides on out, named
     /// `names`, and the rows below start where they were and rise into the gap.
     pub fn row_gone(&mut self, m: usize, dx: f32, names: Option<(String, String)>) {
@@ -1411,6 +1428,12 @@ pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_songs_heard_are_remembered_up_to_a_bound() {
+        let mut p = super::Player::default();
+        (0..500).for_each(|n| p.heard_one(n.to_string()));
+        assert_eq!((p.heard.len(), p.heard[0].as_str()), (super::HEARD, "380"));
+    }
     use super::*;
     use std::time::Duration;
 

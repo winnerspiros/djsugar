@@ -9073,10 +9073,7 @@ impl State {
             return;
         }
         self.listen.radio_for = Some(key);
-        self.listen.heard.push(crate::related::song_key(&title));
-        if self.listen.heard.len() > 120 {
-            self.listen.heard.remove(0);
-        }
+        self.listen.heard_one(crate::related::song_key(&title));
         let heard = |h: &sugar_net::Hit| {
             let n = crate::related::song_key(&h.title);
             self.listen.heard.contains(&n)
@@ -9092,7 +9089,7 @@ impl State {
             next.title,
             self.listen.station.len()
         ));
-        self.listen.heard.push(crate::related::song_key(&next.title));
+        self.listen.heard_one(crate::related::song_key(&next.title));
         self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
@@ -9113,6 +9110,12 @@ impl State {
                 of.split('\n').nth(1).unwrap_or_default(),
                 hits.len()
             ));
+            // An empty answer is mostly a failed ask: kept only for a while, so the song is asked again.
+            if hits.is_empty() {
+                self.listen.related_failed.retain(|f| f.0 != of);
+                self.listen.related_failed.push((of, std::time::Instant::now()));
+                continue;
+            }
             self.listen.related.retain(|r| r.0 != of);
             self.listen.related.push((of, hits));
             if self.listen.related.len() > crate::related::KEEP_RELATED {
@@ -9122,7 +9125,10 @@ impl State {
         // The song playing and the next two are asked for side by side, so a burst of presses finds them answered.
         let mut wanted = vec![asked.clone()];
         wanted.extend(self.listen.station.iter().take(2).map(|h| format!("{}\n{}", h.artist, h.title)));
-        wanted.retain(|k| !self.listen.related.iter().any(|r| r.0 == *k));
+        self.listen.related_failed.retain(|f| f.1.elapsed() < crate::related::ASK_AGAIN);
+        wanted.retain(|k| {
+            !self.listen.related.iter().any(|r| r.0 == *k) && !self.listen.related_failed.iter().any(|f| f.0 == *k)
+        });
         self.listen.related_asks += self.hub.ask_related(&wanted) as u32;
         let Some(kept) = self.listen.related.iter().position(|r| r.0 == asked) else { return };
         // The station runs low: topped up from the song playing, its songs after those already lined up.
@@ -9366,7 +9372,7 @@ impl State {
         self.listen_settle();
         let d = self.listen_deck();
         self.mix_held[d] = None;
-        self.listen.heard.push(crate::related::song_key(&hit.title));
+        self.listen.heard_one(crate::related::song_key(&hit.title));
         self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
@@ -9532,7 +9538,7 @@ impl State {
                 } else {
                     // Presses close together are gathered: only the song they end on is fetched, once they stop.
                     let next = self.listen.station.remove(0);
-                    self.listen.heard.push(crate::related::song_key(&next.title));
+                    self.listen.heard_one(crate::related::song_key(&next.title));
                     self.listen.pressed.press(next, other, was, std::time::Instant::now());
                 }
             } else if let Some(i) = self.auto_next(&mut a, other) {
@@ -12547,6 +12553,31 @@ mod tests {
         s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
         assert_eq!(s.decks[1].load_number, loads + 1, "one load");
         assert!(s.listen.pressed.song().is_none());
+    }
+
+    #[test]
+    fn a_related_ask_that_came_back_empty_is_not_kept_and_is_asked_again_later() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.listen.radio = true;
+        s.hub.ask_net = false;
+        s.decks[0].load_number += 1;
+        play_on(&mut s, 0, 0, 200);
+        s.listen_related();
+        let k0 = format!("{}\n{}", s.entries[0].artist, s.entries[0].title);
+        assert_eq!(s.hub.asks.flying(), [k0.as_str()]);
+        s.hub.related_came(k0.clone(), Vec::new());
+        s.listen_related();
+        assert!(!s.listen.related.iter().any(|r| r.0 == k0), "an empty answer is not kept, nor written");
+        let asks = s.listen.related_asks;
+        s.listen_related();
+        assert!(!s.hub.asks.flying().contains(&k0.as_str()), "not asked again at once");
+        for f in &mut s.listen.related_failed {
+            f.1 = f.1.checked_sub(crate::related::ASK_AGAIN).expect("the clock goes back that far");
+        }
+        s.listen_related();
+        assert!(s.listen.related_asks > asks && s.hub.asks.flying().contains(&k0.as_str()), "asked again later");
     }
 
     #[test]

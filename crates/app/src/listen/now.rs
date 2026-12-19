@@ -153,7 +153,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 shade(p, r, shown.y + shown.h);
             } else {
                 // At the foot of a pull down the cover travels into the floating player's, which takes over.
-                s.listen.carried.0 = sheet;
+                // Carried only while the page hands them over: fully up, the floating player shows its own.
+                s.listen.carried.0 = sheet && hand > 0.0;
                 let (shown, radius) = (toward(shown, s.listen.mini_at.0, hand), radius + (12.0 - radius) * hand);
                 // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
                 let rim = |n: f32| (n * (1.0 - open)) as u32;
@@ -227,7 +228,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let mut y = under.max(r.y + r.h - below - (r.y + r.h - below - under).max(0.0) * 0.55);
     let big = if compact { 19.0 } else { 24.0 };
     // The title goes with the cover to where the floating player writes it.
-    s.listen.carried.1 = sheet;
+    s.listen.carried.1 = sheet && hand > 0.0;
     let named = toward(Rect::new(x, y + big, w - 58.0, big), s.listen.mini_at.1, hand);
     p.text_in(named.x, named.y, named.w, Style::new(named.h, Weight::Bold, TEXT), &title);
     // Each of those the song credits is a name to touch, and opens their page.
@@ -1458,6 +1459,9 @@ fn reached(lines: &[djsugar_engine::lyrics::Line], n: usize, heard: f64) -> f32 
     ((before as f64 + word) / letters as f64) as f32
 }
 
+/// What a sung line's rows over the video were broken for: deck, song, line, width and size.
+pub type SubKey = (usize, u64, usize, usize, u32, u32);
+
 /// The line sung and the one to come over the foot of the full-screen video, each on its own soft shadow, `k` of
 /// the way shown; `up` is how much the controls show, which the lines make room for.
 fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f32) {
@@ -1481,9 +1485,19 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
     for (i, (text, size, light, y)) in shown.into_iter().enumerate() {
         // A long line breaks at a word into rows near one width, three at most, and is never cut: what still runs
         // over is set smaller. The line sung grows upward from its place, the one to come downward.
-        let rows = sugar_ui::balanced(text, w, 3, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
-        let widest =
-            rows.iter().map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &text[b])).fold(0.0, f32::max);
+        // Balancing measures the line many times over: done once a line, width and size, not every frame.
+        let key = (d, s.decks[d].load_number, text.as_ptr() as usize, text.len(), w.to_bits(), size.to_bits());
+        let (rows, widest) = match s.listen.subs_laid[i] {
+            Some((k, rows, widest)) if k == key => (rows, widest),
+            _ => {
+                let rows = sugar_ui::balanced(text, w, 3, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
+                let widest = (rows.iter())
+                    .map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &text[b]))
+                    .fold(0.0, f32::max);
+                s.listen.subs_laid[i] = Some((key, rows, widest));
+                (rows, widest)
+            }
+        };
         let size = size * (w / widest.max(1.0)).min(1.0);
         let lead = size * 1.25;
         let y = if i == 0 { y - lead * (rows.len().max(1) - 1) as f32 } else { y };

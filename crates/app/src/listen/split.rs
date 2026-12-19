@@ -22,6 +22,8 @@ pub struct Split {
     /// The player's share of the width for each shape of screen, by its width over its height in tenths.
     kept: Vec<(u32, f32)>,
     loaded: bool,
+    /// The kept seams on their way from the disk, read on a thread so the screen's thread never waits on it.
+    reading: Option<std::sync::mpsc::Receiver<Vec<(u32, f32)>>>,
     /// The whole width the player and the pages share, as last laid out.
     room: Rect,
     /// A drag under way: the player's width as it was taken, and where the finger came down.
@@ -59,9 +61,20 @@ impl Split {
     /// The player's width in `r`, as chosen for its shape or as it always was.
     pub fn left(&mut self, r: Rect) -> f32 {
         if !std::mem::replace(&mut self.loaded, true)
-            && let Some(text) = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok())
+            && let Some(path) = crate::store::dir().map(|d| d.join(FILE))
         {
-            self.kept = read(&text);
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.reading = Some(rx);
+            std::thread::spawn(move || {
+                drop(tx.send(std::fs::read_to_string(path).map(|t| read(&t)).unwrap_or_default()))
+            });
+        }
+        if let Some(kept) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.reading = None;
+            // A seam moved before the file came wins over what the file says.
+            if self.kept.is_empty() {
+                self.kept = kept;
+            }
             crate::log::note(&format!("the player's seam comes back for {} shapes of screen", self.kept.len()));
         }
         self.room = r;
@@ -167,6 +180,17 @@ mod tests {
         let r = Rect::new(0.0, 0.0, 890.0, 415.0);
         s.left(r);
         (s, r)
+    }
+
+    #[test]
+    fn the_kept_seams_come_from_a_thread_and_the_first_frames_do_not_wait() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Split { loaded: true, reading: Some(rx), ..Split::default() };
+        let r = Rect::new(0.0, 0.0, 890.0, 415.0);
+        assert_eq!(s.left(r), standard(r), "nothing read yet: the usual width at once");
+        drop(tx.send(vec![(shape(r), 0.5)]));
+        assert!((s.left(r) - r.w * 0.5).abs() < 0.5, "then the kept one");
+        assert!(s.reading.is_none());
     }
 
     #[test]
