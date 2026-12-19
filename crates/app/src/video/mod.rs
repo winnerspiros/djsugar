@@ -107,6 +107,8 @@ struct Kept {
     /// Lines of the sharpest picture asked for or there; the most for a file beside the song, all there is.
     sharp: u32,
     sharpening: Option<Receiver<Option<Got>>>,
+    /// The picture being fetched is a smaller one asked on purpose, for a hot phone: taken though not sharper.
+    smaller: bool,
     /// Decided: the map, or none when the song and video could not be matched.
     map: Option<Option<Map>>,
     mapping: Option<Receiver<Option<Map>>>,
@@ -153,6 +155,9 @@ pub struct Videos {
     matched: std::collections::HashMap<(String, String), Option<Map>>,
     /// Lines of picture wanted where the video is shown now, and why.
     want: (u32, &'static str),
+    /// The phone is hot (heat level 2 or more): no more than the small picture's lines, and less again on leaving
+    /// full screen.
+    hot: fn() -> bool,
 }
 
 impl std::fmt::Debug for Videos {
@@ -180,6 +185,7 @@ impl Videos {
             leaving: None,
             matched: std::collections::HashMap::new(),
             want: (SHARP, "the small picture"),
+            hot: || djsugar_engine::background::heat() >= 2,
         }
     }
 
@@ -346,6 +352,7 @@ impl Videos {
                 let lines = |g: &Got| g.stream.as_ref().and_then(|s| s.lines());
                 let sharper = |new: &Got, old: &Got| lines(old).is_none_or(|o| lines(new).is_some_and(|n| n > o));
                 if let (Some(new), Some(old)) = (&got, &k.got)
+                    && !std::mem::take(&mut k.smaller)
                     && !sharper(new, old)
                 {
                     let (n, o) = (lines(new).unwrap_or(0), lines(old).unwrap_or(0));
@@ -483,12 +490,18 @@ impl Videos {
         }
         let Some(now) = songs.first() else { return };
         let (want, why) = self.want;
-        let Some(k) = self.kept.iter_mut().find(|k| k.key == now.key && k.sharp < want && k.got.is_some()) else {
+        let hot = (self.hot)();
+        let (want, why) = if hot && want > SHARP { (SHARP, "a hot phone") } else { (want, why) };
+        let Some(k) = self.kept.iter_mut().find(|k| {
+            k.key == now.key && (k.sharp < want || hot && k.sharp > want && k.sharp != u32::MAX) && k.got.is_some()
+        }) else {
             return;
         };
+        k.smaller = k.sharp > want;
         k.sharp = want;
         let Some(got) = &k.got else { return };
-        crate::log::note(&format!("video for {}: asking for a picture of {want} lines, for {why}", k.key));
+        let what = if k.smaller { "a smaller picture" } else { "a picture" };
+        crate::log::note(&format!("video for {}: asking for {what} of {want} lines, for {why}", k.key));
         let ask = Ask {
             id: Some(got.id.clone()),
             artist: String::new(),
@@ -1850,6 +1863,13 @@ mod tests {
         videos.want(SHARP, "the small picture");
         run(&mut videos, 4);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080], "back in the small picture");
+        // A hot phone: the small picture is fetched again at its own size, and full screen asks no more than it.
+        videos.hot = || true;
+        run(&mut videos, 5);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080, SHARP], "a hot phone steps down");
+        videos.want(1080, "full screen");
+        run(&mut videos, 6);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080, SHARP], "nor up again while hot");
         videos.clear();
         let _ = std::fs::remove_dir_all(&root);
     }

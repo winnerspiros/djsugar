@@ -48,7 +48,9 @@ impl Mask {
         let now: [f32; 4] =
             std::array::from_fn(|i| if sides[i].clean { sides[i].cut as f32 / lens[i].max(1) as f32 } else { 0.0 });
         let mid = middle(raw, l);
-        let cut = self.mid.is_some_and(|m| m.abs_diff(mid) >= SCENE);
+        // The first frame has no mask on screen to ease from: a stream started anew (a sharper picture fading in
+        // over the one playing) shows its bars see-through at once, as the one beneath does.
+        let cut = self.mid.is_none_or(|m| m.abs_diff(mid) >= SCENE);
         self.mid = Some(mid);
         self.agreed = if now == self.seen { self.agreed + 1 } else { 1 };
         self.seen = now;
@@ -124,6 +126,13 @@ mod tests {
         assert_eq!((got[30][0], got[30][1]), (0.0, 0.0));
         assert!(got[61][2] < full && got[61][2] > 0.0, "closes within two frames, eased: {:?}", got[61]);
         assert_eq!(got[75], [0.0; 4]);
+    }
+
+    #[test]
+    fn a_stream_started_anew_shows_its_bars_see_through_from_its_first_frame() {
+        let got = run(3, |t, x, y| if (80..W - 80).contains(&x) { picture(t, x, y) } else { 16 });
+        let full = 80.0 / W as f32;
+        assert!((got[0][2] - full).abs() < 0.01 && (got[0][3] - full).abs() < 0.01, "{:?}", got[0]);
     }
 
     #[test]

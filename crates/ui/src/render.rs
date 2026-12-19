@@ -1920,6 +1920,124 @@ mod tests {
         }
     }
 
+    /// A frame that needs more letters than the atlas holds grows it on the GPU too: a word drawn after all of them
+    /// comes out as it does alone.
+    #[test]
+    fn letters_past_a_full_atlas_are_drawn_through_the_grown_texture() {
+        let (w, h) = (800u32, 600u32);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+        let style = |px: f32| crate::Style { px, weight: crate::Weight::Regular, colour: 0xffff_ffff };
+        let line = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let word = |p: &mut Painter| {
+            p.text(10.0, 520.0, style(90.0), "Rg@");
+        };
+        let mut alone = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        alone.frame(1.0, word);
+        r.render(&mut alone, 0);
+        let want = pixels(&r);
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.frame(1.0, |p| {
+            for n in 0..400 {
+                let px = 20.0 + n as f32 * 0.25;
+                for (i, c) in line.chars().enumerate() {
+                    p.text((i % 8) as f32 * 100.0, 120.0, style(px), &c.to_string());
+                }
+            }
+            word(p);
+        });
+        assert!(p.fonts.height > crate::text::ATLAS, "the frame grew the atlas");
+        r.render(&mut p, 0);
+        let got = pixels(&r);
+        let rows = |px: &[u8]| px[(400 * w * 4) as usize..].to_vec();
+        assert!(rows(&want).iter().any(|&b| b > 0), "the word has ink");
+        assert!(rows(&got) == rows(&want), "the word drawn after a full atlas is as it is alone");
+    }
+
+    /// An HDR frame's black bars are see-through as an SDR frame's are, in either layer.
+    #[test]
+    fn an_hdr_videos_black_bars_show_the_ground_behind() {
+        for (layer, zoom, both) in [(0, 1, false), (1, 1, false), (0, 3, false), (1, 3, false), (1, 3, true)] {
+            let mut f = hdr_frame();
+            f.bars = [0.5, 0.0, 0.0, 0.0];
+            let (w, h) = (f.width, f.height * zoom);
+            let _gpu = gpu();
+            let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+            let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            if both {
+                p.videos[0] = Some(sdr_twin());
+            }
+            p.videos[layer] = Some(f);
+            p.begin(1.0);
+            p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_0000);
+            p.video(layer, 0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_ffff);
+            r.render(&mut p, 0);
+            let px = pixels(&r);
+            let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize..][..3].to_vec();
+            assert_eq!(
+                at(w / 2, h / 8),
+                vec![255, 0, 0],
+                "layer {layer} at {zoom}x, both {both}: the top bar shows the red ground"
+            );
+        }
+    }
+
+    /// A picture of the bar mask to look at, run by hand: a frame with black sides over its own blurred ground,
+    /// whole, small with round corners, feathered, and an HDR frame with bars, each over a striped ground.
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn picture_of_the_bar_mask() {
+        let (w, h) = (640u32, 760u32);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let (fw, fh) = (320u32, 180u32);
+        let side = 40;
+        let luma = (0..fw * fh)
+            .map(|i| {
+                let (x, y) = (i % fw, i / fw);
+                if x < side || x >= fw - side {
+                    if (20..30).contains(&y) && x < side - 8 && x > 4 { 235 } else { 16 }
+                } else {
+                    (60 + (x * 3 + y * 2) % 160) as u8
+                }
+            })
+            .collect();
+        let chroma = (0..fw * fh / 2).map(|i| if i % 2 == 0 { 90 } else { 170 }).collect();
+        let bars = [0.0, 0.0, side as f32 / fw as f32, side as f32 / fw as f32];
+        let f = crate::VideoFrame {
+            width: fw,
+            height: fh,
+            luma,
+            luma_stride: fw,
+            chroma,
+            chroma_stride: fw,
+            fresh: true,
+            bars,
+            ..Default::default()
+        };
+        let mut hdr = hdr_frame();
+        hdr.bars = [0.25, 0.0, 0.1, 0.1];
+        p.videos = [Some(f), Some(hdr)];
+        p.begin(1.0);
+        for i in 0..16 {
+            p.rect(i as f32 * 40.0, 0.0, 20.0, h as f32, 0.0, 0xff30_6030);
+        }
+        p.video_ground(0, [0.0, 0.0, 640.0, 360.0], 0xffff_ffff);
+        p.video(0, 0.0, 0.0, 640.0, 360.0, 0.0, 0xffff_ffff);
+        p.video_ground(0, [0.0, 380.0, 300.0, 170.0], 0xffff_ffff);
+        p.video(0, 20.0, 400.0, 260.0, 146.0, 24.0, 0xffff_ffff);
+        p.video_soft(0, [330.0, 400.0, 290.0, 163.0], 24.0, 0xffff_ffff);
+        p.video(1, 0.0, 580.0, 640.0, 160.0, 0.0, 0xffff_ffff);
+        r.render(&mut p, 0);
+        let px = pixels(&r);
+        let dir = "/tmp/bars";
+        std::fs::create_dir_all(dir).unwrap();
+        let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+        out.extend(px.chunks(4).flat_map(|c| [c[2], c[1], c[0]]));
+        std::fs::write(format!("{dir}/bar-mask.ppm"), out).unwrap();
+    }
+
     /// The HDR frame drawn at its own size above its SDR twin; the screen's 8-bit sRGB bytes, BGRA.
     fn hdr_beside_sdr() -> Option<(Vec<u8>, u32, u32)> {
         let (w, h) = (64 * NITS.len() as u32, 160u32);
