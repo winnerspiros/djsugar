@@ -178,16 +178,10 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
 pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>, Vec<f64>), String> {
     let asked = Instant::now();
     let npu = npu();
-    // The NPU does the heavy part: no waiting behind words or stems for the cores.
-    let _turn = match npu {
-        Some(_) => None,
-        None => match crate::background::turn_while(crate::background::Work::Beats, || !stop()) {
-            Some(turn) => turn,
-            None => {
-                crate::note("beats: dropped while waiting for their turn, the track was let go");
-                return Err(STOPPED.into());
-            }
-        },
+    // One heavy job at a time on a phone, on the NPU or not: they all warm the same chip.
+    let Some(_turn) = crate::background::turn_while(crate::background::Work::Beats, || !stop()) else {
+        crate::note("beats: dropped while waiting for their turn, the track was let go");
+        return Err(STOPPED.into());
     };
     let began = Instant::now();
     let cpu = cpu()?;

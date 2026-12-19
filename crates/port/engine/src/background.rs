@@ -622,22 +622,43 @@ pub enum Work {
     Beats,
     Words,
     Stems,
+    /// Song maps of the library, for songs not playing: last, after every kind of work for a song heard.
+    Maps,
 }
+
+impl Work {
+    fn name(self) -> &'static str {
+        match self {
+            Work::Beats => "beats",
+            Work::Words => "words",
+            Work::Stems => "stems",
+            Work::Maps => "song maps",
+        }
+    }
+}
+
+/// How many kinds of [`Work`] there are.
+const KINDS: usize = 4;
 
 /// Who has the cores and who waits for them.
 #[derive(Default)]
 struct Turns {
-    state: Mutex<(bool, [u32; 3])>,
+    /// The kind holding the turn, if any, and how many of each kind wait.
+    state: Mutex<(Option<Work>, [u32; KINDS])>,
     freed: Condvar,
 }
 
 impl Turns {
     /// Waits for the turn while `wanted`; false (and no turn) once it is not, so work for a song left never starts.
-    fn take_while(&self, work: Work, wanted: impl Fn() -> bool) -> bool {
+    /// Tells `note` once, as it is taken, how long it waited and behind what.
+    fn take_noting(&self, work: Work, wanted: impl Fn() -> bool, mut note: impl FnMut(&str)) -> bool {
         let rank = work as usize;
+        let asked = std::time::Instant::now();
+        let mut behind = None;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.1[rank] += 1;
-        while state.0 || state.1[..rank].iter().any(|&n| n > 0) {
+        while state.0.is_some() || state.1[..rank].iter().any(|&n| n > 0) {
+            behind = behind.or(state.0);
             if !wanted() {
                 state.1[rank] -= 1;
                 drop(state);
@@ -653,17 +674,22 @@ impl Turns {
             self.freed.notify_all();
             return false;
         }
-        state.0 = true;
+        state.0 = Some(work);
+        drop(state);
+        if let Some(other) = behind {
+            let (what, ms, other) = (work.name(), ms(asked), other.name());
+            note(&format!("heavy work: {what} starts after {ms} ms waiting for its turn, behind {other}"));
+        }
         true
     }
 
     fn give(&self) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).0 = false;
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0 = None;
         self.freed.notify_all();
     }
 }
 
-static TURNS: Turns = Turns { state: Mutex::new((false, [0; 3])), freed: Condvar::new() };
+static TURNS: Turns = Turns { state: Mutex::new((None, [0; KINDS])), freed: Condvar::new() };
 
 thread_local! {
     /// Whether this thread holds the turn: work it calls that asks for one again goes on under it.
@@ -682,9 +708,9 @@ impl Drop for Turn {
     }
 }
 
-/// Waits for a turn at the cores. Listening for words always takes one, one song at a time, each done in half
-/// the time rather than both late. On a phone the beats' and the stems' models take one too: all three at once
-/// warmed it until every core was slowed, and the screen with them. None where no turn is needed.
+/// Waits for a turn at the cores. Listening for words always takes one, one song at a time. On a phone every
+/// heavy kind takes one, on the NPU too (it warms the same chip): beats, words, stems and song maps all at once
+/// warmed it until every core was slowed. None where no turn is needed.
 pub fn turn(work: Work) -> Option<Turn> {
     turn_while(work, || true).flatten()
 }
@@ -698,7 +724,7 @@ pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>>
     if work != Work::Words && !cfg!(target_os = "android") {
         return wanted().then_some(None);
     }
-    if !TURNS.take_while(work, wanted) {
+    if !TURNS.take_noting(work, wanted, crate::note) {
         return None;
     }
     HOLDS.with(|h| h.set(true));
@@ -867,12 +893,12 @@ mod tests {
     #[test]
     fn queued_work_for_a_song_that_left_never_starts() {
         let turns = std::sync::Arc::new(Turns::default());
-        turns.take_while(Work::Words, || true);
+        turns.take_noting(Work::Words, || true, |_| ());
         let left = std::sync::Arc::new(AtomicBool::new(false));
         let ran = std::sync::Arc::new(AtomicBool::new(false));
         let (theirs, gone, did) = (turns.clone(), left.clone(), ran.clone());
         let queued = std::thread::spawn(move || {
-            if theirs.take_while(Work::Beats, || !gone.load(Ordering::Relaxed)) {
+            if theirs.take_noting(Work::Beats, || !gone.load(Ordering::Relaxed), |_| ()) {
                 did.store(true, Ordering::Relaxed);
                 theirs.give();
             }
@@ -885,9 +911,9 @@ mod tests {
         queued.join().unwrap();
         assert!(began.elapsed() < std::time::Duration::from_secs(1), "dropped out within a poll");
         assert!(!ran.load(Ordering::Relaxed));
-        assert_eq!(turns.state.lock().unwrap().1, [0; 3], "no longer counted as waiting");
+        assert_eq!(turns.state.lock().unwrap().1, [0; KINDS], "no longer counted as waiting");
         turns.give();
-        assert!(turns.take_while(Work::Stems, || true), "the next one goes");
+        assert!(turns.take_noting(Work::Stems, || true, |_| ()), "the next one goes");
     }
 
     #[test]
@@ -908,16 +934,16 @@ mod tests {
     }
 
     #[test]
-    fn the_beats_go_before_the_words_and_the_stems_last() {
+    fn the_beats_go_before_the_words_the_stems_and_the_song_maps() {
         let turns = std::sync::Arc::new(Turns::default());
         let order = std::sync::Arc::new(Mutex::new(Vec::new()));
-        turns.take_while(Work::Words, || true);
-        let waiting: Vec<_> = [Work::Stems, Work::Words, Work::Beats]
+        turns.take_noting(Work::Words, || true, |_| ());
+        let waiting: Vec<_> = [Work::Maps, Work::Stems, Work::Words, Work::Beats]
             .into_iter()
             .map(|work| {
                 let (theirs, order) = (turns.clone(), order.clone());
                 let thread = std::thread::spawn(move || {
-                    theirs.take_while(work, || true);
+                    theirs.take_noting(work, || true, |_| ());
                     order.lock().unwrap().push(work);
                     theirs.give();
                 });
@@ -930,7 +956,37 @@ mod tests {
         assert!(order.lock().unwrap().is_empty(), "one at a time");
         turns.give();
         waiting.into_iter().for_each(|t| t.join().unwrap());
-        assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Words, Work::Stems]);
+        assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Words, Work::Stems, Work::Maps]);
+    }
+
+    #[test]
+    fn work_that_waited_says_how_long_and_behind_what() {
+        let turns = Turns::default();
+        let mut said = Vec::new();
+        assert!(turns.take_noting(Work::Beats, || true, |l| said.push(l.to_owned())));
+        assert!(said.is_empty(), "nothing was ahead");
+        turns.give();
+        turns.take_noting(Work::Stems, || true, |_| ());
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        // Given up once asked twice: it waited behind the stems and never started.
+        let took = turns.take_noting(Work::Maps, || asked.fetch_add(1, Ordering::Relaxed) < 1, |l| said.push(l.into()));
+        assert!(!took);
+        assert!(said.is_empty(), "work that never started says nothing here");
+        let done = std::sync::Arc::new(turns);
+        let theirs = done.clone();
+        let waiter = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            theirs.take_noting(Work::Maps, || true, |l| said.push(l.to_owned()));
+            said
+        });
+        while done.state.lock().unwrap().1[Work::Maps as usize] == 0 {
+            std::thread::yield_now();
+        }
+        done.give();
+        let said = waiter.join().unwrap();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("heavy work: song maps starts after "), "{}", said[0]);
+        assert!(said[0].ends_with("waiting for its turn, behind stems"), "{}", said[0]);
     }
 
     #[test]
