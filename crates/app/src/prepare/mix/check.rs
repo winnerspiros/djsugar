@@ -67,6 +67,37 @@ pub struct Flag {
     pub clip: Option<usize>,
     pub what: String,
     pub fix: String,
+    /// What the model can do by itself to mend it, when it can.
+    pub mend: Option<Mend>,
+}
+
+/// A change a check knows will mend what it found, done to the flagged clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mend {
+    /// Shifts the clip to this many semitones.
+    Shift(i8),
+    /// Keeps only these stems of the clip.
+    Stems(u8),
+}
+
+impl Mend {
+    /// The button's words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Mend::Shift(_) => "SHIFT ITS KEY",
+            Mend::Stems(s) if s == super::ALL => "PLAY IT WHOLE",
+            Mend::Stems(_) => "TAKE ITS VOICE OUT",
+        }
+    }
+}
+
+/// Does a flag's mend to its clip of mix `mix`, as one undoable edit; false when it has none or its clip is gone.
+pub fn mend(mixes: &mut super::Mixes, mix: usize, f: &Flag) -> bool {
+    let (Some(m), Some(lane), Some(clip)) = (f.mend, f.lane, f.clip) else { return false };
+    mixes.edit_song(super::At { mix, lane, clip }, |c| match m {
+        Mend::Shift(n) => c.shift = n,
+        Mend::Stems(s) => c.stems = s,
+    })
 }
 
 /// The bars (of the mix) where a clip's voice is forward, by its map.
@@ -103,7 +134,13 @@ fn songs<'a>(mix: &'a Mix, s: &dyn Songs) -> Vec<(usize, usize, &'a SongClip, Op
 /// a risk of clipping.
 pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
     let mut flags = Vec::new();
-    let flag = |li: usize, ci: usize, what: String, fix: String| Flag { lane: Some(li), clip: Some(ci), what, fix };
+    let flag = |li: usize, ci: usize, what: String, fix: String, mend: Option<Mend>| Flag {
+        lane: Some(li),
+        clip: Some(ci),
+        what,
+        fix,
+        mend,
+    };
     let all = songs(mix, s);
     for (li, ci, c, m) in &all {
         if let Some(m) = m {
@@ -114,10 +151,11 @@ pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
                     *ci,
                     format!("{} runs {:.1} s past the end of the song", c.title, end - m.duration),
                     "shorten the clip".into(),
+                    None,
                 ));
             }
         } else {
-            flags.push(flag(*li, *ci, format!("{} is not mapped yet", c.title), "map it in Prepare".into()));
+            flags.push(flag(*li, *ci, format!("{} is not mapped yet", c.title), "map it in Prepare".into(), None));
         }
         if c.stems != super::ALL && !s.has_stems(&c.path) {
             flags.push(flag(
@@ -125,6 +163,7 @@ pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
                 *ci,
                 format!("{} has no stems kept yet, so its parts cannot be picked", c.title),
                 "separate it first, or play it whole".into(),
+                Some(Mend::Stems(super::ALL)),
             ));
         }
     }
@@ -143,18 +182,20 @@ pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
                     *cb,
                     format!("{} sings over {} for {both} bars", b.title, a.title),
                     "take the voice out of one (stems: music) or move it".into(),
+                    Some(Mend::Stems(b.stems & !VOCALS)),
                 ));
             }
             let (ka, kb) = (shifted(ma.key, a.shift), shifted(mb.key, b.shift));
             if ka.is_some() && kb.is_some() && crate::prepare::chem::key_move(ka, kb).1 < 0.3 {
                 let fix = crate::prepare::chem::fix(ka, kb);
                 let what = format!("{} and {} clash in key while they overlap", a.title, b.title);
-                let fix = if fix != 0 {
-                    format!("shift {} by {fix:+} semitones (to {})", b.title, b.shift as i32 + fix)
+                let to = (i32::from(b.shift) + fix).clamp(-12, 12) as i8;
+                let (fix, mend) = if fix != 0 {
+                    (format!("shift {} by {fix:+} semitones (to {to})", b.title), Some(Mend::Shift(to)))
                 } else {
-                    format!("no small shift fixes it; lane {} or {} should give way", la + 1, lb + 1)
+                    (format!("no small shift fixes it; lane {} or {} should give way", la + 1, lb + 1), None)
                 };
-                flags.push(Flag { lane: Some(*lb), clip: Some(*cb), what, fix });
+                flags.push(Flag { lane: Some(*lb), clip: Some(*cb), what, fix, mend });
             }
         }
     }
@@ -164,6 +205,7 @@ pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
             clip: None,
             what: format!("around bar {} the songs together are loud enough to clip", bar + 1),
             fix: "lower a lane, or keep the limiter on".into(),
+            mend: None,
         });
     }
     flags

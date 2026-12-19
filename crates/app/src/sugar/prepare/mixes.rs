@@ -110,6 +110,49 @@ pub enum Mx {
     Cancel,
     SaveCopy,
     CloseMenu,
+    /// A list row's menu: rename (0), duplicate (1) or delete (2) that mix.
+    RowDo(u16, u8),
+    /// A line of points to tap a point onto: an effect clip's amount (lane, clip), or the tempo (TEMPO, TEMPO).
+    Curve(u16, u16),
+    /// A point of such a line: dragged it moves, held it goes.
+    Pt(u16, u16, u16),
+    /// A sound file of the user's own, asked of the system's chooser, as a sample clip.
+    AddFile,
+    /// A check's own mend of what it found, by the flag's index.
+    Mend(u16),
+}
+
+/// What the file chooser answered: a path, nothing when closed, or why it failed.
+type Chosen = Result<Option<PathBuf>, String>;
+
+/// `format!` on the stack (64 bytes at most), for the editor's labels of figures: no allocation per frame.
+macro_rules! sf {
+    ($($a:tt)*) => {
+        crate::short::short(format_args!($($a)*))
+    };
+}
+
+/// The lane and clip numbers that name the mix's tempo line in `Mx::Curve` and `Mx::Pt`.
+pub const TEMPO: u16 = u16::MAX;
+
+/// Where a line of points was drawn: its box, the values at its bottom and top, and the mix bar of its start.
+#[derive(Clone, Copy, Debug)]
+struct Curve {
+    l: u16,
+    c: u16,
+    r: Rect,
+    lo: f32,
+    hi: f32,
+    bar0: f64,
+}
+
+impl Curve {
+    /// The line's bar and value under a point of the screen.
+    fn at(&self, pos: (f32, f32), pan: f64, zoom: f32, left: f32) -> (f64, f32) {
+        let bar = pan + f64::from((pos.0 - left) / zoom) - self.bar0;
+        let k = (1.0 - (pos.1 - self.r.y) / self.r.h.max(1.0)).clamp(0.0, 1.0);
+        (bar, self.lo + (self.hi - self.lo) * k)
+    }
 }
 
 /// An edit of the clip chosen.
@@ -178,6 +221,9 @@ struct Facts {
 pub struct Mixer {
     loaded: bool,
     coming: Arc<Mutex<Option<Mixes>>>,
+    /// The chooser's answer for a sample file, put here by its thread; when it was asked.
+    file: Arc<Mutex<Option<Chosen>>>,
+    choosing: Option<Instant>,
     pub mixes: Mixes,
     pub(crate) open: Option<usize>,
     chosen: Option<At>,
@@ -204,6 +250,12 @@ pub struct Mixer {
     heard: Option<(Instant, f64, usize)>,
     sheet: Option<Sheet>,
     menu: Option<(At, (f32, f32))>,
+    /// A list row held, or right clicked: its menu, and where.
+    row_menu: Option<(usize, (f32, f32))>,
+    /// The lines of points drawn last frame, to tap and drag on.
+    curves: Vec<Curve>,
+    /// A point held by a finger: its line, its index, where it is now.
+    point: Option<(u16, u16, u16, f64, f32)>,
     panel: bool,
     grab: Option<Grab>,
     pinch: Option<(f32, f32)>,
@@ -226,6 +278,8 @@ impl Default for Mixer {
         Mixer {
             loaded: false,
             coming: Arc::default(),
+            file: Arc::default(),
+            choosing: None,
             mixes: Mixes::default(),
             open: None,
             chosen: None,
@@ -249,6 +303,9 @@ impl Default for Mixer {
             heard: None,
             sheet: None,
             menu: None,
+            row_menu: None,
+            curves: Vec::new(),
+            point: None,
             panel: false,
             grab: None,
             pinch: None,
@@ -308,6 +365,32 @@ fn trim_seconds(m: &Mix, at: f64, a: f64, b: f64, bars: f64, start: bool) -> (f6
         let end = m.bar_at(t1);
         let sec = m.seconds((end + bars).max(0.0)) - t1;
         (a, (b + sec).max(a + 1.0), at)
+    }
+}
+
+/// Draws a line's points as dots a finger can take, each 24 points at least, the held one where the finger is.
+fn points(
+    p: &mut Painter,
+    s: &mut State,
+    cv: &Curve,
+    line: &[Point],
+    held: Option<(u16, u16, u16, f64, f32)>,
+    bx: &dyn Fn(f64) -> f32,
+    span: (f32, f32),
+) {
+    let y_of = |v: f32| cv.r.y + cv.r.h * (1.0 - (v - cv.lo) / (cv.hi - cv.lo).max(1e-6));
+    for (k, pt) in line.iter().enumerate() {
+        let (bar, v) = match held {
+            Some((l, c, n, bar, v)) if l == cv.l && c == cv.c && usize::from(n) == k => (bar, v),
+            _ => (pt.bar, pt.value),
+        };
+        let (px, py) = (bx(cv.bar0 + bar), y_of(v));
+        if px < span.0 - 1.0 || px > span.1 + 1.0 {
+            continue;
+        }
+        p.rect(px - 5.0, py - 5.0, 10.0, 10.0, 5.0, AMBER);
+        let half = TOUCH * 0.5;
+        hit(s, Rect::new(px - half, py - half, TOUCH, TOUCH), Target::Prepare(t(Mx::Pt(cv.l, cv.c, k as u16))));
     }
 }
 
@@ -429,6 +512,7 @@ impl Mixer {
         self.preview.is_some()
             || self.heard.is_some()
             || self.grab.is_some()
+            || self.choosing.is_some()
             || self.sheet.as_ref().is_some_and(|x| x.job.is_some())
     }
 
@@ -459,6 +543,26 @@ impl Mixer {
             sh.options.artist = name.into();
         }
         export::remember_artist(name);
+    }
+
+    /// Changes a line of points as one undoable step: the tempo, or the amount of an effect clip of the open mix.
+    fn edit_line(&mut self, l: u16, c: u16, f: impl FnOnce(&mut Vec<Point>)) -> bool {
+        let Some(i) = self.open.filter(|&i| i < self.mixes.mixes.len()) else { return false };
+        if l == TEMPO {
+            let mut line = self.mixes.mixes[i].tempo.clone();
+            f(&mut line);
+            if line.is_empty() || line == self.mixes.mixes[i].tempo {
+                return false;
+            }
+            self.mixes.set_tempo(i, line);
+            return true;
+        }
+        let at = At { mix: i, lane: usize::from(l), clip: usize::from(c) };
+        self.mixes.edit_effect(at, |e| f(&mut e.amount))
+    }
+
+    fn curve(&self, l: u16, c: u16) -> Option<Curve> {
+        self.curves.iter().find(|v| v.l == l && v.c == c).copied()
     }
 
     fn edited(&mut self) {
@@ -765,8 +869,12 @@ impl Prepare {
             }
             Mx::Tempo(d) => {
                 if let Some(i) = open {
-                    let bpm = (x.mixes.mixes[i].bpm_at(0.0) as f32 + f32::from(d)).clamp(60.0, 200.0);
-                    x.mixes.set_tempo(i, vec![Point { bar: 0.0, value: bpm, shape: Shape::Step }]);
+                    // The whole line moves by the step, so a tempo curve keeps its shape.
+                    let mut line = x.mixes.mixes[i].tempo.clone();
+                    for q in &mut line {
+                        q.value = (q.value + f32::from(d)).clamp(60.0, 200.0);
+                    }
+                    x.mixes.set_tempo(i, line);
                     x.edited();
                 }
             }
@@ -849,6 +957,26 @@ impl Prepare {
                     x.edited();
                 }
             }
+            Mx::AddFile => {
+                let into = crate::store::dir().map(|d| d.join("mix-samples"));
+                match into {
+                    _ if open.is_none() || x.choosing.is_some() => {}
+                    None => crate::log::note("Prepare mix sample file not asked: the app has no folder to keep it in"),
+                    Some(into) => {
+                        x.choosing = Some(t0);
+                        crate::log::note("Prepare mix sample file asked of the chooser");
+                        if !cfg!(test) {
+                            let slot = x.file.clone();
+                            let _ = std::thread::Builder::new().name("mix-choose".into()).spawn(move || {
+                                let got = crate::choose::sound(&into);
+                                if let Ok(mut c) = slot.lock() {
+                                    *c = Some(got);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
             Mx::AddSample(n) => {
                 if let Some(i) = open {
                     let c = SampleClip {
@@ -914,7 +1042,57 @@ impl Prepare {
                     x.sheet = None;
                 }
             }
-            Mx::CloseMenu => x.menu = None,
+            Mx::CloseMenu => {
+                x.menu = None;
+                x.row_menu = None;
+            }
+            Mx::Curve(l, c) => {
+                if let Some(cv) = x.curve(l, c) {
+                    let (bar, v) = cv.at(x.tap, x.pan, x.zoom, x.timeline.x);
+                    if x.edit_line(l, c, |line| {
+                        mx::put_point(line, bar, v);
+                    }) {
+                        x.edited();
+                    }
+                }
+            }
+            Mx::Pt(..) => {}
+            Mx::Mend(k) => {
+                if let (Some(i), Some(fl)) = (open, x.flags.get(usize::from(k)).cloned())
+                    && check::mend(&mut x.mixes, i, &fl)
+                {
+                    x.edited();
+                    crate::log::note(&format!("Prepare mix mended: {} ({})", fl.what, fl.fix));
+                }
+            }
+            Mx::RowDo(k, what) => {
+                x.row_menu = None;
+                let k = usize::from(k);
+                if k < x.mixes.mixes.len() {
+                    match what {
+                        0 => {
+                            s.name_buf = x.mixes.mixes[k].name.clone();
+                            s.naming = Some(crate::state::Shelf::Recordings);
+                            s.naming_mix = Some(k);
+                        }
+                        1 => {
+                            x.mixes.duplicate(k);
+                            x.edited();
+                        }
+                        _ => {
+                            let name = x.mixes.mixes[k].name.clone();
+                            x.mixes.delete(k);
+                            x.open = x.open.and_then(|o| match o.cmp(&k) {
+                                std::cmp::Ordering::Less => Some(o),
+                                std::cmp::Ordering::Equal => None,
+                                std::cmp::Ordering::Greater => Some(o - 1),
+                            });
+                            x.edited();
+                            s.toast = Some((format!("Deleted {name}: UNDO brings it back"), Instant::now()));
+                        }
+                    }
+                }
+            }
             Mx::Go => {
                 if let (Some(m), Some(sh)) = (x.mix().cloned(), x.sheet.as_mut())
                     && sh.job.is_none()
@@ -992,15 +1170,36 @@ impl Prepare {
             self.mix.chosen = Some(a);
             self.mix.grab = None;
             self.mix.menu = Some((a, at));
+        } else if let Mx::Pt(l, c, k) = m {
+            let x = &mut self.mix;
+            x.point = None;
+            if x.edit_line(l, c, |line| {
+                if usize::from(k) < line.len() && (l != TEMPO || line.len() > 1) {
+                    line.remove(usize::from(k));
+                }
+            }) {
+                x.edited();
+            }
+        } else if let Mx::Open(k) = m
+            && usize::from(k) < self.mix.mixes.mixes.len()
+        {
+            self.mix.grab = None;
+            self.mix.row_menu = Some((usize::from(k), at));
         }
     }
 
-    pub(super) fn mix_drag(&mut self, m: Mx, _x: f32, y: f32, delta: (f32, f32)) {
+    pub(super) fn mix_drag(&mut self, m: Mx, px: f32, y: f32, delta: (f32, f32)) {
         let x = &mut self.mix;
         if x.pinch.is_some() {
             return;
         }
         match m {
+            Mx::Pt(l, c, k) => {
+                if let Some(cv) = x.curve(l, c) {
+                    let (bar, v) = cv.at((px, y), x.pan, x.zoom, x.timeline.x);
+                    x.point = Some((l, c, k, mx::snap(bar.max(0.0)), v));
+                }
+            }
             Mx::Clip(l, c) | Mx::Edge(l, c, _) if x.open.is_some() && x.menu.is_none() => {
                 let what = match m {
                     Mx::Edge(_, _, false) => 1,
@@ -1031,6 +1230,14 @@ impl Prepare {
     pub(super) fn mix_release(&mut self) -> bool {
         let x = &mut self.mix;
         x.pinch = None;
+        if let Some((l, c, k, bar, v)) = x.point.take() {
+            if x.edit_line(l, c, |line| {
+                mx::move_point(line, usize::from(k), bar, v);
+            }) {
+                x.edited();
+            }
+            return true;
+        }
         let Some(g) = x.grab.take() else { return false };
         if g.bars.abs() < 1.0 / 32.0 && g.lane == g.at.lane {
             return false;
@@ -1115,6 +1322,36 @@ impl Prepare {
 
     pub(super) fn mix_tick(&mut self, s: &mut State) {
         let x = &mut self.mix;
+        if let Some(got) = x.file.lock().ok().and_then(|mut c| c.take()) {
+            let ms = x.choosing.take().map_or(0.0, |t0| t0.elapsed().as_secs_f64() * 1e3);
+            match (got, x.open) {
+                (Ok(Some(path)), Some(i)) if i < x.mixes.mixes.len() => {
+                    let c = SampleClip {
+                        sound: Sound::File(path.to_string_lossy().into_owned()),
+                        at: mx::snap(x.play_head),
+                        gain_db: -6.0,
+                        pitch: 0.0,
+                        every: 0.0,
+                        times: 1,
+                    };
+                    let lane = x.chosen_lane.min(x.mixes.mixes[i].lanes.len().saturating_sub(1));
+                    x.chosen = Some(x.mixes.add_clip(i, lane, Clip::Sample(c)));
+                    x.edited();
+                    crate::log::note(&format!(
+                        "Prepare mix sample file {} laid on lane {lane}, {ms:.0} ms after asking",
+                        path.display()
+                    ));
+                }
+                (Ok(Some(_)), _) => crate::log::note("Prepare mix sample file came after its mix was shut: not laid"),
+                (Ok(None), _) => crate::log::note(&format!(
+                    "Prepare mix sample file not chosen: the chooser was closed after {ms:.0} ms"
+                )),
+                (Err(e), _) => {
+                    crate::log::note(&format!("Prepare mix sample file could not be chosen: {e}"));
+                    s.toast = Some((format!("The sound file could not be opened: {e}"), Instant::now()));
+                }
+            }
+        }
         if let Some((job, t0, from)) = &x.preview
             && let Some(got) = job.take()
         {
@@ -1290,6 +1527,9 @@ impl Prepare {
         if let Some((a, at)) = self.mix.menu {
             self.clip_menu(p, s, a, at, r);
         }
+        if let Some((k, at)) = self.mix.row_menu {
+            self.row_menu(p, s, k, at, r);
+        }
         if self.mix.sheet.is_some() {
             self.export_sheet(p, s, r);
         }
@@ -1461,7 +1701,7 @@ impl Prepare {
         f.text(p, SOFT, note.as_deref().unwrap_or("Add a note"));
         hit(s, Rect::new(f.left, f.y - 21.0 + 3.0, wide, 24.0), Target::Prepare(t(Mx::Notes)));
         if let Some((job, ..)) = &self.mix.preview {
-            f.text(p, SOFT, &format!("Rendering the preview: {:.0} %", job.progress() * 100.0));
+            f.text(p, SOFT, &sf!("Rendering the preview: {:.0} %", job.progress() * 100.0));
         }
         let top = f.y + 4.0;
         let tl = Rect::new(r.x, top, r.w, (r.y + r.h - top).max(0.0));
@@ -1485,7 +1725,7 @@ impl Prepare {
         let bx = |bar: f64| area.x + ((bar - pan) as f32) * zoom;
         let right = area.x + area.w;
         // The ruler: bars at a step that keeps their numbers apart; a touch sets the play head.
-        let ruler = Rect::new(area.x, r.y, area.w, TOUCH);
+        let ruler = Rect::new(area.x, r.y + TOUCH + 2.0, area.w, TOUCH);
         p.rect(ruler.x, ruler.y, ruler.w, ruler.h, 0.0, theme::WELL);
         let step =
             [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0].into_iter().find(|s| s * f64::from(zoom) >= 40.0).unwrap_or(128.0);
@@ -1494,7 +1734,7 @@ impl Prepare {
             let px = bx(bar);
             if px >= area.x {
                 p.rect(px, ruler.y + 14.0, 1.0, ruler.h - 14.0, 0.0, DIM);
-                p.text(px + 3.0, ruler.y + 12.0, LABEL, &format!("{}", bar as i64 + 1));
+                p.text(px + 3.0, ruler.y + 12.0, LABEL, &sf!("{}", bar as i64 + 1));
             }
             bar += step;
         }
@@ -1516,6 +1756,22 @@ impl Prepare {
             }
         }
         hit(s, ruler, Target::Prepare(t(Mx::Ruler)));
+        // The tempo over the bars, above the ruler: a tap adds a point, a drag moves one, a hold takes it away.
+        let tr = Rect::new(area.x, r.y, area.w, TOUCH);
+        let (lo, hi) = m.tempo.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q.value), b.max(q.value)));
+        let tempo = Curve { l: TEMPO, c: TEMPO, r: tr, lo: (lo - 10.0).max(20.0), hi: hi + 10.0, bar0: 0.0 };
+        p.rect(tr.x, tr.y, tr.w, tr.h, 4.0, theme::WELL);
+        let here = mx::value_at(&m.tempo, x.play_head, 120.0);
+        p.text_in(r.x + 10.0, tr.y + 18.0, head_w - 14.0, LABEL, &sf!("{here:.0} BPM"));
+        let y_of = |v: f32| tr.y + tr.h * (1.0 - (v - tempo.lo) / (tempo.hi - tempo.lo).max(1e-6));
+        let mut px = area.x;
+        while px < right {
+            let v = mx::value_at(&m.tempo, pan + f64::from((px - area.x) / zoom), 120.0);
+            p.rect(px, y_of(v) - 1.0, 4.0, 2.0, 1.0, fade(ACCENT, 0xc0));
+            px += 4.0;
+        }
+        hit(s, tr, Target::Prepare(t(Mx::Curve(TEMPO, TEMPO))));
+        let mut curves = vec![tempo];
         // The lanes, then the master's effects as a lane of their own.
         let rows = m.lanes.len() as f32 + if m.master.is_empty() { 0.0 } else { 0.7 };
         let room = (r.y + r.h - (ruler.y + ruler.h + 4.0)) / rows.max(1.0) - 4.0;
@@ -1526,6 +1782,8 @@ impl Prepare {
         let flags = &x.flags;
         let chosen = x.chosen;
         let grab = x.grab;
+        let held = x.point;
+        points(p, s, &tempo, &m.tempo, held, &bx, (area.x, right));
         for (l, lane) in m.lanes.iter().enumerate() {
             if y + lh > bottom {
                 break;
@@ -1606,13 +1864,13 @@ impl Prepare {
                             let st = check::stretch(m, sc, map_of(&sc.path).as_deref(), at);
                             let mut line = if sc.stems == ALL { String::new() } else { format!("{stems} ") };
                             if sc.matched && st.abs() >= 0.5 {
-                                line.push_str(&format!("{st:+.0}% "));
+                                line.push_str(&sf!("{st:+.0}% "));
                             }
                             if sc.shift != 0 {
-                                line.push_str(&format!("{:+} st ", sc.shift));
+                                line.push_str(&sf!("{:+} st ", sc.shift));
                             }
                             if sc.gain_db.abs() >= 0.5 {
-                                line.push_str(&format!("{:+.0} dB", sc.gain_db));
+                                line.push_str(&sf!("{:+.0} dB", sc.gain_db));
                             }
                             p.text_in(b.x + 6.0, b.y + 30.0, tw, Style { colour: TEXT, ..SOFT }, &line);
                         }
@@ -1666,6 +1924,16 @@ impl Prepare {
                         p.rect(b.x + b.w - 6.0, b.y + b.h * 0.3, 3.0, b.h * 0.4, 1.5, fade(TEXT, 0x90));
                     }
                 }
+                // The chosen effect's amount: a tap adds a point, a drag moves one, a hold takes it away.
+                if let (true, Clip::Effect(e)) = (on, clip)
+                    && b.h >= 2.0 * TOUCH
+                {
+                    let cr = Rect::new(b.x, b.y + 20.0, b.w, b.h - 24.0);
+                    let cv = Curve { l: l as u16, c: c as u16, r: cr, lo: 0.0, hi: 1.0, bar0: e.at };
+                    curves.push(cv);
+                    hit(s, cr, Target::Prepare(t(Mx::Curve(cv.l, cv.c))));
+                    points(p, s, &cv, &e.amount, held, &bx, (area.x, right));
+                }
             }
             y += lh + 4.0;
         }
@@ -1699,9 +1967,10 @@ impl Prepare {
         let ph = bx(x.play_head);
         if ph >= area.x && ph <= right {
             p.rect(ph - 1.0, r.y, 2.0, (y - r.y).max(ruler.h), 0.0, ACCENT);
-            p.rect(ph - 5.0, r.y, 10.0, 8.0, 3.0, ACCENT);
+            p.rect(ph - 5.0, ruler.y, 10.0, 8.0, 3.0, ACCENT);
         }
         self.mix.lanes_at = lanes_at;
+        self.mix.curves = curves;
     }
 
     /// The panel of options: the clip chosen, its lane, the mix, the model's warnings and the builder's reasons.
@@ -1723,33 +1992,19 @@ impl Prepare {
                         Span::Bars(a, b) => format!("bars {} to {} of the song", a + 1, b),
                         Span::Seconds(a, b) => format!("{a:.1} s to {b:.1} s of the song"),
                     };
-                    f.text(p, SOFT, &format!("At bar {:.2}, {span}", sc.at + 1.0));
+                    f.text(p, SOFT, &sf!("At bar {:.2}, {span}", sc.at + 1.0));
                     f.text(p, LABEL, "STEMS");
                     for (bit, n) in STEMS {
                         f.chip(p, s, n, sc.stems & bit != 0, Mx::Op(Op::Stem(bit)));
                     }
                     f.line();
-                    f.stepper(
-                        p,
-                        s,
-                        "GAIN",
-                        &format!("{:+.0} dB", sc.gain_db),
-                        Mx::Op(Op::Gain(-1)),
-                        Mx::Op(Op::Gain(1)),
-                    );
-                    f.stepper(
-                        p,
-                        s,
-                        "SHIFT",
-                        &format!("{:+} st", sc.shift),
-                        Mx::Op(Op::Shift(-1)),
-                        Mx::Op(Op::Shift(1)),
-                    );
+                    f.stepper(p, s, "GAIN", &sf!("{:+.0} dB", sc.gain_db), Mx::Op(Op::Gain(-1)), Mx::Op(Op::Gain(1)));
+                    f.stepper(p, s, "SHIFT", &sf!("{:+} st", sc.shift), Mx::Op(Op::Shift(-1)), Mx::Op(Op::Shift(1)));
                     f.stepper(
                         p,
                         s,
                         "FADE IN",
-                        &format!("{:.0} bars", sc.fade_in.bars),
+                        &sf!("{:.0} bars", sc.fade_in.bars),
                         Mx::Op(Op::FadeIn(-1)),
                         Mx::Op(Op::FadeIn(1)),
                     );
@@ -1757,7 +2012,7 @@ impl Prepare {
                         p,
                         s,
                         "FADE OUT",
-                        &format!("{:.0} bars", sc.fade_out.bars),
+                        &sf!("{:.0} bars", sc.fade_out.bars),
                         Mx::Op(Op::FadeOut(-1)),
                         Mx::Op(Op::FadeOut(1)),
                     );
@@ -1765,7 +2020,7 @@ impl Prepare {
                     f.chip(p, s, shape_name(true, sc.fade_in.shape), false, Mx::Op(Op::FadeShape(true)));
                     f.chip(p, s, shape_name(false, sc.fade_out.shape), false, Mx::Op(Op::FadeShape(false)));
                     f.line();
-                    f.stepper(p, s, "LOOPS", &format!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
+                    f.stepper(p, s, "LOOPS", &sf!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
                     f.line();
                     f.chip(p, s, "MATCH TEMPO", sc.matched, Mx::Op(Op::Matched));
                     f.chip(p, s, "KEY LOCK", sc.key_lock, Mx::Op(Op::KeyLock));
@@ -1789,59 +2044,38 @@ impl Prepare {
                     }
                 }
                 Clip::Effect(e) => {
-                    f.text(p, BODY, &format!("{} from bar {:.2}", e.effect.name(), e.at + 1.0));
+                    f.text(p, BODY, &sf!("{} from bar {:.2}", e.effect.name(), e.at + 1.0));
                     for (k, ef) in EFFECTS.iter().enumerate() {
                         f.chip(p, s, ef.name(), *ef == e.effect, Mx::Op(Op::Effect(k as u8)));
                     }
                     f.line();
-                    f.stepper(p, s, "BARS", &format!("{:.2}", e.bars), Mx::Op(Op::Bars(-1)), Mx::Op(Op::Bars(1)));
+                    f.stepper(p, s, "BARS", &sf!("{:.2}", e.bars), Mx::Op(Op::Bars(-1)), Mx::Op(Op::Bars(1)));
                     let most = e.amount.iter().map(|q| q.value).fold(0.0f32, f32::max);
                     f.stepper(
                         p,
                         s,
                         "AMOUNT",
-                        &format!("{:.0} %", most * 100.0),
+                        &sf!("{:.0} %", most * 100.0),
                         Mx::Op(Op::Amount(-1)),
                         Mx::Op(Op::Amount(1)),
                     );
-                    f.stepper(p, s, "BEATS", &format!("{}", e.beats), Mx::Op(Op::Beats(-1)), Mx::Op(Op::Beats(1)));
+                    f.stepper(p, s, "BEATS", &sf!("{}", e.beats), Mx::Op(Op::Beats(-1)), Mx::Op(Op::Beats(1)));
                     f.stepper(
                         p,
                         s,
                         "FEEDBACK",
-                        &format!("{:.0} %", e.feedback * 100.0),
+                        &sf!("{:.0} %", e.feedback * 100.0),
                         Mx::Op(Op::Feedback(-1)),
                         Mx::Op(Op::Feedback(1)),
                     );
-                    f.text(p, SOFT, &format!("Automation: {} points of the amount", e.amount.len()));
+                    f.text(p, SOFT, &sf!("Automation: {} points of the amount", e.amount.len()));
                 }
                 Clip::Sample(sm) => {
-                    f.text(p, BODY, &format!("A sample from bar {:.2}", sm.at + 1.0));
-                    f.stepper(
-                        p,
-                        s,
-                        "GAIN",
-                        &format!("{:+.0} dB", sm.gain_db),
-                        Mx::Op(Op::Gain(-1)),
-                        Mx::Op(Op::Gain(1)),
-                    );
-                    f.stepper(
-                        p,
-                        s,
-                        "PITCH",
-                        &format!("{:+.0} st", sm.pitch),
-                        Mx::Op(Op::Pitch(-1)),
-                        Mx::Op(Op::Pitch(1)),
-                    );
-                    f.stepper(
-                        p,
-                        s,
-                        "EVERY",
-                        &format!("{} beats", sm.every),
-                        Mx::Op(Op::Every(-1)),
-                        Mx::Op(Op::Every(1)),
-                    );
-                    f.stepper(p, s, "TIMES", &format!("{}", sm.times), Mx::Op(Op::Times(-1)), Mx::Op(Op::Times(1)));
+                    f.text(p, BODY, &sf!("A sample from bar {:.2}", sm.at + 1.0));
+                    f.stepper(p, s, "GAIN", &sf!("{:+.0} dB", sm.gain_db), Mx::Op(Op::Gain(-1)), Mx::Op(Op::Gain(1)));
+                    f.stepper(p, s, "PITCH", &sf!("{:+.0} st", sm.pitch), Mx::Op(Op::Pitch(-1)), Mx::Op(Op::Pitch(1)));
+                    f.stepper(p, s, "EVERY", &sf!("{} beats", sm.every), Mx::Op(Op::Every(-1)), Mx::Op(Op::Every(1)));
+                    f.stepper(p, s, "TIMES", &sf!("{}", sm.times), Mx::Op(Op::Times(-1)), Mx::Op(Op::Times(1)));
                 }
             }
             f.line();
@@ -1850,9 +2084,15 @@ impl Prepare {
             f.chip(p, s, "SPLIT AT PLAY HEAD", false, Mx::Op(Op::Split));
             f.chip(p, s, "REMOVE", false, Mx::Op(Op::Remove));
             f.line();
-            for fl in self.mix.flags.iter().filter(|fl| fl.lane == Some(a.lane) && fl.clip == Some(a.clip)) {
-                f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
-                f.text(p, SOFT, &fl.fix);
+            for (k, fl) in self.mix.flags.iter().enumerate() {
+                if fl.lane == Some(a.lane) && fl.clip == Some(a.clip) {
+                    f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
+                    f.text(p, SOFT, &fl.fix);
+                    if let Some(m) = fl.mend {
+                        f.chip(p, s, m.words(), false, Mx::Mend(k as u16));
+                        f.line();
+                    }
+                }
             }
             f.y += 8.0;
         }
@@ -1864,7 +2104,7 @@ impl Prepare {
                 p,
                 s,
                 "GAIN",
-                &format!("{:+.0} dB", ln.gain_db),
+                &sf!("{:+.0} dB", ln.gain_db),
                 Mx::LaneGain(lane as u16, -1),
                 Mx::LaneGain(lane as u16, 1),
             );
@@ -1876,8 +2116,10 @@ impl Prepare {
             f.line();
             f.text(p, LABEL, "ADD A SAMPLE FROM THE KIT");
             for k in 0..4u8 {
-                f.chip(p, s, &format!("SOUND {}", k + 1), false, Mx::AddSample(k));
+                f.chip(p, s, &sf!("SOUND {}", k + 1), false, Mx::AddSample(k));
             }
+            let mine = if self.mix.choosing.is_some() { "CHOOSING A FILE..." } else { "YOUR OWN FILE" };
+            f.chip(p, s, mine, self.mix.choosing.is_some(), Mx::AddFile);
             f.line();
             f.chip(p, s, "ADD LANE", false, Mx::AddLane);
             f.chip(p, s, "REMOVE LANE", false, Mx::RemoveLane);
@@ -1885,8 +2127,8 @@ impl Prepare {
             f.y += 8.0;
         }
         f.text(p, HEAD, "Mix");
-        f.stepper(p, s, "TEMPO", &format!("{:.0} BPM", m.bpm_at(0.0)), Mx::Tempo(-1), Mx::Tempo(1));
-        f.chip(p, s, &format!("{:.1} kHz", f64::from(m.rate) / 1000.0), false, Mx::Rate);
+        f.stepper(p, s, "TEMPO", &sf!("{:.0} BPM", m.bpm_at(0.0)), Mx::Tempo(-1), Mx::Tempo(1));
+        f.chip(p, s, &sf!("{:.1} kHz", f64::from(m.rate) / 1000.0), false, Mx::Rate);
         f.chip(p, s, "NEW SEED", false, Mx::NewSeed);
         f.line();
         f.chip(p, s, "MARKER AT PLAY HEAD", false, Mx::Marker);
@@ -1914,9 +2156,13 @@ impl Prepare {
         if !self.mix.flags.is_empty() {
             f.y += 8.0;
             f.text(p, HEAD, "Warnings");
-            for fl in &self.mix.flags {
+            for (k, fl) in self.mix.flags.iter().enumerate() {
                 f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
                 f.text(p, SOFT, &fl.fix);
+                if let Some(m) = fl.mend {
+                    f.chip(p, s, m.words(), false, Mx::Mend(k as u16));
+                    f.line();
+                }
             }
         }
         if !self.mix.reasons.is_empty() {
@@ -1961,6 +2207,26 @@ impl Prepare {
                 break;
             }
             chip(p, s, b, label, *on, t(*m));
+        }
+    }
+
+    fn row_menu(&mut self, p: &mut Painter, s: &mut State, k: usize, at: (f32, f32), r: Rect) {
+        if k >= self.mix.mixes.mixes.len() {
+            self.mix.row_menu = None;
+            return;
+        }
+        p.layer();
+        hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::CloseMenu)));
+        let items = [("RENAME", 0u8), ("DUPLICATE", 1), ("DELETE", 2)];
+        let w = 200.0f32.min(r.w - 16.0);
+        let h = items.len() as f32 * GOOD + 12.0;
+        let x0 = at.0.clamp(r.x + 8.0, r.x + r.w - w - 8.0);
+        let y0 = at.1.clamp(r.y + 8.0, (r.y + r.h - h - 8.0).max(r.y + 8.0));
+        p.glass(x0, y0, w, h, 10.0, theme::PANEL, theme::BORDER, 1.0);
+        hit(s, Rect::new(x0, y0, w, h), Target::Prepare(t(Mx::Sheet)));
+        for (n, (label, what)) in items.iter().enumerate() {
+            let b = Rect::new(x0 + 6.0, y0 + 6.0 + n as f32 * GOOD, w - 12.0, GOOD - 4.0);
+            chip(p, s, b, label, false, t(Mx::RowDo(k as u16, *what)));
         }
     }
 
@@ -2119,6 +2385,200 @@ mod tests {
         st.key(Key::Escape, Mods::default());
         assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
         assert!(st.naming.is_none() && st.naming_mix.is_none());
+    }
+
+    #[test]
+    fn a_list_row_held_renames_duplicates_and_deletes() {
+        use crate::state::{Key, Mods};
+        let (mut s, mut p) = state();
+        let a = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        s.prepare.mix.mixes.add(Mix::new("b", 120.0));
+        s.prepare.mix_hold(Mx::Open(a as u16), (40.0, 200.0));
+        assert_eq!(s.prepare.mix.row_menu.map(|m| m.0), Some(a), "a hold on a row opens its menu");
+        frame(&mut s, &mut p);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::RowDo(a as u16, 0));
+        st.prepare = prep;
+        assert!(st.prepare.mix.row_menu.is_none());
+        assert_eq!(st.name_buf, "a", "Rename opens the name window with the present name");
+        st.name_buf.clear();
+        st.type_text("renamed");
+        st.key(Key::Enter, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[a].name, "renamed");
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::RowDo(a as u16, 1));
+        assert_eq!(prep.mix.mixes.mixes.len(), 3, "Duplicate adds a copy");
+        prep.mix_press(&mut st, Mx::RowDo(0, 2));
+        assert_eq!(prep.mix.mixes.mixes.len(), 2, "Delete takes it away");
+        assert!(st.toast.is_some());
+        prep.mix_press(&mut st, Mx::Undo);
+        assert_eq!(prep.mix.mixes.mixes.len(), 3, "and undo brings it back");
+        assert_eq!(prep.mix.mixes.mixes[0].name, "renamed");
+    }
+
+    #[test]
+    fn an_effect_takes_automation_points_by_tap_drag_and_hold() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("fx", 120.0));
+        let l = s.prepare.mix.mixes.add_lane(i, "fx");
+        let mut e = Move::FilterSweep.clip(0.0, 8.0);
+        e.amount = vec![Point { bar: 0.0, value: 0.5, shape: Shape::Line }];
+        let a = s.prepare.mix.mixes.add_clip(i, l, Clip::Effect(e));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.chosen = Some(a);
+        frame(&mut s, &mut p);
+        let cv = s.prepare.mix.curve(l as u16, 0).expect("the chosen effect's line is drawn");
+        assert!(cv.r.h >= 24.0);
+        let amount = |s: &State| match &s.prepare.mix.mixes.mixes[i].lanes[l].clips[0] {
+            Clip::Effect(e) => e.amount.clone(),
+            _ => Vec::new(),
+        };
+        let x = &s.prepare.mix;
+        let x4 = x.timeline.x + ((4.1 - x.pan) as f32) * x.zoom;
+        s.prepare.mix.tap = (x4, cv.r.y + 1.0);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Curve(l as u16, 0));
+        st.prepare = prep;
+        let got = amount(&st);
+        assert_eq!(got.len(), 2, "a tap adds a point");
+        assert_eq!(got[1].bar, 4.0, "on the nearest beat");
+        assert!(got[1].value > 0.9);
+        let x = &st.prepare.mix;
+        let x6 = x.timeline.x + ((6.05 - x.pan) as f32) * x.zoom;
+        st.prepare.mix_drag(Mx::Pt(l as u16, 0, 1), x6, cv.r.y + cv.r.h, (1.0, 1.0));
+        assert!(st.prepare.mix_release());
+        let got = amount(&st);
+        assert_eq!((got[1].bar, got[1].value), (6.0, 0.0), "a drag moves it, snapped");
+        st.prepare.mix_hold(Mx::Pt(l as u16, 0, 1), (0.0, 0.0));
+        assert_eq!(amount(&st).len(), 1, "a hold takes it away");
+        assert!(st.prepare.mix.mixes.undo() && st.prepare.mix.mixes.undo());
+        assert_eq!(amount(&st)[1].bar, 4.0, "each was one step to undo");
+    }
+
+    #[test]
+    fn the_tempo_line_takes_points_and_times_follow_it() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("t", 120.0));
+        s.prepare.mix.mixes.add_lane(i, "a");
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        let cv = s.prepare.mix.curve(TEMPO, TEMPO).expect("the tempo lane is drawn");
+        assert!(cv.r.h >= 24.0 && cv.r.y < s.prepare.mix.timeline.y + 30.0, "above the ruler");
+        let before = s.prepare.mix.mixes.mixes[i].seconds(16.0);
+        let x = &s.prepare.mix;
+        let x8 = x.timeline.x + ((8.0 - x.pan) as f32) * x.zoom;
+        s.prepare.mix.tap = (x8, cv.r.y);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Curve(TEMPO, TEMPO));
+        st.prepare = prep;
+        let tempo = st.prepare.mix.mixes.mixes[i].tempo.clone();
+        assert_eq!(tempo.len(), 2, "a tap adds a tempo point");
+        assert_eq!((tempo[1].bar, tempo[1].value), (8.0, 130.0), "on the beat, at the top of the lane");
+        let after = st.prepare.mix.mixes.mixes[i].seconds(16.0);
+        assert!(after < before, "the mix's times follow its tempo: {before} then {after}");
+        let x = &st.prepare.mix;
+        let x12 = x.timeline.x + ((12.0 - x.pan) as f32) * x.zoom;
+        st.prepare.mix_drag(Mx::Pt(TEMPO, TEMPO, 1), x12, cv.r.y + cv.r.h, (1.0, 0.0));
+        assert!(st.prepare.mix_release());
+        let tempo = st.prepare.mix.mixes.mixes[i].tempo.clone();
+        assert_eq!((tempo[1].bar, tempo[1].value), (12.0, 110.0), "a drag moves it");
+        st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 1), (0.0, 0.0));
+        st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 0), (0.0, 0.0));
+        assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 1, "a hold removes one, never the last");
+        assert!(st.prepare.mix.mixes.undo());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 2);
+    }
+
+    #[test]
+    fn a_chosen_sound_file_becomes_a_clip_on_the_sample_lane() {
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("f", 120.0));
+        s.prepare.mix.mixes.add_lane(i, "a");
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.play_head = 8.1;
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::AddFile);
+        if crate::store::dir().is_some() {
+            assert!(prep.mix.choosing.is_some(), "the chooser is asked, on its own thread outside tests");
+        }
+        *prep.mix.file.lock().unwrap() = Some(Ok(Some(PathBuf::from("/x/hit.wav"))));
+        prep.mix_tick(&mut st);
+        assert!(prep.mix.choosing.is_none());
+        let a = prep.mix.chosen.expect("the new clip is chosen");
+        match prep.mix.clip(a) {
+            Some(Clip::Sample(c)) => {
+                assert_eq!(c.sound, Sound::File("/x/hit.wav".into()));
+                assert_eq!(c.at, 8.0, "at the play head, on the beat");
+            }
+            other => panic!("not a sample clip: {other:?}"),
+        }
+        *prep.mix.file.lock().unwrap() = Some(Err("no access".into()));
+        prep.mix_tick(&mut st);
+        assert!(st.toast.as_ref().is_some_and(|t| t.0.contains("no access")), "a failure is said");
+        *prep.mix.file.lock().unwrap() = Some(Ok(None));
+        let n = prep.mix.mixes.mixes[i].lanes.iter().map(|l| l.clips.len()).sum::<usize>();
+        prep.mix_tick(&mut st);
+        assert_eq!(n, prep.mix.mixes.mixes[i].lanes.iter().map(|l| l.clips.len()).sum::<usize>(), "closed: nothing");
+    }
+
+    #[test]
+    #[ignore = "a measure: prints allocations of one painted frame of the mix editor"]
+    fn allocations_of_an_editor_frame() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("bench", 124.0));
+        for l in 0..3 {
+            let lane = s.prepare.mix.mixes.add_lane(i, &format!("lane {l}"));
+            for k in 0..4 {
+                let c = mx::SongClip::new(
+                    "/x.flac",
+                    "Artist",
+                    &format!("Song {l} {k}"),
+                    Span::Bars(0, 16),
+                    k as f64 * 16.0,
+                );
+                s.prepare.mix.mixes.add_clip(i, lane, Clip::Song(c));
+            }
+        }
+        s.prepare.mix.mixes.add_clip(i, 0, Clip::Effect(Move::FilterSweep.clip(8.0, 8.0)));
+        s.prepare.mix.opened(i, "bench", Instant::now());
+        for (w, h, scale) in [(1366.0, 768.0, 1.0), (1080.0, 2316.0, 2.6), (2316.0, 1080.0, 2.6)] {
+            for _ in 0..3 {
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            let n = crate::bench::allocs(|| {
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            });
+            println!("MEASURE mix editor {w}x{h}: {n} allocations per painted frame");
+        }
+    }
+
+    #[test]
+    fn a_check_the_model_can_mend_is_mended_by_its_button() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("m", 120.0));
+        let l = s.prepare.mix.mixes.add_lane(i, "a");
+        let mut c = mx::SongClip::new("/nowhere.flac", "A", "Song", Span::Bars(0, 8), 0.0);
+        c.stems = mx::MUSIC;
+        let a = s.prepare.mix.mixes.add_clip(i, l, Clip::Song(c));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.chosen = Some(a);
+        frame(&mut s, &mut p);
+        let k =
+            s.prepare.mix.flags.iter().position(|f| f.mend.is_some()).expect("stems not kept: the model can mend it");
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Mend(k as u16));
+        prep.mix.refresh();
+        match prep.mix.clip(a) {
+            Some(Clip::Song(c)) => assert_eq!(c.stems, ALL, "played whole"),
+            other => panic!("{other:?}"),
+        }
+        assert!(prep.mix.flags.iter().all(|f| f.mend.is_none()), "the flag is gone");
+        assert!(prep.mix.mixes.undo());
+        prep.mix.rev += 1;
+        prep.mix.refresh();
+        assert!(prep.mix.flags.iter().any(|f| f.mend.is_some()), "undo brings it back");
     }
 
     #[test]
