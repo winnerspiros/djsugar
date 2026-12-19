@@ -181,6 +181,8 @@ pub struct Player {
     pub kept: crate::related_kept::Kept,
     /// Each deck's load that has been heard: a song that has played is never the next one again.
     pub spent: [u64; 2],
+    /// The load of each deck that brought no song: the line passes over it.
+    pub failed: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
     /// own and the station's.
     pub up_next: Vec<Up>,
@@ -275,6 +277,7 @@ impl Default for Player {
             station: Vec::new(),
             station_from: None,
             spent: [0; 2],
+            failed: [0; 2],
             related: Vec::new(),
             taste: crate::related::Taste::default(),
             pressed: crate::related::Presses::default(),

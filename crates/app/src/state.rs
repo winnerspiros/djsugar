@@ -2455,6 +2455,7 @@ impl State {
                     }
                     self.decks[d].loaded = Some(l);
                     self.decks[d].loading = false;
+                    self.listen.failed[d] = 0;
                     self.decks[d].cue = 0.0;
                     self.decks[d].cues = [None; 8];
                     self.decks[d].cue_ends = [None; 8];
@@ -2486,11 +2487,9 @@ impl State {
                 (Job::Analysed(..) | Job::Whole(..), _) => {}
                 (Job::Deck(d, n), None) => {
                     self.play_on_load = None;
-                    // A newer load of the deck is still coming; and what the deck holds is not the song asked for,
-                    // so the player's line goes on to the one after.
-                    if n == self.decks[d].load_number {
-                        self.decks[d].loading = false;
-                        self.listen.spent[d] = n;
+                    // Nothing came of this load: what the deck still holds is not the song asked for.
+                    if std::mem::take(&mut self.decks[d].loading) {
+                        self.listen.failed[d] = n;
                     }
                 }
                 (Job::Sample(i, play, slot), Some(_)) => {
@@ -9483,7 +9482,8 @@ impl State {
         }
         let Some(d) = (0..2).find(|&d| self.telemetry.decks[d].playing) else { return };
         let o = 1 - d;
-        let stale = self.decks[o].loaded.is_none() || self.listen.spent[o] == self.decks[o].load_number;
+        let n = self.decks[o].load_number;
+        let stale = self.decks[o].loaded.is_none() || self.listen.spent[o] == n || self.listen.failed[o] == n;
         if !stale || self.decks[o].loading || self.hub.fetching.iter().any(|f| f.1 == o) {
             return;
         }
