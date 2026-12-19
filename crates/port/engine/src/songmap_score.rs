@@ -137,6 +137,22 @@ fn score(dir: &Path, kind: &str, t: &mut Totals) -> Option<String> {
     t.octave += u32::from(octave);
     let on_bar = m.bars.iter().filter(|b| near(&r.downs, b.start) < NEAR).count();
     let bar_share = on_bar as f32 / m.bars.len().max(1) as f32;
+    let mut offs: Vec<f64> = m
+        .bars
+        .iter()
+        .filter_map(|b| r.beats.iter().map(|d| b.start - d).min_by(|x, y| x.abs().total_cmp(&y.abs())))
+        .collect();
+    offs.sort_unstable_by(f64::total_cmp);
+    let shifted: Vec<usize> = (0..4)
+        .map(|k| {
+            let s = f64::from(k) * 60.0 / f64::from(m.bpm);
+            m.bars.iter().filter(|b| near(&r.downs, b.start + s) < NEAR).count() * 100 / m.bars.len().max(1)
+        })
+        .collect();
+    eprintln!(
+        "offset to nearest reference beat, median ms {:.0}, bars on downbeat when moved 0-3 beats {shifted:?}",
+        offs.get(offs.len() / 2).unwrap_or(&0.0) * 1000.0
+    );
     let down_ok = bar_share >= 0.5;
     t.down_ok += u32::from(down_ok);
     let bl = m.bar_seconds();

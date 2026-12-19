@@ -572,10 +572,12 @@ pub(crate) fn mono_of(path: &Path, keep_going: impl Fn() -> bool) -> Result<Vec<
     Ok(mono)
 }
 
-/// Of the four beats a bar could start on, the one where the bass hits and the harmony changes most.
+/// Of the four beats a bar could start on, the one where the bass hits, the harmony changes and the level jumps most.
 fn downbeat(frames: &[Frame], fs: f64, first: f64, beat: f64) -> f64 {
     let at = |t: f64| (t * fs) as usize;
-    let mut score = [0f32; 4];
+    let (mut kicks, mut changes, mut jumps) = ([0f32; 4], [0f32; 4], [0f32; 4]);
+    let w = at(beat).max(1);
+    let loud = |s: &[Frame]| 10.0 * (s.iter().map(|f| f.bands.iter().sum::<f32>()).sum::<f32>() + 1e-9).log10();
     let mut t = first;
     let mut i = 0;
     while at(t + beat) < frames.len() {
@@ -595,10 +597,18 @@ fn downbeat(frames: &[Frame], fs: f64, first: f64, beat: f64) -> f64 {
         };
         let (ca, cb) = (mean(a), mean(b));
         let change: f32 = ca.iter().zip(&cb).map(|(x, y)| (x - y).abs()).sum();
-        score[i % 4] += kick.sqrt() * 0.2 + change;
+        kicks[i % 4] += kick;
+        changes[i % 4] += change;
+        if n >= w && n + w <= frames.len() {
+            jumps[i % 4] += (loud(&frames[n - w..n]) - loud(&frames[n..n + w])).abs();
+        }
         t += beat;
         i += 1;
     }
+    // Each cue counts against its own mean over the four beats, so none swamps another by its units.
+    let mean = |x: &[f32; 4]| x.iter().sum::<f32>().max(1e-9) / 4.0;
+    let (km, cm, jm) = (mean(&kicks), mean(&changes), mean(&jumps));
+    let score: Vec<f32> = (0..4).map(|k| kicks[k] / km + changes[k] / cm + jumps[k] / jm).collect();
     let best = (0..4).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(0);
     first + best as f64 * beat
 }
