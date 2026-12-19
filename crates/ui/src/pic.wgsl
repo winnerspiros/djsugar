@@ -33,6 +33,19 @@ const HOLD_WHITE: f32 = 2.5;
 @group(0) @binding(3) var colours: texture_2d_array<f32>;
 @group(0) @binding(4) var hazes: texture_2d_array<f32>;
 @group(0) @binding(5) var linear_sampler: sampler;
+// Each video layer's size, then its black bars (top, foot, left, right as fractions), as film.wgsl reads them.
+@group(0) @binding(6) var<uniform> sizes: array<vec4<f32>, 4>;
+
+// The part of a video's frame inside its black bars, in the frame's pixels about its middle: centre, then half size.
+fn inside(i: Out) -> vec4<f32> {
+    let b = sizes[u32(i.layer) + 2u];
+    let full = sizes[u32(i.layer)].xy;
+    let lo = (vec2(b.z, b.x) * full - i.origin) / i.size;
+    let hi = (full - vec2(b.w, b.y) * full - i.origin) / i.size;
+    let a = (clamp(lo, vec2(0.0), vec2(1.0)) - 0.5) * 2.0 * i.half;
+    let z = (clamp(hi, vec2(0.0), vec2(1.0)) - 0.5) * 2.0 * i.half;
+    return vec4((a + z) * 0.5, max(z - a, vec2(0.0)) * 0.5);
+}
 
 @vertex
 fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
@@ -118,14 +131,18 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         // Alpha is 0 in the video's black bars, so what lies behind shows there.
         let s = (seen_at(i, at - step) + seen_at(i, at + step)) * 0.5;
         let c = s.rgb;
+        // The picture inside the bars is what is rounded or feathered, as the bars ease in and out.
+        let r = inside(i);
+        let m = p - r.xy;
         if i.shape.x < 0.0 {
             // Feathered: it fades out over its last pixels into the ground beneath, with no line between.
-            let near = i.half - abs(p);
+            let near = r.zw - abs(m);
             let k = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
             return vec4(c * i.light, 1.0) * s.a * k * i.shape.y;
         }
-        let q = abs(p) - i.half + i.shape.x;
-        let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
+        let round = min(i.shape.x, min(r.z, r.w));
+        let q = abs(m) - r.zw + round;
+        let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - round;
         return vec4(c * i.light, 1.0) * s.a * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;
     }
     let at = i.corner * i.size;

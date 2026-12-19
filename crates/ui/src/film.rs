@@ -36,7 +36,8 @@ pub(crate) struct Film {
     convert: wgpu::RenderPipeline,
     haze: wgpu::RenderPipeline,
     pub(crate) sampler: wgpu::Sampler,
-    sizes: wgpu::Buffer,
+    /// Each layer's picture size and kind, then its black bars, as film.wgsl reads them; pic.wgsl reads the bars too.
+    pub(crate) sizes: wgpu::Buffer,
     sheets: Sheets,
     /// The layers whose new picture is copied in but not yet turned to colours and haze.
     due: [bool; 2],
