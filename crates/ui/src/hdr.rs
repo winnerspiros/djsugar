@@ -65,16 +65,16 @@ impl std::fmt::Display for Described {
     }
 }
 
-/// The peak in nits from MediaFormat's "hdr-static-info": CTA-861.3's static metadata, a descriptor id of 0
-/// then twelve little-endian 16-bit words (the primaries and white point, the mastering display's max and min
-/// luminance, MaxCLL, MaxFALL). MaxCLL, the brightest pixel, when told; else the mastering display's max.
+/// The peak in nits from MediaFormat's "hdr-static-info" (CTA-861.3: an id of 0, then twelve little-endian
+/// 16-bit words, of which the ninth is the mastering display's most light and the eleventh the content's
+/// brightest pixel): the brightest pixel when told, else the mastering display's.
 pub fn static_info_peak(b: &[u8]) -> u16 {
     if b.len() < 25 || b[0] != 0 {
         return 0;
     }
     let word = |i: usize| u16::from_le_bytes([b[1 + 2 * i], b[2 + 2 * i]]);
-    let (mastering, max_cll) = (word(8), word(10));
-    if (100..=10_000).contains(&max_cll) { max_cll } else { mastering }
+    let (mastering, brightest) = (word(8), word(10));
+    if (100..=10_000).contains(&brightest) { brightest } else { mastering }
 }
 
 /// SDR reference white in nits, as BT.2408 places it for PQ: what 1.0 on an SDR screen stands for.
@@ -162,9 +162,9 @@ mod tests {
     fn the_static_info_tells_the_peak() {
         let mut b = [0u8; 25];
         b[17..19].copy_from_slice(&4000u16.to_le_bytes());
-        assert_eq!(static_info_peak(&b), 4000, "the mastering display's max when no MaxCLL");
+        assert_eq!(static_info_peak(&b), 4000, "the mastering display's max when no brightest pixel is told");
         b[21..23].copy_from_slice(&2500u16.to_le_bytes());
-        assert_eq!(static_info_peak(&b), 2500, "MaxCLL first");
+        assert_eq!(static_info_peak(&b), 2500, "the brightest pixel first");
         assert_eq!(static_info_peak(&b[..20]), 0, "too short");
         let d = |peak| Described { wide: true, transfer: Transfer::Pq, peak };
         assert_eq!(d(2500).peak_nits(), 2500.0);
