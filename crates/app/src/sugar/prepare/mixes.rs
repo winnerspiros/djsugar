@@ -1702,6 +1702,7 @@ impl Prepare {
                         Mx::Op(Op::FadeOut(-1)),
                         Mx::Op(Op::FadeOut(1)),
                     );
+                    f.line();
                     f.chip(p, s, shape_name(true, sc.fade_in.shape), false, Mx::Op(Op::FadeShape(true)));
                     f.chip(p, s, shape_name(false, sc.fade_out.shape), false, Mx::Op(Op::FadeShape(false)));
                     f.line();
