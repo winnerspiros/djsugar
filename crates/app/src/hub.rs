@@ -306,7 +306,7 @@ impl Clients {
     }
 
     fn fetch(
-        &self,
+        self: &Arc<Self>,
         sv: Service,
         hit: &Hit,
         dir: &std::path::Path,
@@ -346,7 +346,7 @@ impl Clients {
     /// and title; the finds that run as long come first, then those bearing the name, nearest source first.
     /// Each is downloaded in turn until one whose sound runs as long as the track is had.
     fn elsewhere(
-        &self,
+        self: &Arc<Self>,
         tried: Service,
         hit: &Hit,
         dir: &std::path::Path,
@@ -367,14 +367,36 @@ impl Clients {
         ];
         let words = format!("{} {}", hit.artist, hit.title);
         let words = words.trim();
-        let pages: Vec<(Service, Vec<Hit>)> = std::thread::scope(|s| {
-            let asked: Vec<_> = OWN
-                .into_iter()
-                .filter(|&sv| sv != tried)
-                .map(|sv| (sv, s.spawn(move || self.search(sv, words, None, false))))
-                .collect();
-            asked.into_iter().filter_map(|(sv, t)| Some((sv, t.join().ok()?.ok()?.hits))).collect()
-        });
+        let began = std::time::Instant::now();
+        let (tx, rx) = channel();
+        let asked: Vec<Service> = OWN.into_iter().filter(|&sv| sv != tried).collect();
+        for &sv in &asked {
+            let (me, tx, words) = (self.clone(), tx.clone(), words.to_owned());
+            std::thread::spawn(move || {
+                let _ = tx.send((sv, me.search(sv, &words, None, false).map(|p| p.hits).unwrap_or_default()));
+            });
+        }
+        drop(tx);
+        // Every source is heard out only while none has the track: once one has, the slower ones are given
+        // a moment more, as a nearer source's find comes first, and then are let go.
+        let mut pages: Vec<(Service, Vec<Hit>)> = Vec::new();
+        let mut found_at: Option<std::time::Instant> = None;
+        while pages.len() < asked.len() {
+            let wait = found_at.map_or(ELSEWHERE_ALL, |at| ELSEWHERE_MORE.saturating_sub(at.elapsed()));
+            let Ok((sv, hits)) = rx.recv_timeout(wait) else { break };
+            if found_at.is_none() && crate::spotify::closest(&hits, hit).is_some() {
+                found_at = Some(std::time::Instant::now());
+            }
+            pages.push((sv, hits));
+        }
+        pages.sort_by_key(|(sv, _)| asked.iter().position(|a| a == sv));
+        crate::log::note(&format!(
+            "{} of {} other sources answered for \"{words}\" in {} ms{}",
+            pages.len(),
+            asked.len(),
+            began.elapsed().as_millis(),
+            if pages.len() < asked.len() { ", the rest let go as one had the track" } else { "" }
+        ));
         let picked = |pick: for<'a> fn(&'a [Hit], &Hit) -> Option<&'a Hit>| {
             pages.iter().filter_map(|(sv, hits)| Some((*sv, pick(hits, hit)?))).collect::<Vec<_>>()
         };
@@ -383,9 +405,11 @@ impl Clients {
             if !seen.insert((sv as usize, &found.id)) {
                 continue;
             }
+            let at = std::time::Instant::now();
             match self.fetch_from(sv, found, dir, progress) {
                 Ok(file) if right(&file, hit) => {
-                    crate::log::note(&format!("got \"{words}\" from {} instead", sv.name()));
+                    let ms = at.elapsed().as_millis();
+                    crate::log::note(&format!("got \"{words}\" from {} instead, its file in {ms} ms", sv.name()));
                     return Some(file);
                 }
                 Ok(file) => {
@@ -1616,8 +1640,12 @@ impl Hub {
                 let secs = f64::from(wanted.seconds);
                 std::thread::spawn(move || {
                     use std::sync::atomic::Ordering::Acquire;
+                    // A track a catalogue names comes as its match's video, by whose name its file is written.
+                    let pick = dir.join(format!("{}-{id}.pick.txt", sv.name().to_ascii_lowercase().replace(' ', "")));
+                    let matched =
+                        || std::fs::read_to_string(&pick).ok().and_then(|v| sugar_net::growing::named(&dir, v.trim()));
                     while !fetched.load(Acquire) && !stop.load(Acquire) {
-                        if let Some(g) = sugar_net::growing::named(&dir, &id)
+                        if let Some(g) = sugar_net::growing::named(&dir, &id).or_else(matched)
                             && g.ready() >= FRONT.min(g.total)
                         {
                             crate::log::note(&format!(
@@ -1863,6 +1891,10 @@ pub fn expected(path: &std::path::Path) -> Option<(f64, std::time::Instant)> {
 
 /// A cover this many pixels on a side is sharp across a phone; smaller, others are looked for.
 const GOOD: u32 = 600;
+/// How long the other sources are heard out for a track none of its own had, and once one has it, how long
+/// the slower ones are waited for.
+const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
+const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(400);
 /// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.
