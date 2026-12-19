@@ -254,6 +254,8 @@ pub struct Mixer {
     menu: Option<(At, (f32, f32))>,
     /// A list row held, or right clicked: its menu, and where.
     row_menu: Option<(usize, (f32, f32))>,
+    /// The mix whose delete was pressed once: a second press deletes it, as undo is lost when the app closes.
+    sure: Option<usize>,
     /// The lines of points drawn last frame, to tap and drag on.
     curves: Vec<Curve>,
     /// A point held by a finger: its line, its index, where it is now.
@@ -315,6 +317,7 @@ impl Default for Mixer {
             sheet: None,
             menu: None,
             row_menu: None,
+            sure: None,
             curves: Vec::new(),
             point: None,
             panel: false,
@@ -879,7 +882,12 @@ impl Prepare {
                 }
             }
             Mx::Delete => {
-                if let Some(i) = open {
+                if let Some(i) = open
+                    && x.sure.take() != Some(i)
+                {
+                    x.sure = Some(i);
+                    crate::log::note("Prepare mix delete asked once: a second press deletes it");
+                } else if let Some(i) = open {
                     x.mixes.delete(i);
                     x.open = None;
                     x.asked_for = None;
@@ -1078,6 +1086,7 @@ impl Prepare {
             Mx::CloseMenu => {
                 x.menu = None;
                 x.row_menu = None;
+                x.sure = None;
             }
             Mx::Curve(l, c) => {
                 if let Some(cv) = x.curve(l, c) {
@@ -1108,7 +1117,7 @@ impl Prepare {
                 }
             }
             Mx::RowDo(k, what) => {
-                x.row_menu = None;
+                let at_menu = x.row_menu.take();
                 let k = usize::from(k);
                 if k < x.mixes.mixes.len() {
                     match what {
@@ -1120,6 +1129,11 @@ impl Prepare {
                         1 => {
                             x.mixes.duplicate(k);
                             x.edited();
+                        }
+                        _ if x.sure.take() != Some(k) => {
+                            x.sure = Some(k);
+                            x.row_menu = at_menu;
+                            crate::log::note("Prepare mix delete asked once: a second press deletes it");
                         }
                         _ => {
                             let name = x.mixes.mixes[k].name.clone();
@@ -2228,7 +2242,9 @@ impl Prepare {
         f.chip(p, s, "RENAME", false, Mx::Rename);
         f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
         f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
-        f.chip(p, s, "DELETE MIX", false, Mx::Delete);
+        let delete =
+            if self.mix.sure.is_some() && self.mix.sure == self.mix.open { "SURE? DELETE" } else { "DELETE MIX" };
+        f.chip(p, s, delete, false, Mx::Delete);
         f.line();
         if !self.mix.flags.is_empty() {
             f.y += 8.0;
@@ -2295,7 +2311,8 @@ impl Prepare {
         }
         p.layer();
         hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::CloseMenu)));
-        let items = [("RENAME", 0u8), ("DUPLICATE", 1), ("DELETE", 2)];
+        let delete = if self.mix.sure == Some(k) { "SURE? DELETE" } else { "DELETE" };
+        let items = [("RENAME", 0u8), ("DUPLICATE", 1), (delete, 2)];
         let w = 200.0f32.min(r.w - 16.0);
         let h = items.len() as f32 * GOOD + 12.0;
         let x0 = at.0.clamp(r.x + 8.0, r.x + r.w - w - 8.0);
@@ -2486,8 +2503,12 @@ mod tests {
         let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
         prep.mix_press(&mut st, Mx::RowDo(a as u16, 1));
         assert_eq!(prep.mix.mixes.mixes.len(), 3, "Duplicate adds a copy");
+        prep.mix_hold(Mx::Open(0), (40.0, 200.0));
         prep.mix_press(&mut st, Mx::RowDo(0, 2));
-        assert_eq!(prep.mix.mixes.mixes.len(), 2, "Delete takes it away");
+        assert_eq!(prep.mix.mixes.mixes.len(), 3, "the first Delete only asks, as undo ends with the app");
+        assert!(prep.mix.row_menu.is_some(), "and the menu stays up to ask");
+        prep.mix_press(&mut st, Mx::RowDo(0, 2));
+        assert_eq!(prep.mix.mixes.mixes.len(), 2, "the second Delete takes it away");
         assert!(st.toast.is_some());
         prep.mix_press(&mut st, Mx::Undo);
         assert_eq!(prep.mix.mixes.mixes.len(), 3, "and undo brings it back");
