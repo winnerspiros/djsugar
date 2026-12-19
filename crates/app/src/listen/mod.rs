@@ -1623,6 +1623,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn no_tile_of_a_page_scrolled_up_lies_on_the_upright_players_fixed_top() {
+        let mut s = player();
+        s.listen.online.picks.1 = (0..14)
+            .map(|n| sugar_net::Hit {
+                id: format!("v{n}"),
+                title: format!("Song {n}"),
+                artist: "Its singer".to_owned(),
+                seconds: 180,
+                art: String::new(),
+            })
+            .collect();
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let (w, h) = (1080.0 / 2.36, 2316.0 / 2.36);
+        let mut seen = Vec::new();
+        for (tab, scroll, at) in
+            [(LISTEN_HOME, SCROLL_HOME), (LISTEN_SEARCH, SCROLL_SEARCH), (LISTEN_LISTS, SCROLL_LISTS)]
+                .into_iter()
+                .flat_map(|(t, n)| (0..60).map(move |k| (t, n, k as f32 * 7.5)))
+        {
+            s.listen_tab = tab;
+            s.listen.scroll[scroll].at = at;
+            p.begin(2.36);
+            crate::sugar::paint(&mut p, &mut s, w, h);
+            let words: Vec<[f32; 2]> = p.glyphs().iter().filter(|g| g.pos[1] < 150.0).map(|g| g.pos).collect();
+            for g in p.glyphs().iter().filter(|g| g.pos[1] < 150.0) {
+                let whole = g.pos[0].fract() == 0.0 && g.pos[1].fract() == 0.0;
+                assert!(
+                    whole && g.turn == [i16::MAX, 0],
+                    "scrolled {at}: a top word at {:?} turned {:?}",
+                    g.pos,
+                    g.turn
+                );
+            }
+            let on = |r: &[f32; 4]| {
+                words.iter().any(|q| q[0] >= r[0] && q[0] < r[0] + r[2] && q[1] >= r[1] && q[1] < r[1] + r[3])
+            };
+            seen.extend(p.panes().iter().filter(|g| on(&g.rect)).map(|g| (at, g.rect)));
+        }
+        assert!(seen.is_empty(), "glass of rows scrolled up lies on the top's words: {seen:?}");
+    }
+
     /// Draws the player's pages scrolled part way, upright and lying, as PPM pictures in /tmp/nav-pics.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]
