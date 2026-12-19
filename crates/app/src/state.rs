@@ -1303,6 +1303,8 @@ pub struct State {
     pub picker_tab: usize,
     /// A deck's tempo gliding back to the track's own: where it set off from, and when.
     glide: [Option<(f32, std::time::Instant)>; DECKS],
+    /// When the decks' auto gains last moved toward where they glide to.
+    gains_at: std::time::Instant,
     /// The take running from the microphone.
     pub take: Option<djsugar_engine::capture::Capture>,
     /// The sound open for cutting, and how many times its part has been played.
@@ -1710,6 +1712,7 @@ impl State {
             picker_scroll: 0.0,
             picker_tab: 0,
             glide: [None; DECKS],
+            gains_at: std::time::Instant::now(),
             picker_grid: Picker::default(),
             entries: library::samples()
                 .into_iter()
@@ -4556,9 +4559,16 @@ impl State {
         }
     }
 
-    /// Moves each deck's auto gain a small step toward where it is going, a couple of dB a second.
+    /// Moves each deck's auto gain toward where it is going by the time gone since it last moved, so the glide
+    /// lasts as long with the screen off or drawn slowly as at full pace.
     fn glide_gains(&mut self) {
-        let step = 10f32.powf(0.02 / 20.0);
+        let gone = self.gains_at.elapsed().min(GAIN_GLIDE_MOST);
+        self.gains_at = std::time::Instant::now();
+        self.glide_gains_by(gone);
+    }
+
+    fn glide_gains_by(&mut self, gone: std::time::Duration) {
+        let step = 10f32.powf(GAIN_GLIDE_DB * gone.as_secs_f32() / 20.0);
         for d in 0..self.decks.len() {
             let (now, to) = (self.decks[d].auto_gain, self.decks[d].auto_gain_to);
             if now != to {
@@ -7753,6 +7763,11 @@ fn level(frames: &[[f32; 2]], rate: u32) -> Option<djsugar_engine::loudness::Lou
     meter.finish()
 }
 
+/// How fast a playing song's auto gain glides to a level learnt late, in dB a second.
+const GAIN_GLIDE_DB: f32 = 2.0;
+/// The longest time one step of that glide answers for, so a tick after a long sleep moves the level 1 dB at most.
+const GAIN_GLIDE_MOST: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The loudness the music player brings every song to, in LUFS: fuller than a DJ's usual, for a phone and earbuds.
 const PLAYER_LUFS: f32 = -11.0;
 /// How far the music player lets a quiet song's loudest peaks go past full scale into the master limiter, in dB,
@@ -7782,6 +7797,22 @@ mod auto_gain_tests {
         // A quiet one with room is brought all the way.
         assert!((db(auto_gain(song(-20.0, 0.25), PLAYER_LUFS, true)) - 9.0).abs() < 0.01);
         assert_eq!(auto_gain(None, PLAYER_LUFS, true), 1.0);
+    }
+
+    #[test]
+    fn a_gain_learnt_late_glides_by_the_clock_whatever_the_pace_of_frames() {
+        let db = |g: f32| 20.0 * g.log10();
+        let glided = |ticks: u32, each_ms: u64| {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.decks[0].auto_gain_to = 2.0;
+            (0..ticks).for_each(|_| s.glide_gains_by(std::time::Duration::from_millis(each_ms)));
+            db(s.decks[0].auto_gain)
+        };
+        // One second at 120 frames a second and at 4 a second move the level the same 2 dB.
+        assert!((glided(120, 1000 / 120) - GAIN_GLIDE_DB * 0.96).abs() < 0.05, "{}", glided(120, 1000 / 120));
+        assert!((glided(4, 250) - GAIN_GLIDE_DB).abs() < 0.01, "{}", glided(4, 250));
+        // It stops where it was going.
+        assert!((glided(40, 250) - db(2.0)).abs() < 0.001);
     }
 }
 
