@@ -66,6 +66,103 @@ pub struct Meta {
     pub secs: f32,
 }
 
+/// Pictures for the owner's own songs that have none, or a tiny one, in their file or folder: looked for in the
+/// background by artist and title in the catalogues, under the one judge, a few at a time, kept on disk.
+pub mod own_cover {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    /// A picture in the owner's file at least this large on its shorter side is kept over any found.
+    pub const TINY: u32 = 200;
+    /// Lookups at once at most: the songs shown or played are few, and the net is shared with the sound.
+    const AT_ONCE: usize = 2;
+    static ASKED: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+
+    fn kept_as(path: &Path) -> Option<PathBuf> {
+        // FNV-1a: stable from one build to the next, as the kept names must be.
+        let key = path
+            .to_string_lossy()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        djsugar_engine::cache::cache_dir().map(|d| d.join("covers").join(format!("{key:016x}")))
+    }
+
+    /// The picture found before for the song at `path`, if one was.
+    pub fn kept(path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(kept_as(path)?.with_extension("jpg")).ok()
+    }
+
+    /// Looks for a picture for the song at `path` in the background, once ever.
+    pub fn look_for(path: &Path, artist: &str, title: &str, seconds: u32) {
+        let Some(at) = kept_as(path) else { return };
+        if at.with_extension("jpg").is_file() || at.with_extension("none").is_file() || title.trim().is_empty() {
+            return;
+        }
+        {
+            let mut asked = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let asked = asked.get_or_insert_with(HashSet::new);
+            if asked.len() >= AT_ONCE || !asked.insert(path.to_path_buf()) {
+                return;
+            }
+        }
+        let track = sugar_net::Hit { title: title.into(), artist: artist.into(), seconds, ..Default::default() };
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let began = std::time::Instant::now();
+            let said = match find(&track) {
+                Ok((bytes, url)) => {
+                    let _ = std::fs::create_dir_all(at.parent().unwrap_or(&at));
+                    let _ = std::fs::write(at.with_extension("jpg"), &bytes);
+                    let size = crate::hub::image_size(&bytes).map_or("?".to_owned(), |(w, h)| format!("{w}x{h}"));
+                    format!(
+                        "picture for own song \"{}\": {size} from {url} in {} ms",
+                        track.title,
+                        began.elapsed().as_millis()
+                    )
+                }
+                Err(why) => {
+                    if !why.starts_with("asking failed") {
+                        let _ = std::fs::create_dir_all(at.parent().unwrap_or(&at));
+                        let _ = std::fs::write(at.with_extension("none"), why.as_bytes());
+                    }
+                    format!("no picture for own song \"{}\": {why}, {} ms", track.title, began.elapsed().as_millis())
+                }
+            };
+            crate::log::note(&said);
+            if let Some(asked) = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+                asked.remove(&path);
+            }
+        });
+    }
+
+    fn find(track: &sugar_net::Hit) -> Result<(Vec<u8>, String), String> {
+        use sugar_net::catalog::{Which, larger, search};
+        let words = format!("{} {}", track.artist, crate::pick::core(&track.title));
+        let mut failed = None;
+        for which in [Which::Deezer, Which::Apple] {
+            let hits = match search(which, words.trim(), None) {
+                Ok(p) => p.hits,
+                Err(e) => {
+                    failed = Some(format!("asking failed: {e}"));
+                    continue;
+                }
+            };
+            let mut judged: Vec<(i32, &sugar_net::Hit)> =
+                hits.iter().filter_map(|h| Some((crate::pick::judge(h, track).ok()?, h))).collect();
+            judged.sort_by_key(|(sure, _)| std::cmp::Reverse(*sure));
+            for (_, h) in judged.into_iter().filter(|(_, h)| !h.art.is_empty()).take(2) {
+                let url = larger(&h.art);
+                if let Ok(bytes) = sugar_net::http::picture(&url).or_else(|_| sugar_net::http::picture(&h.art))
+                    && crate::hub::worth(&bytes) >= TINY
+                {
+                    return Ok((bytes, url));
+                }
+            }
+        }
+        Err(failed.unwrap_or_else(|| "no catalogue has the song for sure".to_owned()))
+    }
+}
+
 /// What the library measured of each file, kept between runs (`library-meta.txt` in the cache), so a launch does
 /// not decode and measure every track again: one line per file, `bytes mtime bpm key secs path`.
 pub mod meta_cache {

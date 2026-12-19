@@ -343,8 +343,8 @@ impl Clients {
     }
 
     /// The same track from any other source that keeps its own sound. Every source is asked at once by artist
-    /// and title; the finds that run as long come first, then those bearing the name, nearest source first.
-    /// Each is downloaded in turn until one whose sound runs as long as the track is had.
+    /// and title and every find goes through the one judge, `pick::judge`; the surest right finds are
+    /// downloaded in turn, nearer source first on a tie, until one whose file runs as long is had.
     fn elsewhere(
         self: &Arc<Self>,
         tried: Service,
@@ -352,20 +352,7 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Option<PathBuf> {
-        const OWN: [Service; 11] = [
-            Service::YouTube,
-            Service::Instagram,
-            Service::SoundCloud,
-            Service::Audiomack,
-            Service::Vk,
-            Service::Audius,
-            Service::Bandcamp,
-            Service::HearThis,
-            Service::Mixcloud,
-            Service::Panik,
-            Service::Archive,
-        ];
-        let words = format!("{} {}", hit.artist, hit.title);
+        let words = format!("{} {}", hit.artist, crate::pick::core(&hit.title));
         let words = words.trim();
         let began = std::time::Instant::now();
         let (tx, rx) = channel();
@@ -373,53 +360,81 @@ impl Clients {
         for &sv in &asked {
             let (me, tx, words) = (self.clone(), tx.clone(), words.to_owned());
             std::thread::spawn(move || {
-                let _ = tx.send((sv, me.search(sv, &words, None, false).map(|p| p.hits).unwrap_or_default()));
+                let at = std::time::Instant::now();
+                let found = me.search(sv, &words, None, false).map(|p| p.hits);
+                let _ = tx.send((sv, found, at.elapsed().as_millis()));
             });
         }
         drop(tx);
-        // Every source is heard out only while none has the track: once one has, the slower ones are given
-        // a moment more, as a nearer source's find comes first, and then are let go.
-        let mut pages: Vec<(Service, Vec<Hit>)> = Vec::new();
+        // Every source is heard out while none has a right find; once one has, the rest get a short while more,
+        // so the surest find wins rather than the first.
+        let mut said: Vec<String> = Vec::new();
+        let mut right_finds: Vec<(i32, usize, Service, Hit)> = Vec::new();
+        let mut heard: Vec<Service> = Vec::new();
         let mut found_at: Option<std::time::Instant> = None;
-        while pages.len() < asked.len() {
+        while heard.len() < asked.len() {
             let wait = found_at.map_or(ELSEWHERE_ALL, |at| ELSEWHERE_MORE.saturating_sub(at.elapsed()));
-            let Ok((sv, hits)) = rx.recv_timeout(wait) else { break };
-            if found_at.is_none() && crate::spotify::closest(&hits, hit).is_some() {
-                found_at = Some(std::time::Instant::now());
-            }
-            pages.push((sv, hits));
+            let Ok((sv, found, ms)) = rx.recv_timeout(wait) else { break };
+            heard.push(sv);
+            let rank = OWN.iter().position(|&o| o == sv).unwrap_or(OWN.len());
+            said.push(match found {
+                Err(why) => {
+                    signed_out_note(sv, &why);
+                    format!("{} refused ({why}) {ms} ms", sv.name())
+                }
+                Ok(hits) => {
+                    let mut refused = None;
+                    let before = right_finds.len();
+                    for h in hits {
+                        match crate::pick::judge(&h, hit) {
+                            Ok(sure) => right_finds.push((sure, rank, sv, h)),
+                            Err(why) => {
+                                refused.get_or_insert(why);
+                            }
+                        }
+                    }
+                    let fit = right_finds.len() - before;
+                    if fit > 0 && found_at.is_none() {
+                        found_at = Some(std::time::Instant::now());
+                    }
+                    match (fit, refused) {
+                        (0, None) => format!("{} nothing {ms} ms", sv.name()),
+                        (0, Some(why)) => format!("{} none right, first refused as {why} {ms} ms", sv.name()),
+                        (n, _) => format!("{} {n} right {ms} ms", sv.name()),
+                    }
+                }
+            });
         }
-        pages.sort_by_key(|(sv, _)| asked.iter().position(|a| a == sv));
+        let gone: Vec<&str> = asked.iter().filter(|sv| !heard.contains(sv)).map(|sv| sv.name()).collect();
         crate::log::note(&format!(
-            "{} of {} other sources answered for \"{words}\" in {} ms{}",
-            pages.len(),
-            asked.len(),
+            "other sources for \"{words}\" in {} ms: {}{}",
             began.elapsed().as_millis(),
-            if pages.len() < asked.len() { ", the rest let go as one had the track" } else { "" }
+            said.join("; "),
+            if gone.is_empty() { String::new() } else { format!("; not waited for: {}", gone.join(", ")) }
         ));
-        let picked = |pick: for<'a> fn(&'a [Hit], &Hit) -> Option<&'a Hit>| {
-            pages.iter().filter_map(|(sv, hits)| Some((*sv, pick(hits, hit)?))).collect::<Vec<_>>()
-        };
-        let mut seen = std::collections::HashSet::new();
-        for (sv, found) in [picked(crate::spotify::closest), picked(crate::spotify::nearest)].concat() {
-            if !seen.insert((sv as usize, &found.id)) {
-                continue;
-            }
+        right_finds.sort_by_key(|(sure, rank, _, _)| (std::cmp::Reverse(*sure), *rank));
+        for (_, _, sv, found) in right_finds.iter().take(ELSEWHERE_TRIES) {
             let at = std::time::Instant::now();
-            match self.fetch_from(sv, found, dir, progress) {
-                Ok(file) if right(&file, hit) => {
+            match self.fetch_from(*sv, found, dir, progress) {
+                Ok(file) if right_file(&file, found, hit) => {
                     let ms = at.elapsed().as_millis();
-                    crate::log::note(&format!("got \"{words}\" from {} instead, its file in {ms} ms", sv.name()));
+                    crate::log::note(&format!(
+                        "got \"{words}\" from {} instead as \"{}\" by {}, its file in {ms} ms",
+                        sv.name(),
+                        found.title,
+                        found.artist
+                    ));
                     return Some(file);
                 }
                 Ok(file) => {
-                    crate::log::note(&format!("{} {}: runs another length, not taken", sv.name(), found.id));
-                    forget(&file, sv, found, dir);
+                    crate::log::note(&format!("{} {}: its file runs another length, not taken", sv.name(), found.id));
+                    forget(&file, *sv, found, dir);
                 }
                 Err(sugar_net::Error::Stopped) => return None,
                 Err(e) => crate::log::note(&format!("{} {}: {e}", sv.name(), found.id)),
             }
         }
+        crate::log::note(&format!("no other source has \"{words}\" for sure: none is played in its place"));
         None
     }
 
@@ -446,7 +461,16 @@ impl Clients {
             Service::Vk | Service::Instagram | Service::AmazonMusic | Service::Audiomack => {
                 let own = match sv {
                     Service::Vk if sugar_net::vk::own_id(id) => self.vk.fetch(id, dir, progress).ok(),
-                    Service::Instagram => self.instagram.fetch(id, dir, progress).ok(),
+                    Service::Instagram => self
+                        .instagram
+                        .fetch(id, dir, progress)
+                        .inspect_err(|e| {
+                            signed_out_note(sv, e);
+                            crate::log::note(&format!(
+                                "INSTAGRAM {id}: its own sound not had ({e}); its match instead"
+                            ));
+                        })
+                        .ok(),
                     Service::Audiomack => self.audiomack.fetch(id, dir, progress).ok(),
                     _ => None,
                 };
@@ -1603,29 +1627,41 @@ impl Hub {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
                 std::thread::spawn(move || {
-                    // The largest picture there is: YouTube's large ones, then the song's own asked for large, then
-                    // as it was. Small or none, Deezer and Apple are asked for the record's cover.
-                    let mut tried = if youtube { large.to_vec() } else { Vec::new() };
-                    tried.extend([sugar_net::catalog::larger(&art), art]);
-                    let side = |b: &[u8]| image_side(b);
-                    let mut best: Option<Vec<u8>> = None;
-                    let take = |urls: &[String], best: &mut Option<Vec<u8>>| {
+                    // The song's own picture asked for large, then the record's square cover from Deezer and Apple
+                    // by the judged name, and only then YouTube's frames: a 16:9 frame is often the cover shown
+                    // small inside a blurred copy of itself, so a square one is worth more than any frame.
+                    let at = std::time::Instant::now();
+                    let mut best: Option<(u32, Vec<u8>, String)> = None;
+                    let take = |urls: &[String], best: &mut Option<(u32, Vec<u8>, String)>| {
                         for u in urls.iter().filter(|u| !u.is_empty()) {
-                            if best.as_deref().is_some_and(|b| side(b) >= GOOD) {
+                            if best.as_ref().is_some_and(|b| b.0 >= GOOD) {
                                 return;
                             }
-                            if let Ok(b) = sugar_net::http::picture(u)
-                                && side(&b) > best.as_deref().map_or(0, side)
-                            {
-                                *best = Some(b);
+                            match sugar_net::http::picture(u) {
+                                Ok(b) if worth(&b) > best.as_ref().map_or(0, |b| b.0) => {
+                                    *best = Some((worth(&b), b, u.clone()));
+                                }
+                                Ok(_) => {}
+                                Err(e) => crate::log::note(&format!("picture for \"{title}\" not had from {u}: {e}")),
                             }
                         }
                     };
-                    take(&tried, &mut best);
-                    if best.as_deref().is_none_or(|b| side(b) < GOOD) {
+                    take(&[sugar_net::catalog::larger(&art), art], &mut best);
+                    if best.as_ref().is_none_or(|b| b.0 < GOOD) {
                         take(&sugar_net::catalog::covers(&artist, &title), &mut best);
                     }
-                    best
+                    if youtube {
+                        take(&large, &mut best);
+                    }
+                    match &best {
+                        Some((_, b, u)) => crate::log::note(&format!(
+                            "picture for \"{title}\": {} from {u} in {} ms",
+                            image_size(b).map_or("of unknown size".to_owned(), |(w, h)| format!("{w}x{h}")),
+                            at.elapsed().as_millis()
+                        )),
+                        None => crate::log::note(&format!("no picture found for \"{title}\"")),
+                    }
+                    best.map(|b| b.1)
                 })
             });
             let marked = (youtube && crate::skips::enabled()).then(|| {
@@ -1894,7 +1930,23 @@ const GOOD: u32 = 600;
 /// How long the other sources are heard out for a track none of its own had, and once one has it, how long
 /// the slower ones are waited for.
 const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
-const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(400);
+const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Right finds downloaded at most before the track is given up on.
+const ELSEWHERE_TRIES: usize = 4;
+/// The sources that keep their own sound, nearest first: a tie in how sure a find is goes to the nearer.
+const OWN: [Service; 11] = [
+    Service::YouTube,
+    Service::Instagram,
+    Service::SoundCloud,
+    Service::Audiomack,
+    Service::Vk,
+    Service::Audius,
+    Service::Bandcamp,
+    Service::HearThis,
+    Service::Mixcloud,
+    Service::Panik,
+    Service::Archive,
+];
 /// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.
@@ -1937,8 +1989,38 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
 }
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
-fn image_side(bytes: &[u8]) -> u32 {
-    djsugar_engine::cover::side(bytes).unwrap_or(0)
+/// The width and height of a JPEG or PNG from its header alone; others by their shorter side, taken as square.
+pub(crate) fn image_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be = |at: usize, n: usize| b.get(at..at + n).map(|s| s.iter().fold(0u32, |v, &x| v << 8 | u32::from(x)));
+    if b.starts_with(b"\x89PNG") {
+        return Some((be(16, 4)?, be(20, 4)?));
+    }
+    if b.starts_with(&[0xff, 0xd8]) {
+        let mut at = 2;
+        while at + 9 < b.len() {
+            if b[at] != 0xff {
+                return None;
+            }
+            let kind = b[at + 1];
+            // Start-of-frame markers, except those that are not frames: DHT, JPG and DAC.
+            if (0xc0..=0xcf).contains(&kind) && !matches!(kind, 0xc4 | 0xc8 | 0xcc) {
+                return Some((be(at + 7, 2)?, be(at + 5, 2)?));
+            }
+            at += 2 + be(at + 2, 2)? as usize;
+        }
+        return None;
+    }
+    djsugar_engine::cover::side(b).map(|s| (s, s))
+}
+
+/// What a picture is worth as a cover: its shorter side when it is about square, a third of that when it is
+/// a wide video frame, whose middle square is often the cover inside a blurred copy of itself.
+pub(crate) fn worth(b: &[u8]) -> u32 {
+    match image_size(b) {
+        Some((w, h)) if w.max(h) * 100 <= w.min(h) * 115 => w.min(h),
+        Some((w, h)) => w.min(h) / 3,
+        None => 0,
+    }
 }
 
 /// Spotify's sign-in page. On a phone it is shown over the app, which reads the way back to the app from it:
@@ -1960,6 +2042,29 @@ fn spotify_page(url: &str, answer: &std::path::Path) {
 #[cfg(not(target_os = "android"))]
 fn spotify_page(url: &str, _: &std::path::Path) {
     crate::open::open(url);
+}
+
+/// Whether a file a fallback source gave runs as long as the track. Where the file's length cannot be read
+/// from its headers, the length the source gave must fit instead; with neither known it is refused.
+fn right_file(file: &std::path::Path, found: &Hit, hit: &Hit) -> bool {
+    if hit.seconds == 0 {
+        return true;
+    }
+    match sugar_decode::seconds(file) {
+        Some(s) => (s - f64::from(hit.seconds)).abs() <= f64::from(crate::pick::SAME_LENGTH),
+        None => found.seconds > 0 && found.seconds.abs_diff(hit.seconds) <= crate::pick::SAME_LENGTH,
+    }
+}
+
+/// Says once a launch that a source wants the owner signed in, as it then answers nothing while asked.
+fn signed_out_note(sv: Service, why: &sugar_net::Error) {
+    static SAID: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let sign_in = matches!(why, sugar_net::Error::Refused(w) if w.to_lowercase().contains("sign in"));
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sign_in && *said & (1 << sv as u64) == 0 {
+        *said |= 1 << sv as u64;
+        crate::log::note(&format!("{} is not signed in, so it is asked for no song until it is", sv.name()));
+    }
 }
 
 /// Whether a downloaded sound is the track: it runs as long, to the few seconds, as the track should. Taken
@@ -2025,5 +2130,27 @@ mod tests {
         assert_eq!(kept.len(), RECENT);
         assert_eq!(kept[0], "new");
         assert!(!kept.contains(&(RECENT - 1).to_string()));
+    }
+
+    #[test]
+    fn a_square_cover_is_worth_more_than_a_wide_frame_of_it() {
+        let png = |w: u32, h: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            b.extend(w.to_be_bytes());
+            b.extend(h.to_be_bytes());
+            b
+        };
+        let jpeg = |w: u16, h: u16| {
+            let mut b = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8];
+            b.extend(h.to_be_bytes());
+            b.extend(w.to_be_bytes());
+            b.extend([3, 0, 0, 0, 0]);
+            b
+        };
+        assert_eq!(super::image_size(&jpeg(1280, 720)), Some((1280, 720)));
+        assert_eq!(super::image_size(&png(600, 600)), Some((600, 600)));
+        assert!(super::worth(&png(500, 500)) > super::worth(&jpeg(1280, 720)), "a cover beats a 16:9 frame");
+        assert!(super::worth(&jpeg(1000, 1000)) > super::worth(&png(600, 600)), "the larger square wins");
+        assert!(super::worth(&jpeg(320, 180)) < super::worth(&png(300, 300)));
     }
 }

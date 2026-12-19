@@ -1034,8 +1034,18 @@ impl Art {
 }
 
 /// The album art of the file at `path`: for lists, and as large as it comes up to the player's full size.
-fn art(path: &std::path::Path) -> (Option<Art>, Option<Art>) {
-    let Some(c) = djsugar_engine::cover::find_sized(path, "", sugar_ui::BIG as u32) else { return (None, None) };
+fn art(path: &std::path::Path, artist: &str, title: &str, seconds: u32) -> (Option<Art>, Option<Art>) {
+    use crate::library::own_cover;
+    let own = djsugar_engine::cover::find_sized(path, "", sugar_ui::BIG as u32);
+    let found = || own_cover::kept(path).and_then(|b| djsugar_engine::cover::decode(&b, sugar_ui::BIG as u32));
+    let c = match own {
+        Some(c) if c.width.min(c.height) >= own_cover::TINY => Some(c),
+        own => found().or_else(|| {
+            own_cover::look_for(path, artist, title, seconds);
+            own
+        }),
+    };
+    let Some(c) = c else { return (None, None) };
     let name = path.to_string_lossy();
     let big = Art::square(&format!("{name}#big"), &c, sugar_ui::BIG).filter(|a| a.side > sugar_ui::CELL);
     (Art::square(&name, &c, sugar_ui::CELL), big)
@@ -8487,7 +8497,9 @@ fn analyse(
         (None, _) => sugar_analysis::key(t.rate, &t.frames),
     };
     let (art, big) = match &entry.source {
-        Source::File(p) if !detail.is_empty() => art(p),
+        Source::File(p) if !detail.is_empty() => {
+            art(p, &entry.artist, &entry.title, (t.frames.len() / t.rate.max(1) as usize) as u32)
+        }
         _ => (None, None),
     };
     let secs = was.map_or(t.frames.len(), |k| k.frames) as f64 / f64::from(t.rate.max(1));

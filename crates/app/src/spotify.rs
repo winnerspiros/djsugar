@@ -118,9 +118,6 @@ fn a_cut(h: &Hit, title: &str) -> bool {
     marked(h, title, &CUTS)
 }
 
-/// A song shorter than this, with nothing to tell how long it should run, is taken for a cut of one.
-const SHORTEST: u32 = 60;
-
 /// Whether a name is written in letters other than Latin ones.
 fn foreign(name: &str) -> bool {
     name.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
@@ -141,21 +138,6 @@ pub(crate) fn closest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
         found.iter().filter(fits).filter(|h| !another_take(h, &track.title))
     };
     same().find(|h| named(h, &track.title)).or_else(|| same().next())
-}
-
-/// The hit to take when none runs as long as the track: of those with its name the nearest in length. None when
-/// none has its name, or all are other takes or cuts of it.
-pub(crate) fn nearest<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
-    // One much shorter than the track is a cut of it, shown ahead of the song: never the song. With no length
-    // to go by, one under a minute is.
-    let whole = |h: &&Hit| match (track.seconds, h.seconds) {
-        (_, 0) => true,
-        (0, theirs) => theirs >= SHORTEST,
-        (ours, theirs) => theirs * 3 >= ours * 2,
-    };
-    let own = found.iter().filter(|h| named(h, &track.title) && !another_take(h, &track.title));
-    let own = own.filter(|h| crate::pick::made(h, track)).filter(whole);
-    own.min_by_key(|h| if track.seconds > 0 { h.seconds.abs_diff(track.seconds) } else { 0 })
 }
 
 static ACCOUNT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -311,13 +293,7 @@ mod tests {
         assert!(closest(&found, &track(0)).is_none());
         let greek = [hit("greek", "Λευκό", 201)];
         assert_eq!(id(closest(&greek, &track(200))).as_deref(), Some("greek"), "other letters: its length tells");
-        assert_eq!(id(nearest(&found, &track(90))).as_deref(), Some("audio"), "by its name, the nearest in length");
-        assert_eq!(id(nearest(&found, &track(0))).as_deref(), Some("audio"));
-        assert!(nearest(&found[..1], &track(90)).is_none(), "another song is never taken");
-        assert!(nearest(&found[1..2], &track(90)).is_none(), "another's remix is not the song");
         assert!(closest(&found[1..2], &track(201)).is_none());
-        assert!(nearest(&[], &track(200)).is_none());
-        assert!(nearest(&found[2..3], &track(400)).is_none(), "half as long, it is a cut of the song");
     }
 
     #[test]
@@ -332,7 +308,7 @@ mod tests {
         ];
         for seconds in [126, 0] {
             let track = hit("", "KAKO DUO", seconds);
-            assert!(closest(&found, &track).is_none() && nearest(&found, &track).is_none(), "{seconds}");
+            assert!(closest(&found, &track).is_none(), "{seconds}");
         }
         // The song itself, once it is there, is taken; so is one named for what it is.
         let whole = [hit("d", "Ivan Greko & Light - KAKO DUO (Official Audio)", 127)];
@@ -340,7 +316,5 @@ mod tests {
         let live = [hit("e", "Believe (Live at the Lyceum)", 240), hit("f", "Alive and Delivered", 200)];
         assert_eq!(closest(&live, &hit("", "Believe (Live at the Lyceum)", 240)).map(|h| &*h.id), Some("e"));
         assert!(!another_take(&live[1], "Alive and Delivered"));
-        // With no length to go by, a piece under a minute is not taken either.
-        assert!(nearest(&[hit("g", "Kako Duo", 31)], &hit("", "KAKO DUO", 0)).is_none());
     }
 }
