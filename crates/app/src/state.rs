@@ -485,6 +485,8 @@ pub enum Target {
     HistoryClear,
     /// A song lined up on the player's station, by place.
     ListenStation(u16),
+    /// A song of the opened list the player goes on down, by how far after its place it comes: to play it now.
+    ListenLined(u16),
     /// A song asked for next by a swipe, by place in the queue.
     ListenQueued(u16),
     /// A line of the menu held open over a song (see [`crate::listen::SongMenu`]), and anywhere off it.
@@ -7634,6 +7636,7 @@ impl State {
                 self.listen.station_from = None;
             }
             Some(Target::ListenStation(n)) if !d.moved => self.listen_station(usize::from(n)),
+            Some(Target::ListenLined(n)) if !d.moved => self.listen_line_jump(usize::from(n)),
             Some(Target::ListenQueued(n)) if !d.moved && usize::from(n) < self.listen.up_next.len() => {
                 let up = self.listen.up_next.remove(usize::from(n));
                 self.listen_up(up, None);
@@ -8187,7 +8190,9 @@ impl State {
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
             Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
                 if self.listen.queue && self.listen.held.is_none() && self.listen_row_swipe(t, (x, y)) => {}
-            Target::ListenQueued(_) => self.listen.scroll[crate::listen::SCROLL_QUEUE].drag(delta.1),
+            Target::ListenQueued(_) | Target::ListenLined(_) => {
+                self.listen.scroll[crate::listen::SCROLL_QUEUE].drag(delta.1)
+            }
             Target::ListenQueueGrip => {
                 self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
                 self.listen.queue_way = self.listen.queue_way * 0.6 + delta.1 * 0.4;
@@ -9134,6 +9139,34 @@ impl State {
         self.listen_online(crate::listen::browse::PAGE, n);
     }
 
+    /// The song `m` places after the opened list's place, as the queue shows it.
+    pub fn listen_lined(&self, m: usize) -> Option<&sugar_net::Hit> {
+        let line = self.listen.online.line.as_ref()?;
+        let (rows, _) = self.listen.online.list_rows(&line.key)?;
+        line.row(line.at + m, rows.len()).and_then(|r| rows.get(r))
+    }
+
+    /// How many of the opened list's songs to come the queue shows, at most `limit`.
+    pub fn listen_lined_count(&self, limit: usize) -> usize {
+        let Some(line) = &self.listen.online.line else { return 0 };
+        let len = self.listen.online.list_rows(&line.key).map_or(0, |r| r.0.len());
+        len.saturating_sub(line.at).min(limit)
+    }
+
+    /// Plays the opened list's song `m` places after its place now, and goes on from there.
+    fn listen_line_jump(&mut self, m: usize) {
+        let Some(hit) = self.listen_lined(m).cloned() else { return };
+        let Some(line) = &mut self.listen.online.line else { return };
+        line.at += m + 1;
+        let sv = line.service;
+        crate::log::note(&format!("the player skips {m} songs of the list to \"{}\"", hit.title));
+        self.listen_settle();
+        let d = self.listen_deck();
+        self.mix_held[d] = None;
+        self.hub.fetch_hit(&hit, sv, d);
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
+    }
+
     /// The next song of the opened list the player goes on down, read from the list's rows where they are kept;
     /// none while more rows are still coming, and the line ends when the list is gone or over without repeat.
     fn listen_line_next(&mut self) -> Option<(sugar_net::Hit, crate::hub::Service)> {
@@ -9908,7 +9941,7 @@ impl State {
         use crate::listen::QueueRow;
         let mut rows: Vec<_> = (0..self.listen.up_next.len()).map(QueueRow::Up).collect();
         rows.extend(self.listen_upcoming(40).into_iter().skip(1).map(QueueRow::List));
-        if self.listen.radio {
+        if self.listen.radio && self.listen.online.line.is_none() {
             let shown = self.listen.station.len().min(crate::listen::now::STATION_SHOWN);
             rows.extend((0..shown).map(QueueRow::Station));
         }
@@ -13639,12 +13672,20 @@ mod tests {
     fn pictures_of_an_opened_list() {
         let dir = std::path::Path::new("/tmp/line2");
         std::fs::create_dir_all(dir).unwrap();
-        for (name, (w, h, scale)) in [("phone-upright", (1080.0, 2316.0, 2.6)), ("laptop", (1920.0, 1080.0, 1.0))] {
+        let sizes = [("phone-upright", (1080.0, 2316.0, 2.6)), ("laptop", (1920.0, 1080.0, 1.0))];
+        for ((name, (w, h, scale)), queue) in sizes.into_iter().flat_map(|z| [(z, false), (z, true)]) {
             let mut s = opened_list(30);
             s.view = View::Lib;
+            if queue {
+                s.listen.up_next = vec![crate::listen::Up::Track("sample:0".into())];
+                s.listen_online(crate::listen::browse::PAGE, 3);
+                (s.listen.open, s.listen.queue) = (true, true);
+            }
+            let name = if queue { format!("{name}-queue") } else { name.to_owned() };
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
             let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
-            for _ in 0..3 {
+            for _ in 0..90 {
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(queue) * 12));
                 s.tick();
                 p.begin(scale);
                 crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
@@ -13661,5 +13702,17 @@ mod tests {
                 std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
             });
         }
+    }
+
+    #[test]
+    fn the_queue_shows_the_next_forty_of_the_list_after_the_songs_queued_by_hand() {
+        let mut s = opened_list(100);
+        s.listen.up_next = vec![crate::listen::Up::Track("sample:0".into())];
+        s.listen_online(crate::listen::browse::PAGE, 10);
+        assert_eq!(s.listen_lined_count(40), 40);
+        assert_eq!(s.listen_lined(0).map(|h| h.id.as_str()), Some("11"));
+        assert_eq!(s.listen_movable().len(), 1, "only the songs queued by hand move; the list's rows are shown");
+        s.listen_line_jump(4);
+        assert_eq!(line_ids(&mut s, 1), ["16"], "a tap on a list row in the queue goes on from there");
     }
 }
