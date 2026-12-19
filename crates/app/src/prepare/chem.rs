@@ -176,7 +176,7 @@ pub fn key_move(a: Option<Key>, b: Option<Key>) -> (&'static str, f32) {
 }
 
 /// The smallest shift of `b` (up to two semitones) that makes a match of at least 0.85; 0 when none.
-fn fix(a: Option<Key>, b: Option<Key>) -> i32 {
+pub(crate) fn fix(a: Option<Key>, b: Option<Key>) -> i32 {
     let (Some(_), Some(bk)) = (a, b) else { return 0 };
     [1, -1, 2, -2].into_iter().find(|&s| key_move(a, Some(bk.transpose(s))).1 >= 0.85).unwrap_or(0)
 }

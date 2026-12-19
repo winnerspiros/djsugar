@@ -3,6 +3,7 @@
 
 pub mod chem;
 pub mod map;
+pub mod mix;
 pub mod set;
 
 pub use chem::{Chem, Curve, Join, Style, Traits};

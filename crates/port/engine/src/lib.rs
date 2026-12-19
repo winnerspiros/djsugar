@@ -38,6 +38,8 @@ pub mod hint;
 pub mod import;
 pub mod inputs;
 pub mod round_trip;
+/// The time stretch, for offline renders outside the engine.
+pub use djsugar_stretch as stretch;
 /// Timecode vinyl and CD (DVS), for the settings that pick a record.
 pub use djsugar_timecode as timecode;
 pub mod key;
@@ -116,7 +118,7 @@ pub use output::{
     set_phone_effects, set_route_delay, AudioSetup, InputRole, InputRoute, OutputDevice, Role, Route, BUFFER_SIZES,
     MAX_ROUTE_DELAY, SAMPLE_RATES,
 };
-pub use recorder::{RecordFormat, RecordSettings, Recorder};
+pub use recorder::{FlacFile, RecordFormat, RecordSettings, Recorder};
 pub use round_trip::listen_seconds as round_trip_listen;
 pub use synth::sample_library;
 pub use track::{
