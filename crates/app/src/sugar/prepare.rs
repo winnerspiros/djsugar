@@ -134,6 +134,9 @@ pub struct Prepare {
     /// The library's mapped songs, offered to the set functions.
     pool: Vec<Pick>,
     pool_at: (usize, usize, usize),
+    /// Each pooled song's place in the pool, by its file: what the head counts and each row asks.
+    pooled: HashMap<String, usize>,
+    pool_tries: u8,
     /// The library rows the search lets through.
     rows: Vec<usize>,
     rows_at: (String, usize),
@@ -276,7 +279,6 @@ impl Prepare {
         let progress = map::progress();
         let at = (progress.0, progress.1, s.entries.len());
         if at != self.pool_at {
-            self.pool_at = at;
             self.pool = s
                 .entries
                 .iter()
@@ -287,6 +289,12 @@ impl Prepare {
                     Some(Pick { song, traits, seconds: m.duration, map: Some(m) })
                 })
                 .collect();
+            self.pooled = self.pool.iter().enumerate().map(|(k, x)| (x.song.path.clone(), k)).collect();
+            // A map counted done may land a moment later: look again next frame until the pool has them all.
+            // Bounded, as a map may be counted for a file the library no longer lists.
+            let short = self.pool.len() < progress.0.min(s.entries.len());
+            self.pool_tries = if short { self.pool_tries + 1 } else { 0 };
+            self.pool_at = if short && self.pool_tries < 30 { (usize::MAX, 0, 0) } else { at };
             self.minis.clear();
             self.rev += 1;
         }
@@ -878,7 +886,8 @@ impl Prepare {
             theme::centred(p, b, Style { colour: if on { rgb(0x151329) } else { DIM }, ..LABEL }, name);
             hit(s, b, Target::Prepare(Prep::Section(n as u8)));
         }
-        let (done, wanted) = (self.pool_at.0, self.pool_at.1);
+        // The same source as each row's "not mapped yet": the songs in the pool.
+        let (done, wanted) = (self.pool.len(), map::progress().1.max(self.pool.len()));
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
         let wx = x + tw * SECTIONS.len() as f32 + 14.0;
         let room = r.x + r.w - wx - 12.0;
@@ -939,7 +948,8 @@ impl Prepare {
             p.text_in(tx, b.y + b.h * 0.5 + 12.0, text_w, SOFT, &artist);
             let m = self.mini(&path);
             let mr = Rect::new(b.x + b.w - mini_w - 8.0, b.y + 8.0, mini_w, b.h - 16.0);
-            match (&m, map::get(std::path::Path::new(&path))) {
+            let full = self.pooled.get(&path).and_then(|&k| self.pool[k].map.clone());
+            match (&m, full) {
                 (Some(mini), Some(full)) => {
                     miniature(p, mini, mr);
                     if facts_w > 0.0 {
