@@ -1920,6 +1920,40 @@ mod tests {
         }
     }
 
+    /// A frame that needs more letters than the atlas holds grows it on the GPU too: a word drawn after all of them
+    /// comes out as it does alone.
+    #[test]
+    fn letters_past_a_full_atlas_are_drawn_through_the_grown_texture() {
+        let (w, h) = (800u32, 600u32);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+        let style = |px: f32| crate::Style { px, weight: crate::Weight::Regular, colour: 0xffff_ffff };
+        let line = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let word = |p: &mut Painter| {
+            p.text(10.0, 520.0, style(90.0), "Rg@");
+        };
+        let mut alone = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        alone.frame(1.0, word);
+        r.render(&mut alone, 0);
+        let want = pixels(&r);
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.frame(1.0, |p| {
+            for n in 0..400 {
+                let px = 20.0 + n as f32 * 0.25;
+                for (i, c) in line.chars().enumerate() {
+                    p.text((i % 8) as f32 * 100.0, 120.0, style(px), &c.to_string());
+                }
+            }
+            word(p);
+        });
+        assert!(p.fonts.height > crate::text::ATLAS, "the frame grew the atlas");
+        r.render(&mut p, 0);
+        let got = pixels(&r);
+        let rows = |px: &[u8]| px[(400 * w * 4) as usize..].to_vec();
+        assert!(rows(&want).iter().any(|&b| b > 0), "the word has ink");
+        assert!(rows(&got) == rows(&want), "the word drawn after a full atlas is as it is alone");
+    }
+
     /// An HDR frame's black bars are see-through as an SDR frame's are, in either layer.
     #[test]
     fn an_hdr_videos_black_bars_show_the_ground_behind() {
