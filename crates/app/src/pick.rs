@@ -304,57 +304,6 @@ pub(crate) fn ranked<'a>(songs: &'a [Hit], videos: &'a [Hit], track: &Hit) -> Ve
     out
 }
 
-/// The least score a find needs to be tried as the track's music video.
-const SEEN: i32 = 50;
-
-/// How likely a find is the track's music video: None where it surely is not. Looser than [`score`], for its
-/// sound is matched to the song's after: a title spelled another way or a video that opens with a scene counts.
-fn seen(h: &Hit, track: &Hit) -> Option<i32> {
-    if another_take(&h.title, &track.title) || (1..60).contains(&h.seconds) {
-        return None;
-    }
-    let mut score = match by(h, track) {
-        By::Channel => 40,
-        By::Title => 25,
-        By::Nobody if track.artist.trim().is_empty() => 25,
-        By::Nobody => 0,
-    };
-    // Of a title in the same letters, most of the song's name is to be there: the artist's other songs are not it.
-    match named(h, track) {
-        Some(part) if part < 0.67 => return None,
-        part => score += part.map_or(0, |part| (part * 40.0) as i32),
-    }
-    score -= 3 * extra(h, track).min(5) as i32;
-    match (track.seconds > 0 && h.seconds > 0).then(|| h.seconds.abs_diff(track.seconds)) {
-        Some(g) if g <= 3 => score += 30,
-        Some(g) if g <= SLACK => score += 20,
-        Some(g) if g <= 45 => score += 10,
-        Some(g) if g > 120 => return None,
-        // A video runs on past the song with its scenes, but one far shorter is a cut of it.
-        Some(g) if g > 45 && h.seconds < track.seconds => return None,
-        _ => {}
-    }
-    let titled = words(&h.title);
-    let says = |marks: &[&str]| marks.iter().flat_map(|m| words(m)).any(|m| titled.contains(&m));
-    // What a title says it shows: its sound under a picture, or a filmed video.
-    if says(&STILL_MARKS) {
-        score -= 20;
-    } else if says(&["video", "clip", "videoclip", "mv", "βίντεο"]) {
-        score += 10;
-    }
-    // A label's or a collaboration's channel puts up the official video; a fan's rarely says it is one.
-    let channel = words(&h.artist);
-    if ["official", "records", "music", "entertainment", "vevo", "more"].iter().any(|w| channel.iter().any(|c| c == w))
-    {
-        score += 5;
-    }
-    Some(score)
-}
-
-/// Words in a title that say the upload is the song's sound under a picture, not a filmed video.
-const STILL_MARKS: [&str; 9] =
-    ["audio", "lyrics", "lyric", "visualizer", "visualiser", "static", "στίχοι", "release", "ήχος"];
-
 /// The most any two of a video's three small frames differ, as the mean difference of their grey levels, 0 to
 /// 255, on grids of a like size; below this it shows one picture throughout. Stills measured up to 1.2 and music
 /// videos from 10.5.
@@ -385,15 +334,6 @@ pub(crate) fn change(frames: &[Vec<f32>]) -> Option<f32> {
         }
     }
     Some(most)
-}
-
-/// The finds that may be the track's music video, likeliest first; `own`, the track's own YouTube video, is
-/// left out.
-pub(crate) fn videos<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Vec<&'a Hit> {
-    let mut all: Vec<(i32, &Hit)> =
-        hits.iter().filter(|h| h.id != own).filter_map(|h| Some((seen(h, track).filter(|&s| s >= SEEN)?, h))).collect();
-    all.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    all.into_iter().map(|(_, h)| h).collect()
 }
 
 #[cfg(test)]
@@ -473,50 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn a_songs_music_video_is_found_among_what_a_search_gives() {
-        let ids = |hits: &[Hit], track: &Hit, own: &str| -> Vec<String> {
-            videos(hits, track, own).iter().map(|h| h.id.clone()).collect()
-        };
-        // What YouTube gave for each song of a phone's log, the song's own still among them.
-        let bye = [
-            hit("x1EhQx_0q2o", "ΕΠΙΘΕ x KINGS - BYE BYE | Official Music Video", "KingsBandTv", 216),
-            hit("OgJBAd1sLdc", "ΕΠΙΘΕ - BYE BYE", "EPITHE", 254),
-            hit("WXdwX0Myqho", "BYE BYE  ΕΠΙΘΕ ΣΤΙΧΟΙ", "MARILENA ST", 255),
-            hit("bP1NOagwQZA", "EPITHE - FOTIA (Official Lyric Video)", "EPITHE", 196),
-            hit("5Ky6cgVovcE", "Bye Bye", "EPITHE", 253),
-        ];
-        let track = hit("757639082", "Bye Bye", "EPITHE", 253);
-        assert_eq!(ids(&bye, &track, "5Ky6cgVovcE")[0], "OgJBAd1sLdc");
-        assert!(!ids(&bye, &track, "5Ky6cgVovcE").iter().any(|id| id == "5Ky6cgVovcE" || id == "bP1NOagwQZA"));
-        // Its length not known yet, the artist's own upload still goes first.
-        assert_eq!(ids(&bye, &hit("", "Bye Bye", "EPITHE", 0), "5Ky6cgVovcE")[0], "OgJBAd1sLdc");
-        let odos = [
-            hit("f-A9VF6i7po", "Νικηφόρος Βυθούλκας – Οδός Γυναίκας | Official Music Video (4K)", "Heaven Music", 203),
-            hit(
-                "70Hw8c3rwAk",
-                "Νικηφόρος Βυθούλκας – Σ’ Αγαπάω Όπως Είσαι | Official Music Video (4K)",
-                "Heaven Music",
-                210,
-            ),
-            hit("WmJ-uK69JYI", "Νικηφόρος - Οδός γυναίκας (teaser) / Δ.Ρ.Τ. 91,5 - Πρώτη μετάδοση", "drt915 music", 22),
-            hit("slX1eQ9wBTs", "Νικηφόρος - Οδός γυναίκας", "GreekMusic", 104),
-        ];
-        let track = hit("2843766612", "Odos Ginekas", "Nikiforos", 196);
-        assert_eq!(ids(&odos, &track, "B1vgMYuPk40"), ["f-A9VF6i7po"], "a cut half as long is not it");
-        let colombiana = [
-            hit("oR4-z3Cy6rg", "Sin Boy x Skull - COLOMBIANA (Music Video)", "APop", 159),
-            hit("-8tMavHGGws", "Sin boy -Colombiana- (Official Music Video)", "Akikloforhta GR", 157),
-            hit("u9sTHE3QKyw", "Rina & Sin boy - Gigi", "ZzapnChriss Onrecords", 217),
-            hit("W50Zf03JTxk", "Sin Boy, Skull - Colombiana (Official Music Video)", "Sin Βoy", 139),
-        ];
-        let track = hit("1114835782", "Colombiana", "Sin Boy", 158);
-        let found = ids(&colombiana, &track, "H86nrr3V6wU");
-        assert_eq!(found.len(), 3, "{found:?}");
-        assert!(!found.iter().any(|id| id == "u9sTHE3QKyw"));
-        assert!(ids(&[hit("far", "Sin Boy - Colombiana", "Sin Boy", 400)], &track, "").is_empty(), "far too long");
-    }
-
-    #[test]
     fn greek_pairs_and_chi_read_as_latin_names_spell_them() {
         assert_eq!(joined("Αφού Χωρίσαμε"), joined("Afou Horisame"));
         assert_eq!(joined("Δέσποινα Βανδή"), joined("Despoina Vandi"));
@@ -524,70 +420,6 @@ mod tests {
         assert_eq!(joined("Οδός Γυναίκας"), joined("Odos Ginekas"));
         assert_eq!(joined("Όχι"), joined("Ohi"));
         assert_ne!(joined("Afou Horisame"), joined("Afou Gelasame"));
-    }
-
-    #[test]
-    fn a_filmed_official_video_goes_before_an_upload_of_the_sound() {
-        let ids = |hits: &[Hit], track: &Hit, own: &str| -> Vec<String> {
-            videos(hits, track, own).iter().map(|h| h.id.clone()).collect()
-        };
-        // What a search from here gave for songs of the phone's log.
-        let eglima = [
-            hit("kQW8ZEsee1s", "Eglima Kardias", "Νίκος Οικονομόπουλος Official YouTube Channel", 222),
-            hit(
-                "Hz4PbmOEkqI",
-                "Νίκος Οικονομόπουλος - Έγκλημα Καρδιάς / Official Music Releases",
-                "GREEK MUSIC SOUND",
-                222,
-            ),
-            hit("Nju_3gmg_0o", "Νίκος Οικονομόπουλος/Έγκλημα Καρδιάς (official audio video) 4k", "yogurt music", 222),
-            hit("LkR1hsb0ZNw", "Nikos Oikonomopoulos - Egklima Kardias", "NikOikonomopoulos", 225),
-            hit(
-                "nmxfPgH55u8",
-                "Nikos Oikonomopoulos - Egklima Kardias  - 1-10-2010 - Monte Caputo",
-                "Antonis Antoniou",
-                68,
-            ),
-        ];
-        let track = hit("", "Eglima Kardias", "Nikos Oikonomopoulos", 222);
-        let found = ids(&eglima, &track, "kQW8ZEsee1s");
-        assert_eq!(found[0], "LkR1hsb0ZNw", "{found:?}");
-        let at = |id: &str| found.iter().position(|f| f == id);
-        assert!(at("Nju_3gmg_0o") > at("LkR1hsb0ZNw") && at("Hz4PbmOEkqI") > at("LkR1hsb0ZNw"), "{found:?}");
-        let nine = [
-            hit("1NYPY4TibL8", "LILA, RACK - 9ARI (Official Music Video)", "Barcode Entertainment and 3 more", 207),
-            hit(
-                "ig4Av1bREHM",
-                "RACK, LILA - THALASSA AKRIVI (Official Audio)",
-                "Barcode Entertainment and 2 more",
-                170,
-            ),
-            hit("WPljRCQBhpY", "Lila, Rack - 9ARI (Remix by Christaf & Chilli) | HITBOX STUDIO Gr", "Christaf", 145),
-            hit("YVq35q3Ni-I", "Lila & Rack - 9ari (Vlassis Kounadis Remix)", "athenastudios", 193),
-        ];
-        let track = hit("", "9ARI (feat. Beyond)", "LILA, RACK & Sin Laurent", 206);
-        assert_eq!(ids(&nine, &track, "PouQPUfSBf4"), ["1NYPY4TibL8"]);
-        // A song with no filmed video but live ones and the artist's own uploads of the sound.
-        let afou = [
-            hit("CSTzZuuSW2g", "Afou Horisame", "Νίκος Οικονομόπουλος Official YouTube Channel", 176),
-            hit("O3KBsHTtssk", "Afou Horisame", "Νίκος Οικονομόπουλος Official YouTube Channel", 176),
-            hit("hmjDxHYMtic", "Nikos Oikonomopoulos Live Fever 25122012   Αφου Χωρίσαμε", "GoOut.gr", 87),
-            hit(
-                "AVWdBAREVdM",
-                "Αφού χωρισαμε | Νικος Οικονομόπουλος live(4K) Κατρακειο 17/9/2024",
-                "Kostas Rallis",
-                112,
-            ),
-        ];
-        let track = hit("", "Afou Horisame", "Nikos Oikonomopoulos", 176);
-        assert_eq!(ids(&afou, &track, "CSTzZuuSW2g"), ["O3KBsHTtssk"], "the frames tell whether it moves");
-        let others = [
-            hit("nEFgf3dPbME", "Isihia", "Νίκος Οικονομόπουλος Official YouTube Channel", 169),
-            hit("dEAL4LveDyQ", "Nikos Oikonomopoulos - Afou Xwrisame & Apsixologiti (Fever 25.12.2015)", "KingZ", 169),
-        ];
-        assert!(ids(&others, &track, "CSTzZuuSW2g").is_empty(), "another song of the artist, or a medley, is not it");
-        let greek = [hit("g", "Νίκος Οικονομόπουλος - Αφού Χωρίσαμε (Official Video Clip)", "Heaven Music", 178)];
-        assert_eq!(ids(&greek, &track, "CSTzZuuSW2g"), ["g"], "a title in Greek letters is read");
     }
 
     #[test]
@@ -624,7 +456,7 @@ mod tests {
             let secs = hits.iter().find(|h| h.id == own).map_or(0, |h| h.seconds);
             let track = hit("", title, artist, secs);
             println!("{artist} - {title}: own {own} changes {:?}", moves(own));
-            let likely = videos(&hits, &track, own);
+            let likely = crate::video::hunt::judge(&hits, &track, own).likely;
             let taken = likely.iter().take(8).map(|h| (h, moves(&h.id))).find(|(h, m)| {
                 println!("  {} \"{}\" by \"{}\", {} s: changes {m:?}", h.id, h.title, h.artist, h.seconds);
                 m.is_some_and(|m| m >= STILL)

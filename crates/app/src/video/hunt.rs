@@ -19,6 +19,8 @@ pub(crate) trait Net: Sync {
 const LOOKED: usize = 6;
 /// Seconds a stranger's upload may run off the song's length and still be its video.
 const SLACK: u32 = 10;
+/// Seconds the artist's own video may run shorter than the song: an edit made for the video.
+const EDIT: i64 = 45;
 
 /// One rung of the ladder: the words searched and what they try.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,14 +69,14 @@ pub(crate) fn ladder(artist: &str, title: &str) -> Vec<Rung> {
 /// Marks in a title that say it is not the song's video, with what it is instead.
 const NOT_IT: [(&[&str], &str); 9] = [
     (&["type beat", "typebeat"], "a type beat"),
-    (&["sold", "prod", "beat for sale", "free beat"], "a beat for sale"),
+    (&["sold", "beat for sale", "free beat", "for sale"], "a beat for sale"),
     (&["instrumental", "karaoke", "minus one", "backing track"], "an instrumental or karaoke"),
     (&["cover", "διασκευή", "tribute"], "a cover"),
     (&["reaction", "reacts", "reacting", "react", "αντίδραση"], "a reaction"),
     (&["lyrics", "lyric", "στίχοι", "letra"], "lyrics only"),
-    (&["fan made", "fanmade", "fan video", "edit", "amv"], "a fan's video"),
+    (&["fan made", "fanmade", "fan video", "amv"], "a fan's video"),
     (&["tutorial", "how to", "remake", "drum kit"], "a lesson or remake"),
-    (&["full album", "playlist", "mix 20", "megamix"], "more than the song"),
+    (&["full album", "playlist", "megamix"], "more than the song"),
 ];
 
 /// Why a title is not the song's video though it names it; None where it may be. Marks the song's own title
@@ -94,51 +96,77 @@ pub(crate) fn refused(found: &str, title: &str) -> Option<&'static str> {
     })
 }
 
+/// A name's words folded past the ways Greek is typed in Latin letters: X for both Xi and Chi, KS for Xi, 8 for
+/// Theta. Chi folds to nothing already, so an X is let go too.
+fn loose(name: &str) -> Vec<String> {
+    let fold = |w: String| w.replace("ks", "x").replace('8', "t").replace('x', "");
+    crate::pick::words(name).into_iter().map(fold).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether the words of `part` are all in `all`, but one where they are five or more.
+fn held(part: &[String], all: &[String]) -> bool {
+    let missing = part.iter().filter(|w| !all.contains(w)).count();
+    !part.is_empty() && (missing == 0 || (part.len() >= 5 && missing == 1))
+}
+
 /// Whether the uploader is the artist, a label or a topic channel.
 fn owner(h: &Hit, track: &Hit) -> bool {
-    let channel = crate::pick::words(&h.artist);
-    let main = crate::pick::words(main_artist(&track.artist)).concat();
-    let joined = channel.concat();
+    let channel = loose(&h.artist);
+    let main = loose(main_artist(&track.artist)).concat();
     let labels = ["topic", "records", "music", "entertainment", "vevo", "official", "label", "recordings"];
-    (main.len() >= 2 && joined.contains(&main)) || channel.iter().any(|c| labels.contains(&c.as_str()))
+    (main.len() >= 2 && channel.concat().contains(&main)) || channel.iter().any(|c| labels.contains(&c.as_str()))
 }
 
-/// Whether a stranger's upload names the whole song and its artist and runs the song's length.
-fn strong(h: &Hit, track: &Hit) -> bool {
-    let theirs = crate::pick::words(&h.title);
-    let all = |w: Vec<String>| !w.is_empty() && w.iter().all(|x| theirs.contains(x));
-    all(crate::pick::words(core(&track.title)))
-        && all(crate::pick::words(main_artist(&track.artist)))
-        && track.seconds > 0
-        && h.seconds.abs_diff(track.seconds) <= SLACK
-}
-
-/// What a search found, judged: the likely ones best first, and those refused with why.
+/// What a search found, judged: the likely ones best first, those refused with why, and how many were not
+/// about the song at all.
 pub(crate) struct Judged<'a> {
     pub likely: Vec<&'a Hit>,
     pub refused: Vec<(&'a Hit, &'static str)>,
 }
 
-/// Judges what a search found for the song `track` whose own upload is `own`.
+/// Judges what a search found for the song `track` whose own upload is `own`: likely only when it names the
+/// whole title, is by the artist (channel, label or title), runs the song's length (the artist's own may run
+/// on with scenes or be an edit) and is no other kind of upload.
 pub(crate) fn judge<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Judged<'a> {
+    let (title, main) = (loose(core(&track.title)), loose(main_artist(&track.artist)));
     let mut out = Judged { likely: Vec::new(), refused: Vec::new() };
+    let mut ranked = Vec::new();
+    let known: Vec<String> = loose(&track.title).into_iter().chain(loose(&track.artist)).collect();
+    let filler: Vec<String> =
+        ["official", "video", "music", "clip", "videoclip", "mv", "hd", "hq", "4k", "the", "feat"]
+            .iter()
+            .flat_map(|w| loose(w))
+            .collect();
     for h in hits.iter().filter(|h| h.id != own) {
-        if let Some(why) = refused(&h.title, &track.title)
-            && crate::pick::made(h, track)
-        {
-            out.refused.push((h, why));
-        }
-    }
-    for h in crate::pick::videos(hits, track, own) {
-        if out.refused.iter().any(|(r, _)| r.id == h.id) {
+        let words = loose(&h.title);
+        let by = owner(h, track) || held(&main, &words) || main.is_empty();
+        if !by || !held(&title, &words) {
             continue;
         }
-        if owner(h, track) || strong(h, track) {
-            out.likely.push(h);
-        } else {
-            out.refused.push((h, "a stranger's upload not of the song's name and length"));
+        let gap = (track.seconds > 0 && h.seconds > 0).then(|| i64::from(h.seconds) - i64::from(track.seconds));
+        let (theirs, stranger) = (owner(h, track), !owner(h, track));
+        let more = words.iter().filter(|w| !known.contains(w) && !filler.contains(w) && w.len() > 1).count();
+        let why = refused(&h.title, &track.title).or(match gap {
+            _ if (1..60).contains(&h.seconds) => Some("a short"),
+            Some(g) if g < -EDIT || (stranger && g < -i64::from(SLACK)) => Some("a cut shorter than the song"),
+            Some(g) if g > 120 => Some("far longer than the song"),
+            Some(g) if stranger && g > i64::from(SLACK) => Some("a stranger's upload of another length"),
+            None if stranger => Some("a stranger's upload whose length cannot be compared"),
+            _ if stranger && more > 2 => Some("a stranger's upload naming more than the song"),
+            _ => None,
+        });
+        match why {
+            Some(why) => out.refused.push((h, why)),
+            None => {
+                let says = |marks: &[&str]| marks.iter().any(|m| words.iter().any(|w| w == m));
+                let sound = says(&["audio", "visualizer", "visualiser", "static", "release", "releases", "ihos"]);
+                let filmed = says(&["video", "clip", "mv", "officiel"]);
+                ranked.push(((sound, !theirs, !filmed, gap.map_or(99, i64::unsigned_abs)), h));
+            }
         }
     }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    out.likely = ranked.into_iter().map(|(_, h)| h).collect();
     out
 }
 
@@ -394,6 +422,131 @@ mod tests {
         assert!(why.contains_key("cover") && why.contains_key("fan"), "{why:?}");
         let same = [hit("up", "ZEN & MORO - PLAKA", "fan upload", 172)];
         assert_eq!(judge(&same, &track, "").likely.len(), 1, "a stranger's upload of the whole name and length is it");
+    }
+
+    #[test]
+    fn a_songs_music_video_is_found_among_what_a_search_gives() {
+        let ids = |hits: &[Hit], track: &Hit, own: &str| -> Vec<String> {
+            judge(hits, track, own).likely.iter().map(|h| h.id.clone()).collect()
+        };
+        // What YouTube gave for each song of a phone's log, the song's own still among them.
+        let bye = [
+            hit("x1EhQx_0q2o", "ΕΠΙΘΕ x KINGS - BYE BYE | Official Music Video", "KingsBandTv", 216),
+            hit("OgJBAd1sLdc", "ΕΠΙΘΕ - BYE BYE", "EPITHE", 254),
+            hit("WXdwX0Myqho", "BYE BYE  ΕΠΙΘΕ ΣΤΙΧΟΙ", "MARILENA ST", 255),
+            hit("bP1NOagwQZA", "EPITHE - FOTIA (Official Lyric Video)", "EPITHE", 196),
+            hit("5Ky6cgVovcE", "Bye Bye", "EPITHE", 253),
+        ];
+        let track = hit("757639082", "Bye Bye", "EPITHE", 253);
+        assert_eq!(ids(&bye, &track, "5Ky6cgVovcE")[0], "OgJBAd1sLdc");
+        assert!(!ids(&bye, &track, "5Ky6cgVovcE").iter().any(|id| id == "5Ky6cgVovcE" || id == "bP1NOagwQZA"));
+        // Its length not known yet, the artist's own upload still goes first.
+        assert_eq!(ids(&bye, &hit("", "Bye Bye", "EPITHE", 0), "5Ky6cgVovcE")[0], "OgJBAd1sLdc");
+        let odos = [
+            hit("f-A9VF6i7po", "Νικηφόρος Βυθούλκας – Οδός Γυναίκας | Official Music Video (4K)", "Heaven Music", 203),
+            hit(
+                "70Hw8c3rwAk",
+                "Νικηφόρος Βυθούλκας – Σ’ Αγαπάω Όπως Είσαι | Official Music Video (4K)",
+                "Heaven Music",
+                210,
+            ),
+            hit("WmJ-uK69JYI", "Νικηφόρος - Οδός γυναίκας (teaser) / Δ.Ρ.Τ. 91,5 - Πρώτη μετάδοση", "drt915 music", 22),
+            hit("slX1eQ9wBTs", "Νικηφόρος - Οδός γυναίκας", "GreekMusic", 104),
+        ];
+        let track = hit("2843766612", "Odos Ginekas", "Nikiforos", 196);
+        assert_eq!(ids(&odos, &track, "B1vgMYuPk40"), ["f-A9VF6i7po"], "a cut half as long is not it");
+        let colombiana = [
+            hit("oR4-z3Cy6rg", "Sin Boy x Skull - COLOMBIANA (Music Video)", "APop", 159),
+            hit("-8tMavHGGws", "Sin boy -Colombiana- (Official Music Video)", "Akikloforhta GR", 157),
+            hit("u9sTHE3QKyw", "Rina & Sin boy - Gigi", "ZzapnChriss Onrecords", 217),
+            hit("W50Zf03JTxk", "Sin Boy, Skull - Colombiana (Official Music Video)", "Sin Βoy", 139),
+        ];
+        let track = hit("1114835782", "Colombiana", "Sin Boy", 158);
+        let found = ids(&colombiana, &track, "H86nrr3V6wU");
+        // The artist's own upload, cut 19 s shorter, comes from a channel that spells the name in Greek letters.
+        assert_eq!(found, ["oR4-z3Cy6rg", "-8tMavHGGws"]);
+        assert!(!found.iter().any(|id| id == "u9sTHE3QKyw"));
+        assert!(ids(&[hit("far", "Sin Boy - Colombiana", "Sin Boy", 400)], &track, "").is_empty(), "far too long");
+    }
+
+    #[test]
+    fn a_filmed_official_video_goes_before_an_upload_of_the_sound() {
+        let ids = |hits: &[Hit], track: &Hit, own: &str| -> Vec<String> {
+            judge(hits, track, own).likely.iter().map(|h| h.id.clone()).collect()
+        };
+        // What a search from here gave for songs of the phone's log.
+        let eglima = [
+            hit("kQW8ZEsee1s", "Eglima Kardias", "Νίκος Οικονομόπουλος Official YouTube Channel", 222),
+            hit(
+                "Hz4PbmOEkqI",
+                "Νίκος Οικονομόπουλος - Έγκλημα Καρδιάς / Official Music Releases",
+                "GREEK MUSIC SOUND",
+                222,
+            ),
+            hit("Nju_3gmg_0o", "Νίκος Οικονομόπουλος/Έγκλημα Καρδιάς (official audio video) 4k", "yogurt music", 222),
+            hit("LkR1hsb0ZNw", "Nikos Oikonomopoulos - Egklima Kardias", "NikOikonomopoulos", 225),
+            hit(
+                "nmxfPgH55u8",
+                "Nikos Oikonomopoulos - Egklima Kardias  - 1-10-2010 - Monte Caputo",
+                "Antonis Antoniou",
+                68,
+            ),
+        ];
+        let track = hit("", "Eglima Kardias", "Nikos Oikonomopoulos", 222);
+        let found = ids(&eglima, &track, "kQW8ZEsee1s");
+        assert_eq!(found[0], "LkR1hsb0ZNw", "{found:?}");
+        let at = |id: &str| found.iter().position(|f| f == id);
+        assert!(at("Nju_3gmg_0o") > at("LkR1hsb0ZNw") && at("Hz4PbmOEkqI") > at("LkR1hsb0ZNw"), "{found:?}");
+        let nine = [
+            hit("1NYPY4TibL8", "LILA, RACK - 9ARI (Official Music Video)", "Barcode Entertainment and 3 more", 207),
+            hit(
+                "ig4Av1bREHM",
+                "RACK, LILA - THALASSA AKRIVI (Official Audio)",
+                "Barcode Entertainment and 2 more",
+                170,
+            ),
+            hit("WPljRCQBhpY", "Lila, Rack - 9ARI (Remix by Christaf & Chilli) | HITBOX STUDIO Gr", "Christaf", 145),
+            hit("YVq35q3Ni-I", "Lila & Rack - 9ari (Vlassis Kounadis Remix)", "athenastudios", 193),
+        ];
+        let track = hit("", "9ARI (feat. Beyond)", "LILA, RACK & Sin Laurent", 206);
+        assert_eq!(ids(&nine, &track, "PouQPUfSBf4"), ["1NYPY4TibL8"]);
+        // A song with no filmed video but live ones and the artist's own uploads of the sound.
+        let afou = [
+            hit("CSTzZuuSW2g", "Afou Horisame", "Νίκος Οικονομόπουλος Official YouTube Channel", 176),
+            hit("O3KBsHTtssk", "Afou Horisame", "Νίκος Οικονομόπουλος Official YouTube Channel", 176),
+            hit("hmjDxHYMtic", "Nikos Oikonomopoulos Live Fever 25122012   Αφου Χωρίσαμε", "GoOut.gr", 87),
+            hit(
+                "AVWdBAREVdM",
+                "Αφού χωρισαμε | Νικος Οικονομόπουλος live(4K) Κατρακειο 17/9/2024",
+                "Kostas Rallis",
+                112,
+            ),
+        ];
+        let track = hit("", "Afou Horisame", "Nikos Oikonomopoulos", 176);
+        assert_eq!(ids(&afou, &track, "CSTzZuuSW2g"), ["O3KBsHTtssk"], "the frames tell whether it moves");
+        let others = [
+            hit("nEFgf3dPbME", "Isihia", "Νίκος Οικονομόπουλος Official YouTube Channel", 169),
+            hit("dEAL4LveDyQ", "Nikos Oikonomopoulos - Afou Xwrisame & Apsixologiti (Fever 25.12.2015)", "KingZ", 169),
+        ];
+        assert!(ids(&others, &track, "CSTzZuuSW2g").is_empty(), "another song of the artist, or a medley, is not it");
+        let greek = [hit("g", "Νίκος Οικονομόπουλος - Αφού Χωρίσαμε (Official Video Clip)", "Heaven Music", 178)];
+        assert_eq!(ids(&greek, &track, "CSTzZuuSW2g"), ["g"], "a title in Greek letters is read");
+    }
+
+    #[test]
+    fn greeklish_matches_and_the_artists_other_song_does_not() {
+        let track = hit("", "XORIS SIMFONIA", "Ethos & Lima", 200);
+        let hits = [
+            hit("other", "ΕΘΟΣ - ΚΑΘΡΕΦΤΗΣ (Official Music Video)", "Ethos Official", 200),
+            hit("it", "ΕΘΟΣ - ΧΩΡΙΣ ΣΥΜΦΩΝΙΑ (Official Music Video)", "Ethos Official", 205),
+        ];
+        assert_eq!(judge(&hits, &track, "").likely.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["it"]);
+        let track = hit("", "Ksexnas", "Mira", 180);
+        let hits = [hit("v", "Μίρα - Ξεχνάς | Official Video", "Mira", 184)];
+        assert_eq!(judge(&hits, &track, "").likely.len(), 1);
+        let track = hit("", "0-100 nero- Kipos", "Some Music Lab", 280);
+        let hits = [hit("w", "0-100 νερό, Mike - Δάσος (Official Music Video)", "Some Music Lab", 300)];
+        assert!(judge(&hits, &track, "").likely.is_empty(), "the label's other song by part of the name");
     }
 
     #[test]
