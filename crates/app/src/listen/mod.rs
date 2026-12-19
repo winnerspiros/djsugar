@@ -357,7 +357,18 @@ pub const QUEUE_SWIPE: f32 = 88.0;
 /// The height of a row of the queue.
 pub const QUEUE_ROW: f32 = 58.0;
 
+/// How many songs heard are remembered so the player's line does not bring them again.
+const HEARD: usize = 120;
+
 impl Player {
+    /// A song heard, by its key: remembered, the oldest forgotten past HEARD of them so a long session stays small.
+    pub fn heard_one(&mut self, key: String) {
+        self.heard.push(key);
+        if self.heard.len() > HEARD {
+            let over = self.heard.len() - HEARD;
+            self.heard.drain(..over);
+        }
+    }
     /// Row `m` of those that can be moved, swiped `dx` along, has come off Next up: it slides on out, named
     /// `names`, and the rows below start where they were and rise into the gap.
     pub fn row_gone(&mut self, m: usize, dx: f32, names: Option<(String, String)>) {
@@ -1414,6 +1425,12 @@ pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_songs_heard_are_remembered_up_to_a_bound() {
+        let mut p = super::Player::default();
+        (0..500).for_each(|n| p.heard_one(n.to_string()));
+        assert_eq!((p.heard.len(), p.heard[0].as_str()), (super::HEARD, "380"));
+    }
     use super::*;
     use std::time::Duration;
 

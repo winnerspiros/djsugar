@@ -9073,10 +9073,7 @@ impl State {
             return;
         }
         self.listen.radio_for = Some(key);
-        self.listen.heard.push(crate::related::song_key(&title));
-        if self.listen.heard.len() > 120 {
-            self.listen.heard.remove(0);
-        }
+        self.listen.heard_one(crate::related::song_key(&title));
         let heard = |h: &sugar_net::Hit| {
             let n = crate::related::song_key(&h.title);
             self.listen.heard.contains(&n)
@@ -9092,7 +9089,7 @@ impl State {
             next.title,
             self.listen.station.len()
         ));
-        self.listen.heard.push(crate::related::song_key(&next.title));
+        self.listen.heard_one(crate::related::song_key(&next.title));
         self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
@@ -9375,7 +9372,7 @@ impl State {
         self.listen_settle();
         let d = self.listen_deck();
         self.mix_held[d] = None;
-        self.listen.heard.push(crate::related::song_key(&hit.title));
+        self.listen.heard_one(crate::related::song_key(&hit.title));
         self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
@@ -9541,7 +9538,7 @@ impl State {
                 } else {
                     // Presses close together are gathered: only the song they end on is fetched, once they stop.
                     let next = self.listen.station.remove(0);
-                    self.listen.heard.push(crate::related::song_key(&next.title));
+                    self.listen.heard_one(crate::related::song_key(&next.title));
                     self.listen.pressed.press(next, other, was, std::time::Instant::now());
                 }
             } else if let Some(i) = self.auto_next(&mut a, other) {
