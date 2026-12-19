@@ -103,8 +103,8 @@ struct Kept {
     /// The sound is the video's own: a video beside the song's file, or the YouTube video it came from.
     own: bool,
     coming: Option<Receiver<Option<Got>>>,
-    /// The sharper picture, asked for or there.
-    sharp: bool,
+    /// Lines of the sharpest picture asked for or there; the most for a file beside the song, all there is.
+    sharp: u32,
     sharpening: Option<Receiver<Option<Got>>>,
     /// Decided: the map, or none when the song and video could not be matched.
     map: Option<Option<Map>>,
@@ -150,6 +150,8 @@ pub struct Videos {
     leaving: Option<Arc<stream::Stream>>,
     /// Every match made this session, by song and video, so none is made twice.
     matched: std::collections::HashMap<(String, String), Option<Map>>,
+    /// Lines of picture wanted where the video is shown now, and why.
+    want: (u32, &'static str),
 }
 
 impl std::fmt::Debug for Videos {
@@ -176,7 +178,17 @@ impl Videos {
             idle: false,
             leaving: None,
             matched: std::collections::HashMap::new(),
+            want: (SHARP, "the small picture"),
         }
+    }
+
+    /// Where the video is shown now needs pictures `lines` tall: the playing song's is asked again that sharp when
+    /// it has fewer, at once.
+    pub fn want(&mut self, lines: u32, why: &'static str) {
+        if self.want.0 != lines {
+            crate::log::note(&format!("videos: {lines} lines wanted now, for {why}"));
+        }
+        self.want = (lines.max(QUICK), why);
     }
 
     /// Stops decoding and deletes every video fetched, as when they are turned off.
@@ -444,7 +456,7 @@ impl Videos {
             let fetch = self.fetch.clone();
             let own = beside.is_some() || s.id.is_some();
             // A file beside the song is all there is of it: nothing sharper to ask for.
-            let sharp = beside.is_some();
+            let sharp = if beside.is_some() { u32::MAX } else { QUICK };
             let how = match (&beside, &s.id) {
                 (Some(f), _) => format!("the file beside it, {}", f.display()),
                 (None, Some(id)) => format!("YouTube {id}, the song's own"),
@@ -469,16 +481,20 @@ impl Videos {
             return;
         }
         let Some(now) = songs.first() else { return };
-        let Some(k) = self.kept.iter_mut().find(|k| k.key == now.key && !k.sharp && k.got.is_some()) else { return };
-        k.sharp = true;
+        let (want, why) = self.want;
+        let Some(k) = self.kept.iter_mut().find(|k| k.key == now.key && k.sharp < want && k.got.is_some()) else {
+            return;
+        };
+        k.sharp = want;
         let Some(got) = &k.got else { return };
+        crate::log::note(&format!("video for {}: asking for a picture of {want} lines, for {why}", k.key));
         let ask = Ask {
             id: Some(got.id.clone()),
             artist: String::new(),
             title: String::new(),
             secs: 0,
             dir: self.dir.clone(),
-            lines: SHARP,
+            lines: want,
             off: k.stop.0.clone(),
         };
         let (tx, rx) = channel();
@@ -1760,6 +1776,51 @@ mod tests {
             assert!(videos.kept[0].map.is_some());
             assert_eq!(videos.kept[0].map.as_ref().unwrap().is_some(), !other);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Full screen wants the screen's lines: the playing song's video, sharpened for the small picture, is asked
+    /// again at the screen's size; back in the small picture nothing more is asked.
+    #[test]
+    fn full_screen_asks_the_screens_size_once() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-full-{}", std::process::id()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let fetch: Fetch = {
+            let asked = asked.clone();
+            Arc::new(move |ask: &Ask| {
+                asked.lock().expect("asked").push(ask.lines);
+                (ask.lines == QUICK).then(|| Got { id: "aaaaaaaaaaa".into(), ..Got::default() })
+            })
+        };
+        let a = Song {
+            key: root.join("a.webm").to_string_lossy().into_owned(),
+            id: Some("aaaaaaaaaaa".into()),
+            artist: "Someone".into(),
+            title: "a".into(),
+            secs: 200,
+        };
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut run = |videos: &mut Videos, n: usize| {
+            let began = Instant::now();
+            while began.elapsed().as_secs() < 5 && asked.lock().expect("asked").len() < n {
+                videos.step(&mut painter, std::slice::from_ref(&a), |_| Some((0.0, false, 200.0)), |_| None);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for _ in 0..20 {
+                videos.step(&mut painter, std::slice::from_ref(&a), |_| Some((0.0, false, 200.0)), |_| None);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        run(&mut videos, 2);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP], "the small picture");
+        videos.want(1080, "full screen");
+        run(&mut videos, 3);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080], "full screen");
+        videos.want(SHARP, "the small picture");
+        run(&mut videos, 4);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080], "back in the small picture");
+        videos.clear();
         let _ = std::fs::remove_dir_all(&root);
     }
 

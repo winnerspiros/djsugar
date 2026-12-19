@@ -217,6 +217,11 @@ impl Painter {
 
     /// Paints a frame with `draw`, again when the glyph atlas filled and was emptied partway: letters placed
     /// before that point at wiped space, and on a still screen they would stay wrong until something moved.
+    /// Pixels a design point is drawn at this frame.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn frame(&mut self, scale: f32, mut draw: impl FnMut(&mut Self)) {
         self.begin(scale);
         draw(self);

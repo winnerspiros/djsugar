@@ -690,6 +690,11 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let whole = film >= 0.999;
     if whole != s.listen.film_whole {
         s.listen.film_whole = whole;
+        // Full screen wants the screen's own lines (its short side, so a lying phone too); the small picture less.
+        let lines = (window.w.min(window.h) * p.scale()).round() as u32;
+        if let Some(v) = s.videos.as_mut() {
+            if whole { v.want(lines, "full screen") } else { v.want(crate::video::SHARP, "the small picture") }
+        }
         crate::log::note(&if whole {
             let size = s.videos.as_ref().and_then(|v| v.layers(p).last().and_then(|l| p.video_size(l.0)));
             let (w, h) = size.unwrap_or_default();
