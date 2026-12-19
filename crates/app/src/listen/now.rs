@@ -153,7 +153,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 shade(p, r, shown.y + shown.h);
             } else {
                 // At the foot of a pull down the cover travels into the floating player's, which takes over.
-                s.listen.carried.0 = sheet;
+                // Carried only while the page hands them over: fully up, the floating player shows its own.
+                s.listen.carried.0 = sheet && hand > 0.0;
                 let (shown, radius) = (toward(shown, s.listen.mini_at.0, hand), radius + (12.0 - radius) * hand);
                 // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
                 let rim = |n: f32| (n * (1.0 - open)) as u32;
@@ -227,7 +228,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let mut y = under.max(r.y + r.h - below - (r.y + r.h - below - under).max(0.0) * 0.55);
     let big = if compact { 19.0 } else { 24.0 };
     // The title goes with the cover to where the floating player writes it.
-    s.listen.carried.1 = sheet;
+    s.listen.carried.1 = sheet && hand > 0.0;
     let named = toward(Rect::new(x, y + big, w - 58.0, big), s.listen.mini_at.1, hand);
     p.text_in(named.x, named.y, named.w, Style::new(named.h, Weight::Bold, TEXT), &title);
     // Each of those the song credits is a name to touch, and opens their page.
