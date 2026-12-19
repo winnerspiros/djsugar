@@ -2456,6 +2456,8 @@ impl State {
                     self.decks[d].loaded = Some(l);
                     self.decks[d].loading = false;
                     self.listen.failed[d] = 0;
+                    self.listen.failed_in_row = 0;
+                    self.listen.retry_at = None;
                     self.decks[d].cue = 0.0;
                     self.decks[d].cues = [None; 8];
                     self.decks[d].cue_ends = [None; 8];
@@ -2490,6 +2492,7 @@ impl State {
                     // Nothing came of this load: what the deck still holds is not the song asked for.
                     if std::mem::take(&mut self.decks[d].loading) {
                         self.listen.failed[d] = n;
+                        self.listen_failed_once();
                     }
                 }
                 (Job::Sample(i, play, slot), Some(_)) => {
@@ -9470,6 +9473,17 @@ impl State {
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
 
+    /// The first failed load is passed over at once; after that the line waits 2, 4, ... up to 64 s.
+    fn listen_failed_once(&mut self) {
+        self.listen.failed_in_row += 1;
+        let k = self.listen.failed_in_row;
+        if k >= 2 {
+            let secs = 1u64 << (k - 1).min(6);
+            self.listen.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+            crate::log::note(&format!("the player: {k} songs in a row could not be loaded, so it waits {secs} s"));
+        }
+    }
+
     /// Puts the line's next song on the other deck while one plays, however the playing one was started: only a
     /// mix used to do it, so a song started by a tap ended in silence while the next one was still decoding.
     fn listen_ready_next(&mut self) {
@@ -9478,6 +9492,9 @@ impl State {
             return;
         }
         if self.listen_start.is_some() || self.listen.pressed.waiting() {
+            return;
+        }
+        if self.listen.retry_at.is_some_and(|t| t > std::time::Instant::now()) {
             return;
         }
         let Some(d) = (0..2).find(|&d| self.telemetry.decks[d].playing) else { return };
@@ -11334,6 +11351,15 @@ mod tests {
         s.jobs.0.send((Job::Deck(o, failed), None)).unwrap();
         s.tick();
         assert!(s.decks[o].loading, "an older load's failure leaves the newer one coming");
+        // Offline every song fails: the second in a row makes the line wait instead of burning through it.
+        let second = s.decks[o].load_number;
+        s.jobs.0.send((Job::Deck(o, second), None)).unwrap();
+        s.tick();
+        assert!(!s.decks[o].loading, "two failures in a row: the line waits");
+        assert_eq!(s.decks[o].load_number, second, "nothing more is asked for while it waits");
+        s.listen.retry_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        s.tick();
+        assert!(s.decks[o].loading, "once the wait is over the line tries again");
     }
 
     #[test]

@@ -183,6 +183,10 @@ pub struct Player {
     pub spent: [u64; 2],
     /// The load of each deck that brought no song: the line passes over it.
     pub failed: [u64; 2],
+    /// Loads that brought no song, one after another, and when the line may try again: offline, every song
+    /// fails, and the line must not burn through all of them.
+    pub failed_in_row: u32,
+    pub retry_at: Option<std::time::Instant>,
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
     /// own and the station's.
     pub up_next: Vec<Up>,
@@ -278,6 +282,8 @@ impl Default for Player {
             station_from: None,
             spent: [0; 2],
             failed: [0; 2],
+            failed_in_row: 0,
+            retry_at: None,
             related: Vec::new(),
             taste: crate::related::Taste::default(),
             pressed: crate::related::Presses::default(),
