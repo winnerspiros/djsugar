@@ -241,8 +241,12 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else {
         TOOLBAR
     };
+    // The player's pages scroll up under the bar: there the bar is laid last, over their tiles of glass.
+    let under = s.view == View::Lib && bar > 0.0;
     if wide {
-        top_bar(p, s, Rect::new(0.0, 0.0, w, bar));
+        if !under {
+            top_bar(p, s, Rect::new(0.0, 0.0, w, bar));
+        }
         // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
         let foot = if matches!(s.view, View::Lib | View::Prepare) { 0.0 } else { FOOTER };
         if foot > 0.0 {
@@ -251,10 +255,15 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         let r = Rect::new(0.0, bar, w, h - bar - foot);
         if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r, tall) }
     } else {
-        if bar > 0.0 {
+        if bar > 0.0 && !under {
             toolbar(p, s, Rect::new(0.0, 0.0, w, bar));
         }
         views(p, s, Rect::new(0.0, bar, w, h - bar), tall);
+    }
+    if under {
+        p.layer();
+        let r = Rect::new(0.0, 0.0, w, bar);
+        if wide { top_bar(p, s, r) } else { toolbar(p, s, r) }
     }
     if let Some(t) = s.view_at {
         let k = t.elapsed().as_secs_f32() / crate::state::VIEW_FADE.as_secs_f32();

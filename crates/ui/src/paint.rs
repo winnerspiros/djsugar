@@ -421,6 +421,12 @@ impl Painter {
         &self.panes
     }
 
+    /// The panes of glass laid after shape `quad` was drawn, which so lie over it.
+    pub fn panes_over(&self, quad: usize) -> impl Iterator<Item = &Pane> {
+        let span = self.layers.iter().filter(|l| l.0 as usize <= quad).count();
+        self.sheets.iter().filter(move |s| s.0 > span).flat_map(|s| &self.panes[s.1.start as usize..s.1.end as usize])
+    }
+
     /// The panes to draw before the span that follows `layers` layers.
     pub(crate) fn sheet(&self, layers: usize) -> Option<(std::ops::Range<u32>, bool)> {
         self.sheets.iter().find(|s| s.0 == layers).map(|s| (s.1.clone(), s.2))

@@ -1559,6 +1559,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn no_tile_of_a_page_scrolled_up_lies_on_the_bar_over_it() {
+        let mut s = player();
+        s.listen.online.picks.1 = (0..14)
+            .map(|n| sugar_net::Hit {
+                id: format!("v{n}"),
+                title: format!("Song {n}"),
+                artist: "Its singer".to_owned(),
+                seconds: 180,
+                art: String::new(),
+            })
+            .collect();
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        // A phone on its side and a laptop: each keeps a bar over the player.
+        for (w, h) in [(1158.0, 540.0), (1440.0, 900.0)] {
+            let mut under = 0;
+            for at in (0..60).map(|n| n as f32 * 8.0) {
+                s.listen.scroll[SCROLL_HOME].at = at;
+                p.begin(1.0);
+                crate::sugar::paint(&mut p, &mut s, w, h);
+                let ground = |q: &sugar_ui::Quad| q.rect[0] == 0.0 && q.rect[1] == 0.0 && q.rect[2] == w;
+                let bar = p.quads().iter().position(|q| ground(q) && q.rect[3] < 80.0).expect("the bar's ground");
+                let deep = p.quads()[bar].rect[3];
+                let reach = |g: &&sugar_ui::Pane| g.rect[1] < deep - 1.0 && g.rect[1] + g.rect[3] > 1.0;
+                under += p.panes().iter().filter(reach).count();
+                let over: Vec<[f32; 4]> = p.panes_over(bar).filter(reach).map(|g| g.rect).collect();
+                assert!(over.is_empty(), "{w} wide, scrolled {at} points: glass on the bar at {over:?}");
+            }
+            assert!(under > 0, "{w} wide: no tile ever went up under the bar, so nothing was proven");
+        }
+    }
+
     /// Draws the player's pages scrolled part way, upright and lying, as PPM pictures in /tmp/nav-pics.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]
