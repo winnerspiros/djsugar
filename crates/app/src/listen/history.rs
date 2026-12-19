@@ -6,7 +6,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
 use super::glass::{self, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
-use super::motion::{GLIDE, SNAP, key};
+use super::motion::{SNAP, arriving, key};
 use super::pages::{Field, glass_field};
 use super::{K_HISTORY, K_PRESS, SCROLL_HISTORY, backdrop, blank, cover, pal_red, round, touch};
 use crate::plays::{self, Day};
@@ -120,10 +120,10 @@ pub fn page(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
                 p.text_in(x, y + 19.0, w, Style::new(12.5, Weight::Semibold, SOFT), &head.to_uppercase());
             }
             &Line::Play(n, i) => {
-                // Each play slides in once, as it first comes into sight.
-                let come = s.listen.springs.from(key(K_HISTORY, 100 + n as u32), 0.0, 1.0, GLIDE, 0.001);
+                // Each play slides into line as it comes into sight.
                 let row = Rect::new(r.x + 8.0, y, r.w - 16.0, ROW);
-                play_row(p, s, Rect { x: row.x + (1.0 - come) * 26.0, ..row }, (n, i), (top, bottom), pal);
+                let come = arriving(y, ROW, (top, bottom));
+                play_row(p, s, Rect { x: row.x + come, ..row }, (n, i), (top, bottom), pal);
             }
         }
         y += h;

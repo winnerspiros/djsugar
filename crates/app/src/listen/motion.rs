@@ -125,6 +125,18 @@ impl Springs {
     }
 }
 
+/// How far a row moves out of line at the edges of a list as it comes into sight.
+const ARRIVE: f32 = 26.0;
+
+/// How far right a row of a list stands as it comes into sight at either edge of `seen`, the part of the list in
+/// sight: all the way just outside, none once it is a row and a half in. Only where it lies counts, so a row moves
+/// only while its list does, and nothing is kept for it.
+pub fn arriving(y: f32, h: f32, (top, bottom): (f32, f32)) -> f32 {
+    let inside = (y + h - top).min(bottom - y);
+    let k = (inside / (h * 1.5)).clamp(0.0, 1.0);
+    (1.0 - k) * (1.0 - k) * ARRIVE
+}
+
 /// A list's place: dragged, flung to glide on and slow to a stop, and sprung back from past its ends. Flung again
 /// while still gliding the same way, it goes on faster.
 #[derive(Clone, Copy, Debug, Default)]
@@ -386,6 +398,16 @@ mod tests {
         quick.glide_up(0.15);
         quick.step(0.15);
         assert_eq!(quick.at, 0.0, "the quicker glide is over in its own time");
+    }
+
+    #[test]
+    fn a_row_slides_into_line_as_it_comes_into_sight_and_stays_there() {
+        let seen = (100.0, 900.0);
+        assert_eq!(arriving(500.0, 68.0, seen), 0.0, "well inside, in line");
+        let entering = arriving(880.0, 68.0, seen);
+        assert!(entering > 15.0 && entering <= ARRIVE, "coming in at the foot: {entering}");
+        assert!(arriving(860.0, 68.0, seen) < entering, "farther in, nearer its place");
+        assert!(arriving(40.0, 68.0, seen) > 0.0, "coming in at the top too");
     }
 
     #[test]

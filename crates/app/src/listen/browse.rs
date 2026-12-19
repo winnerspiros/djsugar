@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
 use super::glass::{self, Mark, Palette, SOFT, TEXT, mark};
-use super::motion::{BOUNCE, key};
+use super::motion::{BOUNCE, arriving, key};
 use super::pages::{pill, row};
 use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, backdrop, blank, round, touch};
 
@@ -110,10 +110,12 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         let h = s.listen.online.songs(shelf.of)[n].clone();
         let t = Target::ListenOnline(shelf.of, n as u16);
         let k = key(K_FOUND, u32::from(shelf.of) * 64 + n as u32);
+        // Drawn out of line as it comes into sight; touched where it rests.
+        let shown = Rect { x: cell.x + arriving(cell.y, tall, (shelf.seen.0, shelf.low)), ..cell };
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
-        picture(p, s, &h.art, glass::scaled(Rect::new(cell.x, cell.y, side, side), size), 16.0, &h.title);
-        p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &h.title);
-        p.text_in(cell.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &h.artist);
+        picture(p, s, &h.art, glass::scaled(Rect::new(shown.x, cell.y, side, side), size), 16.0, &h.title);
+        p.text_in(shown.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &h.title);
+        p.text_in(shown.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &h.artist);
         if shelf.reaches(cell) {
             touch(s, cell, t);
         }
@@ -132,6 +134,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
     for (n, h) in (first..).zip(&all) {
         let line = Rect::new(r.x - 8.0, r.y + n as f32 * ROW, r.w + 16.0, ROW);
         let t = Target::ListenOnline(shelf.of, n as u16);
+        let shown = Rect { x: line.x + arriving(line.y, ROW, (shelf.seen.0, shelf.low)), ..line };
         let getting = s.hub.fetching.iter().find(|f| f.0 == h.id).map(|f| f.2);
         let end = match getting {
             Some(done) => format!("{:.0}%", done * 100.0),
@@ -143,7 +146,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
             _ => h.artist.clone(),
         };
         let k = key(K_FOUND, u32::from(shelf.of) * 4096 + n as u32);
-        let c = row(p, s, line, (&h.title, &by, &end), k, t);
+        let c = row(p, s, shown, (&h.title, &by, &end), k, t);
         picture(p, s, &h.art, c, 11.0, &h.title);
         if let Some(done) = getting {
             p.rect(line.x + 8.0, line.y + ROW - 4.0, (line.w - 16.0) * done, 2.5, 1.25, lit);
