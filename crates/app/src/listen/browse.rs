@@ -248,7 +248,7 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     touch(s, r, Target::ListenScroll(SCROLL_ARTIST as u8));
     let Some(page) = s.listen.online.page() else { return };
     // Only what the page draws is copied out of it, not the artist and the album whole.
-    let (has_album, loading) = (page.album.is_some(), page.loading);
+    let (has_album, loading, listed) = (page.album.is_some(), page.loading, page.service.is_some());
     let shown = page.head.get_or_init(|| {
         let (art, name, round) = match &page.album {
             Some(a) => (&a.art, a.title.clone(), false),
@@ -300,9 +300,32 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     pill(p, s, (cx, y), said, 70, Target::ListenFollow);
     y += 42.0 + 26.0;
     if songs > 0 {
-        y = head(p, x, y, if has_album { "Songs" } else { "Popular" });
-        y = rows(p, s, Rect::new(x, y, w, 0.0), Shelf { most: if has_album { 200 } else { 10 }, ..shelf }, pal.lit)
-            + 22.0;
+        // An account's list shows every row, its count saying what is here so far while more come.
+        let named = if listed { format!("Songs \u{b7} {songs}") } else { String::new() };
+        y = head(
+            p,
+            x,
+            y,
+            if listed {
+                &named
+            } else if has_album {
+                "Songs"
+            } else {
+                "Popular"
+            },
+        );
+        let most = if listed {
+            songs
+        } else if has_album {
+            200
+        } else {
+            10
+        };
+        y = rows(p, s, Rect::new(x, y, w, 0.0), Shelf { most, ..shelf }, pal.lit) + 22.0;
+        if loading && listed {
+            p.text(x, y, Style::new(14.5, Weight::Regular, SOFT), "Loading more\u{2026}");
+            y += 32.0;
+        }
     } else {
         let said = if loading { "Looking\u{2026}" } else { "Nothing of theirs could be found." };
         p.text(x, y + 20.0, Style::new(14.5, Weight::Regular, SOFT), said);

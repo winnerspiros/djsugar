@@ -1760,7 +1760,7 @@ mod tests {
         let top = vec![sugar_net::Hit::default()];
         s.listen.online.pages.push(online::Page { service, top, ..online::Page::default() });
         assert_eq!(s.shown_list(), SCROLL_ARTIST);
-        s.listen.online.page_again(|| None);
+        s.listen.online.page_again(|_| None);
         let page = s.listen.online.page().expect("the opened list stays shown while it is asked for again");
         assert!(page.loading && page.top.len() == 1);
     }
