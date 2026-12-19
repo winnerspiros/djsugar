@@ -211,6 +211,16 @@ fn mini(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     button(p, s, at(2.0), "FULL", false, ACCENT, Target::Mini);
 }
 
+/// Where the notices at the foot must end: above the status lines, and in the player above its tab bar and the
+/// strip of the playing song, both found where they were drawn this frame.
+fn notice_floor(s: &State, w: f32, h: f32) -> f32 {
+    let foot = if w >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
+    let player = s.view == View::Lib;
+    let tabs = s.hits.iter().filter(|t| player && matches!(t.target, Target::ListenTab(_)));
+    let strip = s.hits.iter().filter(|t| player && t.target == Target::ListenOpen).map(|t| t.rect.y - NOTICE_GAP);
+    strip.fold(clear_of_status(s.view, h, foot).min(above_the_pages(tabs.map(|t| t.rect.y), h)), f32::min)
+}
+
 /// Where the player's download panel ends: above its bar of page buttons (the search button heads the page alone),
 /// but at the screen's foot beside a column of them, whose lowest would lift it halfway up.
 fn above_the_pages(tops: impl Iterator<Item = f32> + Clone, h: f32) -> f32 {
@@ -290,10 +300,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     grid_menu(p, s, w, h);
     picker(p, s, w, h);
     tour(p, s, w, h);
-    let foot = if w >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
-    let tabs = s.hits.iter().filter(|t| s.view == View::Lib && matches!(t.target, Target::ListenTab(_)));
-    let pages = above_the_pages(tabs.map(|t| t.rect.y), h);
-    notices(p, s, w, h, clear_of_status(s.view, h, foot).min(pages), crate::models::getting());
+    let floor = notice_floor(s, w, h);
+    notices(p, s, w, h, floor, crate::models::getting());
     pulled(p, s);
     carried(p, s);
     track_menu(p, s, w, h);
@@ -4120,6 +4128,47 @@ mod notice_tests {
     }
 
     #[test]
+    fn the_download_notice_stands_clear_of_the_playing_song_and_the_tabs() {
+        let shapes = [
+            ("upright phone", 1080.0, 2316.0, 2.6),
+            ("lying phone", 2316.0, 1080.0, 2.6),
+            ("laptop", 1920.0, 1080.0, 1.0),
+        ];
+        for (name, w, h, scale) in shapes {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Lib;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let (lw, lh) = (w / scale, h / scale);
+            for _ in 0..3 {
+                s.tick();
+                p.begin(scale);
+                paint(&mut p, &mut s, lw, lh);
+            }
+            let floor = notice_floor(&s, lw, lh);
+            let (g, _) = notice_tops(floor.clamp(GETTING_H + TOAST_H + NOTICE_GAP, lh), true, false);
+            let notice = Rect::new(0.0, g.unwrap(), lw, GETTING_H);
+            let bars = s
+                .hits
+                .iter()
+                .filter(|t| t.rect.y > lh * 0.5 && matches!(t.target, Target::ListenOpen | Target::ListenTab(_)));
+            let mut met = 0;
+            for b in bars {
+                met += 1;
+                assert!(
+                    notice.y + notice.h <= b.rect.y,
+                    "{name}: the notice {notice:?} meets {:?} at {:?}",
+                    b.target,
+                    b.rect
+                );
+            }
+            assert!(met > 0, "{name}: no bar at the foot was drawn");
+            if name == "upright phone" {
+                assert!(s.hits.iter().any(|t| t.target == Target::ListenOpen), "the playing song's strip is shown");
+            }
+        }
+    }
+
+    #[test]
     fn notices_stack_above_the_status_lines() {
         let h = 1080.0;
         let clear = clear_of_status(View::Dj, h, FOOTER);
@@ -4203,7 +4252,11 @@ mod notice_tests {
         let dir = std::path::Path::new("/tmp/notices");
         std::fs::create_dir_all(dir).unwrap();
         let shapes = [("phone-lying", (2316.0, 1080.0, 1.27)), ("desk", (1920.0, 1080.0, 1.0))];
-        let player = [("player-upright", (1080.0, 2316.0, 2.6)), ("player-lying", (2316.0, 1080.0, 2.6))];
+        let player = [
+            ("player-upright", (1080.0, 2316.0, 2.6)),
+            ("player-lying", (2316.0, 1080.0, 2.6)),
+            ("player-laptop", (1920.0, 1080.0, 1.0)),
+        ];
         for (name, (w, h, scale)) in shapes.into_iter().chain(player) {
             let mut s = State::new(None, |_| None, None, 48_000);
             s.view = if name.starts_with("player") { View::Lib } else { View::Dj };
@@ -4218,9 +4271,7 @@ mod notice_tests {
                 let toast = s.toast.take();
                 paint(&mut p, &mut s, lw, lh);
                 s.toast = toast;
-                let foot = if lw >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
-                let tabs = s.hits.iter().filter(|t| s.view == View::Lib && matches!(t.target, Target::ListenTab(_)));
-                let floor = clear_of_status(s.view, lh, foot).min(above_the_pages(tabs.map(|t| t.rect.y), lh));
+                let floor = notice_floor(&s, lw, lh);
                 notices(&mut p, &mut s, lw, lh, floor, Some(("the lyrics model", 3 << 20, 9 << 20)));
             }
             let ground = p.ground();
