@@ -90,6 +90,12 @@ impl Part {
         self.run_named(&named)
     }
 
+    /// The part's output names in the order `run_all` returns them.
+    pub fn output_names(&self) -> Result<Vec<String>, String> {
+        let s = self.0.lock().map_err(|e| e.to_string())?;
+        Ok(s.outputs().iter().map(|o| o.name().to_owned()).collect())
+    }
+
     /// Inputs by name (a compiled part may list them in another order), every output in order (it renames those).
     pub fn run_named(&self, inputs: &[(&str, &[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
         use ort::value::TensorElementType::Float16;
