@@ -276,6 +276,15 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     ready
 }
 
+/// Where the beat and the downbeat are among outputs named output_<k>: by k, not by the order they are listed in.
+#[cfg(any(target_os = "android", test))]
+fn source_order(names: &[String]) -> Option<[usize; 2]> {
+    let k = |n: &String| n.strip_prefix("output_")?.parse::<usize>().ok();
+    let ks: Vec<usize> = names.iter().map(k).collect::<Option<_>>()?;
+    let at = |want| ks.iter().position(|&x| x == want);
+    Some([at(*ks.iter().min()?)?, at(*ks.iter().max()?)?]).filter(|[b, d]| b != d)
+}
+
 #[cfg(target_os = "android")]
 struct Part {
     part: djsugar_asr::npu::Part,
@@ -288,16 +297,17 @@ impl Chunks for Part {
     fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
         // The NPU refuses work behind other apps: wait for the screen rather than lose it to the CPU for good.
         crate::background::pause_while_away("beats");
-        // One input, so by position; the outputs come renamed, in the source's order: beat, downbeat.
+        // One input, so by position. The outputs come renamed output_<k>, k in the source's order (beat,
+        // downbeat), but the part lists them in another order.
         let got = self.part.run_all(&[(&[1, CHUNK, MELS], mel)]);
-        match got {
-            Ok(mut outs) if outs.len() == 2 => {
-                let downbeat = outs.pop().unwrap_or_default();
-                Ok((outs.pop().unwrap_or_default(), downbeat))
+        let order = self.part.output_names().map(|n| source_order(&n));
+        match (got, order) {
+            (Ok(mut outs), Ok(Some([b, d]))) if outs.len() == 2 => {
+                Ok((std::mem::take(&mut outs[b]), std::mem::take(&mut outs[d])))
             }
-            got => {
+            (got, order) => {
                 self.failed.store(true, Ordering::Relaxed);
-                Err(got.err().unwrap_or_else(|| "not two outputs".into()))
+                Err(got.err().or(order.err()).unwrap_or_else(|| "not two outputs named output_<k>".into()))
             }
         }
     }
@@ -447,6 +457,15 @@ mod tests {
         let stub =
             move |fail| Stub { beat: Mutex::new(RtenRuntime.load_model(&small).unwrap()), calls: 0.into(), fail };
         Some((cpu().unwrap(), stub))
+    }
+
+    /// The compiled part lists its outputs as output_1, output_0: the beat is output_0 wherever it is listed.
+    #[test]
+    fn npu_outputs_are_taken_by_their_number() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(source_order(&n(&["output_1", "output_0"])), Some([1, 0]));
+        assert_eq!(source_order(&n(&["output_0", "output_1"])), Some([0, 1]));
+        assert_eq!(source_order(&n(&["beat", "downbeat"])), None);
     }
 
     /// The chunks run elsewhere give the beats the CPU gives; a refusal hands the track back to the CPU at once.
