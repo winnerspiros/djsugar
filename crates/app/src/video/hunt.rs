@@ -15,6 +15,8 @@ pub(crate) trait Net: Sync {
     fn moves(&self, id: &str) -> (Result<bool, String>, u64);
     /// The music video the service itself pairs the song's own upload `own` with, and its artists' channels.
     fn counterpart(&self, own: &str) -> (Result<sugar_net::ytmusic::Counterpart, String>, u64);
+    /// The videos on the page of the artist whose channel is `artist`.
+    fn uploads(&self, artist: &str) -> (Result<Vec<Hit>, String>, u64);
 }
 
 /// Of what one search finds, the likeliest this many are looked at for one that moves.
@@ -265,12 +267,18 @@ pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
     let rungs = ladder(&track.artist, &track.title);
     let mut found = Found { id: None, sure: false, ms: 0, asks: 0 };
     let mut steps = Vec::new();
+    // The artists' channels the service names with its pairing: their pages are browsed beside the searches.
+    let channels = Mutex::new(Vec::new());
     if !own.is_empty() {
         // The service's own pairing goes first: the one answer that is about this very song, still judged.
         let paired = Rung { words: format!("the service's pairing of {own}"), what: "the service's own counterpart" };
         let asking = || {
             let (answer, ms) = net.counterpart(own);
-            (answer.map(|c| c.video.into_iter().collect()), ms)
+            let hits = answer.map(|c| {
+                *channels.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = c.artists;
+                c.video.into_iter().collect()
+            });
+            (hits, ms)
         };
         let first = step_by(net, &asking, &paired, track, own);
         (found.ms, found.asks) = (first.ms, 1);
@@ -289,8 +297,13 @@ pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
         return said(found, track);
     }
     steps.push(first);
+    let channel = channels.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).into_iter().next();
+    let page = channel.map(|c| Rung { words: c, what: "the artist's page of videos" });
     let rest: Vec<Step> = std::thread::scope(|s| {
-        let all: Vec<_> = rungs[1..].iter().map(|r| s.spawn(move || step(net, r, track, own))).collect();
+        let mut all: Vec<_> = rungs[1..].iter().map(|r| s.spawn(move || step(net, r, track, own))).collect();
+        if let Some(page) = &page {
+            all.push(s.spawn(move || step_by(net, &|| net.uploads(&page.words), page, track, own)));
+        }
         all.into_iter().map(|h| h.join().unwrap_or(Step { failed: true, ..Step::default() })).collect()
     });
     found.asks += rest.len();
@@ -416,7 +429,10 @@ mod tests {
         }
         fn counterpart(&self, _: &str) -> (Result<sugar_net::ytmusic::Counterpart, String>, u64) {
             let video = self.paired.clone();
-            (Ok(sugar_net::ytmusic::Counterpart { video, artists: Vec::new() }), self.ms)
+            (Ok(sugar_net::ytmusic::Counterpart { video, artists: vec!["UCartist".into()] }), self.ms)
+        }
+        fn uploads(&self, artist: &str) -> (Result<Vec<Hit>, String>, u64) {
+            self.search(artist)
         }
     }
 
@@ -639,5 +655,14 @@ mod tests {
         assert_eq!(read.get("bbb"), Some(&None));
         assert_eq!(read.get("ccc"), None, "a none of ten days ago is hunted again");
         assert_eq!(key(&hit("", "Ώρες", "Σάσκε", 0), ""), key(&hit("", "Ores", "Saske", 0), ""));
+    }
+
+    #[test]
+    fn the_artists_page_of_videos_is_browsed_beside_the_searches() {
+        let page = vec![hit("lil", "Pames", "Kosmas", 190), hit("mv", "Mira", "Kosmas", 201)];
+        let net = slow(vec![("UCartist".to_owned(), Ok(page))]);
+        let found = hunt(&net, &hit("", "Mira", "Kosmas", 198), "own");
+        assert_eq!((found.id.as_deref(), found.sure, found.asks), (Some("mv"), true, 4));
+        assert_eq!(found.ms, 800 + 800 + (800 + 200), "pairing, first search, then the page beside the last search");
     }
 }

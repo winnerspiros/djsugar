@@ -1924,6 +1924,11 @@ impl crate::video::hunt::Net for Tube {
         (ytmusic::counterpart(own).map_err(|e| e.to_string()), at.elapsed().as_millis() as u64)
     }
 
+    fn uploads(&self, artist: &str) -> (std::result::Result<Vec<Hit>, String>, u64) {
+        let at = std::time::Instant::now();
+        (ytmusic::videos_of(artist).map_err(|e| e.to_string()), at.elapsed().as_millis() as u64)
+    }
+
     fn moves(&self, id: &str) -> (std::result::Result<bool, String>, u64) {
         let at = std::time::Instant::now();
         let moving = || self.c.moving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -453,6 +453,42 @@ fn paired(next: &Value, video: &str) -> Counterpart {
     out
 }
 
+/// The videos on an artist's page: the whole list its Videos shelf opens, else the shelf as it shows them.
+pub fn videos_of(artist: &str) -> Result<Vec<Hit>> {
+    match shelf(&ask("browse", json!({ "browseId": artist }))?) {
+        (Some(list), _) => Ok(tracks(&ask("browse", json!({ "browseId": list }))?)),
+        (None, shown) => Ok(shown),
+    }
+}
+
+/// An artist page's Videos shelf: the list it opens, and the videos it shows.
+fn shelf(page: &Value) -> (Option<String>, Vec<Hit>) {
+    let (mut list, mut shown) = (None, Vec::new());
+    walk(page, &mut |m| {
+        let Some(shelf) = m.get("musicCarouselShelfRenderer") else { return false };
+        let head = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"];
+        if list.is_some() || !shown.is_empty() || text(&head["title"]) != "Videos" {
+            return true;
+        }
+        let mut more = None;
+        walk(head, &mut |o| {
+            more = o.get("browseEndpoint").and_then(|b| b["browseId"].as_str()).map(str::to_owned);
+            more.is_some()
+        });
+        list = more;
+        for item in shelf["contents"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            let v = &item["musicTwoRowItemRenderer"];
+            let id = v["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str().unwrap_or_default();
+            if !id.is_empty() {
+                let artist = artists(&text(&v["subtitle"]));
+                shown.push(Hit { id: id.to_owned(), title: text(&v["title"]), artist, seconds: 0, art: picture(v) });
+            }
+        }
+        true
+    });
+    (list, shown)
+}
+
 /// What YouTube Music calls `video` as a song, with its words when it has them. Nobody need be signed in.
 pub fn song_of(video: &str) -> Result<Song> {
     let (mut song, lyrics) = playing(&ask("next", json!({ "videoId": video }))?);
@@ -768,5 +804,24 @@ mod tests {
         let plain =
             json!({"contents": [{"playlistPanelVideoRenderer": {"videoId": "audioaudio1", "longBylineText": {}}}]});
         assert_eq!(paired(&plain, "audioaudio1"), Counterpart::default());
+    }
+
+    #[test]
+    fn an_artists_videos_shelf_opens_its_whole_list() {
+        let page = json!({"contents": [
+            {"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {
+                "title": {"runs": [{"text": "Songs"}]}}}, "contents": []}},
+            {"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {
+                "title": {"runs": [{"text": "Videos", "navigationEndpoint": {"browseEndpoint": {"browseId": "VLOLAKvids"}}}]}}},
+                "contents": [{"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Alitheia"}]},
+                    "subtitle": {"runs": [{"text": "Mira \u{2022} 1M views"}]},
+                    "navigationEndpoint": {"watchEndpoint": {"videoId": "alitheia111"}}}}]}}]});
+        let (list, shown) = shelf(&page);
+        assert_eq!(list.as_deref(), Some("VLOLAKvids"));
+        assert_eq!(
+            shown.iter().map(|h| (h.id.as_str(), h.artist.as_str())).collect::<Vec<_>>(),
+            [("alitheia111", "Mira")]
+        );
+        assert_eq!(shelf(&json!({})), (None, Vec::new()));
     }
 }
