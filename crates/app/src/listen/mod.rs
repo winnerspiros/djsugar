@@ -697,6 +697,13 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     // Full screen takes the window from its top, over any bar above the player.
     let window = Rect::new(r.x, 0.0, r.w, r.y + r.h);
     let whole = film >= 0.999;
+    // A window resized while in full screen asks for its new lines; only a change of them is acted on.
+    if whole
+        && s.listen.film_whole
+        && let Some(v) = s.videos.as_mut()
+    {
+        v.want((window.w.min(window.h) * p.scale()).round() as u32, "full screen");
+    }
     if whole != s.listen.film_whole {
         s.listen.film_whole = whole;
         // Full screen wants the screen's own lines (its short side, so a lying phone too); the small picture less.

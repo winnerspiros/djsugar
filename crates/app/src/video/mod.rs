@@ -31,6 +31,12 @@ const START: f64 = 5.0;
 /// Lines of picture fetched first, to start at once, and then to keep.
 pub const QUICK: u32 = 360;
 pub const SHARP: u32 = 720;
+/// The most lines asked for: what the desktop's software decoder plays smoothly; a phone's hardware plays its
+/// screen's 1080 and more.
+#[cfg(not(target_os = "android"))]
+const MOST: u32 = 1080;
+#[cfg(target_os = "android")]
+const MOST: u32 = 2160;
 /// Songs' videos kept for the session, those off the screen paused, before the longest unseen is let go.
 const KEEP: usize = 8;
 /// Times a song's video is asked for at most, and the wait before asking again after the first came to
@@ -109,6 +115,8 @@ struct Kept {
     sharpening: Option<Receiver<Option<Got>>>,
     /// The picture being fetched is a smaller one asked on purpose, for a hot phone: taken though not sharper.
     smaller: bool,
+    /// Lines of the last sharper picture not had: as many or fewer wait for `again` before they are asked again.
+    failed: u32,
     /// Decided: the map, or none when the song and video could not be matched.
     map: Option<Option<Map>>,
     mapping: Option<Receiver<Option<Map>>>,
@@ -155,6 +163,8 @@ pub struct Videos {
     matched: std::collections::HashMap<(String, String), Option<Map>>,
     /// Lines of picture wanted where the video is shown now, and why.
     want: (u32, &'static str),
+    /// Why the playing song's video is not asked sharper though wanted so, as last told.
+    held: Option<&'static str>,
     /// The phone is hot (heat level 2 or more): no more than the small picture's lines, and less again on leaving
     /// full screen.
     hot: fn() -> bool,
@@ -185,6 +195,7 @@ impl Videos {
             leaving: None,
             matched: std::collections::HashMap::new(),
             want: (SHARP, "the small picture"),
+            held: None,
             hot: || djsugar_engine::background::heat() >= 2,
         }
     }
@@ -192,10 +203,11 @@ impl Videos {
     /// Where the video is shown now needs pictures `lines` tall: the playing song's is asked again that sharp when
     /// it has fewer, at once.
     pub fn want(&mut self, lines: u32, why: &'static str) {
+        let lines = lines.clamp(QUICK, MOST);
         if self.want.0 != lines {
             crate::log::note(&format!("videos: {lines} lines wanted now, for {why}"));
         }
-        self.want = (lines.max(QUICK), why);
+        self.want = (lines, why);
     }
 
     /// Stops decoding and deletes every video fetched, as when they are turned off.
@@ -351,6 +363,18 @@ impl Videos {
                 k.sharpening = None;
                 let lines = |g: &Got| g.stream.as_ref().and_then(|s| s.lines());
                 let sharper = |new: &Got, old: &Got| lines(old).is_none_or(|o| lines(new).is_some_and(|n| n > o));
+                if got.is_none() {
+                    // Not had (the network, the site): the lines shown are what it has, asked again in a while.
+                    k.failed = k.sharp;
+                    k.sharp = k.got.as_ref().and_then(lines).unwrap_or(QUICK);
+                    k.smaller = false;
+                    k.again = Some(Instant::now() + std::time::Duration::from_secs_f64(AGAIN));
+                    crate::log::note(&format!(
+                        "video for {}: the sharper picture was not had, {} lines shown, asked again in {AGAIN:.0} s",
+                        k.key, k.sharp
+                    ));
+                    continue;
+                }
                 if let (Some(new), Some(old)) = (&got, &k.got)
                     && !std::mem::take(&mut k.smaller)
                     && !sharper(new, old)
@@ -485,15 +509,34 @@ impl Videos {
             self.kept.push(Kept { key: s.key.clone(), own, coming, sharp, asks, seen, stop, ..Kept::default() });
             return;
         }
+        let Some(song) = songs.first() else { return };
+        let (want, why) = self.want;
+        let hot = (self.hot)();
+        let held = |k: &Kept| match () {
+            _ if k.got.is_none() || k.sharp == u32::MAX || k.sharp >= want => None,
+            _ if hot && k.sharp >= SHARP => Some("the phone is hot"),
+            _ if busy => Some("another video is being fetched"),
+            _ if want <= k.failed && k.again.is_some_and(|t| now < t) => {
+                Some("the last ask came to nothing, waiting to ask again")
+            }
+            _ => None,
+        };
+        let reason = self.kept.iter().find(|k| k.key == song.key).and_then(held);
+        if reason != self.held {
+            if let Some(r) = reason {
+                crate::log::note(&format!("video for {}: {want} lines wanted, not asked for: {r}", song.key));
+            }
+            self.held = reason;
+        }
         if busy {
             return;
         }
-        let Some(now) = songs.first() else { return };
-        let (want, why) = self.want;
-        let hot = (self.hot)();
         let (want, why) = if hot && want > SHARP { (SHARP, "a hot phone") } else { (want, why) };
         let Some(k) = self.kept.iter_mut().find(|k| {
-            k.key == now.key && (k.sharp < want || hot && k.sharp > want && k.sharp != u32::MAX) && k.got.is_some()
+            k.key == song.key
+                && (k.sharp < want || hot && k.sharp > want && k.sharp != u32::MAX)
+                && k.got.is_some()
+                && (want > k.failed || k.again.is_none_or(|t| now >= t))
         }) else {
             return;
         };
@@ -1822,6 +1865,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A sharper picture not had (the network failed) is asked again once the wait is over, not given up for good.
+    #[test]
+    fn a_sharper_picture_not_had_is_asked_again() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-again-{}", std::process::id()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let fetch: Fetch = {
+            let asked = asked.clone();
+            Arc::new(move |ask: &Ask| {
+                asked.lock().expect("asked").push(ask.lines);
+                (ask.lines == QUICK).then(|| Got { id: "aaaaaaaaaaa".into(), ..Got::default() })
+            })
+        };
+        let a = Song {
+            key: root.join("a.webm").to_string_lossy().into_owned(),
+            id: Some("aaaaaaaaaaa".into()),
+            artist: "Someone".into(),
+            title: "a".into(),
+            secs: 200,
+        };
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut run = |videos: &mut Videos, n: usize| {
+            let began = Instant::now();
+            while began.elapsed().as_millis() < 1500 && asked.lock().expect("asked").len() < n {
+                videos.step(&mut painter, std::slice::from_ref(&a), |_| Some((0.0, false, 200.0)), |_| None);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for _ in 0..20 {
+                videos.step(&mut painter, std::slice::from_ref(&a), |_| Some((0.0, false, 200.0)), |_| None);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        run(&mut videos, 2);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP], "the small picture");
+        run(&mut videos, 3);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP], "not at once again: it waits");
+        assert!(videos.kept[0].again.is_some(), "a time to ask again is set");
+        videos.kept[0].again = Some(Instant::now());
+        run(&mut videos, 3);
+        assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, SHARP], "asked again once the wait is over");
+        videos.want(4320, "full screen");
+        assert_eq!(videos.want.0, MOST, "no more than the decoder here plays smoothly");
+        videos.clear();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Full screen wants the screen's lines: the playing song's video, sharpened for the small picture, is asked
     /// again at the screen's size; back in the small picture nothing more is asked.
     #[test]
@@ -1863,7 +1952,9 @@ mod tests {
         videos.want(SHARP, "the small picture");
         run(&mut videos, 4);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080], "back in the small picture");
-        // A hot phone: the small picture is fetched again at its own size, and full screen asks no more than it.
+        // The sharper pictures were not had: once the wait is over, a hot phone asks the small picture's size again,
+        // and full screen asks no more than it.
+        videos.kept[0].again = None;
         videos.hot = || true;
         run(&mut videos, 5);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080, SHARP], "a hot phone steps down");
