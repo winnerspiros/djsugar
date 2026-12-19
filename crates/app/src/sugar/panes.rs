@@ -18,6 +18,9 @@ pub const LISTS_LEAST: f32 = 140.0;
 /// The sidebar's most width, and at most this share of the library's width.
 pub const LISTS_MOST: f32 = 480.0;
 pub const LISTS_SHARE: f32 = 0.5;
+/// How far each side of the sidebar's edge a finger still catches it: 24 points in all, the least a touch needs,
+/// and no more so the rows beside it keep their presses.
+pub const LISTS_GRAB: f32 = 12.0;
 
 /// What the last frame laid out for one view shape: the room the bands share, where they start out and the least
 /// each is still useful at.
@@ -184,6 +187,11 @@ pub fn read(text: &str) -> ([Option<[f32; BANDS]>; SHAPES], Option<f32>) {
     (splits, lists)
 }
 
+/// Where the sidebar's edge at `x` answers a press, over the height of `r`.
+pub fn lists_grab(x: f32, r: Rect) -> Rect {
+    Rect::new(x - LISTS_GRAB, r.y, LISTS_GRAB * 2.0, r.h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +314,11 @@ mod tests {
         assert_eq!(lists_drag(150.0, 400.0, 200.0), 150.0);
         assert_eq!(lists_drag(205.0, 400.0, 200.0), 200.0);
         assert_eq!(lists_drag(900.0, 400.0, 200.0), 400.0);
+    }
+
+    #[test]
+    fn the_sidebar_edge_is_big_enough_to_touch() {
+        let r = lists_grab(300.0, Rect::new(0.0, 40.0, 900.0, 600.0));
+        assert!(r.w >= 24.0 && r.hit(300.0, 300.0), "{r:?}");
     }
 }

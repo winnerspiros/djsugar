@@ -327,12 +327,12 @@ fn main() {
                 }
             }
             for (t, [x, y, tw, th]) in shown {
-                let (lw, lh) = (w as f32 / scale, h as f32 / scale);
+                let (lw, lh) = (w as f32 / ui.scale(), h as f32 / ui.scale());
                 if x < -0.5 || y < -0.5 || x + tw > lw + 0.5 || y + th > lh + 0.5 {
                     faults.push(format!("{name} {view}: {t} off screen at {x:.0},{y:.0} {tw:.0}x{th:.0}"));
                 }
                 if (tw < 20.0 || th < 18.0) && !t.starts_with("Library") && !t.starts_with("Wave") {
-                    faults.push(format!("{name} {view}: {t} too small to touch, {tw:.0}x{th:.0}"));
+                    faults.push(format!("{name} {view}: {t} too small to touch, {tw:.0}x{th:.0} at {x:.0},{y:.0}"));
                 }
             }
             save(&r, &out.join(format!("{name}-{}.png", view.to_lowercase())));
@@ -356,7 +356,7 @@ fn main() {
                 ui.tap("XyAim");
             }
         }
-        menu(&mut ui, &mut r, (name, scale), &mut faults);
+        menu(&mut ui, &mut r, name, &mut faults);
         save(&r, &out.join(format!("{name}-menu.png")));
         settings(&mut ui, &mut r, &out, name, &mut faults);
         editor(&mut ui, &mut r, &out, name, &mut faults);
@@ -390,7 +390,7 @@ fn main() {
         ui.key(Key::Escape, Mods::default());
         ui.render(&mut r);
         if let Some((_, [x, y, w, _])) = ui.targets().into_iter().find(|(t, _)| t == "Library") {
-            let (px, py) = ((x + w * 0.3) * scale, (y + 11.0) * scale);
+            let (px, py) = ((x + w * 0.3) * ui.scale(), (y + 11.0) * ui.scale());
             ui.pointer_down(8, px, py);
             ui.pointer_up(8, py);
             ui.render(&mut r);
@@ -450,14 +450,14 @@ fn main() {
                     if n == 0
                         && let Some((_, [x, y, w, _])) = ui.targets().into_iter().find(|(t, _)| t == "Library")
                     {
-                        ui.context((x + w * 0.3) * scale, (y + 11.0) * scale);
+                        ui.context((x + w * 0.3) * ui.scale(), (y + 11.0) * ui.scale());
                         ui.render(&mut r);
                         if !ui.tap("MenuQueue") {
                             faults.push(format!("{name}: track menu has no Add to Automix"));
                         }
                         ui.render(&mut r);
                         // The same menu puts it on the Sidelist, which then has a row for it.
-                        ui.context((x + w * 0.3) * scale, (y + 11.0) * scale);
+                        ui.context((x + w * 0.3) * ui.scale(), (y + 11.0) * ui.scale());
                         ui.render(&mut r);
                         if !ui.tap("MenuSide") {
                             faults.push(format!("{name}: track menu has no Add to Sidelist"));
@@ -542,7 +542,7 @@ fn main() {
             if ui.tap("Mode(0, Samples)")
                 && let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Pad(0, 0)")
             {
-                ui.context((x + w * 0.5) * scale, (y + h * 0.5) * scale);
+                ui.context((x + w * 0.5) * ui.scale(), (y + h * 0.5) * ui.scale());
                 ui.render(&mut r);
                 if ui.targets().iter().any(|(t, _)| t == "Picker") {
                     ui.wheel(100.0, 100.0, -1e5);
@@ -566,8 +566,8 @@ fn main() {
                         let cells = (0..(h / 30.0) as usize)
                             .flat_map(|row| (0..(w / 40.0) as usize).map(move |col| (row as f32, col as f32)));
                         for (row, col) in cells {
-                            let at = (y + h - 17.0 - row * 30.0) * scale;
-                            ui.pointer_down(9, (x + w - 20.0 - col * 40.0) * scale, at);
+                            let at = (y + h - 17.0 - row * 30.0) * ui.scale();
+                            ui.pointer_down(9, (x + w - 20.0 - col * 40.0) * ui.scale(), at);
                             ui.pointer_up(9, at);
                             ui.render(&mut r);
                             if ui.targets().iter().any(|(t, _)| t == "CutOpen") {
@@ -579,8 +579,8 @@ fn main() {
                         ui.render(&mut r);
                         if let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Cut") {
                             for at in [0.2, 0.7] {
-                                ui.pointer_down(9, (x + w * at) * scale, (y + h * 0.5) * scale);
-                                ui.pointer_up(9, (y + h * 0.5) * scale);
+                                ui.pointer_down(9, (x + w * at) * ui.scale(), (y + h * 0.5) * ui.scale());
+                                ui.pointer_up(9, (y + h * 0.5) * ui.scale());
                             }
                             ui.render(&mut r);
                             save(&r, &out.join(format!("{name}-cut.png")));
@@ -686,7 +686,7 @@ fn main() {
             ui.render(&mut r);
             // Right-click the Near BPM chip: its editor must open and a choice must close it.
             if let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Filter(0)") {
-                ui.context((x + w * 0.5) * scale, (y + h * 0.5) * scale);
+                ui.context((x + w * 0.5) * ui.scale(), (y + h * 0.5) * ui.scale());
                 ui.render(&mut r);
                 save(&r, &out.join(format!("{name}-chip.png")));
                 if !ui.tap("ChipSet(0, 2)") {
@@ -699,7 +699,7 @@ fn main() {
             if let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Sort(Title)") {
                 // Columns persist, so compare with what was shown before rather than assume.
                 let before = ui.targets().iter().any(|(t, _)| t == "Sort(Bpm)");
-                ui.context((x + w * 0.5) * scale, (y + h * 0.5) * scale);
+                ui.context((x + w * 0.5) * ui.scale(), (y + h * 0.5) * ui.scale());
                 ui.render(&mut r);
                 save(&r, &out.join(format!("{name}-columns.png")));
                 if !ui.tap("ToggleColumn(Bpm)") {
@@ -712,7 +712,7 @@ fn main() {
                 ui.key(Key::Escape, Mods::default());
                 ui.render(&mut r);
                 if let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Sort(Title)") {
-                    ui.context((x + w * 0.5) * scale, (y + h * 0.5) * scale);
+                    ui.context((x + w * 0.5) * ui.scale(), (y + h * 0.5) * ui.scale());
                     ui.render(&mut r);
                     if !ui.tap("ResetColumns") {
                         ui.tap("ToggleColumn(Bpm)");
@@ -1063,7 +1063,7 @@ fn history(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &m
 }
 
 /// Holds a library track for its menu and opens the playlist submenu.
-fn menu(ui: &mut Ui, r: &mut Renderer<'_>, (name, scale): (&str, f32), faults: &mut Vec<String>) {
+fn menu(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, faults: &mut Vec<String>) {
     // Prepare holds the DJ's library; Listen is the player.
     if !ui.tap("View(Ctl)") {
         ui.key(Key::Char('6'), Mods { ctrl: true, alt: true, shift: false });
@@ -1081,7 +1081,7 @@ fn menu(ui: &mut Ui, r: &mut Renderer<'_>, (name, scale): (&str, f32), faults: &
         return;
     };
     // The first track's row.
-    let (px, py) = ((x + w * 0.3) * scale, (y + 11.0) * scale);
+    let (px, py) = ((x + w * 0.3) * ui.scale(), (y + 11.0) * ui.scale());
     ui.pointer_down(7, px, py);
     std::thread::sleep(std::time::Duration::from_millis(700));
     ui.render(r);
@@ -1308,8 +1308,9 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
             return;
         }
         if tap.starts_with("Bind") {
+            // Play (action 'd') ships on Z since the keys were laid out where DJs' fingers know them.
             let moved = shot.is_empty();
-            ui.key(Key::Char(if moved { 'd' } else { 'p' }), Mods::default());
+            ui.key(Key::Char(if moved { 'z' } else { 'p' }), Mods::default());
             if ui.moved_keys() == moved {
                 faults.push(format!("{name}: the key for play did not move {}", if moved { "back" } else { "to P" }));
             }
