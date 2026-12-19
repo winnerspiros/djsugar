@@ -177,6 +177,14 @@ impl Found {
         }
     }
 
+    /// Keeps the songs shown where they are while the list is touched or scrolled: the sources answer one by one
+    /// for seconds, and ranking each answer in moved the rows under the finger.
+    pub fn hold(&mut self, scrolled: bool) {
+        if scrolled {
+            self.held = self.songs.len();
+        }
+    }
+
     /// Puts the songs below those held in order of how well they match, keeping their places otherwise.
     fn rank(&mut self) {
         let held = self.held.min(self.songs.len());
@@ -1014,6 +1022,18 @@ mod tests {
         assert_eq!(f.songs.len(), 1);
         assert_eq!(f.from, [Service::YouTube]);
         assert_eq!(f.also[0], [Service::Deezer, Service::AppleMusic]);
+    }
+
+    #[test]
+    fn rows_under_a_finger_stay_as_later_sources_answer() {
+        let mut f = found("strobe");
+        f.merge(at(Service::Audius), Service::Audius, page(vec![hit("Ghosts", "deadmau5"), hit("Lights", "x")]));
+        f.hold(true);
+        f.merge(at(Service::SoundCloud), Service::SoundCloud, page(vec![hit("Strobe", "deadmau5")]));
+        let titles: Vec<&str> = f.songs.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(&titles[..2], ["Ghosts", "Lights"], "the rows shown keep their places");
+        f.hold(false);
+        assert_eq!(f.held, 2, "letting go keeps what was held");
     }
 
     #[test]

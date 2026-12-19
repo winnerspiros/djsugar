@@ -1050,6 +1050,8 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     // A page arrives from a little below where it rests.
     let rise = (1.0 - s.listen.springs.from(key(K_PAGE, u32::from(tab)), 0.0, 1.0, GLIDE, 0.001)) * 18.0;
     s.listen.online.poll();
+    let search = s.listen.scroll[SCROLL_SEARCH];
+    s.listen.online.found.hold(tab == LISTEN_SEARCH && (search.at > 0.0 || search.busy()));
     let list = match tab {
         _ if s.listen.online.page().is_some() => Some(SCROLL_ARTIST),
         LISTEN_LISTS if s.history_page() => Some(SCROLL_HISTORY),
