@@ -1211,7 +1211,8 @@ impl Hub {
         let Some(token) = self.next_token() else { return };
         let (q, listed) = self.request();
         let (c, tx, sv, era) = (self.clients.clone(), self.tx.clone(), self.service, self.era);
-        crate::pool::run("search", move || {
+        // Refused, no answer would come: the token stays and the next reach of the end asks again.
+        self.searching = crate::pool::run("search", move || {
             let _ = tx.send(match c.search(sv, &q, Some(&token), listed) {
                 Ok(p) => Reply::Page(p, true, era),
                 Err(e) => Reply::Failed(None, plain(sv, &e)),
