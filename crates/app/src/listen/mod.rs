@@ -1628,10 +1628,10 @@ mod tests {
             // The step is how far the parts that stand alone under their key moved, most of them agreeing.
             let mut votes = std::collections::BTreeMap::new();
             for (key, was) in &pair[0] {
-                if let (&[a], Some(&[b])) = (was.as_slice(), pair[1].get(key).map(Vec::as_slice)) {
-                    if (b - a).abs() > 0.05 {
-                        *votes.entry((b - a).round() as i32).or_insert(0usize) += 1;
-                    }
+                if let (&[a], Some(&[b])) = (was.as_slice(), pair[1].get(key).map(Vec::as_slice))
+                    && (b - a).abs() > 0.05
+                {
+                    *votes.entry((b - a).round() as i32).or_insert(0usize) += 1;
                 }
             }
             let Some((&by, _)) = votes.iter().max_by_key(|v| *v.1) else { continue };
