@@ -1631,6 +1631,9 @@ mod tests {
             .filter(|key| frames.iter().all(|f| f.get(*key).map(Vec::len) == frames[0].get(*key).map(Vec::len)))
             .collect();
         assert!(kept.len() > 20, "{name}: only {} parts painted alike in every frame", kept.len());
+        // A lens of glass settling drifts by hundredths of a pixel a frame: a row steps a whole one, or a third
+        // of one where it is not held to whole pixels.
+        const DRIFT: f32 = 0.1;
         // How far each part went to its nearest like in the next frame: a row steps a pixel or two, a part more
         // than that from any like of its own came into sight, left, or is text that changed by the clock.
         let near = |pair: &[std::collections::HashMap<String, Vec<f32>>], key: &String, y: f32| {
@@ -1641,7 +1644,7 @@ mod tests {
         let mut scrolls = std::collections::HashSet::new();
         for pair in frames.windows(2) {
             for (key, was) in &pair[0] {
-                if was.iter().any(|&y| (0.0..h).contains(&y) && near(pair, key, y).is_some_and(|d| d.abs() > 0.05)) {
+                if was.iter().any(|&y| (0.0..h).contains(&y) && near(pair, key, y).is_some_and(|d| d.abs() > DRIFT)) {
                     scrolls.insert(key);
                 }
             }
@@ -1653,7 +1656,7 @@ mod tests {
                 // Only what is in sight: a part painted past the screen's edge shakes for nobody.
                 for &y in was.iter().filter(|y| (0.0..h).contains(*y)) {
                     let Some(d) = near(pair, key, y) else { continue };
-                    if d.abs() <= 0.05 {
+                    if d.abs() <= DRIFT {
                         stayed.get_or_insert((key, y));
                         continue;
                     }
@@ -1890,7 +1893,8 @@ mod tests {
                         p.begin(scale);
                         crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
                     }
-                    s.listen.springs.step = None;
+                    // What eases on its own goes on by set steps, so no frame of the proof waits on the clock.
+                    s.listen.springs.step = Some(1.0 / 120.0);
                     let rows = moves_as_one(name, &mut s, scale, w, h, &mut |s, k| {
                         s.listen.scroll[n].max = s.listen.scroll[n].max.max(9000.0);
                         s.listen.scroll[n].at = if lists { k as f32 * third } else { 200.0 + k as f32 * third };
