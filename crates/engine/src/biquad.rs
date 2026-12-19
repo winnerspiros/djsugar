@@ -11,9 +11,6 @@ pub struct Biquad {
 pub enum Kind {
     Low,
     High,
-    LowShelf(f32),
-    HighShelf(f32),
-    Peak(f32),
 }
 
 impl Biquad {
@@ -28,20 +25,6 @@ impl Biquad {
         let (b, a) = match kind {
             Kind::Low => ([(1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5], [1.0 + alpha, -2.0 * c, 1.0 - alpha]),
             Kind::High => ([(1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5], [1.0 + alpha, -2.0 * c, 1.0 - alpha]),
-            Kind::Peak(g) => {
-                let a = g.sqrt();
-                ([1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a])
-            }
-            Kind::LowShelf(g) | Kind::HighShelf(g) => {
-                let a = g.sqrt();
-                let r = 2.0 * a.sqrt() * alpha;
-                let sign = if matches!(kind, Kind::LowShelf(_)) { 1.0 } else { -1.0 };
-                let (p, m) = (a + 1.0, a - 1.0);
-                (
-                    [a * (p - sign * m * c + r), sign * 2.0 * a * (m - sign * p * c), a * (p - sign * m * c - r)],
-                    [p + sign * m * c + r, -sign * 2.0 * (m + sign * p * c), p + sign * m * c - r],
-                )
-            }
         };
         let n = a[0].recip();
         self.b = b.map(|v| v * n);
