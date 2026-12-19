@@ -1469,6 +1469,8 @@ pub struct State {
     pub choosing: bool,
     pub picker_grid: Picker,
     pub entries: Vec<Entry>,
+    /// Where each song key of `entries` sits, checked against the song on every use and built again when not.
+    keys: std::cell::RefCell<std::collections::HashMap<String, usize>>,
     pub shown: Vec<u32>,
     pub query: String,
     pub focus: usize,
@@ -1909,6 +1911,7 @@ impl State {
             glide: [None; DECKS],
             gains_at: std::time::Instant::now(),
             picker_grid: Picker::default(),
+            keys: Default::default(),
             entries: library::samples()
                 .into_iter()
                 .chain(streamed(&crate::store::load_streamed(), &OnDisk::new()))
@@ -9424,7 +9427,23 @@ impl State {
 
     /// Where the library's song of key `key` is now.
     pub fn entry_by_key(&self, key: &str) -> Option<usize> {
-        self.entries.iter().position(|e| key_of(e) == key)
+        // `entries` is written in many places: a place found is trusted only when the song there still has the
+        // key, else the map is built again from the list as it is, so it is never wrong, only sometimes rebuilt.
+        let found = |m: &std::collections::HashMap<String, usize>| {
+            m.get(key).copied().filter(|&i| self.entries.get(i).is_some_and(|e| key_of(e) == key))
+        };
+        if let Some(i) = found(&self.keys.borrow()) {
+            return Some(i);
+        }
+        let mut keys = self.keys.borrow_mut();
+        if keys.len() == self.entries.len() && !keys.contains_key(key) {
+            return None;
+        }
+        keys.clear();
+        for (i, e) in self.entries.iter().enumerate().rev() {
+            keys.insert(key_of(e).into_owned(), i);
+        }
+        found(&keys)
     }
 
     /// Plays a queued song on `deck`, lined up to come next, or now with no deck given.
@@ -9814,13 +9833,8 @@ impl State {
 
     /// Where the song on deck `d` is in the library.
     pub fn listen_index(&self, d: usize) -> Option<u32> {
-        let of = &self.decks[d].loaded.as_ref()?.entry.source;
-        let same = |e: &Entry| match (&e.source, of) {
-            (Source::File(a), Source::File(b)) => a.as_os_str() == b.as_os_str(),
-            (Source::Sample(a), Source::Sample(b)) => a == b,
-            _ => false,
-        };
-        self.entries.iter().position(same).map(|i| i as u32)
+        let of = &self.decks[d].loaded.as_ref()?.entry;
+        self.entry_by_key(&key_of(of)).map(|i| i as u32)
     }
 
     /// The `n`th song of the list on screen as Listen plays it: in the list's order or its shuffled one, round
@@ -9923,11 +9937,7 @@ impl State {
         if a.listed {
             let held = |key: &str| self.mix_held.iter().flatten().any(|k| k == key);
             for (key, _) in self.queue.iter().filter(|t| !held(&t.0)).take(limit) {
-                let named = |e: &Entry| match &e.source {
-                    Source::File(f) => f.as_os_str() == key.as_str(),
-                    Source::Sample(n) => key.strip_prefix("sample:") == Some(n),
-                };
-                next.extend(self.entries.iter().position(named).map(|i| i as u32));
+                next.extend(self.entry_by_key(key).map(|i| i as u32));
             }
         } else if self.listen.repeat != crate::listen::REPEAT_ONE && !self.listen.radio {
             let more = limit.min(self.shown.len().saturating_sub(1));

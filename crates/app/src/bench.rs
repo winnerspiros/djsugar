@@ -104,9 +104,8 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "a measure: prints the cost per frame of the player with a long list, a big library and a long queue"]
-    fn player_with_a_long_list_per_frame() {
+    /// A 20 000-song library, a 5000-row list playing at row 2500, the queue sheet open, 50 songs queued.
+    fn long_list_playing() -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         many(&mut s, 20_000);
         let rows: Vec<sugar_net::Hit> = (0..5000)
@@ -140,6 +139,31 @@ mod tests {
         s.view = View::Lib;
         s.listen.open = true;
         s.listen.queue = true;
+        s
+    }
+
+    #[test]
+    fn a_long_list_playing_costs_a_frame_no_allocation_per_row() {
+        let mut s = long_list_playing();
+        let (w, h, scale) = (1080.0, 2316.0, 2.6);
+        let mut p = painter();
+        for (open, queue) in [(true, true), (true, false), (false, false)] {
+            (s.listen.open, s.listen.queue) = (open, queue);
+            for _ in 0..30 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            p.begin(scale);
+            let frame = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+            assert!(frame < 60, "{frame} allocations a frame, player open {open}, queue open {queue}");
+        }
+    }
+
+    #[test]
+    #[ignore = "a measure: prints the cost per frame of the player with a long list, a big library and a long queue"]
+    fn player_with_a_long_list_per_frame() {
+        let mut s = long_list_playing();
         let (w, h, scale) = (1080.0, 2316.0, 2.6);
         let mut p = painter();
         for _ in 0..5 {
@@ -155,6 +179,37 @@ mod tests {
             crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
         }
         let paint = at.elapsed().as_secs_f64();
+        println!(
+            "MEASURE parts: upcoming {} movable {} lined {} index {}",
+            allocs(|| {
+                std::hint::black_box(s.listen_upcoming(40));
+            }),
+            allocs(|| {
+                std::hint::black_box(s.listen_movable());
+            }),
+            allocs(|| {
+                std::hint::black_box(s.listen_lined_count(40));
+            }),
+            allocs(|| {
+                std::hint::black_box(s.listen_index(0));
+            })
+        );
+        s.listen.queue = false;
+        for _ in 0..3 {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+        }
+        p.begin(scale);
+        let shut = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+        s.listen.open = false;
+        for _ in 0..3 {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+        }
+        p.begin(scale);
+        let closed = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+        println!("MEASURE sheet shut: {shut} allocations; player closed: {closed} allocations");
+        (s.listen.open, s.listen.queue) = (true, true);
         let at = std::time::Instant::now();
         for _ in 0..1000 {
             std::hint::black_box((s.listen_upcoming(60), s.listen_index(0), s.listen_movable()));
