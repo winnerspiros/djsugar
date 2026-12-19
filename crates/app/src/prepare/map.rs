@@ -162,6 +162,10 @@ fn work() {
                 read += 1;
                 Some(m)
             }
+            None if songmap::refused(&path) => {
+                lock(&p.tried).insert(path.clone());
+                None
+            }
             None => {
                 // Waits while a deck loads, while a mix plays and while the phone is warm; a share of the time below.
                 if let Some(why) = held_now() {
@@ -186,6 +190,9 @@ fn work() {
                     }
                     Err(e) => {
                         crate::log::note(&format!("song map of {} not made: {e}", path.display()));
+                        if e == songmap::REFUSED {
+                            songmap::refuse(&path);
+                        }
                         lock(&p.tried).insert(path.clone());
                         None
                     }

@@ -278,6 +278,27 @@ pub fn keep(path: &Path, map: &SongMap) {
     }
 }
 
+/// Why a file gives no map: kept beside where its map would be, so the file is not tried again at every launch.
+pub const REFUSED: &str = "too short or no tempo";
+
+/// Keeps that `path` gave [`REFUSED`] to this finder; its key holds the file's size and time of change.
+pub fn refuse(path: &Path) {
+    let Some(file) = kept_at(path) else { return };
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::write(file.with_extension("refused"), VERSION.to_string());
+}
+
+/// Whether `path`, as it is now, was refused by this finder: a changed file or finder tries again.
+pub fn refused(path: &Path) -> bool {
+    kept_at(path)
+        .and_then(|f| std::fs::read_to_string(f.with_extension("refused")).ok())
+        .is_some_and(|text| refusal_holds(&text))
+}
+
+fn refusal_holds(text: &str) -> bool {
+    text.trim().parse() == Ok(VERSION)
+}
+
 /// What the cheap pass can reuse from earlier work on the song.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
@@ -558,7 +579,7 @@ pub fn map_file(path: &Path, keep_going: impl Fn() -> bool) -> Result<SongMap, S
         }
         known.key = k.key();
     }
-    map(&mono, &known).ok_or_else(|| "too short or no tempo".into())
+    map(&mono, &known).ok_or_else(|| REFUSED.into())
 }
 
 /// The song as mono samples at [`RATE`], from one decode; Err "stopped" once `keep_going` turns false.
@@ -1355,6 +1376,13 @@ pub mod tests {
         assert_eq!(stale(&read(&write(&heard)).unwrap()), None);
         heard.version = VERSION - 1;
         assert_eq!(stale(&read(&write(&heard)).unwrap()), Some("is of an older finder"));
+    }
+
+    #[test]
+    fn a_refusal_holds_only_for_this_finder() {
+        assert!(refusal_holds(&VERSION.to_string()));
+        assert!(!refusal_holds(&(VERSION - 1).to_string()));
+        assert!(!refusal_holds(""));
     }
 
     #[test]
