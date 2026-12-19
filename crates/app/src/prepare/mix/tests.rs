@@ -187,6 +187,17 @@ fn a_mix_survives_the_round_trip_as_text() {
 }
 
 #[test]
+fn a_kept_mix_with_a_damaged_rate_opens_at_a_rate_that_renders() {
+    // A rate of 0 or one past any sound card divided by zero in the resampler and panicked in the effects.
+    for rate in ["0", "4000000000"] {
+        let back = read(&format!("djsugar-mixes 1\nmix\tm\t\t{rate}\t\t1\n"));
+        assert_eq!(back[0].rate, 44_100, "{rate}");
+        let mut fx = super::fx::Fx::new(Move::Brake.clip(0.0, 2.0), back[0].rate, 1);
+        fx.process(&mut [[0.5; 2]; 64], 0.0, 0.01, 120.0);
+    }
+}
+
+#[test]
 fn bars_and_seconds_follow_a_changing_tempo() {
     let mut m = Mix::new("t", 120.0);
     assert!((m.seconds(4.0) - 8.0).abs() < 1e-9);

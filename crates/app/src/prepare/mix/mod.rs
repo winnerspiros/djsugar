@@ -815,7 +815,7 @@ pub fn read(text: &str) -> Vec<Mix> {
         if kind == "mix" && rest.len() >= 5 {
             let mut m = Mix::new(rest[0], 120.0);
             m.notes = rest[1].replace("\\n", "\n");
-            m.rate = rest[2].parse().unwrap_or(44_100);
+            m.rate = rest[2].parse().ok().filter(|r| (8_000..=384_000).contains(r)).unwrap_or(44_100);
             m.tempo = read_line(rest[3]);
             m.seed = rest[4].parse().unwrap_or(1);
             out.push(m);

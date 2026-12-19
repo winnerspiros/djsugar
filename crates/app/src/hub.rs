@@ -2107,7 +2107,7 @@ pub(crate) fn image_size(b: &[u8]) -> Option<(u32, u32)> {
 /// a wide video frame, whose middle square is often the cover inside a blurred copy of itself.
 pub(crate) fn worth(b: &[u8]) -> u32 {
     match image_size(b) {
-        Some((w, h)) if w.max(h) * 100 <= w.min(h) * 115 => w.min(h),
+        Some((w, h)) if u64::from(w.max(h)) * 100 <= u64::from(w.min(h)) * 115 => w.min(h),
         Some((w, h)) => w.min(h) / 3,
         None => 0,
     }
@@ -2278,6 +2278,8 @@ mod tests {
         assert!(super::worth(&png(500, 500)) > super::worth(&jpeg(1280, 720)), "a cover beats a 16:9 frame");
         assert!(super::worth(&jpeg(1000, 1000)) > super::worth(&png(600, 600)), "the larger square wins");
         assert!(super::worth(&jpeg(320, 180)) < super::worth(&png(300, 300)));
+        // A header from the net may claim any size: a long strip must not pass for a square by wrapping round.
+        assert_eq!(super::worth(&png(42_949_673, 999)), 333);
     }
 }
 
