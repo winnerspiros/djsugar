@@ -275,7 +275,16 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     picker(p, s, w, h);
     tour(p, s, w, h);
     let foot = if w >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
-    notices(p, s, w, h, clear_of_status(s.view, h, foot), crate::models::getting());
+    // In the player the download's panel stands above its bar of pages, the lowest of its page buttons, which
+    // it covered on the phone.
+    let pages = s
+        .hits
+        .iter()
+        .filter(|t| s.view == View::Lib && matches!(t.target, Target::ListenTab(_)))
+        .map(|t| t.rect.y)
+        .reduce(f32::max)
+        .map_or(h, |y| y - NOTICE_GAP);
+    notices(p, s, w, h, clear_of_status(s.view, h, foot).min(pages), crate::models::getting());
     pulled(p, s);
     carried(p, s);
     track_menu(p, s, w, h);
