@@ -1220,10 +1220,6 @@ pub(crate) enum Job {
     Hearing(Option<(std::sync::Arc<std::path::Path>, String)>),
     /// A sound file chosen to import, None when the chooser was closed.
     Chosen(Result<Option<std::path::PathBuf>, String>),
-    /// Health counts for the library.
-    Health(library::Health),
-    /// History indices rebuilt from recent plays.
-    History(Vec<u32>),
     /// A mapping file chosen to import.
     MappingChosen(Result<Option<std::path::PathBuf>, String>),
     /// A mapping saved to where the DJ picked, or not.
@@ -2260,8 +2256,6 @@ impl State {
                         Err(why) => Some(why),
                     };
                 }
-                (Job::Health(health), _) => self.apply_health(health),
-                (Job::History(history), _) => self.history = history,
                 (Job::Skips(d, path), _) => {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
@@ -2290,10 +2284,11 @@ impl State {
                         self.found = found.len();
                         self.entries.extend(found);
                         // Streamed tracks live outside the music folders, so a scan never finds them.
-                        let entry_keys: std::collections::HashSet<_> = self.entries.iter().map(entry_key).collect();
-                        let kept: Vec<_> =
-                            streamed(&self.streamed).filter(|t| !entry_keys.contains(&entry_key(t))).collect();
+                        let kept: Vec<_> = streamed(&self.streamed)
+                            .filter(|t| !self.entries.iter().any(|e| entry_key(e) == entry_key(t)))
+                            .collect();
                         self.entries.extend(kept);
+                        self.history_from_plays();
                     }
                     // The rescan said it was looking; say what it found once
                     // the last scan is in.
@@ -2459,15 +2454,9 @@ impl State {
 
     /// The history's tracks found in the library, from the plays kept.
     pub fn history_from_plays(&mut self) {
-        let entries: Vec<Entry> = self.entries.clone();
-        let plays: Vec<String> = self.plays.recent().into_iter().map(|k| k.to_owned()).collect();
-        let tx = self.jobs.0.clone();
-        std::thread::spawn(move || {
-            let at: HashMap<String, u32> =
-                entries.iter().enumerate().map(|(i, e)| (key_of(e).into_owned(), i as u32)).collect();
-            let history = plays.into_iter().filter_map(|k| at.get(&k).copied()).collect();
-            let _ = tx.send((Job::History(history), None));
-        });
+        let at: HashMap<std::borrow::Cow<'_, str>, u32> =
+            self.entries.iter().enumerate().map(|(i, e)| (key_of(e), i as u32)).collect();
+        self.history = self.plays.recent().into_iter().filter_map(|k| at.get(k).copied()).collect();
     }
 
     /// Scratching: a platter under a finger turns its record as the finger turned since the last frame, and is
@@ -3223,20 +3212,19 @@ impl State {
     }
 
     pub fn analyze(&mut self) {
-        use std::sync::Arc;
         use std::sync::atomic::Ordering::Relaxed;
         self.meta = vec![None; self.entries.len()];
         let generation = self.analysis.fetch_add(1, Relaxed) + 1;
         let (live, tx, read) = (self.analysis.clone(), self.jobs.0.clone(), self.read);
-        let entries: Arc<[Entry]> = Arc::from_iter(self.entries.iter().cloned());
+        let entries: Vec<(u32, Entry)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(SAMPLES.len())
+            .chain(self.entries.iter().enumerate().take(SAMPLES.len()))
+            .map(|(i, e)| (i as u32, e.clone()))
+            .collect();
         std::thread::spawn(move || {
-            let entries: Vec<(u32, &Entry)> = entries
-                .iter()
-                .enumerate()
-                .skip(SAMPLES.len())
-                .chain(entries.iter().enumerate().take(SAMPLES.len()))
-                .map(|(i, e)| (i as u32, e))
-                .collect();
             // Measuring every track gives way to the decks, the screen and the phone.
             djsugar_engine::background::lower_priority();
             let mut measured = 0usize;
@@ -3520,17 +3508,9 @@ impl State {
     }
 
     fn check_health(&mut self) {
-        let tracks: Vec<Entry> = self.entries[SAMPLES.len().min(self.entries.len())..].to_vec();
-        let keys: Vec<String> = self.playlists.iter().chain(&self.tags).flat_map(|(_, k)| k.iter().cloned()).collect();
-        let tx = self.jobs.0.clone();
-        std::thread::spawn(move || {
-            let health = library::health(&tracks, keys.iter().map(String::as_str), entry_key);
-            let _ = tx.send((Job::Health(health), None));
-        });
-    }
-
-    fn apply_health(&mut self, health: library::Health) {
-        self.health = health;
+        let tracks = &self.entries[SAMPLES.len().min(self.entries.len())..];
+        let keys = self.playlists.iter().chain(&self.tags).flat_map(|(_, k)| k.iter().map(String::as_str));
+        self.health = library::health(tracks, keys, entry_key);
     }
 
     /// The entries that are mixes recorded here.
@@ -8059,19 +8039,19 @@ impl State {
         if std::mem::replace(&mut self.genres_asking, true) {
             return;
         }
-        let known: std::collections::HashSet<String> =
-            self.genres.iter().flat_map(|(_, k)| k.iter().cloned()).collect();
-        let entries: Vec<Entry> = self.entries[SAMPLES.len()..].to_vec();
+        let known: std::collections::HashSet<&str> =
+            self.genres.iter().flat_map(|(_, k)| k.iter().map(String::as_str)).collect();
+        let asks: Vec<(String, String, String)> = self.entries[SAMPLES.len()..]
+            .iter()
+            .map(|e| (entry_key(e), e.artist.to_string(), e.title.to_string()))
+            .filter(|(k, ..)| !known.contains(k.as_str()))
+            .collect();
+        if asks.is_empty() {
+            self.genres_asking = false;
+            return;
+        }
         let tx = self.jobs.0.clone();
         let _ = std::thread::Builder::new().name("genres".into()).spawn(move || {
-            let asks: Vec<(String, String, String)> = entries
-                .iter()
-                .map(|e| (entry_key(e), e.artist.to_string(), e.title.to_string()))
-                .filter(|(k, ..)| !known.contains(k.as_str()))
-                .collect();
-            if asks.is_empty() {
-                return;
-            }
             for (key, artist, title) in asks {
                 // A video is looked for by the song it is: "RACK, FLY LO - MIA (Official Audio)" is MIA by RACK.
                 let (artist, title) = crate::estimate::song_of(&artist, &title);
