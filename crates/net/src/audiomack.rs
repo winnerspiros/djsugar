@@ -74,7 +74,7 @@ impl Audiomack {
         let v = self.get(&format!("{API}/user/favorites"), &with)?;
         let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
-        Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
+        Ok((hits, next(page, all.len())))
     }
 
     /// `more` is the next page's number.
@@ -85,7 +85,7 @@ impl Audiomack {
         let v = self.get(&format!("{API}/search"), &with)?;
         let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
-        Ok((hits, (all.len() >= PAGE).then(|| (page + 1).to_string())))
+        Ok((hits, next(page, all.len())))
     }
 
     /// The songs trending now, each with the genre it is filed under.
@@ -213,9 +213,21 @@ fn song(t: &Value) -> Option<(Hit, String)> {
     Some((hit, t["genre"].as_str().unwrap_or_default().to_owned()))
 }
 
+/// The page after page `page`, which held `rows`: a short page comes in the middle too (songs taken down), so only
+/// an empty one ends the list.
+fn next(page: usize, rows: usize) -> Option<String> {
+    (rows > 0).then(|| (page + 1).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_page_in_the_middle_goes_on_and_an_empty_one_ends() {
+        assert_eq!(next(3, PAGE - 4).as_deref(), Some("4"));
+        assert_eq!(next(3, 0), None);
+    }
     use serde_json::json;
 
     #[test]
