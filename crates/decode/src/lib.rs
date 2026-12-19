@@ -10,6 +10,9 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+mod fold;
+pub use fold::Fold;
+
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
@@ -119,6 +122,7 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
     };
     let mut frames: Vec<[f32; 2]> = Vec::with_capacity(expect.min(1 << 28));
     let mut buf: Vec<f32> = Vec::new();
+    let fold = Fold::new(params.channels.as_ref(), channels);
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -141,9 +145,8 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
         buf.resize(audio.samples_interleaved(), 0.0);
         audio.copy_to_slice_interleaved(&mut buf);
         match channels {
-            1 => frames.extend(buf.iter().map(|&s| [s, s])),
             2 => frames.extend_from_slice(buf.as_chunks::<2>().0),
-            n => frames.extend(buf.chunks_exact(n).map(|c| [c[0], c[1]])),
+            _ => fold.extend(&buf, &mut frames),
         }
     }
     Ok(Track::new(rate, frames.into_boxed_slice()))
@@ -182,10 +185,8 @@ mod phone {
                     .iter()
                     .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
                     .collect();
-                match *channels {
-                    1 => frames.extend(samples.iter().map(|&s| [s, s])),
-                    n => frames.extend(samples.chunks_exact(n).map(|c| [c[0], c[1]])),
-                }
+                // The phone's decoders hand over their channels in the order of the WAV mask.
+                crate::Fold::new(None, *channels).extend(&samples, frames);
                 let done = info.flags() & END != 0;
                 codec.release_output_buffer(out, false).map_err(|e| e.to_string())?;
                 Ok(done)
@@ -218,7 +219,7 @@ mod phone {
     }
 
     /// Decodes a file whole with the phone's own reader and decoders: Dolby's (AC-3, E-AC-3, AC-4) and whatever
-    /// else the phone plays. Down-mixed to stereo by the decoder, or by taking the front pair.
+    /// else the phone plays. Down-mixed to stereo by the decoder, or folded down here.
     pub fn file(path: &std::path::Path) -> Result<Track, String> {
         read(&std::fs::File::open(path).map_err(|e| e.to_string())?)
     }
@@ -391,6 +392,16 @@ mod tests {
     fn stereo_wav_keeps_channels() {
         let t = bytes(wav(48000, 2, &[16384, -16384]), "wav").unwrap();
         assert_eq!(t.frames.as_ref(), &[[0.5, -0.5]]);
+    }
+
+    #[test]
+    fn a_five_one_wav_keeps_its_centre_and_drops_its_lfe() {
+        // One frame of centre only, then one of LFE only: before, both were lost with all but the front pair.
+        let t = bytes(wav(48000, 6, &[0, 0, 16384, 0, 0, 0, 0, 0, 0, 16384, 0, 0]), "wav").unwrap();
+        assert_eq!(t.frames.len(), 2);
+        let [l, r] = t.frames[0];
+        assert!(l > 0.1 && (l - r).abs() < 1e-6, "{l} {r}");
+        assert_eq!(t.frames[1], [0.0, 0.0]);
     }
 
     #[test]
