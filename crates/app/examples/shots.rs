@@ -1322,6 +1322,11 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
         ("Prefs(8)", "settings-pads"),
     ];
     for (tap, shot) in steps {
+        if tap == "MicPick" {
+            // The microphone lies at the foot of the Sound page, under notes that run on over several lines.
+            ui.drag("PrefsScroll", 0.0, -2000.0);
+            ui.render(r);
+        }
         if !ui.tap(tap) {
             faults.push(format!("{name}: no {tap}"));
             return;

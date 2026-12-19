@@ -195,14 +195,14 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     let top = body.y + 50.0;
     let bottom = body.y + body.h;
-    let total: f32 = rows.iter().map(|row| row_h(row, narrow)).sum();
+    let total: f32 = rows.iter().map(|row| row_h(p, row, narrow, body.w)).sum();
     s.prefs_max = (total - (bottom - top)).max(0.0);
     s.prefs_scroll = s.prefs_scroll.min(s.prefs_max);
     hit(s, Rect::new(body.x, top, body.w, bottom - top), Target::PrefsScroll);
     // Only rows wholly inside the card are drawn, so none spills over its edge.
     let mut y = top - s.prefs_scroll;
     for row in &rows {
-        let rh = row_h(row, narrow);
+        let rh = row_h(p, row, narrow, body.w);
         if y >= top - 0.5 && y + rh <= bottom + 0.5 {
             row_at(p, s, Rect::new(body.x, y, body.w, 0.0), row, narrow);
         }
@@ -341,10 +341,20 @@ fn route_row(p: &mut Painter, s: &mut State, r: Rect, i: usize, (title, small): 
 /// How tall a setting with several choices is where they lie under its name, not beside it.
 const STACKED: f32 = 92.0;
 
-/// How tall a row of a page is; `narrow`, a setting's choices lie under its name.
-fn row_h(row: &Row, narrow: bool) -> f32 {
+/// How far apart the lines of a setting's note are.
+const NOTE_LINE: f32 = 14.0;
+
+/// The most lines a setting's note takes; the last is cut short past them.
+const NOTE_LINES: usize = 3;
+
+/// How tall a row of a page `w` wide is; `narrow`, a setting's choices lie under its name.
+fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
     match row {
-        Row::Opt(o) if narrow && !matches!(settings::spec(*o).kind, Kind::Switch) => STACKED,
+        Row::Opt(o) => {
+            let (_, tw, stacked) = opt_room(p, *o, w, narrow);
+            let more = (note_lines(p, small_style(), tw, settings::spec(*o).detail) - 1) as f32 * NOTE_LINE;
+            if stacked { STACKED + more } else { 52.0 + more }
+        }
         Row::Heading(_) => 34.0,
         Row::Info(..)
         | Row::Device(..)
@@ -357,7 +367,7 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
         Row::Route(_) => 56.0,
-        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Opt(_) | Row::Action(..) => 52.0,
+        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) => 52.0,
     }
 }
 
@@ -416,9 +426,80 @@ fn info(p: &mut Painter, r: Rect, title: Style, small: Style, label: &str, value
     h
 }
 
+/// The look of the small words under a row's name.
+fn small_style() -> Style {
+    Style::new(11.5, Weight::Regular, theme::DIM)
+}
+
+/// How long in bytes the first line of `text` is that fits `max` wide: up to the last space that fits, or as
+/// many letters as fit where one word is wider than the line.
+fn note_line(p: &Painter, style: Style, max: f32, text: &str) -> usize {
+    if p.text_width(style, text) <= max {
+        return text.len();
+    }
+    // Measured only at the ends of words, so a long note costs a few widths, not one per letter.
+    let mut fit = 0;
+    for (i, _) in text.match_indices(' ') {
+        if p.text_width(style, &text[..i]) > max {
+            break;
+        }
+        fit = i;
+    }
+    if fit > 0 {
+        return fit;
+    }
+    let first = text.chars().next().map_or(0, char::len_utf8);
+    text.char_indices()
+        .map(|(i, _)| i)
+        .take_while(|&i| p.text_width(style, &text[..i]) <= max)
+        .last()
+        .unwrap_or(0)
+        .max(first)
+}
+
+/// How many lines a setting's note takes `max` wide, at most [`NOTE_LINES`].
+fn note_lines(p: &Painter, style: Style, max: f32, text: &str) -> usize {
+    let (mut rest, mut n) = (text, 1);
+    while n < NOTE_LINES {
+        let cut = note_line(p, style, max, rest);
+        if cut >= rest.len() {
+            break;
+        }
+        rest = rest[cut..].trim_start();
+        n += 1;
+    }
+    n
+}
+
+/// A setting's note from `baseline` down, line under line, the last cut short if it still runs on.
+fn note(p: &mut Painter, (x, baseline): (f32, f32), max: f32, style: Style, text: &str) {
+    let mut rest = text;
+    for n in 0..NOTE_LINES {
+        let cut = if n + 1 == NOTE_LINES { rest.len() } else { note_line(p, style, max, rest) };
+        p.text_in(x, baseline + n as f32 * NOTE_LINE, max, style, &rest[..cut]);
+        rest = rest[cut..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+    }
+}
+
+/// A setting's control width, the width left for its name and note, and whether the control lies under them.
+fn opt_room(p: &Painter, o: Opt, w: f32, narrow: bool) -> (f32, f32, bool) {
+    let spec = settings::spec(o);
+    let stacked = narrow && !matches!(spec.kind, Kind::Switch);
+    let cw = match spec.kind {
+        _ if stacked => w,
+        Kind::Switch => 38.0,
+        Kind::Segmented(c) => c.iter().map(|t| p.text_width(small_style(), t) + 24.0).sum::<f32>().min(w * 0.5),
+        Kind::Menu(_) => 160.0f32.min(w * 0.5),
+    };
+    (cw, if stacked { w } else { w - cw - 16.0 }, stacked)
+}
+
 fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f32 {
     let title = Style::new(13.0, Weight::Regular, theme::TEXT);
-    let small = Style::new(11.5, Weight::Regular, theme::DIM);
+    let small = small_style();
     match row {
         Row::Heading(t) => {
             p.text(r.x, r.y + 26.0, Style::new(11.0, Weight::Semibold, theme::DIM), t);
@@ -522,20 +603,14 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
 /// the screen is `narrow` and the control is more than a switch.
 fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Style, Style), narrow: bool) -> f32 {
     let spec = settings::spec(o);
-    let stacked = narrow && !matches!(spec.kind, Kind::Switch);
-    let h = if stacked { STACKED } else { 52.0 };
+    let (cw, tw, stacked) = opt_room(p, o, r.w, narrow);
+    let more = (note_lines(p, small, tw, spec.detail) - 1) as f32 * NOTE_LINE;
+    let h = if stacked { STACKED } else { 52.0 } + more;
     let v = s.settings.get(o);
-    let cw = match spec.kind {
-        _ if stacked => r.w,
-        Kind::Switch => 38.0,
-        Kind::Segmented(c) => c.iter().map(|t| p.text_width(small, t) + 24.0).sum::<f32>().min(r.w * 0.5),
-        Kind::Menu(_) => 160.0f32.min(r.w * 0.5),
-    };
-    let tw = if stacked { r.w } else { r.w - cw - 16.0 };
     p.text_in(r.x, r.y + 20.0, tw, title, spec.title);
-    p.text_in(r.x, r.y + 37.0, tw, small, spec.detail);
+    note(p, (r.x, r.y + 37.0), tw, small, spec.detail);
     let c = if stacked {
-        Rect::new(r.x, r.y + 48.0, cw, 32.0)
+        Rect::new(r.x, r.y + 48.0 + more, cw, 32.0)
     } else {
         Rect::new(r.x + r.w - cw, r.y + (h - 26.0) * 0.5, cw, 26.0)
     };
@@ -751,4 +826,37 @@ fn page_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     p.layer();
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
     theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painter() -> Painter {
+        Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")))
+    }
+
+    #[test]
+    fn a_settings_note_wider_than_its_row_goes_on_under_itself() {
+        let p = painter();
+        let o = Opt::LowLatency;
+        // An upright phone's settings card leaves the note about 580 points beside its switch.
+        let (_, tw, _) = opt_room(&p, o, 640.0, true);
+        let text = settings::spec(o).detail;
+        assert!(p.text_width(small_style(), text) > tw, "the note is meant to be longer than its line");
+        let lines = note_lines(&p, small_style(), tw, text);
+        assert!(lines > 1, "the note keeps to one line and is cut short");
+        assert_eq!(row_h(&p, &Row::Opt(o), true, 640.0), 52.0 + (lines - 1) as f32 * NOTE_LINE);
+        let (mut rest, mut n) = (text, 0);
+        while !rest.is_empty() && n < lines {
+            let cut = note_line(&p, small_style(), tw, rest);
+            assert!(p.text_width(small_style(), &rest[..cut]) <= tw || n + 1 == NOTE_LINES, "line {n} overruns");
+            rest = rest[cut..].trim_start();
+            n += 1;
+        }
+        assert!(rest.is_empty(), "words are lost past the last line: {rest:?}");
+        let short = settings::spec(Opt::SampleRate).detail;
+        assert_eq!(note_lines(&p, small_style(), tw, short), 1);
+        assert_eq!(note_line(&p, small_style(), 1.0, "Word"), 1, "a word wider than the line still moves on");
+    }
 }
