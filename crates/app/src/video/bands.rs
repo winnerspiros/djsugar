@@ -1,0 +1,611 @@
+//! Black bands baked into a video's picture (a wide film in a 16:9 frame, a 4:3 clip with black at its sides),
+//! found on a sparse grid of a few frames' brightness and left out of what is handed to the screen.
+
+use std::sync::Mutex;
+use std::time::Instant;
+
+use super::planes::{Layout, Plane};
+
+/// Above the black level (16 in limited range, 0 in full) by at most this, a sample counts as black.
+const DARK: u8 = 20;
+/// The most a black line's samples may differ among themselves: a band is flat, a dark scene seldom is.
+const FLAT: u8 = 12;
+/// The middle of a frame this far above black on average is plainly lit; only such frames are evidence.
+const LIT: u32 = 40;
+/// Lit frames looked at before deciding, one frame in every `EVERY`: about a second of video or more.
+const EVIDENCE: u32 = 6;
+const EVERY: u32 = 6;
+/// Once bands are cut, one frame in so many is looked at again for picture where a band was thought to be.
+const RECHECK: u32 = 90;
+/// Samples along each line looked at.
+const ACROSS: usize = 32;
+/// The largest share of a frame's height or width that may be cut from any one side.
+const MOST: f32 = 0.4;
+/// Half-dark lines at a band's inner edge, cut with it so no dark hairline is left.
+const SOFT: u32 = 2;
+/// A jump of the middle's brightness by this much from one frame to the next is taken for a cut of scene.
+const SCENE: u32 = 24;
+/// Frames a decision waits for a cut of scene or a seek before the frame then passing is asked instead.
+const WAIT: u32 = 240;
+/// Times a decision may be undone by the scene after it before the video is shown whole for good.
+const RETRIES: u32 = 2;
+/// Frames looked at without a lit one before it is said, once, that nothing is decided yet.
+const UNLIT: u32 = 50;
+/// Videos whose bands are kept for the session.
+const KEEP: usize = 64;
+
+/// Lines cut at the top and foot and columns at the left and right of a frame so large.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bands {
+    pub top: u32,
+    pub foot: u32,
+    pub left: u32,
+    pub right: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Bands {
+    fn none(&self) -> bool {
+        self.top + self.foot + self.left + self.right == 0
+    }
+
+    /// The same bands in a frame of another size, as when the stream's quality changes.
+    pub fn at(&self, width: u32, height: u32) -> Self {
+        let s = |v: u32, from: u32, to: u32| (u64::from(v) * u64::from(to) / u64::from(from.max(1))) as u32;
+        Self {
+            top: s(self.top, self.height, height),
+            foot: s(self.foot, self.height, height),
+            left: s(self.left, self.width, width),
+            right: s(self.right, self.width, width),
+            width,
+            height,
+        }
+    }
+
+    /// The frame's layout less its bands, on even lines and columns as the half-size colour planes need.
+    pub fn cut(&self, l: Layout) -> Layout {
+        if self.none() {
+            return l;
+        }
+        let b = self.at(l.width, l.height);
+        let (top, left) = (b.top.next_multiple_of(2), b.left.next_multiple_of(2));
+        let h = l.height.saturating_sub(top + b.foot) & !1;
+        let w = l.width.saturating_sub(left + b.right) & !1;
+        if h < 2 || w < 2 {
+            return l;
+        }
+        l.cut(left, top, w, h)
+    }
+
+    fn told(&self) -> String {
+        let (w, h) = (self.width - self.left - self.right, self.height - self.top - self.foot);
+        format!(
+            "{} lines at the top and {} at the foot of {}, {} columns at the left and {} at the right of {}, \
+             the picture is {w}x{h}",
+            self.top, self.foot, self.height, self.left, self.right, self.width
+        )
+    }
+}
+
+static KEPT: Mutex<Vec<(String, Bands)>> = Mutex::new(Vec::new());
+
+fn kept() -> std::sync::MutexGuard<'static, Vec<(String, Bands)>> {
+    KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn keep(key: &str, b: Option<Bands>) {
+    if key.is_empty() {
+        return;
+    }
+    let mut k = kept();
+    k.retain(|(id, _)| id != key);
+    if let Some(b) = b {
+        if k.len() >= KEEP {
+            k.remove(0);
+        }
+        k.push((key.to_owned(), b));
+    }
+}
+
+/// One side of a frame as looked at: black lines from its edge, those cut with the half-dark ones after them,
+/// and whether the picture plainly begins there (not a caption, a moon or more darkness).
+#[derive(Clone, Copy, Debug)]
+struct Side {
+    run: u32,
+    cut: u32,
+    clean: bool,
+}
+
+/// What the lit frames looked at have shown of one side.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    least_run: u32,
+    least_clean: Option<u32>,
+    clean: u32,
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Self { least_run: u32::MAX, least_clean: None, clean: 0 }
+    }
+}
+
+impl Seen {
+    fn add(&mut self, s: Side) {
+        self.least_run = self.least_run.min(s.run);
+        if s.clean {
+            self.clean += 1;
+            self.least_clean = Some(self.least_clean.map_or(s.cut, |c| c.min(s.cut)));
+        }
+    }
+
+    /// Cut only when the picture plainly began past the band on most frames and nothing ever lay inside it.
+    fn cut(&self) -> u32 {
+        match self.least_clean {
+            Some(c) if self.clean * 2 >= EVIDENCE && self.least_run + SOFT >= c => c,
+            _ => 0,
+        }
+    }
+}
+
+/// A sample of the brightness plane, or black past its bytes.
+fn px(raw: &[u8], p: Plane, x: usize, y: usize) -> u8 {
+    raw.get(p.at + y * p.row + x * p.step).copied().unwrap_or(0)
+}
+
+/// Brightest and darkest of a line's samples, their mean, and how many are above black.
+fn line(raw: &[u8], l: &Layout, n: usize, across: bool, black: u8) -> (u8, u8, u32, usize) {
+    let len = if across { l.width } else { l.height } as usize;
+    let (mut hi, mut lo, mut sum, mut lit) = (0u8, u8::MAX, 0u32, 0usize);
+    for i in 0..ACROSS {
+        let at = (2 * i + 1) * len / (2 * ACROSS);
+        let v = if across { px(raw, l.luma, at, n) } else { px(raw, l.luma, n, at) };
+        (hi, lo, sum) = (hi.max(v), lo.min(v), sum + u32::from(v));
+        lit += usize::from(v > black.saturating_add(DARK));
+    }
+    (hi, lo, sum / ACROSS as u32, lit)
+}
+
+/// The middle half's mean brightness, from a grid of 8 by `ACROSS` samples.
+fn middle(raw: &[u8], l: &Layout) -> u32 {
+    let (w, h) = (l.width as usize, l.height as usize);
+    let mut sum = 0u32;
+    for j in 0..8 {
+        let y = h / 4 + (2 * j + 1) * h / 32;
+        for i in 0..ACROSS {
+            sum += u32::from(px(raw, l.luma, w / 4 + (2 * i + 1) * w / (4 * ACROSS), y));
+        }
+    }
+    sum / (8 * ACROSS as u32)
+}
+
+/// Looks in from one edge: `from_end` for the foot or the right, `across` for lines that run across (top, foot).
+fn side(raw: &[u8], l: &Layout, across: bool, from_end: bool, black: u8) -> Side {
+    let len = if across { l.height } else { l.width };
+    let most = (len as f32 * MOST) as u32;
+    let at = |k: u32| (if from_end { len - 1 - k } else { k }) as usize;
+    let blackish = black.saturating_add(DARK);
+    let mut run = 0;
+    while run < most {
+        let (hi, lo, _, _) = line(raw, l, at(run), across, black);
+        if hi > blackish || hi - lo > FLAT {
+            break;
+        }
+        run += 1;
+    }
+    if run == 0 || run >= most {
+        return Side { run, cut: 0, clean: false };
+    }
+    let mut cut = run;
+    while cut < run + SOFT && line(raw, l, at(cut), across, black).2 < u32::from(black) + 2 * u32::from(DARK) {
+        cut += 1;
+    }
+    let clean = line(raw, l, at(cut), across, black).3 >= ACROSS / 4;
+    Side { run, cut, clean }
+}
+
+/// Finds a video's black bands on the frames of one layer as they pass and says how to cut each.
+pub struct Trim {
+    name: String,
+    key: String,
+    frames: u32,
+    begun: Option<Instant>,
+    looked: u32,
+    unlit: u32,
+    size: (u32, u32),
+    seen: [Seen; 4],
+    decided: bool,
+    pending: Option<Bands>,
+    waited: u32,
+    retried: u32,
+    mid: Option<u32>,
+    shown: Bands,
+}
+
+impl Trim {
+    /// For the video `name` in the logs, kept under `key` (none when empty): starts cut when kept earlier.
+    pub fn new(name: &str, key: &str) -> Self {
+        let mut t = Self {
+            name: name.to_owned(),
+            key: key.to_owned(),
+            frames: 0,
+            begun: None,
+            looked: 0,
+            unlit: 0,
+            size: (0, 0),
+            seen: [Seen::default(); 4],
+            decided: false,
+            pending: None,
+            waited: 0,
+            retried: 0,
+            mid: None,
+            shown: Bands::default(),
+        };
+        if let Some(b) = kept().iter().find(|(id, _)| !key.is_empty() && id == key).map(|(_, b)| *b) {
+            let told = if b.none() { "no black bands".to_owned() } else { b.told() };
+            crate::log::note(&format!("video {name}: black bands as found earlier this session: {told}"));
+            (t.decided, t.shown) = (true, b);
+        }
+        t
+    }
+
+    /// The bands decided, shown or waiting to be.
+    #[cfg(test)]
+    fn decision(&self) -> Option<Bands> {
+        self.decided.then(|| self.pending.unwrap_or(self.shown))
+    }
+
+    /// A seek is a jump of the picture anyway: a decision waiting for a cut of scene is shown with it.
+    pub fn sought(&mut self) {
+        if let Some(b) = self.pending.take() {
+            self.shown = b;
+        }
+    }
+
+    /// The layout of a frame whose bytes are `raw`, less its bands; `full` when black is 0, not 16.
+    pub fn laid(&mut self, l: Layout, raw: &[u8], full: bool) -> Layout {
+        let black = if full { 0 } else { 16 };
+        let n = self.frames;
+        self.frames += 1;
+        self.begun.get_or_insert_with(Instant::now);
+        if let Some(b) = self.pending {
+            let mid = middle(raw, &l);
+            let jump = self.mid.is_some_and(|m| m.abs_diff(mid) >= SCENE);
+            self.mid = Some(mid);
+            self.waited += 1;
+            if (jump || self.waited >= WAIT) && mid >= u32::from(black) + LIT {
+                self.confirm(b, raw, &l, black);
+            }
+        } else if !self.decided && n.is_multiple_of(EVERY) {
+            self.look(raw, &l, black);
+        } else if self.decided && !self.shown.none() && n.is_multiple_of(RECHECK) {
+            self.recheck(raw, &l, black);
+        }
+        self.shown.cut(l)
+    }
+
+    fn sides(raw: &[u8], l: &Layout, black: u8) -> [Side; 4] {
+        [(true, false), (true, true), (false, false), (false, true)]
+            .map(|(across, end)| side(raw, l, across, end, black))
+    }
+
+    fn look(&mut self, raw: &[u8], l: &Layout, black: u8) {
+        if self.size != (l.width, l.height) {
+            (self.size, self.seen, self.looked) = ((l.width, l.height), [Seen::default(); 4], 0);
+        }
+        if middle(raw, l) < u32::from(black) + LIT {
+            self.unlit += 1;
+            if self.unlit == UNLIT && self.looked == 0 {
+                let f = self.frames;
+                crate::log::note(&format!("video {}: black bands not judged yet, {f} frames too dark", self.name));
+            }
+            return;
+        }
+        for (s, now) in self.seen.iter_mut().zip(Self::sides(raw, l, black)) {
+            s.add(now);
+        }
+        self.looked += 1;
+        if self.looked < EVIDENCE {
+            return;
+        }
+        let [top, foot, left, right] = self.seen.map(|s| s.cut());
+        let b = Bands { top, foot, left, right, width: l.width, height: l.height };
+        self.decided = true;
+        keep(&self.key, Some(b));
+        let ms = self.begun.map_or(0, |t| t.elapsed().as_millis());
+        let (name, f) = (&self.name, self.frames);
+        if b.none() {
+            self.shown = b;
+            crate::log::note(&format!("video {name}: no black bands, decided after {f} frames in {ms} ms"));
+            return;
+        }
+        crate::log::note(&format!(
+            "video {name}: black bands left out, {}, decided after {f} frames in {ms} ms, shown from the next \
+             scene if it has them too",
+            b.told()
+        ));
+        (self.pending, self.waited, self.mid) = (Some(b), 0, None);
+    }
+
+    /// The scene after the one the bands were found in: black there too, they are left out from this frame on.
+    /// Picture there, they were that scene's own dark, and the looking starts over, `RETRIES` times at most.
+    fn confirm(&mut self, b: Bands, raw: &[u8], l: &Layout, black: u8) {
+        self.pending = None;
+        let at = b.at(l.width, l.height);
+        let cuts = [at.top, at.foot, at.left, at.right];
+        if Self::sides(raw, l, black).iter().zip(cuts).all(|(s, cut)| cut == 0 || s.run + SOFT + 1 >= cut) {
+            self.shown = b;
+            crate::log::note(&format!("video {}: black bands in the next scene too, left out from here", self.name));
+            return;
+        }
+        self.retried += 1;
+        let over = self.retried >= RETRIES;
+        (self.decided, self.seen, self.looked) = (over, [Seen::default(); 4], 0);
+        keep(&self.key, over.then(|| Bands { width: l.width, height: l.height, ..Bands::default() }));
+        let then = if over { "the video is shown whole" } else { "looking again" };
+        crate::log::note(&format!(
+            "video {}: the next scene has picture where black bands were found, they were that scene's dark; {then}",
+            self.name
+        ));
+    }
+
+    /// Picture where a band was thought to be: that side is shown whole again at once, and nothing kept.
+    fn recheck(&mut self, raw: &[u8], l: &Layout, black: u8) {
+        let b = self.shown.at(l.width, l.height);
+        let now = Self::sides(raw, l, black);
+        let was = [b.top, b.foot, b.left, b.right];
+        let mut wider = self.shown;
+        let mut why = Vec::new();
+        for (i, (s, cut)) in now.iter().zip(was).enumerate() {
+            if cut > 0 && s.run + SOFT + 1 < cut {
+                let (lines, at) =
+                    if i < 2 { ("lines", ["top", "foot"][i]) } else { ("columns", ["left", "right"][i - 2]) };
+                why.push(format!("picture {} {lines} into the {cut} at the {at}", cut - s.run));
+                match i {
+                    0 => wider.top = 0,
+                    1 => wider.foot = 0,
+                    2 => wider.left = 0,
+                    _ => wider.right = 0,
+                }
+            }
+        }
+        if why.is_empty() {
+            return;
+        }
+        self.shown = wider;
+        keep(&self.key, None);
+        crate::log::note(&format!("video {}: black bands shown again, {}", self.name, why.join(" and ")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: u32 = 640;
+    const H: u32 = 360;
+
+    /// A frame of `w` by `h` whose brightness at each place is `at(x, y)`, its colour grey.
+    fn frame(w: u32, h: u32, at: impl Fn(u32, u32) -> u8) -> (Layout, Vec<u8>) {
+        let mut raw: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
+        raw.resize((w * h * 3 / 2) as usize, 128);
+        (Layout::guessed(w, h, w as usize, h as usize, true), raw)
+    }
+
+    /// Lit picture that changes from frame to frame, with a cut of scene every 20.
+    fn picture(t: u32, x: u32, y: u32) -> u8 {
+        let base = if (t / 20) % 2 == 0 { 70 } else { 110 };
+        (base + (x * 7 + y * 3 + t * 13) % 120) as u8
+    }
+
+    /// A little noise, the same for the same place and frame.
+    fn noise(t: u32, x: u32, y: u32) -> u8 {
+        ((x * 31 + y * 17 + t * 7) % 5) as u8
+    }
+
+    fn run(t: &mut Trim, frames: u32, at: impl Fn(u32, u32, u32) -> u8) -> Layout {
+        let mut last = None;
+        for n in 0..frames {
+            let (l, raw) = frame(W, H, |x, y| at(n, x, y));
+            last = Some(t.laid(l, &raw, false));
+        }
+        last.unwrap()
+    }
+
+    fn trim() -> Trim {
+        Trim::new("test", "")
+    }
+
+    fn letterbox(bands: u32, edge: Option<u8>) -> impl Fn(u32, u32, u32) -> u8 {
+        move |t, x, y| match y {
+            y if y < bands || y >= H - bands => 16 + noise(t, x, y),
+            y if y == bands || y == H - bands - 1 => edge.unwrap_or_else(|| picture(t, x, y)),
+            y => picture(t, x, y),
+        }
+    }
+
+    fn near(got: u32, want: u32) -> bool {
+        got.abs_diff(want) <= 2
+    }
+
+    #[test]
+    fn bands_at_the_top_and_foot_are_cut_to_the_picture() {
+        for edge in [None, Some(50)] {
+            let mut t = trim();
+            let l = run(&mut t, 80, letterbox(46, edge));
+            let b = t.decision().expect("decided");
+            let top = (l.luma.at / l.luma.row) as u32;
+            assert!(near(top, 46) || (edge.is_some() && near(top, 47)), "{b:?} {l:?}");
+            assert!(near(l.height, if edge.is_some() { 266 } else { 268 }), "{b:?} {l:?}");
+            assert_eq!((b.left, b.right, l.width), (0, 0, W));
+            assert_eq!(top % 2, 0);
+        }
+    }
+
+    #[test]
+    fn pure_black_bands_are_cut_too() {
+        let mut t = trim();
+        let l = run(&mut t, 80, |t, x, y| if !(46..H - 46).contains(&y) { 0 } else { picture(t, x, y) });
+        assert!(near(l.height, 268) && near((l.luma.at / l.luma.row) as u32, 46), "{l:?}");
+    }
+
+    #[test]
+    fn bands_at_the_sides_are_cut() {
+        let mut t = trim();
+        let l =
+            run(&mut t, 80, |t, x, y| if !(80..W - 80).contains(&x) { 16 + noise(t, x, y) } else { picture(t, x, y) });
+        assert!(near(l.width, 480) && near(l.luma.at as u32, 80) && l.height == H, "{l:?}");
+    }
+
+    #[test]
+    fn a_tall_clip_in_a_wide_frame_shows_its_middle() {
+        let mut t = trim();
+        let l = run(&mut t, 80, |t, x, y| if !(218..W - 218).contains(&x) { 16 } else { picture(t, x, y) });
+        assert!(near(l.width, 204), "{l:?}");
+    }
+
+    #[test]
+    fn a_wholly_dark_video_is_not_cut_nor_decided() {
+        let mut t = trim();
+        let l = run(&mut t, 200, |t, x, y| 16 + noise(t, x, y));
+        assert_eq!((l.width, l.height, t.decision()), (W, H, None));
+    }
+
+    #[test]
+    fn a_fade_from_black_is_not_cut() {
+        let mut t = trim();
+        let l = run(&mut t, 90, |t, x, y| (16 + u32::from(picture(t, x, y)).saturating_sub(16) * t.min(30) / 30) as u8);
+        assert_eq!((l.width, l.height), (W, H));
+        assert_eq!(t.decision().map(|b| b.none()), Some(true));
+    }
+
+    #[test]
+    fn a_night_with_a_bright_moon_near_the_top_is_not_cut() {
+        let mut t = trim();
+        let night = |t: u32, x: u32, y: u32| match (x, y) {
+            (300..340, 30..60) => 230,
+            (_, 0..180) => 18 + noise(t, x, y),
+            _ => picture(t, x, y),
+        };
+        let l = run(&mut t, 90, night);
+        assert_eq!((l.width, l.height), (W, H), "{:?}", t.decision());
+    }
+
+    #[test]
+    fn a_caption_in_the_foot_band_keeps_that_side() {
+        let mut t = trim();
+        let bands = letterbox(46, None);
+        let caption = |t: u32, x: u32, y: u32| match (x, y) {
+            (200..440, 330..340) if t >= 12 && (x / 6) % 2 == 0 => 235,
+            _ => bands(t, x, y),
+        };
+        let l = run(&mut t, 80, caption);
+        let b = t.decision().expect("decided");
+        assert_eq!(b.foot, 0, "{b:?}");
+        assert!(near(b.top, 46), "{b:?}");
+        assert_eq!(l.height + (l.luma.at / l.luma.row) as u32, H);
+    }
+
+    #[test]
+    fn one_frame_decides_nothing() {
+        let mut t = trim();
+        let l = run(&mut t, EVERY * (EVIDENCE - 1), letterbox(46, None));
+        assert_eq!((t.decision(), l.height), (None, H));
+    }
+
+    #[test]
+    fn a_larger_stream_keeps_the_bands_doubled_without_looking_again() {
+        let mut t = trim();
+        run(&mut t, 80, letterbox(46, None));
+        t.sought();
+        let looked = t.looked;
+        let (l, raw) = frame(1280, 720, |x, y| picture(0, x, y));
+        let cut = t.laid(l, &raw, false);
+        assert_eq!(t.looked, looked);
+        assert!(near((cut.luma.at / cut.luma.row) as u32, 92) && near(cut.height, 536), "{cut:?}");
+    }
+
+    #[test]
+    fn a_kept_answer_starts_cut_and_widens_when_picture_shows_in_a_band() {
+        let mut t = Trim::new("test", "kept-and-widened");
+        run(&mut t, 80, letterbox(46, None));
+        t.sought();
+        let mut again = Trim::new("test", "kept-and-widened");
+        let (l, raw) = frame(W, H, |x, y| letterbox(46, None)(0, x, y));
+        assert!(near(again.laid(l, &raw, false).height, 268));
+        let l = run(&mut again, RECHECK + 2, |t, x, y| if y >= H - 46 { 200 } else { letterbox(46, None)(t, x, y) });
+        assert!(near((l.luma.at / l.luma.row) as u32, 46) && l.height + (l.luma.at / l.luma.row) as u32 == H, "{l:?}");
+        assert!(kept().iter().all(|(id, _)| id != "kept-and-widened"));
+    }
+
+    #[test]
+    fn a_decision_waits_for_a_cut_of_scene() {
+        let mut t = trim();
+        let still = letterbox(46, None);
+        let l = run(&mut t, 38, |_, x, y| still(1, x, y));
+        assert!(t.decision().is_some_and(|b| !b.none()));
+        assert_eq!(l.height, H);
+    }
+
+    #[test]
+    fn dark_at_the_edges_of_one_scene_only_is_never_cut() {
+        let mut t = trim();
+        let banded = letterbox(46, None);
+        for n in 0..200 {
+            let (l, raw) = frame(W, H, |x, y| if n < 40 { banded(n, x, y) } else { picture(n, x, y) });
+            assert_eq!(t.laid(l, &raw, false).height, H, "frame {n}");
+        }
+        assert_eq!(t.decision(), Some(Bands { width: W, height: H, ..Bands::default() }));
+    }
+
+    #[test]
+    fn a_decision_is_not_shown_on_a_cut_to_black() {
+        let mut t = trim();
+        let banded = letterbox(46, None);
+        let l = run(&mut t, 60, |n, x, y| if n < 38 { banded(1, x, y) } else { 16 });
+        assert_eq!(l.height, H);
+        let l = run(&mut t, 2, |n, x, y| banded(30 + n, x, y));
+        assert!(near(l.height, 268), "{l:?}");
+    }
+
+    /// Frames of real videos made with ffmpeg: raw frames in files `<name>.<w>x<h>.nv12`, in the folder named
+    /// by `DJS_BANDS`.
+    #[test]
+    #[ignore = "needs frames made by ffmpeg"]
+    fn real_videos() {
+        let dir = std::env::var("DJS_BANDS").expect("DJS_BANDS");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let size = name.split('.').nth(1).unwrap();
+            let (w, h) = size.split_once('x').unwrap();
+            let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
+            let data = std::fs::read(&f).unwrap();
+            let mut t = trim();
+            let l = Layout::guessed(w, h, w as usize, h as usize, true);
+            let mut cut = l;
+            for (i, plane) in data.chunks_exact((w * h * 3 / 2) as usize).enumerate() {
+                for _ in 0..EVERY {
+                    cut = t.laid(l, plane, false);
+                }
+                if i == 0 {
+                    t.sought();
+                }
+            }
+            t.sought();
+            if let Some(last) = data.chunks_exact((w * h * 3 / 2) as usize).last() {
+                cut = t.laid(l, last, false);
+            }
+            let (top, left) = (cut.luma.at / cut.luma.row, cut.luma.at % cut.luma.row);
+            println!(
+                "{name}: {:?}, shown {}x{} from column {left} and line {top}, {} frames looked at",
+                t.decision(),
+                cut.width,
+                cut.height,
+                t.looked
+            );
+        }
+    }
+}
