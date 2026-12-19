@@ -1787,7 +1787,8 @@ mod tests {
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-clip"));
             let fx = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes.len() - 1).unwrap();
             if !s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(fx, 0)))) {
-                let (x, y) = spot(&s, Prep::Mix(Mx::Lane(0)));
+                let head = s.hits.iter().find(|h| h.target == Target::Prepare(Prep::Mix(Mx::Lane(0)))).unwrap().rect;
+                let (x, y) = (head.x + head.w * 0.5, head.y + 12.0);
                 s.pointer_down(3, x, y);
                 s.pointer_move(3, x, y - 160.0);
                 s.pointer_up(3, y - 160.0);
@@ -1827,6 +1828,42 @@ mod tests {
             }
             assert!(s.prepare.mix.mixes.mixes.len() == 1);
         }
+    }
+
+    /// On the upright phone the clip being edited is never under the clip panel.
+    #[test]
+    fn the_chosen_clip_stays_in_sight_above_the_panel_on_the_upright_phone() {
+        let size = (1080.0 / 2.6, 2316.0 / 2.6);
+        let (mut s, mut p) = mixing(size.0, size.1);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Clip(0, 0)), size);
+        let fx = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes.len() - 1).unwrap();
+        let sheet_top = |s: &State| {
+            s.hits
+                .iter()
+                .filter(|h| h.target == Target::Prepare(Prep::Mix(Mx::Sheet)))
+                .map(|h| h.rect.y)
+                .fold(f32::MAX, f32::min)
+        };
+        let clear = |s: &State, t: Prep| {
+            s.hits.iter().any(|h| h.target == Target::Prepare(t) && h.rect.y + h.rect.h <= sheet_top(s) + 0.5)
+        };
+        assert!(size.1 - sheet_top(&s) <= size.1 * 0.5 + 1.0, "the panel takes at most half the screen");
+        if !clear(&s, Prep::Mix(Mx::Clip(fx, 0))) {
+            // The lane's head, where a drag moves the lanes and not a clip.
+            let head = s.hits.iter().find(|h| h.target == Target::Prepare(Prep::Mix(Mx::Lane(0)))).unwrap().rect;
+            let (x, y) = (head.x + head.w * 0.5, head.y + 12.0);
+            s.pointer_down(3, x, y);
+            for k in 1..=8 {
+                s.pointer_move(3, x, y - 160.0 * k as f32 / 8.0);
+            }
+            s.pointer_up(3, y - 160.0);
+            frame(&mut s, &mut p, size.0, size.1);
+        }
+        assert!(clear(&s, Prep::Mix(Mx::Clip(fx, 0))), "the effect clip can be reached above the panel");
+        tap(&mut s, &mut p, Prep::Mix(Mx::Clip(fx, 0)), size);
+        assert_eq!(s.prepare.mix_chosen().map(|a| a.lane), Some(usize::from(fx)), "the effect clip is chosen");
+        assert!(clear(&s, Prep::Mix(Mx::Clip(fx, 0))), "the chosen clip is in sight while it is edited");
     }
 
     /// On the lying phone the lanes that do not fit are reached by dragging the lanes up.

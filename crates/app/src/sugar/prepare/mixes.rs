@@ -273,6 +273,10 @@ pub struct Mixer {
     lane_scroll: f32,
     list_scroll: f32,
     side_scroll: f32,
+    /// The height the panel's content took when last drawn; the panel under a narrow editor takes no more.
+    side_need: f32,
+    /// The clip last brought into sight among the lanes.
+    shown: Option<At>,
     /// What each mix's last export made, by its name, for "rendered".
     rendered: HashMap<String, (PathBuf, u64)>,
 }
@@ -322,6 +326,8 @@ impl Default for Mixer {
             lane_scroll: 0.0,
             list_scroll: 0.0,
             side_scroll: 0.0,
+            side_need: f32::MAX,
+            shown: None,
             rendered: HashMap::new(),
         }
     }
@@ -1176,6 +1182,11 @@ impl Prepare {
         self.mix.panel
     }
 
+    #[cfg(test)]
+    pub(super) fn mix_chosen(&self) -> Option<At> {
+        self.mix.chosen
+    }
+
     /// A finger held on a clip, or a right click: its menu.
     pub(super) fn mix_hold(&mut self, m: Mx, at: (f32, f32)) {
         if let (Mx::Clip(l, c), Some(i)) = (m, self.mix.open) {
@@ -1525,20 +1536,24 @@ impl Prepare {
             self.editor(p, s, Rect::new(list.x + list.w, r.y, r.w - list.w - side.w, r.h));
             self.side(p, s, side);
         } else {
-            self.editor(p, s, r);
+            // On a narrow window the panel sits under the editor, no taller than its content or half the height,
+            // and the editor keeps the rest so the clip being edited stays in sight above it.
+            let below = self.mix.panel && r.w < super::NARROW;
+            let head = TOUCH + 14.0;
+            let ph = if below { (self.mix.side_need + head).min(r.h * 0.5).round() } else { 0.0 };
+            self.editor(p, s, Rect::new(r.x, r.y, r.w, r.h - ph));
             if self.mix.panel {
-                let sh = if r.w >= super::NARROW {
+                let sh = if below {
+                    Rect::new(r.x, r.y + r.h - ph, r.w, ph)
+                } else {
                     let w = (r.w * 0.5).clamp(300.0, 440.0).round();
                     Rect::new(r.x + r.w - w, r.y, w, r.h)
-                } else {
-                    let h = (r.h * 0.58).round();
-                    Rect::new(r.x, r.y + r.h - h, r.w, h)
                 };
                 p.layer();
                 p.glass(sh.x, sh.y, sh.w, sh.h, 12.0, theme::PANEL, theme::BORDER, 1.0);
                 hit(s, sh, Target::Prepare(t(Mx::Sheet)));
                 chip(p, s, Rect::new(sh.x + sh.w - 84.0, sh.y + 8.0, 76.0, TOUCH + 4.0), "CLOSE", false, t(Mx::Panel));
-                self.side(p, s, Rect::new(sh.x, sh.y + TOUCH + 14.0, sh.w, sh.h - TOUCH - 14.0));
+                self.side(p, s, Rect::new(sh.x, sh.y + head, sh.w, sh.h - head));
             }
         }
         if let Some((a, at)) = self.mix.menu {
@@ -1797,7 +1812,13 @@ impl Prepare {
         let bottom = r.y + r.h;
         // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
         let fit = (((bottom - y + 4.0) / (lh + 4.0)).floor() as usize).max(1);
-        let first = ((x.lane_scroll / (lh + 4.0)) as usize).min(m.lanes.len().saturating_sub(fit));
+        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(m.lanes.len().saturating_sub(fit));
+        // A clip newly chosen in a lane out of sight brings its lane into sight.
+        if let Some(a) = x.chosen.filter(|a| x.shown != Some(*a))
+            && (a.lane < first || a.lane >= first + fit)
+        {
+            first = a.lane.min(m.lanes.len().saturating_sub(fit));
+        }
         let mut lanes_at = vec![Rect::default(); first];
         let flags = &x.flags;
         let chosen = x.chosen;
@@ -1990,6 +2011,10 @@ impl Prepare {
             p.rect(ph - 5.0, ruler.y, 10.0, 8.0, 3.0, ACCENT);
         }
         self.mix.lanes_at = lanes_at;
+        if self.mix.shown != self.mix.chosen {
+            self.mix.shown = self.mix.chosen;
+            self.mix.lane_scroll = first as f32 * (lh + 4.0);
+        }
         self.mix.lane_scroll = self.mix.lane_scroll.min(first as f32 * (lh + 4.0) + lh * 0.5);
         self.mix.curves = curves;
     }
@@ -2193,6 +2218,7 @@ impl Prepare {
                 f.text(p, SOFT, w);
             }
         }
+        self.mix.side_need = f.y + self.mix.side_scroll - r.y + 24.0;
         let most = (f.y + self.mix.side_scroll - r.y - r.h + 24.0).max(0.0);
         self.mix.side_scroll = self.mix.side_scroll.min(most);
     }
