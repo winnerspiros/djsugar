@@ -1967,8 +1967,10 @@ impl Prepare {
                     }
                 }
                 // The chosen effect's amount: a tap adds a point, a drag moves one, a hold takes it away.
+                // A clip narrower than a finger is zoomed into first.
                 if let (true, Clip::Effect(e)) = (on, clip)
                     && b.h >= 2.0 * TOUCH
+                    && b.w >= TOUCH
                 {
                     let cr = Rect::new(b.x, b.y + 20.0, b.w, b.h - 24.0);
                     let cv = Curve { l: l as u16, c: c as u16, r: cr, lo: 0.0, hi: 1.0, bar0: e.at };

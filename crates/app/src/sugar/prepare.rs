@@ -1830,6 +1830,31 @@ mod tests {
         }
     }
 
+    /// Zoomed far out, a chosen effect clip too narrow for a finger offers no automation area of its own.
+    #[test]
+    fn a_narrow_effect_clip_has_no_automation_area_under_a_finger() {
+        let size = (1366.0, 768.0);
+        let (mut s, mut p) = mixing(size.0, size.1);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+        let fx = s.prepare.mix.mixes.mixes[0].lanes.len() - 1;
+        let short = crate::prepare::mix::Clip::Effect(crate::prepare::mix::Move::FilterSweep.clip(4.0, 2.0));
+        s.prepare.mix.mixes.add_clip(0, fx, short);
+        frame(&mut s, &mut p, size.0, size.1);
+        let fx = u16::try_from(fx).unwrap();
+        let c = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes[usize::from(fx)].clips.len() - 1).unwrap();
+        tap(&mut s, &mut p, Prep::Mix(Mx::Clip(fx, c)), size);
+        for _ in 0..12 {
+            tap(&mut s, &mut p, Prep::Mix(Mx::Zoom(-1)), size);
+        }
+        for h in s.hits.iter() {
+            if let Target::Prepare(Prep::Mix(Mx::Curve(l, _))) = h.target
+                && l == fx
+            {
+                assert!(h.rect.w >= 23.9, "the automation area is {:?}", h.rect);
+            }
+        }
+    }
+
     /// On the upright phone the clip being edited is never under the clip panel.
     #[test]
     fn the_chosen_clip_stays_in_sight_above_the_panel_on_the_upright_phone() {
