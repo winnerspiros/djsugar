@@ -432,6 +432,10 @@ impl Pace {
     /// `waited_for`. False (the work stops) once `wanted` says the result is no longer wanted.
     pub fn between(&mut self, waited_for: bool, wanted: impl Fn() -> bool) -> bool {
         let took = self.last.elapsed();
+        let mix = || cfg!(target_os = "android") && mixing(PLAYING_DECKS.load(Ordering::Relaxed));
+        if !wait_out_mix(self.what, mix, &wanted, std::thread::sleep, crate::note) {
+            return false;
+        }
         let go = self.step(took, waited_for, heat, wanted, std::thread::sleep, crate::note);
         let level = heat();
         let small = level >= 1;
@@ -491,6 +495,36 @@ impl Pace {
         }
         wanted()
     }
+}
+
+/// Whether the decks playing, one bit each, make a mix: two or more sound at once.
+fn mixing(decks: u8) -> bool {
+    decks.count_ones() >= 2
+}
+
+/// Pauses `what` while a mix is under way, so the blend has every core and the phone's heat to itself; false if
+/// the work stopped being wanted meanwhile. The log says when it pauses and how long it stood.
+fn wait_out_mix(
+    what: &str,
+    mix: impl Fn() -> bool,
+    wanted: impl Fn() -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+    mut note: impl FnMut(&str),
+) -> bool {
+    if !mix() {
+        return true;
+    }
+    note(&format!("{what} paused: a mix is under way"));
+    let mut stood = std::time::Duration::ZERO;
+    while mix() {
+        if !wanted() {
+            return false;
+        }
+        sleep(HELD_POLL);
+        stood += HELD_POLL;
+    }
+    note(&format!("{what} goes on after {} ms paused for the mix", stood.as_millis()));
+    wanted()
 }
 
 /// How often work held for heat asks the heat again.
@@ -992,6 +1026,20 @@ mod tests {
         assert_eq!(said.len(), 1);
         assert!(said[0].starts_with("heavy work: song maps starts after "), "{}", said[0]);
         assert!(said[0].ends_with("waiting for its turn, behind stems"), "{}", said[0]);
+    }
+
+    #[test]
+    fn work_pauses_while_two_decks_sound_and_goes_on_after() {
+        assert!(!mixing(0b01) && mixing(0b11) && mixing(0b1010));
+        let left = std::cell::Cell::new(3);
+        let mix = || left.get() > 0;
+        let mut said = Vec::new();
+        let go = wait_out_mix("beats", mix, || true, |_| left.set(left.get() - 1), |l: &str| said.push(l.to_owned()));
+        assert!(go);
+        assert_eq!(said, ["beats paused: a mix is under way", "beats goes on after 3000 ms paused for the mix"]);
+        let gone = wait_out_mix("stems", || true, || false, |_| (), |_: &str| ());
+        assert!(!gone, "a song that left during the mix is let go");
+        assert!(wait_out_mix("stems", || false, || true, |_| unreachable!(), |_: &str| unreachable!()));
     }
 
     #[test]
