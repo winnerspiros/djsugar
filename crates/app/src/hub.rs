@@ -2163,7 +2163,6 @@ fn right_file(file: &std::path::Path, found: &Hit, hit: &Hit) -> bool {
     }
 }
 
-/// Says once a launch that a source wants the owner signed in, as it then answers nothing while asked.
 /// Whether the playing page offers the Instagram sign-in: once a session at most, for a while.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ask {
@@ -2200,6 +2199,7 @@ pub fn instagram_asked() {
     *INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Done;
 }
 
+/// Says once a launch that a source wants the owner signed in, as it then answers nothing while asked.
 fn signed_out_note(sv: Service, why: &sugar_net::Error) {
     static SAID: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     let sign_in = matches!(why, sugar_net::Error::Refused(w) if w.to_lowercase().contains("sign in"));
