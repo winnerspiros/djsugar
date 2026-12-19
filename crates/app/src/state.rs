@@ -9054,6 +9054,8 @@ impl State {
         }
         self.listen_settle();
         self.listen.radio = false;
+        // A song the user picks is his call, not the line's: the wait after failed loads starts over.
+        (self.listen.failed_in_row, self.listen.retry_at) = (0, None);
         let d = self.listen_deck();
         self.mix_held[d] = None;
         // Played from the list on screen, the songs after it there come next.
@@ -11416,6 +11418,19 @@ mod tests {
         s.listen.retry_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
         s.tick();
         assert!(s.decks[o].loading, "once the wait is over the line tries again");
+    }
+
+    #[test]
+    fn a_song_tapped_while_the_line_waits_after_failed_loads_starts_the_wait_over() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.listen.failed_in_row = 6;
+        s.listen.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(64));
+        s.listen_play(line[1]);
+        assert!(s.listen_start.is_some(), "the tapped song is loaded at once");
+        assert_eq!((s.listen.failed_in_row, s.listen.retry_at), (0, None), "the tap starts the wait over");
     }
 
     #[test]
