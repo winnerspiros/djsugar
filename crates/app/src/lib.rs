@@ -194,6 +194,12 @@ impl Ui {
         self.size = (self.pixels.0 as f32 / self.scale, self.pixels.1 as f32 / self.scale);
     }
 
+    /// Pixels per point as drawn now: the device's scale grown for the room a big screen has, so pixels a test
+    /// presses at land where the targets are.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn animating(&self) -> bool {
         self.state.animating()
     }
