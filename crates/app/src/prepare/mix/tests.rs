@@ -639,3 +639,30 @@ fn a_real_mix_of_two_songs() {
     );
     let _ = What::Whole;
 }
+
+#[test]
+fn a_broken_mixes_file_opens_bounded() {
+    let text = "djsugar-mixes 1\nmix\tm\t\t0\t0:NaN:s,inf:0:s\tx\nlane\tl\tNaN\t0\n\
+        song\tp\ta\tt\ts5-5.2\tinf\t15\tNaN\t1:e\tNaN:l\t000\t0\t0\t\t\t\t\n\
+        song\tp\ta\tt\tb9-3\t-4\t15\t0\t0:e\t0:e\t100\t0\t1\t\t\t\t\n\
+        fx\techo\tNaN\t0\t\t0\tinf\nsample\tkit:0:0\t-1\t0\t0\tNaN\t0\nsong\tshort\nlane\nmarker\n\t\n";
+    let mixes = read(text);
+    assert_eq!(mixes.len(), 1);
+    let m = &mixes[0];
+    assert!(m.tempo.iter().all(|p| p.bar.is_finite() && (20.0..=999.0).contains(&p.value)));
+    for c in &m.lanes[0].clips {
+        match c {
+            Clip::Song(s) => {
+                assert!(s.at.is_finite() && s.at >= 0.0 && s.loops >= 1);
+                match s.span {
+                    Span::Seconds(a, b) => assert!(b >= a + 1.0),
+                    Span::Bars(a, b) => assert!(b > a),
+                }
+            }
+            Clip::Effect(e) => assert!(e.at.is_finite() && e.bars >= 0.25 && e.beats > 0.0),
+            Clip::Sample(p) => assert!(p.at >= 0.0 && p.every.is_finite() && p.times >= 1),
+        }
+    }
+    let end = m.seconds(64.0);
+    assert!(end.is_finite() && m.bar_at(end).is_finite());
+}

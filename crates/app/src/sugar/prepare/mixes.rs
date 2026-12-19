@@ -453,6 +453,9 @@ impl Mixer {
     }
 
     fn opened(&mut self, i: usize, why: &str, t0: Instant) {
+        if i >= self.mixes.mixes.len() {
+            return;
+        }
         self.open = Some(i);
         self.chosen = None;
         self.chosen_lane = 0;
