@@ -110,8 +110,10 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         let h = s.listen.online.songs(shelf.of)[n].clone();
         let t = Target::ListenOnline(shelf.of, n as u16);
         let k = key(K_FOUND, u32::from(shelf.of) * 64 + n as u32);
-        // Drawn out of line as it comes into sight; touched where it rests.
-        let what = super::what_of(count, &h.id);
+        // Drawn out of line as it comes into sight; touched where it rests. The shelf is known by its first
+        // song: known by each tile's own, every tile was new content each frame and never came into line.
+        let first = s.listen.online.songs(shelf.of).first().map_or(String::new(), |h| h.id.clone());
+        let what = super::what_of(count, &first);
         let shown = Rect { x: cell.x + super::arriving(s, 200 + u32::from(shelf.of), what, n), ..cell };
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
         picture(p, s, &h.art, glass::scaled(Rect::new(shown.x, cell.y, side, side), size), 16.0, &h.title);
@@ -330,5 +332,34 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     if gone > 0.0 {
         let st = Style::new(17.0, Weight::Bold, crate::sugar::fade(TEXT, (gone * 255.0) as u32));
         p.text_in(x + 52.0, back.1 + 6.0, w - 52.0, st, &name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_slide_in_once_and_then_stand_in_line() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.listen.online.picks.1 = (0..9)
+            .map(|n| sugar_net::Hit {
+                id: format!("v{n}"),
+                title: format!("Song {n}"),
+                artist: "Its singer".to_owned(),
+                seconds: 180,
+                art: String::new(),
+            })
+            .collect();
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let shelf = Shelf { of: PICKS, most: 14, seen: (0.0, 2000.0), low: 2000.0 };
+        for frame in 0..60 {
+            s.listen.springs.begin();
+            s.listen.springs.dt = 1.0 / 60.0;
+            p.begin(1.0);
+            tiles(&mut p, &mut s, Rect::new(0.0, 0.0, 400.0, 0.0), shelf);
+            assert!(frame > 0 || s.listen.arrivals.moving(), "the tiles slide in as the shelf opens");
+        }
+        assert!(!s.listen.arrivals.moving(), "a second later every tile stands in line and nothing is kept moving");
     }
 }
