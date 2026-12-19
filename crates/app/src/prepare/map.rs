@@ -132,13 +132,6 @@ fn work() {
     }
 }
 
-/// The best map a song never heard can have: its guessed tempo and key, marked as guessed. Replaced once the
-/// song is heard and mapped.
-pub fn guessed(artist: &str, title: &str, seconds: f64) -> Option<SongMap> {
-    let g = crate::estimate::guess(artist, title)?;
-    (g.bpm > 0.0 || g.key.is_some()).then(|| SongMap::guess(g.bpm, g.key.map(super::key_of), seconds))
-}
-
 /// Puts a made map in, as the pass does.
 #[cfg(test)]
 pub fn put(path: &Path, map: SongMap) {

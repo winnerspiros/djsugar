@@ -288,10 +288,10 @@
 
 ### djsugar-next (Rust)
 - `crates/engine/src/deck.rs`
-- `crates/engine/src/mixer.rs`
-- `crates/engine/src/lib.rs` (Command, Control, Engine)
+- `crates/engine/src/lib.rs` (the app's mixing station)
+- `crates/engine/src/station.rs`
+- `crates/port/engine/src/engine.rs` (the sound engine the app plays through)
 - `crates/engine/src/biquad.rs`
 - `crates/app/src/state.rs` (DeckUi, State, all Target handlers)
-- `crates/app/src/record.rs`
-- `crates/core/src/time.rs`
+- `crates/port/engine/src/recorder.rs`
 - `crates/analysis/src/lib.rs` (grid, key)

@@ -10,11 +10,6 @@ pub use chem::{Chem, Curve, Join, Style, Traits};
 pub use djsugar_engine::songmap::SongMap;
 pub use set::{Set, Sets};
 
-/// The engine's key for a key the library holds.
-pub fn key_of(k: sugar_analysis::Key) -> djsugar_engine::key::Key {
-    djsugar_engine::key::Key { tonic: k.tonic, minor: k.minor }
-}
-
 /// A mapped song's traits and map, by its file and artist; None until the song is mapped.
 pub fn traits_of(path: &std::path::Path, artist: &str) -> Option<(Traits, std::sync::Arc<SongMap>)> {
     let m = map::get(path)?;
