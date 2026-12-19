@@ -264,6 +264,9 @@ impl Shared {
                 Returned::PrepareTimecode(n) => {
                     std::thread::spawn(move || djsugar_timecode::FORMATS[n].prepare());
                 }
+                Returned::Enhanced { deck, heard } => {
+                    crate::note(&format!("sound on deck {}: {heard}.", deck + 1));
+                }
                 Returned::Done(_) => {}
             }
         }

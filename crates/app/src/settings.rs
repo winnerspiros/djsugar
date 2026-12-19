@@ -252,7 +252,7 @@ pub const OPTIONS: [Spec; 56] = [
         opt: Opt::GainTarget,
         key: "auto_gain_target",
         title: "Auto gain level",
-        detail: "The loudness auto gain aims for.",
+        detail: "The loudness auto gain aims for on DJ decks, in LUFS; the music player brings every song to -11.",
         kind: Kind::Menu(&GAIN_NAMES),
         default: 3,
     },
@@ -292,8 +292,9 @@ pub const OPTIONS: [Spec; 56] = [
     Spec {
         opt: Opt::Air,
         key: "air",
-        title: "Restore highs",
-        detail: "Gives streamed songs back the top that streaming cuts off. Songs that have theirs are left as they are.",
+        title: "Better sound",
+        detail: "Fuller bass, a clearer top and even loudness on every song, learnt from each song as it plays: more \
+                 where a song lacks them, little where it has them, and a top made again over where a stream cut it.",
         kind: Kind::Switch,
         default: 1,
     },

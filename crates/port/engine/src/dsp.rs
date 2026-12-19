@@ -389,89 +389,467 @@ impl SweepFilter {
     }
 }
 
-/// Whether decks give back the top a lossy stream has lost (see [`Air`]).
+/// Whether decks clear up what they play (see [`Enhancer`]).
 static AIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Turns [`Air`] on or off on every deck, at once.
+/// Turns [`Enhancer`] on or off on every deck, at once; each fades over a few tens of ms.
 pub fn set_air(on: bool) {
     AIR.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Gives a song cut off at about 16 kHz, as streams are, a top again: the band under the cut is squared into
-/// overtones and what lands above the cut is added. The song passes undelayed; one with its own top gains none.
-pub struct Air {
-    /// The band the overtones are made of, 7 to 11 kHz: its doubles stay under half of any output rate.
-    band: [Biquad; 2],
-    /// Keeps of the overtones only what is above the cut.
-    above: Lr4,
-    /// Narrow ears at 13 kHz, where every song has something, and at 18.5 kHz, where only a whole one has.
-    ears: [[Biquad; 2]; 2],
-    heard: [f32; 2],
-    level: f32,
-    /// How much is added, 0..1, moving slowly.
-    need: f32,
-    slow: f32,
-    quick: f32,
-    idle: bool,
+/// A stereo biquad's bandpass, its peak at 0 dB.
+fn bandpass(sample_rate: f64, freq: f64, q: f64) -> Biquad {
+    let (cos, alpha) = Biquad::prewarp(sample_rate, freq, q);
+    let mut f = Biquad::default();
+    f.set(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    f
 }
 
-impl Air {
-    /// What the made top is to the band it is made of, and how a top of the song's own compares to its 13 kHz
-    /// when it is whole and when it is cut.
-    const AMOUNT: f32 = 0.7;
-    const WHOLE: f32 = 0.25;
-    const CUT: f32 = 0.11;
+/// The shelf of EBU R128's weighting, which weighs a level as ears do.
+fn ears(sample_rate: f64) -> Biquad {
+    let mut f = Biquad::default();
+    f.set_high_shelf(sample_rate, 1_500.0, std::f64::consts::FRAC_1_SQRT_2, 4.0);
+    f
+}
+
+/// Mono biquads side by side, each with its own coefficients and input, worked out together.
+#[derive(Clone, Copy, Debug)]
+struct Bank<const N: usize> {
+    b0: [f32; N],
+    b1: [f32; N],
+    b2: [f32; N],
+    a1: [f32; N],
+    a2: [f32; N],
+    z1: [f32; N],
+    z2: [f32; N],
+}
+
+impl<const N: usize> Bank<N> {
+    fn new(f: [Biquad; N]) -> Self {
+        Self {
+            b0: f.map(|f| f.b0),
+            b1: f.map(|f| f.b1),
+            b2: f.map(|f| f.b2),
+            a1: f.map(|f| f.a1),
+            a2: f.map(|f| f.a2),
+            z1: [0.0; N],
+            z2: [0.0; N],
+        }
+    }
+
+    #[inline(always)]
+    fn process(&mut self, x: [f32; N]) -> [f32; N] {
+        let mut y = [0.0; N];
+        for k in 0..N {
+            y[k] = self.b0[k] * x[k] + self.z1[k];
+            self.z1[k] = self.b1[k] * x[k] - self.a1[k] * y[k] + self.z2[k];
+            self.z2[k] = self.b2[k] * x[k] - self.a2[k] * y[k];
+        }
+        y
+    }
+
+    fn clear(&mut self) {
+        self.z1 = [0.0; N];
+        self.z2 = [0.0; N];
+    }
+}
+
+/// What [`Enhancer`] heard in a song and gives it, for one line in the log a few seconds in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Heard {
+    /// Where the song's top ends, in Hz; 0 when it reaches past 19 kHz.
+    pub top_hz: f32,
+    /// The bass, low mids, presence, highs and the sides' top, in dB against the mids (the sides' against the
+    /// middle's top).
+    pub levels: [f32; 5],
+    /// dB given to the bass, low mids, presence, highs and the sides' top.
+    pub given: [f32; 5],
+    /// The made top's level under the band below the cut, in dB, when one is made.
+    pub top_db: Option<f32>,
+    /// The whole song's level change, in dB, to stay as loud as it came.
+    pub level_db: f32,
+}
+
+impl std::fmt::Display for Heard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [bass, mud, presence, highs, sides] = self.given;
+        match (self.top_hz > 0.0, self.top_db) {
+            (true, Some(db)) => {
+                write!(f, "its top ends at {:.1} kHz, a top is made above it {db:.1} dB", self.top_hz / 1e3)?
+            }
+            (true, None) => write!(f, "its top ends at {:.1} kHz, too high to make one", self.top_hz / 1e3)?,
+            _ => write!(f, "its top is whole")?,
+        }
+        let [lb, lm, lp, lh, ls] = self.levels;
+        write!(
+            f,
+            "; heard bass {lb:+.1}, low mids {lm:+.1}, presence {lp:+.1}, highs {lh:+.1} dB against the mids, \
+             sides' top {ls:+.1} dB; given bass {bass:+.1}, low mids {mud:+.1}, presence {presence:+.1}, \
+             highs {highs:+.1}, sides' top {sides:+.1}, level {:+.1} dB",
+            self.level_db
+        )
+    }
+}
+
+/// Where the measurements of a control block are summed (see [`Enhancer`]).
+const BASS: usize = 0;
+const MUD: usize = 1;
+const PRESENCE: usize = 2;
+const HIGHS: usize = 3;
+const SIDES: usize = 4;
+const MIDS: usize = 5;
+const MID_TOP: usize = 6;
+const IN: usize = 7;
+const OUT: usize = 8;
+const SOURCE: usize = 9;
+const MADE: usize = 10;
+const SUMS: usize = 11;
+/// Samples between two looks at what was measured: gains move, filters are set anew.
+const BLOCK: u32 = 64;
+/// Where the top's end is looked for, Hz: a codec's cut lies between two of them (11, 13, 16 or 19 kHz).
+const PROBES: [f64; 5] = [10_000.0, 12_000.0, 14_500.0, 17_500.0, 20_000.0];
+
+/// Makes every song fuller and clearer by what it lacks, measured as it plays: a top made over where a stream cut it,
+/// wide slow bands steered toward a preferred balance, the sides' top lifted, its loudness held. All of
+/// it is minimum phase and sample by sample, so nothing is delayed.
+pub struct Enhancer {
+    rate: f64,
+    /// Bass (a wide band round 60 Hz), low mids and presence (bands), highs (a high pass), left and right side by
+    /// side: each is added by its `k`, so a gain moves sample by sample through fixed filters, never in a step.
+    tone: Bank<8>,
+    db: [f32; 4],
+    k: [f32; 4],
+    k_step: [f32; 4],
+    /// Presence, highs, the sides' top (also lifted) and the middle's top.
+    fast: Bank<4>,
+    /// Bass, low mids and mids, a quarter of the samples (summed four by four).
+    slow: Bank<3>,
+    quarter: f32,
+    /// Two cascades of narrow bands at the [`PROBES`], run in a song's first seconds only.
+    probes: [Bank<5>; 2],
+    probed: [f64; 5],
+    /// The level going in and coming out, weighed as R128 weighs it.
+    weigh: [Bank<2>; 2],
+    /// The band under the cut (high and low pass), then the high pass its rectified overtones go through.
+    made: [Biquad; 4],
+    top_hz: f32,
+    top_gain: f32,
+    sums: [f32; SUMS],
+    avg: [f32; SUMS],
+    n: u32,
+    /// Seconds of sound learnt from in this song.
+    heard: f32,
+    width: f32,
+    makeup: f32,
+    /// What `makeup` moves by each sample, so a block's change is a ramp, not a step.
+    makeup_step: f32,
+    mix: f32,
+    mix_step: f32,
+    report: Option<Heard>,
+    reported: bool,
+    /// Samples of exact silence in a row, as when a deck stops: the bass lift's tail is faded, then let go.
+    still: u32,
+    tail: f32,
+    fade: f32,
+}
+
+impl Enhancer {
+    /// The mids' neighbours and the sides' top of a full, well made song, in dB against the mids
+    /// (bands of the same width, so pink noise reads 0 in each); what lacks past [`Self::SPARE`] dB is given.
+    const REFERENCE: [f32; 5] = [8.0, 5.0, -3.5, -9.0, -8.0];
+    const SPARE: f32 = 2.5;
+    /// dB under its place past which a band counts as absent.
+    const ABSENT: f32 = 20.0;
+    /// dB given per dB lacking, and the most given, per band (the low mids are eased, not lifted).
+    const BY: [f32; 5] = [0.6, 0.6, 0.6, 0.6, 0.5];
+    const MOST: [f32; 5] = [6.0, -3.0, 3.0, 5.0, 3.0];
+    /// The bass and highs every song is steered toward when balanced, dB: the owner's taste, turn these.
+    pub const BASS_DB: f32 = 2.5;
+    pub const TREBLE_DB: f32 = 2.0;
+    /// The made top against the band under the cut, linear: a spectrum falling on as it fell.
+    const TOP: f32 = 0.45;
+    /// Seconds a song is learnt from quickly, then the seconds its measurements average over.
+    const LEARN: f32 = 1.5;
+    const SLOW: f32 = 6.0;
+    /// When the one line about a song is ready, seconds of sound in.
+    const REPORT: f32 = 5.0;
 
     pub fn new(sample_rate: f64) -> Self {
-        let narrow = |freq: f64| {
-            let mut f = Biquad::default();
-            let (cos, alpha) = Biquad::prewarp(sample_rate, freq, 8.0);
-            f.set(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
-            [f; 2]
-        };
         let q = std::f64::consts::FRAC_1_SQRT_2;
-        // An output too slow to carry a top is left alone.
-        let idle = sample_rate < 44_000.0;
-        let top = (sample_rate * 0.42).min(18_500.0);
+        let quarter = sample_rate / 4.0;
+        let probe = Bank::new(PROBES.map(|f| bandpass(sample_rate, f, 6.0)));
         Self {
-            band: [Biquad::highpass(sample_rate, 7_000.0, q), Biquad::lowpass(sample_rate, 11_000.0, q)],
-            above: Lr4::highpass(sample_rate, 16_000.0),
-            ears: [narrow(13_000.0), narrow(top)],
-            heard: [0.0; 2],
-            level: 0.0,
-            need: 0.0,
-            slow: (1.0 - (-1.0 / (0.25 * sample_rate)).exp()) as f32,
-            quick: (1.0 - (-1.0 / (0.004 * sample_rate)).exp()) as f32,
-            idle,
+            rate: sample_rate,
+            tone: Bank::new({
+                let bands = [
+                    bandpass(sample_rate, 60.0, 0.5),
+                    bandpass(sample_rate, 300.0, 0.8),
+                    bandpass(sample_rate, 3_200.0, 0.8),
+                    Biquad::highpass(sample_rate, 8_000.0, q),
+                ];
+                std::array::from_fn(|i| bands[i / 2])
+            }),
+            db: [0.0; 4],
+            k: [0.0; 4],
+            k_step: [0.0; 4],
+            fast: Bank::new([
+                bandpass(sample_rate, 3_200.0, q),
+                bandpass(sample_rate, 10_000.0, q),
+                Biquad::highpass(sample_rate, 3_000.0, q),
+                Biquad::highpass(sample_rate, 3_000.0, q),
+            ]),
+            slow: Bank::new([bandpass(quarter, 70.0, q), bandpass(quarter, 300.0, q), bandpass(quarter, 1_000.0, q)]),
+            quarter: 0.0,
+            probes: [probe, probe],
+            probed: [0.0; 5],
+            weigh: [Bank::new([ears(sample_rate); 2]), Bank::new([Biquad::highpass(sample_rate, 38.0, 0.5); 2])],
+            made: [Biquad::FLAT; 4],
+            top_hz: 0.0,
+            top_gain: 0.0,
+            sums: [0.0; SUMS],
+            avg: [0.0; SUMS],
+            n: 0,
+            heard: 0.0,
+            width: 0.0,
+            makeup: 1.0,
+            makeup_step: 0.0,
+            mix: 1.0,
+            mix_step: (1.0 / (0.03 * sample_rate)) as f32,
+            report: None,
+            reported: false,
+            still: 0,
+            tail: 1.0,
+            fade: (-1.0 / (0.002 * sample_rate)).exp() as f32,
         }
+    }
+
+    /// Starts learning a new song from nothing; what is given now moves on from where it is, without a step.
+    pub fn reset(&mut self) {
+        self.sums = [0.0; SUMS];
+        self.avg = [0.0; SUMS];
+        self.probed = [0.0; 5];
+        self.probes.iter_mut().for_each(Bank::clear);
+        self.heard = 0.0;
+        self.report = None;
+        self.reported = false;
+    }
+
+    /// The one line about the song, once, a few seconds in.
+    pub fn take_report(&mut self) -> Option<Heard> {
+        self.report.take()
+    }
+
+    fn clear_states(&mut self) {
+        for f in &mut self.made {
+            f.z1 = [0.0; 2];
+            f.z2 = [0.0; 2];
+        }
+        self.fast.clear();
+        self.tone.clear();
+        self.slow.clear();
+        self.weigh.iter_mut().for_each(Bank::clear);
+        self.probes.iter_mut().for_each(Bank::clear);
     }
 
     #[inline]
     pub fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
-        if self.idle || !AIR.load(std::sync::atomic::Ordering::Relaxed) {
+        self.process_as(x, AIR.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn process_as(&mut self, x: [f32; 2], on: bool) -> [f32; 2] {
+        if !on && self.mix <= 0.0 {
             return x;
         }
-        for (ear, heard) in self.ears.iter_mut().zip(&mut self.heard) {
-            let y = ear[0].process(x);
-            let y = ear[1].process(y);
-            *heard += (y[0].abs().max(y[1].abs()) - *heard) * self.slow;
+        if on && self.mix <= 0.0 {
+            // Back on: what the filters held is from long ago.
+            self.clear_states();
         }
+        self.mix = (self.mix + if on { self.mix_step } else { -self.mix_step }).clamp(0.0, 1.0);
+        let m = 0.5 * (x[0] + x[1]);
+        let side = 0.5 * (x[0] - x[1]);
+        let mut y = x;
+        let [presence, highs, side_top, mid_top] = self.fast.process([m, m, side, m]);
+        let s = &mut self.sums;
+        s[PRESENCE] += presence * presence;
+        s[HIGHS] += highs * highs;
+        s[SIDES] += side_top * side_top;
+        s[MID_TOP] += mid_top * mid_top;
+        self.quarter += m;
+        if self.n % 4 == 3 {
+            let q = self.quarter * 0.25;
+            self.quarter = 0.0;
+            let [bass, mud, mids] = self.slow.process([q; 3]);
+            s[BASS] += bass * bass;
+            s[MUD] += mud * mud;
+            s[MIDS] += mids * mids;
+        }
+        if self.heard < 3.0 && self.rate >= 44_000.0 {
+            let p = self.probes[0].process([m; 5]);
+            let p = self.probes[1].process(p);
+            for (sum, v) in self.probed.iter_mut().zip(p) {
+                *sum += f64::from(v * v);
+            }
+        }
+
+        let bands = self.tone.process([y[0], y[1], y[0], y[1], y[0], y[1], y[0], y[1]]);
+        let mut toned = y;
+        for b in 0..4 {
+            self.k[b] += self.k_step[b];
+            toned[0] += bands[2 * b] * self.k[b];
+            toned[1] += bands[2 * b + 1] * self.k[b];
+        }
+        y = toned;
+        if self.top_hz > 0.0 {
+            let b = self.made[0].process(x);
+            let b = self.made[1].process(b);
+            s[SOURCE] += b[0] * b[0];
+            let t = self.made[2].process([b[0].abs(), b[1].abs()]);
+            let t = self.made[3].process(t);
+            s[MADE] += t[0] * t[0];
+            y = [y[0] + t[0] * self.top_gain, y[1] + t[1] * self.top_gain];
+        }
+        let lift = self.width * side_top;
+        y = [y[0] + lift, y[1] - lift];
+        let w = self.weigh[0].process([m, 0.5 * (y[0] + y[1])]);
+        let [heard_in, heard_out] = self.weigh[1].process(w);
+        let s = &mut self.sums;
+        s[IN] += heard_in * heard_in;
+        s[OUT] += heard_out * heard_out;
+        self.makeup += self.makeup_step;
+        if x == [0.0; 2] {
+            self.still += 1;
+            if self.still > 48 {
+                self.tail *= self.fade;
+            }
+            if self.still == 480 {
+                self.clear_states();
+            }
+            y = [y[0] * self.tail, y[1] * self.tail];
+        } else {
+            self.still = 0;
+            self.tail = 1.0;
+        }
+        let out = [x[0] + (y[0] * self.makeup - x[0]) * self.mix, x[1] + (y[1] * self.makeup - x[1]) * self.mix];
+        self.n += 1;
+        if self.n == BLOCK {
+            self.n = 0;
+            self.learn();
+        }
+        out
+    }
+
+    /// Takes in a block's measurements and moves every gain a step toward what the song lacks.
+    fn learn(&mut self) {
+        let sums = std::mem::replace(&mut self.sums, [0.0; SUMS]);
+        let block = BLOCK as f32;
         // In a silence nothing is learnt.
-        if self.heard[0] > 1e-4 {
-            let own = self.heard[1] / self.heard[0];
-            let want = ((Self::WHOLE - own) / (Self::WHOLE - Self::CUT)).clamp(0.0, 1.0);
-            self.need += (want - self.need) * self.slow;
+        if sums[IN] < 1e-9 * block {
+            self.makeup_step = 0.0;
+            self.k_step = [0.0; 4];
+            return;
         }
-        let b = self.band[0].process(x);
-        let b = self.band[1].process(b);
-        // Its level is taken at once when it rises and let fall slowly: squared and set against it, the band's
-        // overtones are as loud as it is, loud or soft, and never louder.
-        let now = b[0].abs().max(b[1].abs());
-        self.level = now.max(self.level - self.level * self.quick);
-        let by = 1.0 / (self.level + 1e-4);
-        let made = self.above.process([b[0] * b[0] * by, b[1] * b[1] * by]);
-        let g = Self::AMOUNT * self.need;
-        [x[0] + made[0] * g, x[1] + made[1] * g]
+        let seconds = block / self.rate as f32;
+        let first = self.heard < Self::LEARN;
+        self.heard += seconds;
+        let k = 1.0 - (-seconds / if first { 0.4 } else { Self::SLOW }).exp();
+        for (avg, sum) in self.avg.iter_mut().zip(sums) {
+            *avg += (sum / block - *avg) * k;
+        }
+        let db = |a: f32, b: f32| 10.0 * ((a + 1e-12) / (b + 1e-12)).log10();
+        let v = self.avg;
+        // The quarter-rate bands are summed a quarter as often.
+        let mids = v[MIDS] * 4.0;
+        let sides = db(v[SIDES], v[MID_TOP]);
+        let levels =
+            [db(v[BASS] * 4.0, mids), db(v[MUD] * 4.0, mids), db(v[PRESENCE], mids), db(v[HIGHS], mids), sides];
+        let mut want = [0.0f32; 5];
+        for b in 0..5 {
+            let lack = if b == 1 { levels[b] - Self::REFERENCE[b] } else { Self::REFERENCE[b] - levels[b] };
+            let most = Self::MOST[b];
+            let spare = Self::SPARE;
+            let prefer = match b {
+                0 => Self::BASS_DB,
+                3 => Self::TREBLE_DB,
+                _ => 0.0,
+            };
+            // Past the spare either way: lacking adds, too much takes back the preferred lift (never below none).
+            let past = (lack.abs() - spare).max(0.0) * lack.signum() * Self::BY[b] * most.signum();
+            want[b] = (prefer + if prefer > 0.0 && past < 0.0 { past * 2.5 } else { past })
+                .clamp(most.min(0.0), most.max(0.0));
+            // A band far under its place holds no music, only noise or nothing: lifting it adds hiss and edges.
+            if lack > Self::ABSENT {
+                want[b] = 0.0;
+            }
+        }
+        // A mono song has no sides to lift.
+        if sides < -40.0 {
+            want[4] = 0.0;
+        }
+        let step = seconds * if first { 6.0 } else { 0.5 };
+        for b in 0..4 {
+            self.db[b] += (want[b] - self.db[b]).clamp(-step, step);
+            let k = 10f32.powf(self.db[b] / 20.0) - 1.0;
+            self.k_step[b] = (k - self.k[b]) / block;
+        }
+        let width_db = 20.0 * (1.0 + self.width).log10();
+        self.width = 10f32.powf((width_db + (want[4] - width_db).clamp(-step, step)) / 20.0) - 1.0;
+        if self.heard >= 1.0 && self.heard - seconds < 3.0 {
+            self.find_top();
+        }
+        if self.top_hz > 0.0 && v[MADE] > 0.0 {
+            let want = (Self::TOP * (v[SOURCE] / v[MADE]).sqrt()).min(4.0);
+            self.top_gain += (want - self.top_gain) * if first { 0.1 } else { 0.01 };
+        }
+        // As loud as it came: the level heard in over the level going out, both weighed as ears weigh them.
+        let makeup = (v[IN] / (v[OUT] + 1e-12)).sqrt().clamp(0.6, 1.1);
+        self.makeup_step = (makeup - self.makeup) * if first { 0.1 } else { 0.01 } / block;
+        if !self.reported && self.heard >= Self::REPORT {
+            self.reported = true;
+            self.report = Some(Heard {
+                top_hz: self.top_hz,
+                levels,
+                given: [self.db[0], self.db[1], self.db[2], self.db[3], width_db],
+                top_db: (self.top_hz > 0.0 && v[MADE] > 0.0)
+                    .then(|| 20.0 * (self.top_gain * (v[MADE] / (v[SOURCE] + 1e-12)).sqrt()).log10()),
+                level_db: 20.0 * self.makeup.log10(),
+            });
+        }
+    }
+
+    /// Finds where the song's top ends from the probes, and sets the made top above it.
+    fn find_top(&mut self) {
+        let level = self.probed.map(|p| 10.0 * (p + 1e-20).log10());
+        let mids = 10.0 * (f64::from(self.avg[MIDS]) * 4.0 + 1e-20).log10();
+        let mut top = 0.0;
+        for i in 1..PROBES.len() {
+            // A drop far steeper than music falls, under a band that has something.
+            if level[i] < level[i - 1] - 12.0
+                && level[i - 1] - 10.0 * (self.heard as f64 * self.rate).log10() > mids - 70.0
+            {
+                top = (PROBES[i - 1] * PROBES[i]).sqrt();
+                break;
+            }
+        }
+        let top = top as f32;
+        if top == self.top_hz {
+            return;
+        }
+        let sr = self.rate;
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let cut = f64::from(top);
+        self.top_hz = if cut > 0.0 && cut < sr * 0.42 { top } else { 0.0 };
+        if self.top_hz > 0.0 {
+            self.made = [
+                Biquad::highpass(sr, cut * 0.6, q),
+                Biquad::lowpass(sr, cut * 0.9, q),
+                Biquad::highpass(sr, cut, q),
+                Biquad::highpass(sr, cut, q),
+            ];
+            self.top_gain = 0.0;
+            self.avg[SOURCE] = 0.0;
+            self.avg[MADE] = 0.0;
+        }
     }
 }
 
@@ -985,57 +1363,280 @@ mod tests {
         assert!(rms_after(10_000.0, [1.0, 1.0, 0.0]) < 0.02);
     }
 
-    /// How loud `freq` is in `x`.
-    fn tone_in(x: &[f32], freq: f64, rate: f64) -> f64 {
-        let (mut re, mut im) = (0.0, 0.0);
-        for (n, v) in x.iter().enumerate() {
-            let a = std::f64::consts::TAU * freq * n as f64 / rate;
-            re += f64::from(*v) * a.cos();
-            im += f64::from(*v) * a.sin();
-        }
-        2.0 * re.hypot(im) / x.len() as f64
+    /// Pink noise (Paul Kellet's filter) shaped by `shape`, stereo with sides `wide` of the middle.
+    fn music(seconds: f64, seed: u32, wide: f32, mut shape: Vec<Biquad>) -> Vec<[f32; 2]> {
+        let mut seed = seed;
+        let mut b = [0.0f32; 7];
+        let mut side = Biquad::highpass(48_000.0, 200.0, 0.7);
+        let mut white = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 23) as f32 - 1.0
+        };
+        (0..(seconds * 48_000.0) as usize)
+            .map(|_| {
+                let w = white();
+                b[0] = 0.99886 * b[0] + w * 0.055_517_9;
+                b[1] = 0.99332 * b[1] + w * 0.075_075_9;
+                b[2] = 0.96900 * b[2] + w * 0.153_852;
+                b[3] = 0.86650 * b[3] + w * 0.310_485_6;
+                b[4] = 0.55000 * b[4] + w * 0.532_952_2;
+                b[5] = -0.7616 * b[5] - w * 0.016_898;
+                let p = (b[..6].iter().sum::<f32>() + b[6] + w * 0.5362) * 0.03;
+                b[6] = w * 0.115_926;
+                let s = side.process([white() * 0.03 * wide, 0.0])[0];
+                let mut x = [p + s, p - s];
+                for f in &mut shape {
+                    x = f.process(x);
+                }
+                x
+            })
+            .collect()
     }
 
-    /// A second of `tones` through [`Air`], and what came out less what went in, both without the first half.
-    fn aired(tones: &[(f64, f64)]) -> (Vec<f32>, Vec<f32>) {
-        let mut air = Air::new(48_000.0);
-        let (mut out, mut added) = (Vec::new(), Vec::new());
-        for n in 0..96_000 {
-            let t = n as f64 / 48_000.0;
-            let v = tones.iter().map(|(f, a)| a * (std::f64::consts::TAU * f * t).sin()).sum::<f64>() as f32;
-            let y = air.process([v, v]);
-            if n >= 48_000 {
-                out.push(y[0]);
-                added.push(y[0] - v);
+    /// A song like most: pink noise falling under 4 kHz and weighted in the bass, as music's long spectrum is.
+    fn balanced() -> Vec<Biquad> {
+        let mut bass = Biquad::default();
+        bass.set_low_shelf(48_000.0, 120.0, 0.7, 6.0);
+        let mut top = Biquad::default();
+        top.set_high_shelf(48_000.0, 5_000.0, 0.5, -12.0);
+        vec![bass, top]
+    }
+
+    /// `x` through a fresh enhancer, and the dB it gave around each of [`BANDS`] over the last half, against 1 kHz.
+    fn enhanced(x: &[[f32; 2]], freqs: &[f64]) -> (Vec<[f32; 2]>, Vec<f64>, Heard) {
+        let mut e = Enhancer::new(48_000.0);
+        let y: Vec<[f32; 2]> = x.iter().map(|f| e.process(*f)).collect();
+        let half = x.len() / 2;
+        let gains = freqs
+            .iter()
+            .map(|&f| {
+                let power = |s: &[[f32; 2]]| {
+                    let mut bp = [bandpass(48_000.0, f, 4.0), bandpass(48_000.0, f, 4.0)];
+                    let mut sum = 0.0f64;
+                    for (n, v) in s.iter().enumerate() {
+                        let o = bp[0].process(*v);
+                        let o = bp[1].process(o);
+                        if n >= half {
+                            sum += f64::from(o[0] * o[0] + o[1] * o[1]);
+                        }
+                    }
+                    sum
+                };
+                10.0 * (power(&y) / power(x)).log10()
+            })
+            .collect::<Vec<f64>>();
+        // Against 1 kHz: the level as a whole is held, so a lift shows as the rest dipping a little.
+        let gains = gains.iter().map(|g| g - gains[3]).collect();
+        let mut e = Enhancer::new(48_000.0);
+        let heard = x.iter().find_map(|f| {
+            e.process(*f);
+            e.take_report()
+        });
+        (y, gains, heard.unwrap_or_default())
+    }
+
+    const BANDS: [f64; 8] = [50.0, 100.0, 300.0, 1_000.0, 3_200.0, 8_000.0, 12_000.0, 16_000.0];
+
+    fn level(x: &[[f32; 2]]) -> (f32, f32) {
+        let mut m = crate::loudness::LoudnessMeter::new(48_000.0);
+        x.iter().for_each(|f| m.push(*f));
+        let l = m.finish().expect("a level");
+        (l.lufs, l.peak)
+    }
+
+    #[test]
+    fn a_balanced_song_gets_the_gentle_curve_and_keeps_its_loudness() {
+        let x = music(8.0, 3, 1.0, balanced());
+        let (y, g, heard) = enhanced(&x, &BANDS);
+        println!("{g:?} {heard}");
+        assert!(g[0] > 1.5 && g[0] <= 6.0 && g[1] > 0.5, "the bass is given {g:?}");
+        assert!(g[6] > 1.0 && g[7] <= 5.5, "the top is given {g:?}");
+        assert!(g[2].abs() < 1.0 && g[4].abs() < 1.0, "the mids are moved {g:?}");
+        let (before, after) = (level(&x), level(&y));
+        assert!((before.0 - after.0).abs() < 0.5, "loudness {before:?} to {after:?}");
+        assert!(after.1 < before.1 * 1.12, "peaks {before:?} to {after:?}");
+    }
+
+    #[test]
+    fn a_heavy_or_bright_song_gets_little_more() {
+        let mut heavy = balanced();
+        heavy[0].set_low_shelf(48_000.0, 120.0, 0.7, 14.0);
+        let (_, g, heard) = enhanced(&music(8.0, 4, 1.0, heavy), &BANDS);
+        println!("{g:?} {heard}");
+        assert!(g[0] < 1.0 && g[1] < 1.0, "a heavy bass is given {g:?}");
+        let mut bright = balanced();
+        bright[1].set_high_shelf(48_000.0, 5_000.0, 0.5, -3.0);
+        let (_, g, heard) = enhanced(&music(8.0, 5, 1.0, bright), &BANDS);
+        println!("{g:?} {heard}");
+        assert!(g[6] < 1.0 && g[7] < 1.0 && g[4] < 0.5, "a bright top is given {g:?}");
+    }
+
+    #[test]
+    fn a_thin_dull_cut_song_gets_clearly_more_within_bounds() {
+        let mut thin = balanced();
+        thin[0].set_low_shelf(48_000.0, 120.0, 0.7, -4.0);
+        thin[1].set_high_shelf(48_000.0, 5_000.0, 0.5, -24.0);
+        thin.push(Biquad::lowpass(48_000.0, 13_000.0, 0.7));
+        thin.push(Biquad::lowpass(48_000.0, 13_000.0, 0.7));
+        thin.push(Biquad::lowpass(48_000.0, 13_000.0, 0.7));
+        thin.push(Biquad::lowpass(48_000.0, 13_000.0, 0.7));
+        let x = music(8.0, 6, 0.2, thin);
+        let (y, g, heard) = enhanced(&x, &BANDS);
+        println!("{g:?} {heard}");
+        assert!(heard.top_hz > 12_000.0 && heard.top_hz < 15_000.0, "{heard}");
+        assert!(g[0] > 4.0 && g[0] < 6.5, "the bass is given {g:?}");
+        assert!(g[6] > 3.0 && g[6] < 5.5, "the highs are given {g:?}");
+        assert!(g[7] > 6.0, "no top is made over the cut: {g:?}");
+        let (before, after) = (level(&x), level(&y));
+        assert!((before.0 - after.0).abs() < 0.5, "loudness {before:?} to {after:?}");
+        assert!(after.1 < before.1 * 1.2, "peaks {before:?} to {after:?}");
+    }
+
+    #[test]
+    fn the_bass_lift_does_not_ring_after_a_kick() {
+        let mut thin = balanced();
+        thin[0].set_low_shelf(48_000.0, 120.0, 0.7, -4.0);
+        let mut e = Enhancer::new(48_000.0);
+        music(6.0, 9, 1.0, thin).iter().for_each(|f| _ = e.process(*f));
+        assert!(e.db[0] > 5.0, "{:?}", e.db);
+        // A kick: 60 Hz falling away over 80 ms, then silence; 40 ms on, what rings is far under the kick.
+        let kick: Vec<f32> = (0..4_800)
+            .map(|n| {
+                let s = n as f32 / 48_000.0;
+                (std::f32::consts::TAU * 60.0 * s).sin() * (-s / 0.03).exp() * 0.8
+            })
+            .collect();
+        let out: Vec<f32> = kick.iter().chain(&[0.0; 9_600]).map(|v| e.process([*v, *v])[0]).collect();
+        let peak = out[..4_800].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let tail = out[4_800 + 1_920..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(tail < peak * 0.01, "rings at {tail} after a kick of {peak}");
+    }
+
+    #[test]
+    fn the_enhancer_leaves_the_mono_sum_and_a_whole_tops_alone() {
+        // A wide but narrow-topped song: its sides' top is lifted, its middle is not.
+        let x = music(6.0, 7, 0.1, balanced());
+        let mut e = Enhancer::new(48_000.0);
+        let mut diff = 0.0f64;
+        let mut whole = 0.0f64;
+        for (n, f) in x.iter().enumerate() {
+            let y = e.process(*f);
+            if n > x.len() / 2 {
+                diff += f64::from((y[0] - y[1]) - (f[0] - f[1])).powi(2);
+                whole += f64::from(f[0] - f[1]).powi(2);
             }
         }
-        (out, added)
+        assert!(diff / whole > 0.05, "the sides are not lifted");
+        assert!(e.top_hz == 0.0, "a whole top is cut at {}", e.top_hz);
+        assert!(e.width > 0.0);
+        // The sum is untouched by the width: the sides' lift adds to one side what it takes from the other.
+        let mut e = Enhancer::new(48_000.0);
+        e.width = 0.5;
+        let a = e.process([0.3, -0.1]);
+        let mut f = Enhancer::new(48_000.0);
+        let b = f.process([0.3, -0.1]);
+        assert!(((a[0] + a[1]) - (b[0] + b[1])).abs() < 1e-6);
     }
 
     #[test]
-    fn air_tops_a_cut_song_and_leaves_a_whole_one() {
-        // Cut at 16 kHz: 9 kHz gains its double, and nothing under the cut is touched.
-        let cut = [(440.0, 0.3), (9_000.0, 0.05), (13_000.0, 0.03)];
-        let (out, added) = aired(&cut);
-        let top = tone_in(&out, 18_000.0, 48_000.0);
-        assert!(top > 0.003 && top < 0.03, "the made top is {top}");
-        for f in [440.0, 9_000.0, 13_000.0] {
-            assert!(tone_in(&added, f, 48_000.0) < 0.0015, "{f} Hz is changed");
-        }
-        // With a top of its own, it is given none.
-        let whole = [(440.0, 0.3), (9_000.0, 0.05), (13_000.0, 0.03), (18_500.0, 0.015)];
-        let (_, added) = aired(&whole);
-        assert!(tone_in(&added, 18_000.0, 48_000.0) < 0.001, "a whole song is added to");
-    }
-
-    #[test]
-    fn air_adds_no_delay_and_stands_aside_when_off() {
-        let mut air = Air::new(48_000.0);
-        let first = air.process([0.5, -0.5]);
+    fn the_enhancer_adds_no_delay_and_fades_without_a_step() {
+        let mut e = Enhancer::new(48_000.0);
+        let first = e.process([0.5, -0.5]);
         assert!((first[0] - 0.5).abs() < 0.01 && (first[1] + 0.5).abs() < 0.01, "{first:?}");
-        set_air(false);
-        assert_eq!(air.process([0.25, 0.125]), [0.25, 0.125]);
-        set_air(true);
+        let x = music(4.0, 8, 1.0, balanced());
+        let mut e = Enhancer::new(48_000.0);
+        let mut step = 0.0f32;
+        let mut last = [0.0f32; 2];
+        for (n, f) in x.iter().enumerate() {
+            let y = e.process_as(*f, n < 96_000);
+            if n > 1 {
+                step = step.max((y[0] - f[0] - last[0]).abs());
+            }
+            last = [y[0] - f[0], y[1] - f[1]];
+        }
+        assert_eq!(e.mix, 0.0);
+        assert!(step < 0.02, "a step of {step} in what is changed");
+        assert_eq!(e.process_as([0.25, 0.125], false), [0.25, 0.125]);
+    }
+
+    /// Third-octave balance of real music against its original: set `ENHANCE_DIR` to a folder of raw 48 kHz
+    /// stereo f32 files, `orig44.f32` and lossy copies of it.
+    #[test]
+    #[ignore = "needs real music files"]
+    fn enhancer_on_real_music() {
+        let dir = std::env::var("ENHANCE_DIR").expect("ENHANCE_DIR");
+        let read = |name: &str| -> Vec<[f32; 2]> {
+            let b = std::fs::read(format!("{dir}/{name}.f32")).expect("a file");
+            b.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| {
+                    let v = |k: usize| f32::from_le_bytes([c[k], c[k + 1], c[k + 2], c[k + 3]]);
+                    [v(0), v(4)]
+                })
+                .collect()
+        };
+        let thirds: Vec<f64> =
+            (0..31).map(|k| 20.0 * 2f64.powf(f64::from(k) / 3.0)).filter(|f| *f < 21_000.0).collect();
+        let spectrum = |x: &[[f32; 2]]| -> Vec<f64> {
+            thirds
+                .iter()
+                .map(|&f| {
+                    let mut bp = [bandpass(48_000.0, f, 4.3), bandpass(48_000.0, f, 4.3)];
+                    let mut sum = 1e-20;
+                    for v in &x[x.len() / 4..] {
+                        let o = bp[0].process(*v);
+                        let o = bp[1].process(o);
+                        sum += f64::from(o[0] * o[0] + o[1] * o[1]);
+                    }
+                    10.0 * sum.log10()
+                })
+                .collect()
+        };
+        let orig = read("orig44");
+        let reference = spectrum(&orig);
+        println!("Hz: {}", thirds.iter().map(|f| format!("{f:6.0}")).collect::<String>());
+        for name in ["orig44", "opus128", "aac128", "aac64"] {
+            let x = read(name);
+            let mut e = Enhancer::new(48_000.0);
+            let mut heard = None;
+            let y: Vec<[f32; 2]> = x
+                .iter()
+                .map(|f| {
+                    let o = e.process(*f);
+                    heard = heard.or(e.take_report());
+                    o
+                })
+                .collect();
+            for (what, s) in [("plain", &x), ("enhanced", &y)] {
+                let sp = spectrum(s);
+                let (lufs, peak) = level(s);
+                let row: String = sp.iter().zip(&reference).map(|(a, b)| format!("{:6.1}", a - b)).collect();
+                println!("{name:>8} {what:>8} {lufs:6.1} LUFS peak {:5.1} dB |{row}", 20.0 * peak.log10());
+            }
+            println!("{name}: {}", heard.unwrap_or_default());
+        }
+    }
+
+    #[test]
+    #[ignore = "a timing, for the build box"]
+    fn enhancer_cost_per_frame() {
+        let mut air = Enhancer::new(48_000.0);
+        let mut seed = 5u32;
+        let x: Vec<[f32; 2]> = (0..480_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let v = (seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                [v, v * 0.7]
+            })
+            .collect();
+        let mut sink = 0.0;
+        let start = std::time::Instant::now();
+        for f in &x {
+            sink += air.process(*f)[0];
+        }
+        let ns = start.elapsed().as_nanos() as f64 / x.len() as f64;
+        println!("enhancer: {ns:.1} ns per stereo frame ({sink})");
     }
 }
 
