@@ -2257,6 +2257,9 @@ impl State {
                     // The deck plays on as it was: only what is shown and known of the song is filled in.
                     if let Some(was) = &self.decks[d].loaded {
                         l.entry = was.entry.clone();
+                        // A grid or key the deck already had (the DJ's own, restored on load) stays.
+                        l.grid = was.grid.or(l.grid);
+                        l.key = was.key.or(l.key);
                     }
                     let player = self.player_mix();
                     if self.settings.on(crate::settings::Opt::AutoGain) || player {
@@ -9845,6 +9848,27 @@ mod tests {
         assert_eq!(again.grid.map(|g| g.bpm), analysed.grid.map(|g| g.bpm));
         assert_eq!((again.level, again.sounding), (analysed.level, analysed.sounding));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The analysis landing after a song plays fills in what is shown, but a grid and key the deck already had (the
+    /// DJ's, restored as it loaded) stay.
+    #[test]
+    fn the_analysis_after_the_first_block_keeps_the_djs_grid() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.decks[0].load_number = 7;
+        let mine = sugar_analysis::Grid { bpm: 128.0, first_beat: 0.25 };
+        let mut first = song_of(&s, 0, 10);
+        first.grid = Some(mine);
+        s.jobs.0.send((Job::Deck(0, 7), Some(first))).unwrap();
+        s.tick();
+        let mut analysed = song_of(&s, 0, 10);
+        analysed.grid = Some(sugar_analysis::Grid { bpm: 64.0, first_beat: 0.0 });
+        s.jobs.0.send((Job::Analysed(0, 7), Some(analysed))).unwrap();
+        s.tick();
+        let l = s.decks[0].loaded.as_ref().unwrap();
+        assert_eq!(l.grid.map(|g| g.bpm), Some(128.0));
+        assert!(!l.overview.is_empty());
     }
 
     /// The time from a tap to the deck being handed the song, for the files in `DJS_LOAD_FILES`: as a song on the
