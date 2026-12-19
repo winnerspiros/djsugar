@@ -2012,9 +2012,12 @@ impl Prepare {
             }
             y += 44.0;
         }
+        // Lanes past the foot are said there, as a finger dragged up brings them; the mix's own warnings stop above.
+        let below = m.lanes.len().saturating_sub(lanes_at.len()) + usize::from(!m.master.is_empty() && !master_shown);
+        let foot = if below > 0 { bottom - 24.0 } else { bottom };
         let mixwide: Vec<&Flag> = flags.iter().filter(|f| f.clip.is_none()).collect();
         for fl in mixwide {
-            if y + 18.0 > bottom {
+            if y + 18.0 > foot {
                 break;
             }
             p.text_in(
@@ -2026,8 +2029,6 @@ impl Prepare {
             );
             y += 18.0;
         }
-        // Lanes past the foot are said there, as a finger dragged up brings them.
-        let below = m.lanes.len().saturating_sub(lanes_at.len()) + usize::from(!m.master.is_empty() && !master_shown);
         if below > 0 {
             let words = if below == 1 { "1 more lane below".to_string() } else { format!("{below} more lanes below") };
             let w = 150.0_f32.min(area.w - 8.0);
