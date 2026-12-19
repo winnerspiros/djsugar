@@ -112,6 +112,22 @@ fn artists(artist: &str) -> Vec<String> {
 }
 
 /// The title without what a catalogue adds in brackets or after a dash: a featured artist, a remaster.
+/// The song's own name in a title that may start with its artist, as a video's "Artist - Title (Official Video)"
+/// does: the artist and its dash are passed over first, else [`core`] would keep the artist and lose the song.
+pub(crate) fn core_by<'a>(artist: &str, title: &'a str) -> &'a str {
+    let t = title.trim_start();
+    let a = artist.trim();
+    if !a.is_empty()
+        && let Some(head) = t.get(..a.len())
+        && head.eq_ignore_ascii_case(a)
+        && let Some(rest) = t[a.len()..].trim_start().strip_prefix(['-', '\u{2013}', '\u{2014}'])
+        && !rest.trim().is_empty()
+    {
+        return core(rest.trim_start());
+    }
+    core(title)
+}
+
 pub(crate) fn core(title: &str) -> &str {
     let cut = title.find(['(', '[']).unwrap_or(title.len());
     let cut = title.find(" - ").map_or(cut, |d| d.min(cut));
@@ -375,6 +391,13 @@ pub(crate) fn change(frames: &[Vec<f32>]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_videos_title_gives_its_song_not_its_artist() {
+        assert_eq!(super::core_by("Daft Punk", "Daft Punk - One More Time (Official Video)"), "One More Time");
+        assert_eq!(super::core_by("Daft Punk", "One More Time - Radio Edit"), "One More Time");
+        assert_eq!(super::core_by("Daft Punk", "Daft Punk"), "Daft Punk");
+    }
 
     fn hit(id: &str, title: &str, artist: &str, seconds: u32) -> Hit {
         Hit { id: id.into(), title: title.into(), artist: artist.into(), seconds, art: String::new() }

@@ -352,7 +352,7 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Option<PathBuf> {
-        let words = format!("{} {}", hit.artist, crate::pick::core(&hit.title));
+        let words = format!("{} {}", hit.artist, crate::pick::core_by(&hit.artist, &hit.title));
         let words = words.trim();
         let began = std::time::Instant::now();
         let (tx, rx) = channel();
