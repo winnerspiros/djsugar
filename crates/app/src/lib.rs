@@ -702,7 +702,7 @@ pub mod native {
             let size = window.inner_size();
             crate::stage("window");
             let kept = crate::store::dir().map(|d| d.join("cache"));
-            let mut renderer = Renderer::new(window.clone(), size.width, size.height, kept.as_deref(), None)
+            let renderer = Renderer::new(window.clone(), size.width, size.height, kept.as_deref(), None)
                 .unwrap_or_else(|e| fail(&e));
             crate::stage("gpu ready");
             crate::log::drawn_by(&renderer.about);
