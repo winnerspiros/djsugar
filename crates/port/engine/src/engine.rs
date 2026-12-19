@@ -5748,6 +5748,71 @@ mod tests {
         }
     }
 
+    /// The dearest case the phone meets: both decks key-locked 8 % off their own tempo either way, one effect on
+    /// the first deck, at 64 and 128 frames; each effect in turn, with the slowest buffer split into its stages.
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn times_the_worst_buffers_with_key_lock_and_each_effect() {
+        let song = |hz: f64| {
+            let mut t = (*short_track(124.0, 12.0)).clone();
+            let frames: Vec<[f32; 2]> = (0..44_100 * 12)
+                .map(|i| {
+                    let v = (std::f64::consts::TAU * hz * f64::from(i) / 44_100.0).sin() as f32 * 0.3;
+                    [v, v]
+                })
+                .collect();
+            t.audio = Some(Arc::new(Audio::from_frames(44_100, frames)));
+            Arc::new(t)
+        };
+        let mut cases: Vec<(String, usize, usize)> = vec![("no effect".into(), 0, 64), ("no effect".into(), 0, 128)];
+        cases.extend(AVAILABLE_EFFECTS.iter().enumerate().map(|(k, n)| (n.to_string(), k + 1, 64)));
+        for (name, effect, frames) in cases {
+            let (reg, mut engine, mut input) = setup();
+            load(&mut input, 0, song(220.0));
+            load(&mut input, 1, song(330.0));
+            run(&mut engine, 0.1);
+            for (deck, rate) in [("[Channel1]", -1.0), ("[Channel2]", 1.0)] {
+                let ctl = |k: &str| reg.get(deck, k).unwrap();
+                ctl("keylock").set_bool(true);
+                ctl("rate").set(rate);
+                ctl("play").set_bool(true);
+            }
+            if effect > 0 {
+                let slot = |key: &str| reg.get("[EffectRack1_EffectUnit1_Effect1]", key).unwrap();
+                slot("loaded_effect").set(effect as f64);
+                slot("meta").set(0.8);
+                slot("enabled").set_bool(true);
+                reg.get("[EffectRack1_EffectUnit1]", "enabled").unwrap().set_bool(true);
+                reg.get("[EffectRack1_EffectUnit1]", "group_[Channel1]_enable").unwrap().set_bool(true);
+            }
+            reg.get("[Master]", "crossfader").unwrap().set(0.0);
+            let mut buf = vec![0.0f32; frames * 2];
+            run(&mut engine, 0.5);
+            let _ = engine.take_split();
+            let mut took: Vec<(u64, u64, u64)> = (0..(SR * 8.0 / frames as f64) as usize)
+                .map(|_| {
+                    let at = Instant::now();
+                    engine.process(&mut buf, 2);
+                    let t = at.elapsed().as_nanos() as u64;
+                    let s = engine.take_split();
+                    (t / 1000, s.decks_ns / 1000, s.commands_ns / 1000)
+                })
+                .collect();
+            took.sort_unstable();
+            let q = |f: f64| took[((took.len() - 1) as f64 * f) as usize].0;
+            let worst = took[took.len() - 1];
+            let mean = took.iter().map(|t| t.0).sum::<u64>() as f64 / took.len() as f64;
+            eprintln!(
+                "{name} at {frames}: mean {mean:.0} us, 99.9% {} us, slowest {} us (decks {}, commands {}, rest {})",
+                q(0.999),
+                worst.0,
+                worst.1,
+                worst.2,
+                worst.0.saturating_sub(worst.1 + worst.2)
+            );
+        }
+    }
+
     #[test]
     fn plays_audio_and_loops() {
         let (reg, mut engine, mut input) = setup();
