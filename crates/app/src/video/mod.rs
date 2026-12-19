@@ -1029,16 +1029,25 @@ mod desk {
     }
 
     /// The stream's colours as FFprobe names them, SDR when it says nothing.
-    fn colours(file: &Path) -> sugar_ui::hdr::Described {
+    /// The stream's colours, and whether its samples have more than 8 bits.
+    fn colours(file: &Path) -> (sugar_ui::hdr::Described, bool) {
         let out = Command::new("ffprobe")
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_primaries,color_transfer"])
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=color_primaries,color_transfer,pix_fmt",
+            ])
             .args(["-of", "default=noprint_wrappers=1"])
             .arg(file)
             .stderr(Stdio::null())
             .output();
         let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
-        sugar_ui::hdr::Described::from_names(get("color_primaries"), get("color_transfer"))
+        let deep = get("pix_fmt").contains("10") || get("pix_fmt").contains("12");
+        (sugar_ui::hdr::Described::from_names(get("color_primaries"), get("color_transfer")), deep)
     }
 
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
@@ -1048,10 +1057,12 @@ mod desk {
         if w < 2 || h < 2 {
             return Err("no picture".into());
         }
-        let size = (w * h + w * h / 2) as usize;
+        let (described, deep) = colours(file);
+        // A 10-bit stream comes as P010, its 10 bits kept for the screen's HDR maths, else as 8-bit NV12.
+        let (sample, pix) = if deep { (2, "p010le") } else { (1, "nv12") };
+        let size = (w * h + w * h / 2) as usize * sample;
         let mut raw = vec![0u8; size];
-        let layout = Layout::guessed(w, h, w as usize, h as usize, true);
-        let described = colours(file);
+        let layout = Layout::guessed_in(w, h, w as usize * sample, h as usize, true, sample);
         crate::log::note(&format!("video {}: {}", file.display(), super::colours_told(described)));
         lock(link).running = true;
         let mut last = f64::NEG_INFINITY;
@@ -1065,7 +1076,7 @@ mod desk {
             let mut child = Command::new("ffmpeg")
                 .args(["-v", "error", "-hwaccel", "auto", "-ss", &format!("{start:.3}"), "-i"])
                 .arg(file)
-                .args(["-an", "-sn", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "nv12", "-f", "rawvideo", "-"])
+                .args(["-an", "-sn", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", pix, "-f", "rawvideo", "-"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -1100,7 +1111,8 @@ mod desk {
                 }
                 last = pts;
                 hand(link, |f| {
-                    trim.laid(layout, &raw, false).fill(&raw, f)?;
+                    let l = if sample == 1 { trim.laid(layout, &raw, false) } else { layout };
+                    l.fill(&raw, f)?;
                     f.colours = described;
                     Ok(())
                 })?;
@@ -1473,7 +1485,9 @@ mod droid {
                             crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                         }
                         hand(link, |f| {
-                            trim.laid(l, raw, full).fill(raw, f)?;
+                            // Black bands are judged on 8-bit samples; a 10-bit picture is shown whole.
+                            let l = if l.sample == 1 { trim.laid(l, raw, full) } else { l };
+                            l.fill(raw, f)?;
                             f.colours = colours;
                             Ok(())
                         })
@@ -1525,6 +1539,8 @@ mod droid {
     /// of their own, or sample by sample in one.
     const APART: [i32; 2] = [19, 20];
     const JOINED: [i32; 2] = [21, 39];
+    /// 10-bit frames, each sample high in a 16-bit word, the two colours side by side (HDR video).
+    const P010: i32 = 54;
     /// The decoder's word for frames whose black is 0, not 16.
     const FULL_RANGE: i32 = 1;
 
@@ -1544,12 +1560,13 @@ mod droid {
         let size = |k: &str| f.i32(k).filter(|&v| v > 0).map(|v| v as usize);
         let (w, h) = (size("width").ok_or("no width told")?, size("height").ok_or("no height told")?);
         let kind = f.i32("color-format").ok_or("no kind of frame told")?;
-        let joined = JOINED.contains(&kind);
+        let joined = JOINED.contains(&kind) || kind == P010;
         if !joined && !APART.contains(&kind) {
             return Err(format!("frames of kind {kind}, which is not read"));
         }
-        let whole =
-            Layout::guessed(w as u32, h as u32, size("stride").unwrap_or(w), size("slice-height").unwrap_or(h), joined);
+        let sample = if kind == P010 { 2 } else { 1 };
+        let (stride, slice) = (size("stride").unwrap_or(w * sample), size("slice-height").unwrap_or(h));
+        let whole = Layout::guessed_in(w as u32, h as u32, stride, slice, joined, sample);
         Ok(match f.rect("crop") {
             Some((left, top, right, bottom)) if left >= 0 && top >= 0 && right >= left && bottom >= top => {
                 whole.cut(left as u32, top as u32, (right - left + 1) as u32, (bottom - top + 1) as u32)
