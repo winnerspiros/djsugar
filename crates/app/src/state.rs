@@ -503,6 +503,8 @@ pub enum Target {
     ListenWho(u8, u16),
     ListenBack,
     ListenFollow,
+    /// The opened list's Shuffle: its songs from a random row, in a shuffled order.
+    ListenListShuffle,
     /// One of the records on the artist's page shown, to open its own.
     ListenAlbum(u16),
     /// One of the albums played most, of a shelf of `listen::browse`'s numbering, to open its page.
@@ -6606,6 +6608,7 @@ impl State {
                 self.submenu = None;
             }
             Target::ListenFollow => self.listen.online.follow(),
+            Target::ListenListShuffle => self.listen_list_shuffle(),
             Target::ListenWipe => self.listen.type_words(String::clear),
             Target::ListenPrev => self.listen_prev(false),
             Target::ListenToggle => self.listen_toggle(),
@@ -9117,6 +9120,18 @@ impl State {
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
+    }
+
+    /// Plays the opened list shuffled, from a random row of it: the player's shuffle is put on.
+    fn listen_list_shuffle(&mut self) {
+        let rows = self.listen.online.songs(crate::listen::browse::PAGE).len();
+        if rows == 0 {
+            return;
+        }
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos());
+        let n = (seed % rows as u128) as usize;
+        self.listen.shuffle = Some((n, crate::listen::Player::stride(rows)));
+        self.listen_online(crate::listen::browse::PAGE, n);
     }
 
     /// The next song of the opened list the player goes on down, read from the list's rows where they are kept;
@@ -13604,5 +13619,47 @@ mod tests {
         let made = crate::bench::allocs(|| s.listen_online(crate::listen::browse::PAGE, 0));
         assert!(made < 100, "a tap made {made} allocations");
         assert_eq!((s.listen.failed_in_row, s.listen.retry_at), (0, None), "the tap starts the wait over");
+    }
+
+    #[test]
+    fn the_shuffle_of_an_opened_list_plays_it_shuffled() {
+        let mut s = opened_list(40);
+        s.press(Target::ListenListShuffle, 0.0, 0.0);
+        let line = s.listen.online.line.clone().expect("Shuffle starts the list");
+        assert!(line.shuffle.is_some() && s.listen.shuffle.is_some(), "the order is shuffled");
+        let mut got = line_ids(&mut s, 39);
+        got.sort();
+        got.dedup();
+        assert_eq!(got.len(), 39, "every other row comes once");
+    }
+
+    /// Draws an opened account list with its Play and Shuffle pills, upright phone and laptop, in `/tmp/line2/`.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_an_opened_list() {
+        let dir = std::path::Path::new("/tmp/line2");
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, (w, h, scale)) in [("phone-upright", (1080.0, 2316.0, 2.6)), ("laptop", (1920.0, 1080.0, 1.0))] {
+            let mut s = opened_list(30);
+            s.view = View::Lib;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            for _ in 0..3 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+        }
     }
 }

@@ -309,12 +309,17 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     y += 40.0;
     // The buttons, side by side in the middle.
     let said = if follows { (Mark::HeartFull, "Following", false) } else { (Mark::Heart, "Follow", false) };
+    // An account's list also shuffles; an artist's or an album's page follows instead.
     let width = if songs > 0 { 260.0 } else { 130.0 };
     let mut cx = x + (w - width) * 0.5;
     if songs > 0 {
         cx += pill(p, s, (cx, y), (Mark::Play, "Play", true), 71, Target::ListenOnline(PAGE, 0)) + 10.0;
     }
-    pill(p, s, (cx, y), said, 70, Target::ListenFollow);
+    if songs > 0 && listed {
+        pill(p, s, (cx, y), (Mark::Shuffle, "Shuffle", true), 72, Target::ListenListShuffle);
+    } else {
+        pill(p, s, (cx, y), said, 70, Target::ListenFollow);
+    }
     y += 42.0 + 26.0;
     if songs > 0 {
         // An account's list shows every row, its count saying what is here so far while more come.
