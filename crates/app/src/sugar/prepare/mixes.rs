@@ -999,6 +999,10 @@ impl Prepare {
     pub(super) fn mix_wheel(&mut self, x0: f32, y: f32, dy: f32, ctrl: bool) -> bool {
         let x = &mut self.mix;
         let tl = x.timeline;
+        if let Some(sh) = &mut x.sheet {
+            sh.scroll = (sh.scroll - dy).max(0.0);
+            return true;
+        }
         if x.open.is_none() || !tl.hit(x0, y) {
             if x.sheet.is_some() || x.open.is_none() {
                 x.list_scroll = (x.list_scroll - dy).max(0.0);
@@ -1999,6 +2003,26 @@ mod tests {
     fn frame(s: &mut State, p: &mut Painter) {
         p.begin(1.0);
         crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn the_export_sheet_takes_the_wheel() {
+        let (mut s, mut p) = state();
+        let mut m = Mix::new("w", 120.0);
+        m.lanes.push(crate::prepare::mix::Lane { name: "a".into(), gain_db: 0.0, mute: false, clips: Vec::new() });
+        let i = s.prepare.mix.mixes.add(m);
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        let tl = s.prepare.mix.timeline;
+        assert!(tl.w > 0.0 && tl.h > 0.0, "the timeline is drawn");
+        s.prepare.mix.pan = 8.0;
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        assert!(prep.mix.sheet.is_some());
+        let (zoom, pan) = (prep.mix.zoom, prep.mix.pan);
+        assert!(prep.mix_wheel(tl.x + tl.w / 2.0, tl.y + tl.h / 2.0, 120.0, true));
+        assert!(prep.mix_wheel(tl.x + tl.w / 2.0, tl.y + tl.h / 2.0, 120.0, false));
+        assert_eq!((prep.mix.zoom, prep.mix.pan), (zoom, pan), "the timeline under the sheet stays put");
     }
 
     #[test]
