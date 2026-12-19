@@ -1682,6 +1682,10 @@ mod tests {
     /// An 8-bit SDR video, a made-up frame of gradients, edges and patches full screen over its ground, is drawn
     /// to the same bytes as before 10-bit and HDR video were taken: the hash was recorded on the commit before.
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "the hash is of Linux's software rasteriser; another GPU rounds its own way"
+    )]
     fn an_sdr_video_is_drawn_exactly_as_before_hdr_video_was_taken() {
         let (w, h) = (432.0, 928.0);
         let _gpu = gpu();
