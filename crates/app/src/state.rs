@@ -11180,6 +11180,19 @@ mod tests {
         None
     }
 
+    /// Takes the loader's own word that the load just asked for brought nothing, which follows what `asked_for`
+    /// read: a test that tells the load's end itself must not have the loader's word counted beside its own.
+    fn unanswered(s: &super::State) {
+        use super::*;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            match s.jobs.1.recv_timeout(left) {
+                Ok((Job::Deck(..), None)) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    }
+
     /// Deck 0 near the end of a song at 120 BPM in the player, deck 1 a song at 126 BPM, mixing into it now.
     fn mixing(s: &mut super::State) -> (f64, f64) {
         use super::*;
@@ -11335,6 +11348,7 @@ mod tests {
         s.listen_play(line[2]);
         let d = s.listen_start.map(|t| t.0).expect("the tap loads a deck");
         assert_eq!(asked_for(&s), Some(title(&s, line[2])));
+        unanswered(&s);
         // The deck the next song goes to still holds a song heard before.
         let o = 1 - d;
         s.decks[o].load_number = 3;
@@ -11344,12 +11358,14 @@ mod tests {
         s.jobs.0.send((Job::Deck(d, n), Some(song_of(&s, line[2], 200)))).unwrap();
         s.tick();
         assert_eq!(asked_for(&s), Some(title(&s, line[3])), "the row after the tapped one is readied");
+        unanswered(&s);
         // Its file cannot be read: the song heard before must not stand as the next, the row after is asked for.
         let failed = s.decks[o].load_number;
         s.jobs.0.send((Job::Deck(o, failed), None)).unwrap();
         s.tick();
         assert!(s.decks[o].loading, "the deck is loading again");
         assert_eq!(asked_for(&s), Some(title(&s, line[4])), "the song after the one that failed");
+        unanswered(&s);
         // The failed load's own word, coming late, takes nothing from the newer load.
         s.jobs.0.send((Job::Deck(o, failed), None)).unwrap();
         s.tick();
