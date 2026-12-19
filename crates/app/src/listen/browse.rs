@@ -263,7 +263,7 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         (page.albums.iter().filter(|a| !a.single).count(), page.albums.iter().filter(|a| a.single).count());
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
-    let start = r.y + TOP - s.listen.scroll[SCROLL_ARTIST].at;
+    let start = r.y + TOP - s.listen.scroll[SCROLL_ARTIST].shown(p.scale());
     let shelf = Shelf { of: PAGE, most: 10, seen: (r.y + TOP - 20.0, r.y + r.h), low: r.y + r.h - foot };
     let mut y = start + 8.0;
     // A face as wide as the page allows, round for an artist, square for an album.

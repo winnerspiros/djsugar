@@ -216,7 +216,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     touch(s, r, Target::ListenScroll(SCROLL_HOME as u8));
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
-    let top = r.y - s.listen.scroll[SCROLL_HOME].at + rise;
+    let top = r.y - s.listen.scroll[SCROLL_HOME].shown(p.scale()) + rise;
     let mut y = top + 16.0;
     p.text(x, y + 34.0, Style::new(34.0, Weight::Bold, TEXT), "Listen");
     let mut buf = [0u8; 128];
@@ -514,7 +514,7 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
     let low = r.y + r.h - foot;
-    let top = r.y + HEAD - s.listen.scroll[SCROLL_SEARCH].at;
+    let top = r.y + HEAD - s.listen.scroll[SCROLL_SEARCH].shown(p.scale());
     let mut y = top;
     let head = Style::new(21.0, Weight::Bold, TEXT);
     let seen = |y: f32| y + ROW > r.y + HEAD - 20.0 && y < r.y + r.h;
@@ -739,7 +739,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let clock = s.listen.springs.clock;
     s.genres_ready();
     for n in first..s.shown.len() {
-        let y = top + n as f32 * ROW - s.scroll + pulled;
+        let y = top + n as f32 * ROW - super::motion::snap(s.scroll - pulled, p.scale());
         if y > r.y + r.h {
             break;
         }
@@ -916,7 +916,8 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     s.listen.areas[SCROLL_LISTS] = area;
     hit(s, area, Target::ListenScroll(SCROLL_LISTS as u8));
     let start = r.y + 70.0 + rise;
-    let mut y = start - s.listen.scroll[SCROLL_LISTS].at;
+    let drawn = s.listen.scroll[SCROLL_LISTS].shown(p.scale());
+    let mut y = start - drawn;
     let mut n = 0u32;
     for (head, rows) in groups {
         if y >= area.y && y + 30.0 <= bottom {
@@ -942,8 +943,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         }
         y += 8.0;
     }
-    s.listen.scroll[SCROLL_LISTS].max =
-        (y + s.listen.scroll[SCROLL_LISTS].at - start + 12.0 - (bottom - start)).max(0.0);
+    s.listen.scroll[SCROLL_LISTS].max = (y + drawn - start + 12.0 - (bottom - start)).max(0.0);
     let at = s.listen.scroll[SCROLL_LISTS].at;
     super::refresher(p, s, (r.x + r.w * 0.5, start + 30.0), at);
 }

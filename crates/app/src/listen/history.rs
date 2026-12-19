@@ -102,7 +102,7 @@ pub fn page(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
     let total: f32 = lines.iter().map(Line::height).sum();
     let at = s.listen.scroll[SCROLL_HISTORY].at;
     s.listen.scroll[SCROLL_HISTORY].max = (total + 24.0 - area.h).max(0.0);
-    let mut y = top + 6.0 - at;
+    let mut y = top + 6.0 - s.listen.scroll[SCROLL_HISTORY].shown(p.scale());
     for line in &lines {
         let h = line.height();
         if y > bottom {
