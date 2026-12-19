@@ -2,6 +2,8 @@
 //! deck's readouts, pads and transport beside it, and a slim mixer between the decks.
 //! Everything is sized from one unit that follows the row's height.
 
+use std::borrow::Cow;
+
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -467,14 +469,17 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
             Mode::Cues => match s.decks[d].cues[i] {
                 Some(at) => {
                     let word = if s.decks[d].cue_ends[i].is_some() { "Loop " } else { "" };
-                    (format!("{word}{}", mmss(s.decks[d].seconds(at))), Some(cue_colour(s, d, i)))
+                    (format!("{word}{}", mmss(s.decks[d].seconds(at))).into(), Some(cue_colour(s, d, i)))
                 }
-                None => ((i + 1).to_string(), None),
+                None => (Cow::Borrowed(["1", "2", "3", "4", "5", "6", "7", "8"][i]), None),
             },
-            Mode::Loops => (beats_label(LOOP_BEATS[i]), (s.decks[d].looping == Some(i)).then_some(PINK)),
-            Mode::Samples => (pad_name(s, d, i), None),
-            Mode::Fx => (FX_PADS[i].to_string(), (s.decks[d].echo == Some(i)).then_some(rgb(0xff9f0a))),
-            Mode::Stems => crate::classic::stem_pad(s, d, i),
+            Mode::Loops => (beats_label(LOOP_BEATS[i]).into(), (s.decks[d].looping == Some(i)).then_some(PINK)),
+            Mode::Samples => (pad_name(s, d, i).into(), None),
+            Mode::Fx => (Cow::Borrowed(FX_PADS[i]), (s.decks[d].echo == Some(i)).then_some(rgb(0xff9f0a))),
+            Mode::Stems => {
+                let (l, c) = crate::classic::stem_pad(s, d, i);
+                (Cow::Owned(l), c)
+            }
         };
         let (fill, edge, ink) = match (lit, down) {
             (Some(c), true) => (c, c, INK),
