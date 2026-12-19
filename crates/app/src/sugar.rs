@@ -2924,7 +2924,7 @@ fn browser_foot(p: &mut Painter, s: &mut State, r: Rect) {
     for d in s.fore() {
         let b = Rect::new(r.x + r.w - (2 - d % 2) as f32 * (bw + 6.0), r.y + 5.0, bw, r.h - 10.0);
         p.rect(b.x, b.y, b.w, b.h, 5.0, DECK[d]);
-        let label = &format!("DECK {}", NAMES[d]);
+        let label = &crate::short::short(format_args!("DECK {}", NAMES[d]));
         p.text(b.x + (b.w - p.text_width(TAB, label)) * 0.5, b.y + b.h * 0.5 + 4.0, TAB, label);
         hit(s, b, Target::LoadSelected(d));
     }
@@ -2960,11 +2960,14 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     };
     // Hidden columns give their share to the title.
     let gone: f32 = cols.iter().filter(|c| s.hidden_cols & (1 << c.0 as u8) != 0).map(|c| c.2).sum();
-    let cols: Vec<(C, &str, f32)> = cols
-        .iter()
-        .filter(|c| s.hidden_cols & (1 << c.0 as u8) == 0)
-        .map(|&(c, n, f)| (c, n, if c == C::Title { f + gone } else { f }))
-        .collect();
+    // Kept on the stack: the table has seven columns at most, so a frame makes no list of them.
+    let mut kept = [(C::Index, "", 0.0f32); 7];
+    let mut n = 0;
+    for &(c, name, f) in cols.iter().filter(|c| s.hidden_cols & (1 << c.0 as u8) == 0) {
+        kept[n] = (c, name, if c == C::Title { f + gone } else { f });
+        n += 1;
+    }
+    let cols = &mut kept[..n];
     let inner = r.w - 24.0;
     // Figures keep to their own width on a wide list; the names take what that frees.
     let cap = |c: C| match c {
@@ -2975,20 +2978,19 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     };
     let freed: f32 = cols.iter().map(|&(c, _, f)| (f - cap(c) / inner).max(0.0)).sum();
     let names: f32 = cols.iter().filter(|c| cap(c.0).is_infinite()).map(|c| c.2).sum();
-    let cols: Vec<(C, &str, f32)> = cols
-        .into_iter()
-        .map(|(c, n, f)| (c, n, if cap(c).is_infinite() { f + freed * f / names } else { f.min(cap(c) / inner) }))
-        .collect();
+    for col in cols.iter_mut() {
+        let (c, f) = (col.0, col.2);
+        col.2 = if cap(c).is_infinite() { f + freed * f / names } else { f.min(cap(c) / inner) };
+    }
+    let cols = &*cols;
     let mut x = r.x + 12.0;
-    let xs: Vec<f32> = cols
-        .iter()
-        .map(|&(_, _, f)| {
-            let at = x;
-            x += inner * f;
-            at
-        })
-        .collect();
-    for (&(col, name, f), &cx) in cols.iter().zip(&xs) {
+    let mut xs = [0.0f32; 7];
+    for (at, &(_, _, f)) in xs.iter_mut().zip(cols) {
+        *at = x;
+        x += inner * f;
+    }
+    let xs = &xs[..n];
+    for (&(col, name, f), &cx) in cols.iter().zip(xs) {
         let on = s.sort.0 == col;
         let style = Style { colour: if on { ACCENT } else { GREY }, ..SMALL };
         let w = p.text(cx, r.y + 19.0, style, name);
@@ -3027,7 +3029,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
         }
         let m = s.meta.get(i as usize).copied().flatten();
         let base = y + row - 6.0;
-        for (&(col, _, f), &cx) in cols.iter().zip(&xs) {
+        for (&(col, _, f), &cx) in cols.iter().zip(xs) {
             let w = inner * f - 8.0;
             match col {
                 C::Index => {
@@ -3050,12 +3052,13 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
                     }
                     p.text(cx, base, Style { colour: if picked { TEXT } else { AMBER }, ..cell }, &num)
                 }
-                C::Key => p.text(
-                    cx,
-                    base,
-                    Style { colour: if picked { TEXT } else { GREEN }, ..cell },
-                    &m.and_then(|m| m.key).map_or(String::new(), |k| s.settings.key(k)),
-                ),
+                C::Key => p.text(cx, base, Style { colour: if picked { TEXT } else { GREEN }, ..cell }, &{
+                    let mut key = crate::short::short(format_args!(""));
+                    if let Some(k) = m.and_then(|m| m.key) {
+                        s.settings.write_key(&mut key, k);
+                    }
+                    key
+                }),
                 C::Time => {
                     num.clear();
                     if let Some(t) = m.map(|m| m.secs.max(0.0) as u32) {
@@ -3986,7 +3989,8 @@ fn info(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 let _ = write!(line, "{:.2} BPM  ", g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range()));
             }
             if let Some(k) = l.key {
-                let _ = write!(line, "{}  ", s.settings.key(k));
+                s.settings.write_key(&mut line, k);
+                let _ = line.write_str("  ");
             }
             let _ = write!(line, "{:+.1}%", deck.rate * 8.0);
             let lw = p.text_width(SMALL, &line);
