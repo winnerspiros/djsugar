@@ -147,6 +147,8 @@ pub struct Prepare {
     /// The library rows the search lets through.
     rows: Vec<usize>,
     rows_at: (String, usize),
+    /// Rows whose song is mapped, and rows: the head's count, read from the rows listed so the two agree.
+    mapped: (usize, usize),
     /// The chemistry of each row with the song picked or last in the set.
     fit: Vec<Option<f32>>,
     fit_at: (String, u64),
@@ -324,6 +326,9 @@ impl Prepare {
         }
         if self.worked_rev != self.rev {
             self.worked_rev = self.rev;
+            let path = |i: usize| s.entries[i].path().map(|x| x.to_string_lossy().into_owned());
+            let done = self.rows.iter().filter(|&&i| path(i).is_some_and(|x| self.pooled.contains_key(&x))).count();
+            self.mapped = (done, self.rows.len());
             self.work(s);
         }
     }
@@ -944,8 +949,8 @@ impl Prepare {
             theme::centred(p, b, Style { colour: if on { rgb(0x151329) } else { DIM }, ..LABEL }, name);
             hit(s, b, Target::Prepare(Prep::Section(n as u8)));
         }
-        // The same source as each row's "not mapped yet": the songs in the pool.
-        let (done, wanted) = (self.pool.len(), map::progress().1.max(self.pool.len()));
+        // The same source as the rows listed and each row's "not mapped yet".
+        let (done, wanted) = self.mapped;
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
         let wx = x + tw * SECTIONS.len() as f32 + 14.0;
         let room = r.x + r.w - wx - 12.0;
@@ -1667,6 +1672,17 @@ mod tests {
         s.pointer_down(9, x, y);
         s.pointer_up(9, y);
         frame(s, p, w, h);
+    }
+
+    #[test]
+    fn the_mapped_count_reads_the_rows_listed() {
+        let (mut s, mut p) = state(3, 1366.0, 768.0);
+        // A song with a file nobody asked to map, as an online song kept on the phone is.
+        let path = std::path::PathBuf::from("/nowhere/prep-online-gap.m4a");
+        s.entries.push(library::file(path, "Online song", "Someone", "Music"));
+        frame(&mut s, &mut p, 1366.0, 768.0);
+        assert_eq!(s.prepare.rows.len(), 4, "the song with a file is listed");
+        assert_eq!(s.prepare.mapped, (3, 4), "the head counts the rows listed, the unmapped one among them");
     }
 
     fn songs(s: &State) -> Vec<String> {
