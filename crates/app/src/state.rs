@@ -1469,8 +1469,9 @@ pub struct State {
     pub choosing: bool,
     pub picker_grid: Picker,
     pub entries: Vec<Entry>,
-    /// Where each song key of `entries` sits, checked against the song on every use and built again when not.
-    keys: std::cell::RefCell<std::collections::HashMap<String, usize>>,
+    /// Where each song key of `entries` sits, with the library's revision and length it was built at: built
+    /// again when either moved on, and a place found is checked against the song there.
+    keys: std::cell::RefCell<(u64, usize, std::collections::HashMap<String, usize>)>,
     pub shown: Vec<u32>,
     pub query: String,
     pub focus: usize,
@@ -9427,23 +9428,26 @@ impl State {
 
     /// Where the library's song of key `key` is now.
     pub fn entry_by_key(&self, key: &str) -> Option<usize> {
-        // `entries` is written in many places: a place found is trusted only when the song there still has the
-        // key, else the map is built again from the list as it is, so it is never wrong, only sometimes rebuilt.
+        // `entries` is written in many places, some of them tests that tell no one: a place found is trusted
+        // only when the song there still has the key, and a key not found only while the list is as it was.
+        let of = (self.lib_rev, self.entries.len());
         let found = |m: &std::collections::HashMap<String, usize>| {
             m.get(key).copied().filter(|&i| self.entries.get(i).is_some_and(|e| key_of(e) == key))
         };
-        if let Some(i) = found(&self.keys.borrow()) {
+        let mut keys = self.keys.borrow_mut();
+        let known = (keys.0, keys.1) == of;
+        if known && let Some(i) = found(&keys.2) {
             return Some(i);
         }
-        let mut keys = self.keys.borrow_mut();
-        if keys.len() == self.entries.len() && !keys.contains_key(key) {
+        if known && !keys.2.contains_key(key) {
             return None;
         }
-        keys.clear();
+        (keys.0, keys.1) = of;
+        keys.2.clear();
         for (i, e) in self.entries.iter().enumerate().rev() {
-            keys.insert(key_of(e).into_owned(), i);
+            keys.2.insert(key_of(e).into_owned(), i);
         }
-        found(&keys)
+        found(&keys.2)
     }
 
     /// Plays a queued song on `deck`, lined up to come next, or now with no deck given.
@@ -11546,6 +11550,21 @@ mod tests {
         assert_eq!(asked_for(&s), Some(title(&s, line[3])), "the next is the row after the tapped one");
         // Next, previous, a search result, the queue and a tile on Home all start a song through the same
         // listen_begin and listen_step, so the same check readies their next song.
+    }
+
+    #[test]
+    fn a_song_a_look_put_in_anothers_place_is_found_by_its_key() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let song = |n: &str| crate::library::file(format!("/m/{n}.mp3").into(), n, "Its singer", "m");
+        s.entries.push(song("gone"));
+        let (last, new) = (s.entries.len() - 1, key_of(&song("new")).into_owned());
+        assert_eq!(s.entry_by_key(&new), None);
+        assert_eq!(s.entry_by_key(&key_of(&song("gone"))), Some(last));
+        // A look of the folders: one file gone, another come, the list as long as it was.
+        s.entries[last] = song("new");
+        s.lib_rev += 1;
+        assert_eq!(s.entry_by_key(&new), Some(last), "the song that came is found");
+        assert_eq!(s.entry_by_key(&key_of(&song("gone"))), None, "and the one that went is not");
     }
 
     #[test]
