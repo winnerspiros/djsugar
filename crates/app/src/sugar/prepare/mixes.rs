@@ -123,6 +123,13 @@ pub enum Mx {
 /// What the file chooser answered: a path, nothing when closed, or why it failed.
 type Chosen = Result<Option<PathBuf>, String>;
 
+/// `format!` on the stack (64 bytes at most), for the editor's labels of figures: no allocation per frame.
+macro_rules! sf {
+    ($($a:tt)*) => {
+        crate::short::short(format_args!($($a)*))
+    };
+}
+
 /// The lane and clip numbers that name the mix's tempo line in `Mx::Curve` and `Mx::Pt`.
 pub const TEMPO: u16 = u16::MAX;
 
@@ -1684,7 +1691,7 @@ impl Prepare {
         f.text(p, SOFT, note.as_deref().unwrap_or("Add a note"));
         hit(s, Rect::new(f.left, f.y - 21.0 + 3.0, wide, 24.0), Target::Prepare(t(Mx::Notes)));
         if let Some((job, ..)) = &self.mix.preview {
-            f.text(p, SOFT, &format!("Rendering the preview: {:.0} %", job.progress() * 100.0));
+            f.text(p, SOFT, &sf!("Rendering the preview: {:.0} %", job.progress() * 100.0));
         }
         let top = f.y + 4.0;
         let tl = Rect::new(r.x, top, r.w, (r.y + r.h - top).max(0.0));
@@ -1717,7 +1724,7 @@ impl Prepare {
             let px = bx(bar);
             if px >= area.x {
                 p.rect(px, ruler.y + 14.0, 1.0, ruler.h - 14.0, 0.0, DIM);
-                p.text(px + 3.0, ruler.y + 12.0, LABEL, &format!("{}", bar as i64 + 1));
+                p.text(px + 3.0, ruler.y + 12.0, LABEL, &sf!("{}", bar as i64 + 1));
             }
             bar += step;
         }
@@ -1745,7 +1752,7 @@ impl Prepare {
         let tempo = Curve { l: TEMPO, c: TEMPO, r: tr, lo: (lo - 10.0).max(20.0), hi: hi + 10.0, bar0: 0.0 };
         p.rect(tr.x, tr.y, tr.w, tr.h, 4.0, theme::WELL);
         let here = mx::value_at(&m.tempo, x.play_head, 120.0);
-        p.text_in(r.x + 10.0, tr.y + 18.0, head_w - 14.0, LABEL, &format!("{here:.0} BPM"));
+        p.text_in(r.x + 10.0, tr.y + 18.0, head_w - 14.0, LABEL, &sf!("{here:.0} BPM"));
         let y_of = |v: f32| tr.y + tr.h * (1.0 - (v - tempo.lo) / (tempo.hi - tempo.lo).max(1e-6));
         let mut px = area.x;
         while px < right {
@@ -1847,13 +1854,13 @@ impl Prepare {
                             let st = check::stretch(m, sc, map_of(&sc.path).as_deref(), at);
                             let mut line = if sc.stems == ALL { String::new() } else { format!("{stems} ") };
                             if sc.matched && st.abs() >= 0.5 {
-                                line.push_str(&format!("{st:+.0}% "));
+                                line.push_str(&sf!("{st:+.0}% "));
                             }
                             if sc.shift != 0 {
-                                line.push_str(&format!("{:+} st ", sc.shift));
+                                line.push_str(&sf!("{:+} st ", sc.shift));
                             }
                             if sc.gain_db.abs() >= 0.5 {
-                                line.push_str(&format!("{:+.0} dB", sc.gain_db));
+                                line.push_str(&sf!("{:+.0} dB", sc.gain_db));
                             }
                             p.text_in(b.x + 6.0, b.y + 30.0, tw, Style { colour: TEXT, ..SOFT }, &line);
                         }
@@ -1975,33 +1982,19 @@ impl Prepare {
                         Span::Bars(a, b) => format!("bars {} to {} of the song", a + 1, b),
                         Span::Seconds(a, b) => format!("{a:.1} s to {b:.1} s of the song"),
                     };
-                    f.text(p, SOFT, &format!("At bar {:.2}, {span}", sc.at + 1.0));
+                    f.text(p, SOFT, &sf!("At bar {:.2}, {span}", sc.at + 1.0));
                     f.text(p, LABEL, "STEMS");
                     for (bit, n) in STEMS {
                         f.chip(p, s, n, sc.stems & bit != 0, Mx::Op(Op::Stem(bit)));
                     }
                     f.line();
-                    f.stepper(
-                        p,
-                        s,
-                        "GAIN",
-                        &format!("{:+.0} dB", sc.gain_db),
-                        Mx::Op(Op::Gain(-1)),
-                        Mx::Op(Op::Gain(1)),
-                    );
-                    f.stepper(
-                        p,
-                        s,
-                        "SHIFT",
-                        &format!("{:+} st", sc.shift),
-                        Mx::Op(Op::Shift(-1)),
-                        Mx::Op(Op::Shift(1)),
-                    );
+                    f.stepper(p, s, "GAIN", &sf!("{:+.0} dB", sc.gain_db), Mx::Op(Op::Gain(-1)), Mx::Op(Op::Gain(1)));
+                    f.stepper(p, s, "SHIFT", &sf!("{:+} st", sc.shift), Mx::Op(Op::Shift(-1)), Mx::Op(Op::Shift(1)));
                     f.stepper(
                         p,
                         s,
                         "FADE IN",
-                        &format!("{:.0} bars", sc.fade_in.bars),
+                        &sf!("{:.0} bars", sc.fade_in.bars),
                         Mx::Op(Op::FadeIn(-1)),
                         Mx::Op(Op::FadeIn(1)),
                     );
@@ -2009,7 +2002,7 @@ impl Prepare {
                         p,
                         s,
                         "FADE OUT",
-                        &format!("{:.0} bars", sc.fade_out.bars),
+                        &sf!("{:.0} bars", sc.fade_out.bars),
                         Mx::Op(Op::FadeOut(-1)),
                         Mx::Op(Op::FadeOut(1)),
                     );
@@ -2017,7 +2010,7 @@ impl Prepare {
                     f.chip(p, s, shape_name(true, sc.fade_in.shape), false, Mx::Op(Op::FadeShape(true)));
                     f.chip(p, s, shape_name(false, sc.fade_out.shape), false, Mx::Op(Op::FadeShape(false)));
                     f.line();
-                    f.stepper(p, s, "LOOPS", &format!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
+                    f.stepper(p, s, "LOOPS", &sf!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
                     f.line();
                     f.chip(p, s, "MATCH TEMPO", sc.matched, Mx::Op(Op::Matched));
                     f.chip(p, s, "KEY LOCK", sc.key_lock, Mx::Op(Op::KeyLock));
@@ -2041,59 +2034,38 @@ impl Prepare {
                     }
                 }
                 Clip::Effect(e) => {
-                    f.text(p, BODY, &format!("{} from bar {:.2}", e.effect.name(), e.at + 1.0));
+                    f.text(p, BODY, &sf!("{} from bar {:.2}", e.effect.name(), e.at + 1.0));
                     for (k, ef) in EFFECTS.iter().enumerate() {
                         f.chip(p, s, ef.name(), *ef == e.effect, Mx::Op(Op::Effect(k as u8)));
                     }
                     f.line();
-                    f.stepper(p, s, "BARS", &format!("{:.2}", e.bars), Mx::Op(Op::Bars(-1)), Mx::Op(Op::Bars(1)));
+                    f.stepper(p, s, "BARS", &sf!("{:.2}", e.bars), Mx::Op(Op::Bars(-1)), Mx::Op(Op::Bars(1)));
                     let most = e.amount.iter().map(|q| q.value).fold(0.0f32, f32::max);
                     f.stepper(
                         p,
                         s,
                         "AMOUNT",
-                        &format!("{:.0} %", most * 100.0),
+                        &sf!("{:.0} %", most * 100.0),
                         Mx::Op(Op::Amount(-1)),
                         Mx::Op(Op::Amount(1)),
                     );
-                    f.stepper(p, s, "BEATS", &format!("{}", e.beats), Mx::Op(Op::Beats(-1)), Mx::Op(Op::Beats(1)));
+                    f.stepper(p, s, "BEATS", &sf!("{}", e.beats), Mx::Op(Op::Beats(-1)), Mx::Op(Op::Beats(1)));
                     f.stepper(
                         p,
                         s,
                         "FEEDBACK",
-                        &format!("{:.0} %", e.feedback * 100.0),
+                        &sf!("{:.0} %", e.feedback * 100.0),
                         Mx::Op(Op::Feedback(-1)),
                         Mx::Op(Op::Feedback(1)),
                     );
-                    f.text(p, SOFT, &format!("Automation: {} points of the amount", e.amount.len()));
+                    f.text(p, SOFT, &sf!("Automation: {} points of the amount", e.amount.len()));
                 }
                 Clip::Sample(sm) => {
-                    f.text(p, BODY, &format!("A sample from bar {:.2}", sm.at + 1.0));
-                    f.stepper(
-                        p,
-                        s,
-                        "GAIN",
-                        &format!("{:+.0} dB", sm.gain_db),
-                        Mx::Op(Op::Gain(-1)),
-                        Mx::Op(Op::Gain(1)),
-                    );
-                    f.stepper(
-                        p,
-                        s,
-                        "PITCH",
-                        &format!("{:+.0} st", sm.pitch),
-                        Mx::Op(Op::Pitch(-1)),
-                        Mx::Op(Op::Pitch(1)),
-                    );
-                    f.stepper(
-                        p,
-                        s,
-                        "EVERY",
-                        &format!("{} beats", sm.every),
-                        Mx::Op(Op::Every(-1)),
-                        Mx::Op(Op::Every(1)),
-                    );
-                    f.stepper(p, s, "TIMES", &format!("{}", sm.times), Mx::Op(Op::Times(-1)), Mx::Op(Op::Times(1)));
+                    f.text(p, BODY, &sf!("A sample from bar {:.2}", sm.at + 1.0));
+                    f.stepper(p, s, "GAIN", &sf!("{:+.0} dB", sm.gain_db), Mx::Op(Op::Gain(-1)), Mx::Op(Op::Gain(1)));
+                    f.stepper(p, s, "PITCH", &sf!("{:+.0} st", sm.pitch), Mx::Op(Op::Pitch(-1)), Mx::Op(Op::Pitch(1)));
+                    f.stepper(p, s, "EVERY", &sf!("{} beats", sm.every), Mx::Op(Op::Every(-1)), Mx::Op(Op::Every(1)));
+                    f.stepper(p, s, "TIMES", &sf!("{}", sm.times), Mx::Op(Op::Times(-1)), Mx::Op(Op::Times(1)));
                 }
             }
             f.line();
@@ -2116,7 +2088,7 @@ impl Prepare {
                 p,
                 s,
                 "GAIN",
-                &format!("{:+.0} dB", ln.gain_db),
+                &sf!("{:+.0} dB", ln.gain_db),
                 Mx::LaneGain(lane as u16, -1),
                 Mx::LaneGain(lane as u16, 1),
             );
@@ -2128,7 +2100,7 @@ impl Prepare {
             f.line();
             f.text(p, LABEL, "ADD A SAMPLE FROM THE KIT");
             for k in 0..4u8 {
-                f.chip(p, s, &format!("SOUND {}", k + 1), false, Mx::AddSample(k));
+                f.chip(p, s, &sf!("SOUND {}", k + 1), false, Mx::AddSample(k));
             }
             let mine = if self.mix.choosing.is_some() { "CHOOSING A FILE..." } else { "YOUR OWN FILE" };
             f.chip(p, s, mine, self.mix.choosing.is_some(), Mx::AddFile);
@@ -2139,8 +2111,8 @@ impl Prepare {
             f.y += 8.0;
         }
         f.text(p, HEAD, "Mix");
-        f.stepper(p, s, "TEMPO", &format!("{:.0} BPM", m.bpm_at(0.0)), Mx::Tempo(-1), Mx::Tempo(1));
-        f.chip(p, s, &format!("{:.1} kHz", f64::from(m.rate) / 1000.0), false, Mx::Rate);
+        f.stepper(p, s, "TEMPO", &sf!("{:.0} BPM", m.bpm_at(0.0)), Mx::Tempo(-1), Mx::Tempo(1));
+        f.chip(p, s, &sf!("{:.1} kHz", f64::from(m.rate) / 1000.0), false, Mx::Rate);
         f.chip(p, s, "NEW SEED", false, Mx::NewSeed);
         f.line();
         f.chip(p, s, "MARKER AT PLAY HEAD", false, Mx::Marker);
@@ -2527,6 +2499,39 @@ mod tests {
         let n = prep.mix.mixes.mixes[i].lanes.iter().map(|l| l.clips.len()).sum::<usize>();
         prep.mix_tick(&mut st);
         assert_eq!(n, prep.mix.mixes.mixes[i].lanes.iter().map(|l| l.clips.len()).sum::<usize>(), "closed: nothing");
+    }
+
+    #[test]
+    #[ignore = "a measure: prints allocations of one painted frame of the mix editor"]
+    fn allocations_of_an_editor_frame() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("bench", 124.0));
+        for l in 0..3 {
+            let lane = s.prepare.mix.mixes.add_lane(i, &format!("lane {l}"));
+            for k in 0..4 {
+                let c = mx::SongClip::new(
+                    "/x.flac",
+                    "Artist",
+                    &format!("Song {l} {k}"),
+                    Span::Bars(0, 16),
+                    k as f64 * 16.0,
+                );
+                s.prepare.mix.mixes.add_clip(i, lane, Clip::Song(c));
+            }
+        }
+        s.prepare.mix.mixes.add_clip(i, 0, Clip::Effect(Move::FilterSweep.clip(8.0, 8.0)));
+        s.prepare.mix.opened(i, "bench", Instant::now());
+        for (w, h, scale) in [(1366.0, 768.0, 1.0), (1080.0, 2316.0, 2.6), (2316.0, 1080.0, 2.6)] {
+            for _ in 0..3 {
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            let n = crate::bench::allocs(|| {
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            });
+            println!("MEASURE mix editor {w}x{h}: {n} allocations per painted frame");
+        }
     }
 
     #[test]
