@@ -4169,6 +4169,33 @@ mod notice_tests {
     }
 
     #[test]
+    fn the_download_notice_stays_put_while_the_strip_is_held() {
+        for (name, w, h, scale) in [("upright phone", 1080.0, 2316.0, 2.6), ("lying phone", 2316.0, 1080.0, 2.6)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Lib;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let (lw, lh) = (w / scale, h / scale);
+            let frame = |p: &mut sugar_ui::Painter, s: &mut State| {
+                s.tick();
+                p.begin(scale);
+                paint(p, s, lw, lh);
+            };
+            (0..3).for_each(|_| frame(&mut p, &mut s));
+            let rest = notice_floor(&s, lw, lh);
+            let Some(strip) = s.hits.iter().find(|t| t.target == Target::ListenOpen).map(|t| t.rect) else {
+                continue;
+            };
+            s.pointer_down(7, strip.x + strip.w * 0.5, strip.y + strip.h * 0.5);
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                frame(&mut p, &mut s);
+                let held = notice_floor(&s, lw, lh);
+                assert!((held - rest).abs() < 0.01, "{name}: the notice moved from {rest} to {held} under a finger");
+            }
+        }
+    }
+
+    #[test]
     fn notices_stack_above_the_status_lines() {
         let h = 1080.0;
         let clear = clear_of_status(View::Dj, h, FOOTER);

@@ -1195,8 +1195,8 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
 /// The song playing in a strip of glass: its cover, its names, play and the next. Touched, its page opens.
 fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette) {
     let k = press(s, key(K_PRESS, 1), Target::ListenOpen);
-    let r = glass::scaled(r, 0.97 + 0.03 * k);
     touch(s, r, Target::ListenOpen);
+    let r = glass::scaled(r, 0.97 + 0.03 * k);
     let c = Rect::new(r.x + 8.0, r.y + 8.0, r.h - 16.0, r.h - 16.0);
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
     let (title, artist, gone): (&str, &str, f32) = match loaded {
