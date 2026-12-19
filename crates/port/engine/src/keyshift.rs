@@ -120,7 +120,7 @@ impl KeyShifter {
         }
         let step = speed * ratio;
         let tolerance = 4.0 * ratio + 1.0;
-        let per_block = 4;
+        let per_block = 6;
         let pace = (WARM_PACE * per_block * frames).div_ceil(self.interval).max(1);
         let on_course = self.warming.is_some() && (pos - self.expected_pos).abs() < tolerance;
         if !on_course {

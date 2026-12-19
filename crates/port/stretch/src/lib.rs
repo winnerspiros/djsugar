@@ -12,6 +12,8 @@ use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 const ONSET_RISE: f32 = 0.25;
 /// Most input frames taken in one step; longer calls are split.
 const MAX_CHUNK: usize = 1 << 15;
+/// Steps per channel of a block: the analysis an interval back, the analysis, the resynthesis.
+const STEPS: usize = 3;
 
 pub struct Stretch {
     channels: usize,
@@ -229,7 +231,7 @@ impl Stretch {
         self.warming = Some(Warm { end, left });
     }
 
-    /// Runs up to `steps` of a [`Self::seek_warming`]'s blocks (a step is a channel's analysis or resynthesis);
+    /// Runs up to `steps` of a [`Self::seek_warming`]'s blocks (a step is one transform of a channel);
     /// true once all have run and the output can start.
     pub fn warm(&mut self, mut steps: usize) -> bool {
         while let Some(w) = self.warming {
@@ -260,7 +262,7 @@ impl Stretch {
     /// Steps a [`Self::seek_warming`] leaves to [`Self::warm`] at most.
     pub fn seek_warm_steps(&self) -> usize {
         if self.split {
-            (self.block / self.hop + 1) * 2 * self.channels
+            (self.block / self.hop + 1) * STEPS * self.channels
         } else {
             0
         }
@@ -268,7 +270,7 @@ impl Stretch {
 
     /// Steps a [`Self::seek_warming`] has left to [`Self::warm`].
     pub fn warm_steps(&self) -> usize {
-        let per = 2 * self.channels;
+        let per = STEPS * self.channels;
         self.warming.map_or(0, |w| (w.left + 1) * per - self.job.as_ref().map_or(0, |j| j.step))
     }
 
@@ -320,7 +322,7 @@ impl Stretch {
                 }
             } else if let Some(job) = &self.job {
                 // Keep the block in hand on pace to finish with the interval.
-                let due = self.taken * 2 * self.channels / self.hop;
+                let due = self.taken * STEPS * self.channels / self.hop;
                 if job.step < due {
                     self.step();
                 }
@@ -379,19 +381,23 @@ impl Stretch {
         }
     }
 
-    /// One step of the block in hand: analysing a channel, or
-    /// resynthesising it.
+    /// One step of the block in hand: a channel's analysis an interval back (none when the last block's is
+    /// reused), its analysis, or its resynthesis. Each is one transform at most, so no buffer pays for two.
     fn step(&mut self) {
         let Some(job) = &mut self.job else { return };
         let (end, reuse, s) = (job.end, job.reuse, job.step);
         job.step += 1;
-        let c = s / 2;
-        if s % 2 == 0 {
-            self.analyse_channel(c, end, reuse);
-        } else {
-            self.synth_channel(c);
+        let c = s / STEPS;
+        match s % STEPS {
+            0 if reuse => {}
+            0 => {
+                self.analyse(c, end - self.hop);
+                self.state[c].prev.copy_from_slice(&self.spectrum);
+            }
+            1 => self.analyse_channel(c, end),
+            _ => self.synth_channel(c),
         }
-        if s + 1 == 2 * self.channels {
+        if s + 1 == STEPS * self.channels {
             self.job = None;
             self.last_end = Some(end);
             self.fresh = false;
@@ -412,14 +418,10 @@ impl Stretch {
         self.taken = 0;
     }
 
-    fn analyse_channel(&mut self, c: usize, end: usize, reuse: bool) {
+    fn analyse_channel(&mut self, c: usize, end: usize) {
         let (block, hop, bins) = (self.block, self.hop, self.bins);
         let t = self.transpose;
         let bin_step = TAU / block as f32;
-        if !reuse {
-            self.analyse(c, end - hop);
-            self.state[c].prev.copy_from_slice(&self.spectrum);
-        }
         self.analyse(c, end);
         let st = &mut self.state[c];
         self.analysed.copy_from_slice(&self.spectrum);
@@ -569,6 +571,39 @@ mod tests {
             out.extend_from_slice(&buf);
         }
         out
+    }
+
+    /// The split stretcher's dearest 64-frame buffers at 48 kHz, as the phone plays a key-locked deck at 1.0 and
+    /// at 8 % either way: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn times_the_worst_buffers() {
+        let input: Vec<f32> = (0..2 * 48_000 * 12).map(|i| ((i / 2) as f32 * 0.031).sin() * 0.4).collect();
+        for rate in [1.0f64, 0.92, 1.08] {
+            let mut s = Stretch::preset_default_split(2, 48_000);
+            s.set_transpose_factor(1.0 / rate as f32, None);
+            let mut out = vec![0.0f32; 2 * 64];
+            let (mut at, mut fed) = (0usize, 0.0f64);
+            let mut took = Vec::new();
+            while at + 200 < input.len() / 2 {
+                fed += 64.0 * rate;
+                let n = fed as usize - at;
+                let t = std::time::Instant::now();
+                s.process(&input[at * 2..(at + n) * 2], &mut out);
+                took.push(t.elapsed().as_nanos() as u64);
+                at += n;
+            }
+            took.sort_unstable();
+            let q = |f: f64| took[((took.len() - 1) as f64 * f) as usize] / 1000;
+            let mean = took.iter().sum::<u64>() / took.len() as u64;
+            eprintln!(
+                "rate {rate}: mean {:.1} us, 99% {} us, 99.9% {} us, slowest {} us",
+                mean as f64 / 1000.0,
+                q(0.99),
+                q(0.999),
+                q(1.0)
+            );
+        }
     }
 
     #[test]
