@@ -11,7 +11,7 @@ use djsugar_hid::android::call;
 use jni::errors::Error;
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue};
 use jni::JNIEnv;
-use jni_min_helper::{android_api_level, android_context, jni_with_env, JObjectGet, JniProxy};
+use jni_min_helper::{android_context, jni_with_env, JObjectGet, JniProxy};
 
 /// How often the list of paired devices is read for new ones, and an automatic scan may start.
 const LOOK: Duration = Duration::from_secs(30);
@@ -153,11 +153,8 @@ fn text(env: &mut JNIEnv<'_>, of: &JObject<'_>, method: &str) -> Result<String, 
     Ok(text)
 }
 
-/// Whether the user lets the app reach paired devices; before Android 12 the install granted it.
+/// Whether the user lets the app reach paired devices.
 fn allowed(env: &mut JNIEnv<'_>) -> Result<bool, Error> {
-    if android_api_level() < 31 {
-        return Ok(true);
-    }
     let perm = env.new_string("android.permission.BLUETOOTH_CONNECT")?;
     let sig = "(Ljava/lang/String;)I";
     Ok(env.call_method(android_context(), "checkSelfPermission", sig, &[JValue::from(&perm)])?.i()? == 0)

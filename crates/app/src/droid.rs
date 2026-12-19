@@ -103,25 +103,17 @@ const TOP_HZ: f32 = 120.0;
 
 /// Asks the system to refresh the screen at its top rate while the app's surface is shown, and says what came of it:
 /// a phone otherwise may keep the app at 60 Hz. How often frames are drawn on it stays the app's own choice.
-#[allow(unsafe_code, reason = "ANativeWindow_setFrameRate is looked up at run time, as Android 10 and older lack it")]
 fn top_rate(native: &ndk::native_window::NativeWindow) -> String {
-    type SetRate = unsafe extern "C" fn(*mut ndk_sys::ANativeWindow, f32, i8) -> i32;
-    // SAFETY: both names are NUL terminated; a null handle or symbol is checked before use.
-    let set = unsafe {
-        let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
-        if lib.is_null() { std::ptr::null_mut() } else { libc::dlsym(lib, c"ANativeWindow_setFrameRate".as_ptr()) }
-    };
-    if set.is_null() {
-        return "the screen's rate is the system's choice: this Android has no ANativeWindow_setFrameRate".into();
-    }
-    // SAFETY: the symbol has this signature since Android 11; the window is alive for the call.
-    let code = unsafe { std::mem::transmute::<*mut libc::c_void, SetRate>(set)(native.ptr().as_ptr(), TOP_HZ, 0) };
-    if code == 0 {
-        format!("asked the screen for {TOP_HZ} Hz for the app's surface, its top rate: the system took it")
-    } else {
-        format!("asked the screen for {TOP_HZ} Hz for the app's surface: the system refused it with code {code}")
+    use ndk::native_window::{ChangeFrameRateStrategy, FrameRateCompatibility};
+    let fits = (FrameRateCompatibility::Default, ChangeFrameRateStrategy::OnlyIfSeamless);
+    match native.set_frame_rate_with_change_strategy(TOP_HZ, fits.0, fits.1) {
+        Ok(()) => format!("asked the screen for {TOP_HZ} Hz for the app's surface, its top rate: the system took it"),
+        Err(e) => format!("asked the screen for {TOP_HZ} Hz for the app's surface: the system refused it ({e})"),
     }
 }
+
+/// How long a window's size and density hold still before the log says them: a dragged window says its last.
+const RESTED: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The short side of a phone held sideways, in dp.
 const PHONE_SHORT_DP: f32 = 411.0;
@@ -135,6 +127,9 @@ struct Shell {
     /// The GPU, asked for as the app starts and taken by its first window.
     early: Option<std::thread::JoinHandle<Option<sugar_ui::Early>>>,
     size: (u32, u32),
+    /// The window's size, density and scale as last fitted, and when they changed if the log has not said so yet.
+    fitted: (u32, u32, u32, f32),
+    unsaid: Option<std::time::Instant>,
     cursor: (f32, f32),
     /// A right or middle click is down; its release is not a tap.
     side_click: bool,
@@ -311,8 +306,27 @@ impl Shell {
         // drawing is at the window's own pixels.
         let short = size.0.min(size.1) as f32;
         let floor = short / (PHONE_SHORT_DP / crate::UI_SCALE).max(DESK_SHORT);
-        self.ui.resize(size.0, size.1, (dpi / 160.0 * crate::UI_SCALE).max(floor));
+        let scale = (dpi / 160.0 * crate::UI_SCALE).max(floor);
+        self.ui.resize(size.0, size.1, scale);
+        let fitted = (size.0, size.1, dpi as u32, scale);
+        if fitted != self.fitted {
+            self.fitted = fitted;
+            self.unsaid = Some(std::time::Instant::now());
+        }
         self.dirty = true;
+    }
+
+    /// Says once, when a change of resolution, screen or window has come to rest, what the app is drawn at.
+    fn say_fit(&mut self) {
+        if self.unsaid.is_some_and(|at| at.elapsed() >= RESTED) {
+            self.unsaid = None;
+            let (w, h, dpi, scale) = self.fitted;
+            crate::log::note(&format!(
+                "the window is {w} by {h} at {dpi} dpi: drawn {scale:.2} times its design size, with room for {:.0} by {:.0}",
+                w as f32 / scale,
+                h as f32 / scale
+            ));
+        }
     }
 
     fn draw(&mut self) {
@@ -334,6 +348,7 @@ impl Shell {
             crate::android::keyboard_on(&self.app, &now.0, anchor, at, false);
             self.told = now;
         }
+        self.say_fit();
         let Some((_, renderer)) = &mut self.gpu else { return };
         self.ui.render(renderer);
         self.dirty = false;
@@ -504,6 +519,8 @@ pub fn run(app: AndroidApp, read: Reader) {
         gpu: None,
         early,
         size: (0, 0),
+        fitted: (0, 0, 0, 0.0),
+        unsaid: None,
         cursor: (0.0, 0.0),
         side_click: false,
         keyboard: false,

@@ -10,7 +10,7 @@ publish = false
 sugar-engine = { path = "../engine" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-ndk = { version = "0.9", default-features = false, features = ["audio", "api-level-29"] }
+ndk = { version = "0.9", default-features = false, features = ["audio", "api-level-33"] }
 
 [lints]
 workspace = true

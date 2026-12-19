@@ -20,7 +20,6 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
@@ -63,12 +62,8 @@ public final class Gear {
     /** The permissions a scan needs that the app lacks; asks for them all at once when it can. */
     private static boolean permitted(Context c) {
         List<String> missing = new ArrayList<>();
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (!has(c, Manifest.permission.BLUETOOTH_SCAN)) missing.add(Manifest.permission.BLUETOOTH_SCAN);
-            if (!has(c, Manifest.permission.BLUETOOTH_CONNECT)) missing.add(Manifest.permission.BLUETOOTH_CONNECT);
-        } else if (!has(c, Manifest.permission.ACCESS_FINE_LOCATION)) {
-            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
-        }
+        if (!has(c, Manifest.permission.BLUETOOTH_SCAN)) missing.add(Manifest.permission.BLUETOOTH_SCAN);
+        if (!has(c, Manifest.permission.BLUETOOTH_CONNECT)) missing.add(Manifest.permission.BLUETOOTH_CONNECT);
         if (missing.isEmpty()) return true;
         // Asked once a run; a refusal is not asked about again behind the DJ's back.
         if (c instanceof Activity && !askedOnce) {
@@ -226,8 +221,7 @@ public final class Gear {
         if (!m.hasPermission(d)) {
             if (asked.add(name)) {
                 Intent grant = new Intent(GRANT).setPackage(c.getPackageName());
-                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-                m.requestPermission(d, PendingIntent.getBroadcast(c, 0, grant, flags));
+                m.requestPermission(d, PendingIntent.getBroadcast(c, 0, grant, PendingIntent.FLAG_MUTABLE));
             }
             return -2;
         }
