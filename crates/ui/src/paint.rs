@@ -399,19 +399,19 @@ impl Painter {
     /// alpha; false when that video has no frame yet. A negative `radius` feathers the edges that far instead.
     #[allow(clippy::too_many_arguments)]
     pub fn video(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32) -> bool {
-        self.video_as(layer, [x, y, w, h], radius, tint, false)
+        self.video_as(layer, [x, y, w, h], radius, tint, (false, false))
     }
 
     /// Draws the frame of video `layer` blown up to fill the rectangle as a soft ground, its texels spread wide
     /// and darkened toward the edges, for a sharp picture of the same frame to lie on.
     pub fn video_ground(&mut self, layer: usize, [x, y, w, h]: [f32; 4], tint: u32) -> bool {
-        self.video_as(layer, [x, y, w, h], 0.0, tint, true)
+        self.video_as(layer, [x, y, w, h], 0.0, tint, (true, false))
     }
 
     /// Draws the frame of video `layer` cut to fill the rectangle as [`Self::video`] does, but softened to a haze
-    /// for words to lie on, its edges feathered `feather` far into what is beneath.
+    /// for words to lie on, its bright parts held down most, its edges eased out `feather` far into what is beneath.
     pub fn video_soft(&mut self, layer: usize, [x, y, w, h]: [f32; 4], feather: f32, tint: u32) -> bool {
-        self.video_as(layer, [x, y, w, h], -feather.max(0.0), tint, true)
+        self.video_as(layer, [x, y, w, h], -feather.max(0.0), tint, (true, true))
     }
 
     /// The size of the frame video `layer` shows, once it has one.
@@ -419,7 +419,8 @@ impl Painter {
         self.videos.get(layer).and_then(Option::as_ref).map(|f| (f.width, f.height))
     }
 
-    fn video_as(&mut self, layer: usize, [x, y, w, h]: [f32; 4], radius: f32, tint: u32, soft: bool) -> bool {
+    fn video_as(&mut self, layer: usize, [x, y, w, h]: [f32; 4], radius: f32, tint: u32, how: (bool, bool)) -> bool {
+        let (soft, words) = how;
         let Some(f) = self.videos.get(layer).and_then(Option::as_ref) else { return false };
         let (fw, fh) = (f.width as f32, f.height as f32);
         if fw < 2.0 || fh < 2.0 || w <= 0.0 || h <= 0.0 {
@@ -428,7 +429,12 @@ impl Painter {
         let k = (w / fw).max(h / fh);
         let (cw, ch) = ((w / k).min(fw), (h / k).min(fh));
         let (cx, cy) = (((fw - cw) * 0.5) as u16, ((fh - ch) * 0.5) as u16);
-        let uv = [0x8000 | cx, (u16::from(soft) << 15) | ((layer as u16 & 1) << 14) | cy, cw as u16, ch as u16];
+        let uv = [
+            0x8000 | cx,
+            (u16::from(soft) << 15) | ((layer as u16 & 1) << 14) | cy,
+            (u16::from(words) << 15) | cw as u16,
+            ch as u16,
+        ];
         let s = self.scale;
         self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
         true
@@ -700,7 +706,7 @@ mod tests {
         p.videos[0] = Some(VideoFrame { width: 1280, height: 534, ..Default::default() });
         assert!(p.video_soft(0, [10.0, 20.0, 300.0, 300.0], 28.0, 0xff9a_9a9a));
         let pics = p.pics();
-        assert_eq!(pics[0].uv, [0x8000 | 373, 1 << 15, 534, 534]);
+        assert_eq!(pics[0].uv, [0x8000 | 373, 1 << 15, 1 << 15 | 534, 534]);
         assert_eq!(pics[0].radius, -56.0, "the feather is a negative radius, in pixels");
     }
 

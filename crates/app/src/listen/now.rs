@@ -105,12 +105,22 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         if open < 0.98 {
             if s.listen_video && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty()) {
                 // The video stands in for the cover, framed the same.
-                p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
+                // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
+                let rim = |n: f32| (n * (1.0 - open)) as u32;
+                p.glow(
+                    shown.x + 8.0,
+                    shown.y + 18.0,
+                    shown.w - 16.0,
+                    shown.h - 8.0,
+                    radius,
+                    36.0,
+                    fade(BLACK, rim(128.0)),
+                );
                 if film(p, s, shown, radius * (1.0 - open)) {
                     filmed_at = Some(shown);
                     s.listen.film_from = (shown, radius * (1.0 - open));
                 }
-                p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, 0x20));
+                p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, rim(32.0)));
             } else if s.listen_vis && live.is_some() {
                 // The music's light lies on the page itself, about where the cover stood, as far as the page
                 // goes on every side, so that no edge of it is seen however wide the page.
@@ -118,7 +128,17 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 visual(p, s, (r, shown.y + shown.h * 0.5), live.unwrap_or(0), pal, (line, 1.0 - open));
                 shade(p, r, shown.y + shown.h);
             } else {
-                p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
+                // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
+                let rim = |n: f32| (n * (1.0 - open)) as u32;
+                p.glow(
+                    shown.x + 8.0,
+                    shown.y + 18.0,
+                    shown.w - 16.0,
+                    shown.h - 8.0,
+                    radius,
+                    36.0,
+                    fade(BLACK, rim(128.0)),
+                );
                 match loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())) {
                     Some(a) => a.draw(p, shown, radius * (1.0 - open)),
                     None => blank(p, shown, radius, &title),
@@ -133,7 +153,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let pane = Rect::new(r.x, r.y + top, r.w, card.y + card.h - r.y - top);
             // Shown together, the video or the pictures fill the words' ground: the video softened, dimmed and
             // running out into the page at its foot, so the words read over it with no box around them.
-            let filmed = s.listen_video && under_words(p, s, pane, FEATHER, open);
+            let filmed = s.listen_video && under_words(p, s, pane, pal, open);
             if filmed && open > 0.5 {
                 filmed_at = Some(pane);
                 s.listen.film_from = (pane, 0.0);
@@ -141,10 +161,6 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             if !filmed && s.listen_vis {
                 visual(p, s, (r, pane.y + pane.h * 0.5), d, pal, ("", 0.0));
                 p.rect(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, (0x40 as f32 * open) as u32));
-            }
-            if filmed {
-                p.layer();
-                veil(p, pane, pal, open, FEATHER * 1.6);
             }
             sung(p, s, pane, d, pal, open, if filmed { 1.0 } else { 0.0 });
         }
@@ -470,8 +486,7 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
             if Some(i) != now {
                 let a = open * edge * (rest + (1.0 - rest) * grow);
                 if shade > 0.0 {
-                    let dark = Style::new(size, weight, fade(BLACK, (a * shade * 160.0) as u32));
-                    p.text_soft(x, row_y + size * 0.05, w, dark, &row.text, size * 0.22);
+                    shadow(p, (x, row_y, w), Style::new(size, weight, BLACK), a * shade * 0.9, &row.text);
                 }
                 p.text_in(x, row_y, w, Style::new(size, weight, dim(full, a)), &row.text);
                 continue;
@@ -523,9 +538,8 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
                 let wide = p.text_width(Style::new(size, weight, colour), word);
                 let wx = x + along * scale - wide * (grown - 1.0) * 0.5 + sway;
                 if shade > 0.0 {
-                    let a = open * edge * grow.max(0.4) * shade * 176.0;
-                    let dark = Style::new(size * grown, weight, fade(BLACK, a as u32));
-                    p.text_soft(wx, row_y - lift + size * 0.05, f32::INFINITY, dark, word, size * 0.22);
+                    let a = open * edge * grow.max(0.4) * shade;
+                    shadow(p, (wx, row_y - lift, f32::INFINITY), Style::new(size * grown, weight, BLACK), a, word);
                 }
                 // A thin close light about the word while it is sung, and nothing else laid over it.
                 if shine > 0.02 {
@@ -1171,10 +1185,12 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let open = s.listen.springs.from(key(K_FILM, 2), 0.0, if s.listen_words { 1.0 } else { 0.0 }, GLIDE, 0.002);
     let open = if k >= 0.999 && live.is_some() { open } else { 0.0 };
     for &(layer, a) in &layers {
-        p.video(layer, at.x, at.y, at.w, at.h, edge, fade(WHITE, (a * 255.0) as u32));
+        // Under the softened picture laid whole over it, the sharp one would not be seen: it is not drawn.
+        if open < 0.999 || ground {
+            p.video(layer, at.x, at.y, at.w, at.h, edge, fade(WHITE, (a * 255.0) as u32));
+        }
         if open > 0.001 {
-            let tint = fade(rgb(SOFTENED), (a * open * 255.0) as u32);
-            p.video_soft(layer, [at.x, at.y, at.w, at.h], if ground { feather } else { 0.0 }, tint);
+            p.video_soft(layer, [at.x, at.y, at.w, at.h], if ground { feather } else { 0.0 }, softened(pal, a * open));
         }
     }
     // The words and the controls come once the page under it is gone, so that nothing is drawn twice.
@@ -1185,7 +1201,6 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let x = x + (win.w - pad * 2.0 - w) * 0.5;
     p.layer();
     if open > 0.01 {
-        veil(p, win, pal, open, 0.0);
         let left = (x - WORDS_PAD).max(win.x);
         let wide = (w + WORDS_PAD * 2.0).min(win.x + win.w - left);
         sung(p, s, Rect::new(left, win.y + 96.0, wide, (win.h - 96.0 - 200.0).max(0.0)), d, pal, open, 1.0);
@@ -1198,7 +1213,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let a = s.listen.springs.from(key(K_FILM, 1), 0.0, if awake { 1.0 } else { 0.0 }, GLIDE, 0.001);
     // Folded away, the words sung still lie over the picture's foot, rising above the controls while they show.
     if open < 0.99 {
-        subtitles(p, s, win, d, pal, 1.0 - open, a);
+        subtitles(p, s, win, d, 1.0 - open, a);
     }
     if a < 0.01 {
         return;
@@ -1240,49 +1255,49 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     transport(p, s, (x + w * 0.5, foot - 82.0), 30.0, (w * 0.3).min(118.0), on, a);
 }
 
-/// How bright the softened video under words is drawn, as a grey in linear light (a third of it looks about
-/// three fifths as bright): the veil over it takes it down to a third to a half of its light as seen.
-const SOFTENED: u32 = 0x505050;
-/// How far a softened video under words runs out into the page beneath it.
-const FEATHER: f32 = 56.0;
+/// How bright the softened video under words is drawn, as a grey in linear light; the shader then holds bright
+/// parts down harder than dark ones, so an ordinary picture keeps about half its light and snow a fifth.
+const SOFTENED: u32 = 0xa8a8a8;
+/// How far the softened video under words eases out into the page on each side.
+const FEATHER: f32 = 120.0;
+/// How dark the soft shadow about each word is, of 255: it, not a shade over the picture, makes the words read.
+const HALO: f32 = 250.0;
+
+/// The soft shadow `a` strong that a line of words stands on over a picture: a wide one falling a little below,
+/// and a close one that keeps the picture just about each letter dark enough to read white on, snow and all.
+fn shadow(p: &mut Painter, (x, y, w): (f32, f32, f32), st: Style, a: f32, text: &str) {
+    let size = st.px;
+    let ink = |n: f32| Style { colour: fade(BLACK, (a.clamp(0.0, 1.0) * n) as u32), ..st };
+    p.text_soft(x, y + size * 0.05, w, ink(HALO), text, size * 0.18);
+    p.text_soft(x, y, w, ink(HALO * 0.8), text, size * 0.06);
+}
+
+/// The softened video's tint `a` of the way shown: its grey with a breath of the song's colour.
+fn softened(pal: Palette, a: f32) -> u32 {
+    fade(mix(rgb(SOFTENED), pal.deep, 0.1), (a.clamp(0.0, 1.0) * 255.0) as u32)
+}
 
 /// The song's music video over `r` softened for words to lie on, faded in `open` of the way; false while none
 /// shows.
-fn under_words(p: &mut Painter, s: &State, r: Rect, feather: f32, open: f32) -> bool {
+fn under_words(p: &mut Painter, s: &State, r: Rect, pal: Palette, open: f32) -> bool {
     let Some(v) = s.videos.as_ref() else { return false };
     let mut drawn = false;
     for (layer, k) in v.layers(p) {
-        drawn |= p.video_soft(layer, [r.x, r.y, r.w, r.h], feather, fade(rgb(SOFTENED), (k * open * 255.0) as u32));
+        // Wider than the page by its feather, so it eases out off the screen's sides and has no corner.
+        let wide = [r.x - FEATHER, r.y, r.w + FEATHER * 2.0, r.h];
+        drawn |= p.video_soft(layer, wide, FEATHER, softened(pal, k * open));
     }
     drawn
 }
 
-/// The shade laid between a picture and the words over `r`: tinted by the song's colour, deepest about where
-/// the line sung stands and thinning away from it, and fading out over its last `foot` pixels.
-fn veil(p: &mut Painter, r: Rect, pal: Palette, open: f32, foot: f32) {
-    let tone = mix(BLACK, pal.deep, 0.35);
-    let at = |n: f32| fade(tone, (n * open) as u32);
-    let body = (r.h - foot).max(0.0);
-    p.rect(r.x, r.y, r.w, body, 0.0, at(144.0));
-    if foot > 0.0 {
-        p.gradient(r.x, r.y + body, r.w, foot, 0.0, at(144.0), at(0.0), 0.0, 0);
-    }
-    let (from, mid) = (r.y + r.h * 0.06, r.y + r.h * 0.4);
-    p.gradient(r.x, from, r.w, mid - from, 0.0, at(0.0), at(112.0), 0.0, 0);
-    p.gradient(r.x, mid, r.w, r.h * 0.42, 0.0, at(112.0), at(0.0), 0.0, 0);
-}
-
-/// The line sung and the one to come over the foot of the full-screen video, on a shade rising from the bottom,
-/// `k` of the way shown; `up` is how much the controls show, which the lines make room for.
-fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, pal: Palette, k: f32, up: f32) {
+/// The line sung and the one to come over the foot of the full-screen video, each on its own soft shadow, `k` of
+/// the way shown; `up` is how much the controls show, which the lines make room for.
+fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f32) {
     let Some(l) = s.decks[d].loaded.as_ref() else { return };
     let lines = &l.lyrics.lines;
     let gone = s.heard(d);
     let Some(n) = lines.iter().rposition(|ln| ln.start.is_some_and(|t| t <= gone + 0.16)) else { return };
-    let tone = mix(BLACK, pal.deep, 0.35);
-    let rise = (win.h * 0.34).min(420.0);
     let foot = win.y + win.h;
-    p.gradient(win.x, foot - rise, win.w, rise, 0.0, fade(tone, 0), fade(tone, (210.0 * k) as u32), 0.0, 0);
     let pad = (win.w * 0.08).clamp(20.0, 48.0);
     let w = (win.w - pad * 2.0).min(820.0);
     let big = 22.0 * (win.w / 400.0).clamp(0.85, 1.3);
@@ -1306,8 +1321,7 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, pal: Palette, 
         let wide = p.text_width(Style::new(size, Weight::Bold, WHITE), text).min(w);
         let x = win.x + (win.w - wide) * 0.5;
         let a = k * light * if light < 1.0 { fresh } else { 0.4 + 0.6 * fresh };
-        let dark = Style::new(size, Weight::Bold, fade(BLACK, (a * 190.0) as u32));
-        p.text_soft(x, y + size * 0.05, w, dark, text, size * 0.25);
+        shadow(p, (x, y, w), Style::new(size, Weight::Bold, BLACK), a, text);
         p.text_in(x, y, w, Style::new(size, Weight::Bold, dim(WHITE, a)), text);
     }
 }
