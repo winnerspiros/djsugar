@@ -12291,6 +12291,41 @@ mod tests {
         }
     }
 
+    /// The bars of the player, the DJ view and Prepare on an upright phone at 1.18, and 2.36 as its player is drawn.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_bars_at_the_phones_scale() {
+        use super::*;
+        let dir = std::path::Path::new("/tmp/sharp");
+        std::fs::create_dir_all(dir).unwrap();
+        for (view, name) in [(View::Lib, "player"), (View::Dj, "dj"), (View::Prepare, "prepare")] {
+            for scale in [1.18f32, 2.36] {
+                let (w, h) = (1080.0, 2316.0);
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = view;
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                for _ in 0..3 {
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{name}-{scale}.ppm")), out).unwrap();
+                });
+            }
+        }
+    }
+
     #[test]
     fn a_deck_whose_song_is_still_decoding_paints_in_every_dj_layout() {
         use super::*;
