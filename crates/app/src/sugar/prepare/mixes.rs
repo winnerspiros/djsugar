@@ -849,8 +849,12 @@ impl Prepare {
             }
             Mx::Tempo(d) => {
                 if let Some(i) = open {
-                    let bpm = (x.mixes.mixes[i].bpm_at(0.0) as f32 + f32::from(d)).clamp(60.0, 200.0);
-                    x.mixes.set_tempo(i, vec![Point { bar: 0.0, value: bpm, shape: Shape::Step }]);
+                    // The whole line moves by the step, so a tempo curve keeps its shape.
+                    let mut line = x.mixes.mixes[i].tempo.clone();
+                    for q in &mut line {
+                        q.value = (q.value + f32::from(d)).clamp(60.0, 200.0);
+                    }
+                    x.mixes.set_tempo(i, line);
                     x.edited();
                 }
             }
@@ -1643,7 +1647,7 @@ impl Prepare {
         let bx = |bar: f64| area.x + ((bar - pan) as f32) * zoom;
         let right = area.x + area.w;
         // The ruler: bars at a step that keeps their numbers apart; a touch sets the play head.
-        let ruler = Rect::new(area.x, r.y, area.w, TOUCH);
+        let ruler = Rect::new(area.x, r.y + TOUCH + 2.0, area.w, TOUCH);
         p.rect(ruler.x, ruler.y, ruler.w, ruler.h, 0.0, theme::WELL);
         let step =
             [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0].into_iter().find(|s| s * f64::from(zoom) >= 40.0).unwrap_or(128.0);
@@ -1674,6 +1678,22 @@ impl Prepare {
             }
         }
         hit(s, ruler, Target::Prepare(t(Mx::Ruler)));
+        // The tempo over the bars, above the ruler: a tap adds a point, a drag moves one, a hold takes it away.
+        let tr = Rect::new(area.x, r.y, area.w, TOUCH);
+        let (lo, hi) = m.tempo.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q.value), b.max(q.value)));
+        let tempo = Curve { l: TEMPO, c: TEMPO, r: tr, lo: (lo - 10.0).max(20.0), hi: hi + 10.0, bar0: 0.0 };
+        p.rect(tr.x, tr.y, tr.w, tr.h, 4.0, theme::WELL);
+        let here = mx::value_at(&m.tempo, x.play_head, 120.0);
+        p.text_in(r.x + 10.0, tr.y + 18.0, head_w - 14.0, LABEL, &format!("{here:.0} BPM"));
+        let y_of = |v: f32| tr.y + tr.h * (1.0 - (v - tempo.lo) / (tempo.hi - tempo.lo).max(1e-6));
+        let mut px = area.x;
+        while px < right {
+            let v = mx::value_at(&m.tempo, pan + f64::from((px - area.x) / zoom), 120.0);
+            p.rect(px, y_of(v) - 1.0, 4.0, 2.0, 1.0, fade(ACCENT, 0xc0));
+            px += 4.0;
+        }
+        hit(s, tr, Target::Prepare(t(Mx::Curve(TEMPO, TEMPO))));
+        let mut curves = vec![tempo];
         // The lanes, then the master's effects as a lane of their own.
         let rows = m.lanes.len() as f32 + if m.master.is_empty() { 0.0 } else { 0.7 };
         let room = (r.y + r.h - (ruler.y + ruler.h + 4.0)) / rows.max(1.0) - 4.0;
@@ -1685,7 +1705,7 @@ impl Prepare {
         let chosen = x.chosen;
         let grab = x.grab;
         let held = x.point;
-        let mut curves = Vec::new();
+        points(p, s, &tempo, &m.tempo, held, &bx, (area.x, right));
         for (l, lane) in m.lanes.iter().enumerate() {
             if y + lh > bottom {
                 break;
@@ -2378,6 +2398,40 @@ mod tests {
         assert_eq!(amount(&st).len(), 1, "a hold takes it away");
         assert!(st.prepare.mix.mixes.undo() && st.prepare.mix.mixes.undo());
         assert_eq!(amount(&st)[1].bar, 4.0, "each was one step to undo");
+    }
+
+    #[test]
+    fn the_tempo_line_takes_points_and_times_follow_it() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("t", 120.0));
+        s.prepare.mix.mixes.add_lane(i, "a");
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        let cv = s.prepare.mix.curve(TEMPO, TEMPO).expect("the tempo lane is drawn");
+        assert!(cv.r.h >= 24.0 && cv.r.y < s.prepare.mix.timeline.y + 30.0, "above the ruler");
+        let before = s.prepare.mix.mixes.mixes[i].seconds(16.0);
+        let x = &s.prepare.mix;
+        let x8 = x.timeline.x + ((8.0 - x.pan) as f32) * x.zoom;
+        s.prepare.mix.tap = (x8, cv.r.y);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Curve(TEMPO, TEMPO));
+        st.prepare = prep;
+        let tempo = st.prepare.mix.mixes.mixes[i].tempo.clone();
+        assert_eq!(tempo.len(), 2, "a tap adds a tempo point");
+        assert_eq!((tempo[1].bar, tempo[1].value), (8.0, 130.0), "on the beat, at the top of the lane");
+        let after = st.prepare.mix.mixes.mixes[i].seconds(16.0);
+        assert!(after < before, "the mix's times follow its tempo: {before} then {after}");
+        let x = &st.prepare.mix;
+        let x12 = x.timeline.x + ((12.0 - x.pan) as f32) * x.zoom;
+        st.prepare.mix_drag(Mx::Pt(TEMPO, TEMPO, 1), x12, cv.r.y + cv.r.h, (1.0, 0.0));
+        assert!(st.prepare.mix_release());
+        let tempo = st.prepare.mix.mixes.mixes[i].tempo.clone();
+        assert_eq!((tempo[1].bar, tempo[1].value), (12.0, 110.0), "a drag moves it");
+        st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 1), (0.0, 0.0));
+        st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 0), (0.0, 0.0));
+        assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 1, "a hold removes one, never the last");
+        assert!(st.prepare.mix.mixes.undo());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 2);
     }
 
     #[test]
