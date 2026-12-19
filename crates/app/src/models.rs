@@ -82,6 +82,20 @@ fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize) {
     (lines, first, small)
 }
 
+/// Which of the kept list's stages can run now from the parts already on the phone, before any network: Beat
+/// This!, stems, the aligner, each once every part it needs is whole (its size as listed).
+#[cfg(any(target_os = "android", test))]
+fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>) -> [bool; 3] {
+    let (lines, first, small) = fetch_order(listed);
+    let whole = |l: &&str| match l.split(' ').collect::<Vec<_>>()[..] {
+        [name, ..] if name.starts_with("scnet") || name.starts_with("stems.") => true,
+        [name, listed, _] => size(name).is_some_and(|got| listed.parse() == Ok(got)),
+        _ => true,
+    };
+    let upto = |n: usize| !lines.is_empty() && lines[..n].iter().all(whole);
+    [first > 0 && upto(first), upto(small), upto(lines.len())]
+}
+
 /// Has the aligner's NPU parts and their runtime for this phone on hand, quietly, and hands them to the engine.
 /// Each file comes once, checked against the list's hash; a phone without a supported NPU keeps the CPU.
 #[cfg(target_os = "android")]
@@ -94,8 +108,30 @@ pub fn npu() {
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join(format!("npu-{v}"));
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let list = dir.join("list.txt");
-            sugar_net::http::download(&format!("{NPU}/npu-{v}.txt"), &[], &list, None, 1, &|_, _| true)
-                .map_err(|e| e.to_string())?;
+            // The parts kept from an earlier run go to work at once, before and without the network.
+            let size = |name: &str| std::fs::metadata(dir.join(name)).ok().map(|m| m.len());
+            if let Ok(kept) = std::fs::read_to_string(&list) {
+                let [beats, stems, all] = on_hand(&kept, size);
+                if beats {
+                    djsugar_engine::beatthis::set_npu(dir.clone());
+                }
+                if stems {
+                    djsugar_engine::separation::set_npu(dir.clone());
+                }
+                if all {
+                    djsugar_engine::aligner::set_npu(dir.clone());
+                }
+                crate::log::note(&format!(
+                    "the NPU: parts on hand before the network: beats {beats}, stems {stems}, aligner {all}"
+                ));
+            }
+            let fresh = list.with_extension("part");
+            let got = sugar_net::http::download(&format!("{NPU}/npu-{v}.txt"), &[], &fresh, None, 1, &|_, _| true);
+            if let Err(e) = got {
+                let _ = std::fs::remove_file(&fresh);
+                return Err(format!("network: {e}; the parts on hand stay in use"));
+            }
+            std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
             // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's gigabyte, and run as
             // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
@@ -179,5 +215,21 @@ mod tests {
         );
         assert_eq!((first, small), (3, 4));
         assert!(names[..first].contains(&djsugar_engine::beatthis::PART));
+    }
+
+    /// Parts kept whole on the phone are put to work from the kept list alone; a part of the wrong size (a cut
+    /// download) or missing holds back only the stages that need it.
+    #[test]
+    fn kept_parts_work_without_the_network() {
+        let listed = "libQnnHtp.so 3 c\nbeatthis.bin 2 d\nhtdemucs.onnx 5 b\naudio.onnx 9 a\ntext.onnx 9 f\n";
+        let all = |n: &str| listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
+        assert_eq!(super::on_hand(listed, all), [true, true, true]);
+        let no_text = |n: &str| if n == "text.onnx" { Some(4) } else { all(n) };
+        assert_eq!(super::on_hand(listed, no_text), [true, true, false]);
+        let no_stems = |n: &str| if n == "htdemucs.onnx" { None } else { all(n) };
+        assert_eq!(super::on_hand(listed, no_stems), [true, false, false]);
+        let cut = |n: &str| if n == "beatthis.bin" { Some(1) } else { all(n) };
+        assert_eq!(super::on_hand(listed, cut), [false, false, false]);
+        assert_eq!(super::on_hand("", all), [false, false, false]);
     }
 }
