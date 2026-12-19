@@ -121,7 +121,12 @@ pub fn times(
     let len = sung.sound.len();
     let mut out: Times = Vec::with_capacity(words.len());
     let (mut from, mut next) = (0, 0);
+    // Each piece is paced to the heat; the words of the song heard are waited for, so only slowed.
+    let mut pace = crate::background::Pace::new("aligner");
     while next < words.len() {
+        if !pace.between(crate::background::playing(), going) {
+            return Ok(None);
+        }
         from = from.min(len.saturating_sub(RATE as usize));
         let to = len.min(from + (span * RATE) as usize);
         let left = words.len() - next;

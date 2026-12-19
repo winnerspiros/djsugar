@@ -469,16 +469,14 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let mine = crate::background::Work::Stems;
     let take = || if npu.is_some() { None } else { crate::background::turn(mine) };
     let turn = std::cell::RefCell::new(take());
-    // When the last piece was let go: the rest after it is sized from how long it took (see `rest_after`).
-    let piece = std::cell::Cell::new(std::time::Instant::now());
+    // Paced to the heat between pieces; in the DJ view the owner waits for them, so they are only slowed.
+    let pace = std::cell::RefCell::new(crate::background::Pace::new("stems"));
     let keep_going = || {
         // The NPU refuses work while the app is in the background: the pieces wait for it to come back.
         crate::background::pause_while_away("stems");
-        if crate::background::player() {
-            let rest = crate::background::rest_after(piece.get().elapsed(), crate::background::heat());
-            std::thread::sleep(rest.min(std::time::Duration::from_secs(2)));
+        if !pace.borrow_mut().between(!crate::background::player(), &keep_going) {
+            return false;
         }
-        piece.set(std::time::Instant::now());
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
         let phone = cfg!(target_os = "android") && crate::background::playing();
         spleeter::cpu::set_threads(match crate::background::heat() {

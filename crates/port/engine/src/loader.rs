@@ -417,11 +417,9 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
         // Separating gives way to the sound and the screen; the threads it starts take the same priority.
         crate::background::lower_priority();
         let latest = || shared.is_latest(deck, generation);
-        // In the player page nothing on screen or in the words reads the stems: a song skipped in seconds, or
-        // lined up on a very warm phone, is not separated. The DJ view has them at once, as before.
-        if !crate::background::wait_to_settle(deck, "stems", latest)
-            || (crate::background::player() && !crate::background::wait_while_hot(deck, "stems", latest))
-        {
+        // In the player page nothing on screen, in the sound or in the words reads these stems: they are made
+        // once the DJ view is up, where its pads and effects use them, and never for a song that left unasked.
+        if !crate::background::wait_for_dj_view(deck, "stems", latest) {
             return;
         }
         // One song at a time; one left while it waited never starts.

@@ -90,6 +90,37 @@ pub fn raise_priority() {
 static AUDIO_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(target_os = "android")]
 static BACKGROUND_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The slowest kind of cores, where background work goes once the phone warms (see `heat_cores`).
+#[cfg(target_os = "android")]
+static SMALL_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The cores of the slowest kind, as a bit set; 0 where all are alike. They do the same work for far less heat.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn small_cores(speeds: &[u64]) -> u64 {
+    let slowest = speeds.iter().copied().min().unwrap_or(0);
+    if speeds.iter().all(|&s| s == slowest) {
+        return 0;
+    }
+    (0..speeds.len().min(64)).filter(|&c| speeds[c] == slowest).fold(0u64, |m, c| m | 1 << c)
+}
+
+/// The cores background work keeps to at `heat`: the small ones from level 1, the background cores below that.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn heat_cores(heat: u8, background: u64, small: u64) -> u64 {
+    if heat >= 1 && small != 0 {
+        small
+    } else {
+        background
+    }
+}
+
+/// Keeps the calling thread to the cores background work may use at `heat` (see `heat_cores`).
+pub fn keep_to_heat_cores(heat: u8) {
+    #[cfg(target_os = "android")]
+    keep_to(heat_cores(heat, BACKGROUND_CORES.load(Ordering::Relaxed), SMALL_CORES.load(Ordering::Relaxed)));
+    #[cfg(not(target_os = "android"))]
+    let _ = heat;
+}
 
 /// From each core's top speed, the cores for the audio and those for background work, as bit sets: the audio
 /// takes the faster half of the cores faster than the slowest kind, background work the rest. Sharing cores, a
@@ -120,6 +151,7 @@ pub fn find_audio_cores() {
         let (audio, background) = split_cores(&speeds);
         AUDIO_CORES.store(audio, Ordering::Relaxed);
         BACKGROUND_CORES.store(background, Ordering::Relaxed);
+        SMALL_CORES.store(small_cores(&speeds), Ordering::Relaxed);
     }
 }
 
@@ -227,13 +259,12 @@ pub fn set_player(on: bool) {
 /// How long a song must have played, in the player page, before its heavy work starts: a run of quick skips
 /// then costs nothing.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
-/// How long a lined-up song must have stayed lined up before its work starts anyway, so it is ready when mixed in.
-const LINED_UP: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether heavy work for a song may start: at once in the DJ view; in the player page once it has played
-/// [`SETTLE`], or stayed lined up [`LINED_UP`].
-fn settled(player: bool, played: Option<std::time::Duration>, waited: std::time::Duration) -> bool {
-    !player || played.is_some_and(|p| p >= SETTLE) || waited >= LINED_UP
+/// [`SETTLE`]. A song only lined up there waits until it plays: the mix into it goes by the DSP grid, and work
+/// for a lined-up song was thrown away half done each time the line changed.
+fn settled(player: bool, played: Option<std::time::Duration>) -> bool {
+    !player || played.is_some_and(|p| p >= SETTLE)
 }
 
 /// Waits until heavy work for the song on `deck` may start (see `settled`); false if the song left meanwhile.
@@ -253,7 +284,7 @@ pub fn wait_to_settle(deck: usize, what: &str, wanted: impl Fn() -> bool) -> boo
             }
             return false;
         }
-        if settled(player(), played(), began.elapsed()) {
+        if settled(player(), played()) {
             if said {
                 crate::note(&format!("{what} for deck {deck} starts after {} ms settling", ms(began)));
             }
@@ -261,7 +292,7 @@ pub fn wait_to_settle(deck: usize, what: &str, wanted: impl Fn() -> bool) -> boo
         }
         if !said {
             said = true;
-            crate::note(&format!("{what} for deck {deck} waits until the song has played a few seconds"));
+            crate::note(&format!("{what} for deck {deck} waits until the song plays and has played a few seconds"));
         }
         std::thread::sleep(POLL);
     }
@@ -325,14 +356,155 @@ fn hold(
     true
 }
 
+/// Waits until something can use `what` for the song on `deck`: in the player page nothing plays stems (only the
+/// DJ view's pads and effects do), so they are made once the DJ view is up. False if the song left meanwhile.
+pub fn wait_for_dj_view(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
+    let asked = || !PLAYER.load(Ordering::Relaxed);
+    until_asked(deck, what, asked, wanted, || std::thread::sleep(POLL), crate::note)
+}
+
+fn until_asked(
+    deck: usize,
+    what: &str,
+    asked: impl Fn() -> bool,
+    wanted: impl Fn() -> bool,
+    pause: impl Fn(),
+    mut note: impl FnMut(&str),
+) -> bool {
+    if asked() {
+        return true;
+    }
+    let began = std::time::Instant::now();
+    note(&format!("{what} for deck {deck} wait for the DJ view: nothing in the player page plays them"));
+    loop {
+        if !wanted() {
+            note(&format!("{what} for deck {deck} never made: the song left after {} ms, unasked", ms(began)));
+            return false;
+        }
+        if asked() {
+            note(&format!("{what} for deck {deck} start after {} ms waiting: the DJ view is up", ms(began)));
+            return true;
+        }
+        pause();
+    }
+}
+
 /// The rest after a piece of background work that took `took`, so at each heat level it uses at most a share of
-/// a core: all of it when cool, two thirds at level 2, a quarter from level 3. Never for the song heard while
-/// its words are timed (the caller decides): lyric timing is not slowed.
-pub fn rest_after(took: std::time::Duration, heat: u8) -> std::time::Duration {
+/// a core: all of it at level 0, half at 1, a quarter at 2. From level 3 work nobody waits for gets none (None:
+/// it waits for the phone to cool, keeping what it has done); work the owner waits for keeps a quarter.
+fn rest_for(took: std::time::Duration, heat: u8, waited_for: bool) -> Option<std::time::Duration> {
     match heat {
-        h if h >= SEVERE => took * 3,
-        h if h >= HOT => took / 2,
-        _ => std::time::Duration::ZERO,
+        0 => Some(std::time::Duration::ZERO),
+        1 => Some(took),
+        h if h < SEVERE || waited_for => Some(took * 3),
+        _ => None,
+    }
+}
+
+/// The longest rest after one piece, so a piece that ran long does not stall its work for minutes.
+const REST_MOST: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Paces a long piece of background work to the heat budget of `rest_for`, between its pieces. The log says when
+/// it is held for heat and, as it ends, how long it rested and was held in all.
+pub struct Pace {
+    what: &'static str,
+    last: std::time::Instant,
+    rested: std::time::Duration,
+    held: std::time::Duration,
+    pieces: u32,
+    /// Whether its threads keep to the small cores, once known; `moved` whether the last piece changed it.
+    small: Option<bool>,
+    moved: bool,
+}
+
+impl Pace {
+    pub fn new(what: &'static str) -> Self {
+        let zero = std::time::Duration::ZERO;
+        Pace { what, last: std::time::Instant::now(), rested: zero, held: zero, pieces: 0, small: None, moved: false }
+    }
+
+    /// How long since the last piece began.
+    pub fn idle(&self) -> std::time::Duration {
+        self.last.elapsed()
+    }
+
+    /// Called between pieces: rests for the heat's share, or from level 3 holds until the phone cools unless
+    /// `waited_for`. False (the work stops) once `wanted` says the result is no longer wanted.
+    pub fn between(&mut self, waited_for: bool, wanted: impl Fn() -> bool) -> bool {
+        let took = self.last.elapsed();
+        let go = self.step(took, waited_for, heat, wanted, std::thread::sleep, crate::note);
+        let level = heat();
+        let small = level >= 1;
+        self.moved = self.small != Some(small);
+        if self.moved && cfg!(target_os = "android") {
+            self.small = Some(small);
+            // The calling thread and rten's pool, where Beat This! runs; other pools follow with `moved`.
+            keep_to_heat_cores(level);
+            rten::thread_pool().run(|| rayon::broadcast(|_| keep_to_heat_cores(level)));
+            let to = if small { "the small cores" } else { "the background cores" };
+            crate::note(&format!("{} keeps to {to}, heat level {level} of 4", self.what));
+        }
+        self.last = std::time::Instant::now();
+        go
+    }
+
+    /// Whether the last piece moved the work to other cores: a thread pool of its own should follow.
+    pub fn moved(&self) -> bool {
+        self.moved
+    }
+
+    fn step(
+        &mut self,
+        took: std::time::Duration,
+        waited_for: bool,
+        heat: impl Fn() -> u8,
+        wanted: impl Fn() -> bool,
+        mut sleep: impl FnMut(std::time::Duration),
+        mut note: impl FnMut(&str),
+    ) -> bool {
+        self.pieces += 1;
+        let mut level = heat();
+        let mut held = std::time::Duration::ZERO;
+        let rest = loop {
+            if !wanted() {
+                return false;
+            }
+            if let Some(rest) = rest_for(took, level, waited_for) {
+                break rest.min(REST_MOST);
+            }
+            if held.is_zero() {
+                let what = self.what;
+                note(&format!("{what} held at heat level {level} of 4: nothing waits for it, it goes on cooler"));
+            }
+            sleep(HELD_POLL);
+            held += HELD_POLL;
+            level = heat();
+        };
+        if !held.is_zero() {
+            let (what, ms) = (self.what, held.as_millis());
+            note(&format!("{what} goes on after {ms} ms held for heat, heat level {level} of 4, its work kept"));
+        }
+        self.held += held;
+        self.rested += rest;
+        if !rest.is_zero() {
+            sleep(rest);
+        }
+        wanted()
+    }
+}
+
+/// How often work held for heat asks the heat again.
+const HELD_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Drop for Pace {
+    fn drop(&mut self) {
+        if !(self.rested + self.held).is_zero() {
+            let (r, h) = (self.rested.as_millis(), self.held.as_millis());
+            crate::note(&format!(
+                "{}: rested {r} ms and was held {h} ms for the heat over {} pieces",
+                self.what, self.pieces
+            ));
+        }
     }
 }
 
@@ -596,20 +768,89 @@ mod tests {
     #[test]
     fn a_song_skipped_quickly_costs_nothing_in_the_player_page() {
         let s = std::time::Duration::from_secs;
-        assert!(settled(false, None, s(0)), "the DJ view never waits");
-        assert!(!settled(true, None, s(3)), "just loaded");
-        assert!(!settled(true, Some(s(2)), s(2)), "played two seconds");
-        assert!(settled(true, Some(s(5)), s(5)), "played long enough");
-        assert!(settled(true, None, LINED_UP), "lined up long enough to be mixed in soon");
+        assert!(settled(false, None), "the DJ view never waits");
+        assert!(!settled(true, None), "just loaded");
+        assert!(!settled(true, Some(s(2))), "played two seconds");
+        assert!(settled(true, Some(s(5))), "played long enough");
     }
 
     #[test]
-    fn rests_keep_hot_work_to_a_share_of_a_core() {
+    fn rests_keep_work_to_the_heats_share_of_a_core() {
         let piece = std::time::Duration::from_millis(100);
-        assert_eq!(rest_after(piece, 1), std::time::Duration::ZERO);
-        let share = |h| piece.as_secs_f64() / (piece + rest_after(piece, h)).as_secs_f64();
-        assert!(share(2) <= 0.67 && share(2) > 0.5);
-        assert!(share(3) <= 0.25 && share(4) <= 0.25);
+        let share = |h, w| rest_for(piece, h, w).map(|r| piece.as_secs_f64() / (piece + r).as_secs_f64());
+        assert_eq!(share(0, false), Some(1.0));
+        assert_eq!(share(1, false), Some(0.5));
+        assert_eq!(share(2, false), Some(0.25));
+        assert_eq!(share(3, false), None, "nobody waits: none at all");
+        assert_eq!(share(4, false), None);
+        assert_eq!(share(4, true), Some(0.25), "the owner waits: a quarter");
+    }
+
+    /// Runs a job of `pieces` pieces through a pace with the heat levels `levels` (one asked per look), and
+    /// counts the pieces run, the seconds held and the lines said.
+    fn paced_job(pieces: u32, levels: &[u8], waited_for: bool, leaves_after: u32) -> (u32, u32, Vec<String>) {
+        let levels = std::cell::RefCell::new(levels.iter().rev().copied().collect::<Vec<_>>());
+        let heat = || {
+            let mut l = levels.borrow_mut();
+            if l.len() > 1 {
+                l.pop().unwrap()
+            } else {
+                l[0]
+            }
+        };
+        let (ran, held) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let mut said = Vec::new();
+        let mut pace = Pace::new("beats");
+        let piece = std::time::Duration::from_millis(100);
+        while ran.get() < pieces {
+            ran.set(ran.get() + 1);
+            let wanted = || held.get() < leaves_after;
+            let sleep = |d: std::time::Duration| {
+                if d == HELD_POLL {
+                    held.set(held.get() + 1);
+                }
+            };
+            if !pace.step(piece, waited_for, heat, wanted, sleep, |l: &str| said.push(l.to_owned())) {
+                break;
+            }
+        }
+        pace.rested = std::time::Duration::ZERO;
+        pace.held = std::time::Duration::ZERO;
+        (ran.get(), held.get(), said)
+    }
+
+    #[test]
+    fn hot_work_nobody_waits_for_is_held_and_goes_on_where_it_stopped() {
+        let (ran, held, said) = paced_job(5, &[0, 4, 4, 4, 1], false, u32::MAX);
+        assert_eq!(ran, 5, "every piece ran once: nothing was started again from zero");
+        assert_eq!(held, 3, "held while the phone was at level 4");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("held at heat level 4") && said[1].contains("goes on after 3000 ms"), "{said:?}");
+        let (ran, held, said) = paced_job(5, &[4], true, u32::MAX);
+        assert_eq!((ran, held, said.len()), (5, 0, 0), "work the owner waits for is only slowed");
+        let (ran, held, _) = paced_job(5, &[4], false, 7);
+        assert_eq!((ran, held), (1, 7), "the song left while held: no more pieces run");
+        let (ran, held, said) = paced_job(5, &[0], false, u32::MAX);
+        assert_eq!((ran, held, said.len()), (5, 0, 0), "a cool phone runs it straight through");
+    }
+
+    #[test]
+    fn stems_wait_for_the_dj_view_and_none_are_made_for_a_song_that_left() {
+        let mut said: Vec<String> = Vec::new();
+        let looks = std::cell::Cell::new(0);
+        let asked = || looks.get() >= 3;
+        let made =
+            until_asked(1, "stems", asked, || true, || looks.set(looks.get() + 1), |l: &str| said.push(l.into()));
+        assert!(made && looks.get() == 3, "made once the DJ view is up");
+        assert!(said[0].contains("wait for the DJ view") && said[1].contains("the DJ view is up"), "{said:?}");
+        let mut said: Vec<String> = Vec::new();
+        let looks = std::cell::Cell::new(0);
+        let wanted = || looks.get() < 10;
+        let made =
+            until_asked(1, "stems", || false, wanted, || looks.set(looks.get() + 1), |l: &str| said.push(l.into()));
+        assert!(!made && said[1].contains("never made"), "{said:?}");
+        let mut said = 0;
+        assert!(until_asked(0, "stems", || true, || true, || panic!("no wait"), |_: &str| said += 1) && said == 0);
     }
 
     #[test]
@@ -706,6 +947,12 @@ mod tests {
         assert_eq!(background, 0b0001_1111);
         assert_eq!(split_cores(&[1000; 4]), (0, 0));
         assert_eq!(split_cores(&[]), (0, 0));
+        let small = small_cores(&speeds);
+        assert_eq!(small, 0b0000_0111);
+        assert_eq!(small_cores(&[1000; 4]), 0);
+        assert_eq!(heat_cores(0, background, small), background, "cool: the background cores");
+        assert_eq!(heat_cores(1, background, small), small, "warm: the small cores");
+        assert_eq!(heat_cores(4, background, 0), background, "no small cores known");
     }
 
     #[test]
