@@ -1308,8 +1308,9 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
             return;
         }
         if tap.starts_with("Bind") {
+            // Play (action 'd') ships on Z since the keys were laid out where DJs' fingers know them.
             let moved = shot.is_empty();
-            ui.key(Key::Char(if moved { 'd' } else { 'p' }), Mods::default());
+            ui.key(Key::Char(if moved { 'z' } else { 'p' }), Mods::default());
             if ui.moved_keys() == moved {
                 faults.push(format!("{name}: the key for play did not move {}", if moved { "back" } else { "to P" }));
             }
