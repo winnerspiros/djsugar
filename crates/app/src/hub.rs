@@ -2310,7 +2310,16 @@ fn every_page(
                 crate::log::note(&format!("list {name}: the first page failed: {e}"));
                 return None;
             }
-            Err(e) => break format!("page {} failed twice: {e}", pages + 1),
+            // Not the whole list: the rows shown stay, and the list kept from the last look is not cut to them.
+            Err(e) => {
+                let ms = start.elapsed().as_millis();
+                crate::log::note(&format!(
+                    "list {name}: {} rows, page {} failed twice in {ms} ms: {e}",
+                    hits.len(),
+                    pages + 1
+                ));
+                return None;
+            }
         };
         pages += 1;
         let new: Vec<Hit> = page.hits.into_iter().filter(|h| seen.insert(h.id.clone())).collect();
@@ -2404,6 +2413,11 @@ mod tests {
             every_page("loop", |_| Ok(Page { hits: rows(0, 3), more: Some("same".into()) }), &mut |_| true).unwrap();
         assert_eq!(got.len(), 3);
         assert!(every_page("down", |_| Err(sugar_net::Error::Status(500)), &mut |_| true).is_none());
+        let broke = |more: Option<&str>| match more {
+            None => Ok(Page { hits: rows(0, 100), more: Some("2".into()) }),
+            Some(_) => Err(sugar_net::Error::Status(500)),
+        };
+        assert!(every_page("broke", broke, &mut |_| true).is_none(), "a list cut short is not given as whole");
     }
 
     use super::*;
