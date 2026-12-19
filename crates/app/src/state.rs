@@ -9435,6 +9435,31 @@ impl State {
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
 
+    /// Puts the line's next song on the other deck while one plays, however the playing one was started: only a
+    /// mix used to do it, so a song started by a tap ended in silence while the next one was still decoding.
+    fn listen_ready_next(&mut self) {
+        let Some(mut a) = self.auto else { return };
+        if a.listed || a.fade.is_some() || self.listen.radio || !self.listen_drives() {
+            return;
+        }
+        if self.listen_start.is_some() || self.listen.pressed.waiting() {
+            return;
+        }
+        let Some(d) = (0..2).find(|&d| self.telemetry.decks[d].playing) else { return };
+        let o = 1 - d;
+        let stale = self.decks[o].loaded.is_none() || self.listen.spent[o] == self.decks[o].load_number;
+        if !stale || self.decks[o].loading || self.hub.fetching.iter().any(|f| f.1 == o) {
+            return;
+        }
+        let Some(i) = self.auto_next(&mut a, o) else {
+            self.auto = Some(a);
+            return;
+        };
+        self.auto = Some(a);
+        crate::log::note(&format!("the player readies \"{}\" on deck {o} for the mix", self.entries[i].title));
+        self.load_deck(o, i);
+    }
+
     /// Starts deck `d`'s song, or mixes into it from the one playing, Automix taking it on from there.
     fn listen_begin(&mut self, d: usize) {
         let next = self.listen_index(d).map_or(0, |i| self.listen_from(i as usize));
@@ -9487,6 +9512,7 @@ impl State {
         if let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) {
             self.listen.spent[d] = self.decks[d].load_number;
         }
+        self.listen_ready_next();
         if let Some(k) =
             self.listen_live().filter(|&d| self.telemetry.decks[d].playing).and_then(|d| self.loaded_key(d))
             && self.listen_played.last() != Some(&k)
@@ -11171,6 +11197,32 @@ mod tests {
         assert!(s.telemetry.decks[1].sync_lock, "the sync the DJ pressed holds");
         assert_eq!((s.decks[1].rate, s.glide[1]), (0.2, None), "the tempo the DJ set holds");
         assert!(s.auto.is_some(), "the line goes on");
+    }
+
+    #[test]
+    fn a_song_started_any_way_has_the_next_loading_on_the_other_deck() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        let title = |s: &State, i: usize| s.entries[i].title.to_string();
+        // Deck 1 holds the song heard before, stopped: a spent song, not the next.
+        s.decks[1].load_number = 3;
+        s.decks[1].loaded = Some(song_of(&s, line[0], 60));
+        s.listen.spent[1] = 3;
+        // A tap on a row.
+        s.listen_play(line[2]);
+        let d = s.listen_start.map(|t| t.0).expect("the tap loads a deck");
+        assert_eq!(asked_for(&s), Some(title(&s, line[2])));
+        let n = s.decks[d].load_number;
+        s.jobs.0.send((Job::Deck(d, n), Some(song_of(&s, line[2], 200)))).unwrap();
+        s.tick();
+        assert!(s.telemetry.decks[d].playing, "the tapped song plays");
+        s.tick();
+        assert!(s.decks[1 - d].loading, "a tapped song has the next one loading on the other deck");
+        assert_eq!(asked_for(&s), Some(title(&s, line[3])), "the next is the row after the tapped one");
+        // Next, previous, a search result, the queue and a tile on Home all start a song through the same
+        // listen_begin and listen_step, so the same check readies their next song.
     }
 
     #[test]
