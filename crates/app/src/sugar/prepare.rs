@@ -1675,7 +1675,7 @@ mod tests {
 
     /// Pictures of both sections with a set of five at the owner's shapes, for eyes; written to /tmp/prep/.
     #[test]
-    #[ignore]
+    #[ignore = "writes pictures to look at"]
     fn pictures_of_prepare() {
         let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
         let phones = [("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6), ("small", 800.0, 600.0, 1.0)];
@@ -1745,7 +1745,7 @@ mod tests {
 
     /// Pictures of the mix section: the list, the editor with a clip chosen and the export sheet; /tmp/prep/.
     #[test]
-    #[ignore]
+    #[ignore = "writes pictures to look at"]
     fn pictures_of_mixes() {
         let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
         let phones = [("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6), ("small", 800.0, 600.0, 1.0)];

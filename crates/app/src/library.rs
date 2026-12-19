@@ -79,6 +79,8 @@ pub mod own_cover {
     static ASKED: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
 
     fn kept_as(path: &Path) -> Option<PathBuf> {
+        #[cfg(test)]
+        crate::no_test_cache();
         // FNV-1a: stable from one build to the next, as the kept names must be.
         let key = path
             .to_string_lossy()
