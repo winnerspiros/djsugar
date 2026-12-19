@@ -105,6 +105,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measure: prints allocations and time per painted frame of the long lists with 20000 tracks"]
+    fn long_lists_per_frame() {
+        let (w, h, scale) = (2316.0, 1080.0, 2.6);
+        for view in [View::Dj, View::Prepare, View::Lib] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            many(&mut s, 20_000);
+            s.search(String::new());
+            s.view = view;
+            let mut p = painter();
+            for _ in 0..5 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            p.begin(scale);
+            let t = std::time::Instant::now();
+            let frame = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            println!("MEASURE {view:?} with 20000 tracks: {frame} allocations, {ms:.2} ms per painted frame");
+        }
+    }
+
+    #[test]
     #[ignore = "a measure: prints the time of a search and a sort over 20000 tracks"]
     fn search_twenty_thousand() {
         let mut s = State::new(None, |_| None, None, 48_000);
