@@ -249,14 +249,20 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let Some(page) = s.listen.online.page() else { return };
     // Only what the page draws is copied out of it, not the artist and the album whole.
     let (has_album, loading) = (page.album.is_some(), page.loading);
-    let (art, name, round_face) = match &page.album {
-        Some(a) => (a.art.clone(), a.title.clone(), false),
-        None => (page.who.art.clone(), page.who.name.clone(), true),
-    };
-    let under = match &page.album {
-        Some(a) => format!("{} \u{b7} {}", page.who.name, a.date.get(..4).unwrap_or_default()),
-        None => fans(page.who.fans),
-    };
+    let shown = page.head.get_or_init(|| {
+        let (art, name, round) = match &page.album {
+            Some(a) => (&a.art, a.title.clone(), false),
+            None => (&page.who.art, page.who.name.clone(), true),
+        };
+        let under = match &page.album {
+            Some(a) => format!("{} \u{b7} {}", page.who.name, a.date.get(..4).unwrap_or_default()),
+            None => fans(page.who.fans),
+        };
+        let large = if art.is_empty() { String::new() } else { format!("{art}{}", super::online::LARGE) };
+        std::rc::Rc::new(super::online::Head { large, name, under, round })
+    });
+    let shown = std::rc::Rc::clone(shown);
+    let (name, under) = (&shown.name, &shown.under);
     let follows = s.listen.online.follows(&page.who.id);
     let (songs, near) = (page.top.len(), page.near.len());
     let (albums, singles) =
@@ -271,17 +277,17 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let fx = x + (w - face) * 0.5;
     // What has gone up past the page's top is not drawn: there is nothing over it there to hide it.
     if y + face > r.y {
-        let large = if art.is_empty() { String::new() } else { format!("{art}{}", super::online::LARGE) };
-        picture(p, s, &large, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+        let round = if shown.round { face * 0.5 } else { 18.0 };
+        picture(p, s, &shown.large, Rect::new(fx, y, face, face), round, name);
     }
     y += face + 16.0;
     let title = Style::new(30.0, Weight::Bold, TEXT);
     if y >= r.y {
-        middle(p, Rect::new(x, y, w, 30.0), title, &name);
+        middle(p, Rect::new(x, y, w, 30.0), title, name);
     }
     y += 30.0;
     if y + 4.0 >= r.y {
-        middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
+        middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), under);
     }
     y += 40.0;
     // The buttons, side by side in the middle.
@@ -326,7 +332,7 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     let gone = ((r.y + TOP) - (start + face + 24.0)).clamp(0.0, 30.0) / 30.0;
     if gone > 0.0 {
         let st = Style::new(17.0, Weight::Bold, crate::sugar::fade(TEXT, (gone * 255.0) as u32));
-        p.text_in(x + 52.0, back.1 + 6.0, w - 52.0, st, &name);
+        p.text_in(x + 52.0, back.1 + 6.0, w - 52.0, st, name);
     }
 }
 

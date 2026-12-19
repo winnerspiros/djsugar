@@ -70,6 +70,17 @@ pub struct Page {
     pub playlists: bool,
     /// The account's list it shows, by the service's own name for it, to ask for it again.
     pub list: String,
+    /// What its head draws, made once when first drawn and again when who it is of comes, not every frame.
+    pub head: std::cell::OnceCell<std::rc::Rc<Head>>,
+}
+
+/// The head of a page: the big picture's address, the name, the line under it, and whether the face is round.
+#[derive(Debug, Default)]
+pub struct Head {
+    pub large: String,
+    pub name: String,
+    pub under: String,
+    pub round: bool,
 }
 
 impl Page {
@@ -457,6 +468,7 @@ impl Online {
                         if let Some(got) = got {
                             if open.album.is_none() {
                                 open.who = got.who;
+                                open.head = Default::default();
                             }
                             (open.top, open.albums, open.near) = (got.top, got.albums, got.near);
                         }
