@@ -710,9 +710,11 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let queued = lines.len();
     for (m, u) in s.listen.up_next.iter().enumerate() {
         let (title, by) = match u {
-            crate::listen::Up::Track(i) => s.entries.get(*i as usize).map_or_else(Default::default, |e| {
-                (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
-            }),
+            crate::listen::Up::Track(k) => {
+                s.entry_by_key(k).and_then(|i| s.entries.get(i)).map_or_else(Default::default, |e| {
+                    (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
+                })
+            }
             crate::listen::Up::Hit(h, _) => (h.title.clone(), h.artist.clone()),
         };
         lines.push(Line::Other(title, by, Target::ListenQueued(m as u16)));

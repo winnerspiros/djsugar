@@ -2719,7 +2719,13 @@ impl State {
         let player = !a.listed && (self.view == View::Lib || self.listen.radio);
         if player && !self.listen.up_next.is_empty() {
             return match self.listen.up_next.remove(0) {
-                crate::listen::Up::Track(i) => Some(i as usize),
+                crate::listen::Up::Track(key) => {
+                    let at = self.entry_by_key(&key);
+                    if at.is_none() {
+                        crate::log::note("a song lined up is no longer in the collection: passed over");
+                    }
+                    at
+                }
                 crate::listen::Up::Hit(h, sv) => {
                     self.mix_held[deck] = None;
                     self.hub.fetch_hit(&h, sv, deck);
@@ -8970,7 +8976,10 @@ impl State {
     fn listen_enqueue(&mut self, what: Target) {
         use crate::listen::Up;
         let up = match what {
-            Target::ListenSong(i) | Target::ListenPick(i) => Up::Track(i),
+            Target::ListenSong(i) | Target::ListenPick(i) => {
+                let Some(up) = self.up_track(i) else { return };
+                up
+            }
             Target::ListenOnline(shelf, n) => {
                 let n = usize::from(n);
                 let Some(h) = self.listen.online.songs(shelf).get(n).cloned() else { return };
@@ -8979,7 +8988,7 @@ impl State {
             _ => return,
         };
         let name = match &up {
-            Up::Track(i) => self.entries.get(*i as usize).map_or_else(String::new, |e| e.title.to_string()),
+            Up::Track(key) => self.entry_by_key(key).map_or_else(String::new, |i| self.entries[i].title.to_string()),
             Up::Hit(h, _) => h.title.clone(),
         };
         self.toast = Some((format!("\"{name}\" added to the queue"), std::time::Instant::now()));
@@ -8997,6 +9006,17 @@ impl State {
         }
     }
 
+    /// The library's song `i` as a song lined up: held by what it is, as the library may be sorted or scanned
+    /// again before it comes.
+    fn up_track(&self, i: u32) -> Option<crate::listen::Up> {
+        self.entries.get(i as usize).map(|e| crate::listen::Up::Track(entry_key(e)))
+    }
+
+    /// Where the library's song of key `key` is now.
+    pub fn entry_by_key(&self, key: &str) -> Option<usize> {
+        self.entries.iter().position(|e| entry_key(e) == key)
+    }
+
     /// Plays a queued song on `deck`, lined up to come next, or now with no deck given.
     fn listen_up(&mut self, up: crate::listen::Up, deck: Option<usize>) {
         use crate::listen::Up;
@@ -9004,8 +9024,11 @@ impl State {
         let d = deck.unwrap_or_else(|| self.listen_deck());
         self.mix_held[d] = None;
         match up {
-            Up::Track(i) if now => self.listen_play(i as usize),
-            Up::Track(i) => self.load_deck(d, i as usize),
+            Up::Track(key) => match self.entry_by_key(&key) {
+                Some(i) if now => self.listen_play(i),
+                Some(i) => self.load_deck(d, i),
+                None => crate::log::note("a song lined up is no longer in the collection: passed over"),
+            },
             Up::Hit(h, sv) => {
                 if now {
                     self.listen_settle();
@@ -9445,7 +9468,7 @@ impl State {
             |e: &Entry| (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
         let names = match want {
             QueueRow::Up(k) => match self.listen.up_next.remove(k) {
-                crate::listen::Up::Track(i) => self.entries.get(i as usize).map(name),
+                crate::listen::Up::Track(key) => self.entry_by_key(&key).map(|i| name(&self.entries[i])),
                 crate::listen::Up::Hit(h, _) => Some((h.title, h.artist)),
             },
             QueueRow::List(i) => {
@@ -9483,7 +9506,7 @@ impl State {
         order.insert(to.min(order.len()), row);
         let up = |s: &Self, r: &QueueRow| match *r {
             QueueRow::Up(m) => s.listen.up_next.get(m).cloned(),
-            QueueRow::List(i) => Some(Up::Track(i)),
+            QueueRow::List(i) => s.up_track(i),
             QueueRow::Station(m) => s.listen.station.get(m).map(|h| Up::Hit(h.clone(), crate::hub::SUGGESTER)),
         };
         if self.auto.is_some_and(|a| a.listed) {
@@ -9577,7 +9600,7 @@ impl State {
         let Some(m) = self.listen.menu else { return };
         let Some(&(line, ..)) = crate::listen::menu_lines(self, &m).get(n) else { return };
         let up = || match m.what {
-            Target::ListenSong(i) | Target::ListenPick(i) => Some(Up::Track(i)),
+            Target::ListenSong(i) | Target::ListenPick(i) => self.up_track(i),
             Target::ListenOnline(shelf, n) => {
                 let n = usize::from(n);
                 self.listen.online.songs(shelf).get(n).cloned().map(|h| Up::Hit(h, self.listen.online.from(shelf, n)))
@@ -11285,7 +11308,7 @@ mod tests {
         s.view = View::Lib;
         s.listen.open = true;
         s.listen.queue = true;
-        s.listen.up_next = (0..3).map(crate::listen::Up::Track).collect();
+        s.listen.up_next = (0..3).map(|i| crate::listen::Up::Track(format!("sample:{i}"))).collect();
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
         for _ in 0..90 {
             paint(&mut s, &mut p);
@@ -11856,9 +11879,13 @@ mod tests {
             assert_eq!(a.next, 0);
         }
         // A song the owner lined up himself still comes, by the DJ view too.
-        s.listen.up_next.push(crate::listen::Up::Track(3));
+        let wanted = entry_key(&s.entries[3]);
+        s.listen.up_next.push(crate::listen::Up::Track(wanted.clone()));
+        // The library sorted again before it comes: the song lined up is still the one that comes.
+        s.entries.reverse();
         let mut a = Auto::new(false);
-        assert_eq!(s.auto_next(&mut a, 1), Some(3));
+        let got = s.auto_next(&mut a, 1).expect("the song lined up");
+        assert_eq!(entry_key(&s.entries[got]), wanted);
         // Begun from his files, the list on screen goes on as before.
         s.listen.radio = false;
         s.view = View::Lib;
@@ -12068,7 +12095,7 @@ mod tests {
         }
         s.pointer_up(1, y + crate::listen::QUEUE_ROW * 2.0);
         let order: Vec<_> =
-            s.listen.up_next.iter().map(|u| matches!(u, crate::listen::Up::Track(i) if *i == 0)).collect();
+            s.listen.up_next.iter().map(|u| matches!(u, crate::listen::Up::Track(k) if k == "sample:0")).collect();
         assert_eq!(order.iter().position(|&b| b), Some(2), "moved to the end");
     }
 

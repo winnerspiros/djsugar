@@ -298,10 +298,11 @@ pub enum QueueRow {
     Station(usize),
 }
 
-/// A song asked for next: one of the library's, or one found online with the service it came from.
+/// A song asked for next: one of the library's by its key, never by a row that a new sort or scan moves, or one
+/// found online with the service it came from.
 #[derive(Clone, Debug)]
 pub enum Up {
-    Track(u32),
+    Track(String),
     Hit(sugar_net::Hit, crate::hub::Service),
 }
 
