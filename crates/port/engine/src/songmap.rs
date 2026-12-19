@@ -248,10 +248,25 @@ pub fn kept_at(path: &Path) -> Option<PathBuf> {
     crate::cache::entry(path).map(|e| e.with_extension("map"))
 }
 
-/// The kept map of `path`, if it is of this finder's version.
+/// The kept map of `path`, if it is a heard map of this finder's version.
 pub fn kept(path: &Path) -> Option<SongMap> {
     let m = read(&std::fs::read_to_string(kept_at(path)?).ok()?)?;
-    (m.version == VERSION || m.guessed).then_some(m)
+    let why = stale(&m);
+    if let Some(why) = why {
+        crate::note(&format!("song map of {} made again: the kept one {why}", path.display()));
+    }
+    why.is_none().then_some(m)
+}
+
+/// Why a kept map must be made again, if it must: a guessed map always gives way to the heard one.
+fn stale(m: &SongMap) -> Option<&'static str> {
+    if m.guessed {
+        Some("was only guessed from the title")
+    } else if m.version != VERSION {
+        Some("is of an older finder")
+    } else {
+        None
+    }
 }
 
 pub fn keep(path: &Path, map: &SongMap) {
@@ -1330,6 +1345,16 @@ pub mod tests {
         assert_eq!(back.voice.delivery, m.voice.delivery);
         assert_eq!(back.doors, m.doors);
         assert_eq!(back.loops, m.loops);
+    }
+
+    #[test]
+    fn a_kept_guessed_or_old_map_is_made_again() {
+        let guess = read(&write(&SongMap::guess(124.0, None, 200.0))).unwrap();
+        assert_eq!(stale(&guess), Some("was only guessed from the title"));
+        let mut heard = map(&song(&pop()), &known()).unwrap();
+        assert_eq!(stale(&read(&write(&heard)).unwrap()), None);
+        heard.version = VERSION - 1;
+        assert_eq!(stale(&read(&write(&heard)).unwrap()), Some("is of an older finder"));
     }
 
     #[test]
