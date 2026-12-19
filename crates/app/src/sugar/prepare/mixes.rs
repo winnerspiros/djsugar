@@ -16,8 +16,8 @@ use crate::prepare::mix::build::{self, Length, SetOptions};
 use crate::prepare::mix::check::{self, Flag, Kept};
 use crate::prepare::mix::export::{self, CLUB_LUFS, Exists, FORMATS, Job, Options, Part, SHARE_LUFS};
 use crate::prepare::mix::{
-    self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape, Sound, Span,
-    VOCALS,
+    self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, FadeShape, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape,
+    Sound, Span, VOCALS,
 };
 use crate::state::{State, Target};
 use crate::theme;
@@ -113,6 +113,8 @@ pub enum Op {
     Gain(i8),
     FadeIn(i8),
     FadeOut(i8),
+    /// The next shape of the fade in (true) or out.
+    FadeShape(bool),
     Matched,
     KeyLock,
     Shift(i8),
@@ -316,6 +318,25 @@ fn size_words(bytes: u64) -> String {
     if bytes >= 1 << 20 { format!("{:.1} MB", bytes as f64 / 1048576.0) } else { format!("{} KB", bytes / 1024) }
 }
 
+fn next_shape(s: FadeShape) -> FadeShape {
+    match s {
+        FadeShape::Equal => FadeShape::Line,
+        FadeShape::Line => FadeShape::Fast,
+        FadeShape::Fast => FadeShape::Equal,
+    }
+}
+
+fn shape_name(fade_in: bool, s: FadeShape) -> &'static str {
+    match (fade_in, s) {
+        (true, FadeShape::Equal) => "IN: SMOOTH",
+        (true, FadeShape::Line) => "IN: STRAIGHT",
+        (true, FadeShape::Fast) => "IN: QUICK",
+        (false, FadeShape::Equal) => "OUT: SMOOTH",
+        (false, FadeShape::Line) => "OUT: STRAIGHT",
+        (false, FadeShape::Fast) => "OUT: QUICK",
+    }
+}
+
 fn t(m: Mx) -> Prep {
     Prep::Mix(m)
 }
@@ -501,6 +522,10 @@ impl Mixer {
             }
             Op::FadeIn(d) => f.edit_song(a, |c| c.fade_in.bars = (c.fade_in.bars + f64::from(d)).clamp(0.0, 32.0)),
             Op::FadeOut(d) => f.edit_song(a, |c| c.fade_out.bars = (c.fade_out.bars + f64::from(d)).clamp(0.0, 32.0)),
+            Op::FadeShape(fade_in) => f.edit_song(a, |c| {
+                let f = if fade_in { &mut c.fade_in } else { &mut c.fade_out };
+                f.shape = next_shape(f.shape);
+            }),
             Op::Matched => f.edit_song(a, |c| c.matched = !c.matched),
             Op::KeyLock => f.edit_song(a, |c| c.key_lock = !c.key_lock),
             Op::Shift(d) => f.edit_song(a, |c| c.shift = (c.shift + d).clamp(-12, 12)),
@@ -1677,6 +1702,9 @@ impl Prepare {
                         Mx::Op(Op::FadeOut(-1)),
                         Mx::Op(Op::FadeOut(1)),
                     );
+                    f.chip(p, s, shape_name(true, sc.fade_in.shape), false, Mx::Op(Op::FadeShape(true)));
+                    f.chip(p, s, shape_name(false, sc.fade_out.shape), false, Mx::Op(Op::FadeShape(false)));
+                    f.line();
                     f.stepper(p, s, "LOOPS", &format!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
                     f.line();
                     f.chip(p, s, "MATCH TEMPO", sc.matched, Mx::Op(Op::Matched));
@@ -2051,6 +2079,13 @@ mod tests {
         s.pointer_up(2, cy);
         s.pointer_up(1, cy);
         assert!(s.prepare.mix.pinch.is_none(), "the pinch ends with the fingers");
+    }
+
+    #[test]
+    fn a_fade_shape_steps_through_its_three() {
+        assert_eq!(next_shape(next_shape(next_shape(FadeShape::Equal))), FadeShape::Equal);
+        assert_ne!(next_shape(FadeShape::Equal), FadeShape::Equal);
+        assert_ne!(shape_name(true, FadeShape::Line), shape_name(false, FadeShape::Line));
     }
 
     #[test]
