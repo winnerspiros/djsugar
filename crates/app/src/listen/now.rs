@@ -30,7 +30,9 @@ pub(crate) const STATION_SHOWN: usize = 30;
 /// The song on `live` over `r`. As a `sheet` it is a page pulled up over the rest, to be sent back down; else it
 /// is a pane that stays.
 pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palette, sheet: bool) {
-    p.gradient(r.x, r.y, r.w, r.h, 0.0, pal.deep, mix(pal.foot, NIGHT, 0.5), 0.0, 0);
+    // Pulled down, the page is a card whose top corners round as it leaves the top, its ground going with it.
+    let corner = if sheet { ((r.y - s.listen.bounds.y) * 0.25).clamp(0.0, 28.0) } else { 0.0 };
+    p.gradient(r.x, r.y, r.w, r.h, corner, pal.deep, mix(pal.foot, NIGHT, 0.5), 0.0, 0);
     // Behind it all the cover as a haze over the whole page, darker toward the foot for the buttons to read on.
     // Blurred once a song, it costs a frame no more than any picture.
     // A new song's haze fades in over the last one's, which stays until it has one: no flash of bare ground.
@@ -43,13 +45,13 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if let Some((_, haze)) = s.listen.haze.as_ref().filter(|_| live.is_some()) {
         let k = arriving(s.listen.haze_was.1);
         if let Some(was) = s.listen.haze_was.0.as_ref().filter(|_| k < 1.0) {
-            was.draw(p, r, 0.0);
+            was.draw(p, r, corner);
             s.listen.smooth = true;
         }
-        faded(p, haze, r, 0.0, k);
+        faded(p, haze, r, corner, k);
         // Shapes are drawn under the pictures of their layer: what darkens the haze needs one above it.
         p.layer();
-        p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(NIGHT, 0x30), fade(NIGHT, 0x98), 0.0, 0);
+        p.gradient(r.x, r.y, r.w, r.h, corner, fade(NIGHT, 0x30), fade(NIGHT, 0x98), 0.0, 0);
     }
     // With pages beside it, its ground runs into theirs with no line between: their colour comes in over it.
     let beside = s.listen.bounds.x + s.listen.bounds.w - (r.x + r.w);
@@ -181,7 +183,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             touch(s, card, Target::ListenCover);
         }
     }
-    // A small mark in the video's 0.0 gives it the whole screen; the rest of it still opens the words.
+    // A small mark in the video's corner gives it the whole screen; the rest of it still opens the words.
     if let Some(f) = filmed_at {
         s.listen.film_spot = Some(f);
         let c = (f.x + f.w - 24.0, f.y + f.h - 24.0);
@@ -308,7 +310,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         };
         centred(p, Rect::new(x, pill.y + pill.h + 8.0, w, 18.0), Style::new(10.5, Weight::Semibold, FAINT), &note);
     }
-    // On its side, a 0.0 button gives the player the whole screen, and takes it back.
+    // On its side, a corner button gives the player the whole screen, and takes it back.
     if !sheet {
         let c = (r.x + r.w - 30.0, r.y + 30.0);
         let b = Rect::new(c.0 - 22.0, c.1 - 22.0, 44.0, 44.0);
@@ -1257,7 +1259,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let lerp = |a: f32, b: f32| a + (b - a) * k;
     let at = Rect::new(lerp(from.x, fit.x), lerp(from.y, fit.y), lerp(from.w, fit.w), lerp(from.h, fit.h));
     let feather = (fit.w.min(fit.h) * 0.08).min(48.0);
-    // Round 0.0s straighten out on the way, then the edges soften into the ground.
+    // Round corners straighten out on the way, then the edges soften into the ground.
     let edge = if k < 0.5 {
         radius * (1.0 - k * 2.0)
     } else if ground {
@@ -1372,7 +1374,7 @@ fn under_words(p: &mut Painter, s: &State, r: Rect, pal: Palette, open: f32) -> 
     let Some(v) = s.videos.as_ref() else { return false };
     let mut drawn = false;
     for (layer, k) in v.layers(p) {
-        // Wider than the page by its feather, so it eases out off the screen's sides and has no 0.0.
+        // Wider than the page by its feather, so it eases out off the screen's sides and has no corner.
         let wide = [r.x - FEATHER, r.y, r.w + FEATHER * 2.0, r.h];
         drawn |= p.video_soft(layer, wide, FEATHER, softened(pal, k * open));
     }
@@ -1486,5 +1488,42 @@ mod tests {
         assert!(ground && r.h == 1080.0 && r.w == 1440.0, "{r:?}");
         // No frame yet: nothing to fit.
         assert_eq!(on((0.0, 0.0), 1920.0, 1080.0), (whole, false));
+    }
+
+    /// Pictures of the playing page pulled down a quarter, half and three quarters of the way, upright and lying,
+    /// written to /tmp/sheet-pull to be looked at.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn pictures_of_the_playing_page_pulled_down() {
+        use crate::state::{State, View};
+        let dir = std::path::Path::new("/tmp/sheet-pull");
+        std::fs::create_dir_all(dir).unwrap();
+        for (shape, (w, h, scale)) in [("upright", (1080.0, 2316.0, 2.6)), ("lying", (2316.0, 1080.0, 2.6))] {
+            for k in [0.0, 0.25, 0.5, 0.75] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Lib;
+                s.listen.open = true;
+                let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+                let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(font));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                for _ in 0..60 {
+                    s.listen.pull = k * h / scale;
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{shape}-{}.ppm", (k * 100.0) as u32)), out).unwrap();
+                });
+            }
+        }
     }
 }
