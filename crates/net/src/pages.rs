@@ -446,9 +446,211 @@ pub fn hiphoplyrics(artist: &str, title: &str) -> Result<Option<String>> {
     Ok(post(&feed, artist, title))
 }
 
+/// A name as azlyrics.biz and Lyrics.lol spell it in an address: its words in any letters, lower case, joined by
+/// dashes; what follows a bracket (\"(feat. X)\") left out.
+fn slug(name: &str) -> String {
+    let head = name.split(['(', '[']).next().unwrap_or(name).to_lowercase().replace(['\'', '\u{2019}'], "");
+    head.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// Whether a song's address part (`rest`) is of `title`'s: it is the title, or the title and more after a dash;
+/// a remix, live take or other version only when the title says so too.
+fn titled(rest: &str, title: &str) -> bool {
+    let t = slug(title);
+    let more = match rest.strip_prefix(t.as_str()) {
+        Some("") => return !t.is_empty(),
+        Some(more) if more.starts_with('-') => more,
+        _ => return false,
+    };
+    let other = ["remix", "live", "version", "acoustic", "instrumental", "edit", "mix", "cover"];
+    !more.split('-').any(|w| other.contains(&w) && !t.split('-').any(|tw| tw == w))
+}
+
+/// Decodes `&#8217;` and the like, which azlyrics.biz writes its quotes and dashes as.
+fn numbered(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("&#") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 2..];
+        let end = tail.find(';').filter(|&e| e <= 7);
+        match end.and_then(|e| tail[..e].parse::<u32>().ok()).and_then(char::from_u32) {
+            Some(c) => {
+                out.push(c);
+                rest = &tail[end.unwrap_or(0) + 1..];
+            }
+            None => {
+                out.push_str("&#");
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What azlyrics.biz puts around a song's words.
+const KONTEN: &str = "<div id=\"konten\"></div>";
+
+/// The words of an azlyrics.biz song page: between its two empty `konten` blocks, a paragraph a verse. The site
+/// writes a dash inside a word as a plus (\"pre+chorus\", \"kick+ი\").
+fn biz_words(html: &str) -> Option<String> {
+    let body = html.split_once(KONTEN)?.1.split_once(KONTEN)?.0;
+    // A singer's name over a verse (\"{mamaflex}\") is a section's name.
+    let text = numbered(body).replace('{', "[").replace('}', "]");
+    let fixed: String = text
+        .char_indices()
+        .map(|(i, c)| {
+            let near = |s: &str| s.chars().next().is_some_and(char::is_alphanumeric);
+            if c == '+' && near(&text[i + 1..]) && text[..i].chars().next_back().is_some_and(char::is_alphanumeric) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    // A paragraph a verse, a break a line: what is left of a break's tag ahead of a line is dropped.
+    let lines = fixed.split("</p>").flat_map(|p| {
+        p.split("<br")
+            .enumerate()
+            .map(|(i, l)| (i == 0, if i == 0 { l } else { l.split_once('>').map_or("", |x| x.1) }))
+    });
+    tidied(lines)
+}
+
+/// A song's words from azlyrics.biz, by its artist's page (`/<letter>/<artist>-lyrics/`), whose song addresses
+/// are the artist's and the title's; None when it has neither. Its search answers no program, and a page of an
+/// artist it lacks is its front page, which links no song of the artist.
+pub fn azlyrics_biz(artist: &str, title: &str) -> Result<Option<String>> {
+    let a = slug(artist);
+    let Some(first) = a.chars().next() else { return Ok(None) };
+    // Its addresses carry letters other than Latin as lower-case escapes.
+    let low = |s: &str| crate::soundcloud::encode(s).to_lowercase();
+    let at = format!("https://azlyrics.biz/{}/{}-lyrics/", low(&first.to_string()), low(&a));
+    let Some(list) = page(&at, BROWSER)? else { return Ok(None) };
+    let lead = format!("{a}-");
+    let mut songs: Vec<&str> = links(&list, &at)
+        .into_iter()
+        .filter(|s| {
+            let s = crate::tidal::decode(s);
+            s.strip_suffix("-lyrics/").and_then(|s| s.strip_prefix(&lead)).is_some_and(|rest| titled(rest, title))
+        })
+        .collect();
+    // The plain title before any version of it.
+    songs.sort_by_key(|s| s.len());
+    for song in songs.into_iter().take(2) {
+        if let Some(words) = page(&format!("{at}{song}"), BROWSER)?.as_deref().and_then(biz_words) {
+            return Ok(Some(words));
+        }
+    }
+    Ok(None)
+}
+
+/// The words of a Lyrics.lol song page: a block of a verse each, a span a line, sections named apart.
+fn lol_words(html: &str) -> Option<String> {
+    let body = html.split_once("class=\"lBody\"")?.1;
+    let body = body.split_once("</article>").map_or(body, |(b, _)| b);
+    let lines = body.split("class=\"lPart\"").skip(1).flat_map(|part| {
+        part.split("class=\"ln\"").skip(1).enumerate().filter_map(|(i, piece)| {
+            let text = piece.split_once('>')?.1.split_once("</span>")?.0;
+            Some((i == 0, text))
+        })
+    });
+    tidied(lines)
+}
+
+/// The Lyrics.lol song of `artist` and `title` among a search's hits: `/artist/<n>-<Artist>/lyrics/<n>-<Title>`.
+fn lol_song<'a>(html: &'a str, artist: &str, title: &str) -> Option<&'a str> {
+    let a = slug(artist);
+    links(html, "/artist/").into_iter().find(|path| {
+        let Some((who, song)) = path.split_once("/lyrics/") else { return false };
+        let name = |p: &str| p.split_once('-').map(|(_, n)| slug(&crate::tidal::decode(n))).unwrap_or_default();
+        name(who) == a && titled(&name(song), title)
+    })
+}
+
+/// A song's words from Lyrics.lol, by its search (which its robots.txt allows); None when it has no such song.
+pub fn lyrics_lol(artist: &str, title: &str) -> Result<Option<String>> {
+    if slug(artist).is_empty() || slug(title).is_empty() {
+        return Ok(None);
+    }
+    let q = crate::soundcloud::encode(&format!("{artist} {title}"));
+    let Some(found) = page(&format!("https://lyrics.lol/search?q={q}"), BROWSER)? else { return Ok(None) };
+    let Some(song) = lol_song(&found, artist, title) else { return Ok(None) };
+    Ok(page(&format!("https://lyrics.lol/artist/{song}"), BROWSER)?.as_deref().and_then(lol_words))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_an_azlyrics_biz_song_of_the_title() {
+        let list = "<a href=\"https://azlyrics.biz/m/mamaflex-lyrics/mamaflex-yoga-yoga-lyrics/\">a</a>\
+            <a href=\"https://azlyrics.biz/m/mamaflex-lyrics/mamaflex-medali-ft-mvxxpayne-lyrics/\">b</a>\
+            <a href=\"https://azlyrics.biz/m/mamaflex-lyrics/mamaflex-medali-remix-lyrics/\">c</a>";
+        let at = "https://azlyrics.biz/m/mamaflex-lyrics/";
+        let songs: Vec<&str> = links(list, at)
+            .into_iter()
+            .filter(|s| {
+                s.strip_suffix("-lyrics/")
+                    .and_then(|s| s.strip_prefix("mamaflex-"))
+                    .is_some_and(|r| titled(r, "Medali (feat. Mvxxpayne)"))
+            })
+            .collect();
+        assert_eq!(songs, ["mamaflex-medali-ft-mvxxpayne-lyrics/"], "a remix only when the title says so");
+        // Cut from the page of that song: Georgian lines, a dash written as a plus, a quote as a number.
+        let page = "<h1>x</h1><div id=\"konten\"></div><p>{shviliflex}<br />\nმა, რატო ხარ ესეთი?<br />\n\
+            ეს ახალი ერაა baby</p>\n<p>[pre+chorus]<br />\nშენ ხარ 808 მე სულ დაგყვები შენი kick+ი<br />\n\
+            don&#8217;t stop</p>\n<div id=\"konten\"></div><p>not the song</p>";
+        assert_eq!(
+            biz_words(page).unwrap(),
+            "მა, რატო ხარ ესეთი?\nეს ახალი ერაა baby\n\nშენ ხარ 808 მე სულ დაგყვები შენი kick-ი\ndon\u{2019}t stop"
+        );
+    }
+
+    /// Asks the two sites for real: `cargo test -p sugar-net --lib -- --ignored asks_azlyrics_biz_and_lyrics_lol`.
+    #[test]
+    #[ignore = "asks the sites"]
+    fn asks_azlyrics_biz_and_lyrics_lol() {
+        for (a, t) in [
+            ("Dua Lipa", "Levitating"),
+            ("SNIK", "1987"),
+            ("mamaflex", "Medali (feat. Mvxxpayne)"),
+            ("Azo", "Napirebs"),
+            // The ten songs of the owner's log that got no words.
+            ("Dezy Dero", "KAPOTE"),
+            ("Dezy Dero", "Trykimia"),
+            ("Dj Nek", "Amartolo Filaki (Afro House Cover Remix)"),
+            ("Salo_spirito", "მარტო შენია ეს ხელები, ლექსებნათევი"),
+            ("Saly Betli & Miki Mo", "შენ რომ ცხოვრობდე ზღვასთან"),
+            ("Saly Betli & Miki Mo", "შორს სადღაც შორს"),
+            ("Master", "Bavshvoba"),
+            ("Azo", "სადახარ?/Sadaxar?"),
+            ("Streetview2D", "Papaya Salat Male made !"),
+        ] {
+            let began = std::time::Instant::now();
+            let biz = azlyrics_biz(a, t).map(|w| w.map(|w| w.lines().count()));
+            let mid = began.elapsed().as_millis();
+            let lol = lyrics_lol(a, t).map(|w| w.map(|w| w.lines().count()));
+            println!(
+                "{a} - {t}: azlyrics.biz {biz:?} {mid} ms, lyrics.lol {lol:?} {} ms",
+                began.elapsed().as_millis() - mid
+            );
+        }
+    }
+
+    #[test]
+    fn reads_a_lyrics_lol_song_of_the_artist() {
+        let found = "<a href=\"/artist/1-Snikers/lyrics/2-1987\">a</a><a href=\"/artist/130443-Snik/lyrics/7570829-1987\">b</a>";
+        assert_eq!(lol_song(found, "SNIK", "1987"), Some("130443-Snik/lyrics/7570829-1987"));
+        assert_eq!(lol_song(found, "SNIK", "Online"), None);
+        let page = "<div class=\"lBody\" data-song=\"7570829\"><div class=\"lPart\" lang=\"el\"><span class=\"sec\">\
+            [Verse 1]</span><br> <span class=\"ln\" id=\"L1\">Σου &#039;πα «θα ανεβούμε μαζί»</span><br> \
+            <span class=\"ln\" id=\"L2\">Θα πέσεις μόνος</span></div><div class=\"lPart\"><span class=\"ln\" id=\"L3\">\
+            Ποτέ δεν ήσουν</span></div></article><span class=\"ln\">not the song</span>";
+        assert_eq!(lol_words(page).unwrap(), "Σου 'πα «θα ανεβούμε μαζί»\nΘα πέσεις μόνος\n\nΠοτέ δεν ήσουν");
+    }
 
     #[test]
     fn reads_a_tone_song_of_the_right_artist() {
