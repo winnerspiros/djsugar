@@ -134,11 +134,17 @@ pub(crate) fn watch(link: Arc<LinkSession>, reg: std::sync::Weak<ControlRegistry
             link.enable(want);
         }
         peers.set(if want { link.num_peers() as f64 } else { 0.0 });
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(link_watch_after(want));
     });
     if let Err(e) = spawned {
         crate::note(&format!("could not start Link: {e}"));
     }
+}
+
+/// How long the Link watcher sleeps: peers come and go only while Link is on; off, it only waits for the switch,
+/// which may take half a second to answer.
+fn link_watch_after(on: bool) -> Duration {
+    Duration::from_millis(if on { 100 } else { 500 })
 }
 
 /// How far `deck_beat` is ahead of `link_beat` within a beat: -0.5..0.5.
@@ -153,6 +159,13 @@ pub(crate) fn phase_error(deck_beat: f64, link_beat: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn link_off_wakes_twice_a_second_not_ten() {
+        let per_second = |on| 1000 / super::link_watch_after(on).as_millis();
+        assert_eq!(per_second(true), 10, "on: peers counted as before");
+        assert_eq!(per_second(false), 2, "off: was 10");
+    }
+
     use super::*;
 
     #[test]
