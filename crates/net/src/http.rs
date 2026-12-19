@@ -23,6 +23,11 @@ pub fn agent() -> &'static ureq::Agent {
             // A phone connects in well under a second; a server that takes longer is down or blocked.
             .timeout_connect(Some(Duration::from_secs(3)))
             .http_status_as_error(false)
+            // A download asks one host on up to eight threads and a search asks many hosts at once: kept
+            // connections save a TLS handshake each, which costs a phone hundreds of ms.
+            .max_idle_connections(32)
+            .max_idle_connections_per_host(8)
+            .max_idle_age(Duration::from_secs(30))
             .build();
         ureq::Agent::new_with_config(config)
     })
@@ -605,5 +610,51 @@ mod digest {
         let got = super::sha256(&p).unwrap();
         let _ = std::fs::remove_file(&p);
         assert_eq!(got, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn side_by_side_asks_to_one_host_keep_their_connections() {
+        use std::io::{BufRead, Write};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::Relaxed},
+        };
+        use std::time::Duration;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let counted = accepts.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                counted.fetch_add(1, Relaxed);
+                std::thread::spawn(move || {
+                    let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+                    let mut conn = conn;
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if line == "\r\n" {
+                            // Held a moment so the asks of one round overlap.
+                            std::thread::sleep(Duration::from_millis(20));
+                            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        }
+                    }
+                });
+            }
+        });
+        let (rounds, side_by_side) = (5, 8);
+        for _ in 0..rounds {
+            std::thread::scope(|s| {
+                for _ in 0..side_by_side {
+                    s.spawn(|| super::read(super::agent().get(&format!("http://127.0.0.1:{port}/x")).call()).unwrap());
+                }
+            });
+        }
+        let opened = accepts.load(Relaxed);
+        println!("{} asks in rounds of {side_by_side} opened {opened} connections", rounds * side_by_side);
+        assert!(opened <= side_by_side + 2, "{opened} connections for {rounds} rounds of {side_by_side}");
     }
 }
