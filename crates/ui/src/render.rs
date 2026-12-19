@@ -385,7 +385,7 @@ impl<'w> Renderer<'w> {
             work: Work::default(),
             shrink: 1,
             about: format!(
-                "{:?} on {} ({} {}), {:?}, glass {} the screen",
+                "{:?} on {} ({} {}), {:?}, glass {} the screen, its pixels {format:?}",
                 info.backend,
                 info.name,
                 info.driver,
