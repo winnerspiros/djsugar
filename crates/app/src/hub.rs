@@ -2078,7 +2078,6 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
     crate::log::note(&format!("video for {}: looked for ahead of its song in {ms} ms: {found}", hit.id));
 }
 
-/// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
 /// The width and height of a JPEG or PNG from its header alone; others by their shorter side, taken as square.
 pub(crate) fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     let be = |at: usize, n: usize| b.get(at..at + n).map(|s| s.iter().fold(0u32, |v, &x| v << 8 | u32::from(x)));
