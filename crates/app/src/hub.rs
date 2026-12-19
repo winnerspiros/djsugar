@@ -574,6 +574,8 @@ pub struct Hub {
     pub suggesting: bool,
     /// Tracks lined up whose sound was got ahead, by ID.
     prepared: std::collections::HashSet<String>,
+    /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
+    bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
     /// What calls each download off, by its id.
     stops: Vec<(String, Arc<std::sync::atomic::AtomicBool>)>,
@@ -678,6 +680,7 @@ impl Hub {
             suggested_for: (String::new(), Service::YouTube),
             suggesting: false,
             prepared: std::collections::HashSet::new(),
+            bettered: std::collections::HashSet::new(),
             stops: Vec::new(),
             names: Vec::new(),
             scroll: 0.0,
@@ -1448,9 +1451,15 @@ impl Hub {
         let had: Vec<(Hit, PathBuf)> = (next.iter().take(AHEAD).filter(fresh))
             .filter_map(|h| Some((h.clone(), kept(&self.cache, &h.id)?)))
             .collect();
-        if todo.is_empty() && had.is_empty() {
+        // Those kept from before the best stream was taken are fetched again while they wait their turn.
+        let thinner: Vec<String> = (next.iter().take(AHEAD))
+            .filter(|h| !self.bettered.contains(&h.id) && kept(&self.cache, &h.id).is_some())
+            .map(|h| h.id.clone())
+            .collect();
+        if todo.is_empty() && had.is_empty() && thinner.is_empty() {
             return;
         }
+        self.bettered.extend(thinner.iter().cloned());
         self.prepared.extend(todo.iter().chain(had.iter().map(|h| &h.0)).map(|h| h.id.clone()));
         let (c, dir) = (self.clients.clone(), self.cache.clone());
         std::thread::spawn(move || {
@@ -1460,13 +1469,16 @@ impl Hub {
             let mut got = had;
             for h in todo {
                 let began = std::time::Instant::now();
-                match c.fetch(sv, &h, &dir, &|_, _| true) {
+                match sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true)) {
                     Ok(file) => {
                         crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis()));
                         got.push((h, file));
                     }
                     Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
                 }
+            }
+            for id in &thinner {
+                sugar_net::youtube::ahead(|| c.youtube.better(id, &dir));
             }
             for (h, file) in &got {
                 look_ahead(&c, &video, file, h);
@@ -1516,7 +1528,11 @@ impl Hub {
             };
             // The picture and what viewers marked are asked for while the audio comes, not after it.
             let youtube = sv == Service::YouTube;
-            let picture = {
+            // A song kept on the phone is handed on at once: its picture, kept beside it, is not asked again, and
+            // what viewers marked comes for the next time rather than holding up the sound.
+            let had = youtube.then(|| kept(&dir, &id)).flatten();
+            let had_art = had.as_ref().is_some_and(|f| f.with_extension("jpg").is_file());
+            let picture = (!had_art).then(|| {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
                 std::thread::spawn(move || {
@@ -1544,7 +1560,7 @@ impl Hub {
                     }
                     best
                 })
-            };
+            });
             let marked = (youtube && crate::skips::enabled()).then(|| {
                 let id = id.clone();
                 std::thread::spawn(move || sugar_net::sponsorblock::segments(&id))
@@ -1584,15 +1600,16 @@ impl Hub {
             if let Ok(path) = &r {
                 // The sound does not wait on the picture nor on what viewers marked: what is not there within a
                 // moment is kept once it comes, for the next time.
-                let until = std::time::Instant::now() + LATE;
-                while !(picture.is_finished() && marked.as_ref().is_none_or(std::thread::JoinHandle::is_finished))
+                let until = std::time::Instant::now() + if had.is_some() { std::time::Duration::ZERO } else { LATE };
+                let marks_in = || marked.as_ref().is_none_or(std::thread::JoinHandle::is_finished);
+                while !(picture.as_ref().is_none_or(std::thread::JoinHandle::is_finished) && marks_in())
                     && std::time::Instant::now() < until
                 {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 let (path, id) = (path.clone(), id.clone());
                 let keep = move || {
-                    if let Some(bytes) = picture.join().ok().flatten() {
+                    if let Some(bytes) = picture.and_then(|p| p.join().ok().flatten()) {
                         let to = path.with_extension("jpg");
                         if !to.is_file() {
                             let _ = std::fs::write(to, bytes);
