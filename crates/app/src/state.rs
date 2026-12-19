@@ -11003,6 +11003,92 @@ mod tests {
         assert!(most.0 <= still.0 + 8 && most.1 <= still.1 + 8, "{still:?} against {most:?}");
     }
 
+    /// The DJ view with a 60 s song at 128 BPM playing on deck A, 20 s in.
+    fn dj_playing() -> (super::State, sugar_ui::Painter) {
+        let (mut s, p) = dj_at(1920.0, 1080.0);
+        play_on(&mut s, 0, 0, 60);
+        s.decks[0].loaded.as_mut().unwrap().grid = Some(sugar_analysis::Grid { bpm: 128.0, first_beat: 0.0 });
+        s.telemetry.decks[0].position = 44_100.0 * 20.0;
+        (s, p)
+    }
+
+    /// What a painted frame costs: its quads, glyphs and hits.
+    fn cost(s: &mut super::State, p: &mut sugar_ui::Painter) -> [usize; 3] {
+        frame(s, p, 1920.0, 1080.0);
+        [p.quads().len(), p.glyphs().len(), s.hits.len()]
+    }
+
+    fn most(a: [usize; 3], b: [usize; 3]) -> [usize; 3] {
+        std::array::from_fn(|n| a[n].max(b[n]))
+    }
+
+    #[test]
+    fn a_frame_under_the_hand_costs_what_an_untouched_one_does() {
+        use super::*;
+        let (mut s, mut p) = dj_playing();
+        let mut still = [0; 3];
+        for k in 0..8 {
+            s.telemetry.decks[0].position += 44_100.0 / 60.0 * k as f64;
+            still = most(still, cost(&mut s, &mut p));
+        }
+        let (x, y) = spot(&s, Target::WaveDeck(0));
+        let mut dragged = [0; 3];
+        s.pointer_down(1, x, y);
+        for k in 1..=20 {
+            s.pointer_move(1, x - 7.0 * k as f32, y);
+            dragged = most(dragged, cost(&mut s, &mut p));
+        }
+        s.pointer_up(1, y);
+        let mut bent = [0; 3];
+        for _ in 0..5 {
+            s.wheel(x, y, -44.0);
+            bent = most(bent, cost(&mut s, &mut p));
+        }
+        let mut zooming = [0; 3];
+        s.wheel_mods = Mods { ctrl: true, ..Default::default() };
+        for _ in 0..4 {
+            s.wheel(x, y, 44.0);
+            zooming = most(zooming, cost(&mut s, &mut p));
+        }
+        s.wheel_mods = Mods::default();
+        let zoomed = cost(&mut s, &mut p);
+        println!("untouched {still:?} drag {dragged:?} bend {bent:?} zooming in {zooming:?} still there {zoomed:?}");
+        // A little: a beat line and its bar number can come into view at either edge as the song moves.
+        let little = |a: [usize; 3], b: [usize; 3]| a[0] <= b[0] + 4 && a[1] <= b[1] + 4 && a[2] == b[2];
+        assert!(little(dragged, still), "a drag {dragged:?} against {still:?}");
+        assert!(little(bent, still), "a bend {bent:?} against {still:?}");
+        assert!(little(zooming, most(still, zoomed)), "a zoom {zooming:?} against {still:?} and {zoomed:?}");
+    }
+
+    #[test]
+    fn four_waveforms_at_their_least_draw_a_column_a_pixel_inside_their_bands() {
+        use super::*;
+        let (mut s, mut p) = dj_playing();
+        s.settings.set(crate::settings::Opt::FourDecks, 1);
+        for d in 1..4 {
+            play_on(&mut s, d, 0, 60);
+            s.telemetry.decks[d].position = 44_100.0 * 20.0;
+        }
+        let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
+        cost(&mut s, &mut p);
+        let total = s.pane_rooms[shape].total;
+        s.splits[shape] = Some([4.0 * 34.0 / total, 0.3, 1.0 - 0.3 - 4.0 * 34.0 / total]);
+        cost(&mut s, &mut p);
+        cost(&mut s, &mut p);
+        let bands: Vec<Rect> =
+            (0..4).map(|d| s.hits.iter().find(|h| h.target == Target::WaveDeck(d)).expect("all four").rect).collect();
+        let stacks: Vec<_> = p.quads().iter().filter(|q| q.radial == -6.0).collect();
+        println!("bands {:?}, {} columns", bands.iter().map(|b| b.h).collect::<Vec<_>>(), stacks.len());
+        let width: f32 = bands.iter().map(|b| b.w).sum();
+        assert!(stacks.len() as f32 <= width, "no column drawn twice or off its band");
+        for q in &stacks {
+            let [x, y, w, h] = q.rect;
+            let fits = |b: &Rect| x >= b.x && x + w <= b.x + b.w + 0.5 && y >= b.y - 0.5 && y + h <= b.y + b.h + 0.5;
+            assert!(bands.iter().any(fits), "a column {:?} spills out of its band", q.rect);
+        }
+        assert!(bands.iter().all(|b| b.h >= 30.0), "each band keeps its height: {bands:?}");
+    }
+
     /// Draws the DJ view at a few splits on the software GPU, as PPM pictures in `shots/` for a person to look at.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]
