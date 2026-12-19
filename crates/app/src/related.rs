@@ -363,7 +363,9 @@ mod line_tests {
 }
 
 /// How long after the last press of next the song it ended on is fetched: presses closer than this are one run.
-pub const PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+/// A thumb pressing as fast as it can, as on the phone, lands about 300 to 400 ms apart: at 150 ms each press
+/// was a fetch of its own, begun and stopped.
+pub const PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(450);
 
 /// A run of next presses not yet acted on: the song it ends on, for which deck, that deck's load before it, and
 /// how many presses since when.
@@ -427,10 +429,23 @@ mod press_tests {
             p.press(hit, 1, 7, ms(n * 50));
             assert!(p.due(ms(n * 50 + 49)).is_none(), "nothing fetched while the presses go on");
         }
-        let run = p.due(ms(19 * 50 + 150)).expect("due once they stop");
+        let gap = PRESS_GAP.as_millis() as u64;
+        let run = p.due(ms(19 * 50 + gap)).expect("due once they stop");
         assert_eq!((run.hit.id.as_str(), run.presses, run.was, run.deck), ("s19", 20, 7, 1));
         assert_eq!(run.last.duration_since(run.first), std::time::Duration::from_millis(950));
         assert!(!p.waiting() && p.due(ms(5000)).is_none(), "taken once");
+    }
+
+    #[test]
+    fn five_presses_a_thumb_makes_on_the_phone_are_one_run() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut p = Presses::default();
+        for n in 0..5u64 {
+            p.press(sugar_net::Hit { id: format!("s{n}"), ..Default::default() }, 1, 7, ms(n * 375));
+            assert!(p.due(ms(n * 375 + 374)).is_none(), "the next press comes before the gap ends");
+        }
+        assert_eq!(p.due(ms(4 * 375 + 450)).map(|r| r.presses), Some(5));
     }
 }
 
