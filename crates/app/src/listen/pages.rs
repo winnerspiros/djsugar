@@ -665,7 +665,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     // Pulled down past its top, the rows follow the finger and the gap shows the mark.
     let pulled = (-s.listen.scroll[SCROLL_LIBRARY].at).max(0.0);
     let first = (s.scroll / ROW).floor().max(0.0) as usize;
-    let what = super::what_of(s.shown.len(), &format!("{:?}", s.shelf));
+    let what = super::what_of(s.shown.len(), s.shelf);
     let clock = s.listen.springs.clock;
     s.genres_ready();
     for n in first..s.shown.len() {

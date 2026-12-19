@@ -1324,7 +1324,7 @@ pub(crate) fn arriving(s: &mut State, list: u32, what: u64, n: usize) -> f32 {
 }
 
 /// A cheap mark of what a list holds: its length and its first item, so new content slides in afresh.
-pub(crate) fn what_of(len: usize, first: &str) -> u64 {
+pub(crate) fn what_of(len: usize, first: impl std::hash::Hash) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (len, first).hash(&mut h);

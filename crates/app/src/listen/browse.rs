@@ -112,8 +112,7 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         let k = key(K_FOUND, u32::from(shelf.of) * 64 + n as u32);
         // Drawn out of line as it comes into sight; touched where it rests. The shelf is known by its first
         // song: known by each tile's own, every tile was new content each frame and never came into line.
-        let first = s.listen.online.songs(shelf.of).first().map_or(String::new(), |h| h.id.clone());
-        let what = super::what_of(count, &first);
+        let what = super::what_of(count, s.listen.online.songs(shelf.of).first().map_or("", |h| h.id.as_str()));
         let shown = Rect { x: cell.x + super::arriving(s, 200 + u32::from(shelf.of), what, n), ..cell };
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
         picture(p, s, &h.art, glass::scaled(Rect::new(shown.x, cell.y, side, side), size), 16.0, &h.title);
