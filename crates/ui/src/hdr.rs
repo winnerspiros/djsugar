@@ -44,6 +44,19 @@ impl Described {
         Self { wide: primaries.starts_with("bt2020"), transfer, peak: 0 }
     }
 
+    /// The colours and peak from FFprobe's `key=value` lines of a stream and its first frame: the content's
+    /// brightest pixel (max_content) first, else the mastering display's max_luminance (a fraction like 4000/1).
+    pub fn from_probe(text: &str) -> Self {
+        let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
+        let nits = |v: &str| {
+            let (n, d) = v.split_once('/').unwrap_or((v, "1"));
+            let n = n.trim().parse::<f64>().ok()? / d.trim().parse::<f64>().ok()?;
+            (n.is_finite() && n >= 1.0).then(|| n.min(f64::from(u16::MAX)) as u16)
+        };
+        let peak = nits(get("max_content")).or_else(|| nits(get("max_luminance"))).unwrap_or(0);
+        Self { peak, ..Self::from_names(get("color_primaries"), get("color_transfer")) }
+    }
+
     /// The peak to tone map to: the stream's own, or 1000 nits when it says none or one under 100 or over 10 000.
     pub fn peak_nits(self) -> f32 {
         if (100..=10_000).contains(&self.peak) { self.peak as f32 } else { 1000.0 }
@@ -100,6 +113,11 @@ pub fn hlg_to_scene(e: f32) -> f32 {
     if e <= 0.5 { e * e / 3.0 } else { (((e - c) / A).exp() + B) / 12.0 }
 }
 
+/// BT.2100's system gamma of HLG for a display of `peak` nits: 1.2 at 1000 nits.
+pub fn hlg_gamma(peak: f32) -> f32 {
+    1.2 + 0.42 * (peak.max(1.0) / 1000.0).log10()
+}
+
 /// Linear BT.2020 to linear BT.709 (BT.2087), the same white; colours outside BT.709 come out negative.
 pub fn bt2020_to_bt709(c: [f32; 3]) -> [f32; 3] {
     [
@@ -139,11 +157,11 @@ pub fn to_sdr(d: Described, rgb: [f32; 3], peak: f32) -> [f32; 3] {
     let light = match d.transfer {
         Transfer::Sdr => return rgb,
         Transfer::Pq => rgb.map(|e| pq_to_nits(e) / SDR_WHITE),
-        // HLG's scene light with the screen's own gamma of 1.2 at a 1000 nit peak, as BT.2100 says.
+        // HLG's scene light shown as BT.2100's OOTF says for a display whose peak is the tone map's.
         Transfer::Hlg => {
             let s = rgb.map(hlg_to_scene);
             let y = 0.2627 * s[0] + 0.678 * s[1] + 0.0593 * s[2];
-            let gain = y.max(1e-6).powf(0.2) * 1000.0 / SDR_WHITE;
+            let gain = y.max(1e-6).powf(hlg_gamma(peak) - 1.0) * peak / SDR_WHITE;
             s.map(|v| v * gain)
         }
     };
@@ -185,6 +203,39 @@ mod tests {
             assert!((a[k] - b[k]).abs() < 2e-3, "{a:?} {b:?}");
         }
         assert!(to_sdr(d(4000), [thousand; 3], 4000.0)[1] < a[1], "1000 nits is under white in a 4000 nit stream");
+    }
+
+    #[test]
+    fn ffprobe_s_side_data_tells_the_peak() {
+        let pq = "max_luminance=40000000/10000\nmax_content=1600\ncolor_transfer=smpte2084\ncolor_primaries=bt2020";
+        let d = Described::from_probe(pq);
+        assert_eq!((d.wide, d.transfer, d.peak), (true, Transfer::Pq, 1600), "the brightest pixel first");
+        let d = Described::from_probe("max_luminance=40000000/10000\nmax_content=0\ncolor_transfer=smpte2084");
+        assert_eq!(d.peak, 4000, "the mastering display's max when no brightest pixel is told");
+        assert_eq!(d.peak_nits(), 4000.0);
+        let d = Described::from_probe("color_transfer=smpte2084\nmax_luminance=1/0");
+        assert_eq!(d.peak_nits(), 1000.0, "1000 when absent or absurd");
+        assert_eq!(Described::from_probe("max_content=20").peak_nits(), 1000.0);
+        assert_eq!(Described::from_probe("max_content=90000").peak_nits(), 1000.0);
+        assert_eq!(Described::from_probe("color_transfer=bt709").transfer, Transfer::Sdr);
+    }
+
+    #[test]
+    fn hlg_is_shown_for_the_peak_the_tone_map_targets() {
+        // BT.2100: the display's light is Lw * Ys^gamma for a grey, gamma 1.2 at 1000 nits, 1.2 + 0.42 log10(Lw/1000)
+        // for another peak Lw. HLG's 75% grey is about 203 nits on a 1000 nit display.
+        let d = Described { wide: true, transfer: Transfer::Hlg, peak: 0 };
+        for peak in [600.0f32, 1000.0, 2000.0] {
+            let gamma = 1.2 + 0.42 * (peak / 1000.0).log10();
+            for code in [0.25f32, 0.5, 0.75, 0.9] {
+                let nits = peak * hlg_to_scene(code).powf(gamma);
+                let want = tone_map(nits / SDR_WHITE, peak / SDR_WHITE);
+                let got = to_sdr(d, [code; 3], peak)[1];
+                assert!(near(got, want, 2e-3), "code {code} at {peak} nits: {got}, {want} wanted");
+            }
+        }
+        let grey = hlg_to_scene(0.75).powf(1.2) * 1000.0;
+        assert!((grey - 203.0).abs() < 3.0, "HLG's 75% grey at {grey} nits on a 1000 nit display");
     }
 
     fn near(a: f32, b: f32, tol: f32) -> bool {

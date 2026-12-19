@@ -1701,6 +1701,62 @@ mod tests {
 
     const SDR_BEFORE: u64 = 0x1502_c3b7_6df7_51b9;
 
+    /// Flat 16 by 16 patches of 8-bit studio-range Y', Cb, Cr codes: greys, the primaries, skin and codes beyond
+    /// the legal range, so the clamps are checked too.
+    const SDR_PATCHES: [[u8; 3]; 8] = [
+        [16, 128, 128],
+        [235, 128, 128],
+        [126, 128, 128],
+        [63, 102, 240],
+        [173, 42, 26],
+        [32, 240, 118],
+        [150, 110, 160],
+        [250, 20, 250],
+    ];
+
+    /// An 8-bit SDR video's pixels on any GPU: each flat patch comes out as the shader's BT.709 studio-range maths
+    /// worked out here, within 1 of 255 in every channel.
+    #[test]
+    fn an_sdr_video_s_pixels_are_its_codes_through_bt709_on_every_system() {
+        let (w, h) = (16 * SDR_PATCHES.len() as u32, 16u32);
+        let code = |x: u32| SDR_PATCHES[(x / 16) as usize];
+        let frame = crate::VideoFrame {
+            width: w,
+            height: h,
+            luma: (0..w * h).map(|i| code(i % w)[0]).collect(),
+            luma_stride: w,
+            chroma: (0..w / 2 * h / 2).flat_map(|i| [code(i % (w / 2) * 2)[1], code(i % (w / 2) * 2)[2]]).collect(),
+            chroma_stride: w,
+            fresh: true,
+            ..Default::default()
+        };
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.videos[0] = Some(frame);
+        p.begin(1.0);
+        p.video(0, 0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_ffff);
+        r.render(&mut p, 0);
+        let px = pixels(&r);
+        for (n, [y, cb, cr]) in SDR_PATCHES.iter().enumerate() {
+            let y = (f32::from(*y) / 255.0 - 0.0627) * 1.164;
+            let (u, v) = (f32::from(*cb) / 255.0 - 0.5, f32::from(*cr) / 255.0 - 0.5);
+            let want = [y + 1.793 * v, y - 0.213 * u - 0.533 * v, y + 2.112 * u]
+                .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as i32);
+            // Every pixel of the patch but its edge, where a scaled picture may blend with its neighbour.
+            for yy in 2..14 {
+                for x in n as u32 * 16 + 2..n as u32 * 16 + 14 {
+                    let at = &px[((yy * w + x) * 4) as usize..][..3];
+                    let got = [at[2], at[1], at[0]].map(i32::from);
+                    assert!(
+                        got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1),
+                        "patch {n} at {x},{yy}: {got:?}, {want:?} wanted"
+                    );
+                }
+            }
+        }
+    }
+
     /// PQ's code (0 to 1) for light in nits, the inverse of `hdr::pq_to_nits`.
     fn pq_code(nits: f32) -> f32 {
         let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
