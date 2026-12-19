@@ -1080,8 +1080,12 @@ pub enum Key {
     End,
     /// F1 to F12.
     F(u8),
-    /// A typed character, after the layout and Shift.
+    /// A typed character; for deck keys the one a US layout has in that place, so any layout hits the same keys.
     Char(char),
+    /// The keyboard's media keys.
+    PlayPause,
+    NextTrack,
+    PrevTrack,
 }
 
 /// The modifier keys held with a key.
@@ -1116,56 +1120,102 @@ pub fn unshift(c: char) -> char {
 
 /// Permanent tempo steps, normal and small, as fractions of the speed.
 const RATE_STEP: [f64; 2] = [0.005, 0.0005];
-/// Held tempo changes, normal and small.
-const NUDGE: [f64; 2] = [0.04, 0.02];
+/// The settings page that lists the keys.
+const KEYS_PAGE: u8 = 3;
+/// A held tempo change, as a fraction of the speed.
+const NUDGE: f64 = 0.04;
 
-/// Default keyboard map, same keys as the DJ Sugar desktop mapping (en_US).
-pub fn keymap(c: char) -> Option<Target> {
-    const DECK: [[char; 15]; 2] = [
-        ['d', 'f', 'a', 's', '1', 't', 'z', 'x', 'c', 'v', '2', '3', '4', 'w', 'e'],
-        ['l', ';', 'j', 'k', '6', 'y', 'm', ',', '.', '/', '7', '8', '9', 'i', 'o'],
-    ];
-    let c = c.to_ascii_lowercase();
-    match c {
-        'q' => return Some(Target::LoopToggle(0)),
-        'u' => return Some(Target::LoopToggle(1)),
-        'g' => return Some(Target::XfadeStep(-1)),
-        'h' => return Some(Target::XfadeStep(1)),
-        _ => {}
-    }
-    let (d, n) = DECK.iter().enumerate().find_map(|(d, row)| row.iter().position(|&k| k == c).map(|n| (d, n)))?;
-    Some(match n {
-        0 => Target::Play(d),
-        1 => Target::Cue(d),
-        2 => Target::Jump(d, -1),
-        3 => Target::Jump(d, 1),
-        4 => Target::Sync(d),
-        5 => Target::Pfl(d),
-        6..=9 => Target::Pad(d, n - 6),
-        10 => Target::LoopIn(d),
-        11 => Target::LoopOut(d),
-        12 => Target::LoopToggle(d),
-        13 => Target::LoopSize(d, -1),
-        _ => Target::LoopSize(d, 1),
-    })
+/// What a movable key does; its deck is the left or right one until aimed at the deck shown there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAct {
+    Play(usize),
+    Cue(usize),
+    Sync(usize),
+    HotCue(usize, usize),
+    LoopIn(usize),
+    LoopOut(usize),
+    LoopToggle(usize),
+    LoopSize(usize, i8),
+    Jump(usize, i8),
+    Bend(usize, i8),
+    Censor(usize),
+    Pfl(usize),
+    Kill(usize),
+    Fader(i8),
 }
 
-/// A keyboard action for the left or right deck, aimed at the deck shown on that side.
-fn on_fore(t: Target, fore: [usize; 2]) -> Target {
-    let at = |d: usize| fore[d.min(1)];
-    match t {
-        Target::Play(d) => Target::Play(at(d)),
-        Target::Cue(d) => Target::Cue(at(d)),
-        Target::Jump(d, n) => Target::Jump(at(d), n),
-        Target::Sync(d) => Target::Sync(at(d)),
-        Target::Pfl(d) => Target::Pfl(at(d)),
-        Target::Pad(d, n) => Target::Pad(at(d), n),
-        Target::LoopIn(d) => Target::LoopIn(at(d)),
-        Target::LoopOut(d) => Target::LoopOut(at(d)),
-        Target::LoopToggle(d) => Target::LoopToggle(at(d)),
-        Target::LoopSize(d, n) => Target::LoopSize(at(d), n),
-        other => other,
+impl KeyAct {
+    /// Aimed at the deck shown on its side, A or C on the left and B or D on the right.
+    fn on_fore(self, fore: [usize; 2]) -> Self {
+        let at = |d: usize| fore[d.min(1)];
+        match self {
+            Self::Play(d) => Self::Play(at(d)),
+            Self::Cue(d) => Self::Cue(at(d)),
+            Self::Sync(d) => Self::Sync(at(d)),
+            Self::HotCue(d, n) => Self::HotCue(at(d), n),
+            Self::LoopIn(d) => Self::LoopIn(at(d)),
+            Self::LoopOut(d) => Self::LoopOut(at(d)),
+            Self::LoopToggle(d) => Self::LoopToggle(at(d)),
+            Self::LoopSize(d, n) => Self::LoopSize(at(d), n),
+            Self::Jump(d, n) => Self::Jump(at(d), n),
+            Self::Bend(d, n) => Self::Bend(at(d), n),
+            Self::Censor(d) => Self::Censor(at(d)),
+            Self::Pfl(d) => Self::Pfl(at(d)),
+            Self::Kill(d) => Self::Kill(at(d)),
+            Self::Fader(n) => Self::Fader(n),
+        }
     }
+}
+
+/// A key action that lasts while its key is down, ended when the key goes up or the window loses the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    Key,
+    Cue(usize),
+    Bend(usize),
+    /// Censor, with whether slip was on before it.
+    Censor(usize, bool),
+}
+
+/// The action saved under `action`, as the keyboard page and saved keys name them (see `settings::BINDS`).
+pub fn keymap(action: char) -> Option<KeyAct> {
+    const DECK: [[char; 13]; 2] = [
+        ['d', 'f', 'a', 's', '1', 't', 'z', 'x', 'c', 'v', '2', '3', '4'],
+        ['l', ';', 'j', 'k', '6', 'y', 'm', ',', '.', '/', '7', '8', '9'],
+    ];
+    use KeyAct as A;
+    // The earlier map had some actions twice; their names stay so a key the DJ set for one still works.
+    Some(match action {
+        'q' => A::LoopToggle(0),
+        'u' => A::LoopToggle(1),
+        'w' | 'e' => A::LoopSize(0, if action == 'w' { -1 } else { 1 }),
+        'i' | 'o' => A::LoopSize(1, if action == 'i' { -1 } else { 1 }),
+        'g' => A::Fader(-1),
+        'h' => A::Fader(1),
+        'V' => A::Fader(0),
+        'P' | 'Q' => A::Bend(0, if action == 'P' { -1 } else { 1 }),
+        'S' | 'T' => A::Bend(1, if action == 'S' { -1 } else { 1 }),
+        'R' => A::Censor(0),
+        'U' => A::Censor(1),
+        'b' => A::Kill(0),
+        'n' => A::Kill(1),
+        c => {
+            let (d, n) =
+                DECK.iter().enumerate().find_map(|(d, row)| row.iter().position(|&k| k == c).map(|n| (d, n)))?;
+            match n {
+                0 => A::Play(d),
+                1 => A::Cue(d),
+                2 => A::Jump(d, -1),
+                3 => A::Jump(d, 1),
+                4 => A::Sync(d),
+                5 => A::Pfl(d),
+                6..=9 => A::HotCue(d, n - 6),
+                10 => A::LoopIn(d),
+                11 => A::LoopOut(d),
+                _ => A::LoopToggle(d),
+            }
+        }
+    })
 }
 
 pub(crate) type Done = (Job, Option<Loaded>);
@@ -1527,6 +1577,8 @@ pub struct State {
     /// Keys moved from where they shipped, and the shipped key of the action now waiting for its new key.
     pub binds: Vec<(char, char)>,
     pub binding: Option<char>,
+    /// The keys down now, each with what ends when it goes up; a key down already does not act again.
+    pub held_keys: Vec<(char, Held)>,
     /// The list track waiting or playing on each deck; it stays on the list until it has played.
     pub mix_held: [Option<String>; 2],
     /// The tracks Auto pick chose or followed lately, not to be chosen again yet.
@@ -1830,6 +1882,7 @@ impl State {
             spread: false,
             binds: crate::store::load_keys(),
             binding: None,
+            held_keys: Vec::new(),
             mix_held: [None, None],
             mix_picked: Vec::new(),
             yielded: false,
@@ -3766,22 +3819,44 @@ impl State {
                 }
                 return;
             }
+            // A character typed in a field types, whatever deck key sits there.
+            if let (Key::Char(c), false) = (key, mods.ctrl) {
+                self.type_text(c.encode_utf8(&mut [0; 4]));
+                return;
+            }
         }
         self.key_press(key, mods);
         self.remember();
     }
 
-    /// A key let go: ends a held temporary tempo change.
+    /// A key let go: ends what it started, whatever modifier went up first.
     pub fn key_up(&mut self, key: Key) {
-        match key {
-            Key::F(n @ (3 | 4 | 7 | 8)) => self.send(Command::Nudge(self.fore()[usize::from(n > 4)], 0.0)),
-            Key::Char(c) => {
-                let k = crate::settings::resolve(&self.binds, unshift(c).to_ascii_lowercase());
-                if let Some(Target::Cue(d)) = k.and_then(keymap) {
-                    self.end_preview(self.fore()[d]);
-                }
+        let Key::Char(c) = key else { return };
+        let c = unshift(c).to_ascii_lowercase();
+        while let Some(i) = self.held_keys.iter().position(|h| h.0 == c) {
+            let (_, h) = self.held_keys.swap_remove(i);
+            self.let_go(h);
+        }
+    }
+
+    /// The window lost the keyboard: every key held ends as if let go.
+    pub fn keys_released(&mut self) {
+        for (_, h) in std::mem::take(&mut self.held_keys) {
+            self.let_go(h);
+        }
+    }
+
+    fn let_go(&mut self, h: Held) {
+        match h {
+            Held::Key => {}
+            Held::Cue(d) => self.end_preview(d),
+            Held::Bend(d) => self.send(Command::Nudge(d, 0.0)),
+            Held::Censor(d, slip) => {
+                self.decks[d].reverse = false;
+                self.send(Command::Reverse(d, false));
+                self.decks[d].slip = slip;
+                self.send(Command::Slip(d, slip));
             }
-            _ => {}
         }
     }
 
@@ -4008,6 +4083,9 @@ impl State {
                 let deck = self.browser.take().unwrap_or(self.focus);
                 self.load_pick(deck);
             }
+            Key::Left | Key::Right if self.view == View::Lib && !m.shift => {
+                self.listen_seek(if key == Key::Right { 5.0 } else { -5.0 });
+            }
             Key::Up => self.select_by(-1),
             Key::Down => self.select_by(1),
             Key::PageUp => self.select_by(-10),
@@ -4023,25 +4101,40 @@ impl State {
                 }
             }
             Key::Tab => self.next_view(if m.shift { -1 } else { 1 }),
-            Key::Space => {
-                let v = if self.view == View::Lib { View::Dj } else { View::Lib };
-                self.press(Target::View(v), 0.0, 0.0);
-            }
+            // In the player the space bar plays and pauses, as in every player; from the decks it goes there.
+            Key::Space if self.view == View::Lib => self.listen_toggle(),
+            Key::Space => self.press(Target::View(View::Lib), 0.0, 0.0),
+            Key::PlayPause if self.view == View::Lib => self.listen_toggle(),
+            Key::NextTrack if self.view == View::Lib => self.listen_next(),
+            Key::PrevTrack if self.view == View::Lib => self.listen_prev(false),
             Key::F(n) => self.function_key(n, m),
+            Key::Char(c) if unshift(c) == '/' && (m.shift || c == '?') => {
+                self.press(Target::Prefs(KEYS_PAGE), 0.0, 0.0)
+            }
+            Key::Char(c) if self.view == View::Lib && !m.alt && self.player_key(c) => {}
             Key::Char(c) => self.deck_key(c, m),
-            Key::Delete | Key::Left | Key::Right => {}
+            Key::Delete | Key::Left | Key::Right | Key::PlayPause | Key::NextTrack | Key::PrevTrack => {}
         }
     }
 
     /// Ctrl shortcuts, as the desktop menus name them.
     fn shortcut(&mut self, key: Key, m: Mods) {
         let Key::Char(c) = key else {
-            if key == Key::Tab {
-                self.next_view(if m.shift { -1 } else { 1 });
+            match key {
+                Key::Tab => self.next_view(if m.shift { -1 } else { 1 }),
+                Key::Left if self.view == View::Lib => self.listen_prev(false),
+                Key::Right if self.view == View::Lib => self.listen_next(),
+                _ => {}
             }
             return;
         };
         match unshift(c) {
+            n @ ('1'..='4' | '6' | '7' | '8' | '9') if m.shift && !m.alt => {
+                let n = n as usize - '1' as usize;
+                let d = self.fore()[usize::from(n > 4)];
+                self.decks[d].cues[n % 5] = None;
+                self.decks[d].cue_ends[n % 5] = None;
+            }
             'f' => {
                 self.press(Target::View(View::Lib), 0.0, 0.0);
                 self.search_focus = true;
@@ -4063,75 +4156,151 @@ impl State {
         }
     }
 
-    /// The deck keys, each with its Shift action.
+    /// The player's own keys, as the players people know have them; false for a key that is not one.
+    fn player_key(&mut self, c: char) -> bool {
+        match unshift(c) {
+            'k' => self.listen_toggle(),
+            'j' => self.listen_seek(-10.0),
+            'l' => self.listen_seek(10.0),
+            'c' => self.press(Target::ListenWords, 0.0, 0.0),
+            'f' => self.press(Target::ListenFilm, 0.0, 0.0),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Moves the song the player plays on by `secs`, back where negative.
+    fn listen_seek(&mut self, secs: f64) {
+        let Some(d) = self.listen_live() else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let at = (self.telemetry.decks[d].position + secs * f64::from(l.rate)).clamp(0.0, l.frames as f64);
+        self.send(Command::Seek(d, at));
+        self.telemetry.decks[d].position = at;
+    }
+
+    /// The movable keys, each with its Shift action; Alt reaches hot cues 5 to 8 and small tempo steps.
     fn deck_key(&mut self, c: char, m: Mods) {
         let shift = m.shift || unshift(c) != c;
-        let Some(k) = crate::settings::resolve(&self.binds, unshift(c).to_ascii_lowercase()) else { return };
-        if let 'b' | 'n' = k {
-            let d = self.fore()[usize::from(k == 'n')];
-            self.decks[d].kills[0] = !self.decks[d].kills[0];
-            self.send(Command::Kill(d, self.decks[d].kills));
+        let c = unshift(c).to_ascii_lowercase();
+        // A key held down repeats on some keyboards and systems: it acts once until let go.
+        if self.held_keys.iter().any(|h| h.0 == c) {
             return;
         }
-        let Some(t) = keymap(k).map(|t| on_fore(t, self.fore())) else { return };
-        if !shift {
-            self.pointer_target(t);
-            return;
-        }
-        match t {
-            Target::Play(d) => {
+        let Some(a) = crate::settings::resolve(&self.binds, c).and_then(keymap) else { return };
+        use KeyAct as A;
+        let held = match a.on_fore(self.fore()) {
+            A::Play(d) if shift => {
                 let at = self.telemetry.decks[d].position;
                 self.decks[d].cue = self.decks[d].snap(at);
+                Held::Key
             }
-            Target::Cue(d) => {
+            A::Cue(d) if shift => {
                 self.send(Command::Play(d, false));
                 self.send(Command::Seek(d, self.decks[d].cue));
+                Held::Key
             }
-            Target::Jump(d, dir) => self.beat_jump(d, f64::from(dir)),
-            Target::Pad(d, p) => {
-                self.decks[d].cues[p] = None;
-                self.decks[d].cue_ends[p] = None;
+            A::Cue(d) => {
+                self.pointer_target(Target::Cue(d));
+                Held::Cue(d)
             }
-            Target::LoopIn(d) | Target::LoopOut(d) => {
-                if let Some((a, b)) = self.decks[d].loop_range {
-                    self.send(Command::Seek(d, if matches!(t, Target::LoopIn(_)) { a } else { b }));
+            A::HotCue(d, p) => {
+                let p = p + 4 * usize::from(m.alt);
+                if shift {
+                    self.decks[d].cues[p] = None;
+                    self.decks[d].cue_ends[p] = None;
+                } else {
+                    self.focus = d;
+                    self.hotcue(d, p);
                 }
+                Held::Key
             }
-            Target::LoopToggle(d) if matches!(k, '4' | '9') => {
-                self.pointer_target(t);
-                self.send(Command::Play(d, false));
+            A::Jump(d, dir) if shift => {
+                self.beat_jump(d, f64::from(dir));
+                Held::Key
             }
-            Target::XfadeStep(by) if !self.crossfader_held() => {
+            A::LoopOut(d) if shift => {
+                self.auto_loop(d, 4);
+                Held::Key
+            }
+            A::Bend(d, dir) if shift || m.alt => {
+                self.tempo_step(d, f64::from(dir), m.alt);
+                Held::Key
+            }
+            A::Bend(d, dir) => {
+                self.send(Command::Nudge(d, f64::from(dir) * NUDGE));
+                Held::Bend(d)
+            }
+            A::Censor(d) if shift => {
+                self.pointer_target(Target::Reverse(d));
+                Held::Key
+            }
+            A::Censor(d) => {
+                let slip = self.decks[d].slip;
+                self.decks[d].slip = true;
+                self.send(Command::Slip(d, true));
+                self.decks[d].reverse = true;
+                self.send(Command::Reverse(d, true));
+                Held::Censor(d, slip)
+            }
+            A::Kill(d) => {
+                self.decks[d].kills[0] = !self.decks[d].kills[0];
+                self.send(Command::Kill(d, self.decks[d].kills));
+                Held::Key
+            }
+            A::Fader(0) => {
+                self.crossfader = 0.0;
+                let x = self.crossfader_out();
+                self.send(Command::Crossfader(x));
+                Held::Key
+            }
+            A::Fader(by) if shift && !self.crossfader_held() => {
                 self.crossfader = (self.crossfader + f32::from(by) * 0.02).clamp(-1.0, 1.0);
                 let x = self.crossfader_out();
                 self.send(Command::Crossfader(x));
+                Held::Key
             }
-            t => self.pointer_target(t),
+            a => {
+                self.pointer_target(match a {
+                    A::Play(d) => Target::Play(d),
+                    A::Sync(d) => Target::Sync(d),
+                    A::LoopIn(d) if shift => Target::LoopSize(d, -1),
+                    A::LoopIn(d) => Target::LoopIn(d),
+                    A::LoopOut(d) => Target::LoopOut(d),
+                    A::LoopToggle(d) if shift => Target::LoopSize(d, 1),
+                    A::LoopToggle(d) => Target::LoopToggle(d),
+                    A::LoopSize(d, by) => Target::LoopSize(d, by),
+                    A::Jump(d, dir) => Target::Jump(d, dir),
+                    A::Pfl(d) => Target::Pfl(d),
+                    A::Fader(by) => Target::XfadeStep(by),
+                    _ => return,
+                });
+                Held::Key
+            }
+        };
+        self.held_keys.push((c, held));
+    }
+
+    /// F1 shows the keys; F4 and F9 bring deck C or D forward on their side; F5 and F10 lock the key of the left
+    /// and right deck, as the keys DJs know have it; Shift+F12 starts or stops the auto mix.
+    fn function_key(&mut self, n: u8, m: Mods) {
+        match n {
+            1 => self.press(Target::Prefs(KEYS_PAGE), 0.0, 0.0),
+            4 | 9 if self.four() => self.press(Target::Layer(usize::from(n == 9)), 0.0, 0.0),
+            5 | 10 => {
+                let d = self.fore()[usize::from(n == 10)];
+                self.press(Target::KeyLock(d), 0.0, 0.0);
+            }
+            12 if m.shift => self.press(Target::AutoDj, 0.0, 0.0),
+            _ => {}
         }
     }
 
-    /// F1 to F4 change deck 1's tempo, F5 to F8 deck 2's: down and up for good,
-    /// then down and up while held; Shift makes the steps small. Shift+F12
-    /// starts or stops the auto mix.
-    fn function_key(&mut self, n: u8, m: Mods) {
-        if n == 12 && m.shift {
-            self.press(Target::AutoDj, 0.0, 0.0);
-            return;
-        }
-        if !(1..=8).contains(&n) {
-            return;
-        }
-        let (d, i) = (self.fore()[usize::from(n > 4)], (n - 1) % 4);
-        let small = usize::from(m.shift);
-        let dir = if i % 2 == 0 { -1.0 } else { 1.0 };
-        if i < 2 {
-            let range = self.settings.rate_range();
-            let r = (f64::from(self.decks[d].rate) + dir * RATE_STEP[small] / range).clamp(-1.0, 1.0);
-            self.decks[d].rate = r as f32;
-            self.send(Command::Rate(d, r * range));
-        } else {
-            self.send(Command::Nudge(d, dir * NUDGE[small]));
-        }
+    /// A permanent tempo step on deck `d`, down or up by `dir`; `small` steps are a tenth as large.
+    fn tempo_step(&mut self, d: usize, dir: f64, small: bool) {
+        let range = self.settings.rate_range();
+        let r = (f64::from(self.decks[d].rate) + dir * RATE_STEP[usize::from(small)] / range).clamp(-1.0, 1.0);
+        self.decks[d].rate = r as f32;
+        self.send(Command::Rate(d, r * range));
     }
 
     /// A deck's filter knob and how much of its effects is heard.
@@ -5841,6 +6010,7 @@ impl State {
 
     /// Lets go of every finger and the mouse, as when the window loses focus.
     pub fn release_all(&mut self) {
+        self.keys_released();
         for d in &mut self.drags {
             d.moved = true;
         }
@@ -9651,6 +9821,107 @@ mod tests {
         s.jobs.0.send((Job::Scan(Some(found), false, OnDisk::new()), None)).unwrap();
         s.tick();
         (s, played)
+    }
+
+    /// Presses and lets go of a key, as the window hands them over.
+    fn tap(s: &mut super::State, c: char) {
+        s.key(super::Key::Char(c), super::Mods::default());
+        s.key_up(super::Key::Char(c));
+    }
+
+    #[test]
+    fn a_held_key_acts_once() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.key(Key::Char('x'), Mods::default());
+        s.key(Key::Char('x'), Mods::default());
+        assert!(s.decks[0].pfl, "deck A's headphones on X, turned on once while the key repeats");
+        s.key_up(Key::Char('x'));
+        tap(&mut s, 'x');
+        assert!(!s.decks[0].pfl);
+        tap(&mut s, 'm');
+        tap(&mut s, 'c');
+        tap(&mut s, ',');
+        assert!(s.decks[1].pfl && s.decks[0].kills[0] && s.decks[1].kills[0]);
+        s.key(Key::F(5), Mods::default());
+        s.key(Key::F(10), Mods::default());
+        assert!(s.decks[0].key_lock && s.decks[1].key_lock, "key lock on F5 and F10");
+    }
+
+    #[test]
+    fn typing_in_the_search_fires_no_deck_key() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.search_focus = true;
+        for c in "xmc,".chars() {
+            tap(&mut s, c);
+        }
+        assert!(!s.decks[0].pfl && !s.decks[1].pfl && !s.decks[0].kills[0] && !s.decks[1].kills[0]);
+        assert_eq!(s.query, "xmc,");
+    }
+
+    #[test]
+    fn a_held_censor_ends_on_key_up_lost_focus_and_shift_let_go_first() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.key(Key::Char('s'), Mods::default());
+        assert!(s.decks[0].reverse && s.decks[0].slip, "censor plays backwards in slip while S is held");
+        s.key_up(Key::Char('S'));
+        assert!(!s.decks[0].reverse && !s.decks[0].slip && s.held_keys.is_empty());
+        s.key(Key::Char('j'), Mods::default());
+        s.key(Key::Char('u'), Mods::default());
+        assert!(s.decks[1].reverse && s.held_keys.len() == 2);
+        s.release_all();
+        assert!(!s.decks[1].reverse && s.held_keys.is_empty(), "the window losing the keys ends them all");
+        s.key(Key::Char('s'), Mods { shift: true, ..Mods::default() });
+        s.key_up(Key::Char('s'));
+        assert!(s.decks[0].reverse, "Shift+S turns reverse on and leaves it");
+    }
+
+    #[test]
+    fn a_key_the_dj_set_before_still_wins() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        // Saved under the earlier map: deck A's headphones moved to Q, which now ships as sync.
+        s.binds = vec![('t', 'q')];
+        tap(&mut s, 'q');
+        assert!(s.decks[0].pfl);
+        tap(&mut s, 'x');
+        assert!(s.decks[0].pfl, "X, the headphones' new key, is not theirs while the DJ's own key holds them");
+    }
+
+    #[test]
+    fn the_player_keys_act_on_the_player_and_not_a_deck() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        tap(&mut s, 'c');
+        assert!(s.listen_words && !s.decks[0].kills[0], "C shows the lyrics in the player");
+        tap(&mut s, 'x');
+        assert!(s.decks[0].pfl, "the deck keys the player does not use still work there");
+    }
+
+    #[test]
+    fn the_keyboard_page_lists_every_key() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.key(Key::Char('/'), Mods { shift: true, ..Mods::default() });
+        assert_eq!(s.prefs, Some(usize::from(KEYS_PAGE)), "? opens the keys");
+        s.key(Key::Escape, Mods::default());
+        assert_eq!(s.prefs, None);
+        s.key(Key::F(1), Mods::default());
+        assert_eq!(s.prefs, Some(usize::from(KEYS_PAGE)), "and so does F1");
+        let rows = crate::settings::page(usize::from(KEYS_PAGE), &[], 0, "", (&[], 0));
+        let binds = rows.iter().filter(|r| matches!(r, crate::settings::Row::Bind(..))).count();
+        let fixed = rows.iter().filter(|r| matches!(r, crate::settings::Row::Info(..))).count();
+        let movable: usize = crate::settings::BINDS.iter().map(|g| g.1.len()).sum();
+        let listed: usize = crate::settings::SHORTCUTS.iter().map(|g| g.1.len()).sum();
+        assert_eq!((binds, fixed), (movable, listed));
+        for g in crate::settings::BINDS {
+            for k in g.1 {
+                assert!(keymap(k.0).is_some(), "{k:?} does something");
+            }
+        }
     }
 
     #[test]
