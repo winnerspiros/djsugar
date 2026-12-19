@@ -500,7 +500,7 @@ impl<'w> Renderer<'w> {
         };
         let polled = std::time::Instant::now();
         if let Some(t) = &mut self.timing {
-            t.begin(&self.device);
+            t.begin();
         }
         spent.drawn[4] = polled.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());

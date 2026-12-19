@@ -11672,6 +11672,41 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "prints what the DJ view's first frames make"]
+    fn what_the_first_frames_of_the_dj_view_make() {
+        use super::*;
+        let (w, h, scale) = (2316.0, 1080.0, 2.6);
+        let mut s = State::new(None, |_| None, None, 48_000);
+        play_on(&mut s, 0, 0, 200);
+        play_on(&mut s, 1, 1, 200);
+        s.view = View::Lib;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+        let frame = |s: &mut State, p: &mut sugar_ui::Painter, r: &mut sugar_ui::Renderer<'_>| {
+            s.tick();
+            p.begin(scale);
+            crate::sugar::paint(p, s, w / scale, h / scale);
+            let ground = p.ground();
+            let spent = r.render(p, ground);
+            let made = r.notes().len();
+            let work = r.work();
+            let atlas = p.glyphs().len();
+            (spent.drawn_up.as_micros(), made, work.bytes, work.draws, work.bound, atlas)
+        };
+        for _ in 0..20 {
+            frame(&mut s, &mut p, &mut r);
+        }
+        s.view = View::Dj;
+        for n in 0..5 {
+            let (us, made, bytes, draws, bound, glyphs) = frame(&mut s, &mut p, &mut r);
+            println!(
+                "frame {n}: {us} us drawn up, {made} pipelines, {bytes} bytes sent, {draws} draws, {bound} bind groups, \
+                 {glyphs} glyphs laid"
+            );
+        }
+    }
+
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
     }

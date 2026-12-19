@@ -73,9 +73,10 @@ impl Timing {
         }
     }
 
-    /// Takes in the times that have come back, and makes ready to time a frame.
-    pub(crate) fn begin(&mut self, device: &wgpu::Device) {
-        let _ = device.poll(wgpu::PollType::Poll);
+    /// Takes in the times that have come back, and makes ready to time a frame. It never polls the device: a poll
+    /// waits for the device's lock, held for hundreds of ms by a pipeline being made or memory being freed, and
+    /// each submit already hands back what is ready.
+    pub(crate) fn begin(&mut self) {
         for b in &mut self.backs {
             if !b.ready.swap(false, Ordering::AcqRel) {
                 continue;
