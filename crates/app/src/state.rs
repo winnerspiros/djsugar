@@ -2820,7 +2820,7 @@ impl State {
         for (key, _) in &self.queue {
             if other == Some(key.as_str()) {
                 other = None;
-            } else if let Some(i) = self.entries.iter().position(|e| entry_key(e) == *key) {
+            } else if let Some(i) = self.entries.iter().position(|e| key_of(e) == *key) {
                 self.mix_held[deck] = Some(key.clone());
                 return Some(i);
             }
@@ -2902,8 +2902,7 @@ impl State {
     /// Puts Automix's list in an order. The first track and the ones on the decks stay where they are.
     fn mix_order(&mut self, order: u8) {
         let fact = |s: &Self, key: &str| {
-            let meta =
-                s.entries.iter().position(|e| entry_key(e) == key).and_then(|i| s.meta.get(i).copied().flatten());
+            let meta = s.entries.iter().position(|e| key_of(e) == key).and_then(|i| s.meta.get(i).copied().flatten());
             meta.map_or((0.0, None), |m| (m.bpm, m.key))
         };
         let free: Vec<usize> =
@@ -2919,7 +2918,7 @@ impl State {
         let mut places = crate::automix::arrange(order, fact(self, &first.0), &facts, &listed, seed);
         // The key and flow orders go by the songs' chemistry once every one is mapped.
         let traits = |s: &Self, key: &str| {
-            let e = s.entries.iter().find(|e| entry_key(e) == key)?;
+            let e = s.entries.iter().find(|e| key_of(e) == key)?;
             Some(crate::prepare::traits_of(e.path()?, &e.artist)?.0)
         };
         if let (4 | 5, Some(from)) = (order, traits(self, &first.0)) {
@@ -3642,8 +3641,7 @@ impl State {
         }
         match op {
             ListOp::Load(d) => {
-                let first =
-                    self.playlists[n].1.first().and_then(|k| self.entries.iter().position(|e| entry_key(e) == *k));
+                let first = self.playlists[n].1.first().and_then(|k| self.entries.iter().position(|e| key_of(e) == *k));
                 match first {
                     Some(i) => self.load_deck(d, i),
                     None => self.status = Some("That playlist is empty".into()),
@@ -3654,7 +3652,7 @@ impl State {
                 let (name, keys) = &self.playlists[n];
                 let tracks: Vec<_> = keys
                     .iter()
-                    .filter_map(|k| self.entries.iter().find(|e| entry_key(e) == *k))
+                    .filter_map(|k| self.entries.iter().find(|e| key_of(e) == *k))
                     .filter_map(|e| match &e.source {
                         Source::File(p) => Some((e.artist.as_ref(), e.title.as_ref(), p.as_ref())),
                         Source::Sample(_) => None,
@@ -3783,10 +3781,17 @@ impl State {
                 .collect(),
             Shelf::Playlist(p) => {
                 let keys = self.playlists.get(p).map(|(_, k)| k.as_slice()).unwrap_or_default();
-                keys.iter()
-                    .filter_map(|k| self.entries.iter().position(|e| entry_key(e) == *k))
-                    .map(|i| i as u32)
-                    .collect()
+                // One pass over the library, not one per song of the list: a long list in a big library took seconds.
+                let mut at: std::collections::HashMap<&str, u32> =
+                    keys.iter().map(|k| (k.as_str(), u32::MAX)).collect();
+                for (i, e) in self.entries.iter().enumerate() {
+                    if let Some(slot) = at.get_mut(&*key_of(e))
+                        && *slot == u32::MAX
+                    {
+                        *slot = i as u32;
+                    }
+                }
+                keys.iter().filter_map(|k| at.get(k.as_str()).copied().filter(|&i| i != u32::MAX)).collect()
             }
             Shelf::Folder(f) => {
                 let name = self.folders().get(f).map(|n| n.to_string()).unwrap_or_default();
@@ -4596,7 +4601,7 @@ impl State {
     /// Where deck `deck`'s track is in the library, if it is there.
     fn deck_entry(&self, deck: usize) -> Option<usize> {
         let key = entry_key(&self.decks.get(deck)?.loaded.as_ref()?.entry);
-        self.entries.iter().position(|e| entry_key(e) == key)
+        self.entries.iter().position(|e| key_of(e) == key)
     }
 
     /// Loads the track `by` rows from deck `deck`'s own in the list shown (the first, with none of it there).
@@ -6454,7 +6459,7 @@ impl State {
                 }
             }
             Target::SideLoad(n, d) => {
-                let at = self.sidelist.get(n).and_then(|(k, _)| self.entries.iter().position(|e| entry_key(e) == *k));
+                let at = self.sidelist.get(n).and_then(|(k, _)| self.entries.iter().position(|e| key_of(e) == *k));
                 match at {
                     Some(i) => self.load_deck(d, i),
                     None => self.status = Some("That track is no longer in the collection".into()),
@@ -9233,7 +9238,7 @@ impl State {
 
     /// Where the library's song of key `key` is now.
     pub fn entry_by_key(&self, key: &str) -> Option<usize> {
-        self.entries.iter().position(|e| entry_key(e) == key)
+        self.entries.iter().position(|e| key_of(e) == key)
     }
 
     /// Plays a queued song on `deck`, lined up to come next, or now with no deck given.
@@ -10142,7 +10147,7 @@ impl State {
         if self.listen_played.last() == now.as_ref() && (here < 3.0 || always) {
             self.listen_played.pop();
             while let Some(k) = self.listen_played.pop() {
-                if let Some(i) = self.entries.iter().position(|e| entry_key(e) == k) {
+                if let Some(i) = self.entries.iter().position(|e| key_of(e) == k) {
                     return self.listen_play(i);
                 }
             }
@@ -11490,7 +11495,7 @@ mod tests {
         }
         s.mix_order(4);
         let order: Vec<_> =
-            s.queue.iter().map(|q| s.entries.iter().position(|e| entry_key(e) == q.0).unwrap() - base).collect();
+            s.queue.iter().map(|q| s.entries.iter().position(|e| key_of(e) == q.0).unwrap() - base).collect();
         // By key steps alone the same key comes next whatever its energy; by chemistry the fifth at the same
         // energy does.
         assert_eq!(order[..2], [0, 2]);
