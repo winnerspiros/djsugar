@@ -2134,7 +2134,7 @@ impl State {
     }
 
     pub fn tick(&mut self) {
-        let mut laps = Laps::new(self.start_ticks < START_TICKS && (crate::log::on() || cfg!(test)));
+        let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
         laps.lap("the editor");
@@ -9516,16 +9516,16 @@ mod tests {
             .collect()
     }
 
-    /// Ticks a state that has just been sent the tracks shown from the last look, as launch does, `n` times a
-    /// frame apart; gives each tick's stages.
-    fn first_ticks(
+    /// A state just sent the tracks shown from the last look, as launch does.
+    fn launched(
         shown: Vec<super::library::Entry>,
         nets: Vec<(String, Vec<String>)>,
         sort: super::library::Column,
-        n: usize,
-    ) -> Vec<Vec<(&'static str, std::time::Duration)>> {
+        engine: bool,
+    ) -> super::State {
         use super::*;
-        let mut s = State::new(None, |_| None, None, 48_000);
+        let control = engine.then(|| Control::start(|_| None));
+        let mut s = State::new(control, |_| None, None, 48_000);
         s.start_ticks = 0;
         s.sort = (sort, true);
         // The look asks the disk for the streamed tracks' files before it sends its list.
@@ -9538,6 +9538,18 @@ mod tests {
             (String::new(), keys.iter().skip(1).step_by(2).cloned().collect()),
         ];
         s.jobs.0.send((Job::Scan(Some(shown), false, checked), None)).unwrap();
+        s
+    }
+
+    /// Ticks a state that has just been sent the tracks shown from the last look, as launch does, `n` times a
+    /// frame apart; gives each tick's stages.
+    fn first_ticks(
+        shown: Vec<super::library::Entry>,
+        nets: Vec<(String, Vec<String>)>,
+        sort: super::library::Column,
+        n: usize,
+    ) -> Vec<Vec<(&'static str, std::time::Duration)>> {
+        let mut s = launched(shown, nets, sort, false);
         (0..n)
             .map(|_| {
                 s.tick();
@@ -9545,6 +9557,114 @@ mod tests {
                 TOOK.with(|t| t.borrow().clone())
             })
             .collect()
+    }
+
+    /// A song of `secs` on deck `d`, the library's track `i`, playing.
+    fn play_on(s: &mut super::State, d: usize, i: usize, secs: usize) {
+        use super::*;
+        let frames: Box<[[f32; 2]]> = (0..secs * 44_100).map(|n| [((n % 100) as f32 / 100.0 - 0.5) * 0.5; 2]).collect();
+        let t = Track::new(44_100, frames);
+        s.decks[d].loaded = Some(Loaded {
+            entry: s.entries[i].clone(),
+            frames: t.frames.len(),
+            rate: t.rate,
+            level: None,
+            sounding: (0, t.frames.len()),
+            sound: None,
+            overview: peaks(&t, OVERVIEW, 0),
+            detail: bands(&t, DETAIL_FRAMES),
+            grid: None,
+            key: None,
+            lyrics: crate::lyrics::Lyrics { lines: Vec::new() },
+            art: None,
+            big: None,
+            skips: Vec::new(),
+            phrases: Vec::new(),
+        });
+        s.telemetry.decks[d].playing = true;
+    }
+
+    /// Each stage's average time over ticks 50 to 350 of `s`, the deck playing on as frames go by.
+    fn steady(s: &mut super::State) -> Vec<(&'static str, f64)> {
+        let mut sums: Vec<(&'static str, f64)> = Vec::new();
+        for n in 0..350 {
+            s.telemetry.decks[0].position = 44_100.0 * (20.0 + f64::from(n) / 60.0);
+            s.tick();
+            if n < 50 {
+                continue;
+            }
+            for (k, (stage, took)) in super::TOOK.with(|t| t.borrow().clone()).into_iter().enumerate() {
+                if sums.len() <= k {
+                    sums.push((stage, 0.0));
+                }
+                sums[k].1 += took.as_secs_f64() * 1e3 / 300.0;
+            }
+        }
+        sums
+    }
+
+    #[test]
+    #[ignore = "a measure, run by hand: cargo test --profile ci -- --ignored --nocapture steady_ticks"]
+    fn steady_ticks_with_a_library_of_715() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("djs-steady-{}", std::process::id()));
+        let shown = shown_library(&dir, 715);
+        let states = ["the library idle", "a song in the player", "a song in the player, the automix on its list"];
+        for (what, engine) in states.iter().flat_map(|w| [(*w, false), (*w, true)]) {
+            let mut s = launched(shown.clone(), Vec::new(), library::Column::Title, engine);
+            s.tick();
+            s.view = View::Lib;
+            if what != "the library idle" {
+                let first = SAMPLES.len();
+                play_on(&mut s, 0, first + 3, 240);
+            }
+            if what.contains("automix") {
+                s.queue = s.entries[SAMPLES.len() + 10..SAMPLES.len() + 40]
+                    .iter()
+                    .map(|e| (entry_key(e), vec![e.title.to_string(), e.artist.to_string()]))
+                    .collect();
+                s.auto = Some(Auto::new(true));
+            }
+            let stages = steady(&mut s);
+            let all: f64 = stages.iter().map(|s| s.1).sum();
+            eprintln!("{what}{}: a tick {:.4} ms", if engine { ", with the engine" } else { "" }, all);
+            for (stage, ms) in stages {
+                eprintln!("    {stage}: {ms:.4} ms");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A state whose look has just listed `n` tracks, two of them played before and every genre known.
+    fn looked(n: usize) -> (super::State, [String; 2]) {
+        use super::*;
+        let found: Vec<Entry> = (0..n)
+            .map(|i| library::file(format!("/nowhere/song{i}.mp3").into(), &format!("Song {i}"), "Singer", "Music"))
+            .collect();
+        let played = [entry_key(&found[5]), entry_key(&found[2])];
+        let mut s = State::new(None, |_| None, None, 48_000);
+        for key in &played {
+            let (at, key) = (crate::plays::now(), key.clone());
+            s.plays.add(crate::plays::Play { at, decks: false, key, title: String::new(), artist: String::new() });
+        }
+        s.genres = vec![("house".into(), found.iter().map(entry_key).collect())];
+        s.jobs.0.send((Job::Scan(Some(found), false, OnDisk::new()), None)).unwrap();
+        s.tick();
+        (s, played)
+    }
+
+    #[test]
+    fn a_look_lists_the_history_with_its_tracks() {
+        use super::*;
+        let (s, played) = looked(20);
+        let listed: Vec<String> = s.history.iter().map(|&i| entry_key(&s.entries[i as usize])).collect();
+        assert_eq!(listed, [played[1].clone(), played[0].clone()], "the last played first, in the same tick");
+    }
+
+    #[test]
+    fn genres_all_known_leave_later_songs_to_be_asked_for() {
+        let (s, _) = looked(20);
+        assert!(!s.genres_asking, "nothing was asked, so nothing is awaited");
     }
 
     #[test]
