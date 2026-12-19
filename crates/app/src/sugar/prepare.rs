@@ -2097,11 +2097,22 @@ mod tests {
             s.prepare_press(Prep::Offer(0));
         }
         frame(&mut s, &mut p, size.0, size.1);
-        frame(&mut s, &mut p, size.0, size.1);
+        // The count of mapped songs is one for the whole process, and the tests beside this one map songs: a
+        // frame is at rest only when that count stood still around it.
+        let mut rested = false;
+        for _ in 0..200 {
+            let before = map::progress();
+            frame(&mut s, &mut p, size.0, size.1);
+            let rev = s.prepare.worked_rev;
+            frame(&mut s, &mut p, size.0, size.1);
+            if map::progress() == before && s.prepare.pool_tries == 0 {
+                assert_eq!(s.prepare.worked_rev, rev, "nothing is worked out again for a frame at rest");
+                rested = true;
+                break;
+            }
+        }
+        assert!(rested, "the count of mapped songs never stood still for two frames");
         let sets = (p.quads().len(), p.glyphs().len(), s.hits.len());
-        let rev = s.prepare.worked_rev;
-        frame(&mut s, &mut p, size.0, size.1);
-        assert_eq!(s.prepare.worked_rev, rev, "nothing is worked out again for a frame at rest");
         s.prepare_press(Prep::Section(SONGS));
         frame(&mut s, &mut p, size.0, size.1);
         let songs = (p.quads().len(), p.glyphs().len(), s.hits.len());

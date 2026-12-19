@@ -9070,14 +9070,25 @@ mod tests {
     fn the_first_block_after_warm_up_neither_allocates_nor_faults() {
         // The phone's first callback took 45 ms for its first touch of the engine's memory; warmed up, it is as
         // cheap as the later ones.
-        let (_, mut engine, _input) = setup();
-        engine.warm_up(MIX_CHANNELS);
-        let mut buf = vec![0.0f32; 480 * MIX_CHANNELS];
-        buf.iter_mut().for_each(|x| *x = std::hint::black_box(0.0));
-        let before = crate::output::thread_faults();
-        crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, MIX_CHANNELS));
-        let after = crate::output::thread_faults();
-        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0), "page faults in the first block");
+        //
+        // The system may take a page from a busy machine at any moment and hand it back as a fault that is none
+        // of the engine's doing (a shared build runner counted one in two runs of three). Memory the warm-up
+        // missed faults every time, so the first block must be clean for one fresh engine of five.
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let (_, mut engine, _input) = setup();
+            engine.warm_up(MIX_CHANNELS);
+            let mut buf = vec![0.0f32; 480 * MIX_CHANNELS];
+            buf.iter_mut().for_each(|x| *x = std::hint::black_box(0.0));
+            let before = crate::output::thread_faults();
+            crate::rt_guard::assert_no_alloc(|| engine.process(&mut buf, MIX_CHANNELS));
+            let after = crate::output::thread_faults();
+            seen.push((after.0 - before.0, after.1 - before.1));
+            if seen.last() == Some(&(0, 0)) {
+                return;
+            }
+        }
+        panic!("page faults in the first block of every warmed engine: {seen:?}");
     }
 
     #[test]

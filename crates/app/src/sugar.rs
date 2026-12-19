@@ -1056,6 +1056,37 @@ fn side_cues(p: &mut Painter, s: &mut State, r: Rect) {
 /// The brand mark: a glazed donut with sprinkles, then DJ in grey and SUGAR in pink.
 /// Returns the right edge.
 pub(crate) fn logo(p: &mut Painter, x: f32, cy: f32) -> f32 {
+    let named = mark(p, x, cy);
+    let st = Style { colour: rgb(0xb0b0b0), ..LOGO };
+    let w = p.text(named, cy + st.px * 0.36, st, "DJ ");
+    let w2 = p.text(named + w, cy + st.px * 0.36, Style { colour: ACCENT, ..LOGO }, "SUGAR");
+    named + w + w2
+}
+
+/// How wide each view's tab is in `room`, and how much smaller than usual the names are written (1 when not).
+/// Each tab is as wide as its name and an even share of the room left, never narrower than a finger needs; only
+/// when the names do not fit even close together are they written smaller.
+fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
+    const TOUCH: f32 = 24.0;
+    const AIR: f32 = 6.0;
+    let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(TOUCH));
+    let all = |w: [f32; N]| w.iter().sum::<f32>();
+    let small = [1.0, 0.92, 0.84, 0.76].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.76);
+    // More air widens every tab not held at the least width: halve towards the air that fills the room.
+    let (mut low, mut high) = (AIR, room.max(AIR));
+    for _ in 0..24 {
+        let mid = (low + high) * 0.5;
+        if all(fit(small, mid)) <= room {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    (fit(small, low), small)
+}
+
+/// The app's mark alone; where its name would begin is returned.
+fn mark(p: &mut Painter, x: f32, cy: f32) -> f32 {
     let rad = 11.0;
     let cx = x + rad;
     p.disc(cx, cy, rad, rgb(0xd5944a), rgb(0xb3722d));
@@ -1068,11 +1099,7 @@ pub(crate) fn logo(p: &mut Painter, x: f32, cy: f32) -> f32 {
     }
     p.disc(cx, cy, rad * 0.3, rgb(0x2c2e34), rgb(0x1b1c20));
     p.disc(cx, cy, rad * 0.1, rgb(0xcfd4dc), rgb(0x0e1117));
-    let st = Style { colour: rgb(0xb0b0b0), ..LOGO };
-    let tx = cx + rad + 8.0;
-    let w = p.text(tx, cy + st.px * 0.36, st, "DJ ");
-    let w2 = p.text(tx + w, cy + st.px * 0.36, Style { colour: ACCENT, ..LOGO }, "SUGAR");
-    tx + w + w2
+    cx + rad + 8.0
 }
 
 fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
@@ -1088,7 +1115,9 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(mb.x + mb.w * 0.25, mb.y + mb.h * 0.5 - 6.0 + i as f32 * 5.5, mb.w * 0.5, 1.6, 0.8, TEXT);
     }
     hit(s, mb, Target::AppMenu);
-    let mut x = logo(p, mb.x + mb.w + 6.0, r.y + TOOLBAR * 0.5) + 12.0;
+    // A phone held upright has no room for the name beside seven views: the mark alone says whose app it is.
+    let (lx, cy) = (mb.x + mb.w + 6.0, r.y + TOOLBAR * 0.5);
+    let mut x = if r.w < 480.0 { mark(p, lx, cy) } else { logo(p, lx, cy) + 12.0 };
     let views = [
         ("DJ", View::Dj),
         ("WAVE", View::Wave),
@@ -1098,24 +1127,23 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         ("CTL", View::Ctl),
         ("PREP", View::Prepare),
     ];
+    // All the bar on a narrow window (also where a view shows the bar's first row alone), a fixed share else.
     let room = if two {
         r.w - x - 6.0
     } else if r.w < 760.0 {
-        44.0 * views.len() as f32
+        (44.0 * views.len() as f32).min(r.w - x - 6.0)
     } else {
         58.0 * views.len() as f32
     };
-    // Each view is as wide as its name and an even share of what room is left, so a long name never runs
-    // into its neighbours on a narrow screen.
-    let names: f32 = views.iter().map(|(label, _)| p.text_width(TAB, label)).sum();
-    let share = ((room - names) / views.len() as f32).max(8.0);
-    let strip = names + share * views.len() as f32;
+    let (widths, small) = tab_widths(views.map(|(label, _)| p.text_width(TAB, label)), room);
+    let strip: f32 = widths.iter().sum();
+    let tab = Style { px: TAB.px * small, ..TAB };
     // The views as a segmented control: the open one raised, with an accent underline.
     p.outlined(x, r.y + 4.0, strip, TOOLBAR - 8.0, 9.0, theme::WELL, 1.0, theme::BORDER);
     let mut bx = x;
-    for (label, v) in views {
-        let b = Rect::new(bx, r.y + 4.0, p.text_width(TAB, label) + share, TOOLBAR - 8.0);
-        bx += b.w;
+    for ((label, v), tw) in views.into_iter().zip(widths) {
+        let b = Rect::new(bx, r.y + 4.0, tw, TOOLBAR - 8.0);
+        bx += tw;
         if s.view == v {
             p.glow(b.x + 2.0, b.y + 3.0, b.w - 4.0, b.h - 4.0, 7.0, 4.0, fade(rgb(0x000000), 0x90));
             p.outlined(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, 7.0, theme::RAISED, 1.0, theme::BORDER);
@@ -1123,7 +1151,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         } else if s.pressed(Target::View(v)) {
             p.rect(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, 7.0, theme::PRESSED);
         }
-        let ink = Style { colour: if s.view == v { TEXT } else { theme::DIM }, ..TAB };
+        let ink = Style { colour: if s.view == v { TEXT } else { theme::DIM }, ..tab };
         p.text(b.x + (b.w - p.text_width(ink, label)) * 0.5, b.y + b.h * 0.5 + 4.0, ink, label);
         hit(s, b, Target::View(v));
     }
@@ -4086,22 +4114,45 @@ mod notice_tests {
 
     #[test]
     fn every_views_name_fits_its_tab_on_the_upright_phone() {
-        let (w, h) = (1080.0 / 2.6, 2316.0 / 2.6);
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Prepare;
-        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-        p.begin(2.6);
-        paint(&mut p, &mut s, w, h);
-        let views = [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare];
-        let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP"];
-        let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
-        for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
-            assert!(p.text_width(TAB, name) + 6.0 <= t.w, "{name} fits its tab of {} points", t.w);
-            assert!(t.w >= 24.0 && t.x + t.w <= w, "{name} is big enough to touch and on the screen");
-            if let Some(next) = tabs.get(n + 1) {
-                assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
+        // The owner's phone, a narrower one and the smallest window the app opens at.
+        for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (360.0, 760.0), (320.0, 640.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Prepare;
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            p.begin(2.6);
+            paint(&mut p, &mut s, w, h);
+            let views = [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare];
+            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP"];
+            let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
+            for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
+                // On the narrowest window the names are written smaller instead, and still stand in their tabs.
+                let small = if w < 340.0 { 0.76 } else { 1.0 };
+                assert!(p.text_width(TAB, name) * small + 4.0 <= t.w, "{w}: {name} fits its tab of {} points", t.w);
+                assert!(
+                    t.w >= 24.0 && t.x + t.w <= w,
+                    "{w}: {name} is big enough to touch and on the screen, at {t:?}"
+                );
+                if let Some(next) = tabs.get(n + 1) {
+                    assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
+                }
             }
         }
+    }
+
+    #[test]
+    fn tabs_share_the_room_and_none_is_too_narrow_to_touch() {
+        let (wide, small) = tab_widths([14.0, 34.0, 52.0], 220.0);
+        assert_eq!(small, 1.0);
+        assert!((wide.iter().sum::<f32>() - 220.0).abs() < 0.01, "they fill the room: {wide:?}");
+        assert!((wide[1] - wide[0] - 20.0).abs() < 0.01, "each has its name and the same air: {wide:?}");
+        // Tight: the short name keeps a finger's width, the others give the room up, the names stay whole.
+        let (tight, small) = tab_widths([14.0, 34.0, 52.0], 124.0);
+        assert_eq!((tight[0], small), (24.0, 1.0));
+        assert!(tight.iter().sum::<f32>() <= 124.01 && tight[2] >= 58.0, "{tight:?}");
+        // Too tight for the names as they are: they are written smaller, and still nothing leaves the room.
+        let (least, small) = tab_widths([14.0, 34.0, 52.0], 112.0);
+        assert!(small < 1.0 && least.iter().sum::<f32>() <= 112.01, "{least:?} at {small}");
+        assert!(least.iter().all(|&w| w >= 24.0));
     }
 
     /// A download under way and a toast over the library at the owner's lying phone and a desktop, for the eye.
