@@ -308,6 +308,15 @@ impl Default for Online {
         let (tx, rx) = channel();
         let (wanted, wants) = channel::<String>();
         let wants = Arc::new(Mutex::new(wants));
+        if let Some(dir) = kept_as("").and_then(|f| f.parent().map(Path::to_path_buf)) {
+            let trim = move || {
+                let gone = trim_kept(&dir, KEPT_BYTES);
+                if gone > 0 {
+                    crate::log::note(&format!("{gone} kept pictures of online rows were let go, the oldest first."));
+                }
+            };
+            let _ = std::thread::Builder::new().name("pictures trim".into()).spawn(trim);
+        }
         for _ in 0..HANDS {
             let (wants, tx) = (wants.clone(), tx.clone());
             let fetch = move || {
@@ -829,6 +838,34 @@ fn kept_or_fetched(
     Some(cover)
 }
 
+/// How many bytes of online rows' pictures are kept on disk: some thousands of rows.
+const KEPT_BYTES: u64 = 64 << 20;
+
+/// Deletes the pictures in `dir` fetched longest ago until the rest take at most `limit` bytes; how many.
+fn trim_kept(dir: &Path, limit: u64) -> usize {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    let mut gone = 0;
+    for (_, len, path) in files {
+        if total <= limit {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+            gone += 1;
+        }
+    }
+    gone
+}
+
 /// Where a row's picture is kept once fetched, named by its address, so it is fetched once for good.
 fn kept_as(url: &str) -> Option<PathBuf> {
     // A test keeps nothing: the engine's cache folder is the real one when the app's tests run.
@@ -860,6 +897,24 @@ mod tests {
         let kept = std::fs::read(&f).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(kept, b"cut sh", "an answer that makes no picture is not kept");
+    }
+
+    #[test]
+    fn the_kept_pictures_are_held_to_a_bound_the_oldest_going_first() {
+        let dir = std::env::temp_dir().join(format!("djsugar-online-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_len(100).unwrap();
+            f.set_modified(old + std::time::Duration::from_secs(n as u64)).unwrap();
+        }
+        let gone = trim_kept(&dir, 250);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        left.sort();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((gone, left), (1, vec!["b".to_owned(), "c".to_owned()]));
     }
 
     #[test]
