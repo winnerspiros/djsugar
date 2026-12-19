@@ -1609,12 +1609,13 @@ fn scroll_bar(p: &mut Painter, area: Rect, scroll: f32, content: f32) {
 
 fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, rgb(0x101012));
+    hit(s, r, Target::WaveDeck(d));
     let deck = &s.decks[d];
     let pos = s.telemetry.decks[d].position;
     let mid = r.y + r.h * 0.5;
     let speed = 1.0 + deck.rate * s.settings.rate_range() as f32;
-    let step = speed * 2f32.powi(-i32::from(s.wave_zoom));
-    let per_px = DETAIL_FRAMES as f64 * 0.5 * f64::from(step);
+    let per_px = s.wave_per_px(d);
+    let step = (per_px / (DETAIL_FRAMES as f64 * 0.5)) as f32;
     let left = pos - per_px * f64::from(r.w) * 0.5;
     if let Some(l) = &deck.loaded {
         if let Some((a, b)) = deck.loop_range {

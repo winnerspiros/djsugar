@@ -79,6 +79,22 @@ const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
 const JOG_STILL: f64 = 0.04;
+/// How long after the last wheel step a wheel stays with what it began on, so it never drifts onto a deck.
+const WHEEL_LATCH: f64 = 0.35;
+/// How much a wheel notch on a playing deck's waveform pulls its tempo, as a hand on a platter's rim does.
+const WHEEL_BEND: f64 = 0.04;
+/// How long a wheel's pull lasts after its last notch.
+const WHEEL_BEND_HOLD: f64 = 0.15;
+/// The waveform zoom a wheel notch with Ctrl makes, in doublings.
+const WHEEL_ZOOM: f32 = 0.25;
+/// The closest and the farthest the waveforms zoom, in doublings from the default.
+const WAVE_ZOOM_ENDS: f32 = 3.0;
+/// A waveform let go faster than this, in pixels a second, carries on and settles.
+const FLICK: f64 = 600.0;
+/// How quickly a flicked waveform settles, in seconds.
+const COAST_TAU: f64 = 0.18;
+/// How many steps a wheel takes across the whole song's overview.
+const OVERVIEW_STEPS: f64 = 64.0;
 /// How long the tempo takes to glide back to the track's own.
 const GLIDE: std::time::Duration = std::time::Duration::from_millis(1200);
 /// Two presses of a knob or fader within this are a double tap.
@@ -296,6 +312,8 @@ pub enum Target {
     GridClose,
     /// Zooms the large waveforms in (1) or out (-1); 0 resets.
     WaveZoom(i8),
+    /// A deck's moving waveform, dragged to scratch it and scrolled to move or bend its song.
+    WaveDeck(usize),
     /// Makes the large waveforms taller (1) or shorter (-1); 0 resets.
     WaveHeight(i8),
     /// A streaming service in the library's rail: its page in the hub.
@@ -889,6 +907,18 @@ struct Jog {
     speed: f64,
 }
 
+/// A hand on a moving waveform: where it took hold, the song's place then, where it put the song since, and how
+/// fast it was going there, in frames a second.
+#[derive(Clone, Copy, Debug)]
+struct WaveGrab {
+    x: f32,
+    from: f64,
+    to: f64,
+    at: std::time::Instant,
+    vel: f64,
+    still: bool,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub entry: Entry,
@@ -1456,8 +1486,17 @@ pub struct State {
     /// The held tag whose menu is open.
     pub tag_menu: Option<usize>,
     pub name_buf: String,
-    /// The large waveforms' zoom, each step twice as close; 0 is the default.
-    pub wave_zoom: i8,
+    /// The large waveforms' zoom, in doublings closer; 0 is the default.
+    pub wave_zoom: f32,
+    /// The modifiers held as the last wheel step came, and whether it came in pixels from a trackpad.
+    pub wheel_mods: Mods,
+    pub wheel_pixels: bool,
+    /// Where the last wheel step went and when, so a wheel keeps to it.
+    wheel_last: Option<(f32, f32, std::time::Instant)>,
+    /// Each deck's waveform under a hand, its wheel's pull and since when, and its flick going on.
+    wave_grab: [Option<WaveGrab>; DECKS],
+    wave_bend: [Option<std::time::Instant>; DECKS],
+    wave_coast: [Option<WaveGrab>; DECKS],
     /// The large waveforms' height, each step a fifth taller; 0 is the default.
     pub wave_height: i8,
     /// The library's filter chips that are on, one bit per `FILTERS` entry.
@@ -1785,7 +1824,13 @@ impl State {
             lib_expanded: false,
             lib_hub: false,
             hub_pick: None,
-            wave_zoom: 0,
+            wave_zoom: 0.0,
+            wheel_mods: Mods::default(),
+            wheel_pixels: false,
+            wheel_last: None,
+            wave_grab: [None; DECKS],
+            wave_bend: [None; DECKS],
+            wave_coast: [None; DECKS],
             wave_height: 0,
             filters: 0,
             search_focus: false,
@@ -2453,6 +2498,7 @@ impl State {
         }
         laps.lap("controllers and the tour");
         self.jog_step();
+        self.wave_step();
         self.skip_step();
         self.listen_step();
         laps.lap("the player");
@@ -5109,7 +5155,7 @@ impl State {
         }
         for (i, by) in [1, -1].into_iter().enumerate() {
             if now.zoom[i] && !was.zoom[i] {
-                self.wave_zoom = (self.wave_zoom + by).clamp(-3, 3);
+                self.wave_zoom = (self.wave_zoom + by as f32).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS);
             }
         }
         // The controller's Beat FX pick goes into effect units 1 and 2, as on the fork: its 10 slots, in order.
@@ -6785,7 +6831,11 @@ impl State {
                 self.focus = d;
                 self.hotcue(d, n);
             }
-            Target::WaveZoom(z) => self.wave_zoom = if z == 0 { 0 } else { (self.wave_zoom + z).clamp(-3, 3) },
+            Target::WaveZoom(z) => {
+                let z = f32::from(z);
+                self.wave_zoom =
+                    if z == 0.0 { 0.0 } else { (self.wave_zoom + z).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS) };
+            }
             Target::WaveHeight(z) => self.wave_height = if z == 0 { 0 } else { (self.wave_height + z).clamp(-3, 3) },
             Target::Sampler(i) => self.sample(i, None),
             Target::Reverse(d) => {
@@ -6896,6 +6946,9 @@ impl State {
         }
         if matches!(d.target, Some(Target::FindList | Target::FindBox)) {
             self.search_focus = false;
+        }
+        if let Some(Target::WaveDeck(deck)) = d.target {
+            self.wave_let_go(deck);
         }
         // Held on the visualizer's button and slid onto one of its ways, it is chosen as the finger lifts.
         if d.target == Some(Target::ListenVis)
@@ -7131,7 +7184,17 @@ impl State {
             self.interop_scroll(-dy);
             return;
         }
-        if self.prefs.is_some() {
+        let now = std::time::Instant::now();
+        let (x, y) = match self.wheel_last {
+            Some((lx, ly, at)) if (now - at).as_secs_f64() < WHEEL_LATCH => (lx, ly),
+            _ => (x, y),
+        };
+        self.wheel_last = Some((x, y, now));
+        if self.prefs.is_none()
+            && let Some(t @ (Target::WaveDeck(_) | Target::Overview(_))) = self.hit(x, y)
+        {
+            self.wave_wheel(t, dy);
+        } else if self.prefs.is_some() {
             self.prefs_scroll_by(-dy);
         } else if self.find.seen() && self.find.list.hit(x, y) {
             self.find.scroll.nudge(-dy);
@@ -7150,6 +7213,107 @@ impl State {
         } else if self.lyrics_area.hit(x, y) {
             self.lyrics_pull -= dy;
             self.lyrics_touch = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Song frames a pixel of deck `d`'s moving waveform shows at the zoom now.
+    pub fn wave_per_px(&self, d: usize) -> f64 {
+        let speed = 1.0 + self.decks[d].rate * self.settings.rate_range() as f32;
+        DETAIL_FRAMES as f64 * 0.5 * f64::from(speed * 2f32.powf(-self.wave_zoom))
+    }
+
+    /// A wheel on a waveform: with Ctrl it zooms; on a playing deck it pulls the tempo for a moment, as a hand on
+    /// a platter's rim; on a stopped one, or with Shift, it moves the song. Down or left goes on in the song.
+    fn wave_wheel(&mut self, t: Target, dy: f32) {
+        let (Target::WaveDeck(d) | Target::Overview(d)) = t else { return };
+        let notches = f64::from(dy) / 44.0;
+        if self.wheel_mods.ctrl {
+            let by = dy / 44.0 * WHEEL_ZOOM;
+            self.wave_zoom = (self.wave_zoom + by).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS);
+            return;
+        }
+        let Some(rate) = self.decks[d].loaded.as_ref().map(|l| f64::from(l.rate.max(1))) else { return };
+        let len = self.decks[d].length();
+        if matches!(t, Target::WaveDeck(_)) && self.telemetry.decks[d].playing && !self.wheel_mods.shift {
+            self.send(Command::Nudge(d, (-notches * WHEEL_BEND).clamp(-2.0 * WHEEL_BEND, 2.0 * WHEEL_BEND)));
+            self.wave_bend[d] = Some(std::time::Instant::now());
+            return;
+        }
+        let by = match t {
+            Target::Overview(_) => -notches * len / OVERVIEW_STEPS,
+            _ if self.wheel_pixels => -f64::from(dy) * self.wave_per_px(d),
+            _ => -notches * self.decks[d].beat().map_or(rate * 0.5, |(_, b)| b),
+        };
+        let pos = (self.telemetry.decks[d].position + by).clamp(0.0, len);
+        self.send(Command::Seek(d, pos));
+        self.telemetry.decks[d].position = pos;
+    }
+
+    /// A hand dragging a moving waveform keeps the song's place under it, the sound following as a scratch.
+    fn wave_drag(&mut self, d: usize, x: f32) {
+        let Some(rate) = self.decks[d].loaded.as_ref().map(|l| f64::from(l.rate.max(1))) else { return };
+        let now = std::time::Instant::now();
+        let start = self.drags.iter().find(|g| g.target == Some(Target::WaveDeck(d))).map_or(x, |g| g.start.0);
+        if self.wave_grab[d].is_none() {
+            let from = self.wave_coast[d].take().map_or(self.telemetry.decks[d].position, |c| c.to);
+            self.wave_grab[d] = Some(WaveGrab { x: start, from, to: from, at: now, vel: 0.0, still: false });
+        }
+        let per_px = self.wave_per_px(d);
+        let len = self.decks[d].length();
+        let Some(g) = &mut self.wave_grab[d] else { return };
+        let to = (g.from - f64::from(x - g.x) * per_px).clamp(0.0, len);
+        let dt = (now - g.at).as_secs_f64().clamp(0.002, 0.05);
+        g.vel = g.vel * 0.5 + (to - g.to) / dt * 0.5;
+        (g.to, g.at, g.still) = (to, now, false);
+        let speed = g.vel / rate;
+        self.send(Command::Scratch(d, Some(speed)));
+        self.telemetry.decks[d].position = to;
+    }
+
+    /// The hand off a waveform: a flick carries on and settles, else the song goes on from where it was put.
+    fn wave_let_go(&mut self, d: usize) {
+        let Some(g) = self.wave_grab[d].take() else { return };
+        let fresh = g.at.elapsed().as_secs_f64() < JOG_STILL * 2.0;
+        if fresh && g.vel.abs() / self.wave_per_px(d) > FLICK {
+            self.wave_coast[d] = Some(WaveGrab { at: std::time::Instant::now(), ..g });
+        } else {
+            self.send(Command::Seek(d, g.to));
+            self.send(Command::Scratch(d, None));
+        }
+    }
+
+    /// Each frame: a still hand holds the song still, a flick slows to a stop, a wheel's pull ends.
+    fn wave_step(&mut self) {
+        let now = std::time::Instant::now();
+        for d in 0..DECKS {
+            if self.wave_bend[d].is_some_and(|at| (now - at).as_secs_f64() > WHEEL_BEND_HOLD) {
+                self.wave_bend[d] = None;
+                self.send(Command::Nudge(d, 0.0));
+            }
+            if let Some(g) = &mut self.wave_grab[d]
+                && !g.still
+                && (now - g.at).as_secs_f64() > JOG_STILL
+            {
+                (g.still, g.vel) = (true, 0.0);
+                self.send(Command::Scratch(d, Some(0.0)));
+            }
+            let Some(mut c) = self.wave_coast[d] else { continue };
+            let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+            let dt = (now - c.at).as_secs_f64().min(0.1);
+            let fall = (-dt / COAST_TAU).exp();
+            let len = self.decks[d].length();
+            // The distance a speed falling away exponentially covers over the time, exactly.
+            c.to = (c.to + c.vel * COAST_TAU * (1.0 - fall)).clamp(0.0, len);
+            (c.vel, c.at) = (c.vel * fall, now);
+            self.telemetry.decks[d].position = c.to;
+            if c.vel.abs() / self.wave_per_px(d) < 30.0 || c.to <= 0.0 || c.to >= len {
+                self.wave_coast[d] = None;
+                self.send(Command::Seek(d, c.to));
+                self.send(Command::Scratch(d, None));
+            } else {
+                self.wave_coast[d] = Some(c);
+                self.send(Command::Scratch(d, Some(c.vel / rate)));
+            }
         }
     }
 
@@ -7349,6 +7513,7 @@ impl State {
                     self.send(Command::Eq(d, eq));
                 }
             }
+            Target::WaveDeck(d) => self.wave_drag(d, x),
             Target::Overview(d) => {
                 let len = self.decks[d].length();
                 let pos = f64::from(((x - r.x) / r.w).clamp(0.0, 1.0)) * len;
@@ -9582,6 +9747,125 @@ mod tests {
             phrases: Vec::new(),
         });
         s.telemetry.decks[d].playing = true;
+    }
+
+    /// A state with a 60 s song on deck 0 and its moving waveform across the screen under the library.
+    fn waving(playing: bool) -> super::State {
+        use super::*;
+        let (mut s, _) = looked(20);
+        play_on(&mut s, 0, 0, 60);
+        s.telemetry.decks[0].playing = playing;
+        s.telemetry.decks[0].position = 44_100.0 * 20.0;
+        s.library = Rect::new(0.0, 0.0, 800.0, 300.0);
+        s.hits.push(Hit { rect: Rect::new(0.0, 300.0, 800.0, 100.0), target: Target::WaveDeck(0) });
+        s.hits.push(Hit { rect: Rect::new(0.0, 400.0, 800.0, 20.0), target: Target::Overview(0) });
+        s
+    }
+
+    #[test]
+    fn a_wheel_on_a_stopped_waveform_moves_the_song() {
+        let mut s = waving(false);
+        s.wheel(400.0, 350.0, -44.0);
+        let at = s.telemetry.decks[0].position;
+        assert_eq!(at, 44_100.0 * 20.5, "a notch down goes half a second on with no grid");
+        s.wheel_pixels = true;
+        s.wheel(400.0, 350.0, 10.0);
+        let back = at - 10.0 * s.wave_per_px(0);
+        assert!((s.telemetry.decks[0].position - back).abs() < 1e-6, "a trackpad's pixels move the song by pixels");
+    }
+
+    #[test]
+    fn a_wheel_on_a_playing_waveform_bends_until_it_stops() {
+        let mut s = waving(true);
+        s.wheel(400.0, 350.0, -44.0);
+        assert_eq!(s.telemetry.decks[0].position, 44_100.0 * 20.0, "the music does not jump");
+        assert!(s.wave_bend[0].is_some(), "the tempo is pulled");
+        std::thread::sleep(std::time::Duration::from_secs_f64(super::WHEEL_BEND_HOLD + 0.05));
+        s.tick();
+        assert!(s.wave_bend[0].is_none(), "the pull ends by itself");
+    }
+
+    #[test]
+    fn shift_wheel_seeks_a_playing_deck_and_ctrl_wheel_zooms() {
+        let mut s = waving(true);
+        s.wheel_mods.shift = true;
+        s.wheel(400.0, 350.0, -44.0);
+        assert_eq!(s.telemetry.decks[0].position, 44_100.0 * 20.5);
+        s.wheel_mods = super::Mods { ctrl: true, ..Default::default() };
+        s.wheel(400.0, 350.0, 44.0);
+        assert_eq!(s.wave_zoom, super::WHEEL_ZOOM, "up zooms in");
+        assert_eq!(s.telemetry.decks[0].position, 44_100.0 * 20.5, "around the playhead, which stays");
+        for _ in 0..100 {
+            s.wheel(400.0, 350.0, -44.0);
+        }
+        assert_eq!(s.wave_zoom, -super::WAVE_ZOOM_ENDS, "within its ends");
+    }
+
+    #[test]
+    fn a_wheel_from_the_library_never_moves_a_deck() {
+        let mut s = waving(false);
+        s.wheel(400.0, 290.0, -44.0);
+        s.wheel(400.0, 350.0, -44.0);
+        assert_eq!(s.telemetry.decks[0].position, 44_100.0 * 20.0);
+        assert!(s.scroll > 0.0, "the library took both steps");
+    }
+
+    #[test]
+    fn the_overview_wheel_seeks_coarsely() {
+        let mut s = waving(true);
+        s.wheel(400.0, 410.0, -44.0);
+        assert_eq!(s.telemetry.decks[0].position, 44_100.0 * (20.0 + 60.0 / super::OVERVIEW_STEPS));
+    }
+
+    #[test]
+    fn a_drag_keeps_the_song_under_the_finger() {
+        let mut s = waving(true);
+        let per_px = s.wave_per_px(0);
+        s.pointer_down(1, 400.0, 350.0);
+        for x in [390.0, 370.0, 340.0, 300.0] {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.pointer_move(1, x, 350.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        s.tick();
+        s.pointer_up(1, 350.0);
+        let want = 44_100.0 * 20.0 + 100.0 * per_px;
+        assert!((s.telemetry.decks[0].position - want).abs() < 1e-6, "100 px left is 100 px on in the song");
+        assert!(s.wave_coast[0].is_none(), "a slow let go does not coast");
+    }
+
+    #[test]
+    fn a_flick_carries_on_and_settles() {
+        let mut s = waving(false);
+        s.pointer_down(1, 400.0, 350.0);
+        for x in [380.0, 340.0, 280.0] {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            s.pointer_move(1, x, 350.0);
+        }
+        s.pointer_up(1, 350.0);
+        let let_go = s.telemetry.decks[0].position;
+        assert!(s.wave_coast[0].is_some(), "a quick let go carries on");
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            s.tick();
+            if s.wave_coast[0].is_none() {
+                break;
+            }
+        }
+        assert!(s.wave_coast[0].is_none(), "and settles");
+        assert!(s.telemetry.decks[0].position > let_go, "further on than where it was let go");
+    }
+
+    #[test]
+    fn a_tap_on_a_waveform_moves_nothing_and_cues_stay_hit() {
+        use super::*;
+        let mut s = waving(true);
+        s.hits.push(Hit { rect: Rect::new(500.0, 300.0, 12.0, 11.0), target: Target::Cue(0) });
+        s.pointer_down(1, 400.0, 350.0);
+        s.pointer_up(1, 350.0);
+        assert_eq!(s.telemetry.decks[0].position, 44_100.0 * 20.0);
+        assert!(s.wave_grab[0].is_none());
+        assert_eq!(s.hit(505.0, 305.0), Some(Target::Cue(0)), "a mark drawn on top is hit before the wave");
     }
 
     /// Each stage's average time over ticks 50 to 350 of `s`, the deck playing on as frames go by.
