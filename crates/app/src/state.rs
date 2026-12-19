@@ -1505,7 +1505,7 @@ pub struct State {
     pub clear_ask: bool,
     /// Which plays the History page shows: all, the player's or the decks'.
     pub history_side: u8,
-    /// When the History page was last pulled down to look again.
+    /// When a page of the player was last pulled down to look again.
     pub refreshed: Option<std::time::Instant>,
     /// Tracks put aside for later: each its key, then its title and artist.
     pub sidelist: Vec<(String, Vec<String>)>,
@@ -6997,10 +6997,10 @@ impl State {
             self.press(Target::ListenTab(n), 0.0, 0.0);
         }
         if self.drags.is_empty()
-            && self.history_page()
-            && self.listen.scroll[crate::listen::SCROLL_HISTORY].at < -crate::listen::PULL_TO_REFRESH
+            && let Some(n) = self.listen_pullable()
+            && self.listen.scroll[n].pulled()
         {
-            self.refresh_history();
+            self.listen_refresh(n);
         }
         if self.drags.is_empty() {
             match self.listen.release() {
@@ -8816,12 +8816,28 @@ impl State {
         self.view == View::Lib && self.listen_tab == LISTEN_LISTS && self.listen_list && self.shelf == Shelf::History
     }
 
-    /// Reads the plays again, as another copy of the app may have added to them.
-    fn refresh_history(&mut self) {
+    /// The player's page shown that looks again when pulled down past its top: History or Home.
+    fn listen_pullable(&self) -> Option<usize> {
+        let home = self.view == View::Lib && self.listen_tab == LISTEN_HOME && !self.listen.open;
+        if self.history_page() {
+            Some(crate::listen::SCROLL_HISTORY)
+        } else {
+            (home && self.listen_list() == crate::listen::SCROLL_HOME).then_some(crate::listen::SCROLL_HOME)
+        }
+    }
+
+    /// Reads the plays again, as another copy of the app may have added to them; Home also asks again for the
+    /// songs picked for the listener.
+    fn listen_refresh(&mut self, page: usize) {
         self.plays.reload();
         self.history_from_plays();
-        let q = std::mem::take(&mut self.query);
-        self.search(q);
+        if page == crate::listen::SCROLL_HOME {
+            self.listen.look_again();
+        } else {
+            let q = std::mem::take(&mut self.query);
+            self.search(q);
+        }
+        crate::log::note(&format!("the player's {} page looks again", if page == 0 { "Home" } else { "History" }));
         self.refreshed = Some(std::time::Instant::now());
     }
 
@@ -10131,6 +10147,55 @@ mod tests {
     fn middle(s: &super::State, t: super::Target) -> (f32, f32) {
         let r = s.hits.iter().rev().find(|h| h.target == t).unwrap_or_else(|| panic!("no {t:?}")).rect;
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    /// Home on a phone, a finger pressed at `at` of its list and moved `by` down in steps, then let go; says
+    /// how far past its top the list was pulled before the finger lifted.
+    fn home_pulled(s: &mut super::State, p: &mut sugar_ui::Painter, from: f32, by: f32) -> f32 {
+        use super::*;
+        let list = Target::ListenScroll(crate::listen::SCROLL_HOME as u8);
+        let (x, mid) = middle(s, list);
+        // Somewhere on the list itself, not on a button over it.
+        let y = (0..40).map(|k| mid - 200.0 + k as f32 * 10.0).find(|&y| s.hit(x, y) == Some(list)).unwrap();
+        s.listen.scroll[crate::listen::SCROLL_HOME].at = from;
+        s.pointer_down(1, x, y);
+        for k in 1..=12 {
+            s.pointer_move(1, x, y + by * k as f32 / 12.0);
+            paint(s, p);
+        }
+        let at = s.listen.scroll[crate::listen::SCROLL_HOME].at;
+        s.pointer_up(1, y + by);
+        at
+    }
+
+    #[test]
+    fn home_pulled_down_at_its_top_looks_again_and_a_drag_from_lower_only_scrolls() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen_tab = LISTEN_HOME;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        for _ in 0..10 {
+            paint(&mut s, &mut p);
+        }
+        // From lower in the list, down as far: it scrolls, past the top even, but does not look again.
+        let at = home_pulled(&mut s, &mut p, 120.0, 900.0);
+        assert!(at < -crate::listen::PULL_TO_REFRESH, "pulled {at}");
+        assert!(s.refreshed.is_none(), "a drag from lower in the list only scrolls");
+        for _ in 0..90 {
+            paint(&mut s, &mut p);
+        }
+        // From the top, past the distance: one look again.
+        let at = home_pulled(&mut s, &mut p, 0.0, 400.0);
+        assert!(at < -crate::listen::PULL_TO_REFRESH, "pulled {at}");
+        assert!(s.refreshed.is_some(), "pulled past the top, Home looks again");
+        // A pull short of the distance does nothing.
+        s.refreshed = None;
+        for _ in 0..90 {
+            paint(&mut s, &mut p);
+        }
+        home_pulled(&mut s, &mut p, 0.0, 60.0);
+        assert!(s.refreshed.is_none(), "a short pull does not look again");
     }
 
     #[test]
