@@ -234,12 +234,15 @@ impl Shared {
 
     /// Frees tracks the engine is done with, and takes ejected tracks off the
     /// list the UI shows (unless a newer track has already replaced them).
-    fn collect(&self) {
-        Self::collect_locked(&mut self.input.lock().unwrap(), &self.loaded);
+    /// How many things came back.
+    fn collect(&self) -> usize {
+        Self::collect_locked(&mut self.input.lock().unwrap(), &self.loaded)
     }
 
-    fn collect_locked(input: &mut EngineInput, loaded: &LoadedTracks) {
+    fn collect_locked(input: &mut EngineInput, loaded: &LoadedTracks) -> usize {
+        let mut came = 0;
         for r in input.collect_garbage() {
+            came += 1;
             match r {
                 Returned::Ejected { deck, track } => {
                     let mut l = loaded.write().unwrap();
@@ -270,6 +273,7 @@ impl Shared {
                 Returned::Done(_) => {}
             }
         }
+        came
     }
 
     /// Puts `track` on its deck, unless a newer load for the deck has started.
@@ -464,11 +468,16 @@ pub(crate) fn load_stems(audio: &Audio, source: &StemSource, keep_going: impl Fn
 
 pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: LoadedTracks, alerts: crate::Alerts) {
     let shared = Arc::new(Shared { input: Mutex::new(input), loaded, generation: Default::default(), alerts });
+    let mut moved = std::time::Instant::now();
     loop {
-        shared.collect();
-        // Short enough that an ejected deck empties on screen promptly.
-        let req = match requests.recv_timeout(Duration::from_millis(50)) {
-            Ok(r) => r,
+        if shared.collect() > 0 {
+            moved = std::time::Instant::now();
+        }
+        let req = match requests.recv_timeout(collect_after(moved.elapsed())) {
+            Ok(r) => {
+                moved = std::time::Instant::now();
+                r
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -493,6 +502,17 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
         if let Err(e) = spawned {
             crate::note(&format!("could not start loading a track: {e}"));
         }
+    }
+}
+
+/// How long the loader waits before looking again for what the audio thread handed back, `quiet` after the last
+/// load or hand-back: often while things move, so an ejected deck empties on screen promptly, and seldom on a
+/// still screen, where nothing comes back and each look only wakes the phone.
+fn collect_after(quiet: Duration) -> Duration {
+    if quiet < Duration::from_secs(3) {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_millis(250)
     }
 }
 
@@ -936,6 +956,23 @@ mod tests {
             engine.process(&mut buf, 2);
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn an_idle_loader_wakes_four_times_a_second_not_twenty() {
+        // Wake-ups over a minute with nothing loaded or handed back, the clock stepped by each wait.
+        let wakes = |next: &dyn Fn(Duration) -> Duration| {
+            let (mut t, mut n) = (Duration::ZERO, 0u32);
+            while t < Duration::from_secs(60) {
+                t += next(t);
+                n += 1;
+            }
+            n
+        };
+        assert_eq!(wakes(&|_| Duration::from_millis(50)), 1200, "before: every 50 ms");
+        let idle = wakes(&collect_after);
+        assert_eq!(idle, 60 + 228, "after: 50 ms for three seconds, then 250 ms");
+        assert_eq!(collect_after(Duration::from_secs(1)), Duration::from_millis(50), "prompt while things move");
     }
 
     #[test]
