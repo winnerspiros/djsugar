@@ -1976,6 +1976,58 @@ mod tests {
     }
 
     #[test]
+    fn every_lists_last_row_scrolls_clear_of_the_playing_songs_strip() {
+        for (w, h, scale) in [(1080.0f32, 2316.0f32, 2.6f32), (2316.0, 1080.0, 2.6), (1920.0, 1080.0, 1.0)] {
+            let (w, h) = (w / scale, h / scale);
+            let mut library = player();
+            songs(&mut library, 200);
+            library.listen_tab = LISTEN_LIBRARY;
+            let mut all = other_lists();
+            all.push(("player library", library, SCROLL_LIBRARY));
+            // The Lists tab made up here holds no lists, so no rows to reach the foot.
+            for (name, mut s, n) in all.into_iter().filter(|l| l.0 != "the Lists tab") {
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                s.listen.springs.step = Some(1.0 / 30.0);
+                for _ in 0..60 {
+                    s.listen.scroll[n].at = s.listen.scroll[n].max;
+                    if n == SCROLL_LIBRARY {
+                        s.scroll = s.listen.scroll[n].max;
+                    }
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w, h);
+                }
+                // Upright the playing song is a strip over the tabs; wide it stands beside the pages, and the tabs
+                // are what covers the list's foot.
+                let covers = |t: &&crate::state::Hit| {
+                    t.target == Target::ListenOpen || matches!(t.target, Target::ListenTab(_)) && t.rect.y > h * 0.5
+                };
+                let strip = s.hits.iter().filter(covers).map(|t| t.rect).min_by(|a, b| a.y.total_cmp(&b.y));
+                let strip = strip.unwrap_or_else(|| panic!("{name} at {w}x{h}: nothing drawn at the foot"));
+                let area = s.listen.areas[n];
+                let last = s
+                    .hits
+                    .iter()
+                    .filter(|t| t.rect.h >= 30.0 && t.rect.h < 120.0 && t.rect.w > area.w * 0.4)
+                    .filter(|t| {
+                        matches!(t.target, Target::ListenPick(_) | Target::ListenSong(_) | Target::ListenOnline(..))
+                    })
+                    .filter(|t| t.rect.y < strip.y + strip.h)
+                    .map(|t| t.rect.y + t.rect.h)
+                    .fold(0.0f32, f32::max);
+                // The library's rows answer as one area, its foot the last row's.
+                let last = if n == SCROLL_LIBRARY { s.library.y + s.library.h } else { last };
+                assert!(last > 0.0, "{name} at {w}x{h}: no rows drawn");
+                assert!(
+                    last <= strip.y + 0.5,
+                    "{name} at {w}x{h} scale {scale}: the last row ends at {last}, under the strip at {}",
+                    strip.y
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_tap_on_the_first_or_last_pixel_of_a_row_picks_that_row_in_every_list() {
         for scale in [2.6f32, 2.36] {
             let (w, h) = (1080.0 / scale, 2316.0 / scale);
