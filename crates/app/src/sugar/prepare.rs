@@ -795,7 +795,10 @@ impl Prepare {
                 Key::Char('y') if m.ctrl => Mx::Redo,
                 Key::Char(' ') if open => Mx::Preview,
                 Key::Delete | Key::Backspace if open => Mx::Op(mixes::Op::Remove),
-                Key::Escape => Mx::Back,
+                Key::Escape => match self.mix.back() {
+                    Some(m) => m,
+                    None => return false,
+                },
                 Key::Tab if m.ctrl => {
                     self.press(s, Prep::Section((self.section + 1) % SECTIONS.len() as u8));
                     return true;

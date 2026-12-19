@@ -254,6 +254,8 @@ pub struct Mixer {
     menu: Option<(At, (f32, f32))>,
     /// A list row held, or right clicked: its menu, and where.
     row_menu: Option<(usize, (f32, f32))>,
+    /// The mix whose delete was pressed once: a second press deletes it, as undo is lost when the app closes.
+    sure: Option<usize>,
     /// The lines of points drawn last frame, to tap and drag on.
     curves: Vec<Curve>,
     /// A point held by a finger: its line, its index, where it is now.
@@ -315,6 +317,7 @@ impl Default for Mixer {
             sheet: None,
             menu: None,
             row_menu: None,
+            sure: None,
             curves: Vec::new(),
             point: None,
             panel: false,
@@ -445,6 +448,18 @@ fn t(m: Mx) -> Prep {
     Prep::Mix(m)
 }
 
+/// The first lane shown when scrolled to the end: the last lanes and the shorter master row fill the room, no less.
+fn last_first(lanes: usize, master: bool, lh: f32, room: f32) -> usize {
+    let mut used = if master { 44.0 } else { 0.0 };
+    let mut k = lanes;
+    while k > 0 && used + lh + 4.0 <= room + 4.0 {
+        used += lh + 4.0;
+        k -= 1;
+    }
+    // At least one lane is always on screen, even where it does not fit with the master.
+    k.min(lanes.saturating_sub(1))
+}
+
 /// Chips laid left to right, wrapping, drawn only where they lie wholly between `top` and `bottom` (nothing
 /// clips), so a scrolled panel shows whole chips.
 struct Flow {
@@ -523,6 +538,17 @@ impl Flow {
 }
 
 impl Mixer {
+    /// What Back closes here, the top first: a menu, the export sheet, then the mix; none on the list.
+    pub(super) fn back(&self) -> Option<Mx> {
+        if self.menu.is_some() || self.row_menu.is_some() {
+            Some(Mx::CloseMenu)
+        } else if self.sheet.is_some() {
+            Some(Mx::CloseSheet)
+        } else {
+            self.open.map(|_| Mx::Back)
+        }
+    }
+
     pub fn moving(&self) -> bool {
         self.preview.is_some()
             || self.heard.is_some()
@@ -879,7 +905,12 @@ impl Prepare {
                 }
             }
             Mx::Delete => {
-                if let Some(i) = open {
+                if let Some(i) = open
+                    && x.sure.take() != Some(i)
+                {
+                    x.sure = Some(i);
+                    crate::log::note("Prepare mix delete asked once: a second press deletes it");
+                } else if let Some(i) = open {
                     x.mixes.delete(i);
                     x.open = None;
                     x.asked_for = None;
@@ -1078,6 +1109,7 @@ impl Prepare {
             Mx::CloseMenu => {
                 x.menu = None;
                 x.row_menu = None;
+                x.sure = None;
             }
             Mx::Curve(l, c) => {
                 if let Some(cv) = x.curve(l, c) {
@@ -1108,7 +1140,7 @@ impl Prepare {
                 }
             }
             Mx::RowDo(k, what) => {
-                x.row_menu = None;
+                let at_menu = x.row_menu.take();
                 let k = usize::from(k);
                 if k < x.mixes.mixes.len() {
                     match what {
@@ -1120,6 +1152,11 @@ impl Prepare {
                         1 => {
                             x.mixes.duplicate(k);
                             x.edited();
+                        }
+                        _ if x.sure.take() != Some(k) => {
+                            x.sure = Some(k);
+                            x.row_menu = at_menu;
+                            crate::log::note("Prepare mix delete asked once: a second press deletes it");
                         }
                         _ => {
                             let name = x.mixes.mixes[k].name.clone();
@@ -1830,13 +1867,13 @@ impl Prepare {
         // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
         let fit = (((bottom - y + 4.0) / (lh + 4.0)).floor() as usize).max(1);
         // The master row scrolls with the lanes as their last row, so the order on screen is always true.
-        let rows_n = m.lanes.len() + usize::from(!m.master.is_empty());
-        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(rows_n.saturating_sub(fit));
+        let most_first = last_first(m.lanes.len(), !m.master.is_empty(), lh, bottom - y);
+        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(most_first);
         // A clip newly chosen in a lane out of sight brings its lane into sight.
         if let Some(a) = x.chosen.filter(|a| x.shown != Some(*a))
             && (a.lane < first || a.lane >= first + fit)
         {
-            first = a.lane.min(m.lanes.len().saturating_sub(fit));
+            first = a.lane.min(most_first);
         }
         let mut lanes_at = vec![Rect::default(); first];
         let flags = &x.flags;
@@ -2228,7 +2265,9 @@ impl Prepare {
         f.chip(p, s, "RENAME", false, Mx::Rename);
         f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
         f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
-        f.chip(p, s, "DELETE MIX", false, Mx::Delete);
+        let delete =
+            if self.mix.sure.is_some() && self.mix.sure == self.mix.open { "SURE? DELETE" } else { "DELETE MIX" };
+        f.chip(p, s, delete, false, Mx::Delete);
         f.line();
         if !self.mix.flags.is_empty() {
             f.y += 8.0;
@@ -2295,7 +2334,8 @@ impl Prepare {
         }
         p.layer();
         hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::CloseMenu)));
-        let items = [("RENAME", 0u8), ("DUPLICATE", 1), ("DELETE", 2)];
+        let delete = if self.mix.sure == Some(k) { "SURE? DELETE" } else { "DELETE" };
+        let items = [("RENAME", 0u8), ("DUPLICATE", 1), (delete, 2)];
         let w = 200.0f32.min(r.w - 16.0);
         let h = items.len() as f32 * GOOD + 12.0;
         let x0 = at.0.clamp(r.x + 8.0, r.x + r.w - w - 8.0);
@@ -2466,6 +2506,33 @@ mod tests {
     }
 
     #[test]
+    fn back_closes_the_sheet_then_the_mix_and_leaves_the_list_to_the_app() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let a = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        s.prepare.mix.opened(a, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        assert!(prep.mix.sheet.is_some());
+        assert!(prep.key(&mut st, Key::Escape, Mods::default()));
+        assert!(prep.mix.sheet.is_none(), "Back closes the sheet first");
+        assert_eq!(prep.mix.open, Some(a), "and leaves the mix open under it");
+        assert!(prep.key(&mut st, Key::Escape, Mods::default()));
+        assert_eq!(prep.mix.open, None, "the next Back shuts the mix");
+        assert!(!prep.key(&mut st, Key::Escape, Mods::default()), "on the list Back is the app's, to leave");
+    }
+
+    #[test]
+    fn the_lanes_scroll_no_further_than_the_master_row_at_the_foot() {
+        // Lying phone: room for two 72 point lanes and the 44 point master row, four lanes.
+        let room = 2.0 * 76.0 + 44.0;
+        assert_eq!(last_first(4, true, 72.0, room), 2, "lanes C, D and MASTER end the room, no lane's room empty");
+        assert_eq!(last_first(4, false, 72.0, room), 2, "without a master the last two lanes fill it");
+        assert_eq!(last_first(2, true, 72.0, 500.0), 0, "all that fits does not scroll");
+        assert_eq!(last_first(3, true, 72.0, 60.0), 2, "the last lane stays on screen in any room");
+    }
+
+    #[test]
     fn a_list_row_held_renames_duplicates_and_deletes() {
         use crate::state::{Key, Mods};
         let (mut s, mut p) = state();
@@ -2486,8 +2553,12 @@ mod tests {
         let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
         prep.mix_press(&mut st, Mx::RowDo(a as u16, 1));
         assert_eq!(prep.mix.mixes.mixes.len(), 3, "Duplicate adds a copy");
+        prep.mix_hold(Mx::Open(0), (40.0, 200.0));
         prep.mix_press(&mut st, Mx::RowDo(0, 2));
-        assert_eq!(prep.mix.mixes.mixes.len(), 2, "Delete takes it away");
+        assert_eq!(prep.mix.mixes.mixes.len(), 3, "the first Delete only asks, as undo ends with the app");
+        assert!(prep.mix.row_menu.is_some(), "and the menu stays up to ask");
+        prep.mix_press(&mut st, Mx::RowDo(0, 2));
+        assert_eq!(prep.mix.mixes.mixes.len(), 2, "the second Delete takes it away");
         assert!(st.toast.is_some());
         prep.mix_press(&mut st, Mx::Undo);
         assert_eq!(prep.mix.mixes.mixes.len(), 3, "and undo brings it back");
