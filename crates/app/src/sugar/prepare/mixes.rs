@@ -118,6 +118,8 @@ pub enum Mx {
     Pt(u16, u16, u16),
     /// A sound file of the user's own, asked of the system's chooser, as a sample clip.
     AddFile,
+    /// A check's own mend of what it found, by the flag's index.
+    Mend(u16),
 }
 
 /// What the file chooser answered: a path, nothing when closed, or why it failed.
@@ -1055,6 +1057,14 @@ impl Prepare {
                 }
             }
             Mx::Pt(..) => {}
+            Mx::Mend(k) => {
+                if let (Some(i), Some(fl)) = (open, x.flags.get(usize::from(k)).cloned())
+                    && check::mend(&mut x.mixes, i, &fl)
+                {
+                    x.edited();
+                    crate::log::note(&format!("Prepare mix mended: {} ({})", fl.what, fl.fix));
+                }
+            }
             Mx::RowDo(k, what) => {
                 x.row_menu = None;
                 let k = usize::from(k);
@@ -2074,9 +2084,15 @@ impl Prepare {
             f.chip(p, s, "SPLIT AT PLAY HEAD", false, Mx::Op(Op::Split));
             f.chip(p, s, "REMOVE", false, Mx::Op(Op::Remove));
             f.line();
-            for fl in self.mix.flags.iter().filter(|fl| fl.lane == Some(a.lane) && fl.clip == Some(a.clip)) {
-                f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
-                f.text(p, SOFT, &fl.fix);
+            for (k, fl) in self.mix.flags.iter().enumerate() {
+                if fl.lane == Some(a.lane) && fl.clip == Some(a.clip) {
+                    f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
+                    f.text(p, SOFT, &fl.fix);
+                    if let Some(m) = fl.mend {
+                        f.chip(p, s, m.words(), false, Mx::Mend(k as u16));
+                        f.line();
+                    }
+                }
             }
             f.y += 8.0;
         }
@@ -2140,9 +2156,13 @@ impl Prepare {
         if !self.mix.flags.is_empty() {
             f.y += 8.0;
             f.text(p, HEAD, "Warnings");
-            for fl in &self.mix.flags {
+            for (k, fl) in self.mix.flags.iter().enumerate() {
                 f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
                 f.text(p, SOFT, &fl.fix);
+                if let Some(m) = fl.mend {
+                    f.chip(p, s, m.words(), false, Mx::Mend(k as u16));
+                    f.line();
+                }
             }
         }
         if !self.mix.reasons.is_empty() {
@@ -2532,6 +2552,33 @@ mod tests {
             });
             println!("MEASURE mix editor {w}x{h}: {n} allocations per painted frame");
         }
+    }
+
+    #[test]
+    fn a_check_the_model_can_mend_is_mended_by_its_button() {
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("m", 120.0));
+        let l = s.prepare.mix.mixes.add_lane(i, "a");
+        let mut c = mx::SongClip::new("/nowhere.flac", "A", "Song", Span::Bars(0, 8), 0.0);
+        c.stems = mx::MUSIC;
+        let a = s.prepare.mix.mixes.add_clip(i, l, Clip::Song(c));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.chosen = Some(a);
+        frame(&mut s, &mut p);
+        let k =
+            s.prepare.mix.flags.iter().position(|f| f.mend.is_some()).expect("stems not kept: the model can mend it");
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Mend(k as u16));
+        prep.mix.refresh();
+        match prep.mix.clip(a) {
+            Some(Clip::Song(c)) => assert_eq!(c.stems, ALL, "played whole"),
+            other => panic!("{other:?}"),
+        }
+        assert!(prep.mix.flags.iter().all(|f| f.mend.is_none()), "the flag is gone");
+        assert!(prep.mix.mixes.undo());
+        prep.mix.rev += 1;
+        prep.mix.refresh();
+        assert!(prep.mix.flags.iter().any(|f| f.mend.is_some()), "undo brings it back");
     }
 
     #[test]
