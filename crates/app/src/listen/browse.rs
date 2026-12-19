@@ -303,6 +303,8 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         y = avatars(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 20, ..shelf });
     }
     s.listen.scroll[SCROLL_ARTIST].max = (y - start + TOP + foot + 12.0 - r.h).max(0.0);
+    let at = s.listen.scroll[SCROLL_ARTIST].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, r.y + TOP + 30.0), at);
     // The way back, over what goes under it.
     p.layer();
     backdrop(p, r, Rect::new(r.x, r.y, r.w, TOP - 12.0), pal);

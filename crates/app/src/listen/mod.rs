@@ -1274,6 +1274,12 @@ impl State {
 /// Pulled down past the top: a ring that fills as it is pulled and turns once it is far enough; after a look
 /// again it says so as it fades.
 pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) {
+    // While the answer is still to come the ring turns on; it settles from when it is in. A look that never
+    // answers lets it go after a while.
+    let asked = s.refreshed.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
+    if asked < 8.0 && (s.scanning() || s.listen.online.waiting()) {
+        s.refreshed = Some(Instant::now());
+    }
     let since = s.refreshed.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
     if at >= -2.0 && since > 1.2 {
         return;
@@ -1381,6 +1387,34 @@ mod tests {
         assert!(s.listen.scroll[SCROLL_LIBRARY].moving(), "one frame more, for the page to take the top");
         run(&mut s, SCROLL_LIBRARY, 1.0 / 120.0);
         assert!(!s.listen.scroll[SCROLL_LIBRARY].moving(), "then at rest, costing nothing");
+    }
+
+    #[test]
+    fn every_page_and_opened_list_can_be_pulled_to_look_again() {
+        let mut s = player();
+        for (tab, n) in [
+            (LISTEN_HOME, SCROLL_HOME),
+            (LISTEN_LIBRARY, SCROLL_LIBRARY),
+            (LISTEN_SEARCH, SCROLL_SEARCH),
+            (LISTEN_LISTS, SCROLL_LISTS),
+        ] {
+            s.listen_tab = tab;
+            assert_eq!(s.shown_list(), n, "tab {tab}");
+            // Search asks the net again, which a test must not.
+            if tab == LISTEN_SEARCH {
+                continue;
+            }
+            s.refreshed = None;
+            s.listen_refresh(n);
+            assert!(s.refreshed.is_some(), "tab {tab} looks again");
+        }
+        let service = Some(crate::hub::Service::ALL[0]);
+        let top = vec![sugar_net::Hit::default()];
+        s.listen.online.pages.push(online::Page { service, top, ..online::Page::default() });
+        assert_eq!(s.shown_list(), SCROLL_ARTIST);
+        s.listen.online.page_again(|| None);
+        let page = s.listen.online.page().expect("the opened list stays shown while it is asked for again");
+        assert!(page.loading && page.top.len() == 1);
     }
 
     #[test]

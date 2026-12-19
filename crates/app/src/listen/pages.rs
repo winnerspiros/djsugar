@@ -546,6 +546,8 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         }
     }
     s.listen.scroll[SCROLL_SEARCH].max = (y - top + HEAD + foot + 12.0 - r.h).max(0.0);
+    let at = s.listen.scroll[SCROLL_SEARCH].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, r.y + HEAD + 30.0), at);
     // The head over the rows that go under it: the page's name and the field.
     p.layer();
     backdrop(p, r, Rect::new(r.x, r.y, r.w, HEAD - 14.0), pal);
@@ -660,11 +662,13 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let playing = s.listen_live().and_then(|d| s.listen_index(d));
     let on = s.listen_live().is_some_and(|d| s.telemetry.decks[d].playing);
     let top = list.y + STRIP;
+    // Pulled down past its top, the rows follow the finger and the gap shows the mark.
+    let pulled = (-s.listen.scroll[SCROLL_LIBRARY].at).max(0.0);
     let first = (s.scroll / ROW).floor().max(0.0) as usize;
     let clock = s.listen.springs.clock;
     s.genres_ready();
     for n in first..s.shown.len() {
-        let y = top + n as f32 * ROW - s.scroll;
+        let y = top + n as f32 * ROW - s.scroll + pulled;
         if y > r.y + r.h {
             break;
         }
@@ -693,6 +697,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
             glass::bars(p, (r.x + r.w - pad - 12.0, y + ROW * 0.5), clock, on, pal.lit);
         }
     }
+    super::refresher(p, s, (r.x + r.w * 0.5, top + 30.0), -pulled);
     // The head over the rows that go under it.
     p.layer();
     backdrop(p, r, Rect::new(r.x, r.y, r.w, top - r.y), pal);
@@ -878,6 +883,8 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     }
     s.listen.scroll[SCROLL_LISTS].max =
         (y + s.listen.scroll[SCROLL_LISTS].at - start + 12.0 - (bottom - start)).max(0.0);
+    let at = s.listen.scroll[SCROLL_LISTS].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, start + 30.0), at);
 }
 
 fn plays(n: usize) -> String {
