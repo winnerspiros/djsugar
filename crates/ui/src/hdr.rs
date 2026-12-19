@@ -3,15 +3,16 @@
 
 /// A stream's colours as decoders describe them (the numbers of Android's MediaFormat "color-standard" and
 /// "color-transfer", which follow H.273 in meaning, not in number).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Described {
     pub wide: bool,
     pub transfer: Transfer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transfer {
     /// SDR video's own curve, or none told: shown as today.
+    #[default]
     Sdr,
     /// SMPTE ST 2084, absolute light up to 10 000 nits.
     Pq,
@@ -31,8 +32,29 @@ impl Described {
         Self { wide: standard == Some(6), transfer }
     }
 
+    /// From FFprobe's names of a stream's transfer and primaries ("smpte2084", "arib-std-b67", "bt2020").
+    pub fn from_names(primaries: &str, transfer: &str) -> Self {
+        let transfer = match transfer {
+            "smpte2084" => Transfer::Pq,
+            "arib-std-b67" => Transfer::Hlg,
+            _ => Transfer::Sdr,
+        };
+        Self { wide: primaries.starts_with("bt2020"), transfer }
+    }
+
     pub fn is_hdr(self) -> bool {
         self.transfer != Transfer::Sdr
+    }
+}
+
+impl std::fmt::Display for Described {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let gamut = if self.wide { "BT.2020" } else { "BT.709" };
+        match self.transfer {
+            Transfer::Sdr => write!(f, "SDR ({gamut})"),
+            Transfer::Pq => write!(f, "HDR (PQ, {gamut})"),
+            Transfer::Hlg => write!(f, "HDR (HLG, {gamut})"),
+        }
     }
 }
 
@@ -166,5 +188,9 @@ mod tests {
         assert_eq!(Described::from_media_format(Some(6), Some(6)), Described { wide: true, transfer: Transfer::Pq });
         assert_eq!(Described::from_media_format(Some(6), Some(7)).transfer, Transfer::Hlg);
         assert_eq!(Described::from_media_format(None, None).transfer, Transfer::Sdr);
+        assert_eq!(Described::from_names("bt2020", "smpte2084"), Described { wide: true, transfer: Transfer::Pq });
+        assert_eq!(Described::from_names("bt2020", "arib-std-b67").transfer, Transfer::Hlg);
+        assert_eq!(Described::from_names("bt709", "bt709"), Described::default());
+        assert_eq!(Described::from_names("bt2020", "smpte2084").to_string(), "HDR (PQ, BT.2020)");
     }
 }

@@ -670,6 +670,15 @@ pub fn brought() -> bool {
 
 /// A frame decoded, handed to the screen in the memory of one it gave back; one that could not be filled is
 /// not. Says whether the one handed before was never taken: its memory then serves the next.
+/// The log's words for a video's colours, said once a video.
+fn colours_told(d: sugar_ui::hdr::Described) -> String {
+    if d.is_hdr() {
+        format!("the video is {d}; it is tone mapped to the screen")
+    } else {
+        format!("the video is {d}, shown as it is")
+    }
+}
+
 fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame) -> Result<(), String>) -> Result<bool, String> {
     let mut f = lock(link).spare.take().unwrap_or_default();
     let filled = fill(&mut f);
@@ -1019,6 +1028,19 @@ mod desk {
         probe(file)?.3
     }
 
+    /// The stream's colours as FFprobe names them, SDR when it says nothing.
+    fn colours(file: &Path) -> sugar_ui::hdr::Described {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_primaries,color_transfer"])
+            .args(["-of", "default=noprint_wrappers=1"])
+            .arg(file)
+            .stderr(Stdio::null())
+            .output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
+        sugar_ui::hdr::Described::from_names(get("color_primaries"), get("color_transfer"))
+    }
+
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
         let mut trim = Trim::new(&file.display().to_string(), key);
         let (w, h, fps, _) = probe(file).ok_or("not a video FFprobe reads")?;
@@ -1029,6 +1051,8 @@ mod desk {
         let size = (w * h + w * h / 2) as usize;
         let mut raw = vec![0u8; size];
         let layout = Layout::guessed(w, h, w as usize, h as usize, true);
+        let described = colours(file);
+        crate::log::note(&format!("video {}: {}", file.display(), super::colours_told(described)));
         lock(link).running = true;
         let mut last = f64::NEG_INFINITY;
         loop {
@@ -1075,7 +1099,11 @@ mod desk {
                     break;
                 }
                 last = pts;
-                hand(link, |f| trim.laid(layout, &raw, false).fill(&raw, f))?;
+                hand(link, |f| {
+                    trim.laid(layout, &raw, false).fill(&raw, f)?;
+                    f.colours = described;
+                    Ok(())
+                })?;
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -1101,8 +1129,9 @@ mod droid {
     use super::planes::Layout;
     use super::stream::Reader;
     use super::ts::Reel;
-    use super::{Chase, Lap, Link, Take, hand, lock, unseen, wait_for, wanted};
+    use super::{Chase, Lap, Link, Take, colours_told, hand, lock, unseen, wait_for, wanted};
     use std::time::Instant;
+    use sugar_ui::hdr::Described;
 
     /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
     struct Extractor(NonNull<ndk_sys::AMediaExtractor>, Held);
@@ -1348,6 +1377,8 @@ mod droid {
         let mut told = false;
         let mut laid: Option<Layout> = None;
         let mut full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
+        let mut colours = described(&codec.output_format());
+        let mut said: Option<Described> = None;
         let name = file.display().to_string();
         let mut resting: Option<Instant> = None;
         let mut lap = Lap::new(n.lap());
@@ -1432,12 +1463,20 @@ mod droid {
                         continue;
                     }
                     let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
+                    if said != Some(colours) {
+                        said = Some(colours);
+                        crate::log::note(&format!("video {name}: {}", colours_told(colours)));
+                    }
                     let handed = match laid_out(&b.format(), &codec).and_then(|l| {
                         if laid != Some(l) {
                             laid = Some(l);
                             crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                         }
-                        hand(link, |f| trim.laid(l, raw, full).fill(raw, f))
+                        hand(link, |f| {
+                            trim.laid(l, raw, full).fill(raw, f)?;
+                            f.colours = colours;
+                            Ok(())
+                        })
                     }) {
                         Ok(missed) => {
                             n.untaken += u32::from(missed);
@@ -1464,6 +1503,7 @@ mod droid {
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                     full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
+                    colours = described(&codec.output_format());
                     crate::log::note(&format!("video {name}: decoder output now {}", codec.output_format()));
                 }
                 Ok(_) => {}
@@ -1487,6 +1527,11 @@ mod droid {
     const JOINED: [i32; 2] = [21, 39];
     /// The decoder's word for frames whose black is 0, not 16.
     const FULL_RANGE: i32 = 1;
+
+    /// The stream's colours as the decoder's output format tells them.
+    fn described(f: &MediaFormat) -> Described {
+        Described::from_media_format(f.i32("color-standard"), f.i32("color-transfer"))
+    }
 
     /// Where the pixels lie in a decoded frame: as told with the frame itself, else made out from what the
     /// decoder says of all its frames, cut to the picture in them.

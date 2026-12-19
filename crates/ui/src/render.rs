@@ -1257,7 +1257,16 @@ mod tests {
         let luma = (0..w * h).map(|i| (((i % w + shift) / 16 % 2) * 160 + (i / w) * 60 / h + 16) as u8).collect();
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let chroma = (0..cw * ch).flat_map(|i| [(i % cw * 255 / cw) as u8, (i / cw * 255 / ch) as u8]).collect();
-        crate::VideoFrame { width: w, height: h, luma, luma_stride: w, chroma, chroma_stride: cw * 2, fresh: true }
+        crate::VideoFrame {
+            width: w,
+            height: h,
+            luma,
+            luma_stride: w,
+            chroma,
+            chroma_stride: cw * 2,
+            fresh: true,
+            ..Default::default()
+        }
     }
 
     /// The full-screen video as the phone shows it: fitted to the width over its blurred ground, words over it.
@@ -1477,7 +1486,16 @@ mod tests {
             None => [(60 + x * 140 / cw) as u8, (200 - y * 140 / ch) as u8],
         };
         let chroma = (0..cw * ch).flat_map(|i| c_of(i % cw, i / cw)).collect();
-        crate::VideoFrame { width: w, height: h, luma, luma_stride: w, chroma, chroma_stride: cw * 2, fresh: true }
+        crate::VideoFrame {
+            width: w,
+            height: h,
+            luma,
+            luma_stride: w,
+            chroma,
+            chroma_stride: cw * 2,
+            fresh: true,
+            ..Default::default()
+        }
     }
 
     /// The player's page at half a phone's size with the words `open` over a playing video, drawn with the calls
