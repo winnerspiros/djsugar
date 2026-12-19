@@ -133,6 +133,8 @@ struct Shell {
     unsaid: Option<std::time::Instant>,
     /// Which display the window is on and whether it shares the screen, as last fitted.
     placed: Placed,
+    /// The density could not be read once already, and the log has said so.
+    density_unread: bool,
     /// When the last change of size or density came, until a frame is drawn at it; then how long that took.
     redrawn: (Option<std::time::Instant>, Option<u128>),
     cursor: (f32, f32),
@@ -389,7 +391,12 @@ impl Shell {
         // The configuration android-activity keeps is not refreshed when only the density changes (the display
         // size setting, a desk monitor): the activity's own resources are, before the change is handed over.
         let placed = placed().unwrap_or_else(|e| {
-            crate::log::note(&format!("the window's density could not be read ({e}): the app's configuration is used"));
+            // Said once: it fails the same way on every fit after.
+            if !std::mem::replace(&mut self.density_unread, true) {
+                crate::log::note(&format!(
+                    "the window's density could not be read ({e}): the app's configuration is used"
+                ));
+            }
             Placed { dpi: self.app.config().density().unwrap_or(160), display: -1, shared: false }
         });
         let dpi = placed.dpi as f32;
@@ -648,6 +655,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         fitted: (0, 0, 0, 0.0),
         unsaid: None,
         placed: Placed { dpi: 0, display: -1, shared: false },
+        density_unread: false,
         redrawn: (None, None),
         cursor: (0.0, 0.0),
         pen_down: false,
