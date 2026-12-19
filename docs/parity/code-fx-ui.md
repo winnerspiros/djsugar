@@ -225,7 +225,7 @@ djsugar-next exposes **16 FX Station scenes** + 3 release types. No per-deck eff
 |---|---|---|---|
 | **Types** | Simple, Filtered (3-band), HSV, RGB, Stacked | Single custom: 3-band colored (low/mid/high) | PARTIAL |
 | **Frame Rate** | Configurable (30/60/120) | Fixed (implicit via render loop) | MISSING |
-| **GPU Acceleration** | Yes (OpenGL shaders) | CPU raster (sugar_ui) | MISSING |
+| **GPU Acceleration** | Yes (OpenGL shaders) | CPU raster (sugar-ui) | MISSING |
 | **Visual Gains** | All/Low/Mid/High separate | Fixed scaling | MISSING |
 | **Zoom** | Default zoom, sync across decks | Implicit via detail frames | PARTIAL |
 | **Beat Grid Alpha** | Configurable | Fixed | MISSING |

@@ -30,7 +30,7 @@
 | Vinyl control (timecode) | `VinylControlControl` + `PositionScratchController` | — | MISSING | MISSING | **DJ Sugar** — only project with complete DVS |
 | Read-ahead / caching | `CachingReader` + `ReadAheadManager` (async decode) | — | Loads whole `Track` into `Box<[[f32;2]]>` — no streaming | Loads whole track | **DJ Sugar** for architecture; **OpenDJ** for symphonia decode base |
 | Multi-channel output | Main/booth/headphones/sidechain buses | — | Single stereo `out` + `Station` for FX bus | Single stereo | **DJ Sugar** for bus architecture |
-| Sample rate conversion | `EngineBufferScale` (linear, SoundTouch, RubberBand) | — | `sugar_stretch::Stretch` (SoundTouch-style phase vocoder) per-deck | `sugar_stretch::Stretch` | **OpenDJ** — `stretch` crate is the algorithm |
+| Sample rate conversion | `EngineBufferScale` (linear, SoundTouch, RubberBand) | — | `djsugar_stretch::Stretch` (SoundTouch-style phase vocoder) per-deck | `djsugar_stretch::Stretch` | **OpenDJ** — `stretch` crate is the algorithm |
 | Triple-buffered pipeline | `EngineBuffer` (input->process->output) | — | `Control` with `rtrb::Producer<Command>` + `triple_buffer::Output<Telemetry>` | `Control` with command queue | **OpenDJ** — lock-free audio thread design |
 
 ---

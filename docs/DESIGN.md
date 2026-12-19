@@ -74,7 +74,7 @@ or any other DJ application. Ideas are studied; code, layouts and look are our o
   is at least 9 mm. A phone can act as a remote screen for a desktop session.
 
 Carried over from DJ Sugar: streaming sources and SponsorBlock, BLE MIDI and the DDJ-FLX4
-mapping, our own JavaScript engine for Mixxx mappings (crates/js, written by us), and our
+mapping, our own JavaScript engine for Mixxx mappings (crates/port/js, written by us), and our
 importers and exporters for other apps' libraries once they have been checked for third-party
 code.
 
@@ -115,7 +115,7 @@ crates/
   library    track database, smart crates, history, import/export adapters
   sources    YouTube, SoundCloud, Spotify, local folders
   lyrics     synced lyrics: tags, .lrc, online, transcription
-  control    MIDI, HID, BLE MIDI; mapping runtime on crates/js
+  control    MIDI, HID, BLE MIDI; mapping runtime on crates/port/js
   layout     constraint solver for the fluid layout
   ui         renderer (wgpu), widgets, theme, text, input
   app        wiring, settings, platform shells (desktop, Android, iOS)
@@ -144,7 +144,7 @@ The live plan with status is docs/ROADMAP.md.
 2. engine, io, decode: two decks, mixer, time-stretch; allocation guard in CI.
 3. analysis, then library with local folders, the menu bar and the command bar.
 4. Mix lane and Up next.
-5. sources (streaming), samples, lyrics, control (crates/js and mappings).
+5. sources (streaming), samples, lyrics, control (crates/port/js and mappings).
 6. stems, Sandbox, transition planner, set memory.
 7. Importers and exporters, USB export, recording and broadcast.
 8. Video, lighting, Automix (Automix only after its design has been agreed).
