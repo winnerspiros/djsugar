@@ -8928,6 +8928,20 @@ impl State {
             }
             return;
         };
+        // The songs like the next in line are asked for while this one plays, so going on to it waits for no ask.
+        if self.listen.related_asked.is_none()
+            && !self.hub.suggesting
+            && let Some(h) = self.listen.station.first()
+            && !self.listen.related.iter().any(|r| r.0 == format!("{}\n{}", h.artist, h.title))
+        {
+            let (artist, title) = (h.artist.clone(), h.title.clone());
+            self.hub.suggest(&artist, &title);
+            self.listen.related_asks += u32::from(self.hub.suggesting);
+            let ahead = format!("{artist}\n{title}");
+            if self.hub.suggested_for.0 == ahead {
+                self.listen.related_asked = Some((ahead, std::time::Instant::now()));
+            }
+        }
         // The station runs low: topped up from the song playing, its songs after those already lined up.
         if self.listen.station.len() < STATION_LOW && self.listen.station_from.as_deref() != Some(asked.as_str()) {
             let more = self.listen.related[kept].1.clone();
@@ -12010,7 +12024,7 @@ mod tests {
         s.listen_related();
         on(&mut s, 1);
         s.listen_related();
-        assert_eq!(s.listen.related_asks, 2, "going back and on again asks nothing");
+        assert_eq!(s.listen.related_asks, 3, "going back and on again asks nothing; the next in line once, ahead");
         // An answer coming after its song was left is kept for that song, and the song playing is asked for next.
         on(&mut s, 2);
         s.listen_related();
@@ -12022,7 +12036,11 @@ mod tests {
         s.listen_related();
         let kept: Vec<String> = s.listen.related.iter().map(|r| r.0.clone()).collect();
         let key = |s: &State, i: usize| format!("{}\n{}", s.entries[i].artist, s.entries[i].title);
-        assert_eq!(kept, [key(&s, 0), key(&s, 1), key(&s, 2)]);
+        assert_eq!(
+            kept,
+            [key(&s, 0), key(&s, 1), "\nFresh One".to_string()],
+            "the ask under way was the next in line's"
+        );
         assert_eq!(s.listen.related_asks, 4, "then the song playing is asked for");
     }
 
