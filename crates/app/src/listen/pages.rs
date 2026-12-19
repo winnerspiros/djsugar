@@ -424,7 +424,7 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
         cover(p, s, i, Rect::new(card.x + 12.0, card.y + 12.0, face, face), face * 0.5);
         let (tx, tw) = (card.x + face + 24.0, card.w - face - 36.0);
         p.text_in(tx, card.y + 35.0, tw, Style::new(16.0, Weight::Bold, TEXT), &name);
-        let songs = if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
+        let songs = crate::short::short(format_args!("{count} {}", if count == 1 { "song" } else { "songs" }));
         p.text_in(tx, card.y + 56.0, tw, Style::new(13.0, Weight::Semibold, fade(WHITE, 0xa8)), &songs);
         if cell.y + cell.h * 0.5 < r.h {
             touch(s, cell, t);
