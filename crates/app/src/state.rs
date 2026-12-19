@@ -9290,6 +9290,23 @@ impl State {
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
     }
 
+    /// Takes in the related songs and picks kept from the last launch, the ones asked since winning; keeps
+    /// them again as they change.
+    fn listen_kept(&mut self) {
+        if let Some(mut had) = self.listen.kept.take() {
+            had.related.retain(|r| !self.listen.related.iter().any(|n| n.0 == r.0));
+            let newer = std::mem::replace(&mut self.listen.related, had.related);
+            self.listen.related.extend(newer);
+            let over = self.listen.related.len().saturating_sub(crate::related::KEEP_RELATED);
+            self.listen.related.drain(..over);
+            // Shown at once, picked for nobody, so Home still asks for picks behind them.
+            if self.listen.online.picks.1.is_empty() {
+                self.listen.online.picks = (Vec::new(), had.picks);
+            }
+        }
+        self.listen.kept.keep(&self.listen.related, &self.listen.online.picks.1);
+    }
+
     /// Fetches the song a run of next presses ended on, once they have stopped by `now`.
     fn listen_pressed(&mut self, now: std::time::Instant) {
         let Some(run) = self.listen.pressed.due(now) else { return };
@@ -9343,6 +9360,7 @@ impl State {
                 self.listen_begin(d);
             }
         }
+        self.listen_kept();
         self.listen_pressed(std::time::Instant::now());
         self.listen_related();
         self.listen_radio();

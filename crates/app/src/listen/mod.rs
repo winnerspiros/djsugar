@@ -173,6 +173,8 @@ pub struct Player {
     pub taste: crate::related::Taste,
     /// Next pressed again and again: only the song the presses end on is fetched.
     pub pressed: crate::related::Presses,
+    /// The related songs and Home's picks as kept across launches.
+    pub kept: crate::related_kept::Kept,
     /// Each deck's load that has been heard: a song that has played is never the next one again.
     pub spent: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
@@ -269,6 +271,7 @@ impl Default for Player {
             related: Vec::new(),
             taste: crate::related::Taste::default(),
             pressed: crate::related::Presses::default(),
+            kept: crate::related_kept::Kept::default(),
             related_asks: 0,
             up_next: Vec::new(),
             held: None,
