@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use super::planes::{Layout, Plane};
+use super::planes::Layout;
 
 /// Above the black level (16 in limited range, 0 in full) by at most this, a sample counts as black.
 const DARK: u8 = 20;
@@ -149,9 +149,15 @@ impl Seen {
     }
 }
 
-/// A sample of the brightness plane, or black past its bytes.
-fn px(raw: &[u8], p: Plane, x: usize, y: usize) -> u8 {
-    raw.get(p.at + y * p.row + x * p.step).copied().unwrap_or(0)
+/// A sample of the brightness plane as 8 bits, or black past its bytes: of a 16-bit word its high byte when the
+/// 10 bits are held high (P010), else the word's 10 bits less their lowest two.
+fn px(raw: &[u8], l: &Layout, x: usize, y: usize) -> u8 {
+    let at = l.luma.at + y * l.luma.row + x * l.luma.step;
+    match (l.sample, l.low) {
+        (2, false) => raw.get(at + 1).copied().unwrap_or(0),
+        (2, true) => raw.get(at..at + 2).map_or(0, |w| (u16::from_le_bytes([w[0], w[1]]) >> 2).min(255) as u8),
+        _ => raw.get(at).copied().unwrap_or(0),
+    }
 }
 
 /// Brightest and darkest of a line's samples, their mean, and how many are above black.
@@ -160,7 +166,7 @@ fn line(raw: &[u8], l: &Layout, n: usize, across: bool, black: u8) -> (u8, u8, u
     let (mut hi, mut lo, mut sum, mut lit) = (0u8, u8::MAX, 0u32, 0usize);
     for i in 0..ACROSS {
         let at = (2 * i + 1) * len / (2 * ACROSS);
-        let v = if across { px(raw, l.luma, at, n) } else { px(raw, l.luma, n, at) };
+        let v = if across { px(raw, l, at, n) } else { px(raw, l, n, at) };
         (hi, lo, sum) = (hi.max(v), lo.min(v), sum + u32::from(v));
         lit += usize::from(v > black.saturating_add(DARK));
     }
@@ -174,7 +180,7 @@ fn middle(raw: &[u8], l: &Layout) -> u32 {
     for j in 0..8 {
         let y = h / 4 + (2 * j + 1) * h / 32;
         for i in 0..ACROSS {
-            sum += u32::from(px(raw, l.luma, w / 4 + (2 * i + 1) * w / (4 * ACROSS), y));
+            sum += u32::from(px(raw, l, w / 4 + (2 * i + 1) * w / (4 * ACROSS), y));
         }
     }
     sum / (8 * ACROSS as u32)
@@ -427,6 +433,28 @@ mod tests {
 
     fn near(got: u32, want: u32) -> bool {
         got.abs_diff(want) <= 2
+    }
+
+    #[test]
+    fn bands_of_ten_bit_frames_are_cut_as_those_of_eight_bit_ones() {
+        for joined in [true, false] {
+            let mut t = trim();
+            let bands = letterbox(46, None);
+            let mut last = None;
+            for n in 0..80 {
+                let mut raw = Vec::with_capacity((W * H * 3) as usize);
+                for (x, y) in (0..H).flat_map(|y| (0..W).map(move |x| (x, y))) {
+                    let v = u16::from(bands(n, x, y)) << 2;
+                    raw.extend_from_slice(&(if joined { v << 6 } else { v }).to_le_bytes());
+                }
+                raw.resize((W * H * 3) as usize, 0x80);
+                let l = Layout::guessed_in(W, H, 2 * W as usize, H as usize, joined, 2);
+                last = Some(t.laid(l, &raw, false));
+            }
+            let l = last.unwrap();
+            assert!(near((l.luma.at / l.luma.row) as u32, 46), "joined {joined}: {l:?}");
+            assert!(near(l.height, 268), "joined {joined}: {l:?}");
+        }
     }
 
     #[test]

@@ -1485,8 +1485,7 @@ mod droid {
                             crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                         }
                         hand(link, |f| {
-                            // Black bands are judged on 8-bit samples; a 10-bit picture is shown whole.
-                            let l = if l.sample == 1 { trim.laid(l, raw, full) } else { l };
+                            let l = trim.laid(l, raw, full);
                             l.fill(raw, f)?;
                             f.colours = colours;
                             Ok(())
