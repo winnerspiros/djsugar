@@ -186,7 +186,8 @@ impl Ui {
         } else {
             self.device
         };
-        self.scale = (device * self.state.settings.ui_scale()).max(0.25);
+        let room = if cfg!(target_os = "android") { 1.0 } else { room(self.pixels, self.device) };
+        self.scale = (device * room * self.state.settings.ui_scale()).max(0.25);
         self.size = (self.pixels.0 as f32 / self.scale, self.pixels.1 as f32 / self.scale);
     }
 
@@ -210,6 +211,9 @@ impl Ui {
     }
 
     pub fn render(&mut self, renderer: &mut sugar_ui::Renderer<'_>) {
+        if self.pixels.0 == 0 || self.pixels.1 == 0 {
+            return;
+        }
         self.count_frame();
         let began = std::time::Instant::now();
         self.state.tick();
@@ -617,6 +621,8 @@ pub mod native {
         drawn: bool,
         /// When the next frame is due, where the app spaces frames to the screen's refresh itself.
         next: Option<std::time::Instant>,
+        /// The rate of the screen the window is on, in millihertz, read as it opens, moves or changes size.
+        hz: Option<u32>,
     }
 
     impl Native {
@@ -626,6 +632,27 @@ pub mod native {
             gpu.renderer.resize(size.width, size.height);
             self.ui.resize(size.width, size.height, gpu.window.scale_factor() as f32 * crate::UI_SCALE);
             gpu.window.request_redraw();
+            self.rate();
+        }
+
+        /// Paces frames to the rate of the screen the window is on now, said once in the log at each change.
+        fn rate(&mut self) {
+            let Some(gpu) = &mut self.gpu else { return };
+            let hz = gpu.window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+            if hz == self.hz {
+                return;
+            }
+            let why =
+                if self.hz.is_none() { "as the window opened" } else { "the window went to another screen or mode" };
+            self.hz = hz;
+            if let Some(mhz) = hz {
+                gpu.renderer.refresh(mhz as f32 / 1000.0);
+            }
+            crate::log::note(&format!(
+                "frames paced to the screen's {} Hz, {why}, presented {}",
+                hz.map_or("unknown, taken as 240".into(), |m| format!("{:.2}", m as f32 / 1000.0)),
+                if gpu.renderer.paced_by_app() { "newest at each refresh (mailbox)" } else { "in turn (fifo)" }
+            ));
         }
 
         fn redraw(&mut self) {
@@ -676,14 +703,12 @@ pub mod native {
             let kept = crate::store::dir().map(|d| d.join("cache"));
             let mut renderer = Renderer::new(window.clone(), size.width, size.height, kept.as_deref(), None)
                 .unwrap_or_else(|e| fail(&e));
-            if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
-                renderer.refresh(mhz as f32 / 1000.0);
-            }
             crate::stage("gpu ready");
             crate::log::drawn_by(&renderer.about);
             #[cfg(target_os = "ios")]
             crate::signin::window(window.clone());
             self.gpu = Some(Gpu { window, renderer });
+            self.hz = None;
             self.ime = false;
             self.resize();
             self.redraw();
@@ -738,6 +763,7 @@ pub mod native {
                     self.redraw();
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
+                WindowEvent::Moved(_) => self.rate(),
                 WindowEvent::RedrawRequested => {
                     if let Some(gpu) = &mut self.gpu {
                         gpu.window.pre_present_notify();
@@ -748,13 +774,12 @@ pub mod native {
                             #[cfg(target_os = "android")]
                             crate::android::test_mint();
                         }
-                        if self.ui.animating() {
+                        let shown = gpu.window.inner_size();
+                        let seen = shown.width > 0 && shown.height > 0;
+                        if seen && self.ui.animating() {
                             if gpu.renderer.paced_by_app() {
                                 // One frame per refresh: drawn as soon as the last one is shown, never queued.
-                                let hz = gpu.window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
-                                let gap = std::time::Duration::from_micros(
-                                    1_000_000_000 / u64::from(hz.unwrap_or(240_000).max(30_000)),
-                                );
+                                let gap = crate::refresh_gap(self.hz);
                                 self.next = Some(std::time::Instant::now() + gap.max(self.ui.frame_gap()));
                             } else {
                                 gpu.window.request_redraw();
@@ -888,6 +913,7 @@ pub mod native {
             ime: false,
             drawn: false,
             next: None,
+            hz: None,
         };
         event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&e));
     }
@@ -1305,6 +1331,19 @@ pub(crate) mod android {
 /// DJ Sugar draws its phone UI at 0.45 of Android's density; the same factor here
 /// gives the same density of controls. Desktops draw at the system scale.
 pub const UI_SCALE: f32 = if cfg!(target_os = "android") { 0.45 } else { 1.0 };
+/// How much a desktop window larger than a 1080p screen's room grows the interface, in eighths so a drag-resize
+/// only now and then rasterises the glyphs at a new size: never below the system's scale, at most 1.75.
+pub fn room(pixels: (u32, u32), system: f32) -> f32 {
+    let (w, h) = (pixels.0.max(pixels.1) as f32 / system, pixels.0.min(pixels.1) as f32 / system);
+    let grow = (h / 1080.0).min(w / 1920.0).max(1.0).powf(0.75);
+    ((grow * 8.0).floor() / 8.0).clamp(1.0, 1.75)
+}
+
+/// The time between two refreshes of a screen at `mhz` millihertz, none taken as faster than 240 Hz or slower than 30.
+pub fn refresh_gap(mhz: Option<u32>) -> std::time::Duration {
+    std::time::Duration::from_micros(1_000_000_000 / u64::from(mhz.unwrap_or(240_000).clamp(30_000, 240_000)))
+}
+
 /// The player's share of Android's density: near what the phone's own apps are drawn at.
 const LISTEN_SCALE: f32 = if cfg!(target_os = "android") { 0.9 } else { 1.0 };
 
@@ -1385,4 +1424,55 @@ fn mapped(path: &str) -> Option<&'static [u8]> {
 #[cfg(not(unix))]
 fn mapped(path: &str) -> Option<&'static [u8]> {
     std::fs::read(path).ok().map(|d| &*d.leak())
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{refresh_gap, room};
+
+    /// Each screen's drawn scale (system times room) and the pixels of 13 px text and a 32 px control on it.
+    #[test]
+    fn scale_fits_each_screen() {
+        let screens = [
+            ("1366x768 laptop", (1366, 768), 1.0, 1.0, 1.0),
+            ("1080p", (1920, 1080), 1.0, 1.0, 1.0),
+            ("1440p", (2560, 1440), 1.0, 1.125, 1.25),
+            ("4K at 100%", (3840, 2160), 1.0, 1.625, 1.75),
+            ("4K at 200%", (3840, 2160), 2.0, 2.0, 2.0),
+            ("3440x1440 ultrawide", (3440, 1440), 1.0, 1.125, 1.25),
+            ("2560x1600 tablet at 200%", (2560, 1600), 2.0, 2.0, 2.0),
+            ("1280x800 window", (1280, 800), 1.0, 1.0, 1.0),
+        ];
+        for (name, px, system, low, high) in screens {
+            let scale = system * room(px, system);
+            assert!((low..=high).contains(&scale), "{name}: {scale}");
+            let (text, control) = (13.0 * scale, 32.0 * scale);
+            assert!(text >= 13.0 && control >= 32.0, "{name}");
+            assert!(control * 12.0 <= px.1 as f32, "{name}: a dozen rows of controls fit the height");
+        }
+        assert_eq!(room((0, 0), 1.0), 1.0);
+    }
+
+    #[test]
+    fn room_moves_in_eighths_during_a_drag() {
+        let steps: std::collections::BTreeSet<u32> =
+            (1920..=3840).map(|w| (room((w, w * 9 / 16), 1.0) * 8.0) as u32).collect();
+        assert!(steps.len() <= 6, "{steps:?}");
+    }
+
+    /// Frames asked in one second of a made-up clock follow the screen's rate as it changes.
+    #[test]
+    fn pacing_follows_the_rate() {
+        for hz in [60, 144, 120] {
+            let gap = refresh_gap(Some(hz * 1000));
+            let mut t = std::time::Duration::ZERO;
+            let mut frames = 0_u32;
+            while t < std::time::Duration::from_secs(1) {
+                t += gap;
+                frames += 1;
+            }
+            assert!(frames.abs_diff(hz) <= 1, "{hz} Hz: {frames}");
+        }
+        assert_eq!(refresh_gap(None), refresh_gap(Some(240_000)));
+    }
 }

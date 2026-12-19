@@ -98,6 +98,31 @@ mod beat {
     }
 }
 
+/// The highest rate any phone's screen offers: the system gives the app's surface the nearest it has.
+const TOP_HZ: f32 = 120.0;
+
+/// Asks the system to refresh the screen at its top rate while the app's surface is shown, and says what came of it:
+/// a phone otherwise may keep the app at 60 Hz. How often frames are drawn on it stays the app's own choice.
+#[allow(unsafe_code, reason = "ANativeWindow_setFrameRate is looked up at run time, as Android 10 and older lack it")]
+fn top_rate(native: &ndk::native_window::NativeWindow) -> String {
+    type SetRate = unsafe extern "C" fn(*mut ndk_sys::ANativeWindow, f32, i8) -> i32;
+    // SAFETY: both names are NUL terminated; a null handle or symbol is checked before use.
+    let set = unsafe {
+        let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+        if lib.is_null() { std::ptr::null_mut() } else { libc::dlsym(lib, c"ANativeWindow_setFrameRate".as_ptr()) }
+    };
+    if set.is_null() {
+        return "the screen's rate is the system's choice: this Android has no ANativeWindow_setFrameRate".into();
+    }
+    // SAFETY: the symbol has this signature since Android 11; the window is alive for the call.
+    let code = unsafe { std::mem::transmute::<*mut libc::c_void, SetRate>(set)(native.ptr().as_ptr(), TOP_HZ, 0) };
+    if code == 0 {
+        format!("asked the screen for {TOP_HZ} Hz for the app's surface, its top rate: the system took it")
+    } else {
+        format!("asked the screen for {TOP_HZ} Hz for the app's surface: the system refused it with code {code}")
+    }
+}
+
 /// The short side of a phone held sideways, in dp.
 const PHONE_SHORT_DP: f32 = 411.0;
 /// Pixels across a 1080p desktop's short side, at its own scale.
@@ -255,6 +280,7 @@ impl Shell {
         self.started = true;
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
         let _ = native.set_buffers_geometry(0, 0, None);
+        crate::log::note(&top_rate(&native));
         let window = Arc::new(Window(native));
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
