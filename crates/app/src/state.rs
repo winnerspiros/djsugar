@@ -485,6 +485,8 @@ pub enum Target {
     HistoryClear,
     /// A song lined up on the player's station, by place.
     ListenStation(u16),
+    /// A song of the opened list the player goes on down, by how far after its place it comes: to play it now.
+    ListenLined(u16),
     /// A song asked for next by a swipe, by place in the queue.
     ListenQueued(u16),
     /// A line of the menu held open over a song (see [`crate::listen::SongMenu`]), and anywhere off it.
@@ -503,6 +505,8 @@ pub enum Target {
     ListenWho(u8, u16),
     ListenBack,
     ListenFollow,
+    /// The opened list's Shuffle: its songs from a random row, in a shuffled order.
+    ListenListShuffle,
     /// One of the records on the artist's page shown, to open its own.
     ListenAlbum(u16),
     /// One of the albums played most, of a shelf of `listen::browse`'s numbering, to open its page.
@@ -6606,6 +6610,7 @@ impl State {
                 self.submenu = None;
             }
             Target::ListenFollow => self.listen.online.follow(),
+            Target::ListenListShuffle => self.listen_list_shuffle(),
             Target::ListenWipe => self.listen.type_words(String::clear),
             Target::ListenPrev => self.listen_prev(false),
             Target::ListenToggle => self.listen_toggle(),
@@ -7631,6 +7636,7 @@ impl State {
                 self.listen.station_from = None;
             }
             Some(Target::ListenStation(n)) if !d.moved => self.listen_station(usize::from(n)),
+            Some(Target::ListenLined(n)) if !d.moved => self.listen_line_jump(usize::from(n)),
             Some(Target::ListenQueued(n)) if !d.moved && usize::from(n) < self.listen.up_next.len() => {
                 let up = self.listen.up_next.remove(usize::from(n));
                 self.listen_up(up, None);
@@ -8184,7 +8190,9 @@ impl State {
             Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
             Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
                 if self.listen.queue && self.listen.held.is_none() && self.listen_row_swipe(t, (x, y)) => {}
-            Target::ListenQueued(_) => self.listen.scroll[crate::listen::SCROLL_QUEUE].drag(delta.1),
+            Target::ListenQueued(_) | Target::ListenLined(_) => {
+                self.listen.scroll[crate::listen::SCROLL_QUEUE].drag(delta.1)
+            }
             Target::ListenQueueGrip => {
                 self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
                 self.listen.queue_way = self.listen.queue_way * 0.6 + delta.1 * 0.4;
@@ -9059,6 +9067,7 @@ impl State {
         }
         self.listen_settle();
         self.listen.radio = false;
+        self.listen.online.line = None;
         // A song the user picks is his call, not the line's: the wait after failed loads starts over.
         (self.listen.failed_in_row, self.listen.retry_at) = (0, None);
         let d = self.listen_deck();
@@ -9092,17 +9101,20 @@ impl State {
             self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             return;
         }
-        // A song of an opened list goes on down the list, in its order, before any songs like it.
-        if shelf == crate::listen::browse::PAGE {
+        // A song of an opened list goes on down the list, read in place, after the songs the user asked for next.
+        self.listen.online.line = None;
+        if shelf == crate::listen::browse::PAGE
+            && let Some(key) = self.listen.online.page_key()
+        {
             let rows = self.listen.online.songs(shelf).len();
-            self.listen.up_next = (n + 1..rows)
-                .map(|i| {
-                    let h = self.listen.online.songs(shelf)[i].clone();
-                    crate::listen::Up::Hit(h, self.listen.online.from(shelf, i))
-                })
-                .collect();
-            crate::log::note(&format!("the player plays the list from row {n}, {} more lined up", rows - n - 1));
+            let shuffle = self.listen.shuffle.is_some().then(|| (n, crate::listen::Player::stride(rows)));
+            let at = if shuffle.is_some() { 1 } else { n + 1 };
+            self.listen.online.line = Some(crate::listen::online::Line { key, service: from, at, shuffle });
+            let order = if shuffle.is_some() { "shuffled" } else { "in order" };
+            crate::log::note(&format!("the player plays the list from row {n} of {rows}, {order}"));
         }
+        // A tap is the user's call, not the line's: the wait after failed loads starts over.
+        (self.listen.failed_in_row, self.listen.retry_at) = (0, None);
         // A song picked by itself starts a station of its own.
         self.listen.station.clear();
         self.listen.station_from = None;
@@ -9113,6 +9125,79 @@ impl State {
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
+    }
+
+    /// Plays the opened list shuffled, from a random row of it: the player's shuffle is put on.
+    fn listen_list_shuffle(&mut self) {
+        let rows = self.listen.online.songs(crate::listen::browse::PAGE).len();
+        if rows == 0 {
+            return;
+        }
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos());
+        let n = (seed % rows as u128) as usize;
+        self.listen.shuffle = Some((n, crate::listen::Player::stride(rows)));
+        self.listen_online(crate::listen::browse::PAGE, n);
+    }
+
+    /// The song `m` places after the opened list's place, as the queue shows it.
+    pub fn listen_lined(&self, m: usize) -> Option<&sugar_net::Hit> {
+        let line = self.listen.online.line.as_ref()?;
+        let (rows, _) = self.listen.online.list_rows(&line.key)?;
+        line.row(line.at + m, rows.len()).and_then(|r| rows.get(r))
+    }
+
+    /// How many of the opened list's songs to come the queue shows, at most `limit`.
+    pub fn listen_lined_count(&self, limit: usize) -> usize {
+        let Some(line) = &self.listen.online.line else { return 0 };
+        let len = self.listen.online.list_rows(&line.key).map_or(0, |r| r.0.len());
+        len.saturating_sub(line.at).min(limit)
+    }
+
+    /// Plays the opened list's song `m` places after its place now, and goes on from there.
+    fn listen_line_jump(&mut self, m: usize) {
+        let Some(hit) = self.listen_lined(m).cloned() else { return };
+        let Some(line) = &mut self.listen.online.line else { return };
+        line.at += m + 1;
+        let sv = line.service;
+        crate::log::note(&format!("the player skips {m} songs of the list to \"{}\"", hit.title));
+        self.listen_settle();
+        let d = self.listen_deck();
+        self.mix_held[d] = None;
+        self.hub.fetch_hit(&hit, sv, d);
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
+    }
+
+    /// The next song of the opened list the player goes on down, read from the list's rows where they are kept;
+    /// none while more rows are still coming, and the line ends when the list is gone or over without repeat.
+    fn listen_line_next(&mut self) -> Option<(sugar_net::Hit, crate::hub::Service)> {
+        let line = self.listen.online.line.clone()?;
+        let Some((rows, loading)) = self.listen.online.list_rows(&line.key) else {
+            crate::log::note("the list played is no longer kept: songs like the last one follow");
+            self.listen.online.line = None;
+            return None;
+        };
+        let len = rows.len();
+        if let Some(r) = line.row(line.at, len) {
+            let hit = rows[r].clone();
+            if let Some(l) = &mut self.listen.online.line {
+                l.at += 1;
+            }
+            return Some((hit, line.service));
+        }
+        if loading {
+            return None;
+        }
+        if self.listen.repeat == crate::listen::REPEAT_ALL && len > 0 {
+            let shuffle = line.shuffle.map(|_| (0, crate::listen::Player::stride(len)));
+            let again = crate::listen::online::Line { at: 1, shuffle, ..line };
+            let hit = again.row(0, len).map(|r| rows[r].clone())?;
+            crate::log::note(&format!("the list played is over: it starts again from its first of {len} rows"));
+            self.listen.online.line = Some(again);
+            return Some((hit, line.service));
+        }
+        crate::log::note(&format!("the list played is over after {len} rows: songs like the last one follow"));
+        self.listen.online.line = None;
+        None
     }
 
     /// Whether the player's line goes on: on its own page, or in another view while its Automix still drives
@@ -9146,6 +9231,15 @@ impl State {
             return self.listen_up(up, Some(1 - d));
         }
         let title = l.entry.title.to_string();
+        if self.listen.online.line.is_some() {
+            if let Some((hit, sv)) = self.listen_line_next() {
+                self.listen.radio_for = Some(key);
+                return self.listen_up(crate::listen::Up::Hit(hit, sv), Some(1 - d));
+            }
+            if self.listen.online.line.is_some() {
+                return;
+            }
+        }
         // Nothing lined up yet: the songs like this one are still being asked for.
         if self.listen.station.is_empty() {
             return;
@@ -9847,7 +9941,7 @@ impl State {
         use crate::listen::QueueRow;
         let mut rows: Vec<_> = (0..self.listen.up_next.len()).map(QueueRow::Up).collect();
         rows.extend(self.listen_upcoming(40).into_iter().skip(1).map(QueueRow::List));
-        if self.listen.radio {
+        if self.listen.radio && self.listen.online.line.is_none() {
             let shown = self.listen.station.len().min(crate::listen::now::STATION_SHOWN);
             rows.extend((0..shown).map(QueueRow::Station));
         }
@@ -13485,18 +13579,16 @@ mod tests {
         assert_eq!(next, Some(s.entries[line[6]].title.to_string()));
     }
 
-    #[test]
-    fn a_row_of_an_opened_list_plays_and_the_rows_below_follow_in_order() {
+    fn opened_list(n: usize) -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
-        let rows: Vec<sugar_net::Hit> = (0..6)
+        let rows: Vec<sugar_net::Hit> = (0..n)
             .map(|i| sugar_net::Hit { id: format!("{i}"), title: format!("song {i}"), ..Default::default() })
             .collect();
-        let all = rows;
         s.listen.online.open_list(
             "Liked",
             (crate::hub::Service::YouTube, "liked"),
             false,
-            move |_: &mut dyn FnMut(Vec<sugar_net::Hit>) -> bool| Some(all),
+            move |_: &mut dyn FnMut(Vec<sugar_net::Hit>) -> bool| Some(rows),
             0.0,
         );
         for _ in 0..2000 {
@@ -13506,18 +13598,121 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        s.listen_online(crate::listen::browse::PAGE, 0);
-        let next: Vec<String> = s
-            .listen
-            .up_next
-            .iter()
-            .map(|u| match u {
-                crate::listen::Up::Hit(h, _) => h.id.clone(),
-                crate::listen::Up::Track(k) => k.clone(),
-            })
-            .collect();
-        assert_eq!(next, ["1", "2", "3", "4", "5"], "Play lines up the whole list after its first row");
-        s.listen_online(crate::listen::browse::PAGE, 3);
-        assert_eq!(s.listen.up_next.len(), 2, "a tap on a row goes on down the list from there");
+        s
+    }
+
+    fn line_ids(s: &mut State, n: usize) -> Vec<String> {
+        (0..n).map_while(|_| s.listen_line_next()).map(|(h, _)| h.id).collect()
+    }
+
+    #[test]
+    fn a_row_of_an_opened_list_plays_and_the_rows_below_follow_in_order() {
+        let mut s = opened_list(6);
+        s.listen.repeat = crate::listen::REPEAT_OFF;
+        s.listen.up_next = vec![crate::listen::Up::Track("sample:0".into())];
+        s.listen_online(crate::listen::browse::PAGE, 2);
+        assert_eq!(s.listen.up_next.len(), 1, "the songs asked for by hand stay after a tap on a list row");
+        assert_eq!(line_ids(&mut s, 9), ["3", "4", "5"], "the list goes on down from the row tapped");
+        assert!(s.listen.online.line.is_none(), "with no repeat the list ends and songs like the last follow");
+    }
+
+    #[test]
+    fn a_row_coming_after_the_tap_is_played_in_its_turn() {
+        let mut s = opened_list(3);
+        s.listen_online(crate::listen::browse::PAGE, 1);
+        s.listen.online.pages.last_mut().unwrap().loading = true;
+        assert_eq!(line_ids(&mut s, 9), ["2"]);
+        assert!(s.listen.online.line.is_some(), "while rows still come the line waits for them");
+        let late = sugar_net::Hit { id: "3".into(), title: "song 3".into(), ..Default::default() };
+        s.listen.online.pages.last_mut().unwrap().top.push(late);
+        assert_eq!(line_ids(&mut s, 1), ["3"], "a row that came later plays when its turn comes");
+    }
+
+    #[test]
+    fn a_shuffled_list_plays_every_row_once_and_repeat_all_starts_it_over() {
+        let mut s = opened_list(50);
+        s.listen.shuffle = Some((0, 1));
+        s.listen_online(crate::listen::browse::PAGE, 7);
+        let mut got = line_ids(&mut s, 49);
+        got.push("7".into());
+        got.sort_by_key(|i| i.parse::<usize>().unwrap());
+        let all: Vec<String> = (0..50).map(|i| i.to_string()).collect();
+        assert_eq!(got, all, "shuffled, every row plays once");
+        s.listen.shuffle = None;
+        s.listen.repeat = crate::listen::REPEAT_ALL;
+        s.listen_online(crate::listen::browse::PAGE, 48);
+        assert_eq!(line_ids(&mut s, 3), ["49", "0", "1"], "repeat-all starts the list over at its end");
+    }
+
+    #[test]
+    fn a_tap_on_a_row_of_a_long_list_copies_none_of_its_rows() {
+        let mut s = opened_list(5000);
+        s.listen.failed_in_row = 6;
+        s.listen.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(64));
+        let made = crate::bench::allocs(|| s.listen_online(crate::listen::browse::PAGE, 0));
+        assert!(made < 100, "a tap made {made} allocations");
+        assert_eq!((s.listen.failed_in_row, s.listen.retry_at), (0, None), "the tap starts the wait over");
+    }
+
+    #[test]
+    fn the_shuffle_of_an_opened_list_plays_it_shuffled() {
+        let mut s = opened_list(40);
+        s.press(Target::ListenListShuffle, 0.0, 0.0);
+        let line = s.listen.online.line.clone().expect("Shuffle starts the list");
+        assert!(line.shuffle.is_some() && s.listen.shuffle.is_some(), "the order is shuffled");
+        let mut got = line_ids(&mut s, 39);
+        got.sort();
+        got.dedup();
+        assert_eq!(got.len(), 39, "every other row comes once");
+    }
+
+    /// Draws an opened account list with its Play and Shuffle pills, upright phone and laptop, in `/tmp/line2/`.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_an_opened_list() {
+        let dir = std::path::Path::new("/tmp/line2");
+        std::fs::create_dir_all(dir).unwrap();
+        let sizes = [("phone-upright", (1080.0, 2316.0, 2.6)), ("laptop", (1920.0, 1080.0, 1.0))];
+        for ((name, (w, h, scale)), queue) in sizes.into_iter().flat_map(|z| [(z, false), (z, true)]) {
+            let mut s = opened_list(30);
+            s.view = View::Lib;
+            if queue {
+                s.listen.up_next = vec![crate::listen::Up::Track("sample:0".into())];
+                s.listen_online(crate::listen::browse::PAGE, 3);
+                (s.listen.open, s.listen.queue) = (true, true);
+            }
+            let name = if queue { format!("{name}-queue") } else { name.to_owned() };
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            for _ in 0..90 {
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(queue) * 12));
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn the_queue_shows_the_next_forty_of_the_list_after_the_songs_queued_by_hand() {
+        let mut s = opened_list(100);
+        s.listen.up_next = vec![crate::listen::Up::Track("sample:0".into())];
+        s.listen_online(crate::listen::browse::PAGE, 10);
+        assert_eq!(s.listen_lined_count(40), 40);
+        assert_eq!(s.listen_lined(0).map(|h| h.id.as_str()), Some("11"));
+        assert_eq!(s.listen_movable().len(), 1, "only the songs queued by hand move; the list's rows are shown");
+        s.listen_line_jump(4);
+        assert_eq!(line_ids(&mut s, 1), ["16"], "a tap on a list row in the queue goes on from there");
     }
 }

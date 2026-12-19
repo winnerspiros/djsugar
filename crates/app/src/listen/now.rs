@@ -36,6 +36,9 @@ fn other_words(s: &State, t: Target) -> (String, String) {
             Some(crate::listen::Up::Hit(h, _)) => (h.title.clone(), h.artist.clone()),
             None => Default::default(),
         },
+        Target::ListenLined(m) => {
+            s.listen_lined(usize::from(m)).map_or_else(Default::default, |h| (h.title.clone(), h.artist.clone()))
+        }
         Target::ListenStation(m) => {
             s.listen.station.get(usize::from(m)).map_or_else(Default::default, |h| (h.title.clone(), h.artist.clone()))
         }
@@ -774,14 +777,18 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let queued = lines.len();
     lines.extend((0..s.listen.up_next.len()).map(|m| Line::Other(Target::ListenQueued(m as u16))));
     lines.extend(next.iter().skip(1).map(|&i| Line::Song(i)));
-    let shown = if s.listen.radio { STATION_SHOWN } else { 0 };
+    // An opened list played: its next songs, read in place, which are tapped to play but not moved; the station
+    // waits until the list is over.
+    let lined = s.listen_lined_count(40);
+    let shown = if s.listen.radio && lined == 0 && s.listen.online.line.is_none() { STATION_SHOWN } else { 0 };
     lines.extend((0..s.listen.station.len().min(shown)).map(|m| Line::Other(Target::ListenStation(m as u16))));
+    lines.extend((0..lined).map(|m| Line::Other(Target::ListenLined(m as u16))));
     let at = s.listen.scroll[SCROLL_QUEUE].shown(p.scale());
     let clock = s.listen.springs.clock;
     s.listen.queued_top = list.y + 4.0 + queued as f32 * ROW - at;
     s.listen.queued_lines = queued;
     // A held song follows the finger; the others part where it would land.
-    let movable = lines.len() - queued;
+    let movable = lines.len() - queued - lined;
     let held = s.listen.held.filter(|h| h.0 < movable);
     let slot = held.map(|(_, y)| s.listen.held_slot(y, movable));
     let mut lifted = None;
@@ -911,6 +918,8 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     p.text(sheet.x + 20.0, sheet.y + 76.0, Style::new(12.5, Weight::Regular, SOFT), &lined);
     let from = if s.auto.is_some_and(|a| a.listed) {
         "Automix"
+    } else if s.listen.online.line.is_some() {
+        "List"
     } else if shown > 0 && !s.listen.station.is_empty() {
         "Radio"
     } else {

@@ -51,6 +51,8 @@ enum Got {
     /// A page's songs and the rest, by the page's key.
     Page(String, Option<ArtistPage>),
     Picture(String, Option<Art>),
+    /// The lists kept by the last launch, read on a thread at start, and how long that took in ms.
+    Kept(Vec<(String, Vec<Hit>)>, u128),
 }
 
 /// An artist's page, or an album's: who made it, the songs, what they put out, and those like them.
@@ -373,6 +375,29 @@ pub struct Online {
     kept: Vec<(String, Vec<Hit>)>,
     /// Whether the lists kept by the last launch have been read in.
     kept_read: bool,
+    /// The services whose accounts signed out before the kept lists were read in: their lists are let go then.
+    signed_out_early: Vec<Service>,
+    /// The opened list the player goes on down, read in place when its next song is wanted.
+    pub line: Option<Line>,
+}
+
+/// The player's place in an account's list: which list, by its page key, the service its songs come from, the
+/// next place in it, and its order: straight, or a stride through it from a start, so no copy of its rows is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub key: String,
+    pub service: Service,
+    /// How many songs of the list have been taken since it began.
+    pub at: usize,
+    /// Shuffled: the row it began at and the stride through the rows.
+    pub shuffle: Option<(usize, usize)>,
+}
+
+impl Line {
+    /// The row of the place `n` in a list of `len` rows, if there is one.
+    pub fn row(&self, n: usize, len: usize) -> Option<usize> {
+        (n < len).then(|| self.shuffle.map_or(n, |(start, stride)| (start + n * (stride % len.max(1))) % len))
+    }
 }
 
 fn kept_file() -> Option<PathBuf> {
@@ -450,6 +475,18 @@ impl std::fmt::Debug for Online {
 impl Default for Online {
     fn default() -> Self {
         let (tx, rx) = channel();
+        // The lists kept by the last launch are read on a thread of their own, never on the frame's.
+        if !cfg!(test) {
+            let tx = tx.clone();
+            let read = move || {
+                let start = std::time::Instant::now();
+                let text = kept_file().and_then(|f| std::fs::read_to_string(f).ok());
+                let _ = tx.send(Got::Kept(text.map_or_else(Vec::new, |t| kept_lists(&t)), start.elapsed().as_millis()));
+            };
+            if let Err(why) = std::thread::Builder::new().name("kept lists".into()).spawn(read) {
+                crate::log::note(&format!("the lists kept by the last launch were not read: {why}"));
+            }
+        }
         if let Some(dir) = kept_as("").and_then(|f| f.parent().map(Path::to_path_buf)) {
             let trim = move || {
                 let gone = trim_kept(&dir, KEPT_BYTES);
@@ -483,7 +520,9 @@ impl Default for Online {
             waiting: 0,
             ask_net: !cfg!(test),
             kept: Vec::new(),
-            kept_read: false,
+            kept_read: cfg!(test),
+            signed_out_early: Vec::new(),
+            line: None,
         }
     }
 }
@@ -591,6 +630,7 @@ impl Online {
                 }
                 Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
                 Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
+                Got::Kept(read, ms) => self.took_kept(read, ms),
                 Got::Rows(key, rows, first) => {
                     // Not an answer: the list's last word is still to come.
                     self.waiting += 1;
@@ -753,11 +793,23 @@ impl Online {
         }
     }
 
-    /// Reads in the lists kept by the last launch, once.
-    fn read_kept(&mut self) {
-        if !std::mem::replace(&mut self.kept_read, true) && self.ask_net {
-            self.kept =
-                kept_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| kept_lists(&t));
+    /// Takes in the lists kept by the last launch as they were read: those looked at again this run stay as
+    /// they are now, and those of an account signed out since are let go.
+    fn took_kept(&mut self, read: Vec<(String, Vec<Hit>)>, ms: u128) {
+        self.kept_read = true;
+        let gone: Vec<String> = self.signed_out_early.drain(..).map(|sv| format!("r{}:", sv.name())).collect();
+        let had = read.len();
+        let fresh = std::mem::take(&mut self.kept);
+        let old =
+            read.into_iter().filter(|k| !fresh.iter().any(|f| f.0 == k.0) && !gone.iter().any(|g| k.0.starts_with(g)));
+        let mut kept: Vec<_> = old.collect();
+        kept.extend(fresh);
+        self.kept = kept;
+        let over = self.kept.len().saturating_sub(KEPT_LISTS);
+        self.kept.drain(..over);
+        crate::log::note(&format!("{had} lists kept by the last launch read in {ms} ms, on a thread of their own"));
+        if !gone.is_empty() {
+            self.save_kept();
         }
     }
 
@@ -768,7 +820,9 @@ impl Online {
 
     /// Lets go of a service's kept lists when its account signs out, so the next account never sees them.
     pub fn signed_out(&mut self, sv: Service) {
-        self.read_kept();
+        if !self.kept_read {
+            self.signed_out_early.push(sv);
+        }
         let mine = format!("r{}:", sv.name());
         let had = self.kept.len();
         self.kept.retain(|k| !k.0.starts_with(&mine));
@@ -811,6 +865,20 @@ impl Online {
                 Got::Songs(words, n, page)
             });
         }
+    }
+
+    /// The page key of the page shown, to tell its list by.
+    pub fn page_key(&self) -> Option<String> {
+        self.page().map(Page::key)
+    }
+
+    /// An account list's rows by its page key: an open page's, else those kept from its last look; and whether
+    /// more may still come.
+    pub fn list_rows(&self, key: &str) -> Option<(&[Hit], bool)> {
+        if let Some(p) = self.pages.iter().rev().find(|p| p.key() == key) {
+            return Some((&p.top, p.loading));
+        }
+        self.kept.iter().find(|k| k.0 == key).map(|k| (k.1.as_slice(), false))
     }
 
     /// The page shown, if one is open.
@@ -867,7 +935,12 @@ impl Online {
         let mut page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
         let (key, asking) = (page.key(), page.asking.clone());
         let start = std::time::Instant::now();
-        self.read_kept();
+        if !self.kept_read {
+            crate::log::note(&format!(
+                "list {} {title}: the lists kept are not read in yet, so it is fetched",
+                sv.name()
+            ));
+        }
         if let Some((_, rows)) = self.kept.iter().find(|k| k.0 == key) {
             (page.top, page.held) = (rows.clone(), true);
             let ms = start.elapsed().as_millis();
@@ -1132,6 +1205,25 @@ fn kept_as(url: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lists_kept_by_the_last_launch_come_in_by_poll_and_a_list_opened_before_just_fetches() {
+        let mut o = Online { kept_read: false, ..Online::default() };
+        let row = |id: &str| Hit { id: id.into(), title: id.into(), ..Default::default() };
+        let ask = |_: &mut dyn FnMut(Vec<Hit>) -> bool| None;
+        o.open_list("Liked", (Service::YouTube, "liked"), false, ask, 0.0);
+        let key = o.page_key().unwrap();
+        assert!(o.page().unwrap().top.is_empty(), "opened before the kept lists are read, it only fetches");
+        o.signed_out(Service::Spotify);
+        let spotify = format!("r{}:Mine", Service::Spotify.name());
+        o.tx.send(Got::Kept(vec![(key.clone(), vec![row("a"), row("b")]), (spotify.clone(), vec![row("c")])], 3))
+            .unwrap();
+        o.poll();
+        assert_eq!(o.list_rows(&key).map(|r| r.0.len()), Some(0), "the open page's rows stand");
+        o.pages.clear();
+        assert_eq!(o.list_rows(&key).map(|r| r.0.len()), Some(2), "the kept rows came in by poll");
+        assert!(o.list_rows(&spotify).is_none(), "a list of an account signed out before is let go");
+    }
 
     #[test]
     fn a_kept_picture_that_makes_none_is_fetched_again_and_a_bad_answer_is_not_kept() {
