@@ -448,6 +448,18 @@ fn t(m: Mx) -> Prep {
     Prep::Mix(m)
 }
 
+/// The first lane shown when scrolled to the end: the last lanes and the shorter master row fill the room, no less.
+fn last_first(lanes: usize, master: bool, lh: f32, room: f32) -> usize {
+    let mut used = if master { 44.0 } else { 0.0 };
+    let mut k = lanes;
+    while k > 0 && used + lh + 4.0 <= room + 4.0 {
+        used += lh + 4.0;
+        k -= 1;
+    }
+    // At least one lane is always on screen, even where it does not fit with the master.
+    k.min(lanes.saturating_sub(1))
+}
+
 /// Chips laid left to right, wrapping, drawn only where they lie wholly between `top` and `bottom` (nothing
 /// clips), so a scrolled panel shows whole chips.
 struct Flow {
@@ -1844,13 +1856,13 @@ impl Prepare {
         // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
         let fit = (((bottom - y + 4.0) / (lh + 4.0)).floor() as usize).max(1);
         // The master row scrolls with the lanes as their last row, so the order on screen is always true.
-        let rows_n = m.lanes.len() + usize::from(!m.master.is_empty());
-        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(rows_n.saturating_sub(fit));
+        let most_first = last_first(m.lanes.len(), !m.master.is_empty(), lh, bottom - y);
+        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(most_first);
         // A clip newly chosen in a lane out of sight brings its lane into sight.
         if let Some(a) = x.chosen.filter(|a| x.shown != Some(*a))
             && (a.lane < first || a.lane >= first + fit)
         {
-            first = a.lane.min(m.lanes.len().saturating_sub(fit));
+            first = a.lane.min(most_first);
         }
         let mut lanes_at = vec![Rect::default(); first];
         let flags = &x.flags;
@@ -2480,6 +2492,16 @@ mod tests {
         st.key(Key::Escape, Mods::default());
         assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
         assert!(st.naming.is_none() && st.naming_mix.is_none());
+    }
+
+    #[test]
+    fn the_lanes_scroll_no_further_than_the_master_row_at_the_foot() {
+        // Lying phone: room for two 72 point lanes and the 44 point master row, four lanes.
+        let room = 2.0 * 76.0 + 44.0;
+        assert_eq!(last_first(4, true, 72.0, room), 2, "lanes C, D and MASTER end the room, no lane's room empty");
+        assert_eq!(last_first(4, false, 72.0, room), 2, "without a master the last two lanes fill it");
+        assert_eq!(last_first(2, true, 72.0, 500.0), 0, "all that fits does not scroll");
+        assert_eq!(last_first(3, true, 72.0, 60.0), 2, "the last lane stays on screen in any room");
     }
 
     #[test]
