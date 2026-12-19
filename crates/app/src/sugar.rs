@@ -3003,7 +3003,8 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     let row = s.row_h;
     let first = (s.scroll / row) as usize;
     // Moved by whole pixels, as the words are, so the rows do not shake against their words while it scrolls.
-    let off = crate::listen::motion::snap(s.scroll, p.scale()) - first as f32 * row;
+    s.scroll_drawn = crate::listen::motion::snap(s.scroll, p.scale());
+    let off = s.scroll_drawn - first as f32 * row;
     let rows = ((list.h - 30.0) / row) as usize + 1;
     hit(s, Rect::new(list.x, list.y + 29.0, list.w, list.h - 29.0), Target::Library);
     let cell = Style::new(12.0, Weight::Regular, TEXT);

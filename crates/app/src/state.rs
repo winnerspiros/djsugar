@@ -1470,6 +1470,8 @@ pub struct State {
     pub focus: usize,
     pub browser: Option<usize>,
     pub scroll: f32,
+    /// Where the library's rows were last drawn, on a whole pixel: a tap is read against what is shown.
+    pub scroll_drawn: f32,
     pub row_h: f32,
     pub library: Rect,
     pub hits: Vec<Hit>,
@@ -1912,6 +1914,7 @@ impl State {
             focus: 0,
             browser: None,
             scroll: 0.0,
+            scroll_drawn: 0.0,
             row_h: 22.0,
             library: Rect::new(0.0, 0.0, 0.0, 0.0),
             hits: Vec::with_capacity(128),
@@ -4836,7 +4839,7 @@ impl State {
         }
         // The player's library is one list of rows, under the DJ's library's own hold when it is the decks'.
         let library_row = |s: &Self, y: f32| {
-            let row = ((y - s.library.y - 30.0 + s.scroll) / s.row_h).floor();
+            let row = ((y - s.library.y - 30.0 + s.scroll_drawn) / s.row_h).floor();
             (row >= 0.0 && y > s.library.y + 30.0).then(|| s.shown.get(row as usize).copied()).flatten()
         };
         if self.listen.menu.is_none()

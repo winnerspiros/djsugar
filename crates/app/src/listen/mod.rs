@@ -1564,6 +1564,21 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_on_the_library_is_read_against_the_rows_as_drawn() {
+        let mut s = player();
+        s.listen_tab = LISTEN_LIBRARY;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        for k in 0..9 {
+            s.scroll = 100.0 + k as f32 / 3.0 / 2.36;
+            p.begin(2.36);
+            crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.36, 2316.0 / 2.36);
+            let px = s.scroll_drawn * 2.36;
+            assert!((px - px.round()).abs() < 1e-3, "drawn on a whole pixel: {px}");
+            assert!((s.scroll_drawn - s.scroll).abs() <= 0.5 / 2.36 + 1e-4, "within half a pixel of its place");
+        }
+    }
+
+    #[test]
     fn a_page_scrolled_up_under_the_bar_takes_no_press_meant_for_the_bar() {
         let mut s = player();
         s.listen.online.picks.1 = (0..14)
