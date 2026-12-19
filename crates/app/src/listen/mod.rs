@@ -11,6 +11,7 @@ pub(crate) mod now;
 pub(crate) mod online;
 mod pages;
 pub(crate) mod pinch;
+mod split;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -121,6 +122,8 @@ pub struct Player {
     pub liquid: liquid::Liquid,
     /// The bubbles and lights wander slowly by themselves: paced apart from what a finger moves.
     pub drift: bool,
+    /// Where the lying phone's seam between the song playing and the pages sits.
+    pub split: split::Split,
     /// The colour the bubbles lean to: the cover's, warmed or cooled by the song's temper.
     pub bubble_tint: u32,
     /// Something drawn last frame is smooth at sixty frames a second: bubbles adrift, words sung, the music's pictures.
@@ -225,6 +228,7 @@ impl Default for Player {
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
             drift: false,
+            split: split::Split::default(),
             bubble_tint: WHITE,
             smooth: false,
             haze: None,
@@ -683,7 +687,7 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     if side {
         // On its side: the song playing on the left, the pages on the right; full screen, the player widens over
         // the pages, which slide away to the right.
-        let half = (r.w * 0.42).clamp(300.0, r.h * 1.1).min(r.w - 280.0).max(r.w * 0.38);
+        let half = s.listen.split.left(r);
         let left = half + (r.w - half) * full;
         let right = Rect::new(r.x + left, r.y, r.w - half, r.h);
         if under {
@@ -697,6 +701,9 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         }
         p.layer();
         now::playing(p, s, Rect::new(r.x, r.y, left, r.h), live, pal, false);
+        if under {
+            split::seam(p, s, r, left, pal, 1.0 - full);
+        }
         return;
     }
     if under {
