@@ -921,6 +921,16 @@ fn page_colour(full: Rect, y: f32, pal: Palette) -> u32 {
 }
 
 /// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
+/// The head of a page over its rows, to `edge`: the page's own colour, the rows fading out softly as they pass
+/// under it instead of being cut.
+pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
+    const SOFT_EDGE: f32 = 28.0;
+    let solid = edge - SOFT_EDGE * 0.5;
+    backdrop(p, r, Rect::new(r.x, r.y, r.w, solid - r.y), pal);
+    let c = page_colour(r, solid, pal);
+    p.gradient(r.x, solid, r.w, SOFT_EDGE, 0.0, c, fade(c, 0), 0.0, 0);
+}
+
 fn backdrop(p: &mut Painter, full: Rect, part: Rect, pal: Palette) {
     let (top, foot) = (page_colour(full, part.y, pal), page_colour(full, part.y + part.h, pal));
     p.gradient(part.x, part.y, part.w, part.h, 0.0, top, foot, 0.0, 0);
@@ -1387,6 +1397,76 @@ mod tests {
         assert!(s.listen.scroll[SCROLL_LIBRARY].moving(), "one frame more, for the page to take the top");
         run(&mut s, SCROLL_LIBRARY, 1.0 / 120.0);
         assert!(!s.listen.scroll[SCROLL_LIBRARY].moving(), "then at rest, costing nothing");
+    }
+
+    /// Draws the player's pages scrolled part way, upright and lying, as PPM pictures in /tmp/nav-pics.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_players_pages() {
+        let dir = std::path::Path::new("/tmp/nav-pics");
+        std::fs::create_dir_all(dir).unwrap();
+        let hit = |n: usize| sugar_net::Hit {
+            id: format!("v{n}"),
+            title: if n == 6 { String::new() } else { format!("A song of the list, number {n}") },
+            artist: format!("Its singer {n}"),
+            seconds: 150 + n as u32,
+            art: String::new(),
+        };
+        for (shape, w, h, scale) in [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.0)] {
+            for page in ["liked", "lists", "lists-pulled", "search", "home", "history"] {
+                let mut s = player();
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                let n = match page {
+                    "liked" => {
+                        let service = Some(crate::hub::Service::ALL[0]);
+                        let album =
+                            Some(sugar_net::catalog::Album { title: "YouTube Liked".into(), ..Default::default() });
+                        let top = (0..40).map(hit).collect();
+                        let pg = online::Page { service, album, top, ..online::Page::default() };
+                        s.listen.online.pages.push(pg);
+                        SCROLL_ARTIST
+                    }
+                    "lists" | "lists-pulled" => {
+                        s.listen_tab = LISTEN_LISTS;
+                        SCROLL_LISTS
+                    }
+                    "search" => {
+                        s.listen_tab = LISTEN_SEARCH;
+                        SCROLL_SEARCH
+                    }
+                    "history" => {
+                        s.listen_tab = LISTEN_LISTS;
+                        s.listen_list = true;
+                        s.shelf = crate::state::Shelf::History;
+                        SCROLL_HISTORY
+                    }
+                    _ => SCROLL_HOME,
+                };
+                for f in 0..4 {
+                    s.listen.scroll[n].at = match page {
+                        "lists-pulled" => -PULL_TO_REFRESH * 0.5,
+                        _ if f < 2 => 0.0,
+                        _ => 420.0,
+                    };
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{shape}-{page}.ppm")), out).unwrap();
+                });
+            }
+        }
     }
 
     #[test]

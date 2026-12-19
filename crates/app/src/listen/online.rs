@@ -376,6 +376,10 @@ impl Online {
                 Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
                 Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
                 Got::Page(key, got) => {
+                    let blank = got.as_ref().map_or(0, |g| g.top.iter().filter(|h| h.title.trim().is_empty()).count());
+                    if blank > 0 {
+                        crate::log::note(&format!("{blank} songs of the page {key} came with no title"));
+                    }
                     if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
                         open.loading = false;
                         if let Some(got) = got {

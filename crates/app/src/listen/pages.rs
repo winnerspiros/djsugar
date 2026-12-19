@@ -7,8 +7,8 @@ use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
 use super::glass::{self, BLACK, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
 use super::motion::{BOUNCE, SNAP, arriving, key};
 use super::{
-    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH, backdrop, cover,
-    press, round, touch,
+    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH, cover, press, round,
+    touch,
 };
 use crate::state::{LISTEN_SEARCH, State, Target};
 use crate::sugar::{fade, hit};
@@ -551,9 +551,7 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     super::refresher(p, s, (r.x + r.w * 0.5, r.y + HEAD + 30.0), at);
     // The head over the rows that go under it: the page's name and the field.
     p.layer();
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, HEAD - 14.0), pal);
-    let edge = super::page_colour(r, r.y + HEAD - 14.0, pal);
-    p.gradient(r.x, r.y + HEAD - 14.0, r.w, 14.0, 0.0, edge, fade(edge, 0), 0.0, 0);
+    super::head_over(p, r, r.y + HEAD, pal);
     p.text(x, r.y + 50.0, Style::new(34.0, Weight::Bold, TEXT), "Search");
     let field = Rect::new(x, r.y + 66.0, w, 48.0);
     let (words, on) = (s.listen.words.clone(), s.listen.typing);
@@ -701,18 +699,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     super::refresher(p, s, (r.x + r.w * 0.5, top + 30.0), -pulled);
     // The head over the rows that go under it.
     p.layer();
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, top - r.y), pal);
-    p.gradient(
-        r.x,
-        top,
-        r.w,
-        14.0,
-        0.0,
-        super::page_colour(r, top, pal),
-        fade(super::page_colour(r, top, pal), 0),
-        0.0,
-        0,
-    );
+    super::head_over(p, r, top + 8.0, pal);
     let theirs = s.query.strip_prefix(crate::library::BY).and_then(|q| q.split_once('"')).map(|q| q.0.to_owned());
     // A list opened from the Lists page is a page of its own: its name, and the way back to them.
     let opened = s.listen_list.then(|| shelf_name(s)).flatten();

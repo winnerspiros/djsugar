@@ -7,7 +7,7 @@ use sugar_ui::{Painter, Style, Weight};
 use super::glass::{self, Mark, Palette, SOFT, TEXT, mark};
 use super::motion::{BOUNCE, arriving, key};
 use super::pages::{pill, row};
-use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, backdrop, blank, round, touch};
+use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, blank, round, touch};
 
 use crate::state::{State, Target};
 
@@ -260,16 +260,23 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         None => (who.art.clone(), who.name.clone(), true),
     };
     let fx = x + (w - face) * 0.5;
-    picture(p, s, &art, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+    // What has gone up past the page's top is not drawn: there is nothing over it there to hide it.
+    if y + face > r.y {
+        picture(p, s, &art, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+    }
     y += face + 16.0;
     let title = Style::new(30.0, Weight::Bold, TEXT);
-    middle(p, Rect::new(x, y, w, 30.0), title, &name);
+    if y >= r.y {
+        middle(p, Rect::new(x, y, w, 30.0), title, &name);
+    }
     y += 30.0;
     let under = match &album {
         Some(a) => format!("{} \u{b7} {}", who.name, a.date.get(..4).unwrap_or_default()),
         None => fans(who.fans),
     };
-    middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
+    if y + 4.0 >= r.y {
+        middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
+    }
     y += 40.0;
     // The buttons, side by side in the middle.
     let follows = s.listen.online.follows(&who.id);
@@ -310,16 +317,15 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     super::refresher(p, s, (r.x + r.w * 0.5, r.y + TOP + 30.0), at);
     // The way back, over what goes under it.
     p.layer();
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, TOP - 12.0), pal);
-    let edge = super::page_colour(r, r.y + TOP - 12.0, pal);
-    p.gradient(r.x, r.y + TOP - 12.0, r.w, 12.0, 0.0, edge, crate::sugar::fade(edge, 0), 0.0, 0);
-    let back = (x + 20.0, r.y + 26.0);
+    super::head_over(p, r, r.y + TOP, pal);
+    // The way back stands at the rows' own left edge, the name beside it on the same line.
+    let back = (x + 20.0, r.y + 28.0);
     round(p, s, back, 20.0, 0x26, key(K_PRESS, 73), Target::ListenBack);
     mark(p, Mark::Back, back, 8.0, TEXT);
     // The page's name comes into the bar as its own goes under it.
     let gone = ((r.y + TOP) - (start + face + 24.0)).clamp(0.0, 30.0) / 30.0;
     if gone > 0.0 {
         let st = Style::new(17.0, Weight::Bold, crate::sugar::fade(TEXT, (gone * 255.0) as u32));
-        middle(p, Rect::new(x + 50.0, r.y + 18.0, w - 100.0, 14.0), st, &name);
+        p.text_in(x + 52.0, back.1 + 6.0, w - 52.0, st, &name);
     }
 }
