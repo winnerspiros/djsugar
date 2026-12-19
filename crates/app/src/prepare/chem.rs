@@ -507,6 +507,7 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         let best = next(&all[0], &all, Curve::Hold, 10, |i| i == 0);
         let took = t.elapsed();
+        eprintln!("what next over 715 songs: {took:?}");
         assert_eq!(best.len(), 10);
         assert!(best.windows(2).all(|w| w[0].1 >= w[1].1));
         assert!(best.iter().all(|(i, _)| all[*i].artist != all[0].artist));
