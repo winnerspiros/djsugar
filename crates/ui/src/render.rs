@@ -165,8 +165,10 @@ impl<'w> Renderer<'w> {
         let mut config =
             surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or(RendererError::Unsupported)?;
         let caps = surface.get_capabilities(&adapter);
-        if let Some(&f) = caps.formats.iter().find(|f| f.has_srgb_suffix()) {
-            config.format = f;
+        let format = surface_formats(&caps.formats, config.format);
+        config.format = format.0;
+        if format.1 != format.0 {
+            config.view_formats.push(format.1);
         }
         let seen = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
         if seen {
@@ -178,7 +180,7 @@ impl<'w> Renderer<'w> {
             && caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
         config.present_mode = if mailbox { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
         config.desired_maximum_frame_latency = 1;
-        let format = config.format;
+        let format = format.1;
         surface.configure(&device, &config);
         let mut r = Self::build(&adapter, device, queue, format, seen, kept, Target::Surface { surface, config })?;
         r.paced_by_app = mailbox;
@@ -494,6 +496,11 @@ impl<'w> Renderer<'w> {
         spent.acquired = began.elapsed();
         let began = std::time::Instant::now();
         let (view, screen) = match (&frame, &self.target) {
+            (Some(f), Target::Surface { config, .. }) => {
+                let d =
+                    wgpu::TextureViewDescriptor { format: config.view_formats.first().copied(), ..Default::default() };
+                (f.texture.create_view(&d), f.texture.clone())
+            }
             (Some(f), _) => (f.texture.create_view(&Default::default()), f.texture.clone()),
             (None, Target::Offscreen { view, texture, .. }) => (view.clone(), texture.clone()),
             (None, Target::Surface { .. }) => return spent,
@@ -950,6 +957,18 @@ fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
     })
 }
 
+/// The screen's own format and the one drawn through: always an sRGB view, so the words' edges blend in linear
+/// light even where the screen offers no sRGB format of its own (thin, fuzzy light words on dark otherwise).
+fn surface_formats(
+    offered: &[wgpu::TextureFormat],
+    default: wgpu::TextureFormat,
+) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
+    match offered.iter().find(|f| f.has_srgb_suffix()) {
+        Some(&f) => (f, f),
+        None => (default, default.add_srgb_suffix()),
+    }
+}
+
 fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
@@ -1026,6 +1045,14 @@ fn why_drawn(new_screen: bool, uploads: bool, video: bool, same: bool) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_without_an_srgb_format_is_still_drawn_through_an_srgb_view() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm, Rgba8UnormSrgb};
+        assert_eq!(surface_formats(&[Rgba8Unorm, Rgba8UnormSrgb], Rgba8Unorm), (Rgba8UnormSrgb, Rgba8UnormSrgb));
+        assert_eq!(surface_formats(&[Rgba8Unorm], Rgba8Unorm), (Rgba8Unorm, Rgba8UnormSrgb));
+        assert_eq!(surface_formats(&[Bgra8Unorm], Bgra8Unorm).1, wgpu::TextureFormat::Bgra8UnormSrgb);
+    }
 
     #[test]
     fn a_videos_new_picture_is_drawn_though_nothing_painted_changed() {
