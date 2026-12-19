@@ -30,7 +30,7 @@ pub(crate) fn bold(px: f32, colour: u32) -> Style {
 
 /// The deck button: a flat control, lit in its colour when on.
 fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, (on, colour): (bool, u32), t: Target) {
-    let down = s.pressed(t);
+    let down = s.lit(t);
     crate::theme::labelled(p, r, label, 10.0, on, down, colour);
     hit(s, r, t);
 }
@@ -79,7 +79,7 @@ fn rear(p: &mut Painter, s: &mut State, r: Rect, fore: usize) {
     let d = (fore + 2) % 4;
     let t = Target::Layer(fore % 2);
     let plays = s.telemetry.decks[d].playing;
-    let fill = if s.pressed(t) { PRESSED } else { PANEL };
+    let fill = if s.lit(t) { PRESSED } else { PANEL };
     p.outlined(r.x, r.y, r.w, r.h, 0.0, fill, 1.0, if plays { DECK[d] } else { BORDER });
     let chip = Rect::new(r.x + 6.0, r.y + 6.0, r.h - 12.0, r.h - 12.0);
     p.rect(chip.x, chip.y, chip.w, chip.h, 4.0, if plays { DECK[d] } else { CONTROL });
@@ -328,7 +328,7 @@ fn loop_box(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     ];
     for (i, (label, on, t)) in chips.into_iter().enumerate() {
         let b = Rect::new(r.x + i as f32 * (quarter + 1.0), y, quarter, rh);
-        let down = s.pressed(t);
+        let down = s.lit(t);
         crate::theme::labelled(p, b, label, 7.0, on, down, ACCENT);
         hit(s, b, t);
     }
@@ -345,7 +345,7 @@ fn jog_and_transport(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     let by = r.y + r.h - bh;
     let playing = s.telemetry.decks[d].playing;
     let play = Rect::new(bx, by, bw, bh);
-    let down = s.pressed(Target::Play(d));
+    let down = s.lit(Target::Play(d));
     p.outlined(
         play.x,
         play.y,

@@ -9,7 +9,7 @@ mod liquid;
 pub(crate) mod motion;
 pub(crate) mod now;
 pub(crate) mod online;
-mod pages;
+pub(crate) mod pages;
 pub(crate) mod pinch;
 mod split;
 

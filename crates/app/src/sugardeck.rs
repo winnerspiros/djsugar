@@ -60,7 +60,7 @@ fn trio(p: &mut Painter, s: &mut State, r: Rect, side: f32, pair: [usize; 2], xf
 
 /// A pill: dark, or washed in its tint when on.
 fn chip(p: &mut Painter, s: &mut State, b: Rect, label: &str, px: f32, (on, tint): (bool, u32), t: Option<Target>) {
-    let down = t.is_some_and(|t| s.pressed(t));
+    let down = t.is_some_and(|t| s.lit(t));
     let (fill, edge) = match (down, on) {
         (true, _) => (PRESSED, tint),
         (false, true) => (fade(tint, 0x38), fade(tint, 0xb0)),
@@ -75,7 +75,7 @@ fn chip(p: &mut Painter, s: &mut State, b: Rect, label: &str, px: f32, (on, tint
 
 /// A transport button, round or with rounded corners: outlined in the deck's colour, filled with it when lit.
 fn candy(p: &mut Painter, s: &mut State, b: Rect, (u, round): (f32, f32), (lit, tint): (bool, u32), t: Target) -> u32 {
-    let down = s.pressed(t);
+    let down = s.lit(t);
     if lit {
         p.glow(b.x, b.y, b.w, b.h, round, u * 1.2, fade(tint, 0x80));
     }
@@ -464,7 +464,7 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     for i in 0..8 {
         let b = Rect::new(r.x + (i % 4) as f32 * (pw + gap), r.y + (i / 4) as f32 * (ph + gap), pw, ph);
         let t = Target::Pad(d, i);
-        let down = s.pressed(t);
+        let down = s.lit(t);
         let (label, lit) = match mode {
             Mode::Cues => match s.decks[d].cues[i] {
                 Some(at) => {
@@ -514,7 +514,7 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32, stacked:
         (cue, play, Rect::new(play.x + play.w + gap, r.y, r.x + r.w - play.x - play.w - gap, r.h))
     };
     let round = |b: Rect| (u, if stacked { (u * 0.7).min(b.h * 0.3) } else { b.h * 0.5 });
-    let lit = s.pressed(Target::Cue(d)) || s.decks[d].previewing;
+    let lit = s.lit(Target::Cue(d)) || s.decks[d].previewing;
     let ink = candy(p, s, cue, round(cue), (lit, tint), Target::Cue(d));
     centred(p, cue, bold(u * 1.05, ink), "CUE");
     let ink = candy(p, s, play, round(play), (t.playing, tint), Target::Play(d));
@@ -721,7 +721,7 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect, pair: [usize; 2], xfader: bool
         let b = Rect::new(px + (d % 2) as f32 * (pw + 4.0), inner.y, pw, ph);
         let on = s.decks[d].pfl;
         let t = Target::Pfl(d);
-        let down = s.pressed(t);
+        let down = s.lit(t);
         p.outlined(
             b.x,
             b.y,

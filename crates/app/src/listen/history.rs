@@ -171,8 +171,9 @@ fn play_row(p: &mut Painter, s: &mut State, r: Rect, (n, i): (usize, Option<u32>
     let r = glass::scaled(Rect { x: r.x + dx, ..r }, size);
     let playing = s.listen_live().and_then(|d| s.listen_index(d));
     let lit = i.is_some() && playing == i;
-    if lit || held {
-        glass::film(p, Rect::new(r.x, r.y + 2.0, r.w, r.h - 4.0), 14.0, if held { 0x24 } else { 0x1a }, 1.0);
+    let under = t.is_some_and(|t| s.lit(t));
+    if lit || under {
+        glass::film(p, Rect::new(r.x, r.y + 2.0, r.w, r.h - 4.0), 14.0, if under { 0x24 } else { 0x1a }, 1.0);
     }
     let pad = 8.0;
     let c = Rect::new(r.x + pad, r.y + 8.0, ROW - 16.0, ROW - 16.0);
