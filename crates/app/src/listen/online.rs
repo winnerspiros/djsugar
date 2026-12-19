@@ -199,7 +199,12 @@ impl Found {
                     if better {
                         let was = std::mem::replace(&mut self.from[i], sv);
                         self.also[i].push(was);
+                        // A row that shows a picture keeps it: a new address would fetch and fade it in again.
+                        let art = std::mem::take(&mut self.songs[i].art);
                         self.songs[i] = h;
+                        if !art.is_empty() {
+                            self.songs[i].art = art;
+                        }
                         self.score[i] = self.score[i].max(score);
                     } else {
                         self.also[i].push(sv);
@@ -1239,6 +1244,19 @@ mod tests {
             assert_eq!(now, first, "the rows in sight stay as {sv:?} answers");
         }
         assert_eq!(f.songs[2].title, "Strobe", "the better song comes first below them");
+    }
+
+    #[test]
+    fn a_row_that_shows_a_picture_keeps_it_when_a_better_source_has_the_song() {
+        let mut f = found("one more time");
+        let mut a = hit("One More Time", "Daft Punk");
+        a.art = "https://deezer/a.jpg".into();
+        f.merge(at(Service::Deezer), Service::Deezer, page(vec![a]));
+        let mut b = hit("One More Time", "Daft Punk");
+        b.art = "https://yt/b.jpg".into();
+        f.merge(at(Service::YouTube), Service::YouTube, page(vec![b]));
+        assert_eq!(f.from[0], Service::YouTube);
+        assert_eq!(f.songs[0].art, "https://deezer/a.jpg");
     }
 
     #[test]
