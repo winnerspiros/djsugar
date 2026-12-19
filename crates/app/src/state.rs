@@ -1781,7 +1781,8 @@ pub struct Auto {
     held: bool,
     /// The next mix is a short one, as a song picked or skipped by hand.
     quick: bool,
-    /// The mix under way began as the player's: it ends as one, whichever page is turned to meanwhile.
+    /// The player's line of songs: its mixes stay the player's, whichever page is turned to, until a hand is
+    /// put on the decks.
     plain: bool,
 }
 
@@ -3162,6 +3163,14 @@ impl State {
 
     fn auto_step(&mut self) {
         let Some(mut a) = self.auto else { return };
+        // Between mixes the page shown says whose the line is; a mix under way stays whose it began as.
+        if a.fade.is_none() && self.view == View::Lib {
+            a.plain = self.player_mix();
+            self.auto = Some(a);
+        }
+        if a.plain {
+            (0..2).for_each(|d| self.own_tempo(d));
+        }
         for d in 0..2 {
             let t = &self.telemetry.decks[d];
             if t.playing && self.decks[d].seconds(t.position) >= crate::automix::PLAYED_AFTER {
@@ -3258,6 +3267,9 @@ impl State {
         let start = self.telemetry.decks[other].position;
         a.fade = Some((live, start, other_mix));
         a.plain = self.player_mix();
+        if a.plain {
+            self.own_tempo(other);
+        }
         self.auto = Some(a);
     }
 
@@ -6065,6 +6077,7 @@ impl State {
         let caught = self.view == View::Lib && self.listen.catch();
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: std::time::Instant::now() });
+        self.hands_on(target);
         // A finger on the full-screen video's controls keeps them up; one on the bare picture is its tap's to tell.
         if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
             self.listen.film_woke = Some(std::time::Instant::now());
@@ -8684,7 +8697,68 @@ impl Auto {
 impl State {
     /// Listen crossfades as a player does: a few seconds, each song at its own tempo and brought to one loudness.
     pub fn player_mix(&self) -> bool {
-        self.view == View::Lib && !self.settings.on(crate::settings::Opt::ListenMix)
+        if self.view == View::Lib {
+            !self.settings.on(crate::settings::Opt::ListenMix)
+        } else {
+            self.auto.is_some_and(|a| a.plain)
+        }
+    }
+
+    /// In the player a song plays at its own tempo: a sync or a tempo left on a deck from the DJ view is taken
+    /// back, gliding while the deck sounds, and said once.
+    fn own_tempo(&mut self, d: usize) {
+        let synced = self.telemetry.decks[d].sync_lock;
+        let rate = self.decks[d].rate;
+        if !synced && (rate == 0.0 || self.glide[d].is_some()) {
+            return;
+        }
+        if synced {
+            self.send(Command::SyncLock(d, false));
+            self.telemetry.decks[d].sync_lock = false;
+        }
+        let title = self.decks[d].loaded.as_ref().map_or_else(String::new, |l| l.entry.title.to_string());
+        let off = f64::from(rate) * self.settings.rate_range() * 100.0;
+        let why = if synced { "sync held it to the other deck" } else { "its tempo was left set from the DJ view" };
+        let how = if self.telemetry.decks[d].playing && rate != 0.0 {
+            self.glide[d] = Some((rate, std::time::Instant::now()));
+            "glides back over 1.2 s"
+        } else {
+            self.decks[d].rate = 0.0;
+            self.send(Command::Rate(d, 0.0));
+            "is back at once"
+        };
+        crate::log::note(&format!(
+            "the player plays \"{title}\" on deck {} off its own tempo by {off:+.1} %, as {why}; it {how}",
+            d + 1
+        ));
+    }
+
+    /// A hand put on a control of the decks while the player mixes: the player lets go of the mix at once,
+    /// everything left where it is.
+    fn hands_on(&mut self, t: Option<Target>) {
+        let deck = matches!(
+            t,
+            Some(
+                Target::Play(_)
+                    | Target::Cue(_)
+                    | Target::Rate(_)
+                    | Target::Knob(..)
+                    | Target::Crossfader
+                    | Target::Sync(_)
+                    | Target::LoopIn(_)
+                    | Target::LoopOut(_)
+                    | Target::LoopSize(..)
+                    | Target::LoopToggle(_)
+                    | Target::Jog(_)
+            )
+        );
+        if !deck || self.view == View::Lib || !self.auto.is_some_and(|a| a.plain && a.fade.is_some()) {
+            return;
+        }
+        if let Some((from, ..)) = self.auto.take().and_then(|a| a.fade) {
+            self.mix_done(from);
+            crate::log::note("a hand on the decks: the player lets go of its mix under way, the DJ has both decks");
+        }
     }
 
     fn loaded_key(&self, d: usize) -> Option<String> {
@@ -9152,6 +9226,7 @@ impl State {
             a
         });
         a.held = false;
+        a.plain = self.view != View::Lib || !self.settings.on(crate::settings::Opt::ListenMix);
         // A song asked for is wanted now, however long Automix would take over a mix of its own choosing.
         if self.telemetry.decks[1 - d].playing {
             a.now = true;
@@ -10738,6 +10813,111 @@ mod tests {
             }
         }
         None
+    }
+
+    /// Deck 0 near the end of a song at 120 BPM in the player, deck 1 a song at 126 BPM, mixing into it now.
+    fn mixing(s: &mut super::State) -> (f64, f64) {
+        use super::*;
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..4).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(s, 0, line[0], 60);
+        s.crossfader = -1.0;
+        s.decks[1].loaded = Some(song_of(s, line[1], 60));
+        for (d, bpm) in [(0, 120.0), (1, 126.0)] {
+            if let Some(l) = &mut s.decks[d].loaded {
+                l.grid = Some(sugar_analysis::Grid { bpm, first_beat: 0.0 });
+            }
+        }
+        s.telemetry.decks[0].position = 44_100.0 * 50.0;
+        s.listen_begin(1);
+        s.auto_step();
+        let (_, start, len) = s.auto.and_then(|a| a.fade).expect("the mix is under way");
+        (start, len)
+    }
+
+    /// Ticks the mix on to its end in 30 even steps, turning to `view` a third of the way; the crossfader's
+    /// biggest single move is returned.
+    fn mix_through(s: &mut super::State, (start, len): (f64, f64), view: super::View) -> f32 {
+        let mut was = s.crossfader;
+        let mut most = 0.0f32;
+        for k in 1..=31 {
+            if k == 10 {
+                s.view = view;
+            }
+            s.telemetry.decks[1].position = start + len * f64::from(k) / 30.0;
+            s.telemetry.decks[0].position += len / 30.0;
+            s.auto_step();
+            most = most.max((s.crossfader - was).abs());
+            was = s.crossfader;
+        }
+        most
+    }
+
+    #[test]
+    fn the_player_takes_back_a_sync_or_tempo_left_from_the_dj_view() {
+        let (mut s, _) = looked(8);
+        s.telemetry.decks[1].sync_lock = true;
+        s.decks[1].rate = 0.4;
+        s.telemetry.decks[0].sync_lock = true;
+        mixing(&mut s);
+        assert!(s.telemetry.decks.iter().all(|t| !t.sync_lock), "both decks are let out of sync");
+        assert_eq!(s.decks[1].rate, 0.0, "the song coming in starts at its own tempo");
+    }
+
+    #[test]
+    fn a_player_mix_turned_to_the_dj_view_a_third_in_ends_as_it_began() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        let gain = s.decks[1].auto_gain_to;
+        let at = mixing(&mut s);
+        let most = mix_through(&mut s, at, View::Dj);
+        assert!(most < 0.1, "the crossfader glides, never jumps: {most}");
+        assert!(s.auto.is_some_and(|a| a.fade.is_none() && a.plain), "the mix is over and the line still the player's");
+        assert!(!s.telemetry.decks[0].playing && s.telemetry.decks[1].playing);
+        assert_eq!(s.crossfader, 1.0, "the song come in has the crossfader");
+        assert_eq!(s.decks[1].auto_gain_to, gain, "the level aimed at is the player's still");
+        assert!(s.player_mix(), "the next mix is the player's too");
+        // The next song, loaded while the DJ view is up, is mixed into at its own tempo.
+        let next = s.listen_at(2).unwrap();
+        s.decks[0].loading = false;
+        s.decks[0].loaded = Some(song_of(&s, next, 60));
+        if let Some(l) = &mut s.decks[0].loaded {
+            l.grid = Some(sugar_analysis::Grid { bpm: 132.0, first_beat: 0.0 });
+        }
+        s.telemetry.decks[0].position = 0.0;
+        s.telemetry.decks[1].position = 44_100.0 * 55.0;
+        s.auto_step();
+        assert!(s.auto.is_some_and(|a| a.fade.is_some()), "the next mix begins");
+        assert_eq!((s.decks[0].rate, s.decks[1].rate), (0.0, 0.0), "no deck is bent to the other's tempo");
+    }
+
+    #[test]
+    fn a_player_mix_turned_to_the_dj_view_and_back_glides_on() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        let at = mixing(&mut s);
+        s.view = View::Dj;
+        let most = mix_through(&mut s, at, View::Lib);
+        assert!(most < 0.1, "the crossfader glides, never jumps: {most}");
+        assert_eq!(s.crossfader, 1.0);
+    }
+
+    #[test]
+    fn a_hand_on_the_decks_takes_the_mix_from_the_player_where_it_is() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        let (start, len) = mixing(&mut s);
+        s.view = View::Dj;
+        s.telemetry.decks[1].position = start + len / 3.0;
+        s.auto_step();
+        let x = s.crossfader;
+        s.hands_on(Some(Target::Rate(1)));
+        assert!(s.auto.is_none(), "the player lets go at once");
+        s.telemetry.decks[1].position = start + len * 0.6;
+        s.auto_step();
+        assert_eq!(s.crossfader, x, "nothing moves on its own after");
+        assert!(s.telemetry.decks[0].playing && s.telemetry.decks[1].playing, "both decks play on");
     }
 
     #[test]

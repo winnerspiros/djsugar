@@ -1444,6 +1444,10 @@ pub(crate) trait Frames {
     }
     /// The next frames read run on from `start` (see [`StemMix`]).
     fn begin(&self, _start: f64) {}
+    /// Frames `first..first + n` as one slice where they are plainly that, for a reader of many at once.
+    fn span(&self, _first: isize, _n: usize) -> Option<&[[f32; 2]]> {
+        None
+    }
 }
 
 /// The audio played gaplessly before and after a deck's own.
@@ -1491,12 +1495,22 @@ impl Frames for Joined<'_> {
             _ => [0.0; 2],
         }
     }
+
+    #[inline]
+    fn span(&self, first: isize, n: usize) -> Option<&[[f32; 2]]> {
+        self.audio.span(usize::try_from(first).ok()?, n)
+    }
 }
 
 impl Frames for Audio {
     #[inline]
     fn frame(&self, i: usize) -> [f32; 2] {
         Audio::frame(self, i)
+    }
+
+    #[inline]
+    fn span(&self, first: isize, n: usize) -> Option<&[[f32; 2]]> {
+        Audio::span(self, usize::try_from(first).ok()?, n)
     }
 }
 
@@ -1584,6 +1598,15 @@ impl Frames for StemMix<'_> {
 
     fn begin(&self, start: f64) {
         self.start.set(start);
+    }
+
+    #[inline]
+    fn span(&self, first: isize, n: usize) -> Option<&[[f32; 2]]> {
+        if self.unity {
+            self.audio.span(usize::try_from(first).ok()?, n)
+        } else {
+            None
+        }
     }
 }
 
@@ -1764,6 +1787,16 @@ pub(crate) fn read_fine<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
     let (a, b) = (&table[n], &table[n + 1]);
     let first = i - (FINE_TAPS as isize / 2 - 1);
     let mut y = [0.0f32; 2];
+    // Read as one slice where it can be: 72 lookups of a chunk each, two decks, every frame, were most of the
+    // decks' time on the phone's slow cores.
+    if let Some(x) = audio.span(first, FINE_TAPS) {
+        for ((x, a), b) in x.iter().zip(a).zip(b) {
+            let h = a + (b - a) * w;
+            y[0] += x[0] * h;
+            y[1] += x[1] * h;
+        }
+        return y;
+    }
     for k in 0..FINE_TAPS {
         let x = audio.frame_at(first + k as isize);
         let h = a[k] + (b[k] - a[k]) * w;
@@ -5662,6 +5695,56 @@ mod tests {
             let at = std::time::Instant::now();
             run(&mut engine, 20.0);
             eprintln!("{name}: {:.1}% of a core", at.elapsed().as_secs_f64() / 20.0 * 100.0);
+        }
+    }
+
+    /// The player's mix as the phone plays it: two songs of 44.1 kHz on an output of 48 kHz in buffers of 64
+    /// frames, plain and with key lock bending one. The slowest buffers count, not the mean: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn times_the_worst_buffers_of_a_mix() {
+        let song = |hz: f64| {
+            let mut t = (*short_track(124.0, 30.0)).clone();
+            let frames: Vec<[f32; 2]> = (0..44_100 * 30)
+                .map(|i| {
+                    let v = (std::f64::consts::TAU * hz * f64::from(i) / 44_100.0).sin() as f32 * 0.3;
+                    [v, v]
+                })
+                .collect();
+            t.audio = Some(Arc::new(Audio::from_frames(44_100, frames)));
+            Arc::new(t)
+        };
+        for (name, lock) in [("plain", false), ("key lock, one deck +3%", true)] {
+            let (reg, mut engine, mut input) = setup();
+            load(&mut input, 0, song(220.0));
+            load(&mut input, 1, song(330.0));
+            run(&mut engine, 0.1);
+            for deck in ["[Channel1]", "[Channel2]"] {
+                let ctl = |k: &str| reg.get(deck, k).unwrap();
+                ctl("keylock").set_bool(lock);
+                ctl("play").set_bool(true);
+            }
+            if lock {
+                reg.get("[Channel2]", "rate").unwrap().set(0.375);
+            }
+            reg.get("[Master]", "crossfader").unwrap().set(0.0);
+            let mut buf = vec![0.0f32; 64 * 2];
+            let mut took: Vec<u64> = (0..(SR * 20.0 / 64.0) as usize)
+                .map(|_| {
+                    let at = Instant::now();
+                    engine.process(&mut buf, 2);
+                    at.elapsed().as_nanos() as u64
+                })
+                .collect();
+            took.sort_unstable();
+            let at = |q: f64| took[((took.len() - 1) as f64 * q) as usize] / 1000;
+            let mean = took.iter().sum::<u64>() / took.len() as u64 / 1000;
+            eprintln!(
+                "{name}: mean {mean} us, 99% {} us, 99.9% {} us, slowest {} us, of 1333 us a buffer",
+                at(0.99),
+                at(0.999),
+                at(1.0)
+            );
         }
     }
 

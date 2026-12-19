@@ -49,6 +49,7 @@ mod android {
         fn APerformanceHint_createSession(manager: *mut c_void, threads: *const i32, n: usize, ns: i64) -> *mut c_void;
         fn APerformanceHint_updateTargetWorkDuration(session: *mut c_void, ns: i64) -> i32;
         fn APerformanceHint_reportActualWorkDuration(session: *mut c_void, ns: i64) -> i32;
+        fn APerformanceHint_closeSession(session: *mut c_void);
     }
 
     #[derive(Default)]
@@ -64,6 +65,17 @@ mod android {
 
     // SAFETY: a session is opened by the thread that first reports to it, and only that thread reports to it after.
     unsafe impl Send for Hint {}
+
+    // The system gives an app few sessions: one left open by each output closed (a device switched, the sound
+    // woken again) would use them up, and the thread then runs unhinted on a sunk clock.
+    impl Drop for Hint {
+        fn drop(&mut self) {
+            if let Hint::Session { session, .. } = *self {
+                // SAFETY: the session is open and nothing reports to it after this.
+                unsafe { APerformanceHint_closeSession(session) };
+            }
+        }
+    }
 
     pub(super) fn told(hint: &mut Hint, target_time: Duration, took: Duration) {
         let wanted = target_time.as_nanos() as i64;

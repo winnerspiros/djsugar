@@ -240,6 +240,13 @@ impl Audio {
         self.chunks.get(k).and_then(OnceLock::get).and_then(|c| c.get(at)).copied().unwrap_or([0.0; 2])
     }
 
+    /// Frames `first..first + n` as one slice, when they are decoded and lie in one chunk.
+    #[inline]
+    pub fn span(&self, first: usize, n: usize) -> Option<&[[f32; 2]]> {
+        let (k, at) = chunk_of(first);
+        self.chunks.get(k).and_then(OnceLock::get).and_then(|c| c.get(at..at + n))
+    }
+
     /// The decoded frames, in order, as chunks.
     pub fn decoded_chunks(&self) -> impl Iterator<Item = &[[f32; 2]]> {
         self.chunks.iter().map_while(|c| c.get().map(|c| &c[..]))
