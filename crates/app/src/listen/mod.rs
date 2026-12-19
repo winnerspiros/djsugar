@@ -1626,8 +1626,13 @@ mod tests {
         let mut rows = 0;
         for (step, pair) in frames.windows(2).enumerate() {
             let mut moved = std::collections::BTreeSet::new();
-            // A row coming into sight or leaving changes how many parts share a key: those keys sit out that step.
-            let alike = pair[1].keys().filter(|key| pair[0].get(*key).map(Vec::len) == pair[1].get(*key).map(Vec::len));
+            // A row coming into sight or leaving changes which parts share a key: such keys sit out that step.
+            let alike = pair[1].keys().filter(|key| {
+                let (was, now) = (&pair[0].get(*key), &pair[1][*key]);
+                was.is_some_and(|was| {
+                    was.len() == now.len() && was.iter().zip(now).all(|(a, b)| (b - a - (now[0] - was[0])).abs() < 0.05)
+                })
+            });
             for key in alike {
                 for (a, b) in pair[0][key].iter().zip(&pair[1][key]) {
                     let d = b - a;
@@ -1885,6 +1890,54 @@ mod tests {
             let px = s.scroll_drawn * 2.36;
             assert!((px - px.round()).abs() < 1e-3, "drawn on a whole pixel: {px}");
             assert!((s.scroll_drawn - s.scroll).abs() <= 0.5 / 2.36 + 1e-4, "within half a pixel of its place");
+        }
+    }
+
+    #[test]
+    fn a_tap_on_the_first_or_last_pixel_of_a_row_picks_that_row_in_every_list() {
+        for scale in [2.6f32, 2.36] {
+            let (w, h) = (1080.0 / scale, 2316.0 / scale);
+            for (name, mut s, n) in other_lists() {
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                s.listen.springs.step = Some(1.0 / 30.0);
+                for k in 0..60 {
+                    s.listen.scroll[n].max = s.listen.scroll[n].max.max(9000.0);
+                    s.listen.scroll[n].at =
+                        if name == "the Lists tab" { 0.0 } else { 200.0 } + (k % 3) as f32 / 3.0 / scale;
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w, h);
+                }
+                let area = s.listen.areas[n];
+                // A row the playing song's strip or the tabs lie over is theirs where they cover it.
+                let bars: Vec<Rect> = s
+                    .hits
+                    .iter()
+                    .filter(|t| t.rect.y > h * 0.5 && matches!(t.target, Target::ListenOpen | Target::ListenTab(_)))
+                    .map(|t| t.rect)
+                    .collect();
+                let over = |x: f32, y: f32| s.hits.iter().rev().find(|t| t.rect.hit(x, y)).map(|t| t.target);
+                let rows: Vec<_> = s
+                    .hits
+                    .iter()
+                    .filter(|t| t.rect.h >= 30.0 && t.rect.h < 120.0 && t.rect.w > area.w * 0.5)
+                    .filter(|t| t.rect.y >= area.y && t.rect.y + t.rect.h <= area.y + area.h)
+                    .filter(|t| !matches!(t.target, Target::ListenScroll(_)))
+                    .filter(|t| over(t.rect.x + 4.0, t.rect.y + t.rect.h * 0.5) == Some(t.target))
+                    .filter(|t| !bars.iter().any(|b| b.y < t.rect.y + t.rect.h && t.rect.y < b.y + b.h))
+                    .map(|t| (t.target, t.rect))
+                    .collect();
+                assert!(rows.len() >= 3, "{name} at {scale}: only {} rows drawn", rows.len());
+                let px = 1.0 / scale;
+                for (t, r) in rows {
+                    // The first and the last device pixel the row covers, read at their middles.
+                    let first = (r.y * scale).ceil() / scale + px * 0.5;
+                    let last = ((r.y + r.h) * scale).floor() / scale - px * 0.5;
+                    for y in [first, last] {
+                        assert_eq!(over(r.x + 4.0, y), Some(t), "{name} at {scale}: a tap at {y} in {r:?}");
+                    }
+                }
+            }
         }
     }
 
