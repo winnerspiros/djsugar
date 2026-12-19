@@ -2327,6 +2327,9 @@ impl State {
                         drop(listed);
                         self.entries.extend(kept);
                         laps.lap("taking in songs from the net");
+                        crate::prepare::map::want(
+                            self.entries.iter().filter_map(|e| e.path().map(Into::into)).collect(),
+                        );
                         self.history_from_plays();
                         laps.lap("the history");
                     }
@@ -2679,7 +2682,16 @@ impl State {
             .iter()
             .map(|&n| self.queue_listed.iter().position(|k| *k == self.queue[n].0).unwrap_or(usize::MAX))
             .collect();
-        let places = crate::automix::arrange(order, fact(self, &first.0), &facts, &listed, seed);
+        let mut places = crate::automix::arrange(order, fact(self, &first.0), &facts, &listed, seed);
+        // The key and flow orders go by the songs' chemistry once every one is mapped.
+        let traits = |s: &Self, key: &str| {
+            let e = s.entries.iter().find(|e| entry_key(e) == key)?;
+            Some(crate::prepare::traits_of(e.path()?, &e.artist)?.0)
+        };
+        if let (4 | 5, Some(from)) = (order, traits(self, &first.0)) {
+            let songs: Vec<_> = free.iter().map(|&n| traits(self, &self.queue[n].0)).collect();
+            places = crate::prepare::chain(&from, &songs).unwrap_or(places);
+        }
         let moved: Vec<_> = places.into_iter().map(|k| self.queue[free[k]].clone()).collect();
         for (slot, track) in free.into_iter().zip(moved) {
             self.queue[slot] = track;
@@ -2721,6 +2733,11 @@ impl State {
         }
         let (length, style) = (self.settings.get(Opt::MixLength), self.settings.get(Opt::MixStyle));
         if length == crate::automix::PHRASES && style != crate::automix::CUT && l.grid.is_some() {
+            let other = self.decks[1 - d].loaded.as_ref().map(|o| &o.entry);
+            let paths = l.entry.path().zip(other.and_then(|o| Some((o.path()?, &*o.artist))));
+            if let Some((start, mix)) = paths.and_then(|(a, b)| crate::prepare::planned_mix((a, &l.entry.artist), b)) {
+                return Some((start * rate, mix * rate));
+            }
             let bar = beat * 4.0 / rate;
             if let Some((start, mix)) = crate::automix::phrase_mix(&l.phrases, bar, len / rate, self.mix_intro(1 - d)) {
                 return Some((start * rate, mix * rate));
@@ -2749,6 +2766,7 @@ impl State {
     fn alike_to(&self, at: usize, known: &[u32]) -> Vec<u32> {
         let meta = |i: usize| self.meta.get(i).copied().flatten().unwrap_or_default();
         let (artist, of) = (self.entries[at].artist.to_lowercase(), meta(at));
+        let mapped = self.entries[at].path().and_then(|p| crate::prepare::traits_of(p, "")).map(|t| t.0);
         // As their lower-case copies would compare, with no copy made of a plain name.
         let same = |a: &str| {
             if a.is_ascii() && artist.is_ascii() { a.eq_ignore_ascii_case(&artist) } else { a.to_lowercase() == artist }
@@ -2759,6 +2777,14 @@ impl State {
                 let m = meta(i);
                 // Only whether the two artists are one is asked of the names.
                 let other = if !artist.is_empty() && same(&self.entries[i].artist) { artist.as_str() } else { "" };
+                // Mapped songs both: ranked by their chemistry, the same artist still first.
+                if let (Some(a), Some(b)) =
+                    (&mapped, self.entries[i].path().and_then(|p| crate::prepare::traits_of(p, other)))
+                {
+                    let quick = crate::prepare::chem::quick(a, &b.0, crate::prepare::Curve::Hold);
+                    return (quick > 0.6 || !other.is_empty())
+                        .then_some((if other.is_empty() { 0.0 } else { 2.0 } + quick, i as u32));
+                }
                 Some((crate::related::alike((&artist, of.bpm, of.key), (other, m.bpm, m.key))?, i as u32))
             })
             .collect();
@@ -9861,6 +9887,31 @@ mod tests {
     }
 
     /// A state whose look has just listed `n` tracks, two of them played before and every genre known.
+    #[test]
+    fn the_key_order_goes_by_the_songs_maps() {
+        use super::*;
+        use djsugar_engine::key::Key;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let base = s.entries.len();
+        // The first plays in A minor; then a clash, a fifth, and the same key, all mapped.
+        for (i, tonic) in [9u8, 3, 4, 9].into_iter().enumerate() {
+            let path = std::path::PathBuf::from(format!("/nowhere/mapped{i}.mp3"));
+            let mut m = djsugar_engine::songmap::SongMap::guess(124.0, Some(Key { tonic, minor: true }), 200.0);
+            m.guessed = false;
+            m.energy = [50, 50, 50, 90][i];
+            crate::prepare::map::put(&path, m);
+            let e = library::file(path, &format!("Song {i}"), &format!("Artist {i}"), "Music");
+            s.queue.push((entry_key(&e), Vec::new()));
+            s.entries.push(e);
+        }
+        s.mix_order(4);
+        let order: Vec<_> =
+            s.queue.iter().map(|q| s.entries.iter().position(|e| entry_key(e) == q.0).unwrap() - base).collect();
+        // By key steps alone the same key comes next whatever its energy; by chemistry the fifth at the same
+        // energy does.
+        assert_eq!(order[..2], [0, 2]);
+    }
+
     fn looked(n: usize) -> (super::State, [String; 2]) {
         use super::*;
         let found: Vec<Entry> = (0..n)

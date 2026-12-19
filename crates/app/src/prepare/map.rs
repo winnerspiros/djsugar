@@ -49,7 +49,10 @@ pub fn progress() -> (usize, usize) {
 
 /// Asks for these songs to be mapped, the first first (the caller puts songs in a set and the newest added
 /// ahead). Kept maps are read, not made again. Asking again replaces the order of what is still waiting.
-pub fn want(paths: Vec<PathBuf>) {
+pub fn want(mut paths: Vec<PathBuf>) {
+    // Newest files first: what was just added is what a set is being made of.
+    let age = |x: &PathBuf| std::fs::metadata(x).and_then(|m| m.modified()).ok();
+    paths.sort_by_cached_key(|x| std::cmp::Reverse(age(x)));
     let p = pass();
     let known = lock(&p.maps);
     let fresh: VecDeque<PathBuf> = paths.iter().filter(|x| !known.contains_key(*x)).cloned().collect();
@@ -132,6 +135,12 @@ fn work() {
 pub fn guessed(artist: &str, title: &str, seconds: f64) -> Option<SongMap> {
     let g = crate::estimate::guess(artist, title)?;
     (g.bpm > 0.0 || g.key.is_some()).then(|| SongMap::guess(g.bpm, g.key.map(super::key_of), seconds))
+}
+
+/// Puts a made map in, as the pass does.
+#[cfg(test)]
+pub fn put(path: &Path, map: SongMap) {
+    lock(&pass().maps).insert(path.to_path_buf(), Arc::new(map));
 }
 
 #[cfg(test)]
