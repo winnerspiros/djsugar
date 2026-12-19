@@ -1955,9 +1955,8 @@ fn panik_search(p: &sugar_net::panik::Panik, q: &str, more: Option<&str>) -> Res
         && hits.len() < LITTLE
         && let Some(loose) = sugar_net::panik::loose(q)
     {
-        let (found, _) = p.search(&loose, None)?;
         let had = hits.len();
-        for h in sugar_net::panik::alike(q, found) {
+        for h in panik_loose(q, |more| p.search(&loose, more))? {
             if !hits.iter().any(|x| x.id == h.id) {
                 hits.push(h);
             }
@@ -1976,6 +1975,24 @@ fn panik_search(p: &sugar_net::panik::Panik, q: &str, more: Option<&str>) -> Res
         }
     }
     Ok(Page { hits: Vec::new(), more: None })
+}
+
+/// The songs like `q` in the pages `ask` gives, one after another while each brings some, up to three pages.
+fn panik_loose(q: &str, mut ask: impl FnMut(Option<&str>) -> Result<(Vec<Hit>, Option<String>)>) -> Result<Vec<Hit>> {
+    let (mut kept, mut next) = (Vec::new(), None::<String>);
+    for page in 0..3 {
+        if page > 0 && next.is_none() {
+            break;
+        }
+        let (found, more) = ask(next.as_deref())?;
+        let alike = sugar_net::panik::alike(q, found);
+        if alike.is_empty() {
+            break;
+        }
+        kept.extend(alike);
+        next = more;
+    }
+    Ok(kept)
 }
 
 /// The songs among `hits` whose artist and title together hold every word of `q`, spelled as the library folds.
@@ -2342,6 +2359,26 @@ mod tests {
 #[cfg(test)]
 mod panik_tests {
     use super::*;
+
+    #[test]
+    fn a_loose_search_follows_the_pages_that_bring_songs_up_to_three() {
+        let hit =
+            |n: usize, a: &str| Hit { id: n.to_string(), title: "T".into(), artist: a.into(), ..Default::default() };
+        let mut asked = Vec::new();
+        let pages = |asked: &mut Vec<Option<String>>, more: Option<&str>, other: usize| {
+            asked.push(more.map(str::to_owned));
+            let n: usize = more.and_then(|m| m.parse().ok()).unwrap_or(1);
+            let who = if n == other { "Someone Else" } else { "Konstantinos Argyros" };
+            Ok((vec![hit(n, who), hit(n * 10, "Nobody")], Some((n + 1).to_string())))
+        };
+        let kept = panik_loose("Argyros", |m| pages(&mut asked, m, 0)).unwrap();
+        assert_eq!(kept.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+        assert_eq!(asked.len(), 3, "three pages at most");
+        asked.clear();
+        let kept = panik_loose("Argyros", |m| pages(&mut asked, m, 2)).unwrap();
+        assert_eq!(kept.len(), 1, "a page with none of theirs ends it");
+        assert_eq!(asked.len(), 2);
+    }
 
     #[test]
     fn an_artist_and_title_search_keeps_the_label_songs_that_hold_every_word() {
