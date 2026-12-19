@@ -156,6 +156,47 @@ struct Shell {
     beat: Beat,
 }
 
+/// The highest refresh rate the phone's display offers, read from its modes, with what was found said once in the
+/// log; `TOP_HZ` when they cannot be read. The rate to ask the system for the app's surface.
+#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+fn top_hz() -> f32 {
+    use jni::objects::{JObject, JObjectArray};
+    use jni::{jni_sig, jni_str};
+    let Some(app) = crate::android::app() else { return TOP_HZ };
+    // SAFETY: the pointers are the running activity's own, alive while the app is.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let read = vm.attach_current_thread(|env| -> jni::errors::Result<Vec<f32>> {
+        // SAFETY: as above; the activity outlives this call.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let display = env.call_method(&activity, jni_str!("getDisplay"), jni_sig!("()Landroid/view/Display;"), &[])?;
+        let display = display.l()?;
+        let sig = jni_sig!("()[Landroid/view/Display$Mode;");
+        let modes = env.call_method(&display, jni_str!("getSupportedModes"), sig, &[])?.l()?;
+        let modes = env.cast_local::<JObjectArray>(modes)?;
+        let mut rates = Vec::new();
+        for n in 0..modes.len(env)? {
+            let mode = modes.get_element(env, n)?;
+            rates.push(env.call_method(&mode, jni_str!("getRefreshRate"), jni_sig!("()F"), &[])?.f()?);
+        }
+        Ok(rates)
+    });
+    let top = read.as_deref().unwrap_or(&[]).iter().copied().filter(|r| r.is_finite() && *r > 0.0).reduce(f32::max);
+    match (top, read) {
+        (Some(hz), Ok(rates)) => {
+            crate::log::note(&format!("the display's modes offer {rates:?} Hz: the app's surface wants {hz} Hz"));
+            hz
+        }
+        (None, Ok(_)) => {
+            crate::log::note(&format!("the display told no refresh rates: {TOP_HZ} Hz is assumed"));
+            TOP_HZ
+        }
+        (_, Err(e)) => {
+            crate::log::note(&format!("the display's refresh rates could not be read ({e}): {TOP_HZ} Hz is assumed"));
+            TOP_HZ
+        }
+    }
+}
+
 /// Where the loop stands with the screen's refreshes.
 struct Beat {
     /// The choreographer calls back; without it frames are spaced by the clock.
@@ -281,6 +322,10 @@ impl Shell {
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
         let _ = native.set_buffers_geometry(0, 0, None);
         crate::log::note(&top_rate(&native));
+        // Read once, before any refresh is seen; the rate stands for the screen's period until refreshes show it.
+        if self.beat.seen == 0 && self.beat.period == Beat::PERIOD {
+            self.beat.period = (1e9 / f64::from(top_hz())) as i64;
+        }
         let window = Arc::new(Window(native));
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
