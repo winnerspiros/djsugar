@@ -11,6 +11,7 @@ mod find;
 mod float;
 mod hub;
 mod interop;
+pub mod keys;
 pub mod layout;
 mod library;
 mod listen;
@@ -806,7 +807,8 @@ pub mod native {
                     self.redraw();
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
-                    let Some(key) = key_of(&event.logical_key) else { return };
+                    let ctrl = self.mods.ctrl && event.state == ElementState::Pressed;
+                    let Some(key) = key_of(&event.logical_key, event.physical_key, ctrl) else { return };
                     if event.state == ElementState::Released {
                         self.ui.key_up(key);
                         return;
@@ -844,7 +846,7 @@ pub mod native {
     }
 
     /// A key as the app names it; None for modifiers and keys it has no use for.
-    fn key_of(k: &WKey) -> Option<Key> {
+    fn key_of(k: &WKey, at: winit::keyboard::PhysicalKey, ctrl: bool) -> Option<Key> {
         Some(match k {
             WKey::Named(n) => match n {
                 NamedKey::Backspace => Key::Backspace,
@@ -873,9 +875,78 @@ pub mod native {
                 NamedKey::F10 => Key::F(10),
                 NamedKey::F11 => Key::F(11),
                 NamedKey::F12 => Key::F(12),
+                NamedKey::MediaPlayPause => Key::PlayPause,
+                NamedKey::MediaTrackNext => Key::NextTrack,
+                NamedKey::MediaTrackPrevious => Key::PrevTrack,
                 _ => return None,
             },
-            WKey::Character(s) => Key::Char(s.chars().next()?),
+            WKey::Character(s) => Key::Char(crate::keys::deck_char(s.chars().next()?, us_char(at), ctrl)),
+            _ => return None,
+        })
+    }
+
+    /// The character a US layout has on the key at `at`.
+    fn us_char(at: winit::keyboard::PhysicalKey) -> Option<char> {
+        use winit::keyboard::KeyCode as C;
+        let winit::keyboard::PhysicalKey::Code(code) = at else { return None };
+        const LETTERS: [C; 26] = [
+            C::KeyA,
+            C::KeyB,
+            C::KeyC,
+            C::KeyD,
+            C::KeyE,
+            C::KeyF,
+            C::KeyG,
+            C::KeyH,
+            C::KeyI,
+            C::KeyJ,
+            C::KeyK,
+            C::KeyL,
+            C::KeyM,
+            C::KeyN,
+            C::KeyO,
+            C::KeyP,
+            C::KeyQ,
+            C::KeyR,
+            C::KeyS,
+            C::KeyT,
+            C::KeyU,
+            C::KeyV,
+            C::KeyW,
+            C::KeyX,
+            C::KeyY,
+            C::KeyZ,
+        ];
+        const DIGITS: [C; 10] = [
+            C::Digit0,
+            C::Digit1,
+            C::Digit2,
+            C::Digit3,
+            C::Digit4,
+            C::Digit5,
+            C::Digit6,
+            C::Digit7,
+            C::Digit8,
+            C::Digit9,
+        ];
+        if let Some(i) = LETTERS.iter().position(|&k| k == code) {
+            return Some(char::from(b'a' + i as u8));
+        }
+        if let Some(i) = DIGITS.iter().position(|&k| k == code) {
+            return Some(char::from(b'0' + i as u8));
+        }
+        Some(match code {
+            C::Minus => '-',
+            C::Equal => '=',
+            C::BracketLeft => '[',
+            C::BracketRight => ']',
+            C::Backslash => '\\',
+            C::Semicolon => ';',
+            C::Quote => '\'',
+            C::Backquote => '`',
+            C::Comma => ',',
+            C::Period => '.',
+            C::Slash => '/',
             _ => return None,
         })
     }

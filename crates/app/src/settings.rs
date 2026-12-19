@@ -777,7 +777,7 @@ pub fn page(
             let mut v = Vec::with_capacity(64);
             for (heading, keys) in BINDS {
                 v.push(Row::Heading(heading));
-                v.extend(keys.iter().map(|&(k, what)| Row::Bind(k, what)));
+                v.extend(keys.iter().map(|&(k, _, what)| Row::Bind(k, what)));
             }
             v.push(Row::Unbind);
             for (heading, keys) in SHORTCUTS {
@@ -817,131 +817,164 @@ pub fn page(
     }
 }
 
-/// The keys that can be moved, in three groups: deck A, deck B, the mixer. Each is the key as shipped and
-/// what it does.
-pub const BINDS: [(&str, &[(char, &str)]); 3] = [
+/// An action's saved name, its shipped key and what it does.
+type Binds = &'static [(char, char, &'static str)];
+
+/// The keys that can be moved, in three groups: deck A, deck B, the mixer. Each is the action's name as saved
+/// (the key it first shipped on), the key it sits on now as the keys DJs know have it, and what it does.
+pub const BINDS: [(&str, Binds); 3] = [
     (
         "DECK A",
         &[
-            ('d', "Play or pause; Shift sets the cue"),
-            ('f', "Cue; Shift stops at the cue"),
-            ('a', "Beat jump back; Shift by one beat"),
-            ('s', "Beat jump forward; Shift by one beat"),
-            ('1', "Sync"),
-            ('t', "Headphones"),
-            ('z', "Hot cue 1; Shift clears"),
-            ('x', "Hot cue 2; Shift clears"),
-            ('c', "Hot cue 3; Shift clears"),
-            ('v', "Hot cue 4; Shift clears"),
-            ('2', "Loop in; Shift jumps to it"),
-            ('3', "Loop out; Shift jumps to it"),
-            ('4', "Loop on or off; Shift also stops"),
-            ('q', "Loop on or off"),
-            ('w', "Loop half"),
-            ('e', "Loop double"),
-            ('b', "Low kill"),
+            ('d', 'z', "Play or pause; Shift sets the cue"),
+            ('f', 'a', "Cue, plays while held; Shift stops at the cue"),
+            ('1', 'q', "Sync"),
+            ('z', '1', "Hot cue 1; Alt hot cue 5, Shift clears"),
+            ('x', '2', "Hot cue 2; Alt hot cue 6, Shift clears"),
+            ('c', '3', "Hot cue 3; Alt hot cue 7, Shift clears"),
+            ('v', '4', "Hot cue 4; Alt hot cue 8, Shift clears"),
+            ('2', 'd', "Loop in; Shift halves the loop"),
+            ('3', 'f', "Loop out; Shift loops 4 beats"),
+            ('4', 'g', "Loop on or off; Shift doubles the loop"),
+            ('a', 'r', "Beat jump back; Shift by one beat"),
+            ('s', 't', "Beat jump forward; Shift by one beat"),
+            ('P', 'w', "Slower while held; Shift tempo down, Alt a small step"),
+            ('Q', 'e', "Faster while held; Shift tempo up, Alt a small step"),
+            ('R', 's', "Censor while held; Shift plays backwards"),
+            ('t', 'x', "Headphones"),
+            ('b', 'c', "Low kill"),
         ],
     ),
     (
         "DECK B",
         &[
-            ('l', "Play or pause; Shift sets the cue"),
-            (';', "Cue; Shift stops at the cue"),
-            ('j', "Beat jump back; Shift by one beat"),
-            ('k', "Beat jump forward; Shift by one beat"),
-            ('6', "Sync"),
-            ('y', "Headphones"),
-            ('m', "Hot cue 1; Shift clears"),
-            (',', "Hot cue 2; Shift clears"),
-            ('.', "Hot cue 3; Shift clears"),
-            ('/', "Hot cue 4; Shift clears"),
-            ('7', "Loop in; Shift jumps to it"),
-            ('8', "Loop out; Shift jumps to it"),
-            ('9', "Loop on or off; Shift also stops"),
-            ('u', "Loop on or off"),
-            ('i', "Loop half"),
-            ('o', "Loop double"),
-            ('n', "Low kill"),
+            ('l', 'n', "Play or pause; Shift sets the cue"),
+            (';', 'h', "Cue, plays while held; Shift stops at the cue"),
+            ('6', 'y', "Sync"),
+            ('m', '6', "Hot cue 1; Alt hot cue 5, Shift clears"),
+            (',', '7', "Hot cue 2; Alt hot cue 6, Shift clears"),
+            ('.', '8', "Hot cue 3; Alt hot cue 7, Shift clears"),
+            ('/', '9', "Hot cue 4; Alt hot cue 8, Shift clears"),
+            ('7', 'k', "Loop in; Shift halves the loop"),
+            ('8', 'l', "Loop out; Shift loops 4 beats"),
+            ('9', ';', "Loop on or off; Shift doubles the loop"),
+            ('j', 'o', "Beat jump back; Shift by one beat"),
+            ('k', 'p', "Beat jump forward; Shift by one beat"),
+            ('S', 'u', "Slower while held; Shift tempo down, Alt a small step"),
+            ('T', 'i', "Faster while held; Shift tempo up, Alt a small step"),
+            ('U', 'j', "Censor while held; Shift plays backwards"),
+            ('y', 'm', "Headphones"),
+            ('n', ',', "Low kill"),
         ],
     ),
     (
         "MIXER",
-        &[('g', "Crossfader a step left; Shift a small step"), ('h', "Crossfader a step right; Shift a small step")],
+        &[
+            ('g', '[', "Crossfader a step left; Shift a small step"),
+            ('h', ']', "Crossfader a step right; Shift a small step"),
+            ('V', '\\', "Crossfader to the middle"),
+        ],
     ),
 ];
 
-/// The key an action is on now, given the key it shipped on.
-pub fn key_of(binds: &[(char, char)], shipped: char) -> char {
-    binds.iter().find(|b| b.0 == shipped).map_or(shipped, |b| b.1)
+/// The key an action sits on as shipped; none for the names of actions the shipped map no longer has.
+fn shipped_key(action: char) -> Option<char> {
+    BINDS.iter().flat_map(|g| g.1.iter()).find(|k| k.0 == action).map(|k| k.1)
 }
 
-/// The shipped key whose action `key` now runs; none when its action moved away and nothing took its place.
-pub fn resolve(binds: &[(char, char)], key: char) -> Option<char> {
-    match binds.iter().find(|b| b.1 == key) {
-        Some(b) => Some(b.0),
-        None => (!binds.iter().any(|b| b.0 == key)).then_some(key),
+/// The key an action is on now: one the DJ set wins, else the shipped one unless he put another action there.
+pub fn key_of(binds: &[(char, char)], action: char) -> Option<char> {
+    if let Some(b) = binds.iter().find(|b| b.0 == action) {
+        return (b.1 != NO_KEY).then_some(b.1);
     }
+    shipped_key(action).filter(|&k| !binds.iter().any(|b| b.1 == k))
 }
 
-/// Puts the action shipped on `shipped` onto `key`. An action already there takes the key given up, so no two
-/// actions ever share a key.
-pub fn rebind(binds: &mut Vec<(char, char)>, shipped: char, key: char) {
-    let old = key_of(binds, shipped);
-    if old == key {
+/// Saved for an action the DJ's own choices left without a key.
+const NO_KEY: char = '\0';
+
+/// The action on `key`: the DJ's own choice first, then the shipped map.
+pub fn resolve(binds: &[(char, char)], key: char) -> Option<char> {
+    if let Some(b) = binds.iter().find(|b| b.1 == key) {
+        return Some(b.0);
+    }
+    let shipped = BINDS.iter().flat_map(|g| g.1.iter()).find(|k| k.1 == key)?.0;
+    (!binds.iter().any(|b| b.0 == shipped)).then_some(shipped)
+}
+
+/// Puts `action` onto `key`. An action already there takes the key given up, so no two actions ever share a key.
+pub fn rebind(binds: &mut Vec<(char, char)>, action: char, key: char) {
+    let old = key_of(binds, action);
+    if old == Some(key) {
         return;
     }
-    let movable = |c: char| BINDS.iter().any(|g| g.1.iter().any(|k| k.0 == c));
-    let holder = resolve(binds, key).filter(|&h| h != shipped && movable(h));
+    let holder = resolve(binds, key).filter(|&h| h != action);
     let mut set = |action: char, to: char| {
         binds.retain(|b| b.0 != action);
-        if action != to {
+        if shipped_key(action) != Some(to) {
             binds.push((action, to));
         }
     };
-    set(shipped, key);
+    set(action, key);
     if let Some(h) = holder {
-        set(h, old);
+        set(h, old.unwrap_or(NO_KEY));
     }
 }
 
 type Keys = &'static [(&'static str, &'static str)];
 
 /// The keyboard shortcuts that stay where they are, as the keyboard page lists them.
-const SHORTCUTS: [(&str, Keys); 4] = [
+pub const SHORTCUTS: [(&str, Keys); 5] = [
     (
-        "TEMPO",
+        "DECKS",
         &[
-            ("F1 F2 / F5 F6", "Tempo down and up; Shift in small steps"),
-            ("F3 F4 / F7 F8", "Slow down or speed up while held"),
+            ("F5 / F10", "Key lock of deck A or B"),
+            ("F4 / F9", "Deck C or D in place of A or B, with four decks"),
+            ("Ctrl+Shift+1 to 4 / 6 to 9", "Clear a hot cue"),
+            ("Shift+F12", "Auto mix"),
         ],
     ),
-    ("AUTO MIX", &[("Shift+F12", "Auto mix")]),
     (
         "LIBRARY",
         &[
             ("Up / Down", "Select; Page Up, Page Down, Home and End jump"),
             ("Enter", "Load the selected track"),
-            ("Shift+Left / Right", "Load onto deck A or B"),
+            ("Shift+Left / Right", "Load onto the left or right deck"),
+            ("Shift+Alt+Left / Right", "Unload the left or right deck, when stopped"),
             ("Ctrl+F", "Search"),
             ("Ctrl+N", "New playlist"),
         ],
     ),
     (
+        "PLAYER",
+        &[
+            ("Space or K", "Play or pause"),
+            ("Left / Right", "Back or on 5 seconds"),
+            ("J / L", "Back or on 10 seconds"),
+            ("Ctrl+Left / Right", "Previous or next song"),
+            ("Media keys", "Play, pause, previous and next"),
+            ("C", "Lyrics"),
+            ("F", "Music video full screen"),
+        ],
+    ),
+    (
         "APP",
         &[
+            ("? or F1", "These keys"),
             ("Tab / Shift+Tab", "Next or previous page"),
-            ("Space", "Decks or library"),
+            ("Space", "Decks or player"),
             ("Ctrl+Alt+1 to 6", "Go to a page"),
             ("Ctrl+R", "Record"),
             ("Ctrl+,", "Settings"),
             ("Escape or Back", "Close the open menu"),
             ("Right click", "The menu a long press opens"),
-            ("Ctrl+=", "Zoom waveforms in"),
-            ("Ctrl+-", "Zoom waveforms out"),
+            ("Ctrl+= / Ctrl+-", "Zoom waveforms in or out"),
             ("Ctrl+0", "Reset waveform zoom"),
+            ("Ctrl+scroll", "Zoom a waveform"),
             ("Ctrl+Q", "Quit"),
         ],
     ),
+    ("ON A MAC", &[("Cmd", "Does what Ctrl does")]),
 ];
 
 /// Saved values, one per option.
@@ -1189,23 +1222,47 @@ mod tests {
     #[test]
     fn a_moved_key_swaps_with_the_action_it_lands_on_and_goes_back() {
         let mut binds = Vec::new();
-        super::rebind(&mut binds, 'd', 'p');
-        assert_eq!(super::resolve(&binds, 'p'), Some('d'));
-        assert_eq!(super::resolve(&binds, 'd'), None);
-        super::rebind(&mut binds, 'f', 'p');
-        assert_eq!(super::resolve(&binds, 'p'), Some('f'));
-        assert_eq!(super::resolve(&binds, 'f'), Some('d'));
-        super::rebind(&mut binds, 'l', 'k');
-        assert_eq!((super::key_of(&binds, 'l'), super::key_of(&binds, 'k')), ('k', 'l'));
-        super::rebind(&mut binds, 'l', 'l');
-        super::rebind(&mut binds, 'f', 'f');
-        super::rebind(&mut binds, 'd', 'd');
+        super::rebind(&mut binds, 'd', 'v');
+        assert_eq!(super::resolve(&binds, 'v'), Some('d'));
+        assert_eq!(super::resolve(&binds, 'z'), None);
+        super::rebind(&mut binds, 'f', 'v');
+        assert_eq!(super::resolve(&binds, 'v'), Some('f'));
+        assert_eq!(super::resolve(&binds, 'a'), Some('d'));
+        super::rebind(&mut binds, 'l', 'h');
+        assert_eq!((super::key_of(&binds, 'l'), super::key_of(&binds, ';')), (Some('h'), Some('n')));
+        super::rebind(&mut binds, 'l', 'n');
+        super::rebind(&mut binds, 'f', 'a');
+        super::rebind(&mut binds, 'd', 'z');
         assert!(binds.is_empty(), "{binds:?}");
-        let shipped: Vec<char> = super::BINDS.iter().flat_map(|g| g.1.iter().map(|k| k.0)).collect();
-        let mut once = shipped.clone();
-        once.sort_unstable();
-        once.dedup();
-        assert_eq!(once.len(), shipped.len());
+    }
+
+    #[test]
+    fn every_shipped_key_reaches_one_action_and_no_two_share_one() {
+        let all: Vec<(char, char)> = super::BINDS.iter().flat_map(|g| g.1.iter().map(|k| (k.0, k.1))).collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(a.0 != b.0 && a.1 != b.1, "{a:?} and {b:?} clash");
+            }
+            assert_eq!(super::resolve(&[], a.1), Some(a.0), "{a:?}");
+            assert_eq!(super::key_of(&[], a.0), Some(a.1));
+        }
+    }
+
+    #[test]
+    fn a_key_set_under_the_earlier_map_still_wins() {
+        // Saved before this map: play on deck A put on P, and the headphones of deck A on Q.
+        let binds = [('d', 'p'), ('t', 'q')];
+        assert_eq!(super::resolve(&binds, 'p'), Some('d'));
+        assert_eq!(super::resolve(&binds, 'q'), Some('t'));
+        assert_eq!(super::key_of(&binds, 'd'), Some('p'));
+        assert_eq!(super::key_of(&binds, 't'), Some('q'));
+        assert_eq!(super::key_of(&binds, 'k'), None, "the beat jump shipped on P gives way to the DJ's own choice");
+        assert_eq!(super::key_of(&binds, '1'), None, "and so does sync, shipped on Q");
+        assert_eq!(super::resolve(&binds, 'z'), None, "play is not on its new key as well");
+        // Moving the one that gave way puts it back without losing what he set.
+        let mut binds = binds.to_vec();
+        super::rebind(&mut binds, '1', 'b');
+        assert_eq!((super::resolve(&binds, 'b'), super::resolve(&binds, 'q')), (Some('1'), Some('t')));
     }
 
     use super::*;

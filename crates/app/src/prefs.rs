@@ -489,11 +489,15 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         Row::Bind(shipped, what) => {
             let waiting = s.binding == Some(*shipped);
             let key = settings::key_of(&s.binds, *shipped);
-            let cap = if waiting { "Press a key".to_owned() } else { key.to_ascii_uppercase().to_string() };
-            let w = if waiting { 96.0 } else { 40.0 };
+            let cap = match key {
+                _ if waiting => "Press a key".to_owned(),
+                Some(k) => k.to_ascii_uppercase().to_string(),
+                None => "None".to_owned(),
+            };
+            let w = if waiting || key.is_none() { 96.0 } else { 40.0 };
             let b = Rect::new(r.x + r.w - w, r.y + 8.0, w, 28.0);
             let fill = if s.pressed(Target::Bind(*shipped)) { theme::PRESSED } else { theme::CONTROL };
-            let edge = if waiting || key != *shipped { theme::ACCENT } else { theme::BORDER };
+            let edge = if waiting || s.binds.iter().any(|b| b.0 == *shipped) { theme::ACCENT } else { theme::BORDER };
             p.text_in(r.x, r.y + 27.0, r.w - w - 12.0, title, what);
             p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, edge);
             theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), &cap);

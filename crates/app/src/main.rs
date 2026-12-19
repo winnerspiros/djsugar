@@ -35,7 +35,8 @@ mod linux {
                         self.ui.pointer_up(MOUSE, y);
                     }
                 }
-                Event::Key { sym, pressed, mods } => {
+                Event::Unfocused => self.ui.release_all(),
+                Event::Key { sym, code, pressed, repeat, mods } => {
                     let key = match sym {
                         keysym::BACKSPACE => Key::Backspace,
                         keysym::TAB => Key::Tab,
@@ -50,6 +51,9 @@ mod linux {
                         keysym::PAGE_DOWN => Key::PageDown,
                         keysym::END => Key::End,
                         keysym::DELETE => Key::Delete,
+                        keysym::AUDIO_PLAY => Key::PlayPause,
+                        keysym::AUDIO_NEXT => Key::NextTrack,
+                        keysym::AUDIO_PREV => Key::PrevTrack,
                         f if (keysym::F1..keysym::F1 + 12).contains(&f) => Key::F((f - keysym::F1) as u8 + 1),
                         _ => match keysym::char(sym) {
                             Some(' ') => Key::Space,
@@ -58,9 +62,15 @@ mod linux {
                         },
                     };
                     let mods = Mods { shift: mods & 1 != 0, ctrl: mods & 4 != 0, alt: mods & 8 != 0 };
+                    let placed =
+                        |c: char, ctrl: bool| Key::Char(djsugar::keys::deck_char(c, djsugar::keys::x11(code), ctrl));
                     match key {
+                        Key::Char(c) if !pressed => self.ui.key_up(placed(c, false)),
                         _ if !pressed => self.ui.key_up(key),
                         Key::Char(c) if self.ui.typing() && !mods.ctrl => self.ui.text(c.encode_utf8(&mut [0; 4])),
+                        // Held keys repeat only where repeating means something.
+                        Key::F(_) | Key::Char(_) if repeat => {}
+                        Key::Char(c) => self.ui.key(placed(c, mods.ctrl), mods),
                         key => self.ui.key(key, mods),
                     }
                 }
