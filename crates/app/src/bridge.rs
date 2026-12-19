@@ -605,7 +605,10 @@ impl Bridge {
     pub fn send(&mut self, c: Command) -> bool {
         match c {
             Command::Load(..) | Command::Sample(..) | Command::Station(_) | Command::Echo(..) => {}
-            Command::Unload(d) => self.deck(d, "eject", 1.0),
+            Command::Unload(d) => {
+                self.deck(d, "eject", 1.0);
+                self.engine.ejecting();
+            }
             Command::Play(d, on) if self.awaited(d) => {
                 if let Some(c) = &mut self.coming[d] {
                     c.2 = on;

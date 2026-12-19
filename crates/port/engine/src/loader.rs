@@ -466,7 +466,12 @@ pub(crate) fn load_stems(audio: &Audio, source: &StemSource, keep_going: impl Fn
     Ok(())
 }
 
-pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: LoadedTracks, alerts: crate::Alerts) {
+pub(crate) fn run(
+    requests: Receiver<Option<LoadRequest>>,
+    input: EngineInput,
+    loaded: LoadedTracks,
+    alerts: crate::Alerts,
+) {
     let shared = Arc::new(Shared { input: Mutex::new(input), loaded, generation: Default::default(), alerts });
     let mut moved = std::time::Instant::now();
     loop {
@@ -476,6 +481,8 @@ pub(crate) fn run(requests: Receiver<LoadRequest>, input: EngineInput, loaded: L
         let req = match requests.recv_timeout(collect_after(moved.elapsed())) {
             Ok(r) => {
                 moved = std::time::Instant::now();
+                // None: an eject is on its way back; the quick pace starts now.
+                let Some(r) = r else { continue };
                 r
             }
             Err(RecvTimeoutError::Timeout) => continue,
@@ -1019,7 +1026,7 @@ mod tests {
             std::thread::spawn(move || run(rx, input, loaded, Default::default()));
         }
         let deck = |l: &LoadedTracks| l.read().unwrap()[0].clone();
-        requests.send(LoadRequest { deck: 0, track }).unwrap();
+        requests.send(Some(LoadRequest { deck: 0, track })).unwrap();
         run_until(&mut engine, || deck(&loaded).is_some());
         assert!(Arc::ptr_eq(deck(&loaded).unwrap().audio.as_ref().unwrap(), &audio));
         let bpm = reg.get("[Channel1]", "bpm").unwrap();
@@ -1099,7 +1106,7 @@ mod tests {
                 let bpm = reg.get("[Channel1]", "bpm").unwrap();
                 let mut buf = vec![0.0f32; 480 * 2];
                 let t = Instant::now();
-                requests.send(LoadRequest { deck: 0, track }).unwrap();
+                requests.send(Some(LoadRequest { deck: 0, track })).unwrap();
                 let (mut ui, mut deck, mut sound, mut callbacks, mut at) = (0.0, 0.0, 0.0, 0, 0.0);
                 while sound == 0.0 {
                     assert!(t.elapsed() < Duration::from_secs(20));
@@ -1176,7 +1183,7 @@ mod tests {
 
         // On the deck straight away, tempo unknown; then analysed.
         let hold = HOLD_ANALYSIS.lock().unwrap();
-        requests.send(LoadRequest { deck: 0, track: track.clone() }).unwrap();
+        requests.send(Some(LoadRequest { deck: 0, track: track.clone() })).unwrap();
         run_until(&mut engine, || deck(&loaded).is_some());
         assert_eq!(deck(&loaded).unwrap().bpm, 0.0);
         drop(hold);
@@ -1197,7 +1204,7 @@ mod tests {
         assert_eq!((head.bpm, head.first_beat, &head.grid), (analysed.bpm, analysed.first_beat, &analysed.grid));
         assert_eq!((head.key, head.loudness), (cache::load(path).unwrap().key, cache::load(path).unwrap().loudness));
         assert!(head.waveform.is_empty() && (seconds - analysed.duration).abs() < 0.01, "{seconds}");
-        requests.send(LoadRequest { deck: 0, track: track.clone() }).unwrap();
+        requests.send(Some(LoadRequest { deck: 0, track: track.clone() })).unwrap();
         run_until(&mut engine, || {
             deck(&loaded).is_some_and(|t| {
                 !Arc::ptr_eq(t.audio.as_ref().unwrap(), analysed.audio.as_ref().unwrap())
