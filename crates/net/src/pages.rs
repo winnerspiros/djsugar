@@ -1,6 +1,6 @@
 //! Lyrics read off the pages of sites that keep them as plain words: AZLyrics, whose pages go by the artist's and the
 //! song's names, and LyricsTranslate, J-Lyric, GreekLyrics, stixoi.info and a Greek hip hop blog, which are searched.
-//! None times its lines.
+//! Tone and LyricsWeb are read by the artist's page listing the songs', as neither may be searched by a program.
 
 use std::time::Duration;
 
@@ -94,6 +94,127 @@ pub fn azlyrics(artist: &str, title: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(page(&format!("https://www.azlyrics.com/lyrics/{a}/{t}.html"), BROWSER)?.as_deref().and_then(az_words))
+}
+
+/// A name as Tone and LyricsWeb spell it in a page's address: its Latin words, lower case, joined by dashes.
+fn dashed(name: &str) -> String {
+    let low = name.to_lowercase().replace(['\'', '\u{2019}'], "");
+    low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// Lines as a page shows them, with section names ("[Chorus]") and doubled empty lines left out: an empty line
+/// stands where a section began.
+fn tidied<'a>(lines: impl Iterator<Item = (bool, &'a str)>) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (new_part, line) in lines {
+        let line = shown(line);
+        let named = line.starts_with('[') && line.ends_with(']');
+        if (new_part || named || line.is_empty()) && out.last().is_some_and(|l| !l.is_empty()) {
+            out.push(String::new());
+        }
+        if !named && !line.is_empty() {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// The song pages an artist's page links to, as their addresses after `at`, in the order shown.
+fn links<'a>(html: &'a str, at: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    for piece in html.split(&format!("href=\"{at}")).skip(1) {
+        if let Some((path, _)) = piece.split_once('"')
+            && !out.contains(&path)
+        {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Tone's songs of `title` among an artist's: its address is the title, or the title and a number after a dash.
+fn tone_songs<'a>(html: &'a str, title: &str) -> Vec<&'a str> {
+    let t = dashed(title);
+    let of = |p: &&str| p.strip_prefix(t.as_str()).is_some_and(|r| r.is_empty() || r[1..].parse::<u32>().is_ok());
+    links(html, "/en/song/").into_iter().filter(|p| !t.is_empty() && of(p)).collect()
+}
+
+/// The words of a Tone song page, if it is `artist`'s: each line in a span of its own, its section in its id.
+fn tone_words(html: &str, artist: &str) -> Option<String> {
+    let by = html.split_once("\"byArtist\":")?.1.split_once(']')?.0;
+    if !by.split("\"name\":\"").skip(1).any(|n| dashed(n.split('"').next().unwrap_or("")) == dashed(artist)) {
+        return None;
+    }
+    let mut part = String::new();
+    let lines = html.split("data-line-id=\"").skip(1).filter_map(|piece| {
+        let (id, rest) = piece.split_once('"')?;
+        let (_, rest) = rest.split_once("lyrics-line-text")?;
+        let text = rest.split_once('>')?.1.split_once("</span>")?.0;
+        let section = id.split_once('-').map_or(id, |(s, _)| s).to_string();
+        let new_part = !part.is_empty() && part != section;
+        part = section;
+        Some((new_part, text))
+    });
+    tidied(lines)
+}
+
+/// A song's words from Tone, by its artist's page; None when Tone has neither.
+pub fn tone(artist: &str, title: &str) -> Result<Option<String>> {
+    let a = dashed(artist);
+    if a.is_empty() {
+        return Ok(None);
+    }
+    let Some(list) = page(&format!("https://tone.tr/en/artist/{a}"), BROWSER)? else { return Ok(None) };
+    // A title many artists sang has a number after it; the page that is this artist's is the one.
+    for song in tone_songs(&list, title).into_iter().take(2) {
+        if let Some(words) =
+            page(&format!("https://tone.tr/en/song/{song}"), BROWSER)?.and_then(|h| tone_words(&h, artist))
+        {
+            return Ok(Some(words));
+        }
+    }
+    Ok(None)
+}
+
+/// The text of the first `lyrics` anywhere in a page's description of itself, however deep it is put.
+fn sung(v: &serde_json::Value) -> Option<&str> {
+    match v {
+        serde_json::Value::Object(o) => {
+            o.get("lyrics").and_then(|l| l.get("text")?.as_str()).or_else(|| o.values().find_map(sung))
+        }
+        serde_json::Value::Array(a) => a.iter().find_map(sung),
+        _ => None,
+    }
+}
+
+/// The words of a LyricsWeb song page, from the song as the page describes it to search engines.
+fn web_words(html: &str) -> Option<String> {
+    for block in html.split("application/ld+json\">").skip(1) {
+        let Some((json, _)) = block.split_once("</script>") else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { continue };
+        if let Some(text) = sung(&v) {
+            // Every line has an empty one after it: the sections' names are what part the verses.
+            return tidied(text.lines().filter(|l| !l.trim().is_empty()).map(|l| (false, l)));
+        }
+    }
+    None
+}
+
+/// A song's words from LyricsWeb, by its artist's page; None when it has neither.
+pub fn lyricsweb(artist: &str, title: &str) -> Result<Option<String>> {
+    let (a, t) = (dashed(artist), dashed(title));
+    if a.is_empty() || t.is_empty() {
+        return Ok(None);
+    }
+    let Some(list) = page(&format!("https://lyricsweb.com/artist/{a}"), BROWSER)? else { return Ok(None) };
+    let want = format!("{a}/{a}-{t}");
+    if !links(&list, "/song/").contains(&want.as_str()) {
+        return Ok(None);
+    }
+    Ok(page(&format!("https://lyricsweb.com/song/{want}"), BROWSER)?.as_deref().and_then(web_words))
 }
 
 /// A Greek name without its accents and its case, letters and digits only.
@@ -325,6 +446,33 @@ pub fn hiphoplyrics(artist: &str, title: &str) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_tone_song_of_the_right_artist() {
+        let list = "<a href=\"/en/song/levitating\">x</a><a href=\"/en/song/levitating-don-diablo-remix\">y</a>\
+            <a href=\"/en/song/levitating-2\">z</a><a href=\"/en/song/levitating\">again</a>";
+        assert_eq!(tone_songs(list, "Levitating"), ["levitating", "levitating-2"]);
+        let song = "<script type=\"application/ld+json\">{\"@type\":\"MusicRecording\",\"byArtist\":[{\"@type\":\"MusicGroup\",\
+            \"name\":\"SNIK\"}],\"x\":1}</script><div data-slot=\"lyrics-line\" data-line-id=\"s1-l1\" class=\"a\">\
+            <span data-slot=\"lyrics-line-text\" class=\"block\">Σου &#x27;πα θα ανεβούμε μαζί</span></div>\
+            <div data-line-id=\"s1-l2\"><span data-slot=\"lyrics-line-text\" class=\"b\">Θα πέσεις μόνος</span></div>\
+            <div data-line-id=\"s2-l1\"><span data-slot=\"lyrics-line-text\" class=\"b\">[Chorus]</span></div>\
+            <div data-line-id=\"s2-l2\"><span data-slot=\"lyrics-line-text\" class=\"b\">Ποτέ δεν ήσουν</span></div>";
+        assert_eq!(tone_words(song, "Snik").unwrap(), "Σου 'πα θα ανεβούμε μαζί\nΘα πέσεις μόνος\n\nΠοτέ δεν ήσουν");
+        assert_eq!(tone_words(song, "Light"), None, "another artist's song of the name is not taken");
+    }
+
+    #[test]
+    fn reads_a_lyricsweb_song_and_drops_its_furniture() {
+        let list = "<a href=\"/song/dua-lipa/dua-lipa-levitating\">a</a><a href=\"/song/dua-lipa/dua-lipa-levitating-remix\">b</a>";
+        assert_eq!(links(list, "/song/"), ["dua-lipa/dua-lipa-levitating", "dua-lipa/dua-lipa-levitating-remix"]);
+        assert_eq!(dashed("Don't Start Now (feat. X)"), "dont-start-now-feat-x");
+        let song = "<script type=\"application/ld+json\">{\"@graph\":[{\"@type\":\"MusicComposition\",\"lyrics\":{\"@type\":\"CreativeWork\",\
+            \"creditText\":\"Lyrics licensed and provided by LyricFind.\",\"text\":\"[Verse 1]\\n\\nIf you wanna run away\\n\\n\
+            And I can take you &amp; me\\n\\n[Chorus]\\n\\nI got you\\n\"}}]}</script>";
+        assert_eq!(web_words(song).unwrap(), "If you wanna run away\nAnd I can take you & me\n\nI got you");
+        assert_eq!(web_words("<p>no song</p>"), None);
+    }
 
     #[test]
     fn reads_the_words_off_an_azlyrics_page() {

@@ -279,10 +279,12 @@ pub fn video(path: &std::path::Path) -> Option<&str> {
 }
 
 /// The sites with plain words only, in the order they are trusted.
-const PAGES: [(&str, Page); 8] = [
+const PAGES: [(&str, Page); 10] = [
     ("genius", sugar_net::genius::find),
     ("lyrics.ovh", sugar_net::lyricsovh::find),
     ("azlyrics", sugar_net::pages::azlyrics),
+    ("lyricsweb", sugar_net::pages::lyricsweb),
+    ("tone", sugar_net::pages::tone),
     ("lyricstranslate", sugar_net::pages::lyricstranslate),
     ("stixoi.info", sugar_net::pages::stixoi),
     ("greeklyrics", sugar_net::pages::greeklyrics),
@@ -290,16 +292,44 @@ const PAGES: [(&str, Page); 8] = [
     ("j-lyric", sugar_net::pages::jlyric),
 ];
 
-/// Each of [`PAGES`] asked by `names` (the likeliest two), all at once: what each had, in their order.
+/// Each of [`PAGES`] asked by `names` (the likeliest two), all at once: what each had, in their order. One log
+/// line says how each answered.
 fn plain_pages(names: &[(String, String)]) -> Vec<(&'static str, Option<String>)> {
-    let jobs: Vec<Job<String>> = PAGES
+    let began = std::time::Instant::now();
+    let jobs: Vec<Job<Result<String, String>>> = PAGES
         .iter()
         .map(|&(_, find)| {
             let names = names.to_vec();
-            Box::new(move || names.iter().find_map(|(a, t)| find(a, t).ok().flatten())) as Job<String>
+            Box::new(move || {
+                let mut why = None;
+                for (a, t) in &names {
+                    match find(a, t) {
+                        Ok(Some(text)) => return Some(Ok(text)),
+                        Ok(None) => {}
+                        Err(e) => why = Some(e.to_string()),
+                    }
+                }
+                why.map(Err)
+            }) as Job<Result<String, String>>
         })
         .collect();
-    PAGES.iter().map(|p| p.0).zip(at_once(jobs)).collect()
+    let got = at_once(jobs);
+    let said: Vec<String> = PAGES
+        .iter()
+        .zip(&got)
+        .map(|((who, _), g)| match g {
+            Some(Ok(_)) => format!("{who} plain"),
+            Some(Err(why)) => format!("{who} refused ({why})"),
+            None => format!("{who} none"),
+        })
+        .collect();
+    crate::log::note(&format!(
+        "lyrics pages: asked {} sites in {} ms: {}",
+        PAGES.len(),
+        began.elapsed().as_millis(),
+        said.join(", ")
+    ));
+    PAGES.iter().map(|p| p.0).zip(got.into_iter().map(|g| g.and_then(Result::ok))).collect()
 }
 
 /// What was found online for a track.
