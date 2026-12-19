@@ -136,6 +136,30 @@ mod tests {
     }
 
     #[test]
+    fn a_phones_ten_bit_frame_with_side_bars_is_masked_as_an_eight_bit_one() {
+        // P010 as the phone's decoder gives it: 16-bit little-endian words, the 10 bits high, rows padded.
+        let stride = (W as usize + 64) * 2;
+        let word = |v: u8| (u16::from(v) << 8 | u16::from(v) >> 2 << 6).to_le_bytes();
+        let mut m = Mask::new("test");
+        let mut last = [0.0; 4];
+        for t in 0..4 {
+            let mut raw = vec![0u8; stride * H as usize * 3 / 2];
+            for y in 0..H {
+                for x in 0..W {
+                    let v = if (80..W - 80).contains(&x) { picture(t, x, y) } else { 16 };
+                    let at = y as usize * stride + x as usize * 2;
+                    raw[at..at + 2].copy_from_slice(&word(v));
+                }
+            }
+            let l = Layout::guessed_in(W, H, stride, H as usize, true, 2);
+            last = m.look(&raw, &l, 16, MS);
+        }
+        let full = 80.0 / W as f32;
+        assert!((last[2] - full).abs() < 0.01 && (last[3] - full).abs() < 0.01, "{last:?}");
+        assert_eq!((last[0], last[1]), (0.0, 0.0));
+    }
+
+    #[test]
     fn a_dark_scene_masks_nothing() {
         let got = run(30, |t, x, y| 16 + ((x * 31 + y * 17 + t * 7) % 30) as u8);
         assert!(got.iter().all(|m| *m == [0.0; 4]), "{:?}", got.last());
