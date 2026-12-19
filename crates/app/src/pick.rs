@@ -258,6 +258,10 @@ pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
     if ours.is_empty() || !ours.iter().all(|w| theirs.contains(w)) {
         return Err(format!("another title, \"{}\"", h.title));
     }
+    // With neither an artist nor a length to check, any song of that title would pass as this one.
+    if artists(&track.artist).is_empty() && (track.seconds == 0 || h.seconds == 0) {
+        return Err("no artist or length to tell it by".into());
+    }
     let mut sure = 50;
     if let Some(main) = artists(&track.artist).into_iter().next() {
         let channel = joined(&h.artist);
@@ -559,5 +563,8 @@ mod tests {
                 > sure(hit("a", "Den Ehei Na Paei Pouthena", "Katerina Lioliou", 0)),
             "a known like length is surer"
         );
+        let bare = hit("d", "Hello", "", 0);
+        assert!(judge(&hit("y", "Hello", "Some Singer", 0), &bare).is_err(), "nothing but the title to go on");
+        assert!(judge(&hit("y", "Hello", "Some Singer", 201), &hit("d", "Hello", "", 200)).is_ok());
     }
 }
