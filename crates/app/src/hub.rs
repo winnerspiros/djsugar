@@ -1185,12 +1185,17 @@ impl Hub {
         if sv == Service::YouTube {
             sugar_net::youtube::warm(&c.youtube.visitor());
         }
-        crate::pool::run("search", move || {
+        let refused = tx.clone();
+        let taken = crate::pool::run("search", move || {
             let _ = tx.send(match c.search(sv, &q, None, listed) {
                 Ok(p) => Reply::Page(p, false, era),
                 Err(e) => Reply::Failed(None, plain(sv, &e)),
             });
         });
+        // Refused, no answer would ever come and the search would read "Searching" for good.
+        if !taken {
+            let _ = refused.send(Reply::Failed(None, "Too much is being asked of the net; search again".into()));
+        }
     }
 
     /// The token of the next page to ask, kept until its page comes: a failed page leaves it for the next
@@ -1248,9 +1253,13 @@ impl Hub {
         let Some((who, what)) = names.first().cloned() else { return };
         self.suggesting = true;
         let (c, tx) = (self.clients.clone(), self.tx.clone());
-        crate::pool::run("suggest", move || {
+        // Refused, it is asked again the next time instead of never.
+        self.suggesting = crate::pool::run("suggest", move || {
             let _ = tx.send(Reply::Suggested(key, sv, Self::like(&c, &who, &what)));
         });
+        if !self.suggesting {
+            self.suggested_for.0.clear();
+        }
     }
 
     /// The tracks that go with one: the radio YouTube Music keeps for it, else more of its artist; waits on the net.

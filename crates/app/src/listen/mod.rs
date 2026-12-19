@@ -183,6 +183,10 @@ pub struct Player {
     pub spent: [u64; 2],
     /// The load of each deck that brought no song: the line passes over it.
     pub failed: [u64; 2],
+    /// Loads that brought no song, one after another, and when the line may try again: offline, every song
+    /// fails, and the line must not burn through all of them.
+    pub failed_in_row: u32,
+    pub retry_at: Option<std::time::Instant>,
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
     /// own and the station's.
     pub up_next: Vec<Up>,
@@ -278,6 +282,8 @@ impl Default for Player {
             station_from: None,
             spent: [0; 2],
             failed: [0; 2],
+            failed_in_row: 0,
+            retry_at: None,
             related: Vec::new(),
             taste: crate::related::Taste::default(),
             pressed: crate::related::Presses::default(),
@@ -1555,6 +1561,21 @@ mod tests {
         assert!(s.listen.scroll[SCROLL_LIBRARY].moving(), "one frame more, for the page to take the top");
         run(&mut s, SCROLL_LIBRARY, 1.0 / 120.0);
         assert!(!s.listen.scroll[SCROLL_LIBRARY].moving(), "then at rest, costing nothing");
+    }
+
+    #[test]
+    fn a_tap_on_the_library_is_read_against_the_rows_as_drawn() {
+        let mut s = player();
+        s.listen_tab = LISTEN_LIBRARY;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        for k in 0..9 {
+            s.scroll = 100.0 + k as f32 / 3.0 / 2.36;
+            p.begin(2.36);
+            crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.36, 2316.0 / 2.36);
+            let px = s.scroll_drawn * 2.36;
+            assert!((px - px.round()).abs() < 1e-3, "drawn on a whole pixel: {px}");
+            assert!((s.scroll_drawn - s.scroll).abs() <= 0.5 / 2.36 + 1e-4, "within half a pixel of its place");
+        }
     }
 
     #[test]

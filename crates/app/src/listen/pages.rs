@@ -746,8 +746,9 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let what = super::what_of(s.shown.len(), s.shelf);
     let clock = s.listen.springs.clock;
     s.genres_ready();
+    s.scroll_drawn = super::motion::snap(s.scroll - pulled, p.scale());
     for n in first..s.shown.len() {
-        let y = top + n as f32 * ROW - super::motion::snap(s.scroll - pulled, p.scale());
+        let y = top + n as f32 * ROW - s.scroll_drawn;
         if y > r.y + r.h {
             break;
         }
