@@ -1968,8 +1968,10 @@ fn panik_named(q: &str, hits: Vec<Hit>) -> Vec<Hit> {
 
 /// Right finds downloaded at most before the track is given up on.
 const ELSEWHERE_TRIES: usize = 4;
-/// The sources that keep their own sound, nearest first: a tie in how sure a find is goes to the nearer.
+/// The sources that keep their own sound, nearest first: a tie in how sure a find is goes to the nearer. The label's
+/// own file comes first: when Panik has the song as surely as anyone, it is the record itself, not an upload of it.
 const OWN: [Service; 11] = [
+    Service::Panik,
     Service::YouTube,
     Service::Instagram,
     Service::SoundCloud,
@@ -1979,7 +1981,6 @@ const OWN: [Service; 11] = [
     Service::Bandcamp,
     Service::HearThis,
     Service::Mixcloud,
-    Service::Panik,
     Service::Archive,
 ];
 /// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
