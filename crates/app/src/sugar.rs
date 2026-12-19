@@ -3002,13 +3002,15 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x + 8.0, r.y + 28.0, r.w - 16.0, 1.0, 0.0, EDGE);
     let row = s.row_h;
     let first = (s.scroll / row) as usize;
+    // Moved by whole pixels, as the words are, so the rows do not shake against their words while it scrolls.
+    let off = crate::listen::motion::snap(s.scroll, p.scale()) - first as f32 * row;
     let rows = ((list.h - 30.0) / row) as usize + 1;
     hit(s, Rect::new(list.x, list.y + 29.0, list.w, list.h - 29.0), Target::Library);
     let cell = Style::new(12.0, Weight::Regular, TEXT);
     // Every number in the table is written into this one piece of text.
     let mut num = String::new();
     for (n, &i) in s.shown.iter().skip(first).take(rows).enumerate() {
-        let y = r.y + 30.0 + n as f32 * row - (s.scroll % row) + if s.streaming() { 0.0 } else { s.gap };
+        let y = r.y + 30.0 + n as f32 * row - off + if s.streaming() { 0.0 } else { s.gap };
         if y < r.y + 29.0 || y + row > list.y + list.h {
             continue;
         }

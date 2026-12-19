@@ -243,7 +243,18 @@ const CAUGHT: f32 = 150.0;
 /// How long a list's bar stays after it stops.
 const BAR_STAYS: f32 = 0.9;
 
+/// `at` points moved onto the nearest whole pixel at `scale` pixels a point.
+pub fn snap(at: f32, scale: f32) -> f32 {
+    if scale > 0.0 { (at * scale).round() / scale } else { at }
+}
+
 impl Scroll {
+    /// Where the list is drawn at `scale` pixels a point: on a whole pixel, as its words are, so rows and their
+    /// words move together and never step a pixel against each other while it scrolls.
+    pub fn shown(&self, scale: f32) -> f32 {
+        snap(self.at, scale)
+    }
+
     /// Moves with a finger that went `d` along the list. Past an end it follows at a third.
     pub fn drag(&mut self, d: f32) {
         let now = Instant::now();
@@ -399,6 +410,32 @@ impl Scroll {
 mod tests {
     use super::*;
 
+    /// A row's words are rounded to whole pixels; its pane is not. On the player's 2.36 a scroll offset in thirds
+    /// of a pixel made the gap between them change from frame to frame: the shaking the owner saw.
+    #[test]
+    fn rows_and_their_words_move_together_at_every_offset() {
+        let scale = 2.36;
+        let gap = |at: f32| {
+            let pane = (37.3 - at) * scale;
+            let words = (pane + 11.7 * scale).round();
+            words - pane
+        };
+        let mut raw = Vec::new();
+        let mut drawn = Vec::new();
+        let mut moved = Vec::new();
+        for n in 0..40 {
+            let at = n as f32 / (3.0 * scale);
+            let s = Scroll { at, ..Scroll::default() };
+            raw.push(gap(at));
+            drawn.push(gap(s.shown(scale)));
+            moved.push(s.shown(scale) * scale);
+        }
+        let spread =
+            |v: &[f32]| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(spread(&raw) > 0.5, "the raw offset does make words step against their row");
+        assert!(spread(&drawn) < 1e-3, "words moved against their row by {} px", spread(&drawn));
+        assert!(moved.iter().all(|m| (m - m.round()).abs() < 1e-3), "a list moved by part of a pixel");
+    }
     #[test]
     fn a_list_left_while_its_rows_slide_in_lets_the_screen_rest() {
         let mut a = Arrivals::default();
