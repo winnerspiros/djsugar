@@ -9090,6 +9090,17 @@ impl State {
             self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             return;
         }
+        // A song of an opened list goes on down the list, in its order, before any songs like it.
+        if shelf == crate::listen::browse::PAGE {
+            let rows = self.listen.online.songs(shelf).len();
+            self.listen.up_next = (n + 1..rows)
+                .map(|i| {
+                    let h = self.listen.online.songs(shelf)[i].clone();
+                    crate::listen::Up::Hit(h, self.listen.online.from(shelf, i))
+                })
+                .collect();
+            crate::log::note(&format!("the player plays the list from row {n}, {} more lined up", rows - n - 1));
+        }
         // A song picked by itself starts a station of its own.
         self.listen.station.clear();
         self.listen.station_from = None;
@@ -13470,5 +13481,41 @@ mod tests {
         s.listen_up(up, None);
         let next = readied_after(&mut s, line[5]);
         assert_eq!(next, Some(s.entries[line[6]].title.to_string()));
+    }
+
+    #[test]
+    fn a_row_of_an_opened_list_plays_and_the_rows_below_follow_in_order() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let rows: Vec<sugar_net::Hit> = (0..6)
+            .map(|i| sugar_net::Hit { id: format!("{i}"), title: format!("song {i}"), ..Default::default() })
+            .collect();
+        let all = rows;
+        s.listen.online.open_list(
+            "Liked",
+            (crate::hub::Service::YouTube, "liked"),
+            false,
+            move |_: &mut dyn FnMut(Vec<sugar_net::Hit>) -> bool| Some(all),
+            0.0,
+        );
+        for _ in 0..2000 {
+            s.listen.online.poll();
+            if s.listen.online.page().is_some_and(|p| !p.loading) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        s.listen_online(crate::listen::browse::PAGE, 0);
+        let next: Vec<String> = s
+            .listen
+            .up_next
+            .iter()
+            .map(|u| match u {
+                crate::listen::Up::Hit(h, _) => h.id.clone(),
+                crate::listen::Up::Track(k) => k.clone(),
+            })
+            .collect();
+        assert_eq!(next, ["1", "2", "3", "4", "5"], "Play lines up the whole list after its first row");
+        s.listen_online(crate::listen::browse::PAGE, 3);
+        assert_eq!(s.listen.up_next.len(), 2, "a tap on a row goes on down the list from there");
     }
 }

@@ -50,10 +50,15 @@ pub struct Laid {
 fn lay(s: &mut State) {
     let now = plays::now();
     let offset = plays::local_offset();
-    let of = (s.plays.rev, s.entries.len(), s.query.clone(), s.history_side, (now as i64 + offset) as u64 / 3600);
-    if s.listen.history.from.as_ref() == Some(&of) {
+    let hour = (now as i64 + offset) as u64 / 3600;
+    // Weighed in place: the search words are copied only when the page is laid out again, not every frame.
+    let same = |f: &(u64, usize, String, u8, u64)| {
+        (f.0, f.1, f.3, f.4) == (s.plays.rev, s.entries.len(), s.history_side, hour) && f.2 == s.query
+    };
+    if s.listen.history.from.as_ref().is_some_and(same) {
         return;
     }
+    let of = (s.plays.rev, s.entries.len(), s.query.clone(), s.history_side, hour);
     let words: Vec<String> = s.query.split_whitespace().map(str::to_lowercase).collect();
     let side = s.history_side;
     let keep = |p: &plays::Play| {

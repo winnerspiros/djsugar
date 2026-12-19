@@ -168,7 +168,7 @@ impl Account {
         let v = self.call(method, &all, true)?;
         let items = v["items"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = items.iter().filter_map(track).collect();
-        Ok((hits, (items.len() >= PAGE).then(|| (start + PAGE).to_string())))
+        Ok((hits, next(start, items.len(), v["count"].as_u64())))
     }
 
     /// The track's words with their lines' times as LRC, or plain; none when VK has none.
@@ -244,9 +244,24 @@ fn words(lyrics: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Where the page after the one from `start` with `rows` starts: VK leaves out songs it will not give, so a short
+/// page comes in the middle; the list ends on an empty page or at the total VK names.
+fn next(start: usize, rows: usize, total: Option<u64>) -> Option<String> {
+    let at = start + PAGE;
+    (rows > 0 && total.is_none_or(|t| (at as u64) < t)).then(|| at.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_page_in_the_middle_goes_on_to_the_total() {
+        assert_eq!(next(0, PAGE - 3, Some(1000)).as_deref(), Some(PAGE.to_string().as_str()));
+        assert_eq!(next(0, PAGE - 3, None).as_deref(), Some(PAGE.to_string().as_str()));
+        assert_eq!(next(PAGE, 5, Some(PAGE as u64 + 5)), None);
+        assert_eq!(next(0, 0, Some(1000)), None);
+    }
     use serde_json::json;
 
     #[test]

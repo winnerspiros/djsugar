@@ -199,7 +199,12 @@ impl Found {
                     if better {
                         let was = std::mem::replace(&mut self.from[i], sv);
                         self.also[i].push(was);
+                        // A row that shows a picture keeps it: a new address would fetch and fade it in again.
+                        let art = std::mem::take(&mut self.songs[i].art);
                         self.songs[i] = h;
+                        if !art.is_empty() {
+                            self.songs[i].art = art;
+                        }
                         self.score[i] = self.score[i].max(score);
                     } else {
                         self.also[i].push(sv);
@@ -234,6 +239,12 @@ impl Found {
         if scrolled {
             self.held = self.songs.len();
         }
+    }
+
+    /// Keeps the first `drawn` songs where they are for these words: rows once in sight never move under the eye,
+    /// and better songs found later go below them.
+    pub fn drawn(&mut self, drawn: usize) {
+        self.held = self.held.max(drawn.min(self.songs.len()));
     }
 
     /// Puts the songs below those held in order of how well they match, keeping their places otherwise.
@@ -326,6 +337,11 @@ fn score(asked: &[String], h: &Hit, place: usize) -> f32 {
 }
 
 pub struct Online {
+    /// The first row of the open page in sight, set by whoever draws it.
+    pub sight: usize,
+    /// How many rows a fresh fetch put above the row in sight: the page's scroll moves down by as many, so the
+    /// row under the finger stays where it is.
+    pub above: usize,
     tx: Sender<Got>,
     rx: Receiver<Got>,
     /// The pictures had, by address; nothing for one still on its way or not to be had.
@@ -446,6 +462,8 @@ impl Default for Online {
         let file = crate::store::dir().map(|d| d.join("follows"));
         let follows = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| read(&t)).unwrap_or_default();
         Self {
+            sight: 0,
+            above: 0,
             tx,
             rx,
             art: HashMap::new(),
@@ -620,6 +638,10 @@ impl Online {
                             if open.album.is_none() {
                                 open.who = got.who;
                                 open.head = Default::default();
+                            }
+                            if let Some(seen) = open.top.get(self.sight).filter(|_| self.sight > 0) {
+                                let now = got.top.iter().position(|h| h.id == seen.id);
+                                self.above = now.map_or(0, |n| n.saturating_sub(self.sight));
                             }
                             (open.top, open.albums, open.near) = (got.top, got.albums, got.near);
                         }
@@ -1259,6 +1281,33 @@ mod tests {
     }
 
     #[test]
+    fn rows_drawn_keep_their_places_as_sources_answer_late_and_out_of_order() {
+        let mut f = found("strobe deadmau5");
+        f.merge(at(Service::Audius), Service::Audius, page(vec![hit("Ghosts", "deadmau5"), hit("Lights", "x")]));
+        f.drawn(2);
+        let first: Vec<String> = f.songs.iter().map(|h| h.title.clone()).collect();
+        for sv in [Service::Bandcamp, Service::YouTube, Service::SoundCloud, Service::Deezer] {
+            f.merge(at(sv), sv, page(vec![hit("Strobe", "deadmau5"), hit("Lights", "x"), hit("Faxing Berlin", "y")]));
+            let now: Vec<String> = f.songs.iter().take(2).map(|h| h.title.clone()).collect();
+            assert_eq!(now, first, "the rows in sight stay as {sv:?} answers");
+        }
+        assert_eq!(f.songs[2].title, "Strobe", "the better song comes first below them");
+    }
+
+    #[test]
+    fn a_row_that_shows_a_picture_keeps_it_when_a_better_source_has_the_song() {
+        let mut f = found("one more time");
+        let mut a = hit("One More Time", "Daft Punk");
+        a.art = "https://deezer/a.jpg".into();
+        f.merge(at(Service::Deezer), Service::Deezer, page(vec![a]));
+        let mut b = hit("One More Time", "Daft Punk");
+        b.art = "https://yt/b.jpg".into();
+        f.merge(at(Service::YouTube), Service::YouTube, page(vec![b]));
+        assert_eq!(f.from[0], Service::YouTube);
+        assert_eq!(f.songs[0].art, "https://deezer/a.jpg");
+    }
+
+    #[test]
     fn songs_scrolled_past_keep_their_places() {
         let mut f = found("strobe");
         f.merge(at(Service::Audius), Service::Audius, page(vec![hit("Ghosts", "deadmau5")]));
@@ -1355,6 +1404,40 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1, "the list being fetched is not asked again");
         assert_eq!(online.page().unwrap().top.len(), 100, "a second look does not empty what is shown");
         go.send(()).unwrap();
+    }
+
+    #[test]
+    fn rows_put_above_the_one_in_sight_move_the_scroll_by_as_many() {
+        let rows = |ids: std::ops::Range<usize>| -> Vec<Hit> {
+            ids.map(|i| Hit { id: format!("{i}"), ..Hit::default() }).collect()
+        };
+        let mut online = Online::default();
+        let first = rows(0..300);
+        online.open_list(
+            "Liked",
+            (Service::YouTube, "liked"),
+            false,
+            move |_: &mut dyn FnMut(Vec<Hit>) -> bool| Some(first),
+            0.0,
+        );
+        for _ in 0..2000 {
+            online.poll();
+            if !online.page().unwrap().loading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        online.sight = 40;
+        let fresh: Vec<Hit> = rows(1000..1003).into_iter().chain(rows(0..300)).collect();
+        online.page_again(move |_: &mut dyn FnMut(Vec<Hit>) -> bool| Some(fresh));
+        for _ in 0..2000 {
+            online.poll();
+            if online.page().unwrap().top.len() == 303 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(online.above, 3, "three rows came above the one in sight");
     }
 
     #[test]
