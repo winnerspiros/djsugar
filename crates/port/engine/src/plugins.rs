@@ -148,7 +148,12 @@ impl PluginHost {
                 .spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         sup.tick();
-                        std::thread::sleep(sup.opts.poll);
+                        // With no plugin to run nothing can change until the app hands over a list or a request.
+                        if sup.idle() {
+                            std::thread::park();
+                        } else {
+                            std::thread::sleep(sup.opts.poll);
+                        }
                     }
                     sup.shut_down();
                 })
@@ -172,7 +177,16 @@ impl PluginHost {
         let mut list = self.list.lock().unwrap();
         list.entries = entries;
         list.version += 1;
+        drop(list);
         self.num_plugins.set(n as f64);
+        self.wake();
+    }
+
+    /// Wakes the host thread to what the app just handed it.
+    fn wake(&self) {
+        if let Some(t) = self.thread.lock().unwrap().as_ref() {
+            t.thread().unpark();
+        }
     }
 
     /// The instruments the Instrument input can load:
@@ -183,6 +197,8 @@ impl PluginHost {
         let mut list = self.list.lock().unwrap();
         list.instruments = entries;
         list.version += 1;
+        drop(list);
+        self.wake();
     }
 
     /// Keeps each plugin's sound (its whole state) in `folder`: saved when
@@ -190,6 +206,7 @@ impl PluginHost {
     /// loaded when it starts again, so tweaks made in its window last.
     pub fn set_sound_folder(&self, folder: PathBuf) {
         self.list.lock().unwrap().sounds = Some(folder);
+        self.wake();
     }
 
     /// The Instrument input's plugin and its whole sound now, for a preset:
@@ -197,6 +214,7 @@ impl PluginHost {
     pub fn instrument_sound(&self) -> Result<(String, Vec<u8>), String> {
         let (tx, rx) = mpsc::channel();
         self.list.lock().unwrap().requests.push(SoundRequest::Save(tx));
+        self.wake();
         rx.recv_timeout(SOUND_WAIT).unwrap_or_else(|_| Err("the instrument didn't answer".into()))
     }
 
@@ -206,6 +224,7 @@ impl PluginHost {
     pub fn load_instrument_sound(&self, key: &str, data: Vec<u8>) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.list.lock().unwrap().requests.push(SoundRequest::Load(key.into(), data, tx));
+        self.wake();
         rx.recv_timeout(SOUND_WAIT).unwrap_or_else(|_| Err("the instrument didn't answer".into()))
     }
 
@@ -215,6 +234,7 @@ impl PluginHost {
     pub fn load_instrument_preset(&self, key: &str, reference: &str) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.list.lock().unwrap().requests.push(SoundRequest::Preset(key.into(), reference.into(), tx));
+        self.wake();
         rx.recv_timeout(SOUND_WAIT).unwrap_or_else(|_| Err("the instrument didn't answer".into()))
     }
 
@@ -257,6 +277,7 @@ impl PluginHost {
     fn ask(&self, request: impl FnOnce(Sender<Result<(), String>>) -> SoundRequest) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.list.lock().unwrap().requests.push(request(tx));
+        self.wake();
         rx.recv_timeout(SOUND_WAIT).unwrap_or_else(|_| Err("the instrument didn't answer".into()))
     }
 
@@ -272,6 +293,7 @@ impl PluginHost {
     pub fn shut_down(&self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.lock().unwrap().take() {
+            t.thread().unpark();
             let _ = t.join();
         }
     }
@@ -639,6 +661,15 @@ impl Supervisor {
         if let (true, Some((_, helper))) = (ins.editor, &ins.running) {
             keep_sound(&self.list, &ins.running_key, helper);
         }
+    }
+
+    /// Whether there is no plugin to start, watch or serve, so the thread may sleep until woken.
+    fn idle(&self) -> bool {
+        self.entries.is_empty()
+            && self.instrument.entries.is_empty()
+            && self.running.iter().all(Option::is_none)
+            && self.instrument.running.is_none()
+            && self.list.lock().is_ok_and(|l| l.requests.is_empty() && l.version == self.version)
     }
 
     fn tick(&mut self) {

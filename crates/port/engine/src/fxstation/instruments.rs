@@ -101,6 +101,10 @@ pub struct Loader {
     sounds: [ControlHandle; BANKS],
 }
 
+/// How soon the reload button is looked at after it was used, and how seldom at most once it rests.
+const LOOK_FIRST: Duration = Duration::from_millis(250);
+const LOOK_LAST: Duration = Duration::from_secs(1);
+
 /// Hands the loader new sounds from other threads.
 #[derive(Clone)]
 pub struct LoaderHandle(Arc<Shared>);
@@ -129,18 +133,23 @@ impl Loader {
         let spawned = std::thread::Builder::new().name("xpad-loader".into()).spawn(move || {
             let mut published: Vec<Arc<Bank>> = Vec::new();
             let mut seen = self.reload.version();
+            // The reload button is a control with no way to wake this thread, so it is looked at, less often
+            // the longer it goes unpressed; a handle's new sounds wake it at once.
+            let mut every = LOOK_FIRST;
             loop {
                 let wake = {
                     let Ok(w) = self.shared.wake.lock() else { return };
-                    let Ok((mut w, _)) = self.shared.cv.wait_timeout(w, Duration::from_millis(250)) else { return };
+                    let Ok((mut w, _)) = self.shared.cv.wait_timeout(w, every) else { return };
                     std::mem::take(&mut *w)
                 };
                 let version = self.reload.version();
                 let pressed = version != seen && self.reload.get() > 0.0;
                 seen = version;
                 if !(wake || pressed) {
+                    every = (every * 2).min(LOOK_LAST);
                     continue;
                 }
+                every = LOOK_FIRST;
                 let factory = self.shared.factory.lock().map(|f| f.clone()).unwrap_or_default();
                 for index in 0..BANKS {
                     let bank = load_bank(index, &factory, &root);
