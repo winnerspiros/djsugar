@@ -62,6 +62,9 @@ pub struct Ui {
     device: f32,
     /// How much larger than the DJ's the player is drawn: on a phone, about as its own apps are.
     pub listen_boost: f32,
+    /// When the targets were last written for a test phone's script, and what was written.
+    targets_at: Option<std::time::Instant>,
+    targets_text: String,
     /// The window's size before the mini player shrank it.
     full: Option<(u32, u32)>,
     /// Since when frames are counted for the log, and how many.
@@ -138,6 +141,8 @@ impl Ui {
             pixels: (1, 1),
             device: 1.0,
             listen_boost: LISTEN_SCALE / UI_SCALE,
+            targets_at: None,
+            targets_text: String::new(),
             full: None,
             frames: (std::time::Instant::now(), 0),
             audio_was: [0.0; 3],
@@ -251,6 +256,9 @@ impl Ui {
         self.state.fresh = false;
         if let Some(w) = renderer.what_changed() {
             self.what_changed = Some(w);
+        }
+        if log::on() {
+            self.dump_targets();
         }
         let notes = renderer.notes();
         let made = notes.len();
@@ -494,6 +502,30 @@ impl Ui {
     /// Whether a text field was touched since this was last asked.
     pub fn keys_asked(&mut self) -> bool {
         self.state.keys_asked()
+    }
+
+    /// With the log on, what can be touched and where, in the window's pixels, written beside the log at most
+    /// twice a second when it changed: a test phone's script finds there where to tap by a target's name.
+    fn dump_targets(&mut self) {
+        let now = std::time::Instant::now();
+        if self.targets_at.is_some_and(|t| now.duration_since(t).as_millis() < 500) {
+            return;
+        }
+        self.targets_at = Some(now);
+        let s = self.scale;
+        let mut text = String::new();
+        for h in &self.state.hits {
+            let r = h.rect;
+            let (cx, cy) = ((r.x + r.w * 0.5) * s, (r.y + r.h * 0.5) * s);
+            let name = format!("{:?}", h.target).replace(' ', "");
+            text.push_str(&format!("{name} {cx:.0} {cy:.0} {:.0} {:.0}\n", r.w * s, r.h * s));
+        }
+        if text != self.targets_text {
+            if let Some(dir) = log::path().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
+                let _ = std::fs::write(dir.join("targets.txt"), &text);
+            }
+            self.targets_text = text;
+        }
     }
 
     /// Every control on screen as its target name and x, y, w, h, for scripted tests.
