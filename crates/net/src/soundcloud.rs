@@ -117,7 +117,11 @@ impl SoundCloud {
         }
         let auth = t["track_authorization"].as_str().unwrap_or("");
         let list = t["media"]["transcodings"].as_array().ok_or(Error::Parse("no transcodings"))?;
-        let (url, hls, ext) = pick(list).ok_or_else(|| {
+        let full = t["full_duration"].as_u64().or_else(|| t["duration"].as_u64()).unwrap_or(0);
+        if !list.is_empty() && list.iter().all(|s| cut(s, full)) {
+            return Err(Error::Refused("SoundCloud gives only a preview of this track".into()));
+        }
+        let (url, hls, ext) = pick(list, full).ok_or_else(|| {
             Error::Refused("SoundCloud only streams this track protected; it can not be saved".into())
         })?;
         let stream =
@@ -187,14 +191,19 @@ fn preview(t: &Value) -> bool {
     t["policy"] == "SNIPPET" || (now > 0 && full > now + 5_000)
 }
 
+/// Whether a stream is a cut of the song: marked snipped, or itself shorter than the song by more than 5 s.
+fn cut(stream: &Value, full: u64) -> bool {
+    stream["snipped"] == true || stream["duration"].as_u64().is_some_and(|d| full > d + 5_000)
+}
+
 /// The best open stream: an AAC playlist of the best quality, which holds more of the song than the MP3s do,
 /// else a whole MP3, else an MP3 playlist. Returns its address, if it is a playlist,
 /// and the file's extension.
-fn pick(list: &[Value]) -> Option<(String, bool, &'static str)> {
+fn pick(list: &[Value], full: u64) -> Option<(String, bool, &'static str)> {
     let open = |t: &&Value, proto: &str, mime: &str| {
         t["format"]["protocol"] == proto
             && t["format"]["mime_type"].as_str().is_some_and(|m| m.starts_with(mime))
-            && t["snipped"] != true
+            && !cut(t, full)
     };
     let url = |t: &Value| t["url"].as_str().map(str::to_string);
     let aac = list.iter().filter(|t| open(t, "hls", "audio/mp4")).max_by_key(|t| t["quality"] == "hq");
@@ -327,25 +336,44 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_that_is_a_cut_is_known_before_its_download() {
+        let aac = |extra: Value| {
+            let mut t = json!({"url": "aac", "format": {"protocol": "hls", "mime_type": "audio/mp4"}});
+            t.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            t
+        };
+        assert!(cut(&aac(json!({"snipped": true})), 240_000), "marked snipped");
+        assert!(cut(&aac(json!({"duration": 30_000})), 240_000), "its own length is half a minute");
+        assert!(!cut(&aac(json!({"duration": 239_000})), 240_000));
+        assert!(!cut(&aac(json!({})), 240_000), "no length said: not taken for a cut");
+        let both = [
+            aac(json!({"duration": 30_000})),
+            json!({"url": "file", "duration": 240_000,
+            "format": {"protocol": "progressive", "mime_type": "audio/mpeg"}}),
+        ];
+        assert_eq!(pick(&both, 240_000), Some(("file".into(), false, "mp3")), "the whole one is taken");
+    }
+
+    #[test]
     fn picks_the_fullest_stream_and_skips_locked_ones() {
         let locked = json!([{"url": "a", "format": {"protocol": "ctr-encrypted-hls", "mime_type": "audio/mpegurl"}}]);
-        assert_eq!(pick(locked.as_array().unwrap()), None);
+        assert_eq!(pick(locked.as_array().unwrap(), 0), None);
         let open = json!([
             {"url": "aac", "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}},
             {"url": "mp3", "format": {"protocol": "hls", "mime_type": "audio/mpeg"}},
         ]);
-        assert_eq!(pick(open.as_array().unwrap()), Some(("aac".into(), true, "m4a")));
+        assert_eq!(pick(open.as_array().unwrap(), 240_000), Some(("aac".into(), true, "m4a")));
         let whole = json!([
             {"url": "aac", "format": {"protocol": "hls", "mime_type": "audio/mp4"}, "quality": "sq"},
             {"url": "best", "format": {"protocol": "hls", "mime_type": "audio/mp4"}, "quality": "hq"},
             {"url": "file", "format": {"protocol": "progressive", "mime_type": "audio/mpeg"}},
         ]);
-        assert_eq!(pick(whole.as_array().unwrap()), Some(("best".into(), true, "m4a")));
+        assert_eq!(pick(whole.as_array().unwrap(), 240_000), Some(("best".into(), true, "m4a")));
         let plain = json!([
             {"url": "mp3", "format": {"protocol": "hls", "mime_type": "audio/mpeg"}},
             {"url": "file", "format": {"protocol": "progressive", "mime_type": "audio/mpeg"}},
         ]);
-        assert_eq!(pick(plain.as_array().unwrap()), Some(("file".into(), false, "mp3")));
+        assert_eq!(pick(plain.as_array().unwrap(), 240_000), Some(("file".into(), false, "mp3")));
     }
 
     #[test]
