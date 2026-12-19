@@ -312,6 +312,7 @@ impl Trim {
         let ms = self.begun.map_or(0, |t| t.elapsed().as_millis());
         let (name, f) = (&self.name, self.frames);
         if b.none() {
+            self.shown = b;
             crate::log::note(&format!("video {name}: no black bands, decided after {f} frames in {ms} ms"));
             return;
         }
@@ -521,8 +522,8 @@ mod tests {
         assert_eq!(l.height, H);
     }
 
-    /// Frames of real videos made with ffmpeg: files `<name>.<w>x<h>.y` of whole brightness planes one after
-    /// another, in the folder named by `DJS_BANDS`.
+    /// Frames of real videos made with ffmpeg: raw frames in files `<name>.<w>x<h>.nv12`, in the folder named
+    /// by `DJS_BANDS`.
     #[test]
     #[ignore = "needs frames made by ffmpeg"]
     fn real_videos() {
@@ -538,7 +539,7 @@ mod tests {
             let mut t = trim();
             let l = Layout::guessed(w, h, w as usize, h as usize, true);
             let mut cut = l;
-            for (i, plane) in data.chunks_exact((w * h) as usize).enumerate() {
+            for (i, plane) in data.chunks_exact((w * h * 3 / 2) as usize).enumerate() {
                 for _ in 0..EVERY {
                     cut = t.laid(l, plane, false);
                 }
@@ -547,6 +548,9 @@ mod tests {
                 }
             }
             t.sought();
+            if let Some(last) = data.chunks_exact((w * h * 3 / 2) as usize).last() {
+                cut = t.laid(l, last, false);
+            }
             let (top, left) = (cut.luma.at / cut.luma.row, cut.luma.at % cut.luma.row);
             println!(
                 "{name}: {:?}, shown {}x{} from column {left} and line {top}, {} frames looked at",
