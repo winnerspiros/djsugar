@@ -10707,6 +10707,25 @@ impl Pace {
         .map_or((ms(100), "nothing moving"), |(_, gap, why)| (ms(gap), why))
     }
 
+    /// The screen's period a step between two refreshes shows, if it is one of a screen's real rates: a callback
+    /// begun late and the next on time are closer than a refresh, and taking that pair as the period paced
+    /// every frame after it by a rate no screen has.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn period_of(step_ns: i64) -> Option<i64> {
+        [165, 144, 120, 96, 90, 72, 60]
+            .into_iter()
+            .map(|hz| 1_000_000_000 / hz)
+            .find(|p| (step_ns - p).abs() * 50 <= *p)
+    }
+
+    /// The refreshes between frames: a change waits at most 16 ms (a finger down makes the gap 0). A frame for each
+    /// change between the gap's frames made a list move now one refresh, now two, and shake.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn spacing(dirty: bool, gap: std::time::Duration, period_ns: i64) -> i64 {
+        let gap = if dirty { gap.min(std::time::Duration::from_millis(16)) } else { gap };
+        Self::refreshes(gap, period_ns)
+    }
+
     /// The whole number of refreshes between frames that comes nearest a gap: at 120 Hz a 16 ms gap is every
     /// second refresh, evenly, where 16 ms by the clock is shown now after two refreshes, now after one or three.
     #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
@@ -10731,6 +10750,32 @@ impl Pace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frames_keep_an_even_spacing_while_changes_come_between() {
+        use std::time::Duration;
+        // 120 Hz refreshes, a 16 ms gap for the bubbles, and a change (a search result, a touch) every third.
+        let period = 8_333_333;
+        let mut drawn = 0;
+        let mut steps = Vec::new();
+        for i in 1..60 {
+            let at = i * period;
+            let dirty = i % 3 == 0;
+            if Pace::due_refresh(at, drawn, Pace::spacing(dirty, Duration::from_millis(16), period), period) {
+                steps.push((at - drawn) / period);
+                drawn = at;
+            }
+        }
+        assert!(steps.iter().all(|s| *s == 2), "frames came {steps:?} refreshes apart");
+    }
+
+    #[test]
+    fn a_late_refresh_does_not_set_the_screens_period() {
+        // The owner's phone at 120 Hz once saw two callbacks 7.33 ms apart and paced every frame after by it.
+        assert_eq!(Pace::period_of(7_330_000), None);
+        assert_eq!(Pace::period_of(8_300_000), Some(8_333_333));
+        assert_eq!(Pace::period_of(6_950_000), Some(6_944_444));
+    }
+
     #[test]
     fn the_player_is_drawn_as_often_as_what_moves_needs() {
         use std::time::Duration;

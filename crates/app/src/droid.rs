@@ -248,6 +248,8 @@ struct Beat {
     counted: (u32, u32, u32),
     /// When the counts were last told, in ns.
     told: i64,
+    /// A step between refreshes that is no screen's rate was told once.
+    odd: bool,
 }
 
 impl Beat {
@@ -261,7 +263,7 @@ impl Beat {
     /// Asks for the refresh the next frame is due on: the next one for a touch, else the one a whole number of
     /// refreshes after the last frame that comes nearest the frame gap.
     fn ask(&mut self, touched: bool, gap: std::time::Duration) {
-        let n = if touched { 1 } else { crate::state::Pace::refreshes(gap, self.period) };
+        let n = crate::state::Pace::spacing(touched, gap, self.period);
         let now = beat::now();
         let asked = beat::due();
         if asked != 0 && now - asked > Self::DEAF {
@@ -299,14 +301,28 @@ impl Beat {
         let step = at - self.seen;
         // Refreshes closer than thought: the screen runs faster than 120 Hz, or one is seen for the first time.
         if self.seen != 0 && step > 4_000_000 && step < self.period - 200_000 {
-            self.period = step;
-            crate::log::note(&format!("the screen refreshes every {:.2} ms", step as f64 / 1e6));
+            match crate::state::Pace::period_of(step) {
+                Some(period) => {
+                    self.period = period;
+                    crate::log::note(&format!("the screen refreshes every {:.2} ms", period as f64 / 1e6));
+                }
+                None if !self.odd => {
+                    self.odd = true;
+                    crate::log::note(&format!(
+                        "two refreshes came {:.2} ms apart, which is no screen's rate: a late callback, the period \
+                         stays {:.2} ms",
+                        step as f64 / 1e6,
+                        self.period as f64 / 1e6
+                    ));
+                }
+                None => {}
+            }
         }
         self.seen = at;
         if !touched && !moving {
             return false;
         }
-        let n = if touched { 1 } else { crate::state::Pace::refreshes(ui.frame_gap(), self.period) };
+        let n = crate::state::Pace::spacing(touched, ui.frame_gap(), self.period);
         crate::state::Pace::due_refresh(at, self.drawn, n, self.period)
     }
 
@@ -674,7 +690,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
-        beat: Beat { on: true, drawn: 0, seen: 0, period: Beat::PERIOD, counted: (0, 0, 0), told: 0 },
+        beat: Beat { on: true, drawn: 0, seen: 0, period: Beat::PERIOD, counted: (0, 0, 0), told: 0, odd: false },
     };
     crate::stage("waiting for window");
     loop {
