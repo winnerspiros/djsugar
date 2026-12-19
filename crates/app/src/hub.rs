@@ -1990,7 +1990,7 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
 /// The width and height of a JPEG or PNG from its header alone; others by their shorter side, taken as square.
-fn image_size(b: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     let be = |at: usize, n: usize| b.get(at..at + n).map(|s| s.iter().fold(0u32, |v, &x| v << 8 | u32::from(x)));
     if b.starts_with(b"\x89PNG") {
         return Some((be(16, 4)?, be(20, 4)?));
@@ -2015,7 +2015,7 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
 
 /// What a picture is worth as a cover: its shorter side when it is about square, a third of that when it is
 /// a wide video frame, whose middle square is often the cover inside a blurred copy of itself.
-fn worth(b: &[u8]) -> u32 {
+pub(crate) fn worth(b: &[u8]) -> u32 {
     match image_size(b) {
         Some((w, h)) if w.max(h) * 100 <= w.min(h) * 115 => w.min(h),
         Some((w, h)) => w.min(h) / 3,
