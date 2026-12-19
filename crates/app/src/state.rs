@@ -3341,8 +3341,31 @@ impl State {
         self.send(Command::Crossfader(self.crossfader));
     }
 
+    /// Plays a file outside the library (a mix's preview) on a deck that is not playing, leaving the playing one
+    /// alone; None when both play.
+    pub(crate) fn play_file(&mut self, path: &std::path::Path, title: &str) -> Option<usize> {
+        let d = (0..2).find(|&d| !self.telemetry.decks[d].playing)?;
+        let entry = library::file(path.to_path_buf(), title, "DJ Sugar", "");
+        self.decks[d].loading = true;
+        self.decks[d].load_number += 1;
+        self.play_on_load = Some(d);
+        self.load_entry(Job::Deck(d, self.decks[d].load_number), entry);
+        Some(d)
+    }
+
+    /// Stops a deck a preview was played on.
+    pub(crate) fn stop_preview(&mut self, d: usize) {
+        if self.telemetry.decks[d].playing {
+            self.send(Command::Play(d, false));
+        }
+    }
+
     fn load(&mut self, job: Job, index: usize) {
         let Some(entry) = self.entries.get(index).cloned() else { return };
+        self.load_entry(job, entry);
+    }
+
+    fn load_entry(&mut self, job: Job, entry: library::Entry) {
         // A song still coming plays from its front; one kept whole is read whole.
         if let (Job::Deck(d, n), Source::File(p)) = (&job, &entry.source)
             && !p.is_file()
@@ -4720,6 +4743,14 @@ impl State {
 
     /// What a finger held still, or a right click, opens.
     fn holds(&mut self) {
+        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(Target::Prepare(t)) = g.target
+            && matches!(t, crate::sugar::prepare::Prep::Mix(_))
+        {
+            g.moved = true;
+            let at = g.start;
+            self.prepare_hold(t, at);
+        }
         if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
             && let Some(w) = g.target.and_then(Self::hold_opens)
         {
@@ -6332,7 +6363,10 @@ impl State {
             return;
         }
         match t {
-            Target::Prepare(t) => self.prepare_press(t),
+            Target::Prepare(t) => {
+                self.prepare.mix.tap = (x, y);
+                self.prepare_press(t);
+            }
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
                 self.focus = d;
@@ -7732,6 +7766,9 @@ impl State {
 
     /// A trackpad's pinch over a waveform zooms it as Ctrl and the wheel do, by the magnification it reports.
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
+        if self.prepare_pinch(x, None, by) {
+            return;
+        }
         if self.prefs.is_some() || !matches!(self.hit(x, y), Some(Target::WaveDeck(_) | Target::Overview(_))) {
             return;
         }
@@ -7970,6 +8007,14 @@ impl State {
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
         if let Target::Prepare(t) = t {
+            // Two fingers on the mix timeline zoom it by the gap between them.
+            let held: Vec<(f32, f32)> =
+                self.drags.iter().filter(|d| matches!(d.target, Some(Target::Prepare(_)))).map(|d| d.last).collect();
+            if let [a, b] = held[..]
+                && self.prepare_pinch((a.0 + b.0) * 0.5, Some((a.0 - b.0).hypot(a.1 - b.1)), 0.0)
+            {
+                return;
+            }
             return self.prepare_drag(t, x, y, delta);
         }
         // A song lifted off Next up has no row of its own to touch while it is carried.
