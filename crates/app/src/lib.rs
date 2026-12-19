@@ -66,6 +66,8 @@ pub struct Ui {
     audio_was: [f64; 3],
     /// Time spent laying out, drawing up, sending, showing, kept to pace and waiting for a picture, since the note.
     frame_work: [std::time::Duration; 6],
+    /// What the frames' drawing up went on, summed as `frame_work` is (see [`sugar_ui::Spent::drawn`]).
+    drawn_work: [std::time::Duration; 5],
     /// Frames drawn, draws, passes and bytes sent to the GPU, since the note.
     gpu_sent: [u64; 4],
     /// The GPU's own time over frames, as it comes back from it.
@@ -134,6 +136,7 @@ impl Ui {
             frames: (std::time::Instant::now(), 0),
             audio_was: [0.0; 3],
             frame_work: Default::default(),
+            drawn_work: Default::default(),
             gpu_sent: [0; 4],
             gpu_work: Default::default(),
             frames_kept: [0; 5],
@@ -253,6 +256,9 @@ impl Ui {
         for (sum, part) in self.frame_work.iter_mut().zip(parts) {
             *sum += part;
         }
+        for (sum, part) in self.drawn_work.iter_mut().zip(spent.drawn) {
+            *sum += part;
+        }
         // A frame long enough to be seen as a freeze is told at once, with the part that took the time.
         let took = began.elapsed();
         if took >= SLOW_FRAME && log::on() {
@@ -338,12 +344,16 @@ impl Ui {
             let frames = self.frames.1.max(1);
             let [laid, drawn_up, sent, shown, paced, acquired] =
                 std::mem::take(&mut self.frame_work).map(|d| d.as_secs_f64() * 1e3 / f64::from(frames));
+            let [compared, copied, glass, written, polled] =
+                std::mem::take(&mut self.drawn_work).map(|d| d.as_secs_f64() * 1e3 / f64::from(frames));
             let [drawn, draws, passes, bytes] = std::mem::take(&mut self.gpu_sent);
             let drawn = drawn.max(1) as f64;
             let laid = format!(
-                "each frame {laid:.2} ms laid out, {:.2} ms handed to the GPU ({drawn_up:.2} drawn up, {sent:.2} sent, \
-                 {shown:.2} shown) after {:.2} ms waiting for the screen ({paced:.2} paced, {acquired:.2} for a \
-                 picture); each drawn frame {:.0} draws in {:.1} passes, {:.1} kB sent; ",
+                "each frame {laid:.2} ms laid out, {:.2} ms handed to the GPU ({drawn_up:.2} drawn up as {compared:.2} \
+                 comparing, {copied:.2} copying to the GPU, {glass:.2} readying glass, {written:.2} writing commands \
+                 and {polled:.2} taking in the GPU's times, {sent:.2} sent, {shown:.2} shown) after {:.2} ms waiting \
+                 for the screen ({paced:.2} paced, {acquired:.2} for a picture); each drawn frame {:.0} draws in \
+                 {:.1} passes, {:.1} kB sent; ",
                 drawn_up + sent + shown,
                 paced + acquired,
                 draws as f64 / drawn,

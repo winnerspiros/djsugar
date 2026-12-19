@@ -17,8 +17,9 @@ const SENT: usize = 96 << 10;
 
 /// The log file's name.
 const NAME: &str = "djsugar.log";
-/// Lines noted before the settings are read, kept to start the log with: the audio output opens before then.
-static EARLY: Mutex<Option<Vec<String>>> = Mutex::new(Some(Vec::new()));
+/// Lines noted before the settings are read, kept to start the log with: the audio output opens before then. With
+/// each, whether the system's log has it already.
+static EARLY: Mutex<Option<Vec<(String, bool)>>> = Mutex::new(Some(Vec::new()));
 
 /// Where the log is kept. On a phone that is the app's own folder on shared storage, `Android/data/app.djsugar/files`,
 /// which a file manager or a computer can open.
@@ -68,8 +69,16 @@ pub fn set(on: bool) {
         }
     }
     let early = EARLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    for line in early.into_iter().flatten() {
-        note(&line);
+    for (line, told) in early.into_iter().flatten() {
+        if told { keep(&line) } else { note(&line) }
+    }
+}
+
+/// Keeps a line for the log's start, while the settings are not read yet.
+fn early(text: &str, told: bool) {
+    let mut early = EARLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lines) = early.as_mut().filter(|l| l.len() < 64) {
+        lines.push((text.to_string(), told));
     }
 }
 
@@ -85,21 +94,18 @@ pub fn drawn_by(about: &str) {
 /// Adds a line, when the log is on.
 pub fn note(text: &str) {
     if !on() {
-        let mut early = EARLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(lines) = early.as_mut().filter(|l| l.len() < 64) {
-            lines.push(text.to_string());
-        }
-        return;
+        return early(text, false);
     }
     #[cfg(target_os = "android")]
     crate::system_log(text);
     keep(text);
 }
 
-/// Adds a line to the file alone, when the log is on.
+/// Adds a line to the file alone, when the log is on. A launch's stages come before the settings are read: they
+/// start the log as the lines noted then do.
 pub fn keep(text: &str) {
     if !on() {
-        return;
+        return early(text, true);
     }
     let t = START.get_or_init(Instant::now).elapsed();
     let mut file = FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
