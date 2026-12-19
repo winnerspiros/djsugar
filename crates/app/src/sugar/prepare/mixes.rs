@@ -273,6 +273,12 @@ pub struct Mixer {
     lane_scroll: f32,
     list_scroll: f32,
     side_scroll: f32,
+    /// The height the panel's content took when last drawn; the panel under a narrow editor takes no more.
+    side_need: f32,
+    /// The point last tapped and when, so a second tap soon after takes it away.
+    point_tap: Option<((u16, u16, u16), Instant)>,
+    /// The clip last brought into sight among the lanes.
+    shown: Option<At>,
     /// What each mix's last export made, by its name, for "rendered".
     rendered: HashMap<String, (PathBuf, u64)>,
 }
@@ -322,6 +328,9 @@ impl Default for Mixer {
             lane_scroll: 0.0,
             list_scroll: 0.0,
             side_scroll: 0.0,
+            side_need: f32::MAX,
+            point_tap: None,
+            shown: None,
             rendered: HashMap::new(),
         }
     }
@@ -552,6 +561,18 @@ impl Mixer {
     }
 
     /// Changes a line of points as one undoable step: the tempo, or the amount of an effect clip of the open mix.
+    /// Takes point `k` off a line; the tempo keeps its last point.
+    fn remove_point(&mut self, l: u16, c: u16, k: u16) {
+        self.point = None;
+        if self.edit_line(l, c, |line| {
+            if usize::from(k) < line.len() && (l != TEMPO || line.len() > 1) {
+                line.remove(usize::from(k));
+            }
+        }) {
+            self.edited();
+        }
+    }
+
     fn edit_line(&mut self, l: u16, c: u16, f: impl FnOnce(&mut Vec<Point>)) -> bool {
         let Some(i) = self.open.filter(|&i| i < self.mixes.mixes.len()) else { return false };
         if l == TEMPO {
@@ -1068,7 +1089,16 @@ impl Prepare {
                     }
                 }
             }
-            Mx::Pt(..) => {}
+            // A second tap on the same point soon after the first takes it away, as a hold does.
+            Mx::Pt(l, c, k) => {
+                let now = Instant::now();
+                let again =
+                    x.point_tap.is_some_and(|(q, at)| q == (l, c, k) && now.duration_since(at).as_millis() < 400);
+                x.point_tap = if again { None } else { Some(((l, c, k), now)) };
+                if again {
+                    x.remove_point(l, c, k);
+                }
+            }
             Mx::Mend(k) => {
                 if let (Some(i), Some(fl)) = (open, x.flags.get(usize::from(k)).cloned())
                     && check::mend(&mut x.mixes, i, &fl)
@@ -1176,6 +1206,11 @@ impl Prepare {
         self.mix.panel
     }
 
+    #[cfg(test)]
+    pub(super) fn mix_chosen(&self) -> Option<At> {
+        self.mix.chosen
+    }
+
     /// A finger held on a clip, or a right click: its menu.
     pub(super) fn mix_hold(&mut self, m: Mx, at: (f32, f32)) {
         if let (Mx::Clip(l, c), Some(i)) = (m, self.mix.open) {
@@ -1184,15 +1219,7 @@ impl Prepare {
             self.mix.grab = None;
             self.mix.menu = Some((a, at));
         } else if let Mx::Pt(l, c, k) = m {
-            let x = &mut self.mix;
-            x.point = None;
-            if x.edit_line(l, c, |line| {
-                if usize::from(k) < line.len() && (l != TEMPO || line.len() > 1) {
-                    line.remove(usize::from(k));
-                }
-            }) {
-                x.edited();
-            }
+            self.mix.remove_point(l, c, k);
         } else if let Mx::Open(k) = m
             && usize::from(k) < self.mix.mixes.mixes.len()
         {
@@ -1525,20 +1552,24 @@ impl Prepare {
             self.editor(p, s, Rect::new(list.x + list.w, r.y, r.w - list.w - side.w, r.h));
             self.side(p, s, side);
         } else {
-            self.editor(p, s, r);
+            // On a narrow window the panel sits under the editor, no taller than its content or half the height,
+            // and the editor keeps the rest so the clip being edited stays in sight above it.
+            let below = self.mix.panel && r.w < super::NARROW;
+            let head = TOUCH + 14.0;
+            let ph = if below { (self.mix.side_need + head).min(r.h * 0.5).round() } else { 0.0 };
+            self.editor(p, s, Rect::new(r.x, r.y, r.w, r.h - ph));
             if self.mix.panel {
-                let sh = if r.w >= super::NARROW {
+                let sh = if below {
+                    Rect::new(r.x, r.y + r.h - ph, r.w, ph)
+                } else {
                     let w = (r.w * 0.5).clamp(300.0, 440.0).round();
                     Rect::new(r.x + r.w - w, r.y, w, r.h)
-                } else {
-                    let h = (r.h * 0.58).round();
-                    Rect::new(r.x, r.y + r.h - h, r.w, h)
                 };
                 p.layer();
                 p.glass(sh.x, sh.y, sh.w, sh.h, 12.0, theme::PANEL, theme::BORDER, 1.0);
                 hit(s, sh, Target::Prepare(t(Mx::Sheet)));
                 chip(p, s, Rect::new(sh.x + sh.w - 84.0, sh.y + 8.0, 76.0, TOUCH + 4.0), "CLOSE", false, t(Mx::Panel));
-                self.side(p, s, Rect::new(sh.x, sh.y + TOUCH + 14.0, sh.w, sh.h - TOUCH - 14.0));
+                self.side(p, s, Rect::new(sh.x, sh.y + head, sh.w, sh.h - head));
             }
         }
         if let Some((a, at)) = self.mix.menu {
@@ -1762,7 +1793,8 @@ impl Prepare {
             // Each name keeps to the room before the next marker.
             let next = marks.get(k + 1).map_or(right, |n| bx(n.0).min(right));
             if px >= area.x && px < right - 4.0 {
-                p.rect(px, ruler.y, 2.0, ruler.h, 0.0, AMBER);
+                // The line starts under the row of bar numbers so a marker on a numbered bar leaves it readable.
+                p.rect(px, ruler.y + 14.0, 2.0, ruler.h - 14.0, 0.0, AMBER);
                 p.text_in(
                     px + 4.0,
                     ruler.y + 24.0,
@@ -1797,7 +1829,13 @@ impl Prepare {
         let bottom = r.y + r.h;
         // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
         let fit = (((bottom - y + 4.0) / (lh + 4.0)).floor() as usize).max(1);
-        let first = ((x.lane_scroll / (lh + 4.0)) as usize).min(m.lanes.len().saturating_sub(fit));
+        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(m.lanes.len().saturating_sub(fit));
+        // A clip newly chosen in a lane out of sight brings its lane into sight.
+        if let Some(a) = x.chosen.filter(|a| x.shown != Some(*a))
+            && (a.lane < first || a.lane >= first + fit)
+        {
+            first = a.lane.min(m.lanes.len().saturating_sub(fit));
+        }
         let mut lanes_at = vec![Rect::default(); first];
         let flags = &x.flags;
         let chosen = x.chosen;
@@ -1945,8 +1983,10 @@ impl Prepare {
                     }
                 }
                 // The chosen effect's amount: a tap adds a point, a drag moves one, a hold takes it away.
+                // A clip narrower than a finger is zoomed into first.
                 if let (true, Clip::Effect(e)) = (on, clip)
                     && b.h >= 2.0 * TOUCH
+                    && b.w >= TOUCH
                 {
                     let cr = Rect::new(b.x, b.y + 20.0, b.w, b.h - 24.0);
                     let cv = Curve { l: l as u16, c: c as u16, r: cr, lo: 0.0, hi: 1.0, bar0: e.at };
@@ -1983,6 +2023,14 @@ impl Prepare {
             );
             y += 18.0;
         }
+        // Lanes past the foot are said there, as a finger dragged up brings them.
+        let below = m.lanes.len().saturating_sub(lanes_at.len());
+        if below > 0 {
+            let words = if below == 1 { "1 more lane below".to_string() } else { format!("{below} more lanes below") };
+            let w = 150.0_f32.min(area.w - 8.0);
+            p.rect(right - w - 4.0, bottom - 22.0, w, 20.0, 10.0, theme::PANEL);
+            p.text_in(right - w + 6.0, bottom - 8.0, w - 16.0, Style { colour: ACCENT, ..LABEL }, &words);
+        }
         // The play head over it all.
         let ph = bx(x.play_head);
         if ph >= area.x && ph <= right {
@@ -1990,6 +2038,10 @@ impl Prepare {
             p.rect(ph - 5.0, ruler.y, 10.0, 8.0, 3.0, ACCENT);
         }
         self.mix.lanes_at = lanes_at;
+        if self.mix.shown != self.mix.chosen {
+            self.mix.shown = self.mix.chosen;
+            self.mix.lane_scroll = first as f32 * (lh + 4.0);
+        }
         self.mix.lane_scroll = self.mix.lane_scroll.min(first as f32 * (lh + 4.0) + lh * 0.5);
         self.mix.curves = curves;
     }
@@ -2193,6 +2245,7 @@ impl Prepare {
                 f.text(p, SOFT, w);
             }
         }
+        self.mix.side_need = f.y + self.mix.side_scroll - r.y + 24.0;
         let most = (f.y + self.mix.side_scroll - r.y - r.h + 24.0).max(0.0);
         self.mix.side_scroll = self.mix.side_scroll.min(most);
     }
@@ -2503,6 +2556,12 @@ mod tests {
         assert!(st.prepare.mix_release());
         let tempo = st.prepare.mix.mixes.mixes[i].tempo.clone();
         assert_eq!((tempo[1].bar, tempo[1].value), (12.0, 110.0), "a drag moves it");
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::Pt(TEMPO, TEMPO, 1));
+        assert_eq!(prep.mix.mixes.mixes[i].tempo.len(), 2, "one tap keeps the point");
+        prep.mix_press(&mut st, Mx::Pt(TEMPO, TEMPO, 1));
+        assert_eq!(prep.mix.mixes.mixes[i].tempo.len(), 1, "a double tap takes it away");
+        st.prepare = prep;
         st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 1), (0.0, 0.0));
         st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 0), (0.0, 0.0));
         assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 1, "a hold removes one, never the last");
