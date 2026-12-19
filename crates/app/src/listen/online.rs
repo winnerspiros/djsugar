@@ -3,7 +3,7 @@
 //! here as it comes; the pictures come last, each once.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -316,7 +316,7 @@ impl Default for Online {
                     // A page's head asks for its picture large, marked so; a row's comes at the row's size.
                     let side = if url.ends_with(LARGE) { sugar_ui::BIG } else { sugar_ui::CELL };
                     let file = kept_as(&url);
-                    let bytes = file.as_ref().and_then(|f| std::fs::read(f).ok()).or_else(|| {
+                    let cover = kept_or_fetched(file.as_deref(), side as u32, || {
                         let large = url.ends_with(LARGE);
                         let base = url.strip_suffix(LARGE).unwrap_or(&url);
                         let base = match base.strip_prefix(catalog::FACE) {
@@ -324,16 +324,9 @@ impl Default for Online {
                             None => base.to_owned(),
                         };
                         let asked = if large { catalog::larger(&base) } else { base.replace("500x500", SIDE) };
-                        let got = sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(&base)).ok()?;
-                        if let Some(f) = &file {
-                            let _ = f.parent().map(std::fs::create_dir_all);
-                            let _ = std::fs::write(f, &got);
-                        }
-                        Some(got)
+                        sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(&base)).ok()
                     });
-                    let art = bytes
-                        .and_then(|bytes| djsugar_engine::cover::decode(&bytes, side as u32))
-                        .and_then(|c| Art::square(&url, &c, side));
+                    let art = cover.and_then(|c| Art::square(&url, &c, side));
                     if tx.send(Got::Picture(url, art)).is_err() {
                         return;
                     }
@@ -813,6 +806,29 @@ fn face(id: &str) -> Option<String> {
     found.ok().flatten()
 }
 
+/// A row's picture: as kept in `file` while that still makes one, else fetched, and kept only if it makes one,
+/// so a write cut short or a page of error is never taken for the picture for good.
+fn kept_or_fetched(
+    file: Option<&Path>,
+    side: u32,
+    fetch: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<djsugar_engine::cover::Cover> {
+    let decode = |b: &[u8]| djsugar_engine::cover::decode(b, side);
+    if let Some(c) = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| decode(&b)) {
+        return Some(c);
+    }
+    let got = fetch()?;
+    let cover = decode(&got)?;
+    if let Some(f) = file {
+        // Written beside it and renamed: a write cut short never stands in its place.
+        let part = f.with_extension("part");
+        if f.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&part, &got).is_ok() {
+            let _ = std::fs::rename(&part, f);
+        }
+    }
+    Some(cover)
+}
+
 /// Where a row's picture is kept once fetched, named by its address, so it is fetched once for good.
 fn kept_as(url: &str) -> Option<PathBuf> {
     // A test keeps nothing: the engine's cache folder is the real one when the app's tests run.
@@ -827,6 +843,24 @@ fn kept_as(url: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_picture_that_makes_none_is_fetched_again_and_a_bad_answer_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("djsugar-online-art-{}", std::process::id()));
+        let f = dir.join("kept");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&f, b"cut sh").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let fetch = || {
+            asked.set(asked.get() + 1);
+            Some(b"<html>error</html>".to_vec())
+        };
+        assert!(kept_or_fetched(Some(&f), 64, fetch).is_none());
+        assert_eq!(asked.get(), 1, "a kept file that makes no picture is asked for again");
+        let kept = std::fs::read(&f).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept, b"cut sh", "an answer that makes no picture is not kept");
+    }
 
     #[test]
     fn a_picture_fetched_in_a_test_is_kept_nowhere() {
