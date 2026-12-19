@@ -109,7 +109,7 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         }
         let h = s.listen.online.songs(shelf.of)[n].clone();
         let t = Target::ListenOnline(shelf.of, n as u16);
-        let k = key(K_FOUND, u32::from(shelf.of) * 64 + n as u32);
+        let k = found_key(shelf.of, n);
         // Drawn out of line as it comes into sight; touched where it rests. The shelf is known by its first
         // song: known by each tile's own, every tile was new content each frame and never came into line.
         let what = super::what_of(count, s.listen.online.songs(shelf.of).first().map_or("", |h| h.id.as_str()));
@@ -125,10 +125,18 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
     r.y + count.div_ceil(across) as f32 * (tall + gap)
 }
 
+/// The most rows a shelf draws: a row is pressed as a u16, so the 65 537th would be taken for the first.
+pub const MOST_ROWS: usize = u16::MAX as usize + 1;
+
+/// A song's spring key on its shelf: the shelf in the high half, the row in the low, so no two meet.
+pub fn found_key(shelf: u8, n: usize) -> u64 {
+    key(K_FOUND, u32::from(shelf) << 16 | (n.min(MOST_ROWS - 1) as u32))
+}
+
 /// Songs as rows from `r`'s top, each with how long it is, or how much of it has been got. Returns where they end.
 pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> f32 {
     const ROW: f32 = 68.0;
-    let count = s.listen.online.songs(shelf.of).len().min(shelf.most);
+    let count = s.listen.online.songs(shelf.of).len().min(shelf.most).min(MOST_ROWS);
     // Only the rows in sight are drawn: a search's list grows long.
     let first = (((shelf.seen.0 - r.y) / ROW).floor().max(0.0) as usize).min(count);
     let last = (((shelf.seen.1 - r.y) / ROW).ceil().max(0.0) as usize).min(count);
@@ -148,7 +156,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
             FOUND => format!("{} \u{b7} {}", h.artist, s.listen.online.from(FOUND, n).title()),
             _ => h.artist.clone(),
         };
-        let k = key(K_FOUND, u32::from(shelf.of) * 4096 + n as u32);
+        let k = found_key(shelf.of, n);
         let c = row(p, s, shown, (&h.title, &by, &end), k, t);
         picture(p, s, &h.art, c, 11.0, &h.title);
         if let Some(done) = getting {
@@ -362,6 +370,14 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_lists_rows_never_share_a_key_with_the_next_shelf() {
+        let mine: std::collections::HashSet<u64> = (0..5000).map(|n| found_key(3, n)).collect();
+        assert_eq!(mine.len(), 5000, "every row of a 5000-row list has a key of its own");
+        assert!((0..5000).all(|n| !mine.contains(&found_key(4, n))), "the next shelf's rows meet none of them");
+        assert_eq!(found_key(3, MOST_ROWS + 5), found_key(3, MOST_ROWS - 1), "past the bound a key stays in its shelf");
+    }
 
     #[test]
     fn tiles_slide_in_once_and_then_stand_in_line() {
