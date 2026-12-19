@@ -154,6 +154,8 @@ struct Sheet {
     made: Vec<PathBuf>,
     copy: Arc<Mutex<Option<Result<bool, String>>>>,
     scroll: f32,
+    /// The folders offered, found once when the sheet opens: finding them reads a file.
+    folders: Vec<PathBuf>,
 }
 
 /// What a list row says of a mix, worked out on an edit.
@@ -806,6 +808,7 @@ impl Prepare {
                         made: Vec::new(),
                         copy,
                         scroll: 0.0,
+                        folders: folders(),
                     });
                 }
             }
@@ -863,7 +866,9 @@ impl Prepare {
                             };
                         }
                         Mx::Folder(k) => {
-                            o.dir = folders().get(usize::from(k)).cloned().unwrap_or_else(export::default_dir)
+                            if let Some(d) = sh.folders.get(usize::from(k)) {
+                                o.dir = d.clone();
+                            }
                         }
                         Mx::Named => {
                             o.pattern = if o.pattern == "{name}" { "{name} {date}".into() } else { "{name}".into() }
@@ -1052,14 +1057,13 @@ impl Prepare {
                 None => x.heard = None,
             }
         }
-        let names: Vec<String> = x.mixes.mixes.iter().map(|m| m.name.clone()).collect();
-        let open_name = x.open.and_then(|i| names.get(i).cloned()).unwrap_or_default();
-        let facts = x.open.and_then(|i| x.facts.get(i).cloned()).unwrap_or_default();
         if let Some(sh) = &mut x.sheet {
             if let Some(job) = &sh.job
                 && let Some(got) = job.take()
             {
                 sh.job = None;
+                let open_name = x.open.and_then(|i| x.mixes.mixes.get(i)).map(|m| m.name.clone()).unwrap_or_default();
+                let facts = x.open.and_then(|i| x.facts.get(i).cloned()).unwrap_or_default();
                 let ms = sh.started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
                 match got {
                     Ok(paths) => {
@@ -1877,7 +1881,7 @@ impl Prepare {
         hit(s, body, Target::Prepare(t(Mx::Sheet)));
         let mut f = Flow::new(body, scroll, h);
         f.text(p, LABEL, "WHERE");
-        for (k, d) in folders().iter().enumerate() {
+        for (k, d) in sh.folders.iter().enumerate() {
             f.text(p, if *d == o.dir { Style { colour: ACCENT, ..SOFT } } else { SOFT }, &d.display().to_string());
             f.chip(p, s, if *d == o.dir { "SAVING HERE" } else { "SAVE HERE" }, *d == o.dir, Mx::Folder(k as u8));
             f.line();
