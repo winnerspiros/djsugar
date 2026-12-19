@@ -1273,6 +1273,7 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     glass::film(p, r, 26.0, 0x10, 1.0);
     let pad = 22.0;
     let title = match what {
+        _ if s.naming_note => "Mix notes",
         _ if s.naming_mix.is_some() => "Rename mix",
         Shelf::Tag(_) => "Rename tag",
         _ => "Rename playlist",

@@ -1590,6 +1590,8 @@ pub struct State {
     pub naming: Option<Shelf>,
     /// The mix in Prepare whose name the name window is typing, when it is one.
     pub naming_mix: Option<usize>,
+    /// Whether the name window types that mix's notes rather than its name.
+    pub naming_note: bool,
     /// The player's Lists page has one of them open.
     pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
@@ -2068,6 +2070,7 @@ impl State {
             chip_menu: None,
             naming: None,
             naming_mix: None,
+            naming_note: false,
             listen_list: false,
             tag_menu: None,
             name_buf: String::new(),
@@ -4240,11 +4243,16 @@ impl State {
         let name = std::mem::take(&mut self.name_buf);
         let name = name.trim();
         let mix = self.naming_mix.take();
+        let note = std::mem::take(&mut self.naming_note);
         if !keep || name.is_empty() {
             return;
         }
         if let Some(i) = mix {
-            self.prepare.mix.rename(i, name);
+            if note {
+                self.prepare.mix.note(i, name);
+            } else {
+                self.prepare.mix.rename(i, name);
+            }
             return;
         }
         match what {

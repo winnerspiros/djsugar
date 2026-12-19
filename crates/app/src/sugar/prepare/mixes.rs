@@ -62,6 +62,8 @@ pub enum Mx {
     Duplicate,
     /// The open mix's name, typed in the name window.
     Rename,
+    /// The open mix's notes, typed in the same window.
+    Notes,
     Delete,
     Relink,
     NewSeed,
@@ -441,6 +443,14 @@ impl Mixer {
         }
     }
 
+    /// Keeps a mix's notes as one undoable step, and saves them.
+    pub fn note(&mut self, i: usize, text: &str) {
+        if i < self.mixes.mixes.len() && self.mixes.mixes[i].notes != text {
+            self.mixes.edit(i, |m| m.notes = text.into());
+            self.edited();
+        }
+    }
+
     fn edited(&mut self) {
         self.rev += 1;
         if !cfg!(test) {
@@ -698,6 +708,14 @@ impl Prepare {
                     s.name_buf = m.name.clone();
                     s.naming = Some(crate::state::Shelf::Recordings);
                     s.naming_mix = open;
+                }
+            }
+            Mx::Notes => {
+                if let Some(m) = open.and_then(|i| x.mixes.mixes.get(i)) {
+                    s.name_buf = m.notes.clone();
+                    s.naming = Some(crate::state::Shelf::Recordings);
+                    s.naming_mix = open;
+                    s.naming_note = true;
                 }
             }
             Mx::Duplicate => {
@@ -1865,6 +1883,8 @@ impl Prepare {
         }
         f.line();
         f.chip(p, s, "RENAME", false, Mx::Rename);
+        let note = if m.notes.is_empty() { "ADD A NOTE".to_string() } else { m.notes.to_uppercase() };
+        f.chip(p, s, &note, false, Mx::Notes);
         f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
         f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
         f.chip(p, s, "DELETE MIX", false, Mx::Delete);
@@ -2076,6 +2096,23 @@ mod tests {
         st.key(Key::Escape, Mods::default());
         assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
         assert!(st.naming.is_none() && st.naming_mix.is_none());
+    }
+
+    #[test]
+    fn a_mix_takes_notes_in_the_name_window() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("n", 120.0));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Notes);
+        st.prepare = prep;
+        assert!(st.name_buf.is_empty());
+        st.type_text("for the late set");
+        st.key(Key::Enter, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].notes, "for the late set");
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "n", "the name stays");
+        assert!(!st.naming_note && st.naming.is_none());
     }
 
     #[test]
