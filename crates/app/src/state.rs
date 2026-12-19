@@ -4374,7 +4374,12 @@ impl State {
             Key::Char(c) if unshift(c) == '/' && (m.shift || c == '?') => {
                 self.press(Target::Prefs(KEYS_PAGE), 0.0, 0.0)
             }
-            Key::Char(c) if self.view == View::Lib && !m.alt && self.player_key(c) => {}
+            // The player is no deck: a letter typed there with no field to take it must never load or skip a song.
+            Key::Char(c) if self.view == View::Lib => {
+                if m.alt || !self.player_key(c) {
+                    crate::log::note(&format!("keyboard: {c:?} is no key of the player's: left alone"));
+                }
+            }
             Key::Char(c) => self.deck_key(c, m),
             Key::Delete | Key::Left | Key::Right | Key::PlayPause | Key::NextTrack | Key::PrevTrack => {}
         }
@@ -11683,7 +11688,19 @@ mod tests {
         tap(&mut s, 'c');
         assert!(s.listen_words && !s.decks[0].kills[0], "C shows the lyrics in the player");
         tap(&mut s, 'x');
-        assert!(s.decks[0].pfl, "the deck keys the player does not use still work there");
+        assert!(!s.decks[0].pfl, "a deck key does nothing in the player");
+        let loads: Vec<u64> = s.decks.iter().map(|d| d.load_number).collect();
+        for c in 'a'..='z' {
+            if !matches!(c, 'k' | 'j' | 'l' | 'c' | 'f') {
+                tap(&mut s, c);
+            }
+        }
+        let after: Vec<u64> = s.decks.iter().map(|d| d.load_number).collect();
+        assert_eq!(loads, after, "no letter typed in the player loads a song");
+        assert!(!s.decks.iter().any(|d| d.loading), "nor starts loading one");
+        s.view = View::Dj;
+        tap(&mut s, 'x');
+        assert!(s.decks[0].pfl, "the DJ view keeps its deck keys");
     }
 
     #[test]
