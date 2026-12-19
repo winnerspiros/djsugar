@@ -11630,6 +11630,48 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "writes pictures to look at"]
+    fn pictures_of_the_decks_pane_made_small() {
+        use super::*;
+        let dir = std::path::Path::new("/tmp/decks-small");
+        std::fs::create_dir_all(dir).unwrap();
+        let shapes =
+            [("lying", 2316.0, 1080.0, 1.15), ("lying-classic", 2316.0, 1080.0, 2.6), ("laptop", 1920.0, 1080.0, 1.0)];
+        for (shape_name, w, h, scale) in shapes {
+            for tall in [44.0, 56.0, 72.0, 90.0, 110.0, 140.0, 170.0, 200.0, 240.0] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Dj;
+                play_on(&mut s, 0, 0, 200);
+                play_on(&mut s, 1, 1, 200);
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                for _ in 0..3 {
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                    let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
+                    let total = s.pane_rooms[shape].total;
+                    let waves = s.pane_rooms[shape].default[0] / total;
+                    let decks = tall / total;
+                    s.splits[shape] = Some([waves, decks, 1.0 - waves - decks]);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{shape_name}-{tall}.ppm")), out).unwrap();
+                });
+            }
+        }
+    }
+
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
     }
