@@ -1036,14 +1036,18 @@ impl Prepare {
                 Err(e) => s.toast = Some((e, Instant::now())),
             }
         }
-        if let Some((t0, from, _)) = x.heard
-            && let Some(m) = x.mixes.mixes.get(x.open.unwrap_or(usize::MAX))
-        {
-            let bar = m.bar_at(m.seconds(from) + t0.elapsed().as_secs_f64());
-            if bar > from + PREVIEW_BARS {
-                x.heard = None;
-            } else {
-                x.play_head = bar;
+        if let Some((t0, from, _)) = x.heard {
+            match x.mixes.mixes.get(x.open.unwrap_or(usize::MAX)) {
+                Some(m) => {
+                    let bar = m.bar_at(m.seconds(from) + t0.elapsed().as_secs_f64());
+                    if bar > from + PREVIEW_BARS {
+                        x.heard = None;
+                    } else {
+                        x.play_head = bar;
+                    }
+                }
+                // With the mix shut no play head is drawn, and a watch left on would ask for frames for ever.
+                None => x.heard = None,
             }
         }
         let names: Vec<String> = x.mixes.mixes.iter().map(|m| m.name.clone()).collect();
@@ -1952,5 +1956,34 @@ impl Prepare {
             }
         }
         let _ = (TEXT, DIM);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::View;
+
+    fn state() -> (State, Painter) {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.entries.clear();
+        s.view = View::Prepare;
+        s.prepare.section = super::super::MIX;
+        let p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        (s, p)
+    }
+
+    fn frame(s: &mut State, p: &mut Painter) {
+        p.begin(1.0);
+        crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn a_preview_heard_after_its_mix_is_shut_lets_the_screen_rest() {
+        let (mut s, mut p) = state();
+        frame(&mut s, &mut p);
+        s.prepare.mix.heard = Some((Instant::now(), 0.0, 0));
+        frame(&mut s, &mut p);
+        assert!(!s.prepare.mix.moving(), "no mix is open, so nothing moves");
     }
 }
