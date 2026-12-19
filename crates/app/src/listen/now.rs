@@ -1459,6 +1459,9 @@ fn reached(lines: &[djsugar_engine::lyrics::Line], n: usize, heard: f64) -> f32 
     ((before as f64 + word) / letters as f64) as f32
 }
 
+/// What a sung line's rows over the video were broken for: deck, song, line, width and size.
+pub type SubKey = (usize, u64, usize, usize, u32, u32);
+
 /// The line sung and the one to come over the foot of the full-screen video, each on its own soft shadow, `k` of
 /// the way shown; `up` is how much the controls show, which the lines make room for.
 fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f32) {
@@ -1482,9 +1485,19 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
     for (i, (text, size, light, y)) in shown.into_iter().enumerate() {
         // A long line breaks at a word into rows near one width, three at most, and is never cut: what still runs
         // over is set smaller. The line sung grows upward from its place, the one to come downward.
-        let rows = sugar_ui::balanced(text, w, 3, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
-        let widest =
-            rows.iter().map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &text[b])).fold(0.0, f32::max);
+        // Balancing measures the line many times over: done once a line, width and size, not every frame.
+        let key = (d, s.decks[d].load_number, text.as_ptr() as usize, text.len(), w.to_bits(), size.to_bits());
+        let (rows, widest) = match s.listen.subs_laid[i] {
+            Some((k, rows, widest)) if k == key => (rows, widest),
+            _ => {
+                let rows = sugar_ui::balanced(text, w, 3, |t| p.text_width(Style::new(size, Weight::Bold, WHITE), t));
+                let widest = (rows.iter())
+                    .map(|b| p.text_width(Style::new(size, Weight::Bold, WHITE), &text[b]))
+                    .fold(0.0, f32::max);
+                s.listen.subs_laid[i] = Some((key, rows, widest));
+                (rows, widest)
+            }
+        };
         let size = size * (w / widest.max(1.0)).min(1.0);
         let lead = size * 1.25;
         let y = if i == 0 { y - lead * (rows.len().max(1) - 1) as f32 } else { y };

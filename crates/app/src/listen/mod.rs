@@ -145,6 +145,8 @@ pub struct Player {
     tempers: std::cell::RefCell<Vec<(u64, now::Temper)>>,
     /// The words of the song as laid out, and what for.
     words_laid: Option<now::Words>,
+    /// The sung lines over the video as last broken into rows, by deck, song, line, width and size.
+    subs_laid: [Option<(now::SubKey, sugar_ui::Rows, f32)>; 2],
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
     nav_was: f32,
     /// What is shown from outside the library.
@@ -257,6 +259,7 @@ impl Default for Player {
             smooth: false,
             haze: None,
             words_laid: None,
+            subs_laid: [None; 2],
             haze_was: (None, None),
             cover_slot: (None, None, None),
             tempers: std::cell::RefCell::new(Vec::new()),
