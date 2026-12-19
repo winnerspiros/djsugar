@@ -109,7 +109,10 @@ fn hdr(i: Out, t: vec2<i32>, kind: u32) -> vec3<f32> {
     } else if (kind & 16u) != 0u {
         let s = hlg(e);
         let ys = dot(s, vec3(0.2627, 0.678, 0.0593));
-        light = s * pow(max(ys, 1e-6), 0.2) * 1000.0 / 203.0;
+        // BT.2100's OOTF for a display of the tone map's peak, as `to_sdr` in hdr.rs.
+        let peak = sizes[i.layer].w;
+        let gamma = 1.2 + 0.42 * log2(max(peak, 1.0) / 1000.0) * 0.30103;
+        light = s * pow(max(ys, 1e-6), gamma - 1.0) * peak / 203.0;
     } else {
         return select(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, e <= vec3(0.04045));
     }
