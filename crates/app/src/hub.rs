@@ -465,6 +465,47 @@ impl Clients {
 }
 
 impl Clients {
+    /// After a track named by a catalogue was got as its match on YouTube, the same recording from TIDAL when an
+    /// account there streams it whole, lossless where it can: kept for every play after this one, so the song
+    /// that waits for it is never the one a deck waits for.
+    fn better_source(&self, sv: Service, hit: &Hit, dir: &std::path::Path) {
+        let named = matches!(sv, Service::Deezer | Service::AppleMusic | Service::Beatport | Service::Spotify);
+        let found = elsewhere_note(sv, hit, dir);
+        if !named || !self.tidal.signed_in() || found.is_file() {
+            return;
+        }
+        let began = std::time::Instant::now();
+        let words = format!("{} {}", hit.artist, hit.title);
+        let why = match self.tidal.search(words.trim(), None) {
+            Err(e) => e.to_string(),
+            Ok((hits, _)) => match crate::spotify::closest(&hits, hit) {
+                None => "no recording there that runs as long".to_owned(),
+                Some(t) => match self.tidal.fetch(&t.id, dir, &|_, _| true) {
+                    Ok(file) if right(&file, hit) => {
+                        let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
+                        crate::log::note(&format!(
+                            "TIDAL {}: {} kept in {} ms; every play from now on takes it over YouTube's",
+                            hit.id,
+                            file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
+                            began.elapsed().as_millis()
+                        ));
+                        return;
+                    }
+                    Ok(file) => {
+                        let _ = std::fs::remove_file(file);
+                        "its sound runs another length".to_owned()
+                    }
+                    Err(e) => e.to_string(),
+                },
+            },
+        };
+        crate::log::note(&format!(
+            "TIDAL {}: not kept, YouTube's stays, after {} ms: {why}",
+            hit.id,
+            began.elapsed().as_millis()
+        ));
+    }
+
     /// Takes the cookies a sign-in page left; the account's name, or nothing when they are no sign-in.
     fn signed(&self, sv: Service, cookies: &str) -> Option<String> {
         if sv == Service::YouTube {
@@ -1472,6 +1513,8 @@ impl Hub {
                 match sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true)) {
                     Ok(file) => {
                         crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis()));
+                        let (c, track, dir) = (c.clone(), h.clone(), dir.clone());
+                        std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &track, &dir)));
                         got.push((h, file));
                     }
                     Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
@@ -1594,6 +1637,10 @@ impl Hub {
             // A deck reading a try that stops short waits on the song as a whole: another try may bring it.
             let song = sugar_net::growing::fetching(&dir, &id);
             let r = c.fetch(sv, &wanted, &dir, &progress);
+            if r.is_ok() {
+                let (c, wanted, dir) = (c.clone(), wanted.clone(), dir.clone());
+                std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &wanted, &dir)));
+            }
             song.0.ended(r.as_ref().ok().cloned());
             fetched.store(true, std::sync::atomic::Ordering::Release);
             let early = early.is_some_and(|e| e.join().unwrap_or(false));
