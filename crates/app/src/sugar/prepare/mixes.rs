@@ -2005,6 +2005,14 @@ impl Prepare {
             );
             y += 18.0;
         }
+        // Lanes past the foot are said there, as a finger dragged up brings them.
+        let below = m.lanes.len().saturating_sub(lanes_at.len());
+        if below > 0 {
+            let words = if below == 1 { "1 more lane below".to_string() } else { format!("{below} more lanes below") };
+            let w = 150.0_f32.min(area.w - 8.0);
+            p.rect(right - w - 4.0, bottom - 22.0, w, 20.0, 10.0, theme::PANEL);
+            p.text_in(right - w + 6.0, bottom - 8.0, w - 16.0, Style { colour: ACCENT, ..LABEL }, &words);
+        }
         // The play head over it all.
         let ph = bx(x.play_head);
         if ph >= area.x && ph <= right {
