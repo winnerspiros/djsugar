@@ -1,6 +1,8 @@
 //! DJ Sugar's Classic phone skin, the default on Android: two decks either
 //! side of a fixed size mixer, each deck an info bar, overview, transport and pads.
 
+use std::borrow::Cow;
+
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -195,11 +197,11 @@ fn header(p: &mut Painter, s: &mut State, r: Rect, d: usize, mirrored: bool) {
     let (title, sub) = match &deck.loaded {
         Some(l) => {
             let bpm = l.grid.map(|g| g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range()));
-            let bpm = bpm.map_or_else(String::new, |b| format!("  |  {b:.2}"));
-            (l.entry.title.to_string(), format!("{}{bpm}", l.entry.artist))
+            let sub = bpm.map_or(Cow::Borrowed(&*l.entry.artist), |b| format!("{}  |  {b:.2}", l.entry.artist).into());
+            (Cow::Borrowed(&*l.entry.title), sub)
         }
-        None if deck.loading => ("Loading".to_string(), String::new()),
-        None => ("No track".to_string(), "Hold a track in the library to load it".to_string()),
+        None if deck.loading => (Cow::Borrowed("Loading"), Cow::Borrowed("")),
+        None => (Cow::Borrowed("No track"), Cow::Borrowed("Hold a track in the library to load it")),
     };
     let ink = if deck.loaded.is_some() { WHITE } else { DIM };
     p.text_in(text.x, text.y + tp, text.w, Style::new(tp, Weight::Semibold, ink), &title);
@@ -248,7 +250,7 @@ fn key_box(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     p.rect(r.x - 6.0, r.y, 1.0, r.h, 0.0, SEPARATOR);
     let deck = &s.decks[d];
     let st = deck.semitones;
-    let key = deck.loaded.as_ref().and_then(|l| l.key).map_or_else(|| "--".to_string(), |k| s.settings.key(k));
+    let key = deck.loaded.as_ref().and_then(|l| l.key).map_or(Cow::Borrowed("--"), |k| s.settings.key(k).into());
     let kp = (r.h * 0.34).clamp(11.0, 17.0);
     let line = Rect::new(r.x, r.y, r.w, kp + 6.0);
     centred(p, line, bold(kp, KEY), &key);
@@ -263,7 +265,7 @@ fn key_box(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         // The key shift: down, the semitones, up.
         let w = ((r.w - 4.0) / 3.0).floor();
         button(p, s, Rect::new(r.x, by, w, bh), "-", (false, KEY), Target::Pitch(d, -1));
-        let n = if st == 0 { "0".to_string() } else { format!("{st:+}") };
+        let n = if st == 0 { Cow::Borrowed("0") } else { format!("{st:+}").into() };
         centred(p, Rect::new(r.x + w + 2.0, by, w, bh), bold(9.0, if st == 0 { FAINT } else { KEY }), &n);
         button(p, s, Rect::new(r.x + 2.0 * (w + 2.0), by, w, bh), "+", (false, KEY), Target::Pitch(d, 1));
     }
@@ -425,14 +427,17 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             Mode::Cues => match s.decks[d].cues[i] {
                 Some(at) => {
                     let word = if s.decks[d].cue_ends[i].is_some() { "Loop " } else { "" };
-                    (format!("{word}{}", mmss(s.decks[d].seconds(at))), Some(cue_colour(s, d, i)))
+                    (format!("{word}{}", mmss(s.decks[d].seconds(at))).into(), Some(cue_colour(s, d, i)))
                 }
-                None => ("+".to_string(), None),
+                None => (Cow::Borrowed("+"), None),
             },
-            Mode::Loops => (beats_label(LOOP_BEATS[i]), (s.decks[d].looping == Some(i)).then_some(LOOP_ON)),
-            Mode::Samples => (pad_name(s, d, i), None),
-            Mode::Fx => (FX_PADS[i].to_string(), (s.decks[d].echo == Some(i)).then_some(FX_ON)),
-            Mode::Stems => stem_pad(s, d, i),
+            Mode::Loops => (beats_label(LOOP_BEATS[i]).into(), (s.decks[d].looping == Some(i)).then_some(LOOP_ON)),
+            Mode::Samples => (pad_name(s, d, i).into(), None),
+            Mode::Fx => (Cow::Borrowed(FX_PADS[i]), (s.decks[d].echo == Some(i)).then_some(FX_ON)),
+            Mode::Stems => {
+                let (l, c) = stem_pad(s, d, i);
+                (Cow::Owned(l), c)
+            }
         };
         // Dark cells: a lit pad takes a deep tint of its colour, a line of it along the bottom and text in it.
         let fill = match (down, lit) {
