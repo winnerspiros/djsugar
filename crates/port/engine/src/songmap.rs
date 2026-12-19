@@ -535,6 +535,19 @@ pub fn map_file(path: &Path, keep_going: impl Fn() -> bool) -> Result<SongMap, S
         known.loudness = a.loudness.map(|l| l.lufs);
     }
     known.vocals = crate::vocals::cached(path);
+    let mono = mono_of(path, keep_going)?;
+    if known.key.is_none() {
+        let mut k = crate::key::KeyDetector::new(f64::from(RATE));
+        for &x in &mono {
+            k.push(x);
+        }
+        known.key = k.key();
+    }
+    map(&mono, &known).ok_or_else(|| "too short or no tempo".into())
+}
+
+/// The song as mono samples at [`RATE`], from one decode; Err "stopped" once `keep_going` turns false.
+pub(crate) fn mono_of(path: &Path, keep_going: impl Fn() -> bool) -> Result<Vec<f32>, String> {
     let mut mono = Vec::new();
     let (mut acc, mut pos, mut step) = (0f32, 0f64, 0f64);
     let mut stopped = false;
@@ -556,14 +569,7 @@ pub fn map_file(path: &Path, keep_going: impl Fn() -> bool) -> Result<SongMap, S
     if stopped {
         return Err("stopped".into());
     }
-    if known.key.is_none() {
-        let mut k = crate::key::KeyDetector::new(f64::from(RATE));
-        for &x in &mono {
-            k.push(x);
-        }
-        known.key = k.key();
-    }
-    map(&mono, &known).ok_or_else(|| "too short or no tempo".into())
+    Ok(mono)
 }
 
 /// Of the four beats a bar could start on, the one where the bass hits and the harmony changes most.
@@ -1125,6 +1131,10 @@ pub fn describe(m: &SongMap) -> String {
     );
     s
 }
+
+#[cfg(test)]
+#[path = "songmap_score.rs"]
+mod score;
 
 #[cfg(any(test, feature = "test-songs"))]
 #[cfg_attr(not(test), allow(dead_code))]
