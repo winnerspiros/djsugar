@@ -243,10 +243,18 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         round(p, s, decks, 24.0, 0x20, key(K_PRESS, 45), Target::View(crate::state::View::Dj));
         mark(p, Mark::Wave, decks, 9.5, TEXT);
         cx -= 56.0;
+        let prepare = (cx, y + 30.0);
+        round(p, s, prepare, 24.0, 0x20, key(K_PRESS, 47), Target::View(crate::state::View::Prepare));
+        mark(p, Mark::Blocks, prepare, 9.5, TEXT);
+        cx -= 56.0;
     }
-    let find = (cx, y + 30.0);
-    round(p, s, find, 24.0, 0x20, key(K_PRESS, 40), Target::ListenTab(LISTEN_SEARCH));
-    mark(p, Mark::Search, find, 9.5, TEXT);
+    // On the narrowest phones the title keeps its room: search is in the bar at the foot as well.
+    let title = x + p.text_width(Style::new(34.0, Weight::Bold, TEXT), "Listen") + 8.0;
+    if cx - 24.0 >= title {
+        let find = (cx, y + 30.0);
+        round(p, s, find, 24.0, 0x20, key(K_PRESS, 40), Target::ListenTab(LISTEN_SEARCH));
+        mark(p, Mark::Search, find, 9.5, TEXT);
+    }
     y += 80.0;
     let mut cx = x;
     cx += pill(p, s, (cx, y), (Mark::Play, "Play all", true), 41, Target::ListenAll) + 8.0;
