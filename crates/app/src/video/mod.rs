@@ -1545,7 +1545,9 @@ mod droid {
 
     /// The stream's colours as the decoder's output format tells them.
     fn described(f: &MediaFormat) -> Described {
-        Described::from_media_format(f.i32("color-standard"), f.i32("color-transfer"))
+        let d = Described::from_media_format(f.i32("color-standard"), f.i32("color-transfer"));
+        let peak = f.buffer("hdr-static-info").map_or(0, sugar_ui::hdr::static_info_peak);
+        Described { peak, ..d }
     }
 
     /// Where the pixels lie in a decoded frame: as told with the frame itself, else made out from what the

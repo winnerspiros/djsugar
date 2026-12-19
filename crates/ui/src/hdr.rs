@@ -7,6 +7,8 @@
 pub struct Described {
     pub wide: bool,
     pub transfer: Transfer,
+    /// The brightest light the stream says it holds, in nits; 0 when it does not say.
+    pub peak: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,7 +31,7 @@ impl Described {
             Some(7) => Transfer::Hlg,
             _ => Transfer::Sdr,
         };
-        Self { wide: standard == Some(6), transfer }
+        Self { wide: standard == Some(6), transfer, peak: 0 }
     }
 
     /// From FFprobe's names of a stream's transfer and primaries ("smpte2084", "arib-std-b67", "bt2020").
@@ -39,7 +41,12 @@ impl Described {
             "arib-std-b67" => Transfer::Hlg,
             _ => Transfer::Sdr,
         };
-        Self { wide: primaries.starts_with("bt2020"), transfer }
+        Self { wide: primaries.starts_with("bt2020"), transfer, peak: 0 }
+    }
+
+    /// The peak to tone map to: the stream's own, or 1000 nits when it says none or one under 100 or over 10 000.
+    pub fn peak_nits(self) -> f32 {
+        if (100..=10_000).contains(&self.peak) { self.peak as f32 } else { 1000.0 }
     }
 
     pub fn is_hdr(self) -> bool {
@@ -56,6 +63,18 @@ impl std::fmt::Display for Described {
             Transfer::Hlg => write!(f, "HDR (HLG, {gamut})"),
         }
     }
+}
+
+/// The peak in nits from MediaFormat's "hdr-static-info": CTA-861.3's static metadata, a descriptor id of 0
+/// then twelve little-endian 16-bit words (the primaries and white point, the mastering display's max and min
+/// luminance, MaxCLL, MaxFALL). MaxCLL, the brightest pixel, when told; else the mastering display's max.
+pub fn static_info_peak(b: &[u8]) -> u16 {
+    if b.len() < 25 || b[0] != 0 {
+        return 0;
+    }
+    let word = |i: usize| u16::from_le_bytes([b[1 + 2 * i], b[2 + 2 * i]]);
+    let (mastering, max_cll) = (word(8), word(10));
+    if (100..=10_000).contains(&max_cll) { max_cll } else { mastering }
 }
 
 /// SDR reference white in nits, as BT.2408 places it for PQ: what 1.0 on an SDR screen stands for.
@@ -139,6 +158,35 @@ pub fn to_sdr(d: Described, rgb: [f32; 3], peak: f32) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_static_info_tells_the_peak() {
+        let mut b = [0u8; 25];
+        b[17..19].copy_from_slice(&4000u16.to_le_bytes());
+        assert_eq!(static_info_peak(&b), 4000, "the mastering display's max when no MaxCLL");
+        b[21..23].copy_from_slice(&2500u16.to_le_bytes());
+        assert_eq!(static_info_peak(&b), 2500, "MaxCLL first");
+        assert_eq!(static_info_peak(&b[..20]), 0, "too short");
+        let d = |peak| Described { wide: true, transfer: Transfer::Pq, peak };
+        assert_eq!(d(2500).peak_nits(), 2500.0);
+        assert_eq!(d(0).peak_nits(), 1000.0);
+        assert_eq!(d(50).peak_nits(), 1000.0);
+        assert_eq!(d(20_000).peak_nits(), 1000.0);
+    }
+
+    #[test]
+    fn each_stream_s_own_peak_is_white() {
+        // PQ codes of 1000 and 4000 nits: each stream's brightest maps to the same output.
+        let (thousand, four) = (0.7518, 0.9026);
+        assert!(near(pq_to_nits(four), 4000.0, 1e-2));
+        let d = |peak| Described { wide: true, transfer: Transfer::Pq, peak };
+        let a = to_sdr(d(1000), [thousand; 3], d(1000).peak_nits());
+        let b = to_sdr(d(4000), [four; 3], d(4000).peak_nits());
+        for k in 0..3 {
+            assert!((a[k] - b[k]).abs() < 2e-3, "{a:?} {b:?}");
+        }
+        assert!(to_sdr(d(4000), [thousand; 3], 4000.0)[1] < a[1], "1000 nits is under white in a 4000 nit stream");
+    }
+
     fn near(a: f32, b: f32, tol: f32) -> bool {
         (a - b).abs() <= tol * b.abs().max(1.0)
     }
@@ -180,7 +228,7 @@ mod tests {
 
     #[test]
     fn pq_reference_white_lands_near_sdr_white_and_highlights_do_not_clip_flat() {
-        let d = Described { wide: true, transfer: Transfer::Pq };
+        let d = Described { wide: true, transfer: Transfer::Pq, peak: 0 };
         let white = to_sdr(d, [0.5806; 3], 1000.0);
         assert!(white.iter().all(|&v| v > 0.85 && v <= 1.0), "{white:?}");
         let bright = to_sdr(d, [0.7; 3], 1000.0)[1];
@@ -203,7 +251,7 @@ mod tests {
             assert!(got.iter().zip(want).all(|(&g, w)| (g - w).abs() < 4e-3), "{got:?} for {want:?}");
         }
         // A 1000 nit PQ white (code 0.7518, 10-bit 723) is the peak: white on an SDR screen, not over it.
-        let d = Described { wide: true, transfer: Transfer::Pq };
+        let d = Described { wide: true, transfer: Transfer::Pq, peak: 0 };
         let white = to_sdr(d, from_codes([723.0, 512.0, 512.0], true), 1000.0);
         assert!(white.iter().all(|&c| c > 0.99 && c <= 1.0), "{white:?}");
         // BT.2020's pure red at SDR white lands outside BT.709: red clips at most to 1, green and blue to 0.
@@ -220,10 +268,16 @@ mod tests {
 
     #[test]
     fn the_phone_numbers_are_read() {
-        assert_eq!(Described::from_media_format(Some(6), Some(6)), Described { wide: true, transfer: Transfer::Pq });
+        assert_eq!(
+            Described::from_media_format(Some(6), Some(6)),
+            Described { wide: true, transfer: Transfer::Pq, peak: 0 }
+        );
         assert_eq!(Described::from_media_format(Some(6), Some(7)).transfer, Transfer::Hlg);
         assert_eq!(Described::from_media_format(None, None).transfer, Transfer::Sdr);
-        assert_eq!(Described::from_names("bt2020", "smpte2084"), Described { wide: true, transfer: Transfer::Pq });
+        assert_eq!(
+            Described::from_names("bt2020", "smpte2084"),
+            Described { wide: true, transfer: Transfer::Pq, peak: 0 }
+        );
         assert_eq!(Described::from_names("bt2020", "arib-std-b67").transfer, Transfer::Hlg);
         assert_eq!(Described::from_names("bt709", "bt709"), Described::default());
         assert_eq!(Described::from_names("bt2020", "smpte2084").to_string(), "HDR (PQ, BT.2020)");

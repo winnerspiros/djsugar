@@ -5,7 +5,8 @@
 @group(0) @binding(1) var chroma: texture_2d_array<f32>;
 @group(0) @binding(2) var rgb: texture_2d_array<f32>;
 @group(0) @binding(3) var linear_sampler: sampler;
-// Each layer's picture size in texels, and in z what kind of picture it is (`kind` in film.rs; 0: 8-bit SDR).
+// Each layer's picture size in texels, in z what kind of picture it is (`kind` in film.rs; 0: 8-bit SDR), and
+// in w the stream's peak in nits (`peak_nits` in hdr.rs).
 @group(0) @binding(4) var<uniform> sizes: array<vec4<f32>, 2>;
 // 10-bit pictures' planes: each 16-bit word as the two bytes of a texel.
 @group(0) @binding(5) var luma16: texture_2d_array<f32>;
@@ -79,7 +80,7 @@ fn tone(x: f32, peak: f32) -> f32 {
 
 // Any picture but 8-bit SDR: its codes (8 or 10 bits) to Y'CbCr, to R'G'B' with BT.709's or BT.2020's
 // coefficients, then to linear BT.709 light for an SDR screen as `from_codes` and `to_sdr` in hdr.rs do: the
-// SDR curve as above, or PQ and HLG to light, BT.2020 to BT.709, and the shoulder up to a 1000 nit peak.
+// SDR curve as above, or PQ and HLG to light, BT.2020 to BT.709, and the shoulder up to the stream's peak.
 fn hdr(i: Out, t: vec2<i32>, kind: u32) -> vec3<f32> {
     var c: vec3<f32>;
     if (kind & 32u) != 0u {
@@ -120,7 +121,7 @@ fn hdr(i: Out, t: vec2<i32>, kind: u32) -> vec3<f32> {
         ) * light;
     }
     let lum = max(dot(light, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
-    return clamp(light * (tone(lum, 1000.0 / 203.0) / lum), vec3(0.0), vec3(1.0));
+    return clamp(light * (tone(lum, sizes[i.layer].w / 203.0) / lum), vec3(0.0), vec3(1.0));
 }
 
 fn one(i: Out, p: vec2<f32>) -> vec3<f32> {
