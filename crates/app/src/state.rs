@@ -10054,6 +10054,50 @@ mod tests {
         assert!(most.0 <= still.0 + 8 && most.1 <= still.1 + 8, "{still:?} against {most:?}");
     }
 
+    /// Draws the DJ view at a few splits on the software GPU, as PPM pictures in `shots/` for a person to look at.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_dj_views_splits() {
+        use super::*;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = [
+            ("default", None, None, (1920.0, 1080.0, 1.0)),
+            ("library-tall", Some([0.1, 0.22, 0.68]), None, (1920.0, 1080.0, 1.0)),
+            ("waves-gone", Some([0.0, 0.4, 0.6]), None, (1920.0, 1080.0, 1.0)),
+            ("decks-only", Some([0.0, 1.0, 0.0]), None, (1920.0, 1080.0, 1.0)),
+            ("decks-slim", Some([0.25, 0.13, 0.62]), None, (1920.0, 1080.0, 1.0)),
+            ("sidebar-wide", None, Some(480.0), (1920.0, 1080.0, 1.0)),
+            ("sidebar-narrow", None, Some(150.0), (1920.0, 1080.0, 1.0)),
+            ("phone-upright", None, None, (1080.0, 2316.0, 2.6)),
+        ];
+        for (name, split, lists, (w, h, scale)) in cases {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Dj;
+            s.lists_width = lists;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            for _ in 0..3 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
+                s.splits[shape] = split;
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+        }
+    }
+
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
     }
