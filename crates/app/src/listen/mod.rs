@@ -977,7 +977,6 @@ fn page_colour(full: Rect, y: f32, pal: Palette) -> u32 {
     mix(mix(pal.deep, NIGHT, 0.3), NIGHT, ((y - full.y) / (full.h * 0.7).max(1.0)).clamp(0.0, 1.0))
 }
 
-/// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
 /// The head of a page over its rows, to `edge`: the page's own colour, the rows fading out softly as they pass
 /// under it instead of being cut.
 pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
@@ -988,6 +987,7 @@ pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
     p.gradient(r.x, solid, r.w, SOFT_EDGE, 0.0, c, fade(c, 0), 0.0, 0);
 }
 
+/// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
 fn backdrop(p: &mut Painter, full: Rect, part: Rect, pal: Palette) {
     let (top, foot) = (page_colour(full, part.y, pal), page_colour(full, part.y + part.h, pal));
     p.gradient(part.x, part.y, part.w, part.h, 0.0, top, foot, 0.0, 0);
