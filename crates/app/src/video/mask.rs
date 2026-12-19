@@ -1,0 +1,149 @@
+//! A see-through mask over a video's black bars that follows them frame by frame, beside the slow cut of bands.rs:
+//! the bars are drawn with no colour so the ground behind shows, and the picture never moves or changes size.
+
+use super::bands::{SCENE, middle, side};
+use super::planes::Layout;
+
+/// Frames in a row that must show the same bars before the mask goes after them.
+const AGREE: u32 = 2;
+/// Time the mask takes to open or close all the way, in ms.
+const EASE: f32 = 150.0;
+/// The least time between two lines in the log about the mask, in ms.
+const QUIET: f32 = 3000.0;
+
+/// Follows one layer's bars: top, foot, left and right as fractions of the picture, eased.
+pub struct Mask {
+    name: String,
+    goal: [f32; 4],
+    shown: [f32; 4],
+    seen: [f32; 4],
+    /// How far each side had to go when its goal last changed, so each eases over the same time.
+    span: [f32; 4],
+    agreed: u32,
+    mid: Option<u32>,
+    told: [u32; 4],
+    since: f32,
+}
+
+impl Mask {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            goal: [0.0; 4],
+            shown: [0.0; 4],
+            seen: [0.0; 4],
+            span: [0.0; 4],
+            agreed: 0,
+            mid: None,
+            told: [0; 4],
+            since: QUIET,
+        }
+    }
+
+    /// Looks at one frame handed to the screen `ms` after the one before; gives top, foot, left, right.
+    pub fn look(&mut self, raw: &[u8], l: &Layout, black: u8, ms: f32) -> [f32; 4] {
+        let sides = [(true, false), (true, true), (false, false), (false, true)]
+            .map(|(across, end)| side(raw, l, across, end, black));
+        let lens = [l.height, l.height, l.width, l.width];
+        let now: [f32; 4] =
+            std::array::from_fn(|i| if sides[i].clean { sides[i].cut as f32 / lens[i].max(1) as f32 } else { 0.0 });
+        let mid = middle(raw, l);
+        let cut = self.mid.is_some_and(|m| m.abs_diff(mid) >= SCENE);
+        self.mid = Some(mid);
+        self.agreed = if now == self.seen { self.agreed + 1 } else { 1 };
+        self.seen = now;
+        if (self.agreed >= AGREE || cut) && now != self.goal {
+            self.goal = now;
+            self.span = std::array::from_fn(|i| (now[i] - self.shown[i]).abs());
+        }
+        for i in 0..4 {
+            let step = if cut { 1.0 } else { self.span[i] * ms / EASE };
+            let d = self.goal[i] - self.shown[i];
+            self.shown[i] += d.clamp(-step, step);
+        }
+        self.since += ms;
+        let cols = [0, 1, 2, 3].map(|i| (self.goal[i] * lens[i] as f32).round() as u32);
+        if cols != self.told && self.since >= QUIET {
+            self.since = 0.0;
+            self.told = cols;
+            let name = &self.name;
+            let line = match cols {
+                [0, 0, 0, 0] => format!("video {name}: black bars gone, the picture fills its frame"),
+                [0, 0, l, r] => format!(
+                    "video {name}: black bars at the sides are see-through from here, {l} columns at the left \
+                     and {r} at the right"
+                ),
+                [t, f, l, r] => format!(
+                    "video {name}: black bars are see-through from here, {t} lines at the top and {f} at the \
+                     foot, {l} columns at the left and {r} at the right"
+                ),
+            };
+            crate::log::note(&line);
+        }
+        self.shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: u32 = 640;
+    const H: u32 = 360;
+    const MS: f32 = 33.0;
+
+    fn frame(at: impl Fn(u32, u32) -> u8) -> (Layout, Vec<u8>) {
+        let mut raw: Vec<u8> = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
+        raw.resize((W * H * 3 / 2) as usize, 128);
+        (Layout::guessed(W, H, W as usize, H as usize, true), raw)
+    }
+
+    fn picture(t: u32, x: u32, y: u32) -> u8 {
+        (80 + (x * 7 + y * 3 + t * 13) % 120) as u8
+    }
+
+    fn run(frames: u32, at: impl Fn(u32, u32, u32) -> u8) -> Vec<[f32; 4]> {
+        let mut m = Mask::new("test");
+        (0..frames)
+            .map(|n| {
+                let (l, raw) = frame(|x, y| at(n, x, y));
+                m.look(&raw, &l, 16, MS)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn side_bars_that_come_and_go_open_and_close_the_mask_eased() {
+        let full = 80.0 / W as f32;
+        let got =
+            run(80, |t, x, y| if (10..60).contains(&t) && !(80..W - 80).contains(&x) { 16 } else { picture(t, x, y) });
+        assert_eq!(got[9], [0.0; 4]);
+        assert!(got[11][2] > 0.0 && got[11][3] > 0.0, "opens within two frames: {:?}", got[11]);
+        assert!(got[11][2] < full, "eased, not popped: {:?}", got[11]);
+        assert!((got[30][2] - full).abs() < 0.01 && (got[30][3] - full).abs() < 0.01, "{:?}", got[30]);
+        assert_eq!((got[30][0], got[30][1]), (0.0, 0.0));
+        assert!(got[61][2] < full && got[61][2] > 0.0, "closes within two frames, eased: {:?}", got[61]);
+        assert_eq!(got[75], [0.0; 4]);
+    }
+
+    #[test]
+    fn a_dark_scene_masks_nothing() {
+        let got = run(30, |t, x, y| 16 + ((x * 31 + y * 17 + t * 7) % 30) as u8);
+        assert!(got.iter().all(|m| *m == [0.0; 4]), "{:?}", got.last());
+        assert!(run(10, |_, _, _| 16).iter().all(|m| *m == [0.0; 4]));
+    }
+
+    #[test]
+    fn top_and_foot_bars_and_a_caption_in_the_foot_bar() {
+        let got = run(30, |t, x, y| match y {
+            y if y < 45 => 16,
+            y if y >= H - 45 && (!(H - 30..H - 20).contains(&y) || !(200..440).contains(&x)) => 16,
+            y if y >= H - 45 => 235,
+            y => picture(t, x, y),
+        });
+        let last = got.last().unwrap();
+        assert!((last[0] - 45.0 / H as f32).abs() < 0.01, "{last:?}");
+        assert!(last[1] * H as f32 <= 20.5, "the caption's lines stay opaque: {last:?}");
+        assert_eq!((last[2], last[3]), (0.0, 0.0));
+    }
+}

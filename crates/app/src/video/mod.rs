@@ -4,6 +4,7 @@
 
 mod bands;
 pub(crate) mod hunt;
+mod mask;
 mod planes;
 pub mod stream;
 pub mod sync;
@@ -1076,6 +1077,8 @@ mod desk {
 
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
         let mut trim = Trim::new(&file.display().to_string(), key);
+        let mut mask = super::mask::Mask::new(&file.display().to_string());
+        let mut was = std::time::Instant::now();
         let (w, h, fps, _) = probe(file).ok_or("not a video FFprobe reads")?;
         let (w, h) = (w & !1, h & !1);
         if w < 2 || h < 2 {
@@ -1136,6 +1139,9 @@ mod desk {
                 last = pts;
                 hand(link, |f| {
                     let l = if sample == 1 { trim.laid(layout, &raw, false) } else { layout };
+                    let ms = was.elapsed().as_secs_f32() * 1000.0;
+                    was = std::time::Instant::now();
+                    f.bars = if sample == 1 { mask.look(&raw, &l, 16, ms) } else { [0.0; 4] };
                     l.fill(&raw, f)?;
                     f.colours = described;
                     Ok(())
@@ -1407,6 +1413,8 @@ mod droid {
         codec.start().map_err(|e| e.to_string())?;
         lock(link).running = true;
         let mut chase = Chase::new();
+        let mut mask = super::mask::Mask::new(&file.display().to_string());
+        let mut was = std::time::Instant::now();
         let mut ended = false;
         let mut n = Counts::default();
         let begun = std::time::Instant::now();
@@ -1510,6 +1518,9 @@ mod droid {
                         }
                         hand(link, |f| {
                             let l = trim.laid(l, raw, full);
+                            let ms = was.elapsed().as_secs_f32() * 1000.0;
+                            was = std::time::Instant::now();
+                            f.bars = mask.look(raw, &l, if full { 0 } else { 16 }, ms);
                             l.fill(raw, f)?;
                             f.colours = colours;
                             Ok(())
