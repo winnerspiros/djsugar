@@ -110,6 +110,14 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         }
         None => (title, artist, gone, total, kind, line, reach),
     };
+    // Where no line is sung: a song went without its own source, and Instagram may have had it.
+    let offer = line.is_empty() && !has_words && live.is_some() && crate::hub::ask_instagram();
+    // Lying down the page has no row for the sung line, so the offer takes one from the cover.
+    let (below, side) = if compact && offer {
+        (below + 26.0, (r.w - pad * 2.0).min(r.h - below - 26.0 - top - 6.0).max(0.0))
+    } else {
+        (below, side)
+    };
     // A card afloat on the haze, drawn back a little while the song is paused.
     let hand = if sheet { handing(s, r) } else { 0.0 };
     let rest = s.listen.springs.from(key(K_ART, 0), 1.0, if on || live.is_none() { 1.0 } else { 0.94 }, SETTLE, 0.001);
@@ -263,13 +271,17 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         }
         if has_words {
             touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::ListenWords);
-        } else if line.is_empty() && live.is_some() && crate::hub::ask_instagram() {
-            // Where no line is sung: a song went without its own source, and Instagram may have had it.
+        } else if offer {
             let st = Style::new(14.0, Weight::Semibold, pal.lit);
             p.text_in(x, y + 17.0, w, st, "Instagram may have this song: sign in");
             touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::InstagramSignIn);
         }
         y += 30.0;
+    } else if offer {
+        let st = Style::new(13.0, Weight::Semibold, pal.lit);
+        p.text_in(x, y + 15.0, w, st, "Instagram may have this song: sign in");
+        touch(s, Rect::new(x, y - 2.0, w, 26.0), Target::InstagramSignIn);
+        y += 26.0;
     }
     // Where the song is: a bar that thickens under a finger.
     let bar = Rect::new(x, y, w, 24.0);

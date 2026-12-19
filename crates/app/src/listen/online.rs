@@ -13,8 +13,8 @@ use sugar_net::catalog::{self, Album, Artist, ArtistPage, Chart};
 use crate::hub::{Search, Service};
 use crate::state::Art;
 
-/// How many pictures are fetched at once.
-const HANDS: usize = 4;
+/// How many pictures are fetched at once: the net is shared with the sound playing.
+const HANDS: usize = 2;
 /// The side of the pictures asked for, in pixels: the catalogue names its sizes in the address.
 const SIDE: &str = "250x250";
 /// The mark on a picture's address that asks for it large, for a page's head.
@@ -274,6 +274,9 @@ pub struct Online {
     /// The pictures had, by address; nothing for one still on its way or not to be had.
     /// Each picture, none while on its way, and the frame it was last asked for.
     art: HashMap<String, (Option<Art>, u64)>,
+    /// Pictures asked for but not yet sent to the threads, oldest first, and how many the threads hold.
+    queued: std::collections::VecDeque<String>,
+    fetching: usize,
     frame: u64,
     pub chart: (Chart, Vec<Artist>),
     charted: bool,
@@ -311,14 +314,24 @@ impl Default for Online {
                 loop {
                     let Ok(url) = wants.lock().map_err(drop).and_then(|w| w.recv().map_err(drop)) else { return };
                     // A page's head asks for its picture large, marked so; a row's comes at the row's size.
-                    let (asked, side) = match url.strip_suffix(LARGE) {
-                        Some(base) => (sugar_net::catalog::larger(base), sugar_ui::BIG),
-                        None => (url.replace("500x500", SIDE), sugar_ui::CELL),
-                    };
-                    let base = url.strip_suffix(LARGE).unwrap_or(&url);
-                    let art = sugar_net::http::picture(&asked)
-                        .or_else(|_| sugar_net::http::picture(base))
-                        .ok()
+                    let side = if url.ends_with(LARGE) { sugar_ui::BIG } else { sugar_ui::CELL };
+                    let file = kept_as(&url);
+                    let bytes = file.as_ref().and_then(|f| std::fs::read(f).ok()).or_else(|| {
+                        let large = url.ends_with(LARGE);
+                        let base = url.strip_suffix(LARGE).unwrap_or(&url);
+                        let base = match base.strip_prefix(catalog::FACE) {
+                            Some(id) => face(id)?,
+                            None => base.to_owned(),
+                        };
+                        let asked = if large { catalog::larger(&base) } else { base.replace("500x500", SIDE) };
+                        let got = sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(&base)).ok()?;
+                        if let Some(f) = &file {
+                            let _ = f.parent().map(std::fs::create_dir_all);
+                            let _ = std::fs::write(f, &got);
+                        }
+                        Some(got)
+                    });
+                    let art = bytes
                         .and_then(|bytes| djsugar_engine::cover::decode(&bytes, side as u32))
                         .and_then(|c| Art::square(&url, &c, side));
                     if tx.send(Got::Picture(url, art)).is_err() {
@@ -335,6 +348,8 @@ impl Default for Online {
             rx,
             wanted,
             art: HashMap::new(),
+            queued: Default::default(),
+            fetching: 0,
             frame: 0,
             chart: Default::default(),
             charted: false,
@@ -382,7 +397,28 @@ impl Online {
 
     /// Whether anything asked for has yet to come.
     pub fn waiting(&self) -> bool {
-        self.waiting > 0
+        self.waiting > 0 || !self.queued.is_empty()
+    }
+
+    /// Hands the threads the pictures still on screen while they have room. One scrolled away before its turn is
+    /// forgotten, to be asked again if it comes back.
+    fn send_queued(&mut self) {
+        let frame = self.frame;
+        let art = &mut self.art;
+        self.queued.retain(|url| {
+            let seen = art.get(url).is_some_and(|(_, seen)| frame - *seen <= 1);
+            if !seen {
+                art.remove(url);
+            }
+            seen
+        });
+        while self.fetching < HANDS {
+            let Some(url) = self.queued.pop_front() else { break };
+            if self.wanted.send(url).is_ok() {
+                self.fetching += 1;
+                self.waiting += 1;
+            }
+        }
     }
 
     /// Takes in what has come since last asked.
@@ -425,10 +461,12 @@ impl Online {
                     }
                 }
                 Got::Picture(url, art) => {
+                    self.fetching = self.fetching.saturating_sub(1);
                     self.art.insert(url, (art, self.frame));
                 }
             }
         }
+        self.send_queued();
         self.found.waited(std::time::Instant::now());
     }
 
@@ -754,9 +792,32 @@ impl Online {
             self.art.retain(|_, (a, seen)| a.is_none() || frame - *seen < 2);
         }
         self.art.insert(url.to_owned(), (None, self.frame));
-        self.waiting += usize::from(self.wanted.send(url.to_owned()).is_ok());
+        self.queued.push_back(url.to_owned());
+        self.send_queued();
         None
     }
+}
+
+/// The address of a picture standing for an artist Deezer has none of, said in the log either way.
+fn face(id: &str) -> Option<String> {
+    let at = std::time::Instant::now();
+    let found = catalog::face(id);
+    let ms = at.elapsed().as_millis();
+    match &found {
+        Ok(Some(_)) => {
+            crate::log::note(&format!("Artist {id} has no picture: their record's cover stands in ({ms} ms)."))
+        }
+        Ok(None) => crate::log::note(&format!("Artist {id} has no picture and no record cover either ({ms} ms).")),
+        Err(e) => crate::log::note(&format!("Artist {id} has no picture, and looking for a cover failed: {e}.")),
+    }
+    found.ok().flatten()
+}
+
+/// Where a row's picture is kept once fetched, named by its address, so it is fetched once for good.
+fn kept_as(url: &str) -> Option<PathBuf> {
+    // FNV-1a: stable from one build to the next, as the kept names must be.
+    let key = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    djsugar_engine::cache::cache_dir().map(|d| d.join("online-art").join(format!("{key:016x}")))
 }
 
 #[cfg(test)]
@@ -768,6 +829,24 @@ mod tests {
         let mut o = Online::default();
         o.chart();
         assert_eq!(o.waiting, 0);
+    }
+
+    #[test]
+    fn two_pictures_are_fetched_at_once_and_those_scrolled_away_are_never_sent() {
+        let mut o = Online::default();
+        for u in ["x:a", "x:b", "x:c", "x:d"] {
+            assert!(o.art(u).is_none());
+        }
+        assert_eq!((o.fetching, o.queued.len()), (2, 2), "two at a time, the rest wait");
+        assert!(o.art("x:a").is_none() && o.queued.len() == 2, "a picture asked again is not asked twice");
+        // Three frames where only c is still on screen: d is dropped unsent and forgotten.
+        for _ in 0..3 {
+            o.frame += 1;
+            o.art("x:c");
+            o.send_queued();
+        }
+        assert!(!o.queued.contains(&"x:d".to_owned()) && !o.art.contains_key("x:d"));
+        assert!(o.fetching <= HANDS);
     }
 
     #[test]

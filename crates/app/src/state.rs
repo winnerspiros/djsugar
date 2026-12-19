@@ -1474,6 +1474,8 @@ pub struct State {
     pub library: Rect,
     pub hits: Vec<Hit>,
     drags: Vec<Drag>,
+    /// What a hovering pen or mouse is over, lit for it.
+    hovered: Option<Target>,
     jog: [Jog; DECKS],
     /// The last control pressed and when, to tell a double tap.
     last_press: Option<(Target, std::time::Instant)>,
@@ -1906,6 +1908,7 @@ impl State {
             library: Rect::new(0.0, 0.0, 0.0, 0.0),
             hits: Vec::with_capacity(128),
             drags: Vec::new(),
+            hovered: None,
             carry: None,
             pull: 0.0,
             gap: 0.0,
@@ -6136,6 +6139,11 @@ impl State {
         self.drags.iter().any(|d| d.target == Some(t))
     }
 
+    /// Whether `t` is to be drawn lit: pressed, or under a pen or mouse hovering with nothing held down.
+    pub fn lit(&self, t: Target) -> bool {
+        self.pressed(t) || (self.drags.is_empty() && self.hovered == Some(t))
+    }
+
     /// Carries the song lifted off Next up to `y`; near the list's ends it scrolls, to carry it past what shows.
     fn carry_held(&mut self, y: f32) {
         if let Some(h) = &mut self.listen.held {
@@ -7375,7 +7383,11 @@ impl State {
     }
 
     pub fn pointer_move(&mut self, id: u64, x: f32, y: f32) {
-        let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
+        // A finger never moves without a drag, so a move with none is a pen or a mouse hovering.
+        let Some(i) = self.drags.iter().position(|d| d.id == id) else {
+            self.hovered = self.hit(x, y);
+            return;
+        };
         if let Some(g) = &mut self.listen.pinch
             && g.moved(id, (x, y))
         {
@@ -11196,6 +11208,24 @@ mod tests {
         assert!(!s.telemetry.decks[0].playing && s.telemetry.decks[1].playing, "the decks are not swapped back");
         assert_eq!(asked_for(&s), Some(title(&s, line[11])), "the song left does not come back");
         assert!(s.auto.is_some_and(|a| !a.now && a.fade.is_none()));
+    }
+
+    #[test]
+    fn a_hovering_pen_lights_what_it_is_over_until_it_leaves_or_presses() {
+        use super::*;
+        let (mut s, _) = looked(20);
+        let t = Target::PrefsClose;
+        s.hits.push(Hit { rect: Rect::new(10.0, 10.0, 50.0, 30.0), target: t });
+        s.pointer_move(u64::MAX, 20.0, 20.0);
+        assert!(s.lit(t) && !s.pressed(t), "lit under the pen, not pressed");
+        s.pointer_move(u64::MAX, 200.0, 20.0);
+        assert!(!s.lit(t), "moved off");
+        s.pointer_move(u64::MAX, 20.0, 20.0);
+        s.pointer_down(1, 300.0, 300.0);
+        assert!(!s.lit(t), "a finger down elsewhere puts the hover out");
+        s.pointer_up(1, 300.0);
+        s.pointer_move(u64::MAX, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        assert!(!s.lit(t), "gone out of reach");
     }
 
     /// A state with a 60 s song on deck 0 and its moving waveform across the screen under the library.

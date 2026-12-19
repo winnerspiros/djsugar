@@ -154,7 +154,7 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             let b = Rect::new(r.x + 8.0, r.y + 60.0 + n as f32 * 40.0, sw - 16.0, 36.0);
             let on = n == page;
             let t = Target::Prefs(n as u8);
-            if on || s.pressed(t) {
+            if on || s.lit(t) {
                 p.rect(b.x, b.y, b.w, b.h, 8.0, HOVER);
             }
             let st = Style::new(
@@ -364,7 +364,7 @@ fn row_h(row: &Row, narrow: bool) -> f32 {
 /// A button on a row of its own.
 fn button(p: &mut Painter, s: &mut State, r: Rect, t: Target, label: &str) -> f32 {
     let b = Rect::new(r.x, r.y + 12.0, 170.0, 28.0);
-    let down = s.pressed(t);
+    let down = s.lit(t);
     p.outlined(b.x, b.y, b.w, b.h, 6.0, if down { theme::PRESSED } else { theme::CONTROL }, 1.0, theme::BORDER);
     theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), label);
     hit(s, b, t);

@@ -172,7 +172,7 @@ fn recent(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 pub(crate) fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, target: Target) {
-    let down = s.pressed(target);
+    let down = s.lit(target);
     theme::labelled(p, r, label, if r.h < 26.0 { 9.0 } else { 10.5 }, on, down, colour);
     hit(s, r, target);
 }

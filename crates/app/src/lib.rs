@@ -852,6 +852,10 @@ pub mod native {
                         }
                     }
                 }
+                WindowEvent::CursorLeft { .. } => {
+                    self.ui.pointer_move(MOUSE, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                    self.redraw();
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor = (position.x as f32, position.y as f32);
                     self.ui.pointer_move(MOUSE, self.cursor.0, self.cursor.1);

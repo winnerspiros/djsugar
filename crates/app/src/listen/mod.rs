@@ -885,7 +885,7 @@ fn song_menu(p: &mut Painter, s: &mut State, r: Rect) {
     for (n, (line, sign, words)) in lines.iter().enumerate() {
         let row = Rect::new(pane.x + 6.0, pane.y + head + 4.0 + n as f32 * LINE, pane.w - 12.0, LINE - 2.0);
         let t = Target::ListenMenu(n as u8);
-        let held = s.pressed(t);
+        let held = s.lit(t);
         if held {
             glass::film(p, row, 14.0, 0x24, open);
         }
@@ -1230,7 +1230,7 @@ fn press(s: &mut State, k: u64, t: Target) -> f32 {
 /// no strength it is its mark alone, the glass there only while a finger is on it.
 fn round(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), rad: f32, strength: u32, k: u64, t: Target) -> f32 {
     let size = press(s, k, t);
-    let held = s.pressed(t);
+    let held = s.lit(t);
     if strength > 0 || held {
         glass::button(p, (cx, cy), rad * size, WHITE, strength / 2 + if held { 0x1c } else { 0x06 });
     }
@@ -1297,7 +1297,7 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     for (n, (label, keep)) in [("Cancel", false), ("Rename", true)].into_iter().enumerate() {
         let b = Rect::new(r.x + pad + n as f32 * (bw + 12.0), by, bw, 44.0);
         let t = Target::NameDone(keep);
-        let held = s.pressed(t);
+        let held = s.lit(t);
         if keep {
             let ok = !s.name_buf.trim().is_empty();
             p.rect(
