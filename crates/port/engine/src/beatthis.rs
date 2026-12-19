@@ -113,7 +113,7 @@ impl Model for Net<'_> {
         if let (Some(npu), [(_, mel)]) = (self.npu, inputs) {
             if mel.shape == [1, CHUNK, MELS] {
                 match npu.run(&mel.data) {
-                    Ok((beat, downbeat)) if beat.len() == CHUNK && downbeat.len() == CHUNK => {
+                    Ok((beat, downbeat)) if nonsense(&beat, &downbeat).is_none() => {
                         self.on_npu += 1;
                         let logits = |data| Tensor { shape: vec![1, CHUNK], data };
                         return Ok(HashMap::from([
@@ -122,7 +122,10 @@ impl Model for Net<'_> {
                         ]));
                     }
                     got => {
-                        let why = got.err().unwrap_or_else(|| "logits of the wrong length".into());
+                        let why = match got {
+                            Ok((beat, downbeat)) => nonsense(&beat, &downbeat).unwrap_or_default().to_owned(),
+                            Err(why) => why,
+                        };
                         crate::note(&format!("beats: the NPU failed a chunk, the CPU does the rest: {why}"));
                         self.npu = None;
                     }
@@ -276,6 +279,19 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     ready
 }
 
+/// Why logits the NPU gave for one chunk cannot be beats, if they cannot: the track then goes on on the CPU.
+fn nonsense(beat: &[f32], downbeat: &[f32]) -> Option<&'static str> {
+    if beat.len() != CHUNK || downbeat.len() != CHUNK {
+        Some("logits of the wrong length")
+    } else if !beat.iter().chain(downbeat).all(|x| x.is_finite()) {
+        Some("logits that are not numbers")
+    } else if beat.iter().all(|&x| x == beat[0]) {
+        Some("logits all the same, as from a part that ran on nothing")
+    } else {
+        None
+    }
+}
+
 /// Where the beat and the downbeat are among outputs named output_<k>: by k, not by the order they are listed in.
 #[cfg(any(target_os = "android", test))]
 fn source_order(names: &[String]) -> Option<[usize; 2]> {
@@ -302,7 +318,7 @@ impl Chunks for Part {
         let got = self.part.run_all(&[(&[1, CHUNK, MELS], mel)]);
         let order = self.part.output_names().map(|n| source_order(&n));
         match (got, order) {
-            (Ok(mut outs), Ok(Some([b, d]))) if outs.len() == 2 => {
+            (Ok(mut outs), Ok(Some([b, d]))) if outs.len() == 2 && b < 2 && d < 2 => {
                 Ok((std::mem::take(&mut outs[b]), std::mem::take(&mut outs[d])))
             }
             (got, order) => {
@@ -466,6 +482,18 @@ mod tests {
         assert_eq!(source_order(&n(&["output_1", "output_0"])), Some([1, 0]));
         assert_eq!(source_order(&n(&["output_0", "output_1"])), Some([0, 1]));
         assert_eq!(source_order(&n(&["beat", "downbeat"])), None);
+    }
+
+    /// Logits that cannot be beats are told apart from real ones, so the track goes back to the CPU.
+    #[test]
+    fn nonsense_from_the_npu_is_refused() {
+        let real: Vec<f32> = (0..CHUNK).map(|i| (i % 7) as f32 - 3.0).collect();
+        assert_eq!(nonsense(&real, &real), None);
+        assert!(nonsense(&real[1..], &real).is_some());
+        assert!(nonsense(&vec![0.0; CHUNK], &real).is_some());
+        let mut nan = real.clone();
+        nan[5] = f32::NAN;
+        assert!(nonsense(&real, &nan).is_some());
     }
 
     /// The chunks run elsewhere give the beats the CPU gives; a refusal hands the track back to the CPU at once.

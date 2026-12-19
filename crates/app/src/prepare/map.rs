@@ -162,6 +162,10 @@ fn work() {
                 read += 1;
                 Some(m)
             }
+            None if songmap::refused(&path) => {
+                lock(&p.tried).insert(path.clone());
+                None
+            }
             None => {
                 // Waits while a deck loads, while a mix plays and while the phone is warm; a share of the time below.
                 if let Some(why) = held_now() {
@@ -179,6 +183,14 @@ fn work() {
                 // A map begun stops only when hot (heat 3): stopped, it is lost until the next launch.
                 match songmap::map_file(&path, || djsugar_engine::background::heat() < 3) {
                     Ok(m) => {
+                        let grid = djsugar_engine::cache::load(&path).is_some_and(|a| a.bpm > 0.0);
+                        crate::log::note(&format!(
+                            "song map of {} made in {} ms for a {:.0} s song, its beats {}, on the CPU",
+                            path.display(),
+                            t.elapsed().as_millis(),
+                            m.duration,
+                            if grid { "from the kept Beat This! grid" } else { "found by the map's own tempo finder" }
+                        ));
                         songmap::keep(&path, &m);
                         made += 1;
                         ms += t.elapsed().as_millis();
@@ -186,6 +198,9 @@ fn work() {
                     }
                     Err(e) => {
                         crate::log::note(&format!("song map of {} not made: {e}", path.display()));
+                        if e == songmap::REFUSED {
+                            songmap::refuse(&path);
+                        }
                         lock(&p.tried).insert(path.clone());
                         None
                     }
