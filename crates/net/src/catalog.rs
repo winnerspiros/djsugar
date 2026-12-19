@@ -186,14 +186,19 @@ fn artist(a: &Value) -> Option<Artist> {
 pub const FACE: &str = "deezer-face:";
 
 /// A picture standing for an artist Deezer has none of, by their number: the cover of their most played song,
-/// or else of their newest record. Theirs by number, so no stranger's record is taken for them.
+/// or else of their newest record, or else Apple's picture of them by their name. Theirs by number, so no
+/// stranger's record is taken for them.
 pub fn face(id: &str) -> Result<Option<String>> {
     let top = listed(&get(&format!("https://api.deezer.com/artist/{id}/top?limit=5"))?, deezer);
     if let Some(h) = top.into_iter().find(|h| !h.art.is_empty()) {
         return Ok(Some(h.art));
     }
     let albums = listed(&get(&format!("https://api.deezer.com/artist/{id}/albums?limit=5"))?, album);
-    Ok(albums.into_iter().map(|a| a.art).find(|a| !a.is_empty()))
+    if let Some(a) = albums.into_iter().map(|a| a.art).find(|a| !a.is_empty()) {
+        return Ok(Some(a));
+    }
+    let who = artist(&get(&format!("https://api.deezer.com/artist/{id}"))?).ok_or(Error::Parse("no artist"))?;
+    crate::apple::face(&who.name)
 }
 
 fn listed<T>(v: &Value, one: fn(&Value) -> Option<T>) -> Vec<T> {
@@ -445,6 +450,7 @@ pub fn artist_page(id: &str) -> Result<ArtistPage> {
             .chain(top.iter().map(|h| &h.art))
             .find(|a| !a.is_empty())
             .cloned()
+            .or_else(|| crate::apple::face(&who.name).ok().flatten())
             .unwrap_or_default();
     }
     Ok(ArtistPage { who, top, albums, near })

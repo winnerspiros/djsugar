@@ -13228,4 +13228,73 @@ mod tests {
         s.pointer_up(1, 700.0);
         assert!(s.listen_words);
     }
+
+    /// Lets the song `start` loaded on its deck play, then reads which song the other deck was asked for. Ticks
+    /// once, and a second time only while nothing is loading yet: a tick also takes the made-up file's answer.
+    fn readied_after(s: &mut super::State, want: usize) -> Option<String> {
+        use super::*;
+        let d = s.listen_start.map(|t| t.0).expect("the song is loading on a deck");
+        assert_eq!(asked_for(s), Some(s.entries[want].title.to_string()), "the song asked for loads");
+        let n = s.decks[d].load_number;
+        s.jobs.0.send((Job::Deck(d, n), Some(song_of(s, want, 200)))).unwrap();
+        // With no engine here the song left keeps its playing mark; the engine ends it once the new one is in.
+        s.telemetry.decks[1 - d].playing = false;
+        s.tick();
+        assert!(s.telemetry.decks[d].playing, "the song plays");
+        if !s.decks[1 - d].loading {
+            s.tick();
+        }
+        assert!(s.decks[1 - d].loading, "the next song is loading on the other deck");
+        asked_for(s)
+    }
+
+    #[test]
+    fn next_pressed_readies_the_song_after_on_the_other_deck() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_begin(0);
+        s.listen_next();
+        s.listen_pressed(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        let next = readied_after(&mut s, line[1]);
+        assert_eq!(next, Some(s.entries[line[2]].title.to_string()));
+    }
+
+    #[test]
+    fn previous_readies_the_song_after_it_on_the_other_deck() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        let key = |s: &State, i: usize| key_of(&s.entries[i]).into_owned();
+        s.listen_played = vec![key(&s, line[3]), key(&s, line[4])];
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[4], 200);
+        // Heard, as each tick marks the song playing.
+        s.listen.spent[0] = 1;
+        s.decks[1].load_number = 2;
+        s.decks[1].loaded = Some(song_of(&s, line[0], 60));
+        s.listen.spent[1] = 2;
+        s.listen_prev(true);
+        let next = readied_after(&mut s, line[3]);
+        assert_eq!(next, Some(s.entries[line[4]].title.to_string()));
+    }
+
+    #[test]
+    fn a_queued_song_played_now_readies_the_one_after_on_the_other_deck() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[1].load_number = 3;
+        s.decks[1].loaded = Some(song_of(&s, line[0], 60));
+        s.listen.spent[1] = 3;
+        let up = s.up_track(line[5] as u32).unwrap();
+        s.listen_up(up, None);
+        let next = readied_after(&mut s, line[5]);
+        assert_eq!(next, Some(s.entries[line[6]].title.to_string()));
+    }
 }

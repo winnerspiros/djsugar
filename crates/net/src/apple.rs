@@ -100,6 +100,23 @@ pub fn preview(artist: &str, title: &str) -> Option<Vec<u8>> {
     r.body_mut().with_config().limit(1 << 23).read_to_vec().ok()
 }
 
+/// A picture of the artist named `name` from the public catalogue, no account: for the artists Deezer has none
+/// of. Only one whose name is theirs, so no stranger's face is taken for them.
+pub fn face(name: &str) -> Result<Option<String>> {
+    let q = crate::latin::latin(name);
+    let url = format!("{API}/v1/catalog/us/search?term={}&types=artists&limit=5", crate::soundcloud::encode(&q));
+    Ok(face_in(&ask(&url, &web_pass()?, "")?, name))
+}
+
+fn face_in(v: &Value, name: &str) -> Option<String> {
+    let who = crate::latin::bare(name);
+    let hits = v["results"]["artists"]["data"].as_array()?;
+    hits.iter()
+        .filter(|h| crate::latin::bare(h["attributes"]["name"].as_str().unwrap_or_default()) == who)
+        .map(|h| art(&h["attributes"]))
+        .find(|a| !a.is_empty())
+}
+
 #[derive(Debug, Default)]
 pub struct Account {
     /// The account's cookie.
@@ -200,6 +217,16 @@ fn playlist(p: &Value) -> Option<Hit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_artists_face_is_theirs_by_name_only() {
+        let v = json!({"results": {"artists": {"data": [
+            {"attributes": {"name": "Stan Getz", "artwork": {"url": "https://x/getz/{w}x{h}bb.jpg"}}},
+            {"attributes": {"name": "Stan"}},
+            {"attributes": {"name": "STAN", "artwork": {"url": "https://x/stan/{w}x{h}bb.jpg"}}}]}}});
+        assert_eq!(face_in(&v, "Stan").as_deref(), Some("https://x/stan/600x600bb.jpg"));
+        assert_eq!(face_in(&v, "Alexandra Stan"), None, "no stranger's face");
+    }
 
     #[test]
     fn reads_library() {
