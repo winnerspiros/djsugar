@@ -1,7 +1,7 @@
 //! Every song's map, kept on disk beside its analysis and in memory once read, and the background pass that maps
 //! the library one song at a time under the heat rules.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -37,6 +37,8 @@ struct Pass {
     wanted: AtomicUsize,
     done: AtomicUsize,
     started: AtomicBool,
+    /// Files the pass tried and could not map, so they are not asked for again and again.
+    tried: Mutex<HashSet<PathBuf>>,
 }
 
 fn pass() -> &'static Pass {
@@ -48,6 +50,7 @@ fn pass() -> &'static Pass {
         wanted: AtomicUsize::new(0),
         done: AtomicUsize::new(0),
         started: AtomicBool::new(false),
+        tried: Mutex::new(HashSet::new()),
     })
 }
 
@@ -83,6 +86,44 @@ pub fn want(mut paths: Vec<PathBuf>) {
     if !p.started.swap(true, Ordering::Relaxed) {
         let _ = std::thread::Builder::new().name("song-maps".into()).spawn(work);
     }
+}
+
+/// Asks for the songs among these that no pass has seen to be mapped after those waiting: a song whose file came
+/// after the library's look, as an online song kept on the phone does, is listed in Prepare and mapped like any.
+pub fn also<'a>(paths: impl Iterator<Item = &'a Path>) {
+    let p = pass();
+    let fresh = {
+        let (known, mut q) = (lock(&p.maps), lock(&p.queue));
+        let fresh = unseen(paths, &known, &q, &lock(&p.tried));
+        q.extend(fresh.iter().cloned());
+        fresh.len()
+    };
+    if fresh == 0 {
+        return;
+    }
+    p.wanted.fetch_add(fresh, Ordering::Relaxed);
+    crate::log::note(&format!("song maps: {fresh} more asked for, songs that came after the library's look"));
+    p.wake.notify_one();
+    if !p.started.swap(true, Ordering::Relaxed) {
+        let _ = std::thread::Builder::new().name("song-maps".into()).spawn(work);
+    }
+}
+
+/// The paths neither mapped, nor waiting, nor tried already (a file that would not map is not asked for again).
+fn unseen<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+    known: &HashMap<PathBuf, Arc<SongMap>>,
+    queue: &VecDeque<PathBuf>,
+    tried: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    let waiting: HashSet<&Path> = queue.iter().map(PathBuf::as_path).collect();
+    let mut fresh: Vec<PathBuf> = Vec::new();
+    for x in paths {
+        if !known.contains_key(x) && !waiting.contains(x) && !tried.contains(x) && !fresh.iter().any(|f| f == x) {
+            fresh.push(x.to_path_buf());
+        }
+    }
+    fresh
 }
 
 /// Puts one song at the front, for a song just put into a set or opened in Prepare.
@@ -145,6 +186,7 @@ fn work() {
                     }
                     Err(e) => {
                         crate::log::note(&format!("song map of {} not made: {e}", path.display()));
+                        lock(&p.tried).insert(path.clone());
                         None
                     }
                 }
@@ -179,5 +221,18 @@ mod tests {
         let m = djsugar_engine::songmap::SongMap::guess(124.0, None, 200.0);
         assert!(m.guessed && m.sections.is_empty() && m.doors.is_empty());
         assert!(m.energy > 40 && m.energy < 80);
+    }
+
+    #[test]
+    fn a_song_listed_after_the_look_is_asked_for_once() {
+        use super::*;
+        let (a, b, c) = (PathBuf::from("/x/mapped.mp3"), PathBuf::from("/x/waiting.mp3"), PathBuf::from("/x/new.m4a"));
+        let bad = PathBuf::from("/x/broken.mp3");
+        let known = HashMap::from([(a.clone(), Arc::new(SongMap::guess(120.0, None, 200.0)))]);
+        let queue = VecDeque::from([b.clone()]);
+        let tried = HashSet::from([bad.clone()]);
+        let listed = [&a, &b, &c, &c, &bad];
+        let fresh = unseen(listed.iter().map(|x| x.as_path()), &known, &queue, &tried);
+        assert_eq!(fresh, vec![c], "only the song no pass has seen, once");
     }
 }

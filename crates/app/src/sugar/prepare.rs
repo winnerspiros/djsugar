@@ -321,6 +321,8 @@ impl Prepare {
                     e.path().is_some() && words.iter().all(|w| all.contains(w.as_str()))
                 })
                 .collect();
+            // Every song listed here is one to map, an online song whose file came after the library's look too.
+            map::also(self.rows.iter().filter_map(|&i| s.entries[i].path()));
             self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
             self.rev += 1;
         }
@@ -1679,7 +1681,7 @@ mod tests {
     #[test]
     fn the_mapped_count_reads_the_rows_listed() {
         let (mut s, mut p) = state(3, 1366.0, 768.0);
-        // A song with a file nobody asked to map, as an online song kept on the phone is.
+        // A song whose file came after the look, as an online song kept on the phone does: listed, then mapped.
         let path = std::path::PathBuf::from("/nowhere/prep-online-gap.m4a");
         s.entries.push(library::file(path, "Online song", "Someone", "Music"));
         frame(&mut s, &mut p, 1366.0, 768.0);
