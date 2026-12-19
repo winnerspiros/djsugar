@@ -538,6 +538,17 @@ impl Flow {
 }
 
 impl Mixer {
+    /// What Back closes here, the top first: a menu, the export sheet, then the mix; none on the list.
+    pub(super) fn back(&self) -> Option<Mx> {
+        if self.menu.is_some() || self.row_menu.is_some() {
+            Some(Mx::CloseMenu)
+        } else if self.sheet.is_some() {
+            Some(Mx::CloseSheet)
+        } else {
+            self.open.map(|_| Mx::Back)
+        }
+    }
+
     pub fn moving(&self) -> bool {
         self.preview.is_some()
             || self.heard.is_some()
@@ -2492,6 +2503,23 @@ mod tests {
         st.key(Key::Escape, Mods::default());
         assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
         assert!(st.naming.is_none() && st.naming_mix.is_none());
+    }
+
+    #[test]
+    fn back_closes_the_sheet_then_the_mix_and_leaves_the_list_to_the_app() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let a = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        s.prepare.mix.opened(a, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        assert!(prep.mix.sheet.is_some());
+        assert!(prep.key(&mut st, Key::Escape, Mods::default()));
+        assert!(prep.mix.sheet.is_none(), "Back closes the sheet first");
+        assert_eq!(prep.mix.open, Some(a), "and leaves the mix open under it");
+        assert!(prep.key(&mut st, Key::Escape, Mods::default()));
+        assert_eq!(prep.mix.open, None, "the next Back shuts the mix");
+        assert!(!prep.key(&mut st, Key::Escape, Mods::default()), "on the list Back is the app's, to leave");
     }
 
     #[test]
