@@ -1,5 +1,6 @@
 mod film;
 mod glass;
+pub mod hdr;
 mod kept;
 mod paint;
 mod pictures;
