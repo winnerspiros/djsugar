@@ -21,10 +21,13 @@ pub(crate) trait Net: Sync {
 
 /// Of what one search finds, the likeliest this many are looked at for one that moves.
 const LOOKED: usize = 6;
-/// Seconds a stranger's upload may run off the song's length and still be its video.
-const SLACK: u32 = 10;
-/// Seconds the artist's own video may run shorter than the song: an edit made for the video.
-const EDIT: i64 = 45;
+/// Seconds a video may run longer than the song it films: a title card, an intro, closing scenes. A stranger's
+/// re-upload of the video keeps them too, but a far longer one is a live take or a mix.
+const LONGER: i64 = 120;
+const LONGER_STRANGER: i64 = 30;
+/// Seconds a video may run shorter than the song: seldom, an edit made for the video by the artist themself.
+const SHORTER: i64 = 30;
+const SHORTER_STRANGER: i64 = 5;
 
 /// One rung of the ladder: the words searched and what they try.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,12 +46,22 @@ fn main_artist(artist: &str) -> &str {
     if main.is_empty() { artist.trim() } else { main }
 }
 
-/// The title without what a catalogue adds in brackets or after a dash: a featured artist, a remaster.
-fn core(title: &str) -> &str {
-    let cut = title.find(['(', '[']).unwrap_or(title.len());
-    let cut = title.find(" - ").map_or(cut, |d| d.min(cut));
-    let core = title[..cut].trim();
-    if core.is_empty() { title.trim() } else { core }
+/// The title without what a catalogue or an uploader adds: a featured artist, a remaster, the artist's name
+/// before a dash, a second spelling after a bar.
+fn core<'a>(title: &'a str, artist: &str) -> &'a str {
+    let mut core = title.trim();
+    if let Some((before, after)) = core.split_once(" - ") {
+        let main = loose(main_artist(artist));
+        let credits = [" ft", " feat", " x ", " & "].iter().any(|m| before.to_ascii_lowercase().contains(m));
+        if credits || (!main.is_empty() && main.iter().all(|w| loose(before).contains(w))) {
+            core = after.trim();
+        }
+    }
+    let low = core.to_ascii_lowercase();
+    let marks = ["(", "[", " - ", " | ", " feat. ", " feat ", " ft. ", " ft "];
+    let cut = marks.iter().filter_map(|m| low.find(m)).min().unwrap_or(core.len());
+    let cut = core[..cut].trim();
+    if cut.is_empty() { core } else { cut }
 }
 
 fn greek(s: &str) -> bool {
@@ -58,7 +71,7 @@ fn greek(s: &str) -> bool {
 /// The searches tried for a song, in order: main artist and title, the same in Latin letters where it is
 /// written in Greek, and the artist's uploads by the song's name alone.
 pub(crate) fn ladder(artist: &str, title: &str) -> Vec<Rung> {
-    let (main, core) = (main_artist(artist), core(title));
+    let (main, core) = (main_artist(artist), core(title, artist));
     let named = format!("{main} {core}").trim().to_owned();
     let mut out = vec![Rung { words: format!("{named} official music video"), what: "main artist and title" }];
     if greek(&named) {
@@ -113,12 +126,39 @@ fn held(part: &[String], all: &[String]) -> bool {
     !part.is_empty() && (missing == 0 || (part.len() >= 5 && missing == 1))
 }
 
-/// Whether the uploader is the artist, a label or a topic channel.
+/// Whether the uploader is the artist, a label or a topic channel. The artist's channel is their name with at
+/// most a word such channels add: "Lex Clips" or "Hawk Rob" is someone else.
 fn owner(h: &Hit, track: &Hit) -> bool {
-    let channel = loose(&h.artist);
+    artists_own(h, track) || label(h)
+}
+
+/// Whether the uploader is the artist themself.
+fn artists_own(h: &Hit, track: &Hit) -> bool {
     let main = loose(main_artist(&track.artist)).concat();
-    let labels = ["topic", "records", "music", "entertainment", "vevo", "official", "label", "recordings"];
-    (main.len() >= 2 && channel.concat().contains(&main)) || channel.iter().any(|c| labels.contains(&c.as_str()))
+    let extra: Vec<String> = ["official", "officiel", "youtube", "channel", "tv", "vevo", "music", "topic", "records"]
+        .iter()
+        .flat_map(|e| loose(e))
+        .collect();
+    let theirs = |part: &str| {
+        let w = loose(part);
+        let rest = |r: &str| r.is_empty() || extra.iter().any(|e| e == r);
+        main.len() >= 2
+            && ((1..=w.len()).any(|k| w[..k].concat() == main && w[k..].iter().all(|x| extra.contains(x)))
+                || w.concat().strip_prefix(main.as_str()).is_some_and(rest))
+    };
+    let names = h.artist.replace(" and ", ",").replace(" & ", ",");
+    names.split(',').any(theirs)
+}
+
+/// Whether the uploader is a label or a topic channel: their uploads may run on past the song, but they upload
+/// many artists' songs, so the artist must be named in the title.
+fn label(h: &Hit) -> bool {
+    // A label's name runs into its other words ("PanikRecordsTube"); a plain "music" or "official" must stand alone.
+    let labels: Vec<String> =
+        ["topic", "records", "entertainment", "vevo", "recordings"].iter().flat_map(|l| loose(l)).collect();
+    let alone: Vec<String> = ["music", "official", "label"].iter().flat_map(|l| loose(l)).collect();
+    let channel = loose(&h.artist);
+    channel.iter().any(|c| labels.iter().any(|l| c.contains(l.as_str())) || alone.contains(c))
 }
 
 /// What a search found, judged: the likely ones best first, those refused with why, and how many were not
@@ -132,7 +172,7 @@ pub(crate) struct Judged<'a> {
 /// whole title, is by the artist (channel, label or title), runs the song's length (the artist's own may run
 /// on with scenes or be an edit) and is no other kind of upload.
 pub(crate) fn judge<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Judged<'a> {
-    let (title, main) = (loose(core(&track.title)), loose(main_artist(&track.artist)));
+    let (title, main) = (loose(core(&track.title, &track.artist)), loose(main_artist(&track.artist)));
     let mut out = Judged { likely: Vec::new(), refused: Vec::new() };
     let mut ranked = Vec::new();
     let known: Vec<String> = loose(&track.title).into_iter().chain(loose(&track.artist)).collect();
@@ -143,18 +183,19 @@ pub(crate) fn judge<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Judged<'a> {
             .collect();
     for h in hits.iter().filter(|h| h.id != own) {
         let words = loose(&h.title);
-        let by = owner(h, track) || held(&main, &words) || main.is_empty();
+        let by = artists_own(h, track) || held(&main, &words) || main.is_empty();
         if !by || !held(&title, &words) {
             continue;
         }
         let gap = (track.seconds > 0 && h.seconds > 0).then(|| i64::from(h.seconds) - i64::from(track.seconds));
         let (theirs, stranger) = (owner(h, track), !owner(h, track));
         let more = words.iter().filter(|w| !known.contains(w) && !filler.contains(w) && w.len() > 1).count();
+        let (shorter, longer) = if theirs { (SHORTER, LONGER) } else { (SHORTER_STRANGER, LONGER_STRANGER) };
         let why = refused(&h.title, &track.title).or(match gap {
             _ if (1..60).contains(&h.seconds) => Some("a short"),
-            Some(g) if g < -EDIT || (stranger && g < -i64::from(SLACK)) => Some("a cut shorter than the song"),
-            Some(g) if g > 120 => Some("far longer than the song"),
-            Some(g) if stranger && g > i64::from(SLACK) => Some("a stranger's upload of another length"),
+            Some(g) if g < -shorter => Some("a cut shorter than the song"),
+            Some(g) if g > longer && theirs => Some("far longer than the song"),
+            Some(g) if g > longer => Some("a stranger's upload of another length"),
             None if stranger => Some("a stranger's upload whose length cannot be compared"),
             _ if stranger && more > 2 => Some("a stranger's upload naming more than the song"),
             _ => None,
@@ -664,5 +705,94 @@ mod tests {
         let found = hunt(&net, &hit("", "Mira", "Kosmas", 198), "own");
         assert_eq!((found.id.as_deref(), found.sure, found.asks), (Some("mv"), true, 4));
         assert_eq!(found.ms, 800 + 800 + (800 + 200), "pairing, first search, then the page beside the last search");
+    }
+
+    #[test]
+    fn a_video_may_run_on_past_the_song_but_seldom_short_of_it() {
+        let track = hit("", "Napirebs", "Azo", 209);
+        let ids = |hits: &[Hit]| judge(hits, &track, "").likely.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&[hit("a", "Azo - Napirebs", "WHY Z MUSIC", 214)]), ["a"], "a label's upload 5 s longer");
+        assert_eq!(ids(&[hit("b", "Azo - Napirebs (Official Video)", "Azo", 209 + 75)]), ["b"], "an intro and outro");
+        assert_eq!(ids(&[hit("c", "Azo - Napirebs", "napirebs fan 7", 209 + 25)]), ["c"], "a re-upload keeps the card");
+        assert!(ids(&[hit("d", "Azo - Napirebs", "napirebs fan 7", 209 - 12)]).is_empty(), "a stranger's cut");
+        assert!(ids(&[hit("e", "Azo - Napirebs (Official Video)", "Azo", 209 - 40)]).is_empty(), "far shorter");
+        assert!(ids(&[hit("f", "Azo - Napirebs", "Azo", 209 + 200)]).is_empty(), "a live take");
+    }
+
+    #[test]
+    fn a_channel_named_like_the_artist_is_not_theirs_and_the_name_before_a_dash_is_not_the_title() {
+        let track = hit("", "GANGSTER", "LEX & Dof Twogee", 200);
+        let clips = hit("x", "RZA: American Gangster - a podcast clip", "Lex Clips", 371);
+        assert!(!owner(&clips, &track) && judge(&[clips], &track, "").likely.is_empty());
+        assert!(owner(&hit("y", "", "Saske Official", 0), &hit("", "", "Saske", 0)));
+        assert!(owner(&hit("y", "", "OffBeat Records and Saske", 0), &hit("", "", "Saske", 0)));
+        assert_eq!(core("12os Pithikos - EFTHINI feat Taf Lathos | the same in Greek", "12os Pithikos"), "EFTHINI");
+        assert_eq!(core("Napirebs (Remastered)", "Azo"), "Napirebs");
+        assert_eq!(core("Azazel ft. Shelley - Chemtan", "Azo"), "Chemtan");
+        let deja = hit("", "Deja Vu", "Hawk & Sapranov", 170);
+        let other = hit("o", "LILA, RACK - DEJA VU (Official Music Video)", "Barcode Entertainment and 2 more", 163);
+        assert!(judge(&[other], &deja, "").likely.is_empty(), "a label's upload of another artist's song");
+        assert!(
+            owner(&hit("y", "", "Ortiz & LEX", 0), &track)
+                && owner(&hit("y", "", "StaventoTv", 0), &hit("", "", "Stavento", 0))
+        );
+        assert_eq!(core("0-100 seirene- Bonsai", "Pineline Music Lab"), "0-100 seirene- Bonsai");
+    }
+
+    /// The real net, for a hunt run by hand from a machine YouTube answers.
+    struct Live(sugar_net::youtube::YouTube, Mutex<HashMap<String, Hit>>);
+
+    impl Live {
+        fn seen(&self, hits: &Result<Vec<Hit>, String>) {
+            let mut seen = self.1.lock().unwrap();
+            hits.iter().flatten().for_each(|h| drop(seen.insert(h.id.clone(), h.clone())));
+        }
+    }
+
+    impl Net for Live {
+        fn search(&self, words: &str) -> (Result<Vec<Hit>, String>, u64) {
+            let at = std::time::Instant::now();
+            let hits = self.0.search(words, None).map(|p| p.hits).map_err(|e| e.to_string());
+            self.seen(&hits);
+            (hits, at.elapsed().as_millis() as u64)
+        }
+        fn moves(&self, id: &str) -> (Result<bool, String>, u64) {
+            let at = std::time::Instant::now();
+            let files = sugar_net::youtube::frames(id).map_err(|e| e.to_string());
+            let greys = files.map(|f| f.iter().map(|f| crate::pick::grey(f)).collect::<Option<Vec<_>>>());
+            let change = greys.ok().flatten().and_then(|g| crate::pick::change(&g)).ok_or("frames not read".to_owned());
+            (change.map(|c| c >= crate::pick::STILL), at.elapsed().as_millis() as u64)
+        }
+        fn counterpart(&self, own: &str) -> (Result<sugar_net::ytmusic::Counterpart, String>, u64) {
+            let at = std::time::Instant::now();
+            let paired = sugar_net::ytmusic::counterpart(own).map_err(|e| e.to_string());
+            self.seen(&paired.as_ref().map(|c| c.video.iter().cloned().collect()).map_err(Clone::clone));
+            (paired, at.elapsed().as_millis() as u64)
+        }
+        fn uploads(&self, artist: &str) -> (Result<Vec<Hit>, String>, u64) {
+            let at = std::time::Instant::now();
+            let hits = sugar_net::ytmusic::videos_of(artist).map_err(|e| e.to_string());
+            self.seen(&hits);
+            (hits, at.elapsed().as_millis() as u64)
+        }
+    }
+
+    /// Hunts the songs whose own uploads are named, comma apart, in HUNT_SONGS, and prints what each ended with.
+    #[test]
+    #[ignore = "asks YouTube"]
+    fn live_hunt() {
+        let net = Live(sugar_net::youtube::YouTube::new("US", ""), Mutex::default());
+        for own in std::env::var("HUNT_SONGS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+            let song = sugar_net::ytmusic::song_of(own).unwrap_or_default();
+            let track = hit("", &song.title, &song.artist, 0);
+            let found = hunt(&net, &track, own);
+            let took = found.id.as_ref().and_then(|id| net.1.lock().unwrap().get(id).cloned()).unwrap_or_default();
+            let (artist, title, ms, sure) = (&song.artist, &song.title, found.ms, found.sure);
+            let (id, name, by, s) = (&took.id, &took.title, &took.artist, took.seconds);
+            let len = net.1.lock().unwrap().get(own).map_or(0, |h| h.seconds);
+            println!(
+                "HUNT {own} {len} s \"{artist} - {title}\": {id} \"{name}\" by \"{by}\" {s} s, sure {sure}, {ms} ms"
+            );
+        }
     }
 }
