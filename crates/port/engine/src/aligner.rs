@@ -228,7 +228,7 @@ const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 /// Songs that wait for their words now, and when the last such wait ended.
 static NEEDS: std::sync::Mutex<(usize, Option<std::time::Instant>)> = std::sync::Mutex::new((0, None));
 
-/// Held while a song waits for its words or is due next: the aligner is kept until [`KEPT_AWAY`] after the last
+/// Held while a song waits for its words or is due next: the aligner is kept until `KEPT_AWAY` after the last
 /// one goes, so music played from the notification does not reload it for every song.
 pub struct Need;
 
