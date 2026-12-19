@@ -29,7 +29,7 @@ impl Songs for Fake {
     }
 }
 
-fn dir(name: &str) -> PathBuf {
+pub(crate) fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("djsugar-mix-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -56,7 +56,7 @@ fn wav(path: &Path, mono: &[f32]) {
     std::fs::write(path, b).unwrap();
 }
 
-fn pop() -> Vec<Part> {
+pub(crate) fn pop() -> Vec<Part> {
     vec![
         part(8, true, false, 0, None),
         part(8, true, true, 1, Some(62)),
@@ -67,7 +67,7 @@ fn pop() -> Vec<Part> {
     ]
 }
 
-fn beat() -> Vec<Part> {
+pub(crate) fn beat() -> Vec<Part> {
     vec![
         part(8, true, false, 0, None),
         part(16, true, true, 1, None),
@@ -77,7 +77,7 @@ fn beat() -> Vec<Part> {
 }
 
 /// A song made, written and mapped: its pick for the builders.
-fn made(d: &Path, name: &str, parts: &[Part], songs: &mut Fake) -> Pick {
+pub(crate) fn made(d: &Path, name: &str, parts: &[Part], songs: &mut Fake) -> Pick {
     let mono = song(parts);
     let path = d.join(format!("{name}.wav"));
     wav(&path, &mono);

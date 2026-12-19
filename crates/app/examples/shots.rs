@@ -320,7 +320,8 @@ fn main() {
             ui.render(&mut r);
             let shown = ui.targets();
             // The player keeps only the modes above it (its own search is on its library page).
-            let player = view == "LIB" && !wide;
+            // Prepare keeps them too, as the decks' tools are not its own.
+            let player = (view == "LIB" || view == "PREP") && !wide;
             for want in TOOLBAR.iter().filter(|t| !player && (!wide || !t.starts_with("Browse"))) {
                 if !shown.iter().any(|(t, _)| t == want) {
                     faults.push(format!("{name} {view}: toolbar lost {want}"));
@@ -336,6 +337,19 @@ fn main() {
                 }
             }
             save(&r, &out.join(format!("{name}-{}.png", view.to_lowercase())));
+            // One frame more: Prepare's MIXES section, its controls on screen and big enough to touch.
+            if view == "PREP" && ui.tap("Prepare(Section(2))") {
+                ui.render(&mut r);
+                ui.render(&mut r);
+                let (lw, lh) = (w as f32 / ui.scale(), h as f32 / ui.scale());
+                for (t, [x, y, tw, th]) in ui.targets().into_iter().filter(|(t, _)| t.starts_with("Prepare(Mix")) {
+                    if x < -0.5 || y < -0.5 || x + tw > lw + 0.5 || y + th > lh + 0.5 || tw < 24.0 || th < 24.0 {
+                        faults.push(format!("{name} MIXES: {t} at {x:.0},{y:.0} {tw:.0}x{th:.0}"));
+                    }
+                }
+                save(&r, &out.join(format!("{name}-mixes.png")));
+                ui.tap("Prepare(Section(0))");
+            }
             if view == "LIB" {
                 listening(&mut ui, &mut r, &out, name, &mut faults);
             }

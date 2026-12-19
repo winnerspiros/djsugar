@@ -1,0 +1,1955 @@
+//! Prepare's third section: the owner's mixes and mashups, made by hand or by the model's builders, edited on a
+//! timeline of lanes, heard in short previews and exported to a file. The model is `crate::prepare::mix`; this
+//! file only draws it and turns touches into its edits.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use sugar_layout::Rect;
+use sugar_ui::{Painter, Style};
+
+use super::{ACCENT, AMBER, BODY, DIM, HEAD, LABEL, Prep, Prepare, SOFT, TEXT, WIDE, chip, empty, fade, hit};
+use crate::prepare::map;
+use crate::prepare::mix::build::{self, Length, SetOptions};
+use crate::prepare::mix::check::{self, Flag, Kept};
+use crate::prepare::mix::export::{self, CLUB_LUFS, Exists, FORMATS, Job, Options, Part, SHARE_LUFS};
+use crate::prepare::mix::{
+    self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape, Sound, Span,
+    VOCALS,
+};
+use crate::state::{State, Target};
+use crate::theme;
+use sugar_ui::rgb;
+
+/// The touch size the rules ask for, and the better one.
+const TOUCH: f32 = 28.0;
+const GOOD: f32 = 44.0;
+/// Bars a preview renders from the play head.
+const PREVIEW_BARS: f64 = 16.0;
+const MOVES: [(Move, &str); 6] = [
+    (Move::EchoOut, "ECHO OUT"),
+    (Move::FilterSweep, "FILTER SWEEP"),
+    (Move::Riser, "RISER"),
+    (Move::Roll, "ROLL"),
+    (Move::Brake, "BRAKE"),
+    (Move::Cut, "CUT"),
+];
+const STEMS: [(u8, &str); 4] = [(DRUMS, "DRUMS"), (BASS, "BASS"), (OTHER, "OTHER"), (VOCALS, "VOCALS")];
+const LANE_COLOURS: [u32; 4] = [rgb(0x2f74c0), rgb(0xcc79a7), rgb(0x009e73), rgb(0xe8641a)];
+
+/// What a press in the mix section touched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mx {
+    List,
+    Open(u16),
+    Back,
+    FromSet,
+    Length,
+    Adventure(i8),
+    Mashup,
+    /// A library song picked for a mashup or an edit, by its place in the pool.
+    Pick(u16),
+    FindMashups,
+    Proposal(u8),
+    IntroEdit,
+    OutroEdit,
+    LoopEdit,
+    Transition,
+    Undo,
+    Redo,
+    Duplicate,
+    Delete,
+    Relink,
+    NewSeed,
+    Tempo(i8),
+    Rate,
+    Panel,
+    Zoom(i8),
+    Timeline,
+    Ruler,
+    Clip(u16, u16),
+    /// A clip's start (false) or end (true), to trim.
+    Edge(u16, u16, bool),
+    Lane(u16),
+    Mute(u16),
+    LaneGain(u16, i8),
+    AddLane,
+    RemoveLane,
+    AddMove(u8),
+    AddMaster(u8),
+    RemoveMaster(u16),
+    AddSample(u8),
+    Marker,
+    RemoveMarker(u16),
+    Op(Op),
+    Preview,
+    Stop,
+    Export,
+    Sheet,
+    CloseSheet,
+    Format(u8),
+    SampleRate(u8),
+    Loudness(u8),
+    Limiter,
+    Ceiling,
+    Whole(u8),
+    Folder(u8),
+    Named,
+    Exists(u8),
+    Cover,
+    TrackList,
+    Go,
+    Cancel,
+    SaveCopy,
+    CloseMenu,
+}
+
+/// An edit of the clip chosen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Stem(u8),
+    Gain(i8),
+    FadeIn(i8),
+    FadeOut(i8),
+    Matched,
+    KeyLock,
+    Shift(i8),
+    Eq(u8),
+    Filter(u8),
+    Loops(i8),
+    Reverse,
+    Nudge(i8),
+    Split,
+    Remove,
+    Effect(u8),
+    Bars(i8),
+    Amount(i8),
+    Beats(i8),
+    Feedback(i8),
+    Pitch(i8),
+    Every(i8),
+    Times(i8),
+}
+
+/// A clip held by a finger: which, what of it, and how far it has gone in bars and lanes.
+#[derive(Clone, Copy, Debug)]
+struct Grab {
+    at: At,
+    /// 0 moves it, 1 trims its start, 2 its end.
+    what: u8,
+    bars: f64,
+    lane: usize,
+}
+
+/// An export under way or done, and its choices.
+#[derive(Debug)]
+struct Sheet {
+    options: Options,
+    job: Option<Arc<Job>>,
+    started: Option<Instant>,
+    /// The result in words: Ok what was made and where, or the model's own sentence.
+    said: Option<Result<String, String>>,
+    made: Vec<PathBuf>,
+    copy: Arc<Mutex<Option<Result<bool, String>>>>,
+    scroll: f32,
+}
+
+/// What a list row says of a mix, worked out on an edit.
+#[derive(Clone, Debug, Default)]
+struct Facts {
+    seconds: f64,
+    songs: usize,
+}
+
+/// The mix section's own state.
+#[derive(Debug)]
+pub struct Mixer {
+    loaded: bool,
+    coming: Arc<Mutex<Option<Mixes>>>,
+    pub mixes: Mixes,
+    pub(crate) open: Option<usize>,
+    chosen: Option<At>,
+    chosen_lane: usize,
+    rev: u64,
+    seen_rev: u64,
+    facts: Vec<Facts>,
+    flags: Vec<Flag>,
+    reasons: Vec<String>,
+    length: Length,
+    adventure: f32,
+    seed: u64,
+    mashing: bool,
+    picks: Vec<usize>,
+    partners: Vec<(usize, f32, String)>,
+    proposals: Vec<build::Proposal>,
+    /// Pixels per bar.
+    zoom: f32,
+    /// The bar at the timeline's left edge.
+    pan: f64,
+    pub(crate) play_head: f64,
+    preview: Option<(Arc<Job>, Instant, f64)>,
+    /// A preview playing: since when, from which bar, on which deck.
+    heard: Option<(Instant, f64, usize)>,
+    sheet: Option<Sheet>,
+    menu: Option<(At, (f32, f32))>,
+    panel: bool,
+    grab: Option<Grab>,
+    pinch: Option<(f32, f32)>,
+    /// Where the last press landed, for the ruler and the timeline.
+    pub(crate) tap: (f32, f32),
+    /// The list and the options are beside the timeline (wide windows).
+    beside: bool,
+    /// The next timeline drawn fits the whole mix to its width.
+    fit: bool,
+    timeline: Rect,
+    lanes_at: Vec<Rect>,
+    list_scroll: f32,
+    side_scroll: f32,
+    /// What each mix's last export made, by its name, for "rendered".
+    rendered: HashMap<String, (PathBuf, u64)>,
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Mixer {
+            loaded: false,
+            coming: Arc::default(),
+            mixes: Mixes::default(),
+            open: None,
+            chosen: None,
+            chosen_lane: 0,
+            rev: 1,
+            seen_rev: 0,
+            facts: Vec::new(),
+            flags: Vec::new(),
+            reasons: Vec::new(),
+            length: Length::Whole,
+            adventure: 0.3,
+            seed: 1,
+            mashing: false,
+            picks: Vec::new(),
+            partners: Vec::new(),
+            proposals: Vec::new(),
+            zoom: 24.0,
+            pan: 0.0,
+            play_head: 0.0,
+            preview: None,
+            heard: None,
+            sheet: None,
+            menu: None,
+            panel: false,
+            grab: None,
+            pinch: None,
+            tap: (0.0, 0.0),
+            beside: false,
+            fit: false,
+            timeline: Rect::default(),
+            lanes_at: Vec::new(),
+            list_scroll: 0.0,
+            side_scroll: 0.0,
+            rendered: HashMap::new(),
+        }
+    }
+}
+
+fn map_of(path: &str) -> Option<Arc<djsugar_engine::songmap::SongMap>> {
+    map::get(std::path::Path::new(path))
+}
+
+/// A clip's length in bars, as drawn.
+fn clip_bars(m: &Mix, c: &Clip) -> f64 {
+    match c {
+        Clip::Song(s) => check::clip_bars(m, s, map_of(&s.path).as_deref()).max(0.25),
+        Clip::Effect(e) => e.bars.max(0.25),
+        Clip::Sample(s) => (f64::from(s.every) * f64::from(s.times.max(1)) / 4.0).max(0.25),
+    }
+}
+
+fn mix_bars(m: &Mix) -> f64 {
+    m.bars(&|s| check::clip_bars(m, s, map_of(&s.path).as_deref()))
+}
+
+fn songs_in(m: &Mix) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    for l in &m.lanes {
+        for c in &l.clips {
+            if let Clip::Song(s) = c
+                && !seen.contains(&s.path.as_str())
+            {
+                seen.push(&s.path);
+            }
+        }
+    }
+    seen.len()
+}
+
+fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+fn size_words(bytes: u64) -> String {
+    if bytes >= 1 << 20 { format!("{:.1} MB", bytes as f64 / 1048576.0) } else { format!("{} KB", bytes / 1024) }
+}
+
+fn t(m: Mx) -> Prep {
+    Prep::Mix(m)
+}
+
+/// Chips laid left to right, wrapping, drawn only where they lie wholly between `top` and `bottom` (nothing
+/// clips), so a scrolled panel shows whole chips.
+struct Flow {
+    x: f32,
+    y: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    h: f32,
+}
+
+impl Flow {
+    fn new(r: Rect, scroll: f32, h: f32) -> Flow {
+        Flow {
+            x: r.x + 10.0,
+            y: r.y + 8.0 - scroll,
+            left: r.x + 10.0,
+            right: r.x + r.w - 10.0,
+            top: r.y,
+            bottom: r.y + r.h,
+            h,
+        }
+    }
+
+    fn seen(&self, h: f32) -> bool {
+        self.y >= self.top - 0.5 && self.y + h <= self.bottom + 0.5
+    }
+
+    fn chip(&mut self, p: &mut Painter, s: &mut State, label: &str, on: bool, m: Mx) {
+        let w = (p.text_width(LABEL, label) + 22.0).max(self.h).min(self.right - self.left);
+        if self.x + w > self.right && self.x > self.left {
+            self.line();
+        }
+        if self.seen(self.h) {
+            chip(p, s, Rect::new(self.x, self.y, w, self.h), label, on, t(m));
+        }
+        self.x += w + 6.0;
+    }
+
+    fn line(&mut self) {
+        if self.x > self.left {
+            self.x = self.left;
+            self.y += self.h + 6.0;
+        }
+    }
+
+    fn text(&mut self, p: &mut Painter, style: Style, words: &str) {
+        self.line();
+        if self.seen(16.0) {
+            p.text_in(self.left, self.y + 12.0, self.right - self.left, style, words);
+        }
+        self.y += 18.0;
+    }
+
+    /// A label and a value between a minus and a plus.
+    fn stepper(&mut self, p: &mut Painter, s: &mut State, label: &str, value: &str, less: Mx, more: Mx) {
+        let w = p.text_width(BODY, value).max(40.0) + 12.0;
+        let lw = p.text_width(LABEL, label) + 10.0;
+        let need = lw + w + 2.0 * (self.h + 6.0);
+        if self.x + need > self.right && self.x > self.left {
+            self.line();
+        }
+        if self.seen(self.h) {
+            p.text(self.x, self.y + self.h * 0.5 + 4.0, LABEL, label);
+        }
+        self.x += lw;
+        self.chip(p, s, "-", false, less);
+        if self.seen(self.h) {
+            theme::centred(p, Rect::new(self.x - 6.0, self.y, w, self.h), BODY, value);
+        }
+        self.x += w;
+        self.chip(p, s, "+", false, more);
+        self.x += 8.0;
+    }
+}
+
+impl Mixer {
+    pub fn moving(&self) -> bool {
+        self.preview.is_some()
+            || self.heard.is_some()
+            || self.grab.is_some()
+            || self.sheet.as_ref().is_some_and(|x| x.job.is_some())
+    }
+
+    fn mix(&self) -> Option<&Mix> {
+        self.mixes.mixes.get(self.open?)
+    }
+
+    /// An edit was made: the list's facts and the model's flags are worked out again, and the mixes kept.
+    fn edited(&mut self) {
+        self.rev += 1;
+        if !cfg!(test) {
+            let all = self.mixes.clone();
+            let _ = std::thread::Builder::new().name("mix-save".into()).spawn(move || mx::save(&all));
+        }
+    }
+
+    fn refresh(&mut self) {
+        if !self.loaded {
+            self.loaded = true;
+            if !cfg!(test) {
+                let into = self.coming.clone();
+                let _ = std::thread::Builder::new().name("mix-load".into()).spawn(move || {
+                    let got = mx::load();
+                    if let Ok(mut c) = into.lock() {
+                        *c = Some(got);
+                    }
+                });
+            }
+        }
+        if let Some(got) = self.coming.lock().ok().and_then(|mut c| c.take()) {
+            if self.mixes.mixes.is_empty() {
+                self.mixes = got;
+            }
+            self.rev += 1;
+        }
+        if self.seen_rev == self.rev {
+            return;
+        }
+        self.seen_rev = self.rev;
+        self.facts =
+            self.mixes.mixes.iter().map(|m| Facts { seconds: m.seconds(mix_bars(m)), songs: songs_in(m) }).collect();
+        self.open = self.open.filter(|&i| i < self.mixes.mixes.len());
+        self.flags = self.mix().map(|m| check::check(m, &Kept)).unwrap_or_default();
+        if let (Some(a), Some(m)) = (self.chosen, self.mix())
+            && m.lanes.get(a.lane).is_none_or(|l| a.clip >= l.clips.len())
+        {
+            self.chosen = None;
+        }
+    }
+
+    fn opened(&mut self, i: usize, why: &str, t0: Instant) {
+        self.open = Some(i);
+        self.chosen = None;
+        self.chosen_lane = 0;
+        self.pan = 0.0;
+        self.fit = true;
+        self.play_head = 0.0;
+        self.mashing = false;
+        self.rev += 1;
+        self.refresh();
+        let f = self.facts.get(i).cloned().unwrap_or_default();
+        crate::log::note(&format!(
+            "Prepare mix \"{}\" {why}: {} songs, {}, {:.1} ms",
+            self.mixes.mixes[i].name,
+            f.songs,
+            clock(f.seconds),
+            t0.elapsed().as_secs_f64() * 1e3
+        ));
+    }
+
+    fn add_made(&mut self, mix: Mix, reasons: Vec<String>, t0: Instant) {
+        let i = self.mixes.add(mix);
+        self.reasons = reasons;
+        self.edited();
+        self.opened(i, "made", t0);
+    }
+
+    fn picked<'a>(&self, pool: &'a [crate::prepare::set::Pick]) -> Vec<&'a crate::prepare::set::Pick> {
+        self.picks.iter().filter_map(|&k| pool.get(k)).collect()
+    }
+
+    fn clip(&self, a: At) -> Option<&Clip> {
+        self.mixes.mixes.get(a.mix)?.lanes.get(a.lane)?.clips.get(a.clip)
+    }
+
+    fn op(&mut self, o: Op) {
+        let Some(a) = self.chosen else { return };
+        let ph = self.play_head;
+        let m = |f: &mut Mixes| match o {
+            Op::Stem(b) => f.edit_song(a, |c| c.stems ^= b),
+            Op::Gain(d) => {
+                f.edit_song(a, |c| c.gain_db = (c.gain_db + f32::from(d)).clamp(-30.0, 12.0))
+                    || f.edit_sample(a, |c| c.gain_db = (c.gain_db + f32::from(d)).clamp(-30.0, 12.0))
+            }
+            Op::FadeIn(d) => f.edit_song(a, |c| c.fade_in.bars = (c.fade_in.bars + f64::from(d)).clamp(0.0, 32.0)),
+            Op::FadeOut(d) => f.edit_song(a, |c| c.fade_out.bars = (c.fade_out.bars + f64::from(d)).clamp(0.0, 32.0)),
+            Op::Matched => f.edit_song(a, |c| c.matched = !c.matched),
+            Op::KeyLock => f.edit_song(a, |c| c.key_lock = !c.key_lock),
+            Op::Shift(d) => f.edit_song(a, |c| c.shift = (c.shift + d).clamp(-12, 12)),
+            Op::Eq(b) => f.edit_song(a, |c| {
+                let band = &mut c.eq[usize::from(b.min(2))];
+                *band = if band.is_empty() {
+                    vec![Point { bar: 0.0, value: -6.0, shape: Shape::Step }]
+                } else {
+                    Vec::new()
+                };
+            }),
+            Op::Filter(k) => f.edit_song(a, |c| {
+                let p = |bar: f64, value: f32| Point { bar, value, shape: Shape::Curve };
+                c.filter = match k {
+                    1 => vec![p(0.0, -0.8), p(8.0, 0.0)],
+                    2 => vec![p(0.0, 0.0), p(8.0, 0.8)],
+                    _ => Vec::new(),
+                };
+            }),
+            Op::Loops(d) => f.edit_song(a, |c| c.loops = (c.loops as i32 + i32::from(d)).clamp(0, 64) as u32),
+            Op::Reverse => f.edit_song(a, |c| c.reverse = !c.reverse),
+            Op::Nudge(d) => {
+                f.nudge(a, f64::from(d) / 64.0);
+                true
+            }
+            Op::Split => f.split(a, ph),
+            Op::Remove => {
+                f.remove_clip(a);
+                true
+            }
+            Op::Effect(k) => f.edit_effect(a, |c| c.effect = EFFECTS[usize::from(k) % EFFECTS.len()]),
+            Op::Bars(d) => f.edit_effect(a, |c| c.bars = (c.bars + f64::from(d)).clamp(0.25, 64.0)),
+            Op::Amount(d) => f.edit_effect(a, |c| {
+                for pt in &mut c.amount {
+                    pt.value = (pt.value + f32::from(d) * 0.1).clamp(0.0, 1.0);
+                }
+            }),
+            Op::Beats(d) => f.edit_effect(a, |c| {
+                c.beats = if d > 0 { (c.beats * 2.0).min(8.0) } else { (c.beats * 0.5).max(0.125) };
+            }),
+            Op::Feedback(d) => f.edit_effect(a, |c| c.feedback = (c.feedback + f32::from(d) * 0.1).clamp(0.0, 0.95)),
+            Op::Pitch(d) => f.edit_sample(a, |c| c.pitch = (c.pitch + f32::from(d)).clamp(-24.0, 24.0)),
+            Op::Every(d) => f.edit_sample(a, |c| {
+                c.every = if d > 0 {
+                    (c.every * 2.0).clamp(1.0, 16.0)
+                } else if c.every <= 1.0 {
+                    0.0
+                } else {
+                    c.every * 0.5
+                };
+            }),
+            Op::Times(d) => f.edit_sample(a, |c| c.times = (c.times as i32 + i32::from(d)).clamp(1, 256) as u32),
+        };
+        if m(&mut self.mixes) {
+            if o == Op::Remove {
+                self.chosen = None;
+            }
+            self.edited();
+        }
+    }
+}
+
+impl Prepare {
+    pub(super) fn mix_press(&mut self, s: &mut State, m: Mx) {
+        self.mix.refresh();
+        let t0 = Instant::now();
+        let x = &mut self.mix;
+        let open = x.open;
+        match m {
+            Mx::List | Mx::Timeline | Mx::Sheet => {}
+            Mx::Open(i) => {
+                x.menu = None;
+                x.reasons.clear();
+                x.opened(usize::from(i), "opened", t0);
+            }
+            Mx::Back => {
+                x.open = None;
+                x.panel = false;
+                x.menu = None;
+            }
+            Mx::FromSet => {
+                let Some(st) = self.sets.sets.get(self.open).cloned() else {
+                    s.toast =
+                        Some(("Make a set in SETS first: a ready mix is built from a set".into(), Instant::now()));
+                    return;
+                };
+                if st.songs.is_empty() {
+                    s.toast = Some((format!("The set {} has no songs yet", st.name), Instant::now()));
+                    return;
+                }
+                let o = SetOptions { length: x.length, adventurous: x.adventure, seed: x.seed };
+                let (mix, reasons) = build::from_set(&st, &self.pool, o);
+                x.add_made(mix, reasons, t0);
+            }
+            Mx::Length => x.length = if x.length == Length::Whole { Length::Strongest } else { Length::Whole },
+            Mx::Adventure(d) => x.adventure = (x.adventure + f32::from(d) * 0.1).clamp(0.0, 1.0),
+            Mx::Mashup => {
+                x.mashing = !x.mashing;
+                x.proposals.clear();
+            }
+            Mx::Pick(k) => {
+                let k = usize::from(k);
+                if let Some(at) = x.picks.iter().position(|&p| p == k) {
+                    x.picks.remove(at);
+                } else {
+                    x.picks.push(k);
+                }
+                x.proposals.clear();
+                x.partners = x.picks.first().map(|&f| build::partners(f, &self.pool, 6)).unwrap_or_default();
+            }
+            Mx::FindMashups => {
+                let songs = x.picked(&self.pool);
+                x.proposals = build::mashups(&songs, x.seed);
+                if x.proposals.is_empty() {
+                    s.toast = Some((
+                        "These songs give no mashup: no clean voice or no bars to lay it on".into(),
+                        Instant::now(),
+                    ));
+                }
+            }
+            Mx::Proposal(n) => {
+                if let Some(pr) = x.proposals.get(usize::from(n)).cloned() {
+                    x.add_made(pr.mix, pr.reasons, t0);
+                }
+            }
+            Mx::IntroEdit | Mx::OutroEdit | Mx::LoopEdit | Mx::Transition => {
+                let songs = x.picked(&self.pool);
+                let made = match (m, songs.as_slice()) {
+                    (Mx::IntroEdit, [a, ..]) => {
+                        build::intro_edit(a, 16).map(|m| (m, vec!["Sixteen bars of drums before the song".into()]))
+                    }
+                    (Mx::OutroEdit, [a, ..]) => {
+                        build::outro_edit(a, 16).map(|m| (m, vec!["Sixteen bars of drums after the song".into()]))
+                    }
+                    (Mx::LoopEdit, [a, ..]) => build::extend_loop(a, 16, 8, 4).map(|(m, why)| (m, vec![why])),
+                    (Mx::Transition, [a, b, ..]) => {
+                        build::transition(a, b, SetOptions { length: x.length, adventurous: x.adventure, seed: x.seed })
+                    }
+                    _ => None,
+                };
+                match made {
+                    Some((mix, why)) => x.add_made(mix, why, t0),
+                    None => s.toast = Some(("The song's map gives nothing to build that from".into(), Instant::now())),
+                }
+            }
+            Mx::Undo => {
+                if x.mixes.undo() {
+                    x.edited();
+                }
+            }
+            Mx::Redo => {
+                if x.mixes.redo() {
+                    x.edited();
+                }
+            }
+            Mx::Duplicate => {
+                if let Some(i) = open {
+                    let j = x.mixes.duplicate(i);
+                    x.edited();
+                    x.opened(j, "made", t0);
+                }
+            }
+            Mx::Delete => {
+                if let Some(i) = open {
+                    x.mixes.delete(i);
+                    x.open = None;
+                    x.edited();
+                }
+            }
+            Mx::Relink => {
+                let n = x.mixes.relink(&self.pool);
+                x.edited();
+                s.toast = Some((format!("{n} clips found their moved songs"), Instant::now()));
+            }
+            Mx::NewSeed => {
+                x.seed = x.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 1;
+                if let Some(i) = open {
+                    let seed = x.seed;
+                    x.mixes.edit(i, |m| m.seed = seed);
+                    x.edited();
+                }
+            }
+            Mx::Tempo(d) => {
+                if let Some(i) = open {
+                    let bpm = (x.mixes.mixes[i].bpm_at(0.0) as f32 + f32::from(d)).clamp(60.0, 200.0);
+                    x.mixes.set_tempo(i, vec![Point { bar: 0.0, value: bpm, shape: Shape::Step }]);
+                    x.edited();
+                }
+            }
+            Mx::Rate => {
+                if let Some(i) = open {
+                    x.mixes.edit(i, |m| m.rate = if m.rate == 44100 { 48000 } else { 44100 });
+                    x.edited();
+                }
+            }
+            Mx::Panel => x.panel = !x.panel,
+            Mx::Zoom(d) => x.zoom = (x.zoom * if d > 0 { 1.5 } else { 1.0 / 1.5 }).clamp(4.0, 400.0),
+            Mx::Ruler => {
+                let tl = x.timeline;
+                x.play_head = (x.pan + f64::from((x.tap.0 - tl.x) / x.zoom)).max(0.0);
+            }
+            Mx::Clip(l, c) | Mx::Edge(l, c, _) => {
+                if let Some(i) = open {
+                    x.chosen = Some(At { mix: i, lane: usize::from(l), clip: usize::from(c) });
+                    x.chosen_lane = usize::from(l);
+                    x.panel = true;
+                    x.menu = None;
+                }
+            }
+            Mx::Lane(l) => {
+                x.chosen_lane = usize::from(l);
+                x.chosen = None;
+            }
+            Mx::Mute(l) => {
+                if let Some(i) = open
+                    && let Some(ln) = x.mixes.mixes[i].lanes.get(usize::from(l))
+                {
+                    let (g, mute) = (ln.gain_db, !ln.mute);
+                    x.mixes.set_lane(i, usize::from(l), g, mute);
+                    x.edited();
+                }
+            }
+            Mx::LaneGain(l, d) => {
+                if let Some(i) = open
+                    && let Some(ln) = x.mixes.mixes[i].lanes.get(usize::from(l))
+                {
+                    let (g, mute) = ((ln.gain_db + f32::from(d)).clamp(-30.0, 12.0), ln.mute);
+                    x.mixes.set_lane(i, usize::from(l), g, mute);
+                    x.edited();
+                }
+            }
+            Mx::AddLane => {
+                if let Some(i) = open {
+                    let n = x.mixes.mixes[i].lanes.len() + 1;
+                    x.chosen_lane = x.mixes.add_lane(i, &format!("Lane {n}"));
+                    x.edited();
+                }
+            }
+            Mx::RemoveLane => {
+                if let Some(i) = open
+                    && x.mixes.mixes[i].lanes.len() > 1
+                {
+                    x.mixes.remove_lane(i, x.chosen_lane);
+                    x.chosen_lane = 0;
+                    x.chosen = None;
+                    x.edited();
+                }
+            }
+            Mx::AddMove(k) => {
+                if let Some(i) = open {
+                    let e = MOVES[usize::from(k) % MOVES.len()].0.clip(mx::snap(x.play_head), 4.0);
+                    let lane = x.chosen_lane.min(x.mixes.mixes[i].lanes.len().saturating_sub(1));
+                    x.chosen = Some(x.mixes.add_clip(i, lane, Clip::Effect(e)));
+                    x.edited();
+                }
+            }
+            Mx::AddMaster(k) => {
+                if let Some(i) = open {
+                    x.mixes.add_master(i, MOVES[usize::from(k) % MOVES.len()].0.clip(mx::snap(x.play_head), 4.0));
+                    x.edited();
+                }
+            }
+            Mx::RemoveMaster(k) => {
+                if let Some(i) = open {
+                    x.mixes.remove_master(i, usize::from(k));
+                    x.edited();
+                }
+            }
+            Mx::AddSample(n) => {
+                if let Some(i) = open {
+                    let c = SampleClip {
+                        sound: Sound::Kit(0, usize::from(n)),
+                        at: mx::snap(x.play_head),
+                        gain_db: -6.0,
+                        pitch: 0.0,
+                        every: 4.0,
+                        times: 4,
+                    };
+                    let lane = x.chosen_lane.min(x.mixes.mixes[i].lanes.len().saturating_sub(1));
+                    x.chosen = Some(x.mixes.add_clip(i, lane, Clip::Sample(c)));
+                    x.edited();
+                }
+            }
+            Mx::Marker => {
+                if let Some(i) = open {
+                    let n = x.mixes.mixes[i].markers.len() + 1;
+                    x.mixes.add_marker(i, mx::snap(x.play_head), &format!("Marker {n}"));
+                    x.edited();
+                }
+            }
+            Mx::RemoveMarker(k) => {
+                if let Some(i) = open {
+                    x.mixes.remove_marker(i, usize::from(k));
+                    x.edited();
+                }
+            }
+            Mx::Op(o) => {
+                x.menu = None;
+                x.op(o);
+            }
+            Mx::Preview => {
+                if let Some(m) = x.mix().cloned() {
+                    x.preview = Some((export::preview(m, Arc::new(Kept), x.play_head, PREVIEW_BARS), t0, x.play_head));
+                }
+            }
+            Mx::Stop => {
+                if let Some((p, ..)) = x.preview.take() {
+                    p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some((_, _, d)) = x.heard.take() {
+                    s.stop_preview(d);
+                }
+            }
+            Mx::Export => {
+                if x.mix().is_some() {
+                    let copy = Arc::default();
+                    x.sheet = Some(Sheet {
+                        options: Options::new(export::default_dir()),
+                        job: None,
+                        started: None,
+                        said: None,
+                        made: Vec::new(),
+                        copy,
+                        scroll: 0.0,
+                    });
+                }
+            }
+            Mx::CloseSheet => {
+                if x.sheet.as_ref().is_none_or(|sh| sh.job.is_none()) {
+                    x.sheet = None;
+                }
+            }
+            Mx::CloseMenu => x.menu = None,
+            Mx::Go => {
+                if let (Some(m), Some(sh)) = (x.mix().cloned(), x.sheet.as_mut())
+                    && sh.job.is_none()
+                {
+                    export::remember_dir(&sh.options.dir);
+                    sh.said = None;
+                    sh.started = Some(t0);
+                    sh.job = Some(export::start(m, Arc::new(Kept), sh.options.clone()));
+                }
+            }
+            Mx::Cancel => {
+                if let Some(j) = x.sheet.as_ref().and_then(|sh| sh.job.as_ref()) {
+                    j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Mx::SaveCopy => {
+                if let Some(sh) = &x.sheet
+                    && let Some(f) = sh.made.first().cloned()
+                {
+                    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let back = sh.copy.clone();
+                    let _ = std::thread::Builder::new().name("mix-copy".into()).spawn(move || {
+                        let got = crate::choose::save(&f, &name);
+                        if let Ok(mut b) = back.lock() {
+                            *b = Some(got);
+                        }
+                    });
+                }
+            }
+            _ => {
+                if let Some(sh) = &mut x.sheet {
+                    let o = &mut sh.options;
+                    match m {
+                        Mx::Format(k) => o.format = FORMATS[usize::from(k) % FORMATS.len()],
+                        Mx::SampleRate(k) => o.rate = [None, Some(44100), Some(48000), Some(96000)][usize::from(k) % 4],
+                        Mx::Loudness(k) => o.lufs = [Some(SHARE_LUFS), Some(CLUB_LUFS), None][usize::from(k) % 3],
+                        Mx::Limiter => o.limiter = !o.limiter,
+                        Mx::Ceiling => o.ceiling_db = if o.ceiling_db < -0.5 { -0.3 } else { -1.0 },
+                        Mx::Whole(k) => {
+                            let ph = x.play_head;
+                            let end = x.mixes.mixes.get(open.unwrap_or(0)).map_or(ph, mix_bars);
+                            o.part = match k {
+                                1 => Part::Lanes,
+                                2 => Part::Range(ph, end.max(ph + 1.0)),
+                                _ => Part::Whole,
+                            };
+                        }
+                        Mx::Folder(k) => {
+                            o.dir = folders().get(usize::from(k)).cloned().unwrap_or_else(export::default_dir)
+                        }
+                        Mx::Named => {
+                            o.pattern = if o.pattern == "{name}" { "{name} {date}".into() } else { "{name}".into() }
+                        }
+                        Mx::Exists(k) => o.exists = [Exists::Number, Exists::Replace, Exists::Stop][usize::from(k) % 3],
+                        Mx::Cover => o.cover = !o.cover,
+                        Mx::TrackList => o.track_list = !o.track_list,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn mix_panel(&self) -> bool {
+        self.mix.panel
+    }
+
+    /// A finger held on a clip, or a right click: its menu.
+    pub(super) fn mix_hold(&mut self, m: Mx, at: (f32, f32)) {
+        if let (Mx::Clip(l, c), Some(i)) = (m, self.mix.open) {
+            let a = At { mix: i, lane: usize::from(l), clip: usize::from(c) };
+            self.mix.chosen = Some(a);
+            self.mix.grab = None;
+            self.mix.menu = Some((a, at));
+        }
+    }
+
+    pub(super) fn mix_drag(&mut self, m: Mx, _x: f32, y: f32, delta: (f32, f32)) {
+        let x = &mut self.mix;
+        if x.pinch.is_some() {
+            return;
+        }
+        match m {
+            Mx::Clip(l, c) | Mx::Edge(l, c, _) if x.open.is_some() && x.menu.is_none() => {
+                let what = match m {
+                    Mx::Edge(_, _, false) => 1,
+                    Mx::Edge(_, _, true) => 2,
+                    _ => 0,
+                };
+                let at = At { mix: x.open.unwrap_or(0), lane: usize::from(l), clip: usize::from(c) };
+                let g = x.grab.get_or_insert(Grab { at, what, bars: 0.0, lane: at.lane });
+                g.bars += f64::from(delta.0 / x.zoom);
+                if what == 0 {
+                    g.lane = x.lanes_at.iter().position(|r| y >= r.y && y < r.y + r.h).unwrap_or(g.lane);
+                }
+            }
+            Mx::Timeline | Mx::Ruler | Mx::Lane(_) => x.pan = (x.pan - f64::from(delta.0 / x.zoom)).max(0.0),
+            Mx::List | Mx::Open(_) | Mx::Pick(_) | Mx::Proposal(_) => {
+                x.list_scroll = (x.list_scroll - delta.1).max(0.0)
+            }
+            Mx::Sheet | Mx::Format(_) | Mx::Folder(_) => {
+                if let Some(sh) = &mut x.sheet {
+                    sh.scroll = (sh.scroll - delta.1).max(0.0);
+                }
+            }
+            _ => x.side_scroll = (x.side_scroll - delta.1).max(0.0),
+        }
+    }
+
+    /// The finger lifted: a clip moved or trimmed is put down as one step to undo.
+    pub(super) fn mix_release(&mut self) -> bool {
+        let x = &mut self.mix;
+        x.pinch = None;
+        let Some(g) = x.grab.take() else { return false };
+        if g.bars.abs() < 1.0 / 32.0 && g.lane == g.at.lane {
+            return false;
+        }
+        let whole = g.bars.round() as i64;
+        let done = match (g.what, x.clip(g.at).cloned()) {
+            (0, Some(c)) => {
+                let to = (c.at() + g.bars).max(0.0);
+                x.chosen = Some(x.mixes.move_clip(g.at, g.lane, to, false));
+                true
+            }
+            (w, Some(Clip::Song(_))) => x.mixes.edit_song(g.at, |c| match (&mut c.span, w) {
+                (Span::Bars(a, b), 1) => {
+                    let na = (i64::from(*a) + whole).clamp(0, i64::from(*b) - 1) as u32;
+                    c.at += f64::from(na) - f64::from(*a);
+                    *a = na;
+                }
+                (Span::Bars(a, b), _) => *b = (i64::from(*b) + whole).max(i64::from(*a) + 1) as u32,
+                (Span::Seconds(a, b), 1) => {
+                    let sec = g.bars * 240.0 / 120.0;
+                    let na = (*a + sec).clamp(0.0, *b - 1.0);
+                    c.at += (na - *a) * 120.0 / 240.0;
+                    *a = na;
+                }
+                (Span::Seconds(a, b), _) => *b = (*b + g.bars * 2.0).max(*a + 1.0),
+            }),
+            (1, Some(Clip::Effect(_))) => x.mixes.edit_effect(g.at, |c| {
+                let d = mx::snap(g.bars).min(c.bars - 0.25);
+                c.at += d;
+                c.bars -= d;
+            }),
+            (_, Some(Clip::Effect(_))) => x.mixes.edit_effect(g.at, |c| c.bars = mx::snap(c.bars + g.bars).max(0.25)),
+            (_, Some(Clip::Sample(_))) => x.mixes.edit_sample(g.at, |c| {
+                let per = (f64::from(c.every) / 4.0).max(0.25);
+                c.times = ((f64::from(c.times) + g.bars / per).round() as i64).clamp(1, 256) as u32;
+            }),
+            _ => false,
+        };
+        if done {
+            x.edited();
+        }
+        true
+    }
+
+    /// Ctrl and the wheel, or a pinch, zoom the timeline around the finger; the wheel alone moves along it.
+    pub(super) fn mix_wheel(&mut self, x0: f32, y: f32, dy: f32, ctrl: bool) -> bool {
+        let x = &mut self.mix;
+        let tl = x.timeline;
+        if x.open.is_none() || !tl.hit(x0, y) {
+            if x.sheet.is_some() || x.open.is_none() {
+                x.list_scroll = (x.list_scroll - dy).max(0.0);
+                if let Some(sh) = &mut x.sheet {
+                    sh.scroll = (sh.scroll - dy).max(0.0);
+                }
+                return true;
+            }
+            x.side_scroll = (x.side_scroll - dy).max(0.0);
+            return true;
+        }
+        if ctrl {
+            x.zoom_at(x0, (dy / 120.0).exp2());
+        } else {
+            x.pan = (x.pan - f64::from(dy / x.zoom)).max(0.0);
+        }
+        true
+    }
+
+    pub(super) fn mix_pinch(&mut self, x0: f32, gap: Option<f32>, by: f32) {
+        let x = &mut self.mix;
+        match gap {
+            Some(g) => {
+                x.grab = None;
+                let (g0, z0) = *x.pinch.get_or_insert((g, x.zoom));
+                let want = z0 * g / g0.max(1.0);
+                x.zoom_at(x0, want / x.zoom);
+            }
+            None => x.zoom_at(x0, 1.0 + by),
+        }
+    }
+
+    pub(super) fn mix_tick(&mut self, s: &mut State) {
+        let x = &mut self.mix;
+        if let Some((job, t0, from)) = &x.preview
+            && let Some(got) = job.take()
+        {
+            let (t0, from) = (*t0, *from);
+            x.preview = None;
+            match got {
+                Ok(paths) if !paths.is_empty() => {
+                    let bytes = std::fs::metadata(&paths[0]).map_or(0, |m| m.len());
+                    crate::log::note(&format!(
+                        "Prepare mix previewed: {PREVIEW_BARS} bars from bar {from:.1}, rendered in {:.0} ms, {bytes} bytes at {}",
+                        t0.elapsed().as_secs_f64() * 1e3,
+                        paths[0].display()
+                    ));
+                    match s.play_file(&paths[0], "Mix preview") {
+                        Some(d) => x.heard = Some((Instant::now(), from, d)),
+                        None => {
+                            s.toast = Some((
+                                "Both decks are playing: the preview waits for a free deck".into(),
+                                Instant::now(),
+                            ));
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => s.toast = Some((e, Instant::now())),
+            }
+        }
+        if let Some((t0, from, _)) = x.heard
+            && let Some(m) = x.mixes.mixes.get(x.open.unwrap_or(usize::MAX))
+        {
+            let bar = m.bar_at(m.seconds(from) + t0.elapsed().as_secs_f64());
+            if bar > from + PREVIEW_BARS {
+                x.heard = None;
+            } else {
+                x.play_head = bar;
+            }
+        }
+        let names: Vec<String> = x.mixes.mixes.iter().map(|m| m.name.clone()).collect();
+        let open_name = x.open.and_then(|i| names.get(i).cloned()).unwrap_or_default();
+        let facts = x.open.and_then(|i| x.facts.get(i).cloned()).unwrap_or_default();
+        if let Some(sh) = &mut x.sheet {
+            if let Some(job) = &sh.job
+                && let Some(got) = job.take()
+            {
+                sh.job = None;
+                let ms = sh.started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+                match got {
+                    Ok(paths) => {
+                        let bytes: u64 = paths.iter().map(|p| std::fs::metadata(p).map_or(0, |m| m.len())).sum();
+                        let place = sh.options.dir.display().to_string();
+                        let names: Vec<String> = paths
+                            .iter()
+                            .filter_map(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .collect();
+                        crate::log::note(&format!(
+                            "Prepare mix \"{open_name}\" exported: {} songs, {}, {} files, {bytes} bytes in {ms:.0} ms to {place}",
+                            facts.songs,
+                            clock(facts.seconds),
+                            paths.len()
+                        ));
+                        if let Some(p) = paths.first() {
+                            x.rendered.insert(open_name.clone(), (p.clone(), bytes));
+                        }
+                        sh.said = Some(Ok(format!("Saved {} in {place}, {}", names.join(", "), size_words(bytes))));
+                        sh.made = paths;
+                    }
+                    Err(e) => {
+                        crate::log::note(&format!(
+                            "Prepare mix \"{open_name}\" export failed after {ms:.0} ms to {}: {e}",
+                            sh.options.dir.display()
+                        ));
+                        sh.said = Some(Err(e));
+                    }
+                }
+            }
+            if let Some(got) = sh.copy.lock().ok().and_then(|mut c| c.take()) {
+                s.toast = Some((
+                    match got {
+                        Ok(true) => "A copy is saved where you chose".into(),
+                        Ok(false) => "No copy made: the chooser was closed".into(),
+                        Err(e) => e,
+                    },
+                    Instant::now(),
+                ));
+            }
+        }
+    }
+}
+
+impl Mixer {
+    #[cfg(test)]
+    pub(crate) fn sheet_dir(&mut self, d: PathBuf) {
+        if let Some(sh) = &mut self.sheet {
+            sh.options.dir = d;
+            sh.said = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn said(&self) -> Option<Result<String, String>> {
+        self.sheet.as_ref()?.said.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_now(&self) -> f32 {
+        self.zoom
+    }
+
+    fn zoom_at(&mut self, x0: f32, by: f32) {
+        let tl = self.timeline;
+        let under = self.pan + f64::from((x0 - tl.x) / self.zoom);
+        self.zoom = (self.zoom * by).clamp(4.0, 400.0);
+        self.pan = (under - f64::from((x0 - tl.x) / self.zoom)).max(0.0);
+    }
+}
+
+/// The folders an export may go to: the one kept, the music folder's DJ Sugar, downloads.
+fn folders() -> Vec<PathBuf> {
+    let mut v = vec![export::default_dir()];
+    if let Some(m) = djsugar_engine::scan::default_music_dir() {
+        v.push(m.join("DJ Sugar"));
+    }
+    if let Some(h) = std::env::var_os("HOME") {
+        v.push(PathBuf::from(h).join("Downloads"));
+    }
+    v.dedup();
+    v
+}
+
+impl Prepare {
+    /// Draws the section in `r`, under the head.
+    pub(super) fn mix_paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        self.mix_tick(s);
+        self.mix.refresh();
+        let wide = r.w >= WIDE;
+        self.mix.beside = wide;
+        if self.mix.open.is_none() {
+            self.mix_list(p, s, r);
+        } else if wide {
+            let list = Rect::new(r.x, r.y, 230.0, r.h);
+            let side = Rect::new(r.x + r.w - 360.0, r.y, 360.0, r.h);
+            self.mix_list(p, s, list);
+            p.rect(list.x + list.w - 1.0, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
+            p.rect(side.x, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
+            self.editor(p, s, Rect::new(list.x + list.w, r.y, r.w - list.w - side.w, r.h));
+            self.side(p, s, side);
+        } else {
+            self.editor(p, s, r);
+            if self.mix.panel {
+                let sh = if r.w >= super::NARROW {
+                    let w = (r.w * 0.5).clamp(300.0, 440.0).round();
+                    Rect::new(r.x + r.w - w, r.y, w, r.h)
+                } else {
+                    let h = (r.h * 0.58).round();
+                    Rect::new(r.x, r.y + r.h - h, r.w, h)
+                };
+                p.layer();
+                p.glass(sh.x, sh.y, sh.w, sh.h, 12.0, theme::PANEL, theme::BORDER, 1.0);
+                hit(s, sh, Target::Prepare(t(Mx::Sheet)));
+                chip(p, s, Rect::new(sh.x + sh.w - 84.0, sh.y + 8.0, 76.0, TOUCH + 4.0), "CLOSE", false, t(Mx::Panel));
+                self.side(p, s, Rect::new(sh.x, sh.y + TOUCH + 14.0, sh.w, sh.h - TOUCH - 14.0));
+            }
+        }
+        if let Some((a, at)) = self.mix.menu {
+            self.clip_menu(p, s, a, at, r);
+        }
+        if self.mix.sheet.is_some() {
+            self.export_sheet(p, s, r);
+        }
+    }
+
+    fn mix_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        hit(s, r, Target::Prepare(t(Mx::List)));
+        let narrow = r.w < 400.0;
+        let x = &self.mix;
+        let set_name = self.sets.sets.get(self.open).map(|st| st.name.clone());
+        let mut f = Flow::new(r, 0.0, if narrow { GOOD } else { TOUCH + 8.0 });
+        f.chip(p, s, "NEW MIX FROM A SET", false, Mx::FromSet);
+        f.chip(p, s, "NEW MASHUP", x.mashing, Mx::Mashup);
+        if !narrow || x.open.is_none() {
+            f.chip(p, s, if x.length == Length::Whole { "WHOLE SONGS" } else { "STRONGEST PARTS" }, false, Mx::Length);
+            let adv = format!("{:.0} %", x.adventure * 100.0);
+            f.stepper(p, s, "ADVENTURE", &adv, Mx::Adventure(-1), Mx::Adventure(1));
+        }
+        f.line();
+        if let Some(n) = &set_name
+            && x.open.is_none()
+        {
+            f.text(p, SOFT, &format!("A new mix is built from the set {n}, with its joins and the songs' maps."));
+        }
+        let top = f.y + 4.0;
+        let body = Rect::new(r.x, top, r.w, (r.y + r.h - top).max(0.0));
+        if self.mix.mashing {
+            return self.mash_picker(p, s, body);
+        }
+        let rows = self.mix.mixes.mixes.len();
+        if rows == 0 {
+            return empty(
+                p,
+                body,
+                "Mixes",
+                "No mix yet. Build one from a set in one press, or pick songs for a mashup: the voice of one over the music of another.",
+            );
+        }
+        let rh = if narrow || r.w < WIDE { 64.0 } else { 56.0 };
+        let most = (rows as f32 * rh - body.h + 8.0).max(0.0);
+        self.mix.list_scroll = self.mix.list_scroll.min(most);
+        for k in 0..rows {
+            let y = body.y + k as f32 * rh - self.mix.list_scroll;
+            if y < body.y - 0.5 {
+                continue;
+            }
+            if y + rh > body.y + body.h + 0.5 {
+                break;
+            }
+            let b = Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, rh - 4.0);
+            let on = self.mix.open == Some(k);
+            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { fade(ACCENT, 0x30) } else { theme::PANEL });
+            let m = &self.mix.mixes.mixes[k];
+            let f = self.mix.facts.get(k).cloned().unwrap_or_default();
+            let rendered = self.mix.rendered.get(&m.name).filter(|(p, _)| p.is_file());
+            let state = match rendered {
+                Some((_, bytes)) => format!("rendered, {}", size_words(*bytes)),
+                None => "not rendered".into(),
+            };
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 - 3.0, b.w - 24.0, BODY, &m.name);
+            let line = format!("{} songs, {}, {} lanes, {state}", f.songs, clock(f.seconds), m.lanes.len());
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 13.0, b.w - 24.0, SOFT, &line);
+            hit(s, b, Target::Prepare(t(Mx::Open(k as u16))));
+        }
+    }
+
+    fn mash_picker(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let x = &self.mix;
+        let mut f = Flow::new(r, 0.0, TOUCH + 8.0);
+        let n = x.picks.len();
+        f.text(p, SOFT, &format!("{n} songs picked. Two or more: the voice of one over the music of another."));
+        if n >= 2 {
+            f.chip(p, s, "FIND MASHUPS", false, Mx::FindMashups);
+            f.chip(p, s, "TRANSITION", false, Mx::Transition);
+        }
+        if n >= 1 {
+            f.chip(p, s, "INTRO EDIT", false, Mx::IntroEdit);
+            f.chip(p, s, "OUTRO EDIT", false, Mx::OutroEdit);
+            f.chip(p, s, "EXTENDED LOOP", false, Mx::LoopEdit);
+        }
+        f.line();
+        let mut y = f.y + 4.0;
+        let bottom = r.y + r.h;
+        for (k, pr) in x.proposals.iter().enumerate() {
+            if y + 52.0 > bottom {
+                break;
+            }
+            let b = Rect::new(r.x + 8.0, y, r.w - 16.0, 48.0);
+            p.rect(b.x, b.y, b.w, b.h, 8.0, fade(ACCENT, 0x24));
+            p.text_in(b.x + 10.0, b.y + 19.0, b.w - 20.0, BODY, &format!("{:.0}  {}", pr.score * 100.0, pr.mix.name));
+            p.text_in(b.x + 10.0, b.y + 37.0, b.w - 20.0, SOFT, &pr.reasons.join("; "));
+            hit(s, b, Target::Prepare(t(Mx::Proposal(k as u8))));
+            y += 52.0;
+        }
+        let rh = 48.0;
+        let list: Vec<usize> = {
+            let mut v: Vec<usize> = x.partners.iter().map(|q| q.0).collect();
+            let rest: Vec<usize> = (0..self.pool.len()).filter(|k| !v.contains(k)).collect();
+            v.extend(rest);
+            v
+        };
+        let body_top = y;
+        let most = (list.len() as f32 * rh - (bottom - body_top)).max(0.0);
+        self.mix.list_scroll = self.mix.list_scroll.min(most);
+        for (row, &k) in list.iter().enumerate() {
+            let yy = body_top + row as f32 * rh - self.mix.list_scroll;
+            if yy < body_top - 0.5 {
+                continue;
+            }
+            if yy + rh > bottom + 0.5 {
+                break;
+            }
+            let b = Rect::new(r.x + 8.0, yy + 2.0, r.w - 16.0, rh - 4.0);
+            let on = self.mix.picks.contains(&k);
+            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { fade(ACCENT, 0x40) } else { theme::PANEL });
+            let pick = &self.pool[k];
+            let why = self.mix.partners.iter().find(|q| q.0 == k).map(|q| format!("goes with the first: {}", q.2));
+            p.text_in(b.x + 10.0, b.y + 18.0, b.w - 20.0, BODY, &format!("{} - {}", pick.song.artist, pick.song.title));
+            if let Some(w) = why {
+                p.text_in(b.x + 10.0, b.y + 34.0, b.w - 20.0, SOFT, &w);
+            }
+            hit(s, b, Target::Prepare(t(Mx::Pick(k as u16))));
+        }
+        if self.pool.is_empty() {
+            empty(
+                p,
+                Rect::new(r.x, body_top, r.w, bottom - body_top),
+                "Songs",
+                "No song is mapped yet: a mashup is built from the songs' maps.",
+            );
+        }
+    }
+
+    fn editor(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(i) = self.mix.open else { return };
+        let h = if r.w < super::NARROW { GOOD } else { TOUCH + 8.0 };
+        let f0 = self.mix.facts.get(i).cloned().unwrap_or_default();
+        let (name, bpm) = {
+            let m = &self.mix.mixes.mixes[i];
+            (m.name.clone(), m.bpm_at(0.0))
+        };
+        let mut f = Flow::new(Rect::new(r.x, r.y, r.w, r.h), 0.0, h);
+        if !self.mix.beside {
+            f.chip(p, s, "< MIXES", false, Mx::Back);
+        }
+        let playing = self.mix.preview.is_some() || self.mix.heard.is_some();
+        f.chip(p, s, if playing { "STOP" } else { "PREVIEW" }, playing, if playing { Mx::Stop } else { Mx::Preview });
+        f.chip(p, s, "EXPORT", false, Mx::Export);
+        f.chip(p, s, "UNDO", false, Mx::Undo);
+        f.chip(p, s, "REDO", false, Mx::Redo);
+        f.chip(p, s, "ZOOM -", false, Mx::Zoom(-1));
+        f.chip(p, s, "ZOOM +", false, Mx::Zoom(1));
+        if !self.mix.beside {
+            f.chip(p, s, "OPTIONS", self.mix.panel, Mx::Panel);
+        }
+        f.line();
+        let warn = self.mix.flags.len();
+        let words = format!(
+            "{name}: {} songs, {}, {bpm:.0} BPM{}",
+            f0.songs,
+            clock(f0.seconds),
+            if warn > 0 { format!(", {warn} warnings") } else { String::new() }
+        );
+        f.text(p, if warn > 0 { Style { colour: AMBER, ..SOFT } } else { SOFT }, &words);
+        if let Some((job, ..)) = &self.mix.preview {
+            f.text(p, SOFT, &format!("Rendering the preview: {:.0} %", job.progress() * 100.0));
+        }
+        let top = f.y + 4.0;
+        let tl = Rect::new(r.x, top, r.w, (r.y + r.h - top).max(0.0));
+        self.timeline(p, s, tl);
+    }
+
+    fn timeline(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(i) = self.mix.open else { return };
+        let head_w = if r.w < 500.0 { 64.0 } else { 96.0 };
+        let area = Rect::new(r.x + head_w, r.y, r.w - head_w, r.h);
+        self.mix.timeline = area;
+        if std::mem::take(&mut self.mix.fit) {
+            let bars = mix_bars(&self.mix.mixes.mixes[i]).max(4.0);
+            self.mix.zoom = ((area.w - 12.0) / bars as f32).clamp(4.0, 400.0);
+            self.mix.pan = 0.0;
+        }
+        hit(s, area, Target::Prepare(t(Mx::Timeline)));
+        let x = &self.mix;
+        let m = &x.mixes.mixes[i];
+        let (zoom, pan) = (x.zoom, x.pan);
+        let bx = |bar: f64| area.x + ((bar - pan) as f32) * zoom;
+        let right = area.x + area.w;
+        // The ruler: bars at a step that keeps their numbers apart; a touch sets the play head.
+        let ruler = Rect::new(area.x, r.y, area.w, TOUCH);
+        p.rect(ruler.x, ruler.y, ruler.w, ruler.h, 0.0, theme::WELL);
+        let step =
+            [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0].into_iter().find(|s| s * f64::from(zoom) >= 40.0).unwrap_or(128.0);
+        let mut bar = (pan / step).floor() * step;
+        while bx(bar) < right {
+            let px = bx(bar);
+            if px >= area.x {
+                p.rect(px, ruler.y + 14.0, 1.0, ruler.h - 14.0, 0.0, DIM);
+                p.text(px + 3.0, ruler.y + 12.0, LABEL, &format!("{}", bar as i64 + 1));
+            }
+            bar += step;
+        }
+        let mut marks: Vec<(f64, &str)> = m.markers.iter().map(|k| (k.bar, k.text.as_str())).collect();
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (k, &(bar, text)) in marks.iter().enumerate() {
+            let px = bx(bar);
+            // Each name keeps to the room before the next marker.
+            let next = marks.get(k + 1).map_or(right, |n| bx(n.0).min(right));
+            if px >= area.x && px < right - 4.0 {
+                p.rect(px, ruler.y, 2.0, ruler.h, 0.0, AMBER);
+                p.text_in(
+                    px + 4.0,
+                    ruler.y + 24.0,
+                    (next - px - 8.0).min(160.0),
+                    Style { colour: AMBER, ..LABEL },
+                    text,
+                );
+            }
+        }
+        hit(s, ruler, Target::Prepare(t(Mx::Ruler)));
+        // The lanes, then the master's effects as a lane of their own.
+        let rows = m.lanes.len() as f32 + if m.master.is_empty() { 0.0 } else { 0.7 };
+        let room = (r.y + r.h - (ruler.y + ruler.h + 4.0)) / rows.max(1.0) - 4.0;
+        let lh = room.clamp(if r.w < super::NARROW { 72.0 } else { 60.0 }, 140.0);
+        let mut y = ruler.y + ruler.h + 4.0;
+        let bottom = r.y + r.h;
+        let mut lanes_at = Vec::new();
+        let flags = x.flags.clone();
+        let chosen = x.chosen;
+        let grab = x.grab;
+        for (l, lane) in m.lanes.iter().enumerate() {
+            if y + lh > bottom {
+                break;
+            }
+            let row = Rect::new(area.x, y, area.w, lh);
+            lanes_at.push(row);
+            let hd = Rect::new(r.x, y, head_w - 4.0, lh);
+            p.rect(
+                hd.x + 4.0,
+                hd.y,
+                hd.w - 4.0,
+                hd.h,
+                6.0,
+                if x.chosen_lane == l { theme::PRESSED } else { theme::PANEL },
+            );
+            p.text_in(hd.x + 10.0, hd.y + 16.0, hd.w - 14.0, LABEL, &lane.name);
+            hit(s, hd, Target::Prepare(t(Mx::Lane(l as u16))));
+            chip(
+                p,
+                s,
+                Rect::new(hd.x + 8.0, hd.y + lh - TOUCH - 6.0, (hd.w - 14.0).min(52.0), TOUCH),
+                "MUTE",
+                lane.mute,
+                t(Mx::Mute(l as u16)),
+            );
+            p.rect(row.x, row.y, row.w, row.h, 4.0, fade(theme::WELL, if lane.mute { 0x60 } else { 0xff }));
+            hit(s, row, Target::Prepare(t(Mx::Lane(l as u16))));
+            for (c, clip) in lane.clips.iter().enumerate() {
+                let here = At { mix: i, lane: l, clip: c };
+                let len = clip_bars(m, clip);
+                let mut at = clip.at();
+                let mut end = at + len;
+                let mut cy = row.y + 3.0;
+                if let Some(g) = grab.filter(|g| g.at == here) {
+                    match g.what {
+                        0 => {
+                            at = mx::snap((at + g.bars).max(0.0));
+                            end = at + len;
+                            if let Some(lr) = lanes_at.get(g.lane).copied().or_else(|| (g.lane == l).then_some(row)) {
+                                cy = lr.y + 3.0;
+                            }
+                        }
+                        1 => at = (at + g.bars).min(end - 0.25),
+                        _ => end = (end + g.bars).max(at + 0.25),
+                    }
+                }
+                let (x0, x1) = (bx(at).max(area.x), bx(end).min(right));
+                if x1 - x0 < 2.0 {
+                    continue;
+                }
+                let b = Rect::new(x0, cy, x1 - x0 - 1.0, lh - 6.0);
+                let warn = flags.iter().any(|f| f.lane == Some(l) && f.clip == Some(c));
+                let on = chosen == Some(here);
+                let base = match clip {
+                    Clip::Song(_) => LANE_COLOURS[l % LANE_COLOURS.len()],
+                    Clip::Effect(_) => rgb(0x8e6bd8),
+                    Clip::Sample(_) => rgb(0x3fae6a),
+                };
+                p.rect(b.x, b.y, b.w, b.h, 5.0, fade(base, if lane.mute { 0x50 } else { 0xb0 }));
+                if on || warn {
+                    p.outlined(b.x, b.y, b.w, b.h, 5.0, 0, 2.0, if warn { AMBER } else { TEXT });
+                }
+                let tw = b.w - 10.0;
+                match clip {
+                    Clip::Song(sc) => {
+                        let fi = (sc.fade_in.bars as f32 * zoom).min(b.w);
+                        let fo = (sc.fade_out.bars as f32 * zoom).min(b.w);
+                        if fi > 2.0 {
+                            p.line((bx(at).max(b.x), b.y + b.h), (bx(at) + fi, b.y), 1.5, TEXT);
+                        }
+                        if fo > 2.0 && bx(end) <= right {
+                            p.line((bx(end) - fo, b.y), (bx(end), b.y + b.h), 1.5, TEXT);
+                        }
+                        if tw > 20.0 {
+                            p.text_in(b.x + 6.0, b.y + 15.0, tw, Style { colour: TEXT, ..LABEL }, &sc.title);
+                            let stems: String =
+                                STEMS.iter().map(|&(bit, n)| if sc.stems & bit != 0 { &n[..1] } else { "." }).collect();
+                            let st = check::stretch(m, sc, map_of(&sc.path).as_deref(), at);
+                            let mut line = if sc.stems == ALL { String::new() } else { format!("{stems} ") };
+                            if sc.matched && st.abs() >= 0.5 {
+                                line.push_str(&format!("{st:+.0}% "));
+                            }
+                            if sc.shift != 0 {
+                                line.push_str(&format!("{:+} st ", sc.shift));
+                            }
+                            if sc.gain_db.abs() >= 0.5 {
+                                line.push_str(&format!("{:+.0} dB", sc.gain_db));
+                            }
+                            p.text_in(b.x + 6.0, b.y + 30.0, tw, Style { colour: TEXT, ..SOFT }, &line);
+                        }
+                    }
+                    Clip::Effect(e) => {
+                        let mut px = b.x + 2.0;
+                        while px < b.x + b.w - 2.0 {
+                            let v = mx::value_at(&e.amount, pan + f64::from((px - area.x) / zoom) - e.at, 0.0);
+                            p.rect(px, b.y + b.h - 4.0 - v * (b.h - 8.0), 3.0, 3.0, 1.5, TEXT);
+                            px += 5.0;
+                        }
+                        if tw > 20.0 {
+                            p.text_in(b.x + 6.0, b.y + 15.0, tw, Style { colour: TEXT, ..LABEL }, e.effect.name());
+                        }
+                    }
+                    Clip::Sample(sm) => {
+                        let what = match &sm.sound {
+                            Sound::Kit(k, n) => format!("kit {} sound {}", k + 1, n + 1),
+                            Sound::File(f) => f.rsplit(['/', '\\']).next().unwrap_or(f).to_string(),
+                        };
+                        if tw > 20.0 {
+                            p.text_in(b.x + 6.0, b.y + 15.0, tw, Style { colour: TEXT, ..LABEL }, &what);
+                        }
+                    }
+                }
+                if warn && b.w > 30.0 {
+                    p.rect(b.x + b.w - 20.0, b.y + 4.0, 16.0, 16.0, 8.0, AMBER);
+                    theme::centred(
+                        p,
+                        Rect::new(b.x + b.w - 20.0, b.y + 4.0, 16.0, 16.0),
+                        Style { colour: rgb(0x151329), ..LABEL },
+                        "!",
+                    );
+                }
+                hit(s, b, Target::Prepare(t(Mx::Clip(l as u16, c as u16))));
+                if b.w >= 3.0 * TOUCH && !matches!(clip, Clip::Sample(_)) {
+                    if bx(at) >= area.x {
+                        hit(
+                            s,
+                            Rect::new(b.x, b.y, TOUCH, b.h),
+                            Target::Prepare(t(Mx::Edge(l as u16, c as u16, false))),
+                        );
+                        p.rect(b.x + 3.0, b.y + b.h * 0.3, 3.0, b.h * 0.4, 1.5, fade(TEXT, 0x90));
+                    }
+                    if bx(end) <= right {
+                        hit(
+                            s,
+                            Rect::new(b.x + b.w - TOUCH, b.y, TOUCH, b.h),
+                            Target::Prepare(t(Mx::Edge(l as u16, c as u16, true))),
+                        );
+                        p.rect(b.x + b.w - 6.0, b.y + b.h * 0.3, 3.0, b.h * 0.4, 1.5, fade(TEXT, 0x90));
+                    }
+                }
+            }
+            y += lh + 4.0;
+        }
+        if !m.master.is_empty() && y + 40.0 <= bottom {
+            p.text_in(r.x + 10.0, y + 24.0, head_w - 14.0, LABEL, "MASTER");
+            p.rect(area.x, y, area.w, 40.0, 4.0, theme::WELL);
+            for e in &m.master {
+                let (x0, x1) = (bx(e.at).max(area.x), bx(e.at + e.bars).min(right));
+                if x1 - x0 > 2.0 {
+                    p.rect(x0, y + 3.0, x1 - x0 - 1.0, 34.0, 5.0, fade(rgb(0x8e6bd8), 0xa0));
+                    p.text_in(x0 + 6.0, y + 24.0, x1 - x0 - 10.0, LABEL, e.effect.name());
+                }
+            }
+            y += 44.0;
+        }
+        let mixwide: Vec<&Flag> = flags.iter().filter(|f| f.clip.is_none()).collect();
+        for fl in mixwide {
+            if y + 18.0 > bottom {
+                break;
+            }
+            p.text_in(
+                r.x + 10.0,
+                y + 13.0,
+                r.w - 20.0,
+                Style { colour: AMBER, ..SOFT },
+                &format!("{} {}", fl.what, fl.fix),
+            );
+            y += 18.0;
+        }
+        // The play head over it all.
+        let ph = bx(x.play_head);
+        if ph >= area.x && ph <= right {
+            p.rect(ph - 1.0, r.y, 2.0, (y - r.y).max(ruler.h), 0.0, ACCENT);
+            p.rect(ph - 5.0, r.y, 10.0, 8.0, 3.0, ACCENT);
+        }
+        self.mix.lanes_at = lanes_at;
+    }
+
+    /// The panel of options: the clip chosen, its lane, the mix, the model's warnings and the builder's reasons.
+    fn side(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let Some(i) = self.mix.open else { return };
+        hit(s, r, Target::Prepare(t(Mx::Sheet)));
+        let h = if r.w < 340.0 { GOOD - 4.0 } else { TOUCH + 4.0 };
+        let mut f = Flow::new(r, self.mix.side_scroll, h);
+        let x = &self.mix;
+        let m = x.mixes.mixes[i].clone();
+        if let Some(a) = x.chosen
+            && let Some(c) = x.clip(a).cloned()
+        {
+            f.text(p, HEAD, "Clip");
+            match &c {
+                Clip::Song(sc) => {
+                    f.text(p, BODY, &format!("{} - {}", sc.artist, sc.title));
+                    let span = match sc.span {
+                        Span::Bars(a, b) => format!("bars {} to {} of the song", a + 1, b),
+                        Span::Seconds(a, b) => format!("{a:.1} s to {b:.1} s of the song"),
+                    };
+                    f.text(p, SOFT, &format!("At bar {:.2}, {span}", sc.at + 1.0));
+                    f.text(p, LABEL, "STEMS");
+                    for (bit, n) in STEMS {
+                        f.chip(p, s, n, sc.stems & bit != 0, Mx::Op(Op::Stem(bit)));
+                    }
+                    f.line();
+                    f.stepper(
+                        p,
+                        s,
+                        "GAIN",
+                        &format!("{:+.0} dB", sc.gain_db),
+                        Mx::Op(Op::Gain(-1)),
+                        Mx::Op(Op::Gain(1)),
+                    );
+                    f.stepper(
+                        p,
+                        s,
+                        "SHIFT",
+                        &format!("{:+} st", sc.shift),
+                        Mx::Op(Op::Shift(-1)),
+                        Mx::Op(Op::Shift(1)),
+                    );
+                    f.stepper(
+                        p,
+                        s,
+                        "FADE IN",
+                        &format!("{:.0} bars", sc.fade_in.bars),
+                        Mx::Op(Op::FadeIn(-1)),
+                        Mx::Op(Op::FadeIn(1)),
+                    );
+                    f.stepper(
+                        p,
+                        s,
+                        "FADE OUT",
+                        &format!("{:.0} bars", sc.fade_out.bars),
+                        Mx::Op(Op::FadeOut(-1)),
+                        Mx::Op(Op::FadeOut(1)),
+                    );
+                    f.stepper(p, s, "LOOPS", &format!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
+                    f.line();
+                    f.chip(p, s, "MATCH TEMPO", sc.matched, Mx::Op(Op::Matched));
+                    f.chip(p, s, "KEY LOCK", sc.key_lock, Mx::Op(Op::KeyLock));
+                    f.chip(p, s, "REVERSE", sc.reverse, Mx::Op(Op::Reverse));
+                    f.line();
+                    f.text(p, LABEL, "EQ, EACH -6 dB");
+                    for (k, n) in ["LOW", "MID", "HIGH"].iter().enumerate() {
+                        f.chip(p, s, n, !sc.eq[k].is_empty(), Mx::Op(Op::Eq(k as u8)));
+                    }
+                    f.line();
+                    f.text(p, LABEL, "FILTER OVER EIGHT BARS");
+                    let k = if sc.filter.is_empty() {
+                        0
+                    } else if sc.filter[0].value < -0.1 {
+                        1
+                    } else {
+                        2
+                    };
+                    for (n, name) in ["NONE", "LOW PASS OPENS", "HIGH PASS CLOSES"].iter().enumerate() {
+                        f.chip(p, s, name, k == n, Mx::Op(Op::Filter(n as u8)));
+                    }
+                }
+                Clip::Effect(e) => {
+                    f.text(p, BODY, &format!("{} from bar {:.2}", e.effect.name(), e.at + 1.0));
+                    for (k, ef) in EFFECTS.iter().enumerate() {
+                        f.chip(p, s, ef.name(), *ef == e.effect, Mx::Op(Op::Effect(k as u8)));
+                    }
+                    f.line();
+                    f.stepper(p, s, "BARS", &format!("{:.2}", e.bars), Mx::Op(Op::Bars(-1)), Mx::Op(Op::Bars(1)));
+                    let most = e.amount.iter().map(|q| q.value).fold(0.0f32, f32::max);
+                    f.stepper(
+                        p,
+                        s,
+                        "AMOUNT",
+                        &format!("{:.0} %", most * 100.0),
+                        Mx::Op(Op::Amount(-1)),
+                        Mx::Op(Op::Amount(1)),
+                    );
+                    f.stepper(p, s, "BEATS", &format!("{}", e.beats), Mx::Op(Op::Beats(-1)), Mx::Op(Op::Beats(1)));
+                    f.stepper(
+                        p,
+                        s,
+                        "FEEDBACK",
+                        &format!("{:.0} %", e.feedback * 100.0),
+                        Mx::Op(Op::Feedback(-1)),
+                        Mx::Op(Op::Feedback(1)),
+                    );
+                    f.text(p, SOFT, &format!("Automation: {} points of the amount", e.amount.len()));
+                }
+                Clip::Sample(sm) => {
+                    f.text(p, BODY, &format!("A sample from bar {:.2}", sm.at + 1.0));
+                    f.stepper(
+                        p,
+                        s,
+                        "GAIN",
+                        &format!("{:+.0} dB", sm.gain_db),
+                        Mx::Op(Op::Gain(-1)),
+                        Mx::Op(Op::Gain(1)),
+                    );
+                    f.stepper(
+                        p,
+                        s,
+                        "PITCH",
+                        &format!("{:+.0} st", sm.pitch),
+                        Mx::Op(Op::Pitch(-1)),
+                        Mx::Op(Op::Pitch(1)),
+                    );
+                    f.stepper(
+                        p,
+                        s,
+                        "EVERY",
+                        &format!("{} beats", sm.every),
+                        Mx::Op(Op::Every(-1)),
+                        Mx::Op(Op::Every(1)),
+                    );
+                    f.stepper(p, s, "TIMES", &format!("{}", sm.times), Mx::Op(Op::Times(-1)), Mx::Op(Op::Times(1)));
+                }
+            }
+            f.line();
+            f.chip(p, s, "NUDGE -", false, Mx::Op(Op::Nudge(-4)));
+            f.chip(p, s, "NUDGE +", false, Mx::Op(Op::Nudge(4)));
+            f.chip(p, s, "SPLIT AT PLAY HEAD", false, Mx::Op(Op::Split));
+            f.chip(p, s, "REMOVE", false, Mx::Op(Op::Remove));
+            f.line();
+            for fl in self.mix.flags.iter().filter(|fl| fl.lane == Some(a.lane) && fl.clip == Some(a.clip)) {
+                f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
+                f.text(p, SOFT, &fl.fix);
+            }
+            f.y += 8.0;
+        }
+        let lane = self.mix.chosen_lane.min(m.lanes.len().saturating_sub(1));
+        if let Some(ln) = m.lanes.get(lane) {
+            f.text(p, HEAD, &format!("Lane: {}", ln.name));
+            f.chip(p, s, "MUTE", ln.mute, Mx::Mute(lane as u16));
+            f.stepper(
+                p,
+                s,
+                "GAIN",
+                &format!("{:+.0} dB", ln.gain_db),
+                Mx::LaneGain(lane as u16, -1),
+                Mx::LaneGain(lane as u16, 1),
+            );
+            f.line();
+            f.text(p, LABEL, "ADD AN EFFECT AT THE PLAY HEAD");
+            for (k, (_, n)) in MOVES.iter().enumerate() {
+                f.chip(p, s, n, false, Mx::AddMove(k as u8));
+            }
+            f.line();
+            f.text(p, LABEL, "ADD A SAMPLE FROM THE KIT");
+            for k in 0..4u8 {
+                f.chip(p, s, &format!("SOUND {}", k + 1), false, Mx::AddSample(k));
+            }
+            f.line();
+            f.chip(p, s, "ADD LANE", false, Mx::AddLane);
+            f.chip(p, s, "REMOVE LANE", false, Mx::RemoveLane);
+            f.line();
+            f.y += 8.0;
+        }
+        f.text(p, HEAD, "Mix");
+        f.stepper(p, s, "TEMPO", &format!("{:.0} BPM", m.bpm_at(0.0)), Mx::Tempo(-1), Mx::Tempo(1));
+        f.chip(p, s, &format!("{:.1} kHz", f64::from(m.rate) / 1000.0), false, Mx::Rate);
+        f.chip(p, s, "NEW SEED", false, Mx::NewSeed);
+        f.line();
+        f.chip(p, s, "MARKER AT PLAY HEAD", false, Mx::Marker);
+        f.line();
+        if !m.markers.is_empty() {
+            f.text(p, LABEL, "MARKERS, A TOUCH TAKES ONE AWAY");
+        }
+        for (k, mk) in m.markers.iter().enumerate() {
+            f.chip(p, s, &format!("{} X", mk.text), false, Mx::RemoveMarker(k as u16));
+        }
+        f.line();
+        f.text(p, LABEL, "MASTER EFFECTS AT THE PLAY HEAD");
+        for (k, (_, n)) in MOVES.iter().enumerate() {
+            f.chip(p, s, n, false, Mx::AddMaster(k as u8));
+        }
+        for (k, e) in m.master.iter().enumerate() {
+            f.chip(p, s, &format!("{} AT {:.0} X", e.effect.name(), e.at + 1.0), false, Mx::RemoveMaster(k as u16));
+        }
+        f.line();
+        f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
+        f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
+        f.chip(p, s, "DELETE MIX", false, Mx::Delete);
+        f.line();
+        if !self.mix.flags.is_empty() {
+            f.y += 8.0;
+            f.text(p, HEAD, "Warnings");
+            for fl in &self.mix.flags {
+                f.text(p, Style { colour: AMBER, ..BODY }, &fl.what);
+                f.text(p, SOFT, &fl.fix);
+            }
+        }
+        if !self.mix.reasons.is_empty() {
+            f.y += 8.0;
+            f.text(p, HEAD, "How it was built");
+            for w in &self.mix.reasons {
+                f.text(p, SOFT, w);
+            }
+        }
+        let most = (f.y + self.mix.side_scroll - r.y - r.h + 24.0).max(0.0);
+        self.mix.side_scroll = self.mix.side_scroll.min(most);
+    }
+
+    fn clip_menu(&mut self, p: &mut Painter, s: &mut State, a: At, at: (f32, f32), r: Rect) {
+        let Some(c) = self.mix.clip(a).cloned() else {
+            self.mix.menu = None;
+            return;
+        };
+        p.layer();
+        hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::CloseMenu)));
+        let mut items: Vec<(String, bool, Mx)> = Vec::new();
+        if let Clip::Song(sc) = &c {
+            for (bit, n) in STEMS {
+                items.push((n.into(), sc.stems & bit != 0, Mx::Op(Op::Stem(bit))));
+            }
+            items.push(("MATCH TEMPO".into(), sc.matched, Mx::Op(Op::Matched)));
+        }
+        items.push(("SPLIT AT PLAY HEAD".into(), false, Mx::Op(Op::Split)));
+        items.push(("NUDGE -".into(), false, Mx::Op(Op::Nudge(-4))));
+        items.push(("NUDGE +".into(), false, Mx::Op(Op::Nudge(4))));
+        items.push(("ALL OPTIONS".into(), false, Mx::Panel));
+        items.push(("REMOVE".into(), false, Mx::Op(Op::Remove)));
+        let w = 220.0f32.min(r.w - 16.0);
+        let h = items.len() as f32 * GOOD + 12.0;
+        let x0 = at.0.clamp(r.x + 8.0, r.x + r.w - w - 8.0);
+        let y0 = at.1.clamp(r.y + 8.0, (r.y + r.h - h - 8.0).max(r.y + 8.0));
+        p.glass(x0, y0, w, h, 10.0, theme::PANEL, theme::BORDER, 1.0);
+        hit(s, Rect::new(x0, y0, w, h), Target::Prepare(t(Mx::Sheet)));
+        for (k, (label, on, m)) in items.iter().enumerate() {
+            let b = Rect::new(x0 + 6.0, y0 + 6.0 + k as f32 * GOOD, w - 12.0, GOOD - 4.0);
+            if b.y + b.h > r.y + r.h {
+                break;
+            }
+            chip(p, s, b, label, *on, t(*m));
+        }
+    }
+
+    fn export_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let name = self.mix.mix().map(|m| m.name.clone()).unwrap_or_default();
+        let Some(sh) = &self.mix.sheet else { return };
+        p.layer();
+        hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::Sheet)));
+        let w = (r.w - 16.0).min(600.0);
+        let hh = (r.h - 16.0).min(640.0);
+        let b = Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - hh) * 0.5, w, hh);
+        p.glass(b.x, b.y, b.w, b.h, 14.0, theme::PANEL, theme::BORDER, 1.0);
+        let h = if w < 420.0 { GOOD - 4.0 } else { TOUCH + 4.0 };
+        p.text_in(b.x + 14.0, b.y + 26.0, b.w - 120.0, HEAD, &format!("Export {name}"));
+        let busy = sh.job.is_some();
+        if !busy {
+            chip(p, s, Rect::new(b.x + b.w - 92.0, b.y + 8.0, 84.0, GOOD - 8.0), "CLOSE", false, t(Mx::CloseSheet));
+        }
+        let o = sh.options.clone();
+        let said = sh.said.clone();
+        let made = !sh.made.is_empty();
+        let progress = sh.job.as_ref().map(|j| j.progress());
+        let scroll = sh.scroll;
+        // The result and the go button keep the foot; the choices scroll above them.
+        let foot_h = 2.0 * GOOD + 24.0;
+        let body = Rect::new(b.x, b.y + GOOD, b.w, b.h - GOOD - foot_h);
+        hit(s, body, Target::Prepare(t(Mx::Sheet)));
+        let mut f = Flow::new(body, scroll, h);
+        f.text(p, LABEL, "WHERE");
+        for (k, d) in folders().iter().enumerate() {
+            f.text(p, if *d == o.dir { Style { colour: ACCENT, ..SOFT } } else { SOFT }, &d.display().to_string());
+            f.chip(p, s, if *d == o.dir { "SAVING HERE" } else { "SAVE HERE" }, *d == o.dir, Mx::Folder(k as u8));
+            f.line();
+        }
+        f.text(p, LABEL, "FORMAT");
+        for (k, fm) in FORMATS.iter().enumerate() {
+            f.chip(p, s, fm.name(), *fm == o.format, Mx::Format(k as u8));
+        }
+        f.line();
+        f.text(p, LABEL, "SAMPLE RATE");
+        for (k, (n, v)) in
+            [("THE MIX'S", None), ("44.1 kHz", Some(44100)), ("48 kHz", Some(48000)), ("96 kHz", Some(96000))]
+                .iter()
+                .enumerate()
+        {
+            f.chip(p, s, n, o.rate == *v, Mx::SampleRate(k as u8));
+        }
+        f.line();
+        f.text(p, LABEL, "LOUDNESS");
+        for (k, (n, v)) in
+            [("SHARING -14 LUFS", Some(SHARE_LUFS)), ("CLUB -9 LUFS", Some(CLUB_LUFS)), ("AS MIXED", None)]
+                .iter()
+                .enumerate()
+        {
+            f.chip(p, s, n, o.lufs == *v, Mx::Loudness(k as u8));
+        }
+        f.chip(p, s, "LIMITER", o.limiter, Mx::Limiter);
+        f.chip(p, s, &format!("CEILING {:.1} dB", o.ceiling_db), false, Mx::Ceiling);
+        f.line();
+        f.text(p, LABEL, "WHAT");
+        let k = match o.part {
+            Part::Whole => 0,
+            Part::Lanes => 1,
+            Part::Range(..) => 2,
+        };
+        for (n, name) in ["ONE FILE", "ONE FILE PER LANE", "FROM THE PLAY HEAD"].iter().enumerate() {
+            f.chip(p, s, name, k == n, Mx::Whole(n as u8));
+        }
+        f.line();
+        f.chip(p, s, if o.pattern == "{name}" { "NAME: THE MIX'S" } else { "NAME: MIX AND DATE" }, false, Mx::Named);
+        for (k, n) in ["IF THERE: NUMBER IT", "REPLACE", "STOP"].iter().enumerate() {
+            f.chip(p, s, n, [Exists::Number, Exists::Replace, Exists::Stop][k] == o.exists, Mx::Exists(k as u8));
+        }
+        f.chip(p, s, "COVER PICTURE", o.cover, Mx::Cover);
+        f.chip(p, s, "CUE SHEET AND TRACK LIST", o.track_list, Mx::TrackList);
+        f.line();
+        let most = (f.y + scroll - body.y - body.h + 16.0).max(0.0);
+        if let Some(sh) = &mut self.mix.sheet {
+            sh.scroll = sh.scroll.min(most);
+        }
+        let fy = b.y + b.h - foot_h;
+        p.rect(b.x + 12.0, fy, b.w - 24.0, 1.0, 0.0, theme::SEPARATOR);
+        let _ = match (progress, &said) {
+            (Some(v), _) => {
+                p.text_in(b.x + 14.0, fy + 22.0, b.w - 28.0, BODY, &format!("Exporting: {:.0} %", v * 100.0));
+                p.rect(b.x + 14.0, fy + 30.0, b.w - 28.0, 4.0, 2.0, theme::RAISED);
+                p.rect(b.x + 14.0, fy + 30.0, (b.w - 28.0) * v, 4.0, 2.0, ACCENT);
+                0.0
+            }
+            (None, Some(Ok(w))) => p.text_in(b.x + 14.0, fy + 22.0, b.w - 28.0, Style { colour: ACCENT, ..BODY }, w),
+            (None, Some(Err(e))) => p.text_in(b.x + 14.0, fy + 22.0, b.w - 28.0, Style { colour: AMBER, ..BODY }, e),
+            _ => p.text_in(
+                b.x + 14.0,
+                fy + 22.0,
+                b.w - 28.0,
+                SOFT,
+                &format!("{} to {}", o.format.name(), o.dir.display()),
+            ),
+        };
+        let by = b.y + b.h - GOOD - 8.0;
+        let bw = ((b.w - 36.0) / 2.0).min(200.0);
+        if busy {
+            chip(p, s, Rect::new(b.x + 14.0, by, bw, GOOD), "CANCEL", false, t(Mx::Cancel));
+        } else {
+            chip(p, s, Rect::new(b.x + 14.0, by, bw, GOOD), "EXPORT", true, t(Mx::Go));
+            if made {
+                chip(p, s, Rect::new(b.x + 22.0 + bw, by, bw, GOOD), "SAVE A COPY ELSEWHERE", false, t(Mx::SaveCopy));
+            }
+        }
+        let _ = (TEXT, DIM);
+    }
+}

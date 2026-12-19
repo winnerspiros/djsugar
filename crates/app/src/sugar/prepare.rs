@@ -28,9 +28,14 @@ const LABEL: Style = Style::new(9.0, Weight::Bold, DIM);
 const BIG: Style = Style::new(18.0, Weight::Bold, TEXT);
 
 /// The sections the control at the top switches between; another is added by adding its name here.
-const SECTIONS: [&str; 2] = ["SONGS", "SETS"];
+const SECTIONS: [&str; 3] = ["SONGS", "SETS", "MIXES"];
 const SONGS: u8 = 0;
 const SETS: u8 = 1;
+/// Mashups and ready mixes: `mixes.rs`.
+const MIX: u8 = 2;
+
+mod mixes;
+pub use mixes::Mx;
 /// Wider than this, every pane has a column of its own.
 const WIDE: f32 = 1100.0;
 /// Narrower than this, one column with a sheet from the foot.
@@ -84,6 +89,8 @@ pub enum Prep {
     Exit(u16),
     Entry(u16),
     Shape(u8),
+    /// The mix section's own.
+    Mix(Mx),
 }
 
 /// A song's miniature: its sections and singing as shares of its length, worked out once per map.
@@ -134,6 +141,9 @@ pub struct Prepare {
     /// The library's mapped songs, offered to the set functions.
     pool: Vec<Pick>,
     pool_at: (usize, usize, usize),
+    /// Each pooled song's place in the pool, by its file: what the head counts and each row asks.
+    pooled: HashMap<String, usize>,
+    pool_tries: u8,
     /// The library rows the search lets through.
     rows: Vec<usize>,
     rows_at: (String, usize),
@@ -170,6 +180,7 @@ pub struct Prepare {
     changed: Option<Instant>,
     /// Where the open map's parts were drawn.
     parts: Vec<Rect>,
+    pub(crate) mix: mixes::Mixer,
 }
 
 /// The panes of the view at a size.
@@ -248,7 +259,10 @@ fn neighbours(k: MusicKey) -> String {
 impl Prepare {
     /// Whether something in the view is still settling, so frames are wanted.
     pub fn moving(&self) -> bool {
-        self.changed.is_some_and(|t| t.elapsed() < SETTLE) || self.moving.is_some() || self.carry.is_some()
+        self.changed.is_some_and(|t| t.elapsed() < SETTLE)
+            || self.moving.is_some()
+            || self.carry.is_some()
+            || self.mix.moving()
     }
 
     fn touched(&mut self) {
@@ -276,7 +290,6 @@ impl Prepare {
         let progress = map::progress();
         let at = (progress.0, progress.1, s.entries.len());
         if at != self.pool_at {
-            self.pool_at = at;
             self.pool = s
                 .entries
                 .iter()
@@ -287,6 +300,12 @@ impl Prepare {
                     Some(Pick { song, traits, seconds: m.duration, map: Some(m) })
                 })
                 .collect();
+            self.pooled = self.pool.iter().enumerate().map(|(k, x)| (x.song.path.clone(), k)).collect();
+            // A map counted done may land a moment later: look again next frame until the pool has them all.
+            // Bounded, as a map may be counted for a file the library no longer lists.
+            let short = self.pool.len() < progress.0.min(s.entries.len());
+            self.pool_tries = if short { self.pool_tries + 1 } else { 0 };
+            self.pool_at = if short && self.pool_tries < 30 { (usize::MAX, 0, 0) } else { at };
             self.minis.clear();
             self.rev += 1;
         }
@@ -408,6 +427,22 @@ impl Prepare {
 }
 
 impl State {
+    /// A finger held on Prepare, or a right click there: a clip's menu.
+    pub(crate) fn prepare_hold(&mut self, t: Prep, at: (f32, f32)) {
+        if let Prep::Mix(m) = t {
+            self.prepare.mix_hold(m, at);
+        }
+    }
+
+    /// Two fingers on the mix timeline (their gap), or a trackpad's pinch (`by`): the timeline zooms.
+    pub(crate) fn prepare_pinch(&mut self, x: f32, gap: Option<f32>, by: f32) -> bool {
+        if self.view != View::Prepare || self.prepare.section != MIX {
+            return false;
+        }
+        self.prepare.mix_pinch(x, gap, by);
+        true
+    }
+
     fn with_prepare<R>(&mut self, f: impl FnOnce(&mut Prepare, &mut State) -> R) -> R {
         let mut pr = std::mem::take(&mut self.prepare);
         let r = f(&mut pr, self);
@@ -432,7 +467,11 @@ impl State {
         if self.view != View::Prepare {
             return false;
         }
+        let ctrl = self.wheel_mods.ctrl;
         let pr = &mut self.prepare;
+        if pr.section == MIX {
+            return pr.mix_wheel(x, y, dy, ctrl);
+        }
         let Some(n) = pr.areas.iter().position(|a| a.hit(x, y)) else { return false };
         pr.scroll[n] = (pr.scroll[n] - dy).max(0.0);
         true
@@ -451,6 +490,7 @@ impl Prepare {
     fn press(&mut self, s: &mut State, t: Prep) {
         self.refresh(s);
         match t {
+            Prep::Mix(m) => self.mix_press(s, m),
             Prep::Section(n) => {
                 self.section = n;
                 self.sheet = false;
@@ -676,6 +716,7 @@ impl Prepare {
 
     fn drag(&mut self, t: Prep, x: f32, y: f32, delta: (f32, f32)) {
         match t {
+            Prep::Mix(m) => self.mix_drag(m, x, y, delta),
             Prep::Row(i) if self.carry.is_some() || (delta.0.abs() > delta.1.abs() * 2.0 && delta.0.abs() > 2.0) => {
                 self.carry = Some((i, (x, y)));
             }
@@ -696,6 +737,9 @@ impl Prepare {
     }
 
     fn release(&mut self, s: &mut State, _t: Prep, at: (f32, f32)) -> bool {
+        if self.mix_release() {
+            return true;
+        }
         if let Some((from, _)) = self.moving.take() {
             let to = (self.places.iter().enumerate()).filter(|&(k, r)| k != from && r.y + r.h * 0.5 < at.1).count();
             if to != from {
@@ -719,6 +763,24 @@ impl Prepare {
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         self.refresh(s);
+        if self.section == MIX {
+            let open = self.mix.open.is_some();
+            let m = match key {
+                Key::Char('z') if m.ctrl && m.shift => Mx::Redo,
+                Key::Char('z') if m.ctrl => Mx::Undo,
+                Key::Char('y') if m.ctrl => Mx::Redo,
+                Key::Char(' ') if open => Mx::Preview,
+                Key::Delete | Key::Backspace if open => Mx::Op(mixes::Op::Remove),
+                Key::Escape => Mx::Back,
+                Key::Tab if m.ctrl => {
+                    self.press(s, Prep::Section((self.section + 1) % SECTIONS.len() as u8));
+                    return true;
+                }
+                _ => return false,
+            };
+            self.mix_press(s, m);
+            return true;
+        }
         let in_sets = self.section == SETS;
         let count = if in_sets { self.set().map_or(0, |x| x.songs.len()) } else { self.rows.len() };
         let step = |at: usize, d: i32| (at as i32 + d).clamp(0, count.max(1) as i32 - 1) as usize;
@@ -833,6 +895,10 @@ impl Prepare {
         let sheet = self.sheet && (self.picked.is_some() || self.gap.is_some() || self.join.is_some());
         let panes = layout(r, self.section, sheet);
         self.head(p, s, panes.head);
+        if self.section == MIX {
+            let hh = panes.head.h;
+            return self.mix_paint(p, s, Rect::new(r.x, r.y + hh, r.w, r.h - hh));
+        }
         self.areas = [Rect::default(); 3];
         self.places.clear();
         self.parts.clear();
@@ -878,7 +944,8 @@ impl Prepare {
             theme::centred(p, b, Style { colour: if on { rgb(0x151329) } else { DIM }, ..LABEL }, name);
             hit(s, b, Target::Prepare(Prep::Section(n as u8)));
         }
-        let (done, wanted) = (self.pool_at.0, self.pool_at.1);
+        // The same source as each row's "not mapped yet": the songs in the pool.
+        let (done, wanted) = (self.pool.len(), map::progress().1.max(self.pool.len()));
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
         let wx = x + tw * SECTIONS.len() as f32 + 14.0;
         let room = r.x + r.w - wx - 12.0;
@@ -939,7 +1006,8 @@ impl Prepare {
             p.text_in(tx, b.y + b.h * 0.5 + 12.0, text_w, SOFT, &artist);
             let m = self.mini(&path);
             let mr = Rect::new(b.x + b.w - mini_w - 8.0, b.y + 8.0, mini_w, b.h - 16.0);
-            match (&m, map::get(std::path::Path::new(&path))) {
+            let full = self.pooled.get(&path).and_then(|&k| self.pool[k].map.clone());
+            match (&m, full) {
                 (Some(mini), Some(full)) => {
                     miniature(p, mini, mr);
                     if facts_w > 0.0 {
@@ -1631,6 +1699,171 @@ mod tests {
             }
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-sets"));
         }
+    }
+
+    /// A state with three made-up songs, mapped, and a ready mix built from a set of them, open in the editor.
+    fn mixing(w: f32, h: f32) -> (State, Painter) {
+        use crate::prepare::mix::tests::{Fake, beat, dir, made, pop};
+        use crate::prepare::mix::{Clip, Move, SampleClip, Sound, build};
+        let d = dir(&format!("view-{w}-{h}"));
+        let mut fake = Fake::default();
+        let picks = [
+            made(&d, "Northern Lights", &pop(), &mut fake),
+            made(&d, "Second Wind", &beat(), &mut fake),
+            made(&d, "Late Train", &pop(), &mut fake),
+        ];
+        let (mut s, mut p) = state(0, w, h);
+        for k in &picks {
+            let path = std::path::PathBuf::from(&k.song.path);
+            map::put(&path, (**k.map.as_ref().unwrap()).clone());
+            s.entries.push(library::file(path, &k.song.title, "Test", "Music"));
+        }
+        let mut sets = Sets::default();
+        let i = sets.new_set("Friday");
+        for k in &picks {
+            sets.add(i, k.song.clone(), None);
+        }
+        let (mix, reasons) = build::from_set(&sets.sets[i], &picks, build::SetOptions::default());
+        let x = &mut s.prepare.mix;
+        let m = x.mixes.add(mix);
+        let lane = x.mixes.add_lane(m, "Effects");
+        x.mixes.add_clip(m, lane, Clip::Effect(Move::FilterSweep.clip(12.0, 8.0)));
+        let sample = SampleClip { sound: Sound::Kit(0, 1), at: 30.0, gain_db: -6.0, pitch: 0.0, every: 4.0, times: 8 };
+        x.mixes.add_clip(m, lane, Clip::Sample(sample));
+        x.mixes.add_marker(m, 16.0, "Drop");
+        x.mixes.add_master(m, Move::EchoOut.clip(40.0, 4.0));
+        s.prepare.sets = sets;
+        let _ = reasons;
+        tap(&mut s, &mut p, Prep::Section(MIX), (w, h));
+        (s, p)
+    }
+
+    /// Pictures of the mix section: the list, the editor with a clip chosen and the export sheet; /tmp/prep/.
+    #[test]
+    #[ignore]
+    fn pictures_of_mixes() {
+        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
+        let phones = [("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6), ("small", 800.0, 600.0, 1.0)];
+        std::fs::create_dir_all("/tmp/prep").unwrap();
+        let only = std::env::var("PREP_SHAPE").ok();
+        for (name, w, h, scale) in shapes.into_iter().chain(phones) {
+            if only.as_deref().is_some_and(|o| o != name) {
+                continue;
+            }
+            let size = (w / scale, h / scale);
+            let (mut s, mut p) = mixing(size.0, size.1);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-mixes"));
+            tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-editor"));
+            tap(&mut s, &mut p, Prep::Mix(Mx::Clip(0, 0)), size);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-clip"));
+            if s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Panel))) && s.prepare.mix_panel() {
+                tap(&mut s, &mut p, Prep::Mix(Mx::Panel), size);
+            }
+            tap(&mut s, &mut p, Prep::Mix(Mx::Export), size);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-export"));
+        }
+    }
+
+    /// Every control of the mix section is at least 24 points each way, at every shape, list and editor.
+    #[test]
+    fn the_mix_section_is_big_enough_to_touch_at_every_shape() {
+        for (w, h) in SHAPES {
+            let (mut s, mut p) = mixing(w, h);
+            for step in [None, Some(Mx::Open(0)), Some(Mx::Clip(0, 0)), Some(Mx::Export)] {
+                if let Some(m) = step {
+                    tap(&mut s, &mut p, Prep::Mix(m), (w, h));
+                }
+                for hh in s.hits.iter() {
+                    if let Target::Prepare(Prep::Mix(m)) = hh.target
+                        && !matches!(
+                            m,
+                            Mx::Clip(..) | Mx::Lane(_) | Mx::Timeline | Mx::List | Mx::Sheet | Mx::CloseMenu
+                        )
+                    {
+                        assert!(hh.rect.w >= 23.9 && hh.rect.h >= 23.9, "{w}x{h} {step:?}: {m:?} is {:?}", hh.rect);
+                    }
+                }
+            }
+            assert!(s.prepare.mix.mixes.mixes.len() == 1);
+        }
+    }
+
+    /// A clip dragged a bar on is moved as one step to undo; Ctrl and the wheel zoom the timeline.
+    #[test]
+    fn a_clip_drags_and_the_timeline_zooms() {
+        let size = (1366.0, 768.0);
+        let (mut s, mut p) = mixing(size.0, size.1);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+        let before = s.prepare.mix.mixes.mixes[0].lanes[0].clips[0].at();
+        let (x, y) = spot(&s, Prep::Mix(Mx::Clip(0, 0)));
+        let zoom = s.prepare.mix.zoom_now();
+        s.pointer_down(3, x, y);
+        for k in 1..=8 {
+            s.pointer_move(3, x + zoom * 2.0 * k as f32 / 8.0, y);
+        }
+        s.pointer_up(3, y);
+        frame(&mut s, &mut p, size.0, size.1);
+        // A clip moved goes to the end of its lane's list.
+        let after = s.prepare.mix.mixes.mixes[0].lanes[0].clips.last().unwrap().at();
+        assert!((after - before - 2.0).abs() < 0.3, "moved from {before} to {after}");
+        tap(&mut s, &mut p, Prep::Mix(Mx::Undo), size);
+        assert!((s.prepare.mix.mixes.mixes[0].lanes[0].clips[0].at() - before).abs() < 1e-9, "undone");
+        let (x, y) = spot(&s, Prep::Mix(Mx::Timeline));
+        s.wheel_mods.ctrl = true;
+        s.wheel(x, y, 120.0);
+        assert!(s.prepare.mix.zoom_now() > zoom * 1.5, "Ctrl and the wheel zoom");
+    }
+
+    fn wait(s: &mut State, p: &mut Painter, size: (f32, f32), until: impl Fn(&State) -> bool) {
+        let t0 = std::time::Instant::now();
+        while !until(s) {
+            assert!(t0.elapsed().as_secs() < 60, "waited a minute");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            frame(s, p, size.0, size.1);
+        }
+    }
+
+    /// The export sheet writes the file where it was asked, says where and how big, cancels, and shows the
+    /// model's own sentence when it cannot write; a preview is rendered and handed to a deck.
+    #[test]
+    fn a_mix_exports_cancels_says_its_errors_and_previews() {
+        let size = (1366.0, 768.0);
+        let (mut s, mut p) = mixing(size.0, size.1);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+        s.prepare.mix.play_head = 60.0;
+        tap(&mut s, &mut p, Prep::Mix(Mx::Export), size);
+        let out = std::env::temp_dir().join(format!("djsugar-mixview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        s.prepare.mix.sheet_dir(out.clone());
+        tap(&mut s, &mut p, Prep::Mix(Mx::Format(0)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Whole(2)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
+        wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());
+        let said = s.prepare.mix.said().unwrap();
+        let made: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).collect();
+        assert!(said.as_ref().is_ok_and(|w| w.contains("Saved") && (w.contains("KB") || w.contains("MB"))), "{said:?}");
+        assert!(made.iter().any(|f| f.extension().is_some_and(|e| e == "wav")), "{made:?}");
+        // Cancelled at once, nothing is left behind.
+        tap(&mut s, &mut p, Prep::Mix(Mx::Whole(0)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Exists(1)), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Cancel), size);
+        wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());
+        assert_eq!(s.prepare.mix.said(), Some(Err("cancelled".into())));
+        // A folder that is a file: the model's sentence, shown as it is.
+        let file = out.join("a file");
+        std::fs::write(&file, b"x").unwrap();
+        s.prepare.mix.sheet_dir(file.join("inside"));
+        tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
+        wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());
+        let e = s.prepare.mix.said().unwrap().unwrap_err();
+        assert!(e.starts_with("cannot make the folder"), "{e}");
+        tap(&mut s, &mut p, Prep::Mix(Mx::CloseSheet), size);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Preview), size);
+        wait(&mut s, &mut p, size, |s| !s.prepare.mix.previewing());
+        assert!(s.decks.iter().any(|d| d.loading || d.loaded.is_some()), "the preview went to a deck");
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     fn shut(s: &mut State, p: &mut Painter, size: (f32, f32)) {

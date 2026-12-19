@@ -233,8 +233,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else if whole {
         // Given the whole screen on its side, the player keeps nothing above it.
         0.0
-    } else if s.view == View::Lib {
-        // The player keeps the modes alone above it; its own pages search and play.
+    } else if matches!(s.view, View::Lib | View::Prepare) {
+        // The player and Prepare keep the modes alone above them: the decks' tools are not theirs.
         TOOLBAR
     } else if w < 720.0 || (tall && w < 1100.0) {
         TOOLBAR * 3.0
@@ -1113,7 +1113,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
     }
     x += tw * views.len() as f32 + 8.0;
     s.search_in_bar = false;
-    if s.view == View::Lib {
+    if matches!(s.view, View::Lib | View::Prepare) {
         return;
     }
     let r = if two {
