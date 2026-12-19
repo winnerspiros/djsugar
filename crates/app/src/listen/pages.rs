@@ -5,7 +5,7 @@ use sugar_ui::{Painter, Style, Weight};
 
 use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
 use super::glass::{self, BLACK, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
-use super::motion::{BOUNCE, SNAP, arriving, key};
+use super::motion::{BOUNCE, SNAP, key};
 use super::{
     INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH, cover, press, round,
     touch,
@@ -473,7 +473,8 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
                 let (title, by) =
                     (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
                 let t = Target::ListenPick(i);
-                let line = Rect { x: line.x + arriving(y, ROW, (r.y + HEAD - 20.0, low)), ..line };
+                let what = super::what_of(mine.len(), &s.listen.words);
+                let line = Rect { x: line.x + super::arriving(s, 3, what, n), ..line };
                 let c = row(p, s, line, (&title, &by, ""), key(K_ROW, 500 + n as u32), t);
                 cover(p, s, i, c, 11.0);
                 if reach(y) {
@@ -664,6 +665,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     // Pulled down past its top, the rows follow the finger and the gap shows the mark.
     let pulled = (-s.listen.scroll[SCROLL_LIBRARY].at).max(0.0);
     let first = (s.scroll / ROW).floor().max(0.0) as usize;
+    let what = super::what_of(s.shown.len(), &format!("{:?}", s.shelf));
     let clock = s.listen.springs.clock;
     s.genres_ready();
     for n in first..s.shown.len() {
@@ -675,7 +677,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         let swipe = s.listen.row_swipe.filter(|w| w.what == Target::ListenSong(i) && w.across == Some(true));
         let dx = swipe.map_or(0.0, |w| w.dx);
         super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
-        let r = Rect { x: r.x + dx + arriving(y, ROW, (top, list.y + list.h)), ..r };
+        let r = Rect { x: r.x + dx + super::arriving(s, 2, what, n), ..r };
         let lit = playing == Some(i);
         if lit {
             glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
@@ -859,14 +861,8 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
                 continue;
             }
             let b = Rect::new(r.x + pad - 8.0, y, r.w - pad * 2.0 + 16.0, ROW - 4.0);
-            let c = row(
-                p,
-                s,
-                Rect { x: b.x + arriving(y, ROW, (area.y, bottom)), ..b },
-                (&title, &by, ""),
-                key(K_ROW, 900 + n),
-                t,
-            );
+            let come = super::arriving(s, 4, 0, n as usize);
+            let c = row(p, s, Rect { x: b.x + come, ..b }, (&title, &by, ""), key(K_ROW, 900 + n), t);
             // A service's lists all wear its colour; the others each their own name's.
             let of = if matches!(t, Target::ListenAccount(..)) { head } else { title.as_str() };
             glass::icon(p, c, glass::named(of), m);

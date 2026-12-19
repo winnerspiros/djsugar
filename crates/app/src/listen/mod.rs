@@ -208,6 +208,8 @@ pub struct Player {
     /// The tab of the bar of pages last pressed while it was shown, and when: a second press soon after is
     /// the quicker one that also looks again.
     tab_tap: Option<(u8, Instant)>,
+    /// Rows sliding into line as they first come into sight, for every list.
+    pub arrivals: motion::Arrivals,
 }
 
 impl Default for Player {
@@ -274,6 +276,7 @@ impl Default for Player {
             pinch: None,
             film_spot: None,
             tab_tap: None,
+            arrivals: motion::Arrivals::default(),
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
@@ -414,6 +417,8 @@ pub fn plain_title(title: &str) -> String {
         }
         plain.push_str(word);
     }
+    // Greek in capitals turned small ends its words in the final sigma, as it is written.
+    crate::lyrics::final_sigmas(&mut plain);
     plain
 }
 
@@ -436,6 +441,7 @@ impl Player {
             || self.online.waiting()
             || self.swipe != 0.0
             || self.typed.is_some()
+            || self.arrivals.moving()
     }
 
     /// Whether what moves follows a finger or a fling, which wants every frame the screen has.
@@ -1272,6 +1278,25 @@ pub fn shown(s: &State) -> bool {
     s.view == View::Lib && !s.mini
 }
 
+/// How far right row `n` of the list `list`, holding `what`, stands: out of line only while it first slides into
+/// sight, then in line wherever it lies. One function for every list of rows in the player.
+pub(crate) fn arriving(s: &mut State, list: u32, what: u64, n: usize) -> f32 {
+    let (frame, dt) = (s.listen.springs.frame(), s.listen.springs.dt);
+    let x = s.listen.arrivals.offset(list, what, n, frame, dt);
+    if x > 0.0 {
+        s.listen.smooth = true;
+    }
+    x
+}
+
+/// A cheap mark of what a list holds: its length and its first item, so new content slides in afresh.
+pub(crate) fn what_of(len: usize, first: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (len, first).hash(&mut h);
+    h.finish()
+}
+
 /// How soon a second press of the tab shown counts as pressed twice.
 const TWICE: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -1452,7 +1477,8 @@ mod tests {
             seconds: 150 + n as u32,
             art: String::new(),
         };
-        for (shape, w, h, scale) in [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.0)] {
+        let shapes = [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.0), ("laptop", 1440.0, 900.0, 1.0)];
+        for (shape, w, h, scale) in shapes {
             for page in ["liked", "lists", "lists-pulled", "search", "home", "history"] {
                 let mut s = player();
                 let mut p =
@@ -1484,12 +1510,14 @@ mod tests {
                     }
                     _ => SCROLL_HOME,
                 };
-                for f in 0..4 {
+                // A second of frames, as the screen draws them, for every spring to settle.
+                for f in 0..70 {
                     s.listen.scroll[n].at = match page {
                         "lists-pulled" => -PULL_TO_REFRESH * 0.5,
-                        _ if f < 2 => 0.0,
+                        _ if f < 30 => 0.0,
                         _ => 420.0,
                     };
+                    std::thread::sleep(std::time::Duration::from_millis(16));
                     s.tick();
                     p.begin(scale);
                     crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
@@ -1507,6 +1535,12 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_greek_title_in_capitals_turned_small_ends_its_words_in_the_final_sigma() {
+        assert_eq!(plain_title("ΕΡΩΤΑΣ ΚΑΙ ΣΙΩΠΗ (Official Video)"), "ερωτας και σιωπη");
+        assert_eq!(plain_title("Artist - ΤΟΥΣ ΦΙΛΟΥΣ"), "τους φιλους");
     }
 
     #[test]
