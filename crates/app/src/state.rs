@@ -1588,6 +1588,8 @@ pub struct State {
     pub chip_menu: Option<u8>,
     /// The playlist being renamed, and the name so far.
     pub naming: Option<Shelf>,
+    /// The mix in Prepare whose name the name window is typing, when it is one.
+    pub naming_mix: Option<usize>,
     /// The player's Lists page has one of them open.
     pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
@@ -2065,6 +2067,7 @@ impl State {
             min_stars: 1,
             chip_menu: None,
             naming: None,
+            naming_mix: None,
             listen_list: false,
             tag_menu: None,
             name_buf: String::new(),
@@ -4236,7 +4239,12 @@ impl State {
         let Some(what) = self.naming.take() else { return };
         let name = std::mem::take(&mut self.name_buf);
         let name = name.trim();
+        let mix = self.naming_mix.take();
         if !keep || name.is_empty() {
+            return;
+        }
+        if let Some(i) = mix {
+            self.prepare.mix.rename(i, name);
             return;
         }
         match what {

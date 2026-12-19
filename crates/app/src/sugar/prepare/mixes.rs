@@ -60,6 +60,8 @@ pub enum Mx {
     Undo,
     Redo,
     Duplicate,
+    /// The open mix's name, typed in the name window.
+    Rename,
     Delete,
     Relink,
     NewSeed,
@@ -431,6 +433,14 @@ impl Mixer {
     }
 
     /// An edit was made: the list's facts and the model's flags are worked out again, and the mixes kept.
+    /// Keeps a mix's new name as one undoable step, and saves it.
+    pub fn rename(&mut self, i: usize, name: &str) {
+        if i < self.mixes.mixes.len() && self.mixes.mixes[i].name != name {
+            self.mixes.rename(i, name);
+            self.edited();
+        }
+    }
+
     fn edited(&mut self) {
         self.rev += 1;
         if !cfg!(test) {
@@ -681,6 +691,13 @@ impl Prepare {
             Mx::Redo => {
                 if x.mixes.redo() {
                     x.edited();
+                }
+            }
+            Mx::Rename => {
+                if let Some(m) = open.and_then(|i| x.mixes.mixes.get(i)) {
+                    s.name_buf = m.name.clone();
+                    s.naming = Some(crate::state::Shelf::Recordings);
+                    s.naming_mix = open;
                 }
             }
             Mx::Duplicate => {
@@ -1847,6 +1864,7 @@ impl Prepare {
             f.chip(p, s, &format!("{} AT {:.0} X", e.effect.name(), e.at + 1.0), false, Mx::RemoveMaster(k as u16));
         }
         f.line();
+        f.chip(p, s, "RENAME", false, Mx::Rename);
         f.chip(p, s, "DUPLICATE", false, Mx::Duplicate);
         f.chip(p, s, "FIND MOVED SONGS", false, Mx::Relink);
         f.chip(p, s, "DELETE MIX", false, Mx::Delete);
@@ -2032,6 +2050,32 @@ mod tests {
     fn frame(s: &mut State, p: &mut Painter) {
         p.begin(1.0);
         crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn a_mix_is_renamed_in_the_name_window() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("old", 120.0));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Rename);
+        st.prepare = prep;
+        assert_eq!(st.name_buf, "old", "the window opens with the present name");
+        st.name_buf.clear();
+        st.type_text("new");
+        st.key(Key::Enter, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "new");
+        assert!(st.naming.is_none() && st.naming_mix.is_none());
+        assert!(st.prepare.mix.mixes.undo());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "undo brings the old name back");
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::Rename);
+        st.prepare = prep;
+        st.type_text("zzz");
+        st.key(Key::Escape, Mods::default());
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "old", "Escape changes nothing");
+        assert!(st.naming.is_none() && st.naming_mix.is_none());
     }
 
     #[test]
