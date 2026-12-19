@@ -1625,29 +1625,37 @@ mod tests {
         assert!(kept.len() > 20, "{name}: only {} parts painted alike in every frame", kept.len());
         let mut rows = 0;
         for (step, pair) in frames.windows(2).enumerate() {
-            let mut moved = std::collections::BTreeSet::new();
-            // A row coming into sight or leaving changes which parts share a key: such keys sit out that step.
-            let alike = pair[1].keys().filter(|key| {
-                let (was, now) = (&pair[0].get(*key), &pair[1][*key]);
-                was.is_some_and(|was| {
-                    was.len() == now.len() && was.iter().zip(now).all(|(a, b)| (b - a - (now[0] - was[0])).abs() < 0.05)
-                })
-            });
-            for key in alike {
-                for (a, b) in pair[0][key].iter().zip(&pair[1][key]) {
-                    let d = b - a;
-                    // A glass lens settling drifts by hundredths, too little to see: a row steps whole pixels.
-                    if d.abs() > 0.05 {
-                        assert!((d - d.round()).abs() < 1e-2, "{name} step {step}: {key} moved {d} device pixels");
-                        moved.insert((d.round() as i32, (*key).clone()));
+            // The step is how far the parts that stand alone under their key moved, most of them agreeing.
+            let mut votes = std::collections::BTreeMap::new();
+            for (key, was) in &pair[0] {
+                if let (&[a], Some(&[b])) = (was.as_slice(), pair[1].get(key).map(Vec::as_slice)) {
+                    if (b - a).abs() > 0.05 {
+                        *votes.entry((b - a).round() as i32).or_insert(0usize) += 1;
                     }
                 }
             }
-            let by: std::collections::BTreeSet<i32> = moved.iter().map(|m| m.0).collect();
-            assert!(by.len() <= 1, "{name} at {scale} step {step}: parts moved by {by:?} pixels apart: {moved:?}");
-            rows = rows.max(moved.len());
+            let Some((&by, _)) = votes.iter().max_by_key(|v| *v.1) else { continue };
+            let mut moved = 0;
+            for (key, was) in &pair[0] {
+                let Some(now) = pair[1].get(key) else { continue };
+                let off = |y: f32| now.iter().map(|n| (n - y).abs()).fold(f32::INFINITY, f32::min);
+                for &y in was {
+                    // A part still where it was is no row, and one with nothing near its new place went out of sight.
+                    let d = off(y + by as f32);
+                    if d < 0.02 {
+                        moved += 1;
+                    } else if off(y) > 0.05 {
+                        assert!(
+                            d > 2.5,
+                            "{name} at {scale} step {step}: {key} at {y} is {d} pixels off a step of {by}"
+                        );
+                    }
+                }
+            }
+            rows = rows.max(moved);
         }
         assert!(k > 3, "{name}: the list was painted at {k} places");
+        assert!(rows > 10, "{name} at {scale}: no rows moved, at most {rows} parts at a step");
         rows
     }
 
@@ -1699,6 +1707,8 @@ mod tests {
                     k < 60
                 });
                 let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Dj;
+                s.browser = Some(0);
                 songs(&mut s, 200);
                 moves_as_one("DJ library", &mut s, scale, w, h, &mut |s, k| {
                     s.scroll = 300.0 + k as f32 * third;
@@ -1713,7 +1723,8 @@ mod tests {
                         s.listen.scroll[SCROLL_LIBRARY].max = 9000.0;
                         s.listen.scroll[SCROLL_LIBRARY].at = 600.0;
                         s.scroll = 600.0;
-                        s.listen.scroll[SCROLL_LIBRARY].drag(-40.0);
+                        s.listen.scroll[SCROLL_LIBRARY].drag(-0.5);
+                        s.listen.scroll[SCROLL_LIBRARY].drag(-0.5);
                         s.listen.scroll[SCROLL_LIBRARY].release();
                     } else {
                         s.listen.scroll[SCROLL_LIBRARY].step(1.0 / 120.0);
@@ -1812,7 +1823,8 @@ mod tests {
                         if k == 0 {
                             s.listen.scroll[n].max = s.listen.scroll[n].max.max(9000.0);
                             s.listen.scroll[n].at = 600.0;
-                            s.listen.scroll[n].drag(-40.0);
+                            s.listen.scroll[n].drag(-0.5);
+                            s.listen.scroll[n].drag(-0.5);
                             s.listen.scroll[n].release();
                         } else {
                             s.listen.scroll[n].step(1.0 / 120.0);
@@ -1825,7 +1837,7 @@ mod tests {
                     moves_as_one(&format!("{name} springing back"), &mut s, scale, w, h, &mut |s, k| {
                         if k == 0 {
                             s.listen.scroll[n].at = 0.0;
-                            s.listen.scroll[n].drag(-60.0);
+                            s.listen.scroll[n].drag(60.0);
                             s.listen.scroll[n].release();
                         } else {
                             s.listen.scroll[n].step(1.0 / 120.0);
