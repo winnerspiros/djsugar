@@ -78,6 +78,11 @@ symphonia-format-riff.opt-level = "s"
 symphonia-format-caf.opt-level = "s"
 symphonia-metadata.opt-level = "s"
 ureq.opt-level = "s"
+# Read once on import or when a controller is plugged in: other apps' libraries and the controller mapping files.
+sugar-interop.opt-level = "s"
+rusqlite.opt-level = "s"
+libsqlite3-sys.opt-level = "s"
+roxmltree.opt-level = "s"
 
 # librespot-core 0.8.0 with changes marked "DJ Sugar": TLS in pure Rust, Android reports as Linux, audio key refusals
 # keep their code, an account without Premium no longer ends the app, and the build reads no git or clock.
