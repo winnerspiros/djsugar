@@ -60,6 +60,9 @@ pub struct Fonts {
     cache: HashMap<u64, Option<Slot>, BuildHasherDefault<IdHasher>>,
     /// Each letter's glyph, whether the spare font's, and its advance, by weight: looked up in the font once.
     found: std::cell::RefCell<HashMap<u64, Found, BuildHasherDefault<IdHasher>>>,
+    /// The same for ASCII, looked up when the fonts are made: most words on screen are these, and an index is
+    /// cheaper than a map. No spare font is ever taken for ASCII, so this never goes stale.
+    ascii: Box<[[Found; 128]; 3]>,
     raster: Raster,
     pub(crate) pixels: Vec<u8>,
     shelf: (u16, u16, u16),
@@ -131,7 +134,7 @@ impl Fonts {
         let faces =
             WEIGHTS.map(|w| ScalerFont::unhinted(font.instance_builder().variations([("wght", w)]).build(), None));
         let scale_unit = f32::from(font.units_per_em()).recip();
-        Self {
+        let mut fonts = Self {
             faces,
             scale_unit,
             spares: Vec::new(),
@@ -139,11 +142,18 @@ impl Fonts {
             missing: Default::default(),
             cache: HashMap::default(),
             found: std::cell::RefCell::default(),
+            ascii: Box::new([[None; 128]; 3]),
             raster: Raster::new(),
             pixels: vec![0; ATLAS * ATLAS],
             shelf: (1, 1, 0),
             dirty: None,
+        };
+        for (w, weight) in [Weight::Regular, Weight::Semibold, Weight::Bold].into_iter().enumerate() {
+            for c in 0..128u8 {
+                fonts.ascii[w][usize::from(c)] = fonts.look_up(char::from(c), weight);
+            }
         }
+        fonts
     }
 
     /// Letters the font has none of are drawn from fonts `find` gives, each looked for when its first letter is met.
@@ -155,6 +165,9 @@ impl Fonts {
 
     /// The glyph for `c`, whether it is the spare font's, and how far it moves the pen at one unit of size.
     fn find(&self, c: char, weight: Weight) -> Found {
+        if c.is_ascii() {
+            return self.ascii[weight as usize][c as usize];
+        }
         let key = u64::from(u32::from(c)) | (weight as u64) << 32;
         if let Some(&known) = self.found.borrow().get(&key) {
             return known;
@@ -192,7 +205,7 @@ impl Fonts {
         }
         let mut took = false;
         for c in text.chars() {
-            if c.is_whitespace() || self.missing.contains(&c) || self.has(c) {
+            if c.is_ascii() || c.is_whitespace() || self.known(c) || self.missing.contains(&c) || self.has(c) {
                 continue;
             }
             let font = find(c).and_then(|data| Font::new(data, 0)).filter(|f| f.charmap().map_unicode(c).is_some());
@@ -211,6 +224,12 @@ impl Fonts {
             // Letters that were boxes may be in the font taken.
             self.found.get_mut().clear();
         }
+    }
+
+    /// Whether `c` was already found in a font held, which a map lookup tells without asking each font's charmap.
+    fn known(&self, c: char) -> bool {
+        let key = u64::from(u32::from(c)) | (Weight::Regular as u64) << 32;
+        matches!(self.found.borrow().get(&key), Some(Some((g, ..))) if *g != GlyphId::NOTDEF)
     }
 
     /// Whether a font held has `c`.
@@ -561,5 +580,35 @@ mod tests {
     fn bold_is_wider() {
         let f = Fonts::new(FONT);
         assert!(f.width("Sugar", 16.0, Weight::Bold) > f.width("Sugar", 16.0, Weight::Regular));
+    }
+
+    /// How long laying out a line takes once its glyphs are in the atlas, as the painter does each frame.
+    #[test]
+    #[ignore]
+    fn how_long_a_line_takes_to_lay_out() {
+        fn spare(_: char) -> Option<&'static [u8]> {
+            None
+        }
+        let mut f = Fonts::new(FONT).with_spare(spare);
+        let lines = [
+            ("ascii", "Midnight Drive (Extended Club Mix) - The Sugar Band"),
+            ("accents", "D\u{e9}j\u{e0} vu \u{e0} Montr\u{e9}al - Bj\u{f6}rk \u{c5}ngstr\u{f6}m Kr\u{e4}ftig"),
+            (
+                "cyrillic",
+                "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440} \u{43d}\u{43e}\u{447}\u{44c}",
+            ),
+        ];
+        for (name, line) in lines {
+            let mut n = 0usize;
+            f.layout(line, 0.0, 20.0, 16.0, Weight::Regular, 300.0, |_| ());
+            let rounds = 20_000;
+            let t = std::time::Instant::now();
+            for _ in 0..rounds {
+                f.layout(line, 0.0, 20.0, 16.0, Weight::Regular, 300.0, |_| n += 1);
+                f.layout(line, 0.0, 20.0, 16.0, Weight::Semibold, f32::INFINITY, |_| n += 1);
+            }
+            let per = t.elapsed().as_nanos() as f64 / (2.0 * f64::from(rounds) * line.chars().count() as f64);
+            println!("{name}: {per:.1} ns per letter ({n} glyphs)");
+        }
     }
 }
