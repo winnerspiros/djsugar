@@ -249,8 +249,6 @@ fn byte(s: Option<&str>, default: u8) -> u8 {
     s.and_then(parse_int).map(|v| (v & 0xFF) as u8).unwrap_or(default)
 }
 
-/// Parses XML, allowing a DTD: some mappings (the Behringer CMD MM-1) name
-/// their MIDI numbers with entities declared in one.
 /// How much of a mapping file [`Mapping::read_name`] reads first.
 const HEAD: usize = 8 << 10;
 
@@ -262,6 +260,8 @@ fn name_in_head(head: &str) -> Option<String> {
     text(doc.root_element(), "name").map(str::to_string)
 }
 
+/// Parses XML, allowing a DTD: some mappings (the Behringer CMD MM-1) name
+/// their MIDI numbers with entities declared in one.
 fn parse_xml(xml: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     roxmltree::Document::parse_with_options(xml, options)
