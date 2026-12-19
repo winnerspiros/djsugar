@@ -167,7 +167,7 @@ impl Film {
         });
         let sizes = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 32,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -259,6 +259,7 @@ impl Film {
             }
             let size = [f.width as f32, f.height as f32, kind(f), f.colours.peak_nits()];
             queue.write_buffer(&self.sizes, layer as u64 * 16, bytemuck::cast_slice(&size));
+            queue.write_buffer(&self.sizes, (2 + layer as u64) * 16, bytemuck::cast_slice(&f.bars));
         }
         grown
     }

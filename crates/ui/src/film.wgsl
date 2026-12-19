@@ -7,7 +7,8 @@
 @group(0) @binding(3) var linear_sampler: sampler;
 // Each layer's picture size in texels, in z what kind of picture it is (`kind` in film.rs; 0: 8-bit SDR), and
 // in w the stream's peak in nits (`peak_nits` in hdr.rs).
-@group(0) @binding(4) var<uniform> sizes: array<vec4<f32>, 2>;
+// Then each layer's see-through black bars: top, foot, left, right as fractions of the picture.
+@group(0) @binding(4) var<uniform> sizes: array<vec4<f32>, 4>;
 // 10-bit pictures' planes: each 16-bit word as the two bytes of a texel.
 @group(0) @binding(5) var luma16: texture_2d_array<f32>;
 @group(0) @binding(6) var chroma16: texture_2d_array<f32>;
@@ -37,14 +38,29 @@ fn convert(i: Out) -> @location(0) vec4<f32> {
     let size = sizes[i.layer].xy;
     let t = vec2<i32>(min(floor(i.pos.xy), size - 1.0));
     let kind = u32(sizes[i.layer].z);
+    let a = seen(i);
     if kind != 0u {
-        return vec4(hdr(i, t, kind), 1.0);
+        return vec4(hdr(i, t, kind), a);
     }
     let y = (textureLoad(luma, t, i.layer, 0).r - 0.0627) * 1.164;
     let uv = textureLoad(chroma, t / 2, i.layer, 0).rg - 0.5;
     let rgb = vec3(y + 1.793 * uv.y, y - 0.213 * uv.x - 0.533 * uv.y, y + 2.112 * uv.x);
     let s = clamp(rgb, vec3(0.0), vec3(1.0));
-    return vec4(select(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, s <= vec3(0.04045)), 1.0);
+    return vec4(select(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, s <= vec3(0.04045)), a);
+}
+
+// The rectangle inside the black bars, in texels: least corner, then greatest.
+fn inside(layer: u32) -> vec4<f32> {
+    let size = sizes[layer].xy;
+    let b = sizes[layer + 2u];
+    return vec4(vec2(b.z, b.x) * size, size - vec2(b.w, b.y) * size);
+}
+
+// How much of a texel lies inside the bars: 0 in a bar, 1 in the picture, a pixel soft between.
+fn seen(i: Out) -> f32 {
+    let r = inside(i.layer);
+    let k = clamp(i.pos.xy - r.xy + 0.5, vec2(0.0), vec2(1.0)) * clamp(r.zw - i.pos.xy + 0.5, vec2(0.0), vec2(1.0));
+    return k.x * k.y;
 }
 
 // A 16-bit word from the two bytes of a texel, 0 to 65535, exact.
@@ -128,7 +144,8 @@ fn hdr(i: Out, t: vec2<i32>, kind: u32) -> vec3<f32> {
 }
 
 fn one(i: Out, p: vec2<f32>) -> vec3<f32> {
-    let uv = clamp(p, vec2(0.5), sizes[i.layer].xy - 0.5) / vec2<f32>(textureDimensions(rgb));
+    let r = inside(i.layer);
+    let uv = clamp(p, r.xy + 0.5, max(r.zw - 0.5, r.xy + 0.5)) / vec2<f32>(textureDimensions(rgb));
     return textureSampleLevel(rgb, linear_sampler, uv, i.layer, 0.0).rgb;
 }
 

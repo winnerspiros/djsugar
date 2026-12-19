@@ -73,6 +73,12 @@ fn frame(i: Out, t: texture_2d_array<f32>, at: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(t, linear_sampler, uv, i.layer, 0.0).rgb;
 }
 
+// The colours with their alpha, which film.wgsl makes 0 in a video's black bars.
+fn seen_at(i: Out, at: vec2<f32>) -> vec4<f32> {
+    let uv = (i.origin + at) / vec2<f32>(textureDimensions(colours));
+    return textureSampleLevel(colours, linear_sampler, uv, i.layer, 0.0);
+}
+
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.layer >= 0 {
@@ -109,16 +115,18 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
             return vec4(c * i.light * edge, 1.0) * k * i.shape.y;
         }
         let step = i.size / (i.half * 2.0) * 0.25;
-        let c = (frame(i, colours, at - step) + frame(i, colours, at + step)) * 0.5;
+        // Alpha is 0 in the video's black bars, so what lies behind shows there.
+        let s = (seen_at(i, at - step) + seen_at(i, at + step)) * 0.5;
+        let c = s.rgb;
         if i.shape.x < 0.0 {
             // Feathered: it fades out over its last pixels into the ground beneath, with no line between.
             let near = i.half - abs(p);
             let k = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
-            return vec4(c * i.light, 1.0) * k * i.shape.y;
+            return vec4(c * i.light, 1.0) * s.a * k * i.shape.y;
         }
         let q = abs(p) - i.half + i.shape.x;
         let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
-        return vec4(c * i.light, 1.0) * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;
+        return vec4(c * i.light, 1.0) * s.a * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;
     }
     let at = i.corner * i.size;
     let texels = i.size / (i.half * 2.0);

@@ -155,6 +155,8 @@ pub struct VideoFrame {
     pub low: bool,
     /// Not yet on the GPU.
     pub fresh: bool,
+    /// The black bars drawn see-through: top, foot, left and right as fractions of the picture.
+    pub bars: [f32; 4],
 }
 
 #[derive(Debug)]
