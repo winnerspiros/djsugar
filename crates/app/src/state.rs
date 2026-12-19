@@ -111,6 +111,8 @@ const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Play(usize),
+    /// Something in Prepare.
+    Prepare(crate::sugar::prepare::Prep),
     Cue(usize),
     KeyLock(usize),
     Rate(usize),
@@ -562,10 +564,11 @@ pub enum View {
     Wave,
     Fx,
     Stream,
+    Prepare,
 }
 
 impl View {
-    const ALL: [Self; 6] = [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream];
+    const ALL: [Self; 7] = [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream, Self::Prepare];
 
     fn name(self) -> &'static str {
         match self {
@@ -575,6 +578,7 @@ impl View {
             Self::Wave => "wave",
             Self::Fx => "fx",
             Self::Stream => "stream",
+            Self::Prepare => "prepare",
         }
     }
 
@@ -1647,6 +1651,8 @@ pub struct State {
     pub played: crate::related::Pairs,
     /// Automix's list: each track's key, then its title and artist.
     pub queue: Vec<(String, Vec<String>)>,
+    /// The Prepare view's own state.
+    pub prepare: crate::sugar::prepare::Prepare,
     /// The keys of Automix's list in the order they were put on it, for As listed to go back to.
     queue_listed: Vec<String>,
     /// Tracks got from the streaming services: the file, then its title, artist and service.
@@ -1968,6 +1974,7 @@ impl State {
             links: crate::store::load_links(),
             played: crate::store::load_played(),
             queue: crate::store::load_queue(),
+            prepare: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             streamed: crate::store::load_streamed(),
             found: 0,
@@ -2175,6 +2182,7 @@ impl State {
             || crate::models::getting().is_some()
             || self.settling()
             || (self.view == View::Lib && self.listen.moving())
+            || (self.view == View::Prepare && self.prepare.moving())
     }
 
     /// Whether something let go of is still on its way back: a pulled list, lyrics moved by hand.
@@ -4134,6 +4142,9 @@ impl State {
         // In a text field the space bar types a space, whatever else it does.
         if key == Key::Space && self.typing() && !m.ctrl && self.binding.is_none() {
             self.type_text(" ");
+            return;
+        }
+        if !self.typing() && self.prepare_key(key, m) {
             return;
         }
         if let Some(e) = &mut self.editor {
@@ -6235,6 +6246,7 @@ impl State {
             return;
         }
         match t {
+            Target::Prepare(t) => self.prepare_press(t),
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
                 self.focus = d;
@@ -7274,6 +7286,11 @@ impl State {
     fn release(&mut self, id: u64, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
+        if let Some(Target::Prepare(t)) = d.target
+            && self.prepare_release(t, d.last)
+        {
+            return;
+        }
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
             self.listen_pinch_ends();
@@ -7520,6 +7537,9 @@ impl State {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
+        if self.prepare_wheel(x, y, dy) {
+            return;
+        }
         if let Some(e) = &mut self.editor {
             e.scroll_by(-dy);
             return;
@@ -7853,6 +7873,9 @@ impl State {
     }
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
+        if let Target::Prepare(t) = t {
+            return self.prepare_drag(t, x, y, delta);
+        }
         // A song lifted off Next up has no row of its own to touch while it is carried.
         if self.listen.held.is_some() {
             return self.carry_held(y);
