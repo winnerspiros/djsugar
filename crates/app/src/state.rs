@@ -6987,7 +6987,10 @@ impl State {
                 self.hub.service = crate::hub::Service::Instagram;
                 self.hub.sign_in();
             }
-            Target::HubSignOut => self.hub.sign_out(),
+            Target::HubSignOut => {
+                self.listen.online.signed_out(self.hub.service);
+                self.hub.sign_out();
+            }
             Target::HubShow(n) => self.hub.show([crate::spotify::LIKED, crate::spotify::LISTS][usize::from(n.min(1))]),
             Target::HubOpen(hit) => self.hub.open(hit),
             Target::HubChannels => {

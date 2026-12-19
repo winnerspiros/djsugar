@@ -377,6 +377,28 @@ fn kept_text(kept: &[(String, Vec<Hit>)]) -> String {
     text
 }
 
+/// Writes the kept lists whole or not at all: to a `.part` file first, then put in place, one writer at a time,
+/// so a launch after a kill mid-write reads the last whole lists.
+fn keep_text(f: &Path, text: &str) -> std::io::Result<()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let part = f.with_extension("txt.part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, f)
+}
+
+/// Keeps the lists for the next launch, off the frame's thread.
+fn save_kept(ask_net: bool, kept: &[(String, Vec<Hit>)]) {
+    if ask_net && let Some(f) = kept_file() {
+        let text = kept_text(kept);
+        let _ = std::thread::Builder::new().name("keep".into()).spawn(move || {
+            if let Err(why) = keep_text(&f, &text) {
+                crate::log::note(&format!("the lists were not kept for the next launch: {why}"));
+            }
+        });
+    }
+}
+
 fn kept_lists(text: &str) -> Vec<(String, Vec<Hit>)> {
     let mut kept: Vec<(String, Vec<Hit>)> = Vec::new();
     for line in text.lines() {
@@ -586,18 +608,7 @@ impl Online {
                                 self.kept.remove(0);
                             }
                             self.kept.push((key.clone(), rows));
-                            if self.ask_net
-                                && let Some(f) = kept_file()
-                            {
-                                let text = kept_text(&self.kept);
-                                let _ = std::thread::Builder::new().name("keep".into()).spawn(move || {
-                                    if let Err(why) = std::fs::write(&f, text) {
-                                        crate::log::note(&format!(
-                                            "the lists were not kept for the next launch: {why}"
-                                        ));
-                                    }
-                                });
-                            }
+                            save_kept(self.ask_net, &self.kept);
                             // An unchanged list keeps the rows it shows: nothing moves and nothing is drawn anew.
                             let same = open.top.len() == got.top.len()
                                 && open.top.iter().zip(&got.top).all(|(a, b)| a.id == b.id);
@@ -720,6 +731,35 @@ impl Online {
         }
     }
 
+    /// Reads in the lists kept by the last launch, once.
+    fn read_kept(&mut self) {
+        if !std::mem::replace(&mut self.kept_read, true) && self.ask_net {
+            self.kept =
+                kept_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| kept_lists(&t));
+        }
+    }
+
+    /// Keeps the lists for the next launch.
+    fn save_kept(&self) {
+        save_kept(self.ask_net, &self.kept);
+    }
+
+    /// Lets go of a service's kept lists when its account signs out, so the next account never sees them.
+    pub fn signed_out(&mut self, sv: Service) {
+        self.read_kept();
+        let mine = format!("r{}:", sv.name());
+        let had = self.kept.len();
+        self.kept.retain(|k| !k.0.starts_with(&mine));
+        if self.kept.len() != had {
+            crate::log::note(&format!(
+                "{} lists kept of {} let go as its account signed out",
+                had - self.kept.len(),
+                sv.name()
+            ));
+            self.save_kept();
+        }
+    }
+
     /// Forgets what was found, so the same words are asked for again.
     pub fn forget(&mut self) {
         self.found = Found::default();
@@ -805,10 +845,7 @@ impl Online {
         let mut page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
         let (key, asking) = (page.key(), page.asking.clone());
         let start = std::time::Instant::now();
-        if !std::mem::replace(&mut self.kept_read, true) && self.ask_net {
-            self.kept =
-                kept_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| kept_lists(&t));
-        }
+        self.read_kept();
         if let Some((_, rows)) = self.kept.iter().find(|k| k.0 == key) {
             (page.top, page.held) = (rows.clone(), true);
             let ms = start.elapsed().as_millis();
@@ -1359,6 +1396,29 @@ mod tests {
         settle(&mut online);
         let page = online.page().unwrap();
         assert_eq!((page.top.len(), page.top[0].id.as_str()), (4534, "1"), "the fresh rows are put in whole");
+    }
+
+    #[test]
+    fn a_list_kept_under_one_account_is_not_shown_after_signing_out() {
+        let mut online = Online::default();
+        let row = Hit { id: "v1".into(), title: "Mine".into(), ..Hit::default() };
+        online.kept.push((format!("r{}:Liked", Service::YouTube.name()), vec![row]));
+        online.signed_out(Service::YouTube);
+        let ask = |_: &mut dyn FnMut(Vec<Hit>) -> bool| None;
+        online.open_list("Liked", (Service::YouTube, "LM"), false, ask, 0.0);
+        assert!(online.page().unwrap().top.is_empty(), "the next account sees none of the last one's rows");
+    }
+
+    #[test]
+    fn the_kept_lists_are_put_in_place_whole() {
+        let dir = std::env::temp_dir().join(format!("djsugar-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("lists-kept.txt");
+        keep_text(&f, "#\tryoutube:LM\n").unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let back = std::fs::read_to_string(&f).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((left.len(), back.as_str()), (1, "#\tryoutube:LM\n"), "no part file is left beside the lists");
     }
 
     #[test]
