@@ -165,7 +165,8 @@ impl<'w> Renderer<'w> {
         let mut config =
             surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or(RendererError::Unsupported)?;
         let caps = surface.get_capabilities(&adapter);
-        let format = surface_formats(&caps.formats, config.format);
+        let views = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        let format = surface_formats(&caps.formats, config.format, views);
         config.format = format.0;
         if format.1 != format.0 {
             config.view_formats.push(format.1);
@@ -954,15 +955,18 @@ fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
     })
 }
 
-/// The screen's own format and the one drawn through: always an sRGB view, so the words' edges blend in linear
-/// light even where the screen offers no sRGB format of its own (thin, fuzzy light words on dark otherwise).
+/// The screen's own format and the one drawn through: an sRGB view, so the words' edges blend in linear light even
+/// where the screen offers no sRGB format of its own (thin, fuzzy light words on dark otherwise). A driver that
+/// cannot give a view of another format (`views` false) is drawn in its own format, as it always was.
 fn surface_formats(
     offered: &[wgpu::TextureFormat],
     default: wgpu::TextureFormat,
+    views: bool,
 ) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
     match offered.iter().find(|f| f.has_srgb_suffix()) {
         Some(&f) => (f, f),
-        None => (default, default.add_srgb_suffix()),
+        None if views => (default, default.add_srgb_suffix()),
+        None => (default, default),
     }
 }
 
@@ -1061,9 +1065,11 @@ mod tests {
     #[test]
     fn a_screen_without_an_srgb_format_is_still_drawn_through_an_srgb_view() {
         use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm, Rgba8UnormSrgb};
-        assert_eq!(surface_formats(&[Rgba8Unorm, Rgba8UnormSrgb], Rgba8Unorm), (Rgba8UnormSrgb, Rgba8UnormSrgb));
-        assert_eq!(surface_formats(&[Rgba8Unorm], Rgba8Unorm), (Rgba8Unorm, Rgba8UnormSrgb));
-        assert_eq!(surface_formats(&[Bgra8Unorm], Bgra8Unorm).1, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(surface_formats(&[Rgba8Unorm, Rgba8UnormSrgb], Rgba8Unorm, true), (Rgba8UnormSrgb, Rgba8UnormSrgb));
+        assert_eq!(surface_formats(&[Rgba8Unorm], Rgba8Unorm, true), (Rgba8Unorm, Rgba8UnormSrgb));
+        assert_eq!(surface_formats(&[Bgra8Unorm], Bgra8Unorm, true).1, wgpu::TextureFormat::Bgra8UnormSrgb);
+        // A driver that refuses a view of another format would refuse the whole screen: it keeps its own.
+        assert_eq!(surface_formats(&[Rgba8Unorm], Rgba8Unorm, false), (Rgba8Unorm, Rgba8Unorm));
     }
 
     #[test]
