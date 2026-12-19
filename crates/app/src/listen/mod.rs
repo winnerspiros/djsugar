@@ -165,10 +165,9 @@ pub struct Player {
     pub station: Vec<sugar_net::Hit>,
     /// The songs the station was last topped up from.
     pub station_from: Option<String>,
-    /// Songs like each song, as asked for it, kept so going back or on asks nothing again; the ask under way, for
-    /// which song and since when; and how many asks there have been.
+    /// Songs like each song, as asked for it, kept so going back or on asks nothing again; and how many asks
+    /// there have been.
     pub related: Vec<(String, Vec<sugar_net::Hit>)>,
-    pub related_asked: Option<(String, Instant)>,
     pub related_asks: u32,
     /// Which artists the owner lets play and which he passes over, for choosing the songs to line up.
     pub taste: crate::related::Taste,
@@ -270,7 +269,6 @@ impl Default for Player {
             related: Vec::new(),
             taste: crate::related::Taste::default(),
             pressed: crate::related::Presses::default(),
-            related_asked: None,
             related_asks: 0,
             up_next: Vec::new(),
             held: None,

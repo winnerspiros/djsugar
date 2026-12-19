@@ -9024,55 +9024,24 @@ impl State {
         let Some(l) = &self.decks[d].loaded else { return };
         let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
         let asked = format!("{artist}\n{title}");
-        if let Some((of, at)) = self.listen.related_asked.take() {
-            if self.hub.suggested_for.0 != of {
-                crate::log::note(&format!("related songs for \"{title}\": the answer was overtaken by another ask"));
-            } else if self.hub.suggesting {
-                self.listen.related_asked = Some((of, at));
-            } else {
-                let hits = std::mem::take(&mut self.hub.suggested);
-                let known = |h: &sugar_net::Hit| {
-                    let n = crate::related::song_key(&h.title);
-                    self.listen.heard.contains(&n)
-                        || self.listen.station.iter().any(|s| crate::related::song_key(&s.title) == n)
-                };
-                let dropped = hits.iter().filter(|h| known(h)).count();
-                crate::log::note(&format!(
-                    "related songs for \"{}\": {} in {} ms, {dropped} of them played or lined up already",
-                    of.split('\n').nth(1).unwrap_or_default(),
-                    hits.len(),
-                    at.elapsed().as_millis()
-                ));
-                self.listen.related.push((of, hits));
-                if self.listen.related.len() > 32 {
-                    self.listen.related.remove(0);
-                }
+        for (of, hits, ms) in std::mem::take(&mut self.hub.related_got) {
+            crate::log::note(&format!(
+                "related songs for \"{}\": {} in {ms} ms",
+                of.split('\n').nth(1).unwrap_or_default(),
+                hits.len()
+            ));
+            self.listen.related.retain(|r| r.0 != of);
+            self.listen.related.push((of, hits));
+            if self.listen.related.len() > crate::related::KEEP_RELATED {
+                self.listen.related.remove(0);
             }
         }
-        let Some(kept) = self.listen.related.iter().position(|r| r.0 == asked) else {
-            if self.listen.related_asked.is_none() && !self.hub.suggesting {
-                self.hub.suggest(&artist, &title);
-                self.listen.related_asks += u32::from(self.hub.suggesting);
-                if self.hub.suggested_for.0 == asked {
-                    self.listen.related_asked = Some((asked, std::time::Instant::now()));
-                }
-            }
-            return;
-        };
-        // The songs like the next in line are asked for while this one plays, so going on to it waits for no ask.
-        if self.listen.related_asked.is_none()
-            && !self.hub.suggesting
-            && let Some(h) = self.listen.station.first()
-            && !self.listen.related.iter().any(|r| r.0 == format!("{}\n{}", h.artist, h.title))
-        {
-            let (artist, title) = (h.artist.clone(), h.title.clone());
-            self.hub.suggest(&artist, &title);
-            self.listen.related_asks += u32::from(self.hub.suggesting);
-            let ahead = format!("{artist}\n{title}");
-            if self.hub.suggested_for.0 == ahead {
-                self.listen.related_asked = Some((ahead, std::time::Instant::now()));
-            }
-        }
+        // The song playing and the next two are asked for side by side, so a burst of presses finds them answered.
+        let mut wanted = vec![asked.clone()];
+        wanted.extend(self.listen.station.iter().take(2).map(|h| format!("{}\n{}", h.artist, h.title)));
+        wanted.retain(|k| !self.listen.related.iter().any(|r| r.0 == *k));
+        self.listen.related_asks += self.hub.ask_related(&wanted) as u32;
+        let Some(kept) = self.listen.related.iter().position(|r| r.0 == asked) else { return };
         // The station runs low: topped up from the song playing, its songs after those already lined up.
         if self.listen.station.len() < STATION_LOW && self.listen.station_from.as_deref() != Some(asked.as_str()) {
             let more = self.listen.related[kept].1.clone();
@@ -12398,26 +12367,24 @@ mod tests {
     }
 
     #[test]
-    fn related_songs_are_asked_once_a_song_as_it_starts_and_kept() {
+    fn related_songs_are_asked_side_by_side_and_kept_whatever_order_they_come_in() {
         use super::*;
         let (mut s, _) = looked(8);
         s.view = View::Lib;
         s.listen.radio = true;
+        s.hub.ask_net = false;
         s.listen.heard.push(crate::related::song_key("Heard Before"));
-        let answer = |s: &mut State, of: usize| {
-            let names = ["Heard Before", "Fresh One", "Fresh Two", "Fresh One", "Fresh Three"];
-            s.hub.suggesting = false;
-            s.hub.suggested = names
-                .iter()
-                .enumerate()
+        let hits = |of: &str, names: &[&str]| -> Vec<sugar_net::Hit> {
+            (names.iter().enumerate())
                 .map(|(n, t)| sugar_net::Hit {
                     id: format!("{of}-{n}"),
                     title: (*t).into(),
                     seconds: 200,
                     ..Default::default()
                 })
-                .collect();
+                .collect()
         };
+        let key = |s: &State, i: usize| format!("{}\n{}", s.entries[i].artist, s.entries[i].title);
         let on = |s: &mut State, i: usize| {
             s.decks[0].load_number += 1;
             play_on(s, 0, i, 200);
@@ -12427,42 +12394,39 @@ mod tests {
         for _ in 0..5 {
             s.listen_related();
         }
-        assert_eq!(s.listen.related_asks, u32::from(s.hub.suggesting));
-        s.hub.suggesting = true;
-        s.listen_related();
-        assert_eq!(s.listen.related_asks, 1, "one ask while it is under way");
-        answer(&mut s, 0);
+        assert_eq!((s.listen.related_asks, s.hub.asks.flying()), (1, vec![key(&s, 0).as_str()]));
+        let k0 = key(&s, 0);
+        s.hub.related_came(k0, hits("a", &["Heard Before", "Fresh One", "Fresh Two", "Fresh One", "Fresh Three"]));
         s.listen_related();
         let titles: Vec<&str> = s.listen.station.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(titles, ["Fresh One", "Fresh Two", "Fresh Three"], "no doubles, nothing heard before");
-        // On to another song: asked for it, its answer kept by song; back again: nothing asked.
+        // The next two are asked for together while this one plays.
+        s.listen_related();
+        assert_eq!(s.hub.asks.flying(), ["\nFresh One", "\nFresh Two"]);
+        // On to another song: it waits for a place, and the net answers late and out of order.
         on(&mut s, 1);
         s.listen_related();
-        s.hub.suggesting = true;
-        answer(&mut s, 1);
+        assert_eq!(s.listen.related_asks, 3, "two at once at most");
+        s.hub.related_came("\nFresh Two".into(), hits("b", &["Two Like"]));
         s.listen_related();
-        on(&mut s, 0);
+        assert_eq!(s.hub.asks.flying(), ["\nFresh One", key(&s, 1).as_str()], "the song playing took the place");
+        let k1 = key(&s, 1);
+        s.hub.related_came(k1, hits("c", &["One Like"]));
+        s.hub.related_came("\nFresh One".into(), hits("d", &["Late Like"]));
         s.listen_related();
-        on(&mut s, 1);
-        s.listen_related();
-        assert_eq!(s.listen.related_asks, 3, "going back and on again asks nothing; the next in line once, ahead");
-        // An answer coming after its song was left is kept for that song, and the song playing is asked for next.
+        // A song left before its turn came is not asked for.
         on(&mut s, 2);
-        s.listen_related();
-        s.hub.suggesting = true;
         on(&mut s, 3);
         s.listen_related();
-        assert_eq!(s.listen.related_asks, 3, "no second ask while one is under way");
-        answer(&mut s, 2);
+        let kept: Vec<&str> = s.listen.related.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(kept, [key(&s, 0).as_str(), "\nFresh Two", key(&s, 1).as_str(), "\nFresh One"]);
+        assert_eq!(s.hub.asks.flying(), [key(&s, 3).as_str()], "song 2 was overtaken unasked");
+        // Back to a song answered before: nothing is asked.
+        let asks = s.listen.related_asks;
+        on(&mut s, 1);
         s.listen_related();
-        let kept: Vec<String> = s.listen.related.iter().map(|r| r.0.clone()).collect();
-        let key = |s: &State, i: usize| format!("{}\n{}", s.entries[i].artist, s.entries[i].title);
-        assert_eq!(
-            kept,
-            [key(&s, 0), key(&s, 1), "\nFresh One".to_string()],
-            "the ask under way was the next in line's"
-        );
-        assert_eq!(s.listen.related_asks, 4, "then the song playing is asked for");
+        assert_eq!(s.listen.related_asks, asks);
+        assert!(!s.listen.station.is_empty(), "the line is never empty");
     }
 
     #[test]

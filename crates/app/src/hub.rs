@@ -644,6 +644,8 @@ pub enum Reply {
     Failed(Option<String>, String),
     /// What the service has that goes with the track asked about, named by its key.
     Suggested(String, Service, Vec<Hit>),
+    /// Songs like one of the player's line, named by its key.
+    Related(String, Vec<Hit>),
 }
 
 #[derive(Debug)]
@@ -661,6 +663,11 @@ pub struct Hub {
     pub suggested: Vec<Hit>,
     pub suggested_for: (String, Service),
     pub suggesting: bool,
+    /// The player's asks for related songs, side by side; their answers by song, not yet taken; and whether
+    /// asks go to the net, which tests turn off to answer themselves.
+    pub asks: crate::related::Asks,
+    pub related_got: Vec<(String, Vec<Hit>, u128)>,
+    pub ask_net: bool,
     /// Tracks lined up whose sound was got ahead, by ID.
     prepared: std::collections::HashSet<String>,
     /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
@@ -768,6 +775,9 @@ impl Hub {
             suggested: Vec::new(),
             suggested_for: (String::new(), Service::YouTube),
             suggesting: false,
+            asks: crate::related::Asks::default(),
+            related_got: Vec::new(),
+            ask_net: true,
             prepared: std::collections::HashSet::new(),
             bettered: std::collections::HashSet::new(),
             stops: Vec::new(),
@@ -1221,28 +1231,62 @@ impl Hub {
         self.suggesting = true;
         let (c, tx) = (self.clients.clone(), self.tx.clone());
         std::thread::spawn(move || {
-            let radio = c.ytmusic.song(format!("{who} {what}").trim(), 0).map(|id| ytmusic::radio(&id));
-            let mut hits = match radio {
-                Some(Ok(hits)) => hits,
-                Some(Err(e)) => {
-                    crate::log::note(&format!("radio of a track: {e}"));
-                    Vec::new()
-                }
-                None => Vec::new(),
-            };
-            if hits.is_empty() {
-                let found = c.search(sv, if who.is_empty() { &what } else { &who }, None, false);
-                if let Err(e) = &found {
-                    crate::log::note(&format!("related on {}: {e}", sv.title()));
-                }
-                hits = found.map(|p| p.hits).unwrap_or_default();
-            }
-            let low = what.to_lowercase();
-            hits.retain(|h| !h.title.to_lowercase().contains(&low) && h.seconds < 1200);
-            hits.truncate(SUGGESTED);
-            let _ = tx.send(Reply::Suggested(key, sv, hits));
+            let _ = tx.send(Reply::Suggested(key, sv, Self::like(&c, &who, &what)));
         });
     }
+
+    /// The tracks that go with one: the radio YouTube Music keeps for it, else more of its artist; waits on the net.
+    fn like(c: &Clients, who: &str, what: &str) -> Vec<Hit> {
+        let sv = SUGGESTER;
+        let radio = c.ytmusic.song(format!("{who} {what}").trim(), 0).map(|id| ytmusic::radio(&id));
+        let mut hits = match radio {
+            Some(Ok(hits)) => hits,
+            Some(Err(e)) => {
+                crate::log::note(&format!("radio of a track: {e}"));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        if hits.is_empty() {
+            let found = c.search(sv, if who.is_empty() { what } else { who }, None, false);
+            if let Err(e) = &found {
+                crate::log::note(&format!("related on {}: {e}", sv.title()));
+            }
+            hits = found.map(|p| p.hits).unwrap_or_default();
+        }
+        let low = what.to_lowercase();
+        hits.retain(|h| !h.title.to_lowercase().contains(&low) && h.seconds < 1200);
+        hits.truncate(SUGGESTED);
+        hits
+    }
+
+    /// Asks for songs like those of the player's line, each as `artist\ntitle`, the newest first: two at most at
+    /// once, those overtaken before their turn dropped. Returns how many asks were started.
+    pub fn ask_related(&mut self, wanted: &[String]) -> usize {
+        let (start, dropped) = self.asks.want(wanted);
+        if dropped > 0 {
+            crate::log::note(&format!("related songs: {dropped} asks overtaken by newer ones before they began"));
+        }
+        for key in &start {
+            let (artist, title) = key.split_once('\n').unwrap_or(("", key));
+            let Some((who, what)) = crate::lyrics::names(artist, title).first().cloned() else {
+                self.related_came(key.clone(), Vec::new());
+                continue;
+            };
+            if self.ask_net {
+                let (c, tx, key) = (self.clients.clone(), self.tx.clone(), key.clone());
+                std::thread::spawn(move || drop(tx.send(Reply::Related(key, Self::like(&c, &who, &what)))));
+            }
+        }
+        start.len()
+    }
+
+    /// An answer to [`Self::ask_related`], in whatever order they come.
+    pub fn related_came(&mut self, key: String, hits: Vec<Hit>) {
+        let took = self.asks.done(&key);
+        self.related_got.push((key, hits, took));
+    }
+
     /// Fetches a song's music video into a folder: its own YouTube video's, or, that having only a still to show
     /// or the song none, the one found for its artist and title; with what SponsorBlock's viewers marked in it,
     /// and for a found one the onsets of its sound to match the song with (fetched, read and deleted again).
@@ -1817,6 +1861,7 @@ impl Hub {
                     self.status = format!("Loaded \"{title}\" to {}", Self::place(deck));
                     ready.push((path, title, artist, deck, sv.title()));
                 }
+                Reply::Related(key, hits) => self.related_came(key, hits),
                 Reply::Suggested(key, sv, hits) => {
                     self.suggesting = false;
                     if self.suggested_for == (key, sv) {
