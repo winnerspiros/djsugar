@@ -454,6 +454,8 @@ pub enum Target {
     ListenFilmWake,
     /// Opens the page of the song playing, and sends it back down.
     ListenOpen,
+    /// The lying phone's seam between the song playing and the pages, dragged to share the width.
+    ListenSeam,
     ListenClose,
     /// That page itself: pulled down far enough, it closes.
     ListenSheet,
@@ -2253,6 +2255,7 @@ impl State {
             video: lib && self.videos.as_ref().is_some_and(crate::video::Videos::moving),
             woken: crate::video::WAKES,
             ambient: lib && self.listen.smooth,
+            drift: lib && self.listen.drift,
             playing: self.telemetry.decks.iter().any(|d| d.playing),
             moving: lib && self.listen.moving(),
             heat: djsugar_engine::background::heat(),
@@ -6188,6 +6191,7 @@ impl State {
                 self.splits[usize::from(shape)] = None;
                 self.keep_panes();
             }
+            Target::ListenSeam => self.listen.split.reset(),
             Target::ListsEdge => {
                 self.lists_width = None;
                 self.lists_hidden = false;
@@ -6236,6 +6240,10 @@ impl State {
         // come back puts it back.
         if let Target::Pane(shape, _) = t {
             self.pane_grab = Some((self.pane_heights(usize::from(shape)), y));
+            return;
+        }
+        if t == Target::ListenSeam {
+            self.listen.split.take(x);
             return;
         }
         if t == Target::ListsEdge {
@@ -7367,6 +7375,7 @@ impl State {
             }
             Some(Target::FindList) => self.find.scroll.release(),
             Some(Target::FindEdge) if std::mem::take(&mut self.find.resizing) => self.find.keep(),
+            Some(Target::ListenSeam) => self.listen.split.rest(),
             Some(Target::Pane(..) | Target::ListsEdge) if self.pane_grab.take().is_some() && d.moved => {
                 self.keep_panes()
             }
@@ -8049,6 +8058,7 @@ impl State {
                 // Pulled open from the top, the waveforms are shown again.
                 self.show_waves |= shape == 0 && h[0] > 0.0;
             }
+            Target::ListenSeam => self.listen.split.drag(x),
             Target::ListsEdge => {
                 let Some((start, from)) = self.pane_grab else { return };
                 let (most, default) = self.lists_room;
@@ -10272,6 +10282,8 @@ pub struct Pace {
     pub woken: bool,
     /// Bubbles adrift, the sung word, the music's pictures: slow, soft movements.
     pub ambient: bool,
+    /// The player's bubbles and lights wandering by themselves: a background, drawn thirty times a second at most.
+    pub drift: bool,
     /// A song plays, so its bar creeps on.
     pub playing: bool,
     /// Something else on the page still comes in: covers, the catalogue's answer.
@@ -10309,6 +10321,8 @@ impl Pace {
             (self.touch, 0, "touch"),
             (self.video, Self::VIDEO, "the video"),
             (self.ambient, ambient, "bubbles or words"),
+            // Slow wandering needs no more than thirty frames a second; warm, twenty; hot, none.
+            (self.drift && self.heat < 3, if self.heat < 2 { 33 } else { 50 }, "drifting bubbles"),
             (self.playing || self.moving, 50, "the song's bar"),
             (true, 100, "nothing moving"),
         ]
@@ -10354,6 +10368,10 @@ mod tests {
         assert_eq!(Pace { heat: 4, ..page }.gap().0, ms(33));
         // A finger gets every frame at any heat.
         assert_eq!(Pace { touch: true, heat: 4, ..page }.gap(), (ms(0), "touch"));
+        let drift = Pace { lib: true, drift: true, ..Pace::default() };
+        assert_eq!(drift.gap(), (ms(33), "drifting bubbles"));
+        assert_eq!(Pace { heat: 2, ..drift }.gap().0, ms(50));
+        assert_eq!(Pace { heat: 3, ..drift }.gap(), (ms(100), "nothing moving"));
         // A video alone is drawn at about its own rate; bubbles on a cool phone ask more.
         let video = Pace { lib: true, playing: true, video: true, ..Pace::default() };
         assert_eq!(video.gap(), (ms(30), "the video"));
@@ -11442,6 +11460,35 @@ mod tests {
         }
         assert_eq!(s.splits[0], None);
         assert_eq!(s.pane_heights(0), start);
+    }
+
+    #[test]
+    fn the_lying_players_seam_drags_and_both_sides_keep_their_targets() {
+        use super::*;
+        let (w, h) = (890.0, 415.0);
+        let (mut s, mut p) = dj_at(w, h);
+        s.view = View::Lib;
+        frame(&mut s, &mut p, w, h);
+        frame(&mut s, &mut p, w, h);
+        let (x, y) = spot(&s, Target::ListenSeam);
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x - 5000.0, y);
+        frame(&mut s, &mut p, w, h);
+        s.pointer_up(1, y);
+        frame(&mut s, &mut p, w, h);
+        let (narrow, _) = spot(&s, Target::ListenSeam);
+        assert!((narrow - w * 0.3).abs() < 1.0, "the player is down to its least: {narrow}");
+        for t in [Target::ListenSeam, Target::ListenTab(LISTEN_HOME)] {
+            let r = s.hits.iter().rev().find(|h| h.target == t).expect("laid out").rect;
+            assert!(r.w >= 24.0 && r.h >= 24.0, "{t:?} still takes a finger: {r:?}");
+        }
+        s.last_press = None;
+        for _ in 0..2 {
+            s.pointer_down(1, narrow, y);
+            s.pointer_up(1, y);
+        }
+        frame(&mut s, &mut p, w, h);
+        assert!(spot(&s, Target::ListenSeam).0 > narrow + 20.0, "pressed twice it goes back");
     }
 
     #[test]

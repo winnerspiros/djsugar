@@ -14,6 +14,8 @@ const LARGE: f32 = 58.0;
 const CUT: f32 = 620.0;
 /// How long the bubbles go on by themselves after the last thing that stirred them.
 const AWAKE: f32 = 12.0;
+/// How long they drift on calmly once the music stops, in seconds, before they rest.
+const CALM: f32 = 60.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bubble {
@@ -71,6 +73,10 @@ pub struct Liquid {
     /// Seconds left before the bubbles come to rest.
     awake: f32,
     began: Option<std::time::Instant>,
+    /// Seconds since the music last played while they were seen: they drift calmly for `CALM` of them.
+    idle: f32,
+    /// A clock of their own that runs while they move, for the lights behind them to drift and swell by.
+    pub clock: f32,
     /// The bubbles in the order drawn, kept so that drawing asks for no memory.
     shown: Vec<Bubble>,
     /// The song's bass and how near its last beat is, each in 0..1, and the beat as it was a frame ago.
@@ -85,6 +91,18 @@ pub struct Liquid {
 
 /// How long a burst bubble's ring of spray is seen.
 pub const POP: f32 = 0.28;
+
+/// The heat, from the engine's 0 to 4, at which the bubbles and lights rest unless something stirs them.
+pub const HOT: u8 = 3;
+
+/// How far light `n` behind the page has drifted from its place at `clock`, as shares of the page, and how much
+/// it has swelled. Each goes at its own pace, none a multiple of another's, so they are never in step.
+pub fn sway(n: usize, clock: f32) -> ((f32, f32), f32) {
+    let k = [(0.071, 0.053, 0.089), (0.061, 0.083, 0.047), (0.057, 0.067, 0.079)][n % 3];
+    let t = clock * std::f32::consts::TAU;
+    let at = ((t * k.0 + n as f32).sin() * 0.06, (t * k.1 + 2.0 * n as f32).cos() * 0.05);
+    (at, 1.0 + (t * k.2 + 0.7 * n as f32).sin() * 0.09)
+}
 
 impl Liquid {
     fn throw(&mut self) -> f32 {
@@ -172,8 +190,14 @@ impl Liquid {
         }
     }
 
+    /// Whether something stirred them: a finger, a turn or a jerk of the phone. That wants every frame.
     pub fn moving(&self) -> bool {
         self.awake > 0.0 || !self.fingers.is_empty()
+    }
+
+    /// Whether they still wander by themselves, slowly: with music, and for a minute after it stops.
+    pub fn drifting(&self) -> bool {
+        self.idle < CALM
     }
 
     /// A frame of going on, within `b`. While `lively`, the bubbles wander by themselves.
@@ -206,11 +230,15 @@ impl Liquid {
             self.leant = self.lean;
             self.awake = AWAKE;
         }
-        if !lively && !self.moving() {
+        if !lively && !self.moving() && !self.drifting() {
             return;
         }
         self.awake = (self.awake - dt).max(0.0);
         let dt = dt.min(0.05);
+        self.idle = if lively { 0.0 } else { (self.idle + dt).min(CALM) };
+        // Unstirred and with no music, the calm drift slows as the minute runs out.
+        let calm = 0.55 * (1.0 - self.idle / CALM);
+        self.clock += dt * if lively { 1.0 } else { 0.4 + calm };
         let now = self.now();
         // A finger that has stopped is no longer going anywhere.
         for f in &mut self.fingers {
@@ -301,7 +329,7 @@ impl Liquid {
                 }
             } else {
                 // With no music the currents alone bear it about, dying away as the water comes to rest.
-                let still = self.awake.min(2.0) * 0.5 * depth;
+                let still = (self.awake.min(2.0) * 0.5).max(calm) * depth;
                 pull.0 += (bub.at.1 * 0.012 + bub.turn * 0.37).sin() * 18.0 * still;
                 pull.1 += (bub.at.0 * 0.014 - bub.turn * 0.29).cos() * 14.0 * still;
             }
@@ -581,5 +609,28 @@ mod tests {
             l.step(0.016, b, false);
         }
         assert!(!l.moving());
+    }
+
+    #[test]
+    fn with_the_music_stopped_they_drift_calmly_for_a_minute_then_rest() {
+        let (mut l, b) = pool();
+        for _ in 0..60 {
+            l.step(0.016, b, true);
+        }
+        let was: Vec<_> = l.bubbles.iter().map(|b| b.at).collect();
+        for _ in 0..125 {
+            l.step(0.016, b, false);
+        }
+        assert!(!l.moving() && l.drifting(), "untouched, they still wander");
+        let gone = l.bubbles.iter().zip(&was).map(|(b, w)| (b.at.0 - w.0).hypot(b.at.1 - w.1)).fold(0.0, f32::max);
+        assert!(gone > 1.0, "and are seen to: {gone}");
+        for _ in 0..61 * 20 {
+            l.step(0.05, b, false);
+        }
+        assert!(!l.drifting(), "a minute on they rest");
+        assert!(super::sway(0, 3.0) != super::sway(1, 3.0), "the lights go each their own way");
+        let (at, clock) = (l.bubbles[0].at, l.clock);
+        l.step(0.05, b, false);
+        assert_eq!((l.bubbles[0].at, l.clock), (at, clock), "and nothing moves");
     }
 }
