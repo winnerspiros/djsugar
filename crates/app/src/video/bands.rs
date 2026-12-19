@@ -24,7 +24,7 @@ const MOST: f32 = 0.4;
 /// Half-dark lines at a band's inner edge, cut with it so no dark hairline is left.
 const SOFT: u32 = 2;
 /// A jump of the middle's brightness by this much from one frame to the next is taken for a cut of scene.
-const SCENE: u32 = 24;
+pub(super) const SCENE: u32 = 24;
 /// Frames a decision waits for a cut of scene or a seek before the frame then passing is asked instead.
 const WAIT: u32 = 240;
 /// Times a decision may be undone by the scene after it before the video is shown whole for good.
@@ -111,10 +111,10 @@ fn keep(key: &str, b: Option<Bands>) {
 /// One side of a frame as looked at: black lines from its edge, those cut with the half-dark ones after them,
 /// and whether the picture plainly begins there (not a caption, a moon or more darkness).
 #[derive(Clone, Copy, Debug)]
-struct Side {
+pub(super) struct Side {
     run: u32,
-    cut: u32,
-    clean: bool,
+    pub(super) cut: u32,
+    pub(super) clean: bool,
 }
 
 /// What the lit frames looked at have shown of one side.
@@ -174,7 +174,7 @@ fn line(raw: &[u8], l: &Layout, n: usize, across: bool, black: u8) -> (u8, u8, u
 }
 
 /// The middle half's mean brightness, from a grid of 8 by `ACROSS` samples.
-fn middle(raw: &[u8], l: &Layout) -> u32 {
+pub(super) fn middle(raw: &[u8], l: &Layout) -> u32 {
     let (w, h) = (l.width as usize, l.height as usize);
     let mut sum = 0u32;
     for j in 0..8 {
@@ -187,7 +187,7 @@ fn middle(raw: &[u8], l: &Layout) -> u32 {
 }
 
 /// Looks in from one edge: `from_end` for the foot or the right, `across` for lines that run across (top, foot).
-fn side(raw: &[u8], l: &Layout, across: bool, from_end: bool, black: u8) -> Side {
+pub(super) fn side(raw: &[u8], l: &Layout, across: bool, from_end: bool, black: u8) -> Side {
     let len = if across { l.height } else { l.width };
     let most = (len as f32 * MOST) as u32;
     let at = |k: u32| (if from_end { len - 1 - k } else { k }) as usize;

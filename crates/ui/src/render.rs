@@ -1855,6 +1855,7 @@ mod tests {
             sample: 2,
             low: false,
             fresh: true,
+            bars: [0.0; 4],
         }
     }
 
@@ -1875,6 +1876,47 @@ mod tests {
             chroma_stride: cw * 2,
             fresh: true,
             ..Default::default()
+        }
+    }
+
+    /// A grey picture with black sides, its mask over them or not, drawn at its own size over a red ground.
+    fn barred(bars: [f32; 4]) -> Option<Vec<u8>> {
+        let (w, h) = (64u32, 32u32);
+        let _gpu = gpu();
+        let mut r = Renderer::offscreen(w, h).ok()?;
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let luma = (0..w * h).map(|i| if (16..48).contains(&(i % w)) { 128 } else { 16 }).collect();
+        let chroma = vec![128; (w * h / 2) as usize];
+        let f = crate::VideoFrame {
+            width: w,
+            height: h,
+            luma,
+            luma_stride: w,
+            chroma,
+            chroma_stride: w,
+            fresh: true,
+            bars,
+            ..Default::default()
+        };
+        p.videos[0] = Some(f);
+        p.begin(1.0);
+        p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_0000);
+        p.video(0, 0.0, 0.0, w as f32, h as f32, 0.0, 0xffff_ffff);
+        r.render(&mut p, 0);
+        Some(pixels(&r))
+    }
+
+    /// The black bars of a video are see-through: the red ground shows there, the picture inside is untouched.
+    #[test]
+    fn a_videos_black_bars_show_the_ground_behind() {
+        let (Some(open), Some(whole)) = (barred([0.0, 0.0, 0.25, 0.25]), barred([0.0; 4])) else { return };
+        let at = |px: &[u8], x: u32| px[((16 * 64 + x) * 4) as usize..][..3].to_vec();
+        assert_eq!(at(&whole, 4), at(&whole, 60));
+        assert!(at(&whole, 4)[2] < 40, "without a mask the bar is black: {:?}", at(&whole, 4));
+        assert_eq!(at(&open, 4), vec![255, 0, 0], "the left bar shows red");
+        assert_eq!(at(&open, 60), vec![255, 0, 0], "the right bar shows red");
+        for x in 18..46 {
+            assert_eq!(at(&open, x), at(&whole, x), "the picture at {x} is its own");
         }
     }
 
