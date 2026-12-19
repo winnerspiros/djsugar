@@ -199,8 +199,8 @@ pub fn matched(
     other: &(dyn Fn(&str) -> Vec<Hit> + Sync),
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
-    // Matches remembered before the artist was checked are under another name, and are left behind.
-    let known = cache.join(format!("{}-{}.pick.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
+    // Matches remembered before the one judge are under another name, and are left behind.
+    let known = cache.join(format!("{}-{}.judged.txt", service.to_ascii_lowercase().replace(' ', ""), hit.id));
     let video = match std::fs::read_to_string(&known) {
         Ok(video) => video,
         Err(_) => {
@@ -222,17 +222,17 @@ pub fn matched(
                 (ask(&both), songs.join().unwrap_or_default())
             });
             let alone;
-            let mut picks = crate::pick::ranked(&songs, &first, hit);
+            let mut picks = judged(crate::pick::ranked(&songs, &first, hit), hit);
             if picks.is_empty() {
                 alone = ask(&hit.title);
-                picks = crate::pick::ranked(&[], &alone, hit);
+                picks = judged(crate::pick::ranked(&[], &alone, hit), hit);
             }
             let best = picks.first().map(|p| p.hit.id.clone());
             let took = began.elapsed().as_millis();
             let Some(best) = best else {
                 // Named, so that a song no search finds can be looked into.
                 crate::log::note(&format!(
-                    "{service} {}: nothing by the artist that runs as long for \"{both}\" in {took} ms; asking other sources",
+                    "{service} {}: no find the judge takes for \"{both}\" in {took} ms; asking other sources",
                     hit.id
                 ));
                 return Err(failed);
@@ -252,9 +252,35 @@ pub fn matched(
     youtube.fetch(&video, cache, progress)
 }
 
+/// The ranked finds the one judge takes, every other source's finds being judged so too.
+fn judged<'a>(picks: Vec<crate::pick::Pick<'a>>, track: &Hit) -> Vec<crate::pick::Pick<'a>> {
+    picks.into_iter().filter(|p| crate::pick::judge(p.hit, track).is_ok()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_the_judge_refuses_is_not_taken() {
+        let hit = |title: &str, artist: &str, seconds| Hit {
+            id: title.into(),
+            title: title.into(),
+            artist: artist.into(),
+            seconds,
+            ..Default::default()
+        };
+        let track = hit("Wang Tha Edina Ta Panta", "Night Singer", 170);
+        let found = [
+            hit("Night Singer - Wang Tha Edina Ta Panta (Sped Up)", "Night Singer", 140),
+            hit("Other Song", "Night Singer", 170),
+            hit("Wang Tha Edina Ta Panta", "Night Singer", 171),
+        ];
+        let picks = judged(crate::pick::ranked(&[], &found, &track), &track);
+        assert_eq!(picks.iter().map(|p| p.hit.title.as_str()).collect::<Vec<_>>(), ["Wang Tha Edina Ta Panta"]);
+        let wrong = [hit("Посвящение奉献 (Vitas Version)", "Vitas", 266)];
+        assert!(judged(crate::pick::ranked(&[], &wrong, &track), &track).is_empty());
+    }
 
     #[test]
     fn replies_become_hits() {
