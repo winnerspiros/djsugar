@@ -186,7 +186,8 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 visual(p, s, (r, pane.y + pane.h * 0.5), d, pal, ("", 0.0));
                 p.rect(r.x, r.y, r.w, r.h, 0.0, fade(BLACK, (0x40 as f32 * open) as u32));
             }
-            sung(p, s, pane, d, pal, open, if filmed { 1.0 } else { 0.0 });
+            // The moving light is as busy a ground as a video: the words need their shadow over it too.
+            sung(p, s, pane, d, pal, open, if filmed || s.listen_vis { 1.0 } else { 0.0 });
         }
     }
     // Open, a touch anywhere on the words folds them away; shut, the cover is touched.
@@ -1624,6 +1625,27 @@ mod tests {
             .collect();
         let entry = crate::library::file("/t/song.mp3".into(), "Ο κόσμος μας", "Σάκης", "");
         s.decks[0].loaded = Some(crate::state::Loaded::drawn(entry, 240, crate::lyrics::Lyrics::of(lines)));
+    }
+
+    #[test]
+    fn sung_lines_over_the_moving_light_stand_on_a_shadow_as_over_the_video() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        (s.listen.open, s.listen_words, s.listen_vis) = (true, true, true);
+        sung(&mut s);
+        s.put_at(0, 14.0 * 48_000.0);
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        for _ in 0..60 {
+            s.tick();
+            p.begin(2.6);
+            crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        }
+        let soft = p
+            .glyphs()
+            .iter()
+            .filter(|g| g.turn[1] == 0 && g.turn[0] < i16::MAX && g.colour & 0xff_ffff == 0 && g.colour >> 24 > 0)
+            .count();
+        assert!(soft > 0, "the words have a soft shadow to read by over the light");
     }
 
     /// Pictures of a long sung line under the artist at its start, middle and end, and of the lines over the

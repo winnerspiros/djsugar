@@ -1553,8 +1553,10 @@ mod tests {
         for (shape, w, h, scale) in shapes {
             for page in ["liked", "lists", "lists-pulled", "search", "home", "history"] {
                 let mut s = player();
-                let mut p =
-                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                let mut p = sugar_ui::Painter::new(
+                    sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf"))
+                        .with_spare(crate::spare_font),
+                );
                 let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
                 let n = match page {
                     "liked" => {
@@ -1582,8 +1584,38 @@ mod tests {
                     }
                     _ => SCROLL_HOME,
                 };
+                // Home's shelves made up here rather than fetched, put back each frame over whatever an answer
+                // from the net would leave; a long title, a Greek and a Georgian one among them.
+                let shelves = |s: &mut State| {
+                    let named = |n: usize| sugar_net::Hit {
+                        title: match n % 4 {
+                            1 => "Βάζω τα χέρια στον ουρανό και χορεύω ως το πρωί".into(),
+                            2 => "ჩემთან ერთად იცეკვე ამაღამ".into(),
+                            3 => "A song whose name goes on far longer than any tile could ever hold".into(),
+                            _ => format!("Song {n}"),
+                        },
+                        ..hit(n)
+                    };
+                    let album = |n: usize| sugar_net::catalog::Album {
+                        title: format!("An album, number {n}"),
+                        artist: format!("Its maker {n}"),
+                        date: "2024-01-01".into(),
+                        ..Default::default()
+                    };
+                    let chart = || sugar_net::catalog::Chart {
+                        songs: (0..12).map(named).collect(),
+                        albums: (0..8).map(album).collect(),
+                    };
+                    let o = &mut s.listen.online;
+                    o.chart.0 = chart();
+                    o.local = ("Greece".into(), chart(), (20..26).map(named).collect());
+                    o.picks.1 = (30..39).map(named).collect();
+                };
                 // A second of frames, as the screen draws them, for every spring to settle.
                 for f in 0..70 {
+                    if page == "home" {
+                        shelves(&mut s);
+                    }
                     s.listen.scroll[n].at = match page {
                         "lists-pulled" => -PULL_TO_REFRESH * 0.5,
                         _ if f < 30 => 0.0,

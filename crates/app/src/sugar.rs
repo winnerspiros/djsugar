@@ -1089,17 +1089,24 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         ("CTL", View::Ctl),
         ("PREP", View::Prepare),
     ];
-    let tw = if two {
-        ((r.w - x - 6.0) / views.len() as f32).min(64.0)
+    let room = if two {
+        r.w - x - 6.0
     } else if r.w < 760.0 {
-        44.0
+        44.0 * views.len() as f32
     } else {
-        58.0
+        58.0 * views.len() as f32
     };
+    // Each view is as wide as its name and an even share of what room is left, so a long name never runs
+    // into its neighbours on a narrow screen.
+    let names: f32 = views.iter().map(|(label, _)| p.text_width(TAB, label)).sum();
+    let share = ((room - names) / views.len() as f32).max(8.0);
+    let strip = names + share * views.len() as f32;
     // The views as a segmented control: the open one raised, with an accent underline.
-    p.outlined(x, r.y + 4.0, tw * views.len() as f32, TOOLBAR - 8.0, 9.0, theme::WELL, 1.0, theme::BORDER);
-    for (n, (label, v)) in views.into_iter().enumerate() {
-        let b = Rect::new(x + n as f32 * tw, r.y + 4.0, tw, TOOLBAR - 8.0);
+    p.outlined(x, r.y + 4.0, strip, TOOLBAR - 8.0, 9.0, theme::WELL, 1.0, theme::BORDER);
+    let mut bx = x;
+    for (label, v) in views {
+        let b = Rect::new(bx, r.y + 4.0, p.text_width(TAB, label) + share, TOOLBAR - 8.0);
+        bx += b.w;
         if s.view == v {
             p.glow(b.x + 2.0, b.y + 3.0, b.w - 4.0, b.h - 4.0, 7.0, 4.0, fade(rgb(0x000000), 0x90));
             p.outlined(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, 7.0, theme::RAISED, 1.0, theme::BORDER);
@@ -1111,7 +1118,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         p.text(b.x + (b.w - p.text_width(ink, label)) * 0.5, b.y + b.h * 0.5 + 4.0, ink, label);
         hit(s, b, Target::View(v));
     }
-    x += tw * views.len() as f32 + 8.0;
+    x += strip + 8.0;
     s.search_in_bar = false;
     if matches!(s.view, View::Lib | View::Prepare) {
         return;
@@ -4066,6 +4073,26 @@ mod notice_tests {
         assert!(g + GETTING_H <= clear && t + TOAST_H <= g, "the toast stands above the download, apart");
         assert_eq!(notice_tops(clear, false, true).1, Some(clear - TOAST_H), "alone it takes the lowest place");
         assert_eq!(notice_tops(clear, true, false), (Some(clear - GETTING_H), None));
+    }
+
+    #[test]
+    fn every_views_name_fits_its_tab_on_the_upright_phone() {
+        let (w, h) = (1080.0 / 2.6, 2316.0 / 2.6);
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Prepare;
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.begin(2.6);
+        paint(&mut p, &mut s, w, h);
+        let views = [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare];
+        let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP"];
+        let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
+        for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
+            assert!(p.text_width(TAB, name) + 6.0 <= t.w, "{name} fits its tab of {} points", t.w);
+            assert!(t.w >= 24.0 && t.x + t.w <= w, "{name} is big enough to touch and on the screen");
+            if let Some(next) = tabs.get(n + 1) {
+                assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
+            }
+        }
     }
 
     /// A download under way and a toast over the library at the owner's lying phone and a desktop, for the eye.
