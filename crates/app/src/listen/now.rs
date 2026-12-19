@@ -1680,6 +1680,8 @@ mod tests {
         (s.listen.open, s.listen_words, s.listen_vis) = (true, true, true);
         sung(&mut s);
         s.put_at(0, 14.0 * 48_000.0);
+        // The page opens by steps handed in: by the clock a quick machine drew its sixty frames before it had.
+        s.listen.stepped(1.0 / 60.0);
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         for _ in 0..60 {
             s.tick();
