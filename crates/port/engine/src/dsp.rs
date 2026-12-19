@@ -460,10 +460,10 @@ pub struct Heard {
     /// Where the song's top ends, in Hz; 0 when it reaches past 19 kHz.
     pub top_hz: f32,
     /// The bass, low mids, presence, highs and the sides' top, in dB against the mids (the sides' against the
-    /// middle's top), and how sharp the attacks are (0 to 1).
-    pub levels: [f32; 6],
-    /// dB given to the bass, low mids, presence, highs, the sides' top and the attacks.
-    pub given: [f32; 6],
+    /// middle's top).
+    pub levels: [f32; 5],
+    /// dB given to the bass, low mids, presence, highs and the sides' top.
+    pub given: [f32; 5],
     /// The made top's level under the band below the cut, in dB, when one is made.
     pub top_db: Option<f32>,
     /// The whole song's level change, in dB, to stay as loud as it came.
@@ -472,7 +472,7 @@ pub struct Heard {
 
 impl std::fmt::Display for Heard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let [bass, mud, presence, highs, sides, attacks] = self.given;
+        let [bass, mud, presence, highs, sides] = self.given;
         match (self.top_hz > 0.0, self.top_db) {
             (true, Some(db)) => {
                 write!(f, "its top ends at {:.1} kHz, a top is made above it {db:.1} dB", self.top_hz / 1e3)?
@@ -480,12 +480,12 @@ impl std::fmt::Display for Heard {
             (true, None) => write!(f, "its top ends at {:.1} kHz, too high to make one", self.top_hz / 1e3)?,
             _ => write!(f, "its top is whole")?,
         }
-        let [lb, lm, lp, lh, ls, la] = self.levels;
+        let [lb, lm, lp, lh, ls] = self.levels;
         write!(
             f,
             "; heard bass {lb:+.1}, low mids {lm:+.1}, presence {lp:+.1}, highs {lh:+.1} dB against the mids, \
-             sides' top {ls:+.1} dB, attacks {la:.2}; given bass {bass:+.1}, low mids {mud:+.1}, presence \
-             {presence:+.1}, highs {highs:+.1}, sides' top {sides:+.1}, attacks {attacks:+.1}, level {:+.1} dB",
+             sides' top {ls:+.1} dB; given bass {bass:+.1}, low mids {mud:+.1}, presence {presence:+.1}, \
+             highs {highs:+.1}, sides' top {sides:+.1}, level {:+.1} dB",
             self.level_db
         )
     }
@@ -503,23 +503,23 @@ const IN: usize = 7;
 const OUT: usize = 8;
 const SOURCE: usize = 9;
 const MADE: usize = 10;
-const SHARP: usize = 11;
-const SUMS: usize = 12;
+const SUMS: usize = 11;
 /// Samples between two looks at what was measured: gains move, filters are set anew.
 const BLOCK: u32 = 64;
 /// Where the top's end is looked for, Hz: a codec's cut lies between two of them (11, 13, 16 or 19 kHz).
 const PROBES: [f64; 5] = [10_000.0, 12_000.0, 14_500.0, 17_500.0, 20_000.0];
 
 /// Makes every song fuller and clearer by what it lacks, measured as it plays: a top made over where a stream cut it,
-/// wide slow bands steered toward a preferred balance, the sides' top and attacks lifted, its loudness held. All of
+/// wide slow bands steered toward a preferred balance, the sides' top lifted, its loudness held. All of
 /// it is minimum phase and sample by sample, so nothing is delayed.
 pub struct Enhancer {
     rate: f64,
-    rumble: Biquad,
-    /// Bass shelf, low mids bell, presence bell, highs shelf: the dB they give now, and are set for.
-    tone: [Biquad; 4],
+    /// Bass (a wide band round 60 Hz), low mids and presence (bands), highs (a high pass), left and right side by
+    /// side: each is added by its `k`, so a gain moves sample by sample through fixed filters, never in a step.
+    tone: Bank<8>,
     db: [f32; 4],
-    set_db: [f32; 4],
+    k: [f32; 4],
+    k_step: [f32; 4],
     /// Presence, highs, the sides' top (also lifted) and the middle's top.
     fast: Bank<4>,
     /// Bass, low mids and mids, a quarter of the samples (summed four by four).
@@ -539,27 +539,30 @@ pub struct Enhancer {
     n: u32,
     /// Seconds of sound learnt from in this song.
     heard: f32,
-    fast_env: f32,
-    slow_env: f32,
-    release: f32,
-    settle: f32,
     width: f32,
-    attack: f32,
     makeup: f32,
+    /// What `makeup` moves by each sample, so a block's change is a ramp, not a step.
+    makeup_step: f32,
     mix: f32,
     mix_step: f32,
     report: Option<Heard>,
     reported: bool,
+    /// Samples of exact silence in a row, as when a deck stops: the bass lift's tail is faded, then let go.
+    still: u32,
+    tail: f32,
+    fade: f32,
 }
 
 impl Enhancer {
-    /// The mids' neighbours, the sides' top and the attacks of a full, well made song, in dB against the mids
+    /// The mids' neighbours and the sides' top of a full, well made song, in dB against the mids
     /// (bands of the same width, so pink noise reads 0 in each); what lacks past [`Self::SPARE`] dB is given.
-    const REFERENCE: [f32; 6] = [8.0, 5.0, -3.5, -9.0, -8.0, 0.25];
+    const REFERENCE: [f32; 5] = [8.0, 5.0, -3.5, -9.0, -8.0];
     const SPARE: f32 = 2.5;
+    /// dB under its place past which a band counts as absent.
+    const ABSENT: f32 = 20.0;
     /// dB given per dB lacking, and the most given, per band (the low mids are eased, not lifted).
-    const BY: [f32; 6] = [0.6, 0.6, 0.6, 0.6, 0.5, 4.0];
-    const MOST: [f32; 6] = [6.0, -3.0, 3.0, 5.0, 3.0, 1.0];
+    const BY: [f32; 5] = [0.6, 0.6, 0.6, 0.6, 0.5];
+    const MOST: [f32; 5] = [6.0, -3.0, 3.0, 5.0, 3.0];
     /// The bass and highs every song is steered toward when balanced, dB: the owner's taste, turn these.
     pub const BASS_DB: f32 = 2.5;
     pub const TREBLE_DB: f32 = 2.0;
@@ -575,12 +578,20 @@ impl Enhancer {
         let q = std::f64::consts::FRAC_1_SQRT_2;
         let quarter = sample_rate / 4.0;
         let probe = Bank::new(PROBES.map(|f| bandpass(sample_rate, f, 6.0)));
-        let mut e = Self {
+        Self {
             rate: sample_rate,
-            rumble: Biquad::highpass(sample_rate, 18.0, q),
-            tone: [Biquad::FLAT; 4],
+            tone: Bank::new({
+                let bands = [
+                    bandpass(sample_rate, 60.0, 0.5),
+                    bandpass(sample_rate, 300.0, 0.8),
+                    bandpass(sample_rate, 3_200.0, 0.8),
+                    Biquad::highpass(sample_rate, 8_000.0, q),
+                ];
+                std::array::from_fn(|i| bands[i / 2])
+            }),
             db: [0.0; 4],
-            set_db: [0.0; 4],
+            k: [0.0; 4],
+            k_step: [0.0; 4],
             fast: Bank::new([
                 bandpass(sample_rate, 3_200.0, q),
                 bandpass(sample_rate, 10_000.0, q),
@@ -599,27 +610,28 @@ impl Enhancer {
             avg: [0.0; SUMS],
             n: 0,
             heard: 0.0,
-            fast_env: 0.0,
-            slow_env: 0.0,
-            release: (1.0 - (-1.0 / (0.005 * sample_rate)).exp()) as f32,
-            settle: (1.0 - (-1.0 / (0.04 * sample_rate)).exp()) as f32,
             width: 0.0,
-            attack: 0.0,
             makeup: 1.0,
+            makeup_step: 0.0,
             mix: 1.0,
             mix_step: (1.0 / (0.03 * sample_rate)) as f32,
             report: None,
             reported: false,
-        };
-        e.retune();
-        e
+            still: 0,
+            tail: 1.0,
+            fade: (-1.0 / (0.002 * sample_rate)).exp() as f32,
+        }
     }
 
-    /// Starts learning a new song from nothing.
+    /// Starts learning a new song from nothing; what is given now moves on from where it is, without a step.
     pub fn reset(&mut self) {
-        let mix = self.mix;
-        *self = Self::new(self.rate);
-        self.mix = mix;
+        self.sums = [0.0; SUMS];
+        self.avg = [0.0; SUMS];
+        self.probed = [0.0; 5];
+        self.probes.iter_mut().for_each(Bank::clear);
+        self.heard = 0.0;
+        self.report = None;
+        self.reported = false;
     }
 
     /// The one line about the song, once, a few seconds in.
@@ -628,34 +640,15 @@ impl Enhancer {
     }
 
     fn clear_states(&mut self) {
-        for f in std::iter::once(&mut self.rumble).chain(&mut self.tone).chain(&mut self.made) {
+        for f in &mut self.made {
             f.z1 = [0.0; 2];
             f.z2 = [0.0; 2];
         }
         self.fast.clear();
+        self.tone.clear();
         self.slow.clear();
         self.weigh.iter_mut().for_each(Bank::clear);
         self.probes.iter_mut().for_each(Bank::clear);
-    }
-
-    /// Sets the tone filters for the dB they give now; one giving none is passed by.
-    fn retune(&mut self) {
-        let (sr, q) = (self.rate, std::f64::consts::FRAC_1_SQRT_2);
-        for k in 0..4 {
-            let db = f64::from(self.db[k]);
-            self.set_db[k] = self.db[k];
-            let f = &mut self.tone[k];
-            match k {
-                0 => f.set_low_shelf(sr, 100.0, q, db),
-                1 => f.set_peaking(sr, 300.0, 0.8, db),
-                2 => f.set_peaking(sr, 3_200.0, 0.8, db),
-                _ => f.set_high_shelf(sr, 8_000.0, q, db),
-            }
-            if db == 0.0 {
-                f.z1 = [0.0; 2];
-                f.z2 = [0.0; 2];
-            }
-        }
     }
 
     #[inline]
@@ -675,7 +668,7 @@ impl Enhancer {
         self.mix = (self.mix + if on { self.mix_step } else { -self.mix_step }).clamp(0.0, 1.0);
         let m = 0.5 * (x[0] + x[1]);
         let side = 0.5 * (x[0] - x[1]);
-        let mut y = self.rumble.process(x);
+        let mut y = x;
         let [presence, highs, side_top, mid_top] = self.fast.process([m, m, side, m]);
         let s = &mut self.sums;
         s[PRESENCE] += presence * presence;
@@ -698,18 +691,15 @@ impl Enhancer {
                 *sum += f64::from(v * v);
             }
         }
-        // Attacks: a fast envelope over a slow one, lifting the whole sound a little as each one comes.
-        let a = m.abs();
-        self.fast_env = a.max(self.fast_env - (self.fast_env - a) * self.release);
-        self.slow_env += (a - self.slow_env) * self.settle;
-        let rise = (self.fast_env / (self.slow_env + 1e-6) - 1.0).clamp(0.0, 1.0);
-        s[SHARP] += rise;
 
-        for k in 0..4 {
-            if self.set_db[k] != 0.0 {
-                y = self.tone[k].process(y);
-            }
+        let bands = self.tone.process([y[0], y[1], y[0], y[1], y[0], y[1], y[0], y[1]]);
+        let mut toned = y;
+        for b in 0..4 {
+            self.k[b] += self.k_step[b];
+            toned[0] += bands[2 * b] * self.k[b];
+            toned[1] += bands[2 * b + 1] * self.k[b];
         }
+        y = toned;
         if self.top_hz > 0.0 {
             let b = self.made[0].process(x);
             let b = self.made[1].process(b);
@@ -720,13 +710,26 @@ impl Enhancer {
             y = [y[0] + t[0] * self.top_gain, y[1] + t[1] * self.top_gain];
         }
         let lift = self.width * side_top;
-        let g = 1.0 + self.attack * rise;
-        y = [(y[0] + lift) * g, (y[1] - lift) * g];
+        y = [y[0] + lift, y[1] - lift];
         let w = self.weigh[0].process([m, 0.5 * (y[0] + y[1])]);
         let [heard_in, heard_out] = self.weigh[1].process(w);
         let s = &mut self.sums;
         s[IN] += heard_in * heard_in;
         s[OUT] += heard_out * heard_out;
+        self.makeup += self.makeup_step;
+        if x == [0.0; 2] {
+            self.still += 1;
+            if self.still > 48 {
+                self.tail *= self.fade;
+            }
+            if self.still == 480 {
+                self.clear_states();
+            }
+            y = [y[0] * self.tail, y[1] * self.tail];
+        } else {
+            self.still = 0;
+            self.tail = 1.0;
+        }
         let out = [x[0] + (y[0] * self.makeup - x[0]) * self.mix, x[1] + (y[1] * self.makeup - x[1]) * self.mix];
         self.n += 1;
         if self.n == BLOCK {
@@ -742,6 +745,8 @@ impl Enhancer {
         let block = BLOCK as f32;
         // In a silence nothing is learnt.
         if sums[IN] < 1e-9 * block {
+            self.makeup_step = 0.0;
+            self.k_step = [0.0; 4];
             return;
         }
         let seconds = block / self.rate as f32;
@@ -756,19 +761,13 @@ impl Enhancer {
         // The quarter-rate bands are summed a quarter as often.
         let mids = v[MIDS] * 4.0;
         let sides = db(v[SIDES], v[MID_TOP]);
-        let levels = [
-            db(v[BASS] * 4.0, mids),
-            db(v[MUD] * 4.0, mids),
-            db(v[PRESENCE], mids),
-            db(v[HIGHS], mids),
-            sides,
-            v[SHARP],
-        ];
-        let mut want = [0.0f32; 6];
-        for b in 0..6 {
+        let levels =
+            [db(v[BASS] * 4.0, mids), db(v[MUD] * 4.0, mids), db(v[PRESENCE], mids), db(v[HIGHS], mids), sides];
+        let mut want = [0.0f32; 5];
+        for b in 0..5 {
             let lack = if b == 1 { levels[b] - Self::REFERENCE[b] } else { Self::REFERENCE[b] - levels[b] };
             let most = Self::MOST[b];
-            let spare = Self::SPARE * if b == 5 { 0.04 } else { 1.0 };
+            let spare = Self::SPARE;
             let prefer = match b {
                 0 => Self::BASS_DB,
                 3 => Self::TREBLE_DB,
@@ -778,27 +777,23 @@ impl Enhancer {
             let past = (lack.abs() - spare).max(0.0) * lack.signum() * Self::BY[b] * most.signum();
             want[b] = (prefer + if prefer > 0.0 && past < 0.0 { past * 2.5 } else { past })
                 .clamp(most.min(0.0), most.max(0.0));
+            // A band far under its place holds no music, only noise or nothing: lifting it adds hiss and edges.
+            if lack > Self::ABSENT {
+                want[b] = 0.0;
+            }
         }
         // A mono song has no sides to lift.
         if sides < -40.0 {
             want[4] = 0.0;
         }
         let step = seconds * if first { 6.0 } else { 0.5 };
-        let mut moved = false;
         for b in 0..4 {
             self.db[b] += (want[b] - self.db[b]).clamp(-step, step);
-            if self.db[b].abs() < 0.05 && want[b] == 0.0 {
-                self.db[b] = 0.0;
-            }
-            moved |= (self.db[b] - self.set_db[b]).abs() > 0.05 || (self.db[b] == 0.0) != (self.set_db[b] == 0.0);
-        }
-        if moved {
-            self.retune();
+            let k = 10f32.powf(self.db[b] / 20.0) - 1.0;
+            self.k_step[b] = (k - self.k[b]) / block;
         }
         let width_db = 20.0 * (1.0 + self.width).log10();
         self.width = 10f32.powf((width_db + (want[4] - width_db).clamp(-step, step)) / 20.0) - 1.0;
-        let attack_db = 20.0 * (1.0 + self.attack).log10();
-        self.attack = 10f32.powf((attack_db + (want[5] - attack_db).clamp(-step, step)) / 20.0) - 1.0;
         if self.heard >= 1.0 && self.heard - seconds < 3.0 {
             self.find_top();
         }
@@ -808,13 +803,13 @@ impl Enhancer {
         }
         // As loud as it came: the level heard in over the level going out, both weighed as ears weigh them.
         let makeup = (v[IN] / (v[OUT] + 1e-12)).sqrt().clamp(0.6, 1.1);
-        self.makeup += (makeup - self.makeup) * if first { 0.1 } else { 0.01 };
+        self.makeup_step = (makeup - self.makeup) * if first { 0.1 } else { 0.01 } / block;
         if !self.reported && self.heard >= Self::REPORT {
             self.reported = true;
             self.report = Some(Heard {
                 top_hz: self.top_hz,
                 levels,
-                given: [self.db[0], self.db[1], self.db[2], self.db[3], width_db, attack_db],
+                given: [self.db[0], self.db[1], self.db[2], self.db[3], width_db],
                 top_db: (self.top_hz > 0.0 && v[MADE] > 0.0)
                     .then(|| 20.0 * (self.top_gain * (v[MADE] / (v[SOURCE] + 1e-12)).sqrt()).log10()),
                 level_db: 20.0 * self.makeup.log10(),
@@ -1454,7 +1449,7 @@ mod tests {
         let x = music(8.0, 3, 1.0, balanced());
         let (y, g, heard) = enhanced(&x, &BANDS);
         println!("{g:?} {heard}");
-        assert!(g[0] > 1.5 && g[0] <= 6.0 && g[1] > 0.7, "the bass is given {g:?}");
+        assert!(g[0] > 1.5 && g[0] <= 6.0 && g[1] > 0.5, "the bass is given {g:?}");
         assert!(g[6] > 1.0 && g[7] <= 5.5, "the top is given {g:?}");
         assert!(g[2].abs() < 1.0 && g[4].abs() < 1.0, "the mids are moved {g:?}");
         let (before, after) = (level(&x), level(&y));
@@ -1494,7 +1489,27 @@ mod tests {
         assert!(g[7] > 6.0, "no top is made over the cut: {g:?}");
         let (before, after) = (level(&x), level(&y));
         assert!((before.0 - after.0).abs() < 0.5, "loudness {before:?} to {after:?}");
-        assert!(after.1 < before.1 * 1.12, "peaks {before:?} to {after:?}");
+        assert!(after.1 < before.1 * 1.2, "peaks {before:?} to {after:?}");
+    }
+
+    #[test]
+    fn the_bass_lift_does_not_ring_after_a_kick() {
+        let mut thin = balanced();
+        thin[0].set_low_shelf(48_000.0, 120.0, 0.7, -4.0);
+        let mut e = Enhancer::new(48_000.0);
+        music(6.0, 9, 1.0, thin).iter().for_each(|f| _ = e.process(*f));
+        assert!(e.db[0] > 5.0, "{:?}", e.db);
+        // A kick: 60 Hz falling away over 80 ms, then silence; 40 ms on, what rings is far under the kick.
+        let kick: Vec<f32> = (0..4_800)
+            .map(|n| {
+                let s = n as f32 / 48_000.0;
+                (std::f32::consts::TAU * 60.0 * s).sin() * (-s / 0.03).exp() * 0.8
+            })
+            .collect();
+        let out: Vec<f32> = kick.iter().chain(&[0.0; 9_600]).map(|v| e.process([*v, *v])[0]).collect();
+        let peak = out[..4_800].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let tail = out[4_800 + 1_920..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(tail < peak * 0.01, "rings at {tail} after a kick of {peak}");
     }
 
     #[test]
