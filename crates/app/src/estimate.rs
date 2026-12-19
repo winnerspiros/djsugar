@@ -250,6 +250,11 @@ pub fn deck_loading(loading: bool) {
     DECK_LOADING.store(loading, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether a deck is loading: other background work waits for it too.
+pub fn loading() -> bool {
+    DECK_LOADING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A preview's tempo and key, measured at half its rate: neither needs anything above 11 kHz.
 fn measured(t: &sugar_engine::Track) -> (f32, Option<sugar_analysis::Key>) {
     let f: Vec<[f32; 2]> =

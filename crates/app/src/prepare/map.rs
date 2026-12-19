@@ -1,0 +1,145 @@
+//! Every song's map, kept on disk beside its analysis and in memory once read, and the background pass that maps
+//! the library one song at a time under the heat rules.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+use djsugar_engine::songmap::{self, SongMap};
+
+/// From this heat level up the pass waits, as stems and lyrics do.
+const HOLD_HEAT: u8 = 3;
+
+struct Pass {
+    maps: Mutex<HashMap<PathBuf, Arc<SongMap>>>,
+    queue: Mutex<VecDeque<PathBuf>>,
+    wake: Condvar,
+    wanted: AtomicUsize,
+    done: AtomicUsize,
+    started: AtomicBool,
+}
+
+fn pass() -> &'static Pass {
+    static P: OnceLock<Pass> = OnceLock::new();
+    P.get_or_init(|| Pass {
+        maps: Mutex::new(HashMap::new()),
+        queue: Mutex::new(VecDeque::new()),
+        wake: Condvar::new(),
+        wanted: AtomicUsize::new(0),
+        done: AtomicUsize::new(0),
+        started: AtomicBool::new(false),
+    })
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The map of a song's file if it is made: a lookup, cheap enough for every frame.
+pub fn get(path: &Path) -> Option<Arc<SongMap>> {
+    lock(&pass().maps).get(path).cloned()
+}
+
+/// Songs mapped and songs asked for, for "N of M mapped".
+pub fn progress() -> (usize, usize) {
+    let p = pass();
+    (p.done.load(Ordering::Relaxed), p.wanted.load(Ordering::Relaxed))
+}
+
+/// Asks for these songs to be mapped, the first first (the caller puts songs in a set and the newest added
+/// ahead). Kept maps are read, not made again. Asking again replaces the order of what is still waiting.
+pub fn want(paths: Vec<PathBuf>) {
+    let p = pass();
+    let known = lock(&p.maps);
+    let fresh: VecDeque<PathBuf> = paths.iter().filter(|x| !known.contains_key(*x)).cloned().collect();
+    p.wanted.store(paths.len(), Ordering::Relaxed);
+    p.done.store(paths.len() - fresh.len(), Ordering::Relaxed);
+    drop(known);
+    *lock(&p.queue) = fresh;
+    p.wake.notify_one();
+    if !p.started.swap(true, Ordering::Relaxed) {
+        let _ = std::thread::Builder::new().name("song-maps".into()).spawn(work);
+    }
+}
+
+/// Puts one song at the front, for a song just put into a set or opened in Prepare.
+pub fn first(path: &Path) {
+    let p = pass();
+    if lock(&p.maps).contains_key(path) {
+        return;
+    }
+    let mut q = lock(&p.queue);
+    q.retain(|x| x != path);
+    q.push_front(path.to_path_buf());
+    p.wake.notify_one();
+}
+
+fn work() {
+    djsugar_engine::background::lower_priority();
+    let p = pass();
+    let mut pace = djsugar_engine::background::Pace::new("song maps");
+    let (mut made, mut read, mut ms) = (0u32, 0u32, 0u128);
+    loop {
+        let path = {
+            let mut q = lock(&p.queue);
+            loop {
+                if let Some(x) = q.pop_front() {
+                    break x;
+                }
+                if made + read > 0 {
+                    crate::log::note(&format!("song maps: {made} made in {ms} ms, {read} read from disk, all done"));
+                    (made, read, ms) = (0, 0, 0);
+                }
+                q = p.wake.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let map = match songmap::kept(&path) {
+            Some(m) => {
+                read += 1;
+                Some(m)
+            }
+            None => {
+                // Waits while a deck loads and while the phone is hot; a share of the time below that.
+                while crate::estimate::loading() || djsugar_engine::background::heat() >= HOLD_HEAT {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                pace.between(false, || true);
+                let t = std::time::Instant::now();
+                match songmap::map_file(&path, || djsugar_engine::background::heat() < HOLD_HEAT) {
+                    Ok(m) => {
+                        songmap::keep(&path, &m);
+                        made += 1;
+                        ms += t.elapsed().as_millis();
+                        Some(m)
+                    }
+                    Err(e) => {
+                        crate::log::note(&format!("song map of {} not made: {e}", path.display()));
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(m) = map {
+            lock(&p.maps).insert(path, Arc::new(m));
+        }
+        p.done.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The best map a song never heard can have: its guessed tempo and key, marked as guessed. Replaced once the
+/// song is heard and mapped.
+pub fn guessed(artist: &str, title: &str, seconds: f64) -> Option<SongMap> {
+    let g = crate::estimate::guess(artist, title)?;
+    (g.bpm > 0.0 || g.key.is_some()).then(|| SongMap::guess(g.bpm, g.key.map(super::key_of), seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_guessed_map_says_so_and_has_no_parts() {
+        let m = djsugar_engine::songmap::SongMap::guess(124.0, None, 200.0);
+        assert!(m.guessed && m.sections.is_empty() && m.doors.is_empty());
+        assert!(m.energy > 40 && m.energy < 80);
+    }
+}
