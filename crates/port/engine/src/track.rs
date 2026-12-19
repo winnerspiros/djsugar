@@ -41,6 +41,14 @@ pub struct Chroma {
 }
 
 impl Waveform {
+    /// How long the track it shows is.
+    pub fn seconds(&self) -> f64 {
+        match self.levels.first() {
+            Some(finest) if self.bins_per_second > 0.0 => finest.len() as f64 / self.bins_per_second,
+            _ => 0.0,
+        }
+    }
+
     /// A waveform from its finest level; each coarser level merges pairs of
     /// slices of the one before, keeping the larger peak and the mean power.
     pub fn from_finest(bins_per_second: f64, finest: Vec<WaveformBin>) -> Self {
@@ -122,6 +130,35 @@ pub enum Source {
 /// Frames per chunk of [`Audio`] (about 1.5 s at 44.1 kHz).
 const CHUNK: usize = 1 << 16;
 
+/// Frames in the first chunk. The chunks before the first whole one double from it, so a load's first sound waits on
+/// a tenth of a second of decoding rather than a chunk and a half.
+const FIRST: usize = 1 << 12;
+
+/// Chunks before the first whole one: 4096, 4096, 8192, 16 384 and 32 768 frames.
+const SMALL: usize = (CHUNK / FIRST).trailing_zeros() as usize + 1;
+
+/// The chunk holding frame `i`, and where in it.
+#[inline]
+fn chunk_of(i: usize) -> (usize, usize) {
+    if i >= CHUNK {
+        (SMALL - 1 + i / CHUNK, i % CHUNK)
+    } else if i < FIRST {
+        (0, i)
+    } else {
+        let bit = usize::BITS as usize - 1 - i.leading_zeros() as usize;
+        (bit - FIRST.trailing_zeros() as usize + 1, i - (1 << bit))
+    }
+}
+
+/// Frames in chunk `k`.
+fn chunk_len(k: usize) -> usize {
+    match k {
+        0 => FIRST,
+        _ if k < SMALL => FIRST << (k - 1),
+        _ => CHUNK,
+    }
+}
+
 /// One chunk of decoded frames, set once when it has been decoded.
 type Chunk = OnceLock<Box<[[f32; 2]]>>;
 
@@ -165,7 +202,7 @@ impl Audio {
 
     /// As [`Audio::writer`], with room for up to `room` frames.
     pub fn writer_for(sample_rate: u32, expected_frames: usize, room: usize) -> (Arc<Audio>, AudioWriter) {
-        let chunks = (0..room.max(expected_frames) / CHUNK + 2).map(|_| OnceLock::new()).collect();
+        let chunks = (0..room.max(expected_frames) / CHUNK + SMALL + 1).map(|_| OnceLock::new()).collect();
         let audio = Arc::new(Audio {
             sample_rate,
             chunks,
@@ -175,7 +212,7 @@ impl Audio {
             stems: OnceLock::new(),
             loudness: OnceLock::new(),
         });
-        let writer = AudioWriter { audio: audio.clone(), buf: Vec::with_capacity(CHUNK), chunk: 0 };
+        let writer = AudioWriter { audio: audio.clone(), buf: Vec::with_capacity(FIRST), chunk: 0 };
         (audio, writer)
     }
 
@@ -199,7 +236,8 @@ impl Audio {
     /// Frame `i`, or silence if it isn't decoded yet or is past the end.
     #[inline]
     pub fn frame(&self, i: usize) -> [f32; 2] {
-        self.chunks.get(i / CHUNK).and_then(OnceLock::get).and_then(|c| c.get(i % CHUNK)).copied().unwrap_or([0.0; 2])
+        let (k, at) = chunk_of(i);
+        self.chunks.get(k).and_then(OnceLock::get).and_then(|c| c.get(at)).copied().unwrap_or([0.0; 2])
     }
 
     /// The decoded frames, in order, as chunks.
@@ -249,7 +287,7 @@ pub struct AudioWriter {
 impl AudioWriter {
     pub fn push(&mut self, frame: [f32; 2]) {
         self.buf.push(frame);
-        if self.buf.len() == CHUNK {
+        if self.buf.len() == chunk_len(self.chunk) {
             self.flush();
         }
     }
@@ -270,7 +308,7 @@ impl AudioWriter {
         if self.buf.is_empty() {
             return;
         }
-        let frames = std::mem::replace(&mut self.buf, Vec::with_capacity(CHUNK));
+        let frames = std::mem::replace(&mut self.buf, Vec::with_capacity(chunk_len(self.chunk + 1)));
         let n = frames.len();
         if let Some(slot) = self.audio.chunks.get(self.chunk) {
             let _ = slot.set(frames.into_boxed_slice());
@@ -637,5 +675,31 @@ impl Track {
     /// `seconds` moved by `beats` beats along the grid.
     pub fn beats_from(&self, seconds: f64, beats: f64) -> f64 {
         self.seconds_at(self.beat_at(seconds) + beats)
+    }
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+
+    /// The first sound waits on a small first chunk, and every frame is found where it was written.
+    #[test]
+    fn a_song_is_published_from_a_small_first_chunk() {
+        let (audio, mut writer) = Audio::writer(48_000, 400_000);
+        writer.extend(&vec![[0.25; 2]; 4096]);
+        assert_eq!(audio.decoded(), 4096, "the first block is out after 4096 frames");
+        let frames: Vec<[f32; 2]> = (0..300_000).map(|i| [i as f32, -(i as f32)]).collect();
+        let (audio, mut writer) = Audio::writer(48_000, frames.len());
+        writer.extend(&frames);
+        let audio = {
+            drop(writer.finish());
+            audio
+        };
+        assert!((0..frames.len()).all(|i| audio.frame(i) == frames[i]));
+        assert_eq!(
+            audio.decoded_chunks().map(<[_]>::len).take(6).collect::<Vec<_>>(),
+            [4096, 4096, 8192, 16_384, 32_768, CHUNK]
+        );
+        assert_eq!(audio.frame(frames.len()), [0.0; 2]);
     }
 }

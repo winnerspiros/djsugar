@@ -2005,6 +2005,9 @@ pub struct Engine {
 /// it is pulled back.
 const LINK_PHASE_TOLERANCE: f64 = 0.01;
 
+/// Frames past a buffer's reach that must be decoded before a deck plays it: room for the reading around a position.
+const DECODED_AHEAD: f64 = 2048.0;
+
 /// What a synced deck follows this buffer: another deck, the Link
 /// session or the clock coming in.
 #[derive(Clone, Copy, Debug)]
@@ -3664,6 +3667,13 @@ impl Engine {
                 .then_some((d.loop_start * sr, d.loop_end * sr));
             let target = d.target_velocity(dt);
             let ratio = sr / self.sample_rate;
+            // A song still decoding waits where it is for frames not in yet: it starts on its first frame and a seek
+            // past the decoded part lands there, instead of running on through silence.
+            let starved = target > 0.0
+                && d.audio.as_ref().is_some_and(|a| {
+                    !a.is_complete() && d.pos + target * ratio * frames as f64 + DECODED_AHEAD >= a.decoded() as f64
+                });
+            let target = if starved { 0.0 } else { target };
             let playing = d.c.play.get_bool() && d.audio.is_some();
             let auto_target = match d.audio.as_ref().and_then(|a| a.loudness()) {
                 Some(l) if auto_gain_on => l.gain(auto_gain_target, LIMIT_CEILING),
@@ -3690,7 +3700,7 @@ impl Engine {
             let held = d.c.scratch2_enable.get_bool() || d.c.scrub_enable.get_bool();
             // Holding the overview cuts the sound at once instead of winding
             // down through what the deck was playing.
-            let from = if d.c.seek_hold.get_bool() || (playing != d.was_playing && !held && d.wind == 0.0) {
+            let from = if starved || d.c.seek_hold.get_bool() || (playing != d.was_playing && !held && d.wind == 0.0) {
                 target
             } else {
                 d.velocity
@@ -4722,6 +4732,32 @@ mod tests {
         t.audio = Some(Arc::new(Audio::from_frames(SR as u32, frames)));
         t.key = key.into();
         Arc::new(t)
+    }
+
+    /// A song still decoding waits for its frames: it is heard from its first frame, and a seek past what is decoded
+    /// holds there until the frames come, then plays on from it.
+    #[test]
+    fn a_deck_waits_for_frames_not_decoded_yet() {
+        let (reg, mut engine, mut input) = setup();
+        let (audio, mut writer) = Audio::writer(SR as u32, SR as usize * 20);
+        let mut t = (*short_track(120.0, 1.0)).clone();
+        (t.first_beat, t.duration, t.audio) = (0.0, 20.0, Some(audio.clone()));
+        load(&mut input, 0, Arc::new(t));
+        run(&mut engine, 0.01);
+        let c = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let seconds = || c("playposition").get() * audio.len() as f64 / SR;
+        c("play").set_bool(true);
+        assert_eq!(run(&mut engine, 0.5), 0.0);
+        assert_eq!(seconds(), 0.0, "held at the start");
+        writer.extend(&vec![[0.5; 2]; SR as usize * 2]);
+        assert!(run(&mut engine, 0.5) > 0.0);
+        assert!(seconds() > 0.4 && seconds() < 0.6, "{}", seconds());
+        c("playposition").set(0.5);
+        run(&mut engine, 0.5);
+        assert!((seconds() - 10.0).abs() < 1e-3, "held where it landed: {}", seconds());
+        writer.extend(&vec![[0.5; 2]; SR as usize * 9]);
+        assert!(run(&mut engine, 0.5) > 0.0);
+        assert!(seconds() > 10.4, "{}", seconds());
     }
 
     /// Runs the engine in real time, as Link's clock does.
