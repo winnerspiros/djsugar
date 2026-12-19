@@ -188,7 +188,9 @@ pub(crate) fn judge<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Judged<'a> {
             continue;
         }
         let gap = (track.seconds > 0 && h.seconds > 0).then(|| i64::from(h.seconds) - i64::from(track.seconds));
-        let (theirs, stranger) = (owner(h, track), !owner(h, track));
+        // A label uploads many artists' songs, so it counts as the song's own only when the artist is known.
+        let theirs = owner(h, track) && (artists_own(h, track) || !main.is_empty());
+        let stranger = !theirs;
         let more = words.iter().filter(|w| !known.contains(w) && !filler.contains(w) && w.len() > 1).count();
         let (shorter, longer) = if theirs { (SHORTER, LONGER) } else { (SHORTER_STRANGER, LONGER_STRANGER) };
         let why = refused(&h.title, &track.title).or(match gap {
@@ -492,6 +494,14 @@ mod tests {
         let latin = ladder("Kosmas X Mira feat. Lola", "Pames");
         assert_eq!(latin.len(), 2, "no other spelling of a Latin title");
         assert_eq!(latin[0].words, "Kosmas Pames official music video");
+    }
+
+    #[test]
+    fn a_label_with_a_title_word_is_not_the_video_of_a_song_with_no_artist() {
+        let track = hit("", "greek", "", 0);
+        let hits = [hit("other", "Only in Greece | Official Greek Summer Music Video 2026", "Kozaris Music", 228)];
+        let judged = judge(&hits, &track, "");
+        assert!(judged.likely.is_empty(), "a song with no artist took a label's other video");
     }
 
     #[test]
