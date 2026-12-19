@@ -125,6 +125,9 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
     r.y + count.div_ceil(across) as f32 * (tall + gap)
 }
 
+/// How tall a song's row is.
+pub const ROW: f32 = 68.0;
+
 /// The most rows a shelf draws: a row is pressed as a u16, so the 65 537th would be taken for the first.
 pub const MOST_ROWS: usize = u16::MAX as usize + 1;
 
@@ -135,13 +138,15 @@ pub fn found_key(shelf: u8, n: usize) -> u64 {
 
 /// Songs as rows from `r`'s top, each with how long it is, or how much of it has been got. Returns where they end.
 pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> f32 {
-    const ROW: f32 = 68.0;
     let count = s.listen.online.songs(shelf.of).len().min(shelf.most).min(MOST_ROWS);
     // Only the rows in sight are drawn: a search's list grows long.
     let first = (((shelf.seen.0 - r.y) / ROW).floor().max(0.0) as usize).min(count);
     let last = (((shelf.seen.1 - r.y) / ROW).ceil().max(0.0) as usize).min(count);
     if shelf.of == FOUND {
         s.listen.online.found.drawn(last);
+    }
+    if shelf.of == PAGE {
+        s.listen.online.sight = first;
     }
     let all: Vec<_> = s.listen.online.songs(shelf.of)[first..last].to_vec();
     // The list is known by its first song alone: rows coming in below, or scrolling, slid those in sight in again.

@@ -1066,6 +1066,14 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     let rise = (1.0 - s.listen.springs.from(key(K_PAGE, u32::from(tab)), 0.0, 1.0, GLIDE, 0.001)) * 18.0;
     let rise = motion::snap(rise, p.scale());
     s.listen.online.poll();
+    let above = std::mem::take(&mut s.listen.online.above);
+    if above > 0 {
+        let rows = s.listen.online.page().map_or(0, |p| p.top.len());
+        crate::log::note(&format!("list: {above} rows came above the one in sight; it stays under the finger"));
+        let page = &mut s.listen.scroll[SCROLL_ARTIST];
+        page.at += above as f32 * browse::ROW;
+        page.max = page.max.max(rows as f32 * browse::ROW);
+    }
     let search = s.listen.scroll[SCROLL_SEARCH];
     s.listen.online.found.hold(tab == LISTEN_SEARCH && (search.at > 0.0 || search.busy()));
     let list = match tab {
