@@ -472,12 +472,17 @@ pub const ASKS_AT_ONCE: usize = 2;
 /// How long an ask for related songs may go unanswered before its place is freed.
 const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a slow ask, its place freed, is still waited for before its song may be asked for again.
+const GIVEN_UP: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// The asks for related songs of the player's line, keyed by song: those under way, and those wanted next,
 /// the newest first.
 #[derive(Clone, Debug, Default)]
 pub struct Asks {
     flying: Vec<(String, std::time::Instant)>,
     waiting: Vec<String>,
+    /// Asks past STUCK whose answers may still come: never sent twice, their late answers taken.
+    late: Vec<(String, std::time::Instant)>,
 }
 
 impl Asks {
@@ -486,16 +491,20 @@ impl Asks {
     pub fn want(&mut self, wanted: &[String]) -> (Vec<String>, usize) {
         // An ask that never answers (a hung connection, a panic) must not hold its place for the session.
         let before = self.flying.len();
-        self.flying.retain(|f| f.1.elapsed() < STUCK);
+        let (slow, kept): (Vec<_>, Vec<_>) = self.flying.drain(..).partition(|f| f.1.elapsed() >= STUCK);
+        self.flying = kept;
+        self.late.extend(slow);
+        self.late.retain(|f| f.1.elapsed() < GIVEN_UP);
         if self.flying.len() < before {
             crate::log::note(&format!(
-                "related songs: {} asks gave no answer in {} s and were given up",
+                "related songs: {} asks gave no answer in {} s; their places are freed and their late answers awaited",
                 before - self.flying.len(),
                 STUCK.as_secs()
             ));
         }
         let dropped = self.waiting.iter().filter(|k| !wanted.contains(k)).count();
-        self.waiting = wanted.iter().filter(|k| !self.flying.iter().any(|f| f.0 == **k)).cloned().collect();
+        let asked = |k: &String| self.flying.iter().chain(&self.late).any(|f| f.0 == *k);
+        self.waiting = wanted.iter().filter(|k| !asked(k)).cloned().collect();
         let mut start = Vec::new();
         while self.flying.len() < ASKS_AT_ONCE && !self.waiting.is_empty() {
             let k = self.waiting.remove(0);
@@ -507,8 +516,9 @@ impl Asks {
 
     /// An answer came for `key`, so its place is free; how long it took, in ms.
     pub fn done(&mut self, key: &str) -> u128 {
-        let took = self.flying.iter().find(|f| f.0 == key).map_or(0, |f| f.1.elapsed().as_millis());
+        let took = self.flying.iter().chain(&self.late).find(|f| f.0 == key).map_or(0, |f| f.1.elapsed().as_millis());
         self.flying.retain(|f| f.0 != key);
+        self.late.retain(|f| f.0 != key);
         took
     }
 
@@ -547,5 +557,17 @@ mod ask_tests {
         a.flying[0].1 = long_ago.expect("the clock goes back that far");
         assert_eq!(a.want(&keys(&["c"])), (keys(&["c"]), 0), "a's place went to c");
         assert_eq!(a.flying(), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_slow_ask_is_never_sent_twice_and_its_late_answer_is_taken() {
+        let mut a = Asks::default();
+        assert_eq!(a.want(&keys(&["a"])), (keys(&["a"]), 0));
+        let long_ago = std::time::Instant::now().checked_sub(STUCK + std::time::Duration::from_secs(1));
+        a.flying[0].1 = long_ago.expect("the clock goes back that far");
+        assert_eq!(a.want(&keys(&["a", "b"])), (keys(&["b"]), 0), "a is not asked again");
+        assert_eq!(a.want(&keys(&["a"])), (keys(&[]), 0));
+        assert!(a.done("a") > 30_000, "the late answer is taken, with its time");
+        assert!(a.late.is_empty());
     }
 }

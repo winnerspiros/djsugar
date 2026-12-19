@@ -12,8 +12,14 @@ pub struct Sys {
     asked: bool,
 }
 
-/// How often the file of presses is looked for; the socket tells of them at once.
+/// How long a press's words may take down the socket.
 const EVERY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How often the file of presses is looked for: often only when the socket could not be opened, since the
+/// service writes the file only when the socket fails it.
+fn looks(heard: bool) -> std::time::Duration {
+    if heard { std::time::Duration::from_secs(5) } else { EVERY }
+}
 
 /// A press as the service words it.
 fn press(word: &str) -> Option<Press> {
@@ -48,10 +54,17 @@ fn pass(words: &str, presses: &Sender<Press>) -> bool {
 }
 
 /// Hears the presses the service says down the socket at `at`, each as it is made.
-fn hear(at: &std::path::Path, presses: Sender<Press>) {
+/// False when the socket could not be opened.
+fn hear(at: &std::path::Path, presses: Sender<Press>) -> bool {
     use std::io::Read;
     let _ = std::fs::remove_file(at);
-    let Ok(door) = std::os::unix::net::UnixListener::bind(at) else { return };
+    let door = match std::os::unix::net::UnixListener::bind(at) {
+        Ok(door) => door,
+        Err(e) => {
+            crate::log::note(&format!("presses: the socket could not be opened ({e}), so the file is read often"));
+            return false;
+        }
+    };
     let heard = move || {
         for mut one in door.incoming().flatten() {
             let mut words = String::new();
@@ -62,18 +75,19 @@ fn hear(at: &std::path::Path, presses: Sender<Press>) {
             }
         }
     };
-    let _ = std::thread::Builder::new().name("pressed-heard".into()).spawn(heard);
+    std::thread::Builder::new().name("pressed-heard".into()).spawn(heard).is_ok()
 }
 
 impl Sys {
     pub fn new(presses: Sender<Press>) -> Option<Self> {
         let said = crate::store::dir()?.join("playing.pressed");
         let _ = std::fs::remove_file(&said);
-        hear(&said.with_extension("heard"), presses.clone());
+        let every = looks(hear(&said.with_extension("heard"), presses.clone()));
+        crate::log::note(&format!("presses: the file of presses is looked at every {} ms", every.as_millis()));
         let path = said.clone();
         let look = move || {
             loop {
-                std::thread::sleep(EVERY);
+                std::thread::sleep(every);
                 if !read(&path, &presses) {
                     return;
                 }

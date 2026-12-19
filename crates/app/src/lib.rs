@@ -22,6 +22,7 @@ mod models;
 mod open;
 mod pick;
 mod plays;
+mod pool;
 mod prefs;
 /// Song maps, chemistry and sets, for the Prepare view.
 pub mod prepare;

@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 
 use sugar_net::Hit;
 use sugar_net::catalog::{self, Album, Artist, ArtistPage, Chart};
@@ -277,8 +276,6 @@ fn score(asked: &[String], h: &Hit, place: usize) -> f32 {
 pub struct Online {
     tx: Sender<Got>,
     rx: Receiver<Got>,
-    /// The pictures wanted, for the threads that fetch them.
-    wanted: Sender<String>,
     /// The pictures had, by address; nothing for one still on its way or not to be had.
     /// Each picture, none while on its way, and the frame it was last asked for.
     art: HashMap<String, (Option<Art>, u64)>,
@@ -314,8 +311,6 @@ impl std::fmt::Debug for Online {
 impl Default for Online {
     fn default() -> Self {
         let (tx, rx) = channel();
-        let (wanted, wants) = channel::<String>();
-        let wants = Arc::new(Mutex::new(wants));
         if let Some(dir) = kept_as("").and_then(|f| f.parent().map(Path::to_path_buf)) {
             let trim = move || {
                 let gone = trim_kept(&dir, KEPT_BYTES);
@@ -325,38 +320,11 @@ impl Default for Online {
             };
             let _ = std::thread::Builder::new().name("pictures trim".into()).spawn(trim);
         }
-        for _ in 0..HANDS {
-            let (wants, tx) = (wants.clone(), tx.clone());
-            let fetch = move || {
-                loop {
-                    let Ok(url) = wants.lock().map_err(drop).and_then(|w| w.recv().map_err(drop)) else { return };
-                    // A page's head asks for its picture large, marked so; a row's comes at the row's size.
-                    let side = if url.ends_with(LARGE) { sugar_ui::BIG } else { sugar_ui::CELL };
-                    let file = kept_as(&url);
-                    let cover = kept_or_fetched(file.as_deref(), side as u32, || {
-                        let large = url.ends_with(LARGE);
-                        let base = url.strip_suffix(LARGE).unwrap_or(&url);
-                        let base = match base.strip_prefix(catalog::FACE) {
-                            Some(id) => face(id)?,
-                            None => base.to_owned(),
-                        };
-                        let asked = if large { catalog::larger(&base) } else { base.replace("500x500", SIDE) };
-                        sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(&base)).ok()
-                    });
-                    let art = cover.and_then(|c| Art::square(&url, &c, side));
-                    if tx.send(Got::Picture(url, art)).is_err() {
-                        return;
-                    }
-                }
-            };
-            let _ = std::thread::Builder::new().name("pictures".into()).spawn(fetch);
-        }
         let file = crate::store::dir().map(|d| d.join("follows"));
         let follows = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| read(&t)).unwrap_or_default();
         Self {
             tx,
             rx,
-            wanted,
             art: HashMap::new(),
             queued: Default::default(),
             fetching: 0,
@@ -398,11 +366,32 @@ fn written(follows: &[Artist]) -> String {
     follows.iter().map(|a| format!("{}\t{}\t{}\n", a.id, a.art, a.name)).collect()
 }
 
+/// Fetches the picture at `url`, or takes it from those kept.
+fn picture(url: String) -> Got {
+    // A page's head asks for its picture large, marked so; a row's comes at the row's size.
+    let side = if url.ends_with(LARGE) { sugar_ui::BIG } else { sugar_ui::CELL };
+    let file = kept_as(&url);
+    let cover = kept_or_fetched(file.as_deref(), side as u32, || {
+        let large = url.ends_with(LARGE);
+        let base = url.strip_suffix(LARGE).unwrap_or(&url);
+        let base = match base.strip_prefix(catalog::FACE) {
+            Some(id) => face(id)?,
+            None => base.to_owned(),
+        };
+        let asked = if large { catalog::larger(&base) } else { base.replace("500x500", SIDE) };
+        sugar_net::http::picture(&asked).or_else(|_| sugar_net::http::picture(&base)).ok()
+    });
+    let art = cover.and_then(|c| Art::square(&url, &c, side));
+    Got::Picture(url, art)
+}
+
 impl Online {
     fn ask(&mut self, what: impl FnOnce() -> Got + Send + 'static) {
         self.waiting += 1;
         let tx = self.tx.clone();
-        std::thread::spawn(move || drop(tx.send(what())));
+        if !crate::pool::run("online", move || drop(tx.send(what()))) {
+            self.waiting -= 1;
+        }
     }
 
     /// Whether anything asked for has yet to come.
@@ -424,10 +413,14 @@ impl Online {
         });
         while self.fetching < HANDS {
             let Some(url) = self.queued.pop_front() else { break };
-            if self.wanted.send(url).is_ok() {
-                self.fetching += 1;
-                self.waiting += 1;
+            let tx = self.tx.clone();
+            let again = url.clone();
+            if !crate::pool::run("picture", move || drop(tx.send(picture(url)))) {
+                self.queued.push_front(again);
+                break;
             }
+            self.fetching += 1;
+            self.waiting += 1;
         }
     }
 

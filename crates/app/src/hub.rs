@@ -1174,7 +1174,7 @@ impl Hub {
         let nameless = sv == Service::Spotify && self.account() == Some("");
         if nameless {
             let (c, tx) = (c.clone(), tx.clone());
-            std::thread::spawn(move || {
+            crate::pool::run("name", move || {
                 if let Some(name) = crate::spotify::name(&c.spotify) {
                     let _ = tx.send(Reply::Account(sv, Ok(name), signs));
                 }
@@ -1183,7 +1183,7 @@ impl Hub {
         if sv == Service::YouTube {
             sugar_net::youtube::warm(&c.youtube.visitor());
         }
-        std::thread::spawn(move || {
+        crate::pool::run("search", move || {
             let _ = tx.send(match c.search(sv, &q, None, listed) {
                 Ok(p) => Reply::Page(p, false, era),
                 Err(e) => Reply::Failed(None, plain(sv, &e)),
@@ -1201,7 +1201,7 @@ impl Hub {
         self.searching = true;
         let (q, listed) = self.request();
         let (c, tx, sv, era) = (self.clients.clone(), self.tx.clone(), self.service, self.era);
-        std::thread::spawn(move || {
+        crate::pool::run("search", move || {
             let _ = tx.send(match c.search(sv, &q, Some(&token), listed) {
                 Ok(p) => Reply::Page(p, true, era),
                 Err(e) => Reply::Failed(None, plain(sv, &e)),
@@ -1243,7 +1243,7 @@ impl Hub {
         let Some((who, what)) = names.first().cloned() else { return };
         self.suggesting = true;
         let (c, tx) = (self.clients.clone(), self.tx.clone());
-        std::thread::spawn(move || {
+        crate::pool::run("suggest", move || {
             let _ = tx.send(Reply::Suggested(key, sv, Self::like(&c, &who, &what)));
         });
     }
@@ -1288,7 +1288,7 @@ impl Hub {
             };
             if self.ask_net {
                 let (c, tx, key) = (self.clients.clone(), self.tx.clone(), key.clone());
-                std::thread::spawn(move || drop(tx.send(Reply::Related(key, Self::like(&c, &who, &what)))));
+                crate::pool::run("related", move || drop(tx.send(Reply::Related(key, Self::like(&c, &who, &what)))));
             }
         }
         start.len()
