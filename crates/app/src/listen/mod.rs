@@ -1494,6 +1494,43 @@ mod tests {
         assert!(!s.listen.scroll[SCROLL_LIBRARY].moving(), "then at rest, costing nothing");
     }
 
+    #[test]
+    fn a_page_scrolled_up_under_the_bar_takes_no_press_meant_for_the_bar() {
+        let mut s = player();
+        s.listen.online.picks.1 = (0..14)
+            .map(|n| sugar_net::Hit {
+                id: format!("v{n}"),
+                title: format!("Song {n}"),
+                artist: "Its singer".to_owned(),
+                seconds: 180,
+                art: String::new(),
+            })
+            .collect();
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        // A phone on its side: the bar over the player, the pages on the right under it.
+        let (w, h) = (1158.0, 540.0);
+        p.begin(1.0);
+        crate::sugar::paint(&mut p, &mut s, w, h);
+        let over = |s: &State, x: f32, y: f32| s.hits.iter().rev().find(|t| t.rect.hit(x, y)).map(|t| t.target);
+        let middle = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let bar: Vec<(Target, Rect)> = s
+            .hits
+            .iter()
+            .filter(|t| t.rect.y + t.rect.h <= 52.0 && t.rect.x > w * 0.5)
+            .map(|t| (t.target, t.rect))
+            .filter(|&(t, r)| over(&s, middle(r).0, middle(r).1) == Some(t))
+            .collect();
+        assert!(bar.len() > 2, "the bar has its buttons over the pages: {bar:?}");
+        for at in (0..90).map(|n| n as f32 * 8.0) {
+            s.listen.scroll[SCROLL_HOME].at = at;
+            p.begin(1.0);
+            crate::sugar::paint(&mut p, &mut s, w, h);
+            for &(t, r) in &bar {
+                assert_eq!(over(&s, middle(r).0, middle(r).1), Some(t), "with the page scrolled {at} points");
+            }
+        }
+    }
+
     /// Draws the player's pages scrolled part way, upright and lying, as PPM pictures in /tmp/nav-pics.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]

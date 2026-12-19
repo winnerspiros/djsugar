@@ -314,23 +314,26 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     p.layer();
     for (tile, i) in names {
         let Some(e) = s.entries.get(i as usize) else { continue };
-        p.gradient(
-            tile.x,
-            tile.y + tile.h * 0.45,
-            tile.w,
-            tile.h * 0.55,
-            18.0,
-            fade(BLACK, 0),
-            fade(BLACK, 0xc8),
-            0.0,
-            0,
-        );
-        p.text_in(tile.x + 12.0, tile.y + tile.h - 13.0, tile.w - 24.0, Style::new(14.5, Weight::Bold, TEXT), &e.title);
+        let Some((shade, named)) = name_band(tile, r.y) else { continue };
+        p.gradient(tile.x, shade, tile.w, tile.y + tile.h - shade, 18.0, fade(BLACK, 0), fade(BLACK, 0xc8), 0.0, 0);
+        if named {
+            let st = Style::new(14.5, Weight::Bold, TEXT);
+            p.text_in(tile.x + 12.0, tile.y + tile.h - 13.0, tile.w - 24.0, st, &e.title);
+        }
     }
     s.listen.scroll[SCROLL_HOME].max = (y - top + foot + 12.0 - r.h).max(0.0);
     // In the gap a pull opens over the page, as on History.
     let at = s.listen.scroll[SCROLL_HOME].at;
     super::refresher(p, s, (r.x + r.w * 0.5, r.y + rise + 30.0), at);
+}
+
+/// Where the shade under a tile's name begins and whether the name is written, for a page whose top is at `top`.
+/// The names are drawn over everything, so one of a tile gone up under the bar over the page would lie on that
+/// bar: its shade is kept below the page's top and its name left out once it would reach past it.
+fn name_band(tile: Rect, top: f32) -> Option<(f32, bool)> {
+    let foot = tile.y + tile.h;
+    let shade = (tile.y + tile.h * 0.45).max(top);
+    (foot - shade >= 4.0).then_some((shade, foot - 30.0 >= top))
 }
 
 /// The artists with the most songs as cards from `r`'s top, none touched below its foot; `from` tells their
@@ -891,6 +894,22 @@ type ListRow = (String, String, Mark, Target);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tiles_name_never_lies_on_the_bar_over_the_page() {
+        use super::name_band;
+        let tile = |y: f32| super::Rect::new(20.0, y, 160.0, 160.0);
+        // Whole on the page: the shade over its lower part, the name written.
+        assert_eq!(name_band(tile(100.0), 50.0), Some((172.0, true)));
+        // Half way under the bar: the shade begins at the page's top, the name still below it.
+        assert_eq!(name_band(tile(-40.0), 50.0), Some((50.0, true)));
+        // Its foot at the bar: the name would reach onto the bar and is left out, then the shade too.
+        assert_eq!(name_band(tile(-95.0), 50.0), Some((50.0, false)));
+        assert_eq!(name_band(tile(-108.0), 50.0), None);
+        assert_eq!(name_band(tile(-400.0), 50.0), None);
+        // A page with no bar over it is as it was.
+        assert_eq!(name_band(tile(-40.0), 0.0), Some((32.0, true)));
+    }
+
     #[test]
     fn picks_lead_with_the_artists_last_heard_and_leave_out_what_was_played() {
         let artists = ["Ana", "Ana", "Ana", "Ana", "Bo", "Cy & Ana", "Di", "Di"];
