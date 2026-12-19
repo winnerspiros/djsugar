@@ -1067,6 +1067,9 @@ mod tests {
             p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xff10_2030);
             p.glass(4.0, 4.0, 40.0, 30.0, 6.0, 0x40ff_ffff, 0x2000_0000, 1.0);
             r.render(&mut p, 0);
+            // A GPU works behind the frames handed to it and lets go of a size's pictures only once it has drawn
+            // the last frame that used them: what it holds is counted when it has caught up.
+            let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
             let report = r.device.generate_allocator_report();
             held.push(report.map_or(0, |a| a.allocations.len()));
         }

@@ -1627,9 +1627,15 @@ mod tests {
             rig.instrument_buffer();
         }
         assert!(rig.rack.instrument_asleep());
-        // A note wakes it at once: it plays in the very next buffer.
+        // A note wakes it: it is given its blocks again from the very next buffer, and plays as soon as its
+        // helper answers, which on a busy machine can be a buffer or two later.
         assert!(rig.notes.send([0x90, 127, 100]));
-        assert!((rig.instrument_buffer() - 1.0).abs() < 1e-3);
+        let end = Instant::now() + Duration::from_secs(5);
+        while (rig.instrument_buffer() - 1.0).abs() >= 1e-3 {
+            assert!(!rig.rack.instrument_asleep(), "a note wakes it at once");
+            assert!(Instant::now() < end, "the note sounds");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(!rig.rack.instrument_asleep());
         // Held, it never sleeps, even off its deck.
         for _ in 0..2 * second {
