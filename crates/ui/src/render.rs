@@ -1920,6 +1920,62 @@ mod tests {
         }
     }
 
+    /// A picture of the bar mask to look at, run by hand: a frame with black sides over its own blurred ground,
+    /// whole, small with round corners, feathered, and an HDR frame with bars, each over a striped ground.
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn picture_of_the_bar_mask() {
+        let (w, h) = (640u32, 760u32);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let (fw, fh) = (320u32, 180u32);
+        let side = 40;
+        let luma = (0..fw * fh)
+            .map(|i| {
+                let (x, y) = (i % fw, i / fw);
+                if x < side || x >= fw - side {
+                    if (20..30).contains(&y) && x < side - 8 && x > 4 { 235 } else { 16 }
+                } else {
+                    (60 + (x * 3 + y * 2) % 160) as u8
+                }
+            })
+            .collect();
+        let chroma = (0..fw * fh / 2).map(|i| if i % 2 == 0 { 90 } else { 170 }).collect();
+        let bars = [0.0, 0.0, side as f32 / fw as f32, side as f32 / fw as f32];
+        let f = crate::VideoFrame {
+            width: fw,
+            height: fh,
+            luma,
+            luma_stride: fw,
+            chroma,
+            chroma_stride: fw,
+            fresh: true,
+            bars,
+            ..Default::default()
+        };
+        let mut hdr = hdr_frame();
+        hdr.bars = [0.25, 0.0, 0.1, 0.1];
+        p.videos = [Some(f), Some(hdr)];
+        p.begin(1.0);
+        for i in 0..16 {
+            p.rect(i as f32 * 40.0, 0.0, 20.0, h as f32, 0.0, 0xff30_6030);
+        }
+        p.video_ground(0, [0.0, 0.0, 640.0, 360.0], 0xffff_ffff);
+        p.video(0, 0.0, 0.0, 640.0, 360.0, 0.0, 0xffff_ffff);
+        p.video_ground(0, [0.0, 380.0, 300.0, 170.0], 0xffff_ffff);
+        p.video(0, 20.0, 400.0, 260.0, 146.0, 24.0, 0xffff_ffff);
+        p.video_soft(0, [330.0, 400.0, 290.0, 163.0], 24.0, 0xffff_ffff);
+        p.video(1, 0.0, 580.0, 640.0, 160.0, 0.0, 0xffff_ffff);
+        r.render(&mut p, 0);
+        let px = pixels(&r);
+        let dir = "/tmp/bars";
+        std::fs::create_dir_all(dir).unwrap();
+        let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+        out.extend(px.chunks(4).flat_map(|c| [c[2], c[1], c[0]]));
+        std::fs::write(format!("{dir}/bar-mask.ppm"), out).unwrap();
+    }
+
     /// The HDR frame drawn at its own size above its SDR twin; the screen's 8-bit sRGB bytes, BGRA.
     fn hdr_beside_sdr() -> Option<(Vec<u8>, u32, u32)> {
         let (w, h) = (64 * NITS.len() as u32, 160u32);
