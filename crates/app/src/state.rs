@@ -8836,7 +8836,14 @@ impl State {
                     | Target::Jog(_)
             )
         );
-        if !deck || self.view == View::Lib || !self.auto.is_some_and(|a| a.plain && a.fade.is_some()) {
+        if !deck || self.view == View::Lib || !self.auto.is_some_and(|a| a.plain) {
+            return;
+        }
+        // Between mixes the line goes on, mixed as Automix does: the player would take back each frame the
+        // tempo or sync the DJ just set.
+        if let Some(a) = self.auto.as_mut().filter(|a| a.fade.is_none()) {
+            a.plain = false;
+            crate::log::note("a hand on the decks: the player leaves tempo and sync to the DJ, Automix mixes on");
             return;
         }
         if let Some((from, ..)) = self.auto.take().and_then(|a| a.fade) {
@@ -11068,6 +11075,21 @@ mod tests {
         s.auto_step();
         assert_eq!(s.crossfader, x, "nothing moves on its own after");
         assert!(s.telemetry.decks[0].playing && s.telemetry.decks[1].playing, "both decks play on");
+    }
+
+    #[test]
+    fn a_hand_on_the_decks_between_the_players_mixes_keeps_its_sync_and_tempo() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        let at = mixing(&mut s);
+        mix_through(&mut s, at, View::Dj);
+        s.hands_on(Some(Target::Sync(1)));
+        s.telemetry.decks[1].sync_lock = true;
+        s.decks[1].rate = 0.2;
+        s.auto_step();
+        assert!(s.telemetry.decks[1].sync_lock, "the sync the DJ pressed holds");
+        assert_eq!((s.decks[1].rate, s.glide[1]), (0.2, None), "the tempo the DJ set holds");
+        assert!(s.auto.is_some(), "the line goes on");
     }
 
     #[test]
