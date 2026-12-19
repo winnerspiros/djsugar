@@ -7861,6 +7861,7 @@ impl State {
     fn listen_settle(&mut self) {
         let Some(mut a) = self.auto else { return };
         let Some((from, ..)) = a.fade.take() else { return };
+        self.listen.spent[from] = self.decks[from].load_number;
         self.send(Command::Play(from, false));
         self.telemetry.decks[from].playing = false;
         a.bass = 0;
@@ -8236,6 +8237,9 @@ impl State {
                 self.listen_toggle();
             }
         }
+        if let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) {
+            self.listen.spent[d] = self.decks[d].load_number;
+        }
         if let Some(k) =
             self.listen_live().filter(|&d| self.telemetry.decks[d].playing).and_then(|d| self.loaded_key(d))
             && self.listen_played.last() != Some(&k)
@@ -8283,16 +8287,32 @@ impl State {
         let other = 1 - live;
         let a = self.auto.get_or_insert_with(|| Auto::new(false));
         a.held = false;
+        self.listen.spent[live] = self.decks[live].load_number;
+        // Only a song lined up and not yet heard is gone on to: the one just left, still on the other deck after
+        // a mix, would loop back.
         let fresh = self.decks[other]
             .loaded
             .as_ref()
-            .is_some_and(|l| self.telemetry.decks[other].position + 1.0 < l.frames as f64);
+            .is_some_and(|l| self.telemetry.decks[other].position + 1.0 < l.frames as f64)
+            && self.listen.spent[other] != self.decks[other].load_number;
         if !fresh || self.decks[other].loading {
+            // Each press goes one song on, over one still coming: the newest load of a deck wins.
             let mut a = self.auto.take().unwrap_or_else(|| Auto::new(false));
-            if !self.decks[other].loading
-                && let Some(i) = self.auto_next(&mut a, other)
-            {
-                self.listen_start = Some((other, self.decks[other].load_number, std::time::Instant::now()));
+            let was = self.decks[other].load_number;
+            if !a.listed && self.view == View::Lib && self.listen.radio && self.listen.up_next.is_empty() {
+                if !self.listen.station.is_empty() {
+                    let next = self.listen.station.remove(0);
+                    crate::log::note(&format!(
+                        "the player goes on to \"{}\" ({} more lined up)",
+                        next.title,
+                        self.listen.station.len()
+                    ));
+                    self.listen.heard.push(crate::listen::plain_title(&next.title));
+                    self.hub.fetch_hit(&next, crate::hub::SUGGESTER, other);
+                    self.listen_start = Some((other, was, std::time::Instant::now()));
+                }
+            } else if let Some(i) = self.auto_next(&mut a, other) {
+                self.listen_start = Some((other, was, std::time::Instant::now()));
                 self.load_deck(other, i);
             }
             self.auto = Some(a);
@@ -9561,10 +9581,16 @@ mod tests {
 
     /// A song of `secs` on deck `d`, the library's track `i`, playing.
     fn play_on(s: &mut super::State, d: usize, i: usize, secs: usize) {
+        s.decks[d].loaded = Some(song_of(s, i, secs));
+        s.telemetry.decks[d].playing = true;
+    }
+
+    /// The library's track `i` as a deck has it loaded, `secs` long.
+    fn song_of(s: &super::State, i: usize, secs: usize) -> super::Loaded {
         use super::*;
         let frames: Box<[[f32; 2]]> = (0..secs * 44_100).map(|n| [((n % 100) as f32 / 100.0 - 0.5) * 0.5; 2]).collect();
         let t = Track::new(44_100, frames);
-        s.decks[d].loaded = Some(Loaded {
+        Loaded {
             entry: s.entries[i].clone(),
             frames: t.frames.len(),
             rate: t.rate,
@@ -9580,8 +9606,67 @@ mod tests {
             big: None,
             skips: Vec::new(),
             phrases: Vec::new(),
-        });
-        s.telemetry.decks[d].playing = true;
+        }
+    }
+
+    /// Which song a load just asked for: its title, told by the load failing, as songs of nowhere do.
+    fn asked_for(s: &super::State) -> Option<String> {
+        use super::*;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            match s.jobs.1.recv_timeout(left) {
+                Ok((Job::Failed(why), _)) => {
+                    return why.strip_prefix("Could not load \"").and_then(|w| w.split('"').next()).map(Into::into);
+                }
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn next_pressed_ten_times_goes_ten_songs_on_and_never_back() {
+        use super::*;
+        let (mut s, _) = looked(20);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..20).filter_map(|n| s.listen_at(n)).collect();
+        let title = |s: &State, i: usize| s.entries[i].title.to_string();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.telemetry.decks[0].position = 44_100.0 * 20.0;
+        s.listen_begin(0);
+        let mut numbers = Vec::new();
+        // Pressed fast: each load still under way when the next press comes.
+        for (k, &want) in line.iter().enumerate().take(11).skip(1) {
+            s.listen_next();
+            assert!(s.decks[1].loading, "press {k} asks for a song");
+            assert_eq!(asked_for(&s), Some(title(&s, want)), "press {k} goes one song on in the line");
+            numbers.push(s.decks[1].load_number);
+            assert_eq!(s.auto.map(|a| a.next), Some(k + 1));
+        }
+        // The answers come late and out of order: only the newest lands.
+        for (k, &n) in numbers.iter().enumerate().rev() {
+            s.jobs.0.send((Job::Deck(1, n), Some(song_of(&s, line[k + 1], 200)))).unwrap();
+        }
+        s.tick();
+        let on = |s: &State, d: usize| s.decks[d].loaded.as_ref().map(|l| l.entry.title.to_string());
+        assert_eq!(on(&s, 1), Some(title(&s, line[10])), "the tenth press's song is on the deck");
+        assert_eq!(s.auto.map(|a| a.next), Some(11), "late answers do not move the place in the line");
+        assert!(
+            s.listen_start.is_none() && s.auto.is_some_and(|a| a.now || a.fade.is_some()),
+            "the tenth is mixed into"
+        );
+        // A mix under way, and next pressed again: on to the eleventh, never back to the song left.
+        s.telemetry.decks[1].playing = true;
+        if let Some(a) = &mut s.auto {
+            a.fade = Some((0, 0.0, 44_100.0 * 8.0));
+            a.now = false;
+        }
+        s.listen_next();
+        assert!(!s.telemetry.decks[0].playing && s.telemetry.decks[1].playing, "the decks are not swapped back");
+        assert_eq!(asked_for(&s), Some(title(&s, line[11])), "the song left does not come back");
+        assert!(s.auto.is_some_and(|a| !a.now && a.fade.is_none()));
     }
 
     /// Each stage's average time over ticks 50 to 350 of `s`, the deck playing on as frames go by.

@@ -147,6 +147,8 @@ pub struct Player {
     pub station: Vec<sugar_net::Hit>,
     /// The songs the station was last topped up from.
     pub station_from: Option<String>,
+    /// Each deck's load that has been heard: a song that has played is never the next one again.
+    pub spent: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
     /// own and the station's.
     pub up_next: Vec<Up>,
@@ -224,6 +226,7 @@ impl Default for Player {
             heard: Vec::new(),
             station: Vec::new(),
             station_from: None,
+            spent: [0; 2],
             up_next: Vec::new(),
             held: None,
             passed: Vec::new(),
