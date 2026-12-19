@@ -20,7 +20,7 @@ const SIDE: &str = "250x250";
 /// The mark on a picture's address that asks for it large, for a page's head.
 pub const LARGE: &str = "#large";
 /// The services a search asks, each on its own thread, a page of each at a time.
-pub const SOURCES: [Service; 9] = [
+pub const SOURCES: [Service; 10] = [
     Service::YouTube,
     Service::SoundCloud,
     Service::Deezer,
@@ -30,6 +30,7 @@ pub const SOURCES: [Service; 9] = [
     Service::Audiomack,
     Service::HearThis,
     Service::Archive,
+    Service::Panik,
 ];
 /// How long a search waits for the slowest sources before it stops showing it is looking.
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
@@ -103,6 +104,8 @@ pub struct Found {
     /// Whether a page is on its way, and whether any has come.
     pub getting: bool,
     pub any: bool,
+    /// Each source's first answer, how many songs in how many ms, until the search's line is logged.
+    tally: Vec<(Service, usize, u128)>,
 }
 
 impl Found {
@@ -114,6 +117,10 @@ impl Found {
     /// match, and a song had already is got from the better of the two sources.
     fn merge(&mut self, n: usize, sv: Service, page: Option<crate::hub::Page>) {
         let page = page.unwrap_or_default();
+        if !self.tally.iter().any(|t| t.0 == sv) {
+            let ms = self.since.map_or(0, |t| t.elapsed().as_millis());
+            self.tally.push((sv, page.hits.len(), ms));
+        }
         if let Some(a) = self.asking.get_mut(n) {
             *a = false;
         }
@@ -134,7 +141,10 @@ impl Found {
             match self.seen.get(&same(&h)).copied() {
                 Some(i) if self.from[i] == sv || self.also[i].contains(&sv) => {}
                 Some(i) => {
-                    let better = (plays(sv), score) > (plays(self.from[i]), self.score[i]);
+                    // The label's own file is the song itself, so a Panik find plays from Panik.
+                    let label = |s: Service| s == Service::Panik;
+                    let better =
+                        (plays(sv), label(sv), score) > (plays(self.from[i]), label(self.from[i]), self.score[i]);
                     if better {
                         let was = std::mem::replace(&mut self.from[i], sv);
                         self.also[i].push(was);
@@ -154,6 +164,17 @@ impl Found {
             }
         }
         self.rank();
+        if self.tally.len() == SOURCES.len() {
+            let each: Vec<String> =
+                self.tally.iter().map(|(s, n, ms)| format!("{} {n} in {ms} ms", s.title())).collect();
+            crate::log::note(&format!(
+                "search \"{}\": {}; {} rows after merging",
+                self.words,
+                each.join(", "),
+                self.songs.len()
+            ));
+            self.tally.push((Service::Panik, 0, 0));
+        }
     }
 
     /// Puts the songs below those held in order of how well they match, keeping their places otherwise.
@@ -180,7 +201,8 @@ impl Found {
 
     /// The sources asked that have yet to give any songs.
     pub fn silent(&self) -> impl Iterator<Item = Service> + '_ {
-        SOURCES.into_iter().filter(|sv| !self.answered.contains(sv))
+        // The label has only its own artists: having nothing for the rest is no news to show.
+        SOURCES.into_iter().filter(|sv| *sv != Service::Panik && !self.answered.contains(sv))
     }
 }
 
@@ -839,6 +861,44 @@ mod tests {
         assert!(!f.getting);
         f.merge(0, SOURCES[0], page(vec![hit("x", "y")]));
         assert_eq!(f.songs.len(), 1);
-        assert_eq!(f.silent().count(), SOURCES.len() - 1);
+        assert_eq!(f.silent().count(), SOURCES.len() - 2, "Panik's silence is not shown");
+    }
+
+    /// What the site answered for "Konstantinos Argiros", cut to two songs, as the Panik client reads it.
+    const PANIK_ANSWER: &str = r#"[
+        {"id": 5101, "title": {"rendered": "Konstantinos Argiros - Pame Mia Volta"},
+         "source_url": "https://panikmusic.gr/wp-content/uploads/2024/05/pame.mp3",
+         "media_details": {"length": 201, "artist": "Konstantinos Argiros", "title": "Pame Mia Volta"},
+         "_embedded": {"wp:featuredmedia": [{"source_url": "https://panikmusic.gr/wp-content/uploads/2024/05/pame.jpg"}]}},
+        {"id": 5102, "title": {"rendered": "Konstantinos Argiros - Ksimeromata"},
+         "source_url": "https://panikmusic.gr/wp-content/uploads/2024/05/ksi.mp3",
+         "media_details": {"length": 188, "artist": "Konstantinos Argiros", "title": "Ksimeromata"}}
+    ]"#;
+
+    #[test]
+    fn a_panik_find_joins_the_one_list_and_plays_from_the_label_when_others_have_it_too() {
+        let v: serde_json::Value = serde_json::from_str(PANIK_ANSWER).unwrap();
+        let hits: Vec<Hit> = v.as_array().unwrap().iter().filter_map(sugar_net::panik::read_song).collect();
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].art.ends_with("pame.jpg"), "the site's own cover");
+        let at = |sv| SOURCES.iter().position(|&s| s == sv).unwrap();
+        let page = |hits| Some(crate::hub::Page { hits, more: None });
+        let mut f = Found {
+            words: "konstantinos argiros".into(),
+            next: vec![Some(None); SOURCES.len()],
+            asking: vec![true; SOURCES.len()],
+            ..Found::default()
+        };
+        let mut video = hits[0].clone();
+        (video.id, video.title) = ("yt1".into(), "Konstantinos Argiros - Pame Mia Volta (Official Video)".into());
+        f.merge(at(Service::YouTube), Service::YouTube, page(vec![video]));
+        f.merge(at(Service::Panik), Service::Panik, page(hits));
+        assert_eq!(f.songs.len(), 2, "the same song shows once");
+        let pame = f.songs.iter().position(|h| h.title.contains("Pame")).unwrap();
+        assert_eq!((f.from[pame], &f.also[pame][..]), (Service::Panik, &[Service::YouTube][..]));
+        // A search the label has nothing for: no row, and nothing said of it.
+        let mut g = Found { words: "aphex twin".into(), asking: vec![true; SOURCES.len()], ..Found::default() };
+        g.merge(at(Service::Panik), Service::Panik, page(Vec::new()));
+        assert!(g.songs.is_empty() && g.silent().all(|s| s != Service::Panik));
     }
 }

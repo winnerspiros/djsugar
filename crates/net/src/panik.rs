@@ -204,6 +204,11 @@ fn sound(url: &str) -> bool {
     own(url) && url.ends_with(".mp3")
 }
 
+/// A song of the library as a search answer holds it, for those that keep answers to test with.
+pub fn read_song(m: &Value) -> Option<Hit> {
+    song(m)
+}
+
 /// A song of the library: the names are the ones written into its file.
 fn song(m: &Value) -> Option<Hit> {
     let said = &m["media_details"];
