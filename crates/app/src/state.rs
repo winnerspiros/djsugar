@@ -975,6 +975,31 @@ pub struct Loaded {
     pub phrases: Vec<djsugar_engine::phrases::Phrase>,
 }
 
+#[cfg(test)]
+impl Loaded {
+    /// A song of `seconds` with no sound, only its name and `lyrics`, for pictures of what is drawn.
+    pub fn drawn(entry: Entry, seconds: usize, lyrics: crate::lyrics::Lyrics) -> Self {
+        let frames = 48_000 * seconds;
+        Self {
+            entry,
+            frames,
+            rate: 48_000,
+            level: None,
+            sounding: (0, frames),
+            sound: None,
+            overview: Box::default(),
+            detail: Box::default(),
+            grid: None,
+            key: None,
+            lyrics,
+            art: None,
+            big: None,
+            skips: Vec::new(),
+            phrases: Vec::new(),
+        }
+    }
+}
+
 /// A square picture ready to draw: a cover or a thumbnail.
 #[derive(Clone)]
 pub struct Art {
@@ -1303,12 +1328,12 @@ fn words(
     (online, ear): (bool, bool),
     tx: &Sender<Done>,
 ) {
-    let mut kept = crate::lyrics::Lyrics { lines: kept };
+    let mut kept = crate::lyrics::Lyrics { lines: kept, mended: 0 };
     if online {
         let (found, song) = crate::lyrics::find_named(path, &entry.artist, &entry.title, secs, true);
         let _ = tx.send((Job::Named(path.clone(), song), None));
         if !found.lines.is_empty() {
-            kept = crate::lyrics::Lyrics { lines: found.lines.clone() };
+            kept = crate::lyrics::Lyrics { lines: found.lines.clone(), mended: 0 };
             let _ = tx.send((Job::Lyrics(d, path.clone(), found), None));
         }
     }
@@ -2470,6 +2495,13 @@ impl State {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
                     {
+                        let timed = ly.lines.iter().filter(|l| l.start.is_some()).count();
+                        let n = ly.lines.len();
+                        crate::log::note(&format!(
+                            "lyrics on deck {}: {n} lines, {timed} timed, {} given a final sigma",
+                            d + 1,
+                            ly.mended
+                        ));
                         l.lyrics = ly;
                     }
                 }
@@ -10883,7 +10915,7 @@ mod tests {
             detail: bands(&t, DETAIL_FRAMES),
             grid: None,
             key: None,
-            lyrics: crate::lyrics::Lyrics { lines: Vec::new() },
+            lyrics: crate::lyrics::Lyrics::default(),
             art: None,
             big: None,
             skips: Vec::new(),
@@ -12626,7 +12658,7 @@ mod tests {
                 detail: bands(&t, DETAIL_FRAMES),
                 grid: sugar_analysis::grid(t.rate, &t.frames),
                 key: None,
-                lyrics: crate::lyrics::Lyrics { lines: lyrics.lines.clone() },
+                lyrics: crate::lyrics::Lyrics { lines: lyrics.lines.clone(), mended: 0 },
                 art: None,
                 big: None,
                 skips: Vec::new(),
