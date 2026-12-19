@@ -858,7 +858,88 @@ pub fn read(text: &str) -> Vec<Mix> {
             }
         }
     }
+    out.truncate(MOST_MIXES);
+    out.iter_mut().for_each(bound);
     out
+}
+
+const MOST_MIXES: usize = 1_000;
+const MOST_BARS: f64 = 100_000.0;
+
+/// A number from the file, finite and within `lo..=hi`; `or` when it is not a number at all.
+fn num(v: f64, lo: f64, hi: f64, or: f64) -> f64 {
+    if v.is_finite() { v.clamp(lo, hi) } else { or }
+}
+
+fn bound_line(points: &mut Vec<Point>, lo: f32, hi: f32) {
+    points.truncate(4_096);
+    for p in points.iter_mut() {
+        p.bar = num(p.bar, 0.0, MOST_BARS, 0.0);
+        p.value = num(f64::from(p.value), f64::from(lo), f64::from(hi), f64::from(lo)) as f32;
+    }
+    points.sort_by(|a, b| a.bar.total_cmp(&b.bar));
+}
+
+fn bound_effect(e: &mut EffectClip) {
+    e.at = num(e.at, 0.0, MOST_BARS, 0.0);
+    e.bars = num(e.bars, 0.25, MOST_BARS, 1.0);
+    e.beats = num(f64::from(e.beats), 1.0 / 64.0, 64.0, 1.0) as f32;
+    e.feedback = num(f64::from(e.feedback), 0.0, 1.0, 0.0) as f32;
+    bound_line(&mut e.amount, -1.0, 1.0);
+}
+
+/// Bounds what a damaged or hand-edited file gave, so no length, count or division taken from it can be
+/// zero, negative, endless or not a number.
+fn bound(m: &mut Mix) {
+    bound_line(&mut m.tempo, 20.0, 999.0);
+    if m.tempo.is_empty() {
+        m.tempo = Mix::new("", 120.0).tempo;
+    }
+    m.master.truncate(1_024);
+    m.master.iter_mut().for_each(bound_effect);
+    m.markers.truncate(4_096);
+    for k in &mut m.markers {
+        k.bar = num(k.bar, 0.0, MOST_BARS, 0.0);
+    }
+    m.lanes.truncate(256);
+    for l in &mut m.lanes {
+        l.gain_db = num(f64::from(l.gain_db), -96.0, 24.0, 0.0) as f32;
+        l.clips.truncate(8_192);
+        for c in &mut l.clips {
+            match c {
+                Clip::Song(c) => {
+                    c.span = match c.span {
+                        Span::Bars(a, b) => {
+                            let a = a.min(MOST_BARS as u32);
+                            Span::Bars(a, b.clamp(a + 1, MOST_BARS as u32 + 1))
+                        }
+                        Span::Seconds(a, b) => {
+                            let a = num(a, 0.0, 86_400.0, 0.0);
+                            Span::Seconds(a, num(b, a + 1.0, a + 86_400.0, a + 1.0))
+                        }
+                    };
+                    c.at = num(c.at, 0.0, MOST_BARS, 0.0);
+                    c.gain_db = num(f64::from(c.gain_db), -96.0, 24.0, 0.0) as f32;
+                    for f in [&mut c.fade_in, &mut c.fade_out] {
+                        f.bars = num(f.bars, 0.0, 256.0, 0.0);
+                    }
+                    c.loops = c.loops.clamp(1, 256);
+                    for e in &mut c.eq {
+                        bound_line(e, -96.0, 24.0);
+                    }
+                    bound_line(&mut c.filter, -1.0, 1.0);
+                }
+                Clip::Effect(e) => bound_effect(e),
+                Clip::Sample(p) => {
+                    p.at = num(p.at, 0.0, MOST_BARS, 0.0);
+                    p.gain_db = num(f64::from(p.gain_db), -96.0, 24.0, 0.0) as f32;
+                    p.pitch = num(f64::from(p.pitch), -48.0, 48.0, 0.0) as f32;
+                    p.every = num(f64::from(p.every), 0.0, 1_024.0, 0.0) as f32;
+                    p.times = p.times.clamp(1, 256);
+                }
+            }
+        }
+    }
 }
 
 fn kept_path() -> Option<std::path::PathBuf> {

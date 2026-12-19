@@ -1869,6 +1869,9 @@ mod tests {
         wait(&mut s, &mut p, size, |s| !s.prepare.mix.previewing());
         assert!(s.decks.iter().any(|d| d.loading || d.loaded.is_some()), "the preview went to a deck");
         let _ = std::fs::remove_dir_all(&out);
+        let kept = crate::prepare::mix::export::preview_dir();
+        assert!(kept.starts_with(std::env::temp_dir()), "a test keeps its preview out of the real cache");
+        let _ = std::fs::remove_dir_all(kept.parent().unwrap());
     }
 
     fn shut(s: &mut State, p: &mut Painter, size: (f32, f32)) {

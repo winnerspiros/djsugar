@@ -16,8 +16,8 @@ use crate::prepare::mix::build::{self, Length, SetOptions};
 use crate::prepare::mix::check::{self, Flag, Kept};
 use crate::prepare::mix::export::{self, CLUB_LUFS, Exists, FORMATS, Job, Options, Part, SHARE_LUFS};
 use crate::prepare::mix::{
-    self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape, Sound, Span,
-    VOCALS,
+    self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, FadeShape, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape,
+    Sound, Span, VOCALS,
 };
 use crate::state::{State, Target};
 use crate::theme;
@@ -113,6 +113,8 @@ pub enum Op {
     Gain(i8),
     FadeIn(i8),
     FadeOut(i8),
+    /// The next shape of the fade in (true) or out.
+    FadeShape(bool),
     Matched,
     KeyLock,
     Shift(i8),
@@ -287,6 +289,22 @@ fn songs_in(m: &Mix) -> usize {
     seen.len()
 }
 
+/// Trims a clip kept in seconds by `bars` of the mix at its own tempo there: the start (moving the clip's
+/// place with it) or the end. Gives the new start and end seconds and the new place in bars.
+fn trim_seconds(m: &Mix, at: f64, a: f64, b: f64, bars: f64, start: bool) -> (f64, f64, f64) {
+    let t0 = m.seconds(at.max(0.0));
+    if start {
+        let sec = m.seconds((at + bars).max(0.0)) - t0;
+        let na = (a + sec).clamp(0.0, (b - 1.0).max(0.0));
+        (na, b, m.bar_at(t0 + (na - a)).max(0.0))
+    } else {
+        let t1 = t0 + (b - a);
+        let end = m.bar_at(t1);
+        let sec = m.seconds((end + bars).max(0.0)) - t1;
+        (a, (b + sec).max(a + 1.0), at)
+    }
+}
+
 fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     if s >= 3600 {
@@ -298,6 +316,25 @@ fn clock(seconds: f64) -> String {
 
 fn size_words(bytes: u64) -> String {
     if bytes >= 1 << 20 { format!("{:.1} MB", bytes as f64 / 1048576.0) } else { format!("{} KB", bytes / 1024) }
+}
+
+fn next_shape(s: FadeShape) -> FadeShape {
+    match s {
+        FadeShape::Equal => FadeShape::Line,
+        FadeShape::Line => FadeShape::Fast,
+        FadeShape::Fast => FadeShape::Equal,
+    }
+}
+
+fn shape_name(fade_in: bool, s: FadeShape) -> &'static str {
+    match (fade_in, s) {
+        (true, FadeShape::Equal) => "IN: SMOOTH",
+        (true, FadeShape::Line) => "IN: STRAIGHT",
+        (true, FadeShape::Fast) => "IN: QUICK",
+        (false, FadeShape::Equal) => "OUT: SMOOTH",
+        (false, FadeShape::Line) => "OUT: STRAIGHT",
+        (false, FadeShape::Fast) => "OUT: QUICK",
+    }
 }
 
 fn t(m: Mx) -> Prep {
@@ -437,6 +474,9 @@ impl Mixer {
     }
 
     fn opened(&mut self, i: usize, why: &str, t0: Instant) {
+        if i >= self.mixes.mixes.len() {
+            return;
+        }
         self.open = Some(i);
         self.chosen = None;
         self.chosen_lane = 0;
@@ -482,6 +522,10 @@ impl Mixer {
             }
             Op::FadeIn(d) => f.edit_song(a, |c| c.fade_in.bars = (c.fade_in.bars + f64::from(d)).clamp(0.0, 32.0)),
             Op::FadeOut(d) => f.edit_song(a, |c| c.fade_out.bars = (c.fade_out.bars + f64::from(d)).clamp(0.0, 32.0)),
+            Op::FadeShape(fade_in) => f.edit_song(a, |c| {
+                let f = if fade_in { &mut c.fade_in } else { &mut c.fade_out };
+                f.shape = next_shape(f.shape);
+            }),
             Op::Matched => f.edit_song(a, |c| c.matched = !c.matched),
             Op::KeyLock => f.edit_song(a, |c| c.key_lock = !c.key_lock),
             Op::Shift(d) => f.edit_song(a, |c| c.shift = (c.shift + d).clamp(-12, 12)),
@@ -939,6 +983,7 @@ impl Prepare {
             return false;
         }
         let whole = g.bars.round() as i64;
+        let Some(tempo) = x.mixes.mixes.get(g.at.mix).cloned() else { return false };
         let done = match (g.what, x.clip(g.at).cloned()) {
             (0, Some(c)) => {
                 let to = (c.at() + g.bars).max(0.0);
@@ -952,13 +997,10 @@ impl Prepare {
                     *a = na;
                 }
                 (Span::Bars(a, b), _) => *b = (i64::from(*b) + whole).max(i64::from(*a) + 1) as u32,
-                (Span::Seconds(a, b), 1) => {
-                    let sec = g.bars * 240.0 / 120.0;
-                    let na = (*a + sec).clamp(0.0, *b - 1.0);
-                    c.at += (na - *a) * 120.0 / 240.0;
-                    *a = na;
+                (Span::Seconds(a, b), w) => {
+                    let (na, nb, at) = trim_seconds(&tempo, c.at, *a, *b, g.bars, w == 1);
+                    (*a, *b, c.at) = (na, nb, at);
                 }
-                (Span::Seconds(a, b), _) => *b = (*b + g.bars * 2.0).max(*a + 1.0),
             }),
             (1, Some(Clip::Effect(_))) => x.mixes.edit_effect(g.at, |c| {
                 let d = mx::snap(g.bars).min(c.bars - 0.25);
@@ -982,6 +1024,10 @@ impl Prepare {
     pub(super) fn mix_wheel(&mut self, x0: f32, y: f32, dy: f32, ctrl: bool) -> bool {
         let x = &mut self.mix;
         let tl = x.timeline;
+        if let Some(sh) = &mut x.sheet {
+            sh.scroll = (sh.scroll - dy).max(0.0);
+            return true;
+        }
         if x.open.is_none() || !tl.hit(x0, y) {
             if x.sheet.is_some() || x.open.is_none() {
                 x.list_scroll = (x.list_scroll - dy).max(0.0);
@@ -1418,7 +1464,7 @@ impl Prepare {
         let mut y = ruler.y + ruler.h + 4.0;
         let bottom = r.y + r.h;
         let mut lanes_at = Vec::new();
-        let flags = x.flags.clone();
+        let flags = &x.flags;
         let chosen = x.chosen;
         let grab = x.grab;
         for (l, lane) in m.lanes.iter().enumerate() {
@@ -1606,12 +1652,12 @@ impl Prepare {
         let h = if r.w < 340.0 { GOOD - 4.0 } else { TOUCH + 4.0 };
         let mut f = Flow::new(r, self.mix.side_scroll, h);
         let x = &self.mix;
-        let m = x.mixes.mixes[i].clone();
+        let Some(m) = x.mixes.mixes.get(i) else { return };
         if let Some(a) = x.chosen
-            && let Some(c) = x.clip(a).cloned()
+            && let Some(c) = x.clip(a)
         {
             f.text(p, HEAD, "Clip");
-            match &c {
+            match c {
                 Clip::Song(sc) => {
                     f.text(p, BODY, &format!("{} - {}", sc.artist, sc.title));
                     let span = match sc.span {
@@ -1656,6 +1702,10 @@ impl Prepare {
                         Mx::Op(Op::FadeOut(-1)),
                         Mx::Op(Op::FadeOut(1)),
                     );
+                    f.line();
+                    f.chip(p, s, shape_name(true, sc.fade_in.shape), false, Mx::Op(Op::FadeShape(true)));
+                    f.chip(p, s, shape_name(false, sc.fade_out.shape), false, Mx::Op(Op::FadeShape(false)));
+                    f.line();
                     f.stepper(p, s, "LOOPS", &format!("{}", sc.loops), Mx::Op(Op::Loops(-1)), Mx::Op(Op::Loops(1)));
                     f.line();
                     f.chip(p, s, "MATCH TEMPO", sc.matched, Mx::Op(Op::Matched));
@@ -1982,6 +2032,70 @@ mod tests {
     fn frame(s: &mut State, p: &mut Painter) {
         p.begin(1.0);
         crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn the_export_sheet_takes_the_wheel() {
+        let (mut s, mut p) = state();
+        let mut m = Mix::new("w", 120.0);
+        m.lanes.push(crate::prepare::mix::Lane { name: "a".into(), gain_db: 0.0, mute: false, clips: Vec::new() });
+        let i = s.prepare.mix.mixes.add(m);
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        let tl = s.prepare.mix.timeline;
+        assert!(tl.w > 0.0 && tl.h > 0.0, "the timeline is drawn");
+        s.prepare.mix.pan = 8.0;
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        assert!(prep.mix.sheet.is_some());
+        let (zoom, pan) = (prep.mix.zoom, prep.mix.pan);
+        assert!(prep.mix_wheel(tl.x + tl.w / 2.0, tl.y + tl.h / 2.0, 120.0, true));
+        assert!(prep.mix_wheel(tl.x + tl.w / 2.0, tl.y + tl.h / 2.0, 120.0, false));
+        assert_eq!((prep.mix.zoom, prep.mix.pan), (zoom, pan), "the timeline under the sheet stays put");
+    }
+
+    #[test]
+    fn two_fingers_spread_on_the_timeline_zoom_it() {
+        let (mut s, mut p) = state();
+        let mut m = Mix::new("z", 120.0);
+        m.lanes.push(crate::prepare::mix::Lane { name: "a".into(), gain_db: 0.0, mute: false, clips: Vec::new() });
+        let i = s.prepare.mix.mixes.add(m);
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        frame(&mut s, &mut p);
+        let tl = s.prepare.mix.timeline;
+        let (cx, cy) = (tl.x + tl.w / 2.0, tl.y + tl.h / 2.0);
+        let z0 = s.prepare.mix.zoom;
+        s.pointer_down(1, cx - 50.0, cy);
+        s.pointer_move(1, cx - 60.0, cy);
+        s.pointer_down(2, cx + 50.0, cy);
+        for k in 1..=10 {
+            let k = k as f32 * 5.0;
+            s.pointer_move(1, cx - 60.0 - k, cy);
+            s.pointer_move(2, cx + 50.0 + k, cy);
+        }
+        let z1 = s.prepare.mix.zoom;
+        // The pinch starts at the first move of two fingers, a gap of 115, and ends at 210.
+        assert!((z1 / z0 - 210.0 / 115.0).abs() < 0.01, "the zoom follows the gap: {z0} to {z1}");
+        s.pointer_up(2, cy);
+        s.pointer_up(1, cy);
+        assert!(s.prepare.mix.pinch.is_none(), "the pinch ends with the fingers");
+    }
+
+    #[test]
+    fn a_fade_shape_steps_through_its_three() {
+        assert_eq!(next_shape(next_shape(next_shape(FadeShape::Equal))), FadeShape::Equal);
+        assert_ne!(next_shape(FadeShape::Equal), FadeShape::Equal);
+        assert_ne!(shape_name(true, FadeShape::Line), shape_name(false, FadeShape::Line));
+    }
+
+    #[test]
+    fn a_seconds_clip_trims_at_the_mix_tempo_there() {
+        let m = Mix::new("t", 60.0);
+        let (a, b, at) = trim_seconds(&m, 2.0, 10.0, 50.0, 1.0, true);
+        assert!((a - 14.0).abs() < 1e-6 && b == 50.0 && (at - 3.0).abs() < 1e-6, "{a} {b} {at}");
+        let (a, b, at) = trim_seconds(&m, 2.0, 10.0, 50.0, -2.0, false);
+        assert!(a == 10.0 && (b - 42.0).abs() < 1e-6 && at == 2.0, "{a} {b} {at}");
     }
 
     #[test]
