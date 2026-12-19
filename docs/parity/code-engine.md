@@ -19,7 +19,7 @@
 | **Vinyl control (timecode)** | `VinylControlControl` + `PositionScratchController` | **MISSING** | **MISSING** | No vinyl/timecode support in Rust |
 | **Read-ahead / caching** | `CachingReader` + `ReadAheadManager` (async decode, prefetch) | **MISSING** | **MISSING** | Rust loads whole `Track` into memory (`Box<[[f32;2]]>`) — no streaming, no background decode |
 | **Multi-channel output** | `EngineMixer` -> main/booth/headphones/sidechain buses | `Mixer.render()` writes single stereo `out`; `Station` for FX bus | **PARTIAL** | No booth/headphone split, no sidechain in Rust |
-| **Sample rate conversion** | `EngineBufferScale` (linear, SoundTouch, RubberBand) per-engine | `sugar_stretch::Stretch` (SoundTouch) per-deck | **PARTIAL** | C++ supports multiple algorithms + linear fallback for small pitch; Rust only SoundTouch |
+| **Sample rate conversion** | `EngineBufferScale` (linear, SoundTouch, RubberBand) per-engine | `djsugar_stretch::Stretch` (SoundTouch) per-deck | **PARTIAL** | C++ supports multiple algorithms + linear fallback for small pitch; Rust only SoundTouch |
 
 ---
 
@@ -92,7 +92,7 @@
 | **Pitch shift (semitones)** | `KeyControl::m_pPitch` + `m_pPitchAdjust` + `engineKeyDistance` | `Deck.semitones: f32` + `Command::Key` | **DONE** | |
 | **Key sync** | `KeyControl::syncKey()` + `slotSyncKey()` | **MISSING** | **MISSING** | |
 | **Key reset** | `slotResetKey()` | `Target::Pitch(d, 0)` | **DONE** | |
-| **Keylock algorithms** | SoundTouch, RubberBand (Faster/Finer/R3ShortWindow) | SoundTouch only (`sugar_stretch::Stretch`) | **PARTIAL** | No algorithm choice in Rust |
+| **Keylock algorithms** | SoundTouch, RubberBand (Faster/Finer/R3ShortWindow) | SoundTouch only (`djsugar_stretch::Stretch`) | **PARTIAL** | No algorithm choice in Rust |
 | **Linear scaler fallback** | `EngineBufferScaleLinear` for |pitch| < 1 cent | **MISSING** | **MISSING** | Rust always uses SoundTouch when keylock or semitones ≠ 0 |
 | **Pitch/tempo ratio tracking** | `KeyControl::PitchTempoRatio{pitchRatio, tempoRatio, pitchTweakRatio, keylock}` | Implicit in `Deck.render_stretched()` | **PARTIAL** | C++ exposes ratio for UI/viz; Rust internal only |
 | **Vinyl control pitch** | `VinylControlControl` feeds into `RateControl` | **MISSING** | **MISSING** | |

@@ -433,7 +433,10 @@ impl Pace {
     pub fn between(&mut self, waited_for: bool, wanted: impl Fn() -> bool) -> bool {
         let took = self.last.elapsed();
         let mix = || {
-            cfg!(target_os = "android") && mixing(PLAYER.load(Ordering::Relaxed), PLAYING_DECKS.load(Ordering::Relaxed))
+            let since = *SCRATCHED.lock().unwrap_or_else(PoisonError::into_inner);
+            cfg!(target_os = "android")
+                && (mixing(PLAYER.load(Ordering::Relaxed), PLAYING_DECKS.load(Ordering::Relaxed))
+                    || scratching(since.map(|s| s.elapsed())))
         };
         if !wait_out_mix(self.what, mix, &wanted, std::thread::sleep, crate::note) {
             return false;
@@ -499,6 +502,25 @@ impl Pace {
     }
 }
 
+/// When the current scratch began, if a deck is being scratched now.
+static SCRATCHED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Tells background work whether a deck is being scratched by hand; the UI calls it each time it looks.
+pub fn set_scratched(now: bool) {
+    let mut since = SCRATCHED.lock().unwrap_or_else(PoisonError::into_inner);
+    if now != since.is_some() {
+        *since = now.then(std::time::Instant::now);
+    }
+}
+
+/// The longest heavy work stands aside for one scratch: a deck left in scratch mode must not stop it for good.
+const SCRATCH_MOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether a scratch that has gone on `for_` (None: no scratch) still has the cores to itself.
+fn scratching(for_: Option<std::time::Duration>) -> bool {
+    for_.is_some_and(|t| t < SCRATCH_MOST)
+}
+
 /// Whether the player page's own mix from one song into the next is under way right now.
 pub fn mix_under_way() -> bool {
     mixing(PLAYER.load(Ordering::Relaxed), PLAYING_DECKS.load(Ordering::Relaxed))
@@ -522,7 +544,7 @@ fn wait_out_mix(
     if !mix() {
         return true;
     }
-    note(&format!("{what} paused: a mix is under way"));
+    note(&format!("{what} paused: a mix or a scratch is under way"));
     let mut stood = std::time::Duration::ZERO;
     while mix() {
         if !wanted() {
@@ -531,7 +553,7 @@ fn wait_out_mix(
         sleep(HELD_POLL);
         stood += HELD_POLL;
     }
-    note(&format!("{what} goes on after {} ms paused for the mix", stood.as_millis()));
+    note(&format!("{what} goes on after {} ms paused for the mix or scratch", stood.as_millis()));
     wanted()
 }
 
@@ -1049,7 +1071,13 @@ mod tests {
         let mut said = Vec::new();
         let go = wait_out_mix("beats", mix, || true, |_| left.set(left.get() - 1), |l: &str| said.push(l.to_owned()));
         assert!(go);
-        assert_eq!(said, ["beats paused: a mix is under way", "beats goes on after 3000 ms paused for the mix"]);
+        assert_eq!(
+            said,
+            [
+                "beats paused: a mix or a scratch is under way",
+                "beats goes on after 3000 ms paused for the mix or scratch"
+            ]
+        );
         let gone = wait_out_mix("stems", || true, || false, |_| (), |_: &str| ());
         assert!(!gone, "a song that left during the mix is let go");
         assert!(wait_out_mix("stems", || false, || true, |_| unreachable!(), |_: &str| unreachable!()));
@@ -1085,5 +1113,14 @@ mod tests {
     fn beat_this_takes_a_few_cores() {
         let few = if cfg!(target_os = "android") { 1..=1 } else { 2..=4 };
         assert!(few.contains(&beat_threads()));
+    }
+
+    #[test]
+    fn a_scratch_pauses_heavy_work_but_not_for_ever() {
+        let s = std::time::Duration::from_secs;
+        assert!(!scratching(None));
+        assert!(scratching(Some(s(0))));
+        assert!(scratching(Some(s(29))));
+        assert!(!scratching(Some(s(30))), "a deck left scratching lets the work go on");
     }
 }

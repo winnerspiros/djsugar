@@ -225,11 +225,43 @@ const KEPT_AWAY: std::time::Duration = std::time::Duration::from_secs(10);
 /// How often the idle aligner looks whether to let go.
 const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Why the aligner, idle `idle`, lets its memory go now, or None to keep it.
-fn let_go(idle: std::time::Duration, away: bool) -> Option<&'static str> {
+/// Songs that wait for their words now, and when the last such wait ended.
+static NEEDS: std::sync::Mutex<(usize, Option<std::time::Instant>)> = std::sync::Mutex::new((0, None));
+
+/// Held while a song waits for its words or is due next: the aligner is kept until [`KEPT_AWAY`] after the last
+/// one goes, so music played from the notification does not reload it for every song.
+pub struct Need;
+
+/// Says a song waits for its words, or one with words to time is due within the line-up.
+pub fn need() -> Need {
+    NEEDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 += 1;
+    Need
+}
+
+impl Drop for Need {
+    fn drop(&mut self) {
+        let mut needs = NEEDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        needs.0 = needs.0.saturating_sub(1);
+        needs.1 = Some(std::time::Instant::now());
+    }
+}
+
+/// How long ago the last song needed the aligner: zero while one does, None if none ever did.
+fn needed_ago() -> Option<std::time::Duration> {
+    let needs = NEEDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if needs.0 > 0 {
+        Some(std::time::Duration::ZERO)
+    } else {
+        needs.1.map(|t| t.elapsed())
+    }
+}
+
+/// Why the aligner, idle `idle`, lets its memory go now, or None to keep it. `needed` is how long ago a song last
+/// waited for its words (zero while one does).
+fn let_go(idle: std::time::Duration, away: bool, needed: Option<std::time::Duration>) -> Option<&'static str> {
     if idle >= KEPT {
         Some("no song came for it")
-    } else if away && idle >= KEPT_AWAY {
+    } else if away && idle >= KEPT_AWAY && needed.is_none_or(|n| n >= KEPT_AWAY) {
         Some("the app went to the background")
     } else {
         None
@@ -332,7 +364,7 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
             let ask = match asks.recv_timeout(LOOK) {
                 Ok(ask) => ask,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    let why = let_go(idle.elapsed(), crate::background::away());
+                    let why = let_go(idle.elapsed(), crate::background::away(), needed_ago());
                     let Some(why) = why else { continue };
                     // Gone from the slot before the last look, so nothing is asked of a thread that has left.
                     let mut slot = ear();
@@ -442,10 +474,19 @@ mod tests {
     #[test]
     fn the_idle_aligner_lets_its_memory_go_soon_once_the_app_is_away() {
         let s = std::time::Duration::from_secs;
-        assert_eq!(let_go(s(60), false), None, "kept for the next song while on screen");
-        assert_eq!(let_go(s(5), true), None, "a glance at another app keeps it");
-        assert_eq!(let_go(s(10), true), Some("the app went to the background"));
-        assert_eq!(let_go(s(300), false), Some("no song came for it"));
+        assert_eq!(let_go(s(60), false, None), None, "kept for the next song while on screen");
+        assert_eq!(let_go(s(5), true, None), None, "a glance at another app keeps it");
+        assert_eq!(let_go(s(10), true, None), Some("the app went to the background"));
+        assert_eq!(let_go(s(300), false, None), Some("no song came for it"));
+    }
+
+    #[test]
+    fn the_aligner_is_kept_away_while_a_song_waits_for_its_words() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(let_go(s(60), true, Some(s(0))), None, "a song waits for its words now");
+        assert_eq!(let_go(s(60), true, Some(s(9))), None, "one waited a moment ago");
+        assert_eq!(let_go(s(60), true, Some(s(10))), Some("the app went to the background"));
+        assert_eq!(let_go(s(300), true, Some(s(0))), Some("no song came for it"));
     }
 
     #[test]

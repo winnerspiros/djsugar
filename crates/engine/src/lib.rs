@@ -116,6 +116,8 @@ pub struct DeckState {
     pub sync_leader: u8,
     /// Stems the loaded track plays from; 0 while it has none.
     pub stems: u8,
+    /// Being scratched by hand on its jog or the screen's record.
+    pub scratched: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
