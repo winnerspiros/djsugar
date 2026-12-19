@@ -2204,6 +2204,36 @@ mod tests {
     }
 
     #[test]
+    fn play_and_shuffle_stand_centred_on_an_opened_list() {
+        for (name, w, h, scale) in
+            [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.6), ("laptop", 1920.0, 1080.0, 1.0)]
+        {
+            let mut s = player();
+            let service = Some(crate::hub::Service::ALL[0]);
+            let top = (0..40).map(|i| sugar_net::Hit {
+                id: format!("{i}"),
+                title: format!("song {i}"),
+                ..Default::default()
+            });
+            s.listen.online.pages.push(online::Page { service, top: top.collect(), ..online::Page::default() });
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            for f in 0..3 {
+                // Lying, the pills stand below the fold until the page is scrolled a little.
+                s.listen.scroll[SCROLL_ARTIST].at =
+                    if f > 0 { s.listen.scroll[SCROLL_ARTIST].max.min(150.0) } else { 0.0 };
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            let at = |t: Target| s.hits.iter().find(|h| h.target == t).map(|h| h.rect).expect(name);
+            let (play, shuffle) = (at(Target::ListenOnline(browse::PAGE, 0)), at(Target::ListenListShuffle));
+            let face = at(Target::ListenScroll(SCROLL_ARTIST as u8));
+            let (pair, page) = ((play.x + shuffle.x + shuffle.w) * 0.5, face.x + face.w * 0.5);
+            assert!((pair - page).abs() < 0.5, "{name}: the pills' middle {pair} is off the page's middle {page}");
+        }
+    }
+
+    #[test]
     fn a_list_opened_in_a_tab_goes_to_its_top_first_and_then_back() {
         let mut s = player();
         s.listen_tab = LISTEN_LISTS;
