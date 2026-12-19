@@ -592,9 +592,18 @@ fn finish_file(mix: &Mix, songs: &dyn Songs, options: &Options, path: &Path, fra
 
 const PREVIEW_DIR: &str = "mix-preview";
 
+/// Where previews go: the engine's cache, but a folder of this process's own under the temp folder in tests.
+pub(crate) fn preview_dir() -> std::path::PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("djsugar-test-{}", std::process::id())).join(PREVIEW_DIR)
+    } else {
+        djsugar_engine::cache::cache_dir().unwrap_or_else(std::env::temp_dir).join(PREVIEW_DIR)
+    }
+}
+
 /// Renders `bars` from `bar` to a WAV in the cache for the preview player: the path once done.
 pub fn preview(mix: Mix, songs: Arc<dyn Songs + Send + Sync>, bar: f64, bars: f64) -> Arc<Job> {
-    let dir = djsugar_engine::cache::cache_dir().unwrap_or_else(std::env::temp_dir).join(PREVIEW_DIR);
+    let dir = preview_dir();
     let mut o = Options::new(dir);
     (o.format, o.part, o.exists, o.track_list, o.cover) =
         (Format::Wav16, Part::Range(bar, bar + bars), Exists::Replace, false, false);
