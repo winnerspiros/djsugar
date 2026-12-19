@@ -7,7 +7,7 @@ use sugar_ui::{Painter, Style, Weight};
 use super::glass::{self, Mark, Palette, SOFT, TEXT, mark};
 use super::motion::{BOUNCE, key};
 use super::pages::{pill, row};
-use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, blank, round, touch};
+use super::{INK, K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, blank, round, touch};
 
 use crate::state::{State, Target};
 
@@ -310,7 +310,9 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
     // The buttons, side by side in the middle.
     let said = if follows { (Mark::HeartFull, "Following", false) } else { (Mark::Heart, "Follow", false) };
     // An account's list also shuffles; an artist's or an album's page follows instead.
-    let width = if songs > 0 { 260.0 } else { 130.0 };
+    let worn = |l: &str| p.text_width(Style::new(14.5, Weight::Bold, INK), l) + 52.0;
+    let last = if songs > 0 && listed { worn("Shuffle") } else { worn(said.1) };
+    let width = if songs > 0 { worn("Play") + 10.0 + last } else { last };
     let mut cx = x + (w - width) * 0.5;
     if songs > 0 {
         cx += pill(p, s, (cx, y), (Mark::Play, "Play", true), 71, Target::ListenOnline(PAGE, 0)) + 10.0;
