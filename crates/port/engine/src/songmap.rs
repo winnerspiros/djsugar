@@ -10,7 +10,7 @@ use crate::key::Key;
 use crate::phrases::PhraseKind;
 
 /// Bumped whenever the finder changes, so older maps are made again.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The rate the cheap pass reads a song at: everything it measures lies below 5.5 kHz.
 pub const RATE: u32 = 11_025;
 const WIN: usize = 1024;
@@ -248,10 +248,25 @@ pub fn kept_at(path: &Path) -> Option<PathBuf> {
     crate::cache::entry(path).map(|e| e.with_extension("map"))
 }
 
-/// The kept map of `path`, if it is of this finder's version.
+/// The kept map of `path`, if it is a heard map of this finder's version.
 pub fn kept(path: &Path) -> Option<SongMap> {
     let m = read(&std::fs::read_to_string(kept_at(path)?).ok()?)?;
-    (m.version == VERSION || m.guessed).then_some(m)
+    let why = stale(&m);
+    if let Some(why) = why {
+        crate::note(&format!("song map of {} made again: the kept one {why}", path.display()));
+    }
+    why.is_none().then_some(m)
+}
+
+/// Why a kept map must be made again, if it must: a guessed map always gives way to the heard one.
+fn stale(m: &SongMap) -> Option<&'static str> {
+    if m.guessed {
+        Some("was only guessed from the title")
+    } else if m.version != VERSION {
+        Some("is of an older finder")
+    } else {
+        None
+    }
 }
 
 pub fn keep(path: &Path, map: &SongMap) {
@@ -572,10 +587,12 @@ pub(crate) fn mono_of(path: &Path, keep_going: impl Fn() -> bool) -> Result<Vec<
     Ok(mono)
 }
 
-/// Of the four beats a bar could start on, the one where the bass hits and the harmony changes most.
+/// Of the four beats a bar could start on, the one where the bass hits, the harmony changes and the level jumps most.
 fn downbeat(frames: &[Frame], fs: f64, first: f64, beat: f64) -> f64 {
     let at = |t: f64| (t * fs) as usize;
-    let mut score = [0f32; 4];
+    let (mut kicks, mut changes, mut jumps) = ([0f32; 4], [0f32; 4], [0f32; 4]);
+    let w = at(beat).max(1);
+    let loud = |s: &[Frame]| 10.0 * (s.iter().map(|f| f.bands.iter().sum::<f32>()).sum::<f32>() + 1e-9).log10();
     let mut t = first;
     let mut i = 0;
     while at(t + beat) < frames.len() {
@@ -595,10 +612,18 @@ fn downbeat(frames: &[Frame], fs: f64, first: f64, beat: f64) -> f64 {
         };
         let (ca, cb) = (mean(a), mean(b));
         let change: f32 = ca.iter().zip(&cb).map(|(x, y)| (x - y).abs()).sum();
-        score[i % 4] += kick.sqrt() * 0.2 + change;
+        kicks[i % 4] += kick;
+        changes[i % 4] += change;
+        if n >= w && n + w <= frames.len() {
+            jumps[i % 4] += (loud(&frames[n - w..n]) - loud(&frames[n..n + w])).abs();
+        }
         t += beat;
         i += 1;
     }
+    // Each cue counts against its own mean over the four beats, so none swamps another by its units.
+    let mean = |x: &[f32; 4]| x.iter().sum::<f32>().max(1e-9) / 4.0;
+    let (km, cm, jm) = (mean(&kicks), mean(&changes), mean(&jumps));
+    let score: Vec<f32> = (0..4).map(|k| kicks[k] / km + changes[k] / cm + jumps[k] / jm).collect();
     let best = (0..4).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(0);
     first + best as f64 * beat
 }
@@ -667,7 +692,7 @@ fn voice_in(mags: &[Vec<f32>], frames: &[Frame], stats: &mut VoiceStats) -> BarV
             }
         }
         let flat = res.iter().sum::<f32>() / (z - a) as f32;
-        let clear = best_s > flat * 9.0 && e > 0.1 * (f.bands[1] + f.bands[2]) && f.kick < f.onset * 0.5;
+        let clear = best_s > flat * 24.0 && e > 0.3 * (f.bands[1] + f.bands[2]) && f.kick < f.onset * 0.3;
         if clear {
             voiced += 1;
             moving_e += e;
@@ -1320,6 +1345,16 @@ pub mod tests {
         assert_eq!(back.voice.delivery, m.voice.delivery);
         assert_eq!(back.doors, m.doors);
         assert_eq!(back.loops, m.loops);
+    }
+
+    #[test]
+    fn a_kept_guessed_or_old_map_is_made_again() {
+        let guess = read(&write(&SongMap::guess(124.0, None, 200.0))).unwrap();
+        assert_eq!(stale(&guess), Some("was only guessed from the title"));
+        let mut heard = map(&song(&pop()), &known()).unwrap();
+        assert_eq!(stale(&read(&write(&heard)).unwrap()), None);
+        heard.version = VERSION - 1;
+        assert_eq!(stale(&read(&write(&heard)).unwrap()), Some("is of an older finder"));
     }
 
     #[test]

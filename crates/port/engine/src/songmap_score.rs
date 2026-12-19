@@ -137,6 +137,22 @@ fn score(dir: &Path, kind: &str, t: &mut Totals) -> Option<String> {
     t.octave += u32::from(octave);
     let on_bar = m.bars.iter().filter(|b| near(&r.downs, b.start) < NEAR).count();
     let bar_share = on_bar as f32 / m.bars.len().max(1) as f32;
+    let mut offs: Vec<f64> = m
+        .bars
+        .iter()
+        .filter_map(|b| r.beats.iter().map(|d| b.start - d).min_by(|x, y| x.abs().total_cmp(&y.abs())))
+        .collect();
+    offs.sort_unstable_by(f64::total_cmp);
+    let shifted: Vec<usize> = (0..4)
+        .map(|k| {
+            let s = f64::from(k) * 60.0 / f64::from(m.bpm);
+            m.bars.iter().filter(|b| near(&r.downs, b.start + s) < NEAR).count() * 100 / m.bars.len().max(1)
+        })
+        .collect();
+    eprintln!(
+        "offset to nearest reference beat, median ms {:.0}, bars on downbeat when moved 0-3 beats {shifted:?}",
+        offs.get(offs.len() / 2).unwrap_or(&0.0) * 1000.0
+    );
     let down_ok = bar_share >= 0.5;
     t.down_ok += u32::from(down_ok);
     let bl = m.bar_seconds();
@@ -263,5 +279,50 @@ fn scores_real_songs() {
     table.sort();
     for (a, b, n) in table {
         eprintln!("KIND truth {a:<10} called {b:<10} {n}");
+    }
+}
+
+/// Resident memory in kB, from the kernel's own count for this process.
+fn resident_kb() -> u64 {
+    let s = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    s.split(' ').nth(1).and_then(|p| p.parse::<u64>().ok()).unwrap_or(0) * 4
+}
+
+/// Maps the songs under `SONGMAP_DIR` round after round until 100 maps are made, printing time and resident memory
+/// after each round, to show the map neither slows nor grows over a long run.
+#[test]
+#[ignore]
+fn maps_a_hundred_songs_in_a_row() {
+    let root = PathBuf::from(std::env::var("SONGMAP_DIR").expect("SONGMAP_DIR"));
+    let list = std::fs::read_to_string(root.join("songs.tsv")).expect("songs.tsv");
+    let clock = std::time::Instant::now();
+    let monos: Vec<Vec<f32>> = list
+        .lines()
+        .filter_map(|l| l.split('\t').next())
+        .filter_map(|id| {
+            let dir = root.join(id);
+            let p = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).find(|p| p.ends_with("song.mp3"))?;
+            mono_of(&p, || true).ok()
+        })
+        .collect();
+    let seconds: f64 = monos.iter().map(|m| m.len() as f64 / f64::from(RATE)).sum::<f64>() / monos.len() as f64;
+    let decode = clock.elapsed().as_millis() / monos.len().max(1) as u128;
+    eprintln!(
+        "{} songs decoded in {decode} ms each, {seconds:.0} s long on average, resident {} kB",
+        monos.len(),
+        resident_kb()
+    );
+    let (mut made, mut round) = (0, 0);
+    while made < 100 {
+        let clock = std::time::Instant::now();
+        let mut n = 0;
+        for m in monos.iter().take(100 - made) {
+            let _ = map(m, &Known::default());
+            n += 1;
+        }
+        made += n;
+        round += 1;
+        let ms = clock.elapsed().as_millis() / n.max(1) as u128;
+        eprintln!("round {round}: {made} maps made, {ms} ms a map, resident {} kB", resident_kb());
     }
 }
