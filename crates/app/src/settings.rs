@@ -292,8 +292,9 @@ pub const OPTIONS: [Spec; 56] = [
     Spec {
         opt: Opt::Air,
         key: "air",
-        title: "Restore highs",
-        detail: "Gives streamed songs back the top that streaming cuts off. Songs that have theirs are left as they are.",
+        title: "Better sound",
+        detail: "Fuller bass, a clearer top and even loudness on every song, learnt from each song as it plays: more \
+                 where a song lacks them, little where it has them, and a top made again over where a stream cut it.",
         kind: Kind::Switch,
         default: 1,
     },

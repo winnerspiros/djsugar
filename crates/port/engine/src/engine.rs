@@ -14,7 +14,7 @@ use crate::controls::{
     SCULPT_DEFAULTS,
 };
 use crate::deck_eq::DeckEq;
-use crate::dsp::{soft_clip, Air, Limiter, Sculpt};
+use crate::dsp::{soft_clip, Enhancer, Limiter, Sculpt};
 use crate::effects::{
     fade, fade_step, input_target, ColorFx, EffectRack, StemFx, BLOCK, COLOR_FX, MAIN, SAMPLERS, TAPS, TAP_GAP, TARGETS,
 };
@@ -66,6 +66,8 @@ pub enum Returned {
     PrepareTimecode(usize),
     /// A beat grid change asked for on `deck`, at `seconds` into `track`.
     GridEdit { deck: usize, track: Arc<Track>, edit: GridEdit, seconds: f64 },
+    /// What the sound enhancer heard in the song on `deck` and gives it, to be logged off the audio thread.
+    Enhanced { deck: usize, heard: crate::dsp::Heard },
 }
 
 /// Room for commands and for tracks waiting to be freed.
@@ -353,8 +355,8 @@ struct Deck {
     /// The filter knob's Color FX.
     filter: ColorFx,
     sculpt: Sculpt,
-    /// A top for a song that came without one.
-    air: Air,
+    /// Fuller bass, a clearer top, the attacks and sides a stream dulled, learnt per song.
+    air: Enhancer,
     /// Keeps a live input's true peaks under -1 dBTP, always on while the
     /// deck plays one: gear and plugins can come in hot.
     live_limiter: Limiter,
@@ -2140,7 +2142,7 @@ impl Engine {
             eq: DeckEq::new(sample_rate),
             filter: ColorFx::new(sample_rate),
             sculpt: Sculpt::new(sample_rate),
-            air: Air::new(sample_rate),
+            air: Enhancer::new(sample_rate),
             live_limiter: Limiter::new(sample_rate, LIVE_CEILING),
             dry: DryChain::new(sample_rate),
             live_trim: 1.0,
@@ -2391,6 +2393,7 @@ impl Engine {
                     d.c.duration.set(track.duration);
                     d.c.track_loaded.set_bool(true);
                     d.c.loads.set(d.c.loads.get() + 1.0);
+                    d.air.reset();
                     d.show_grid_lock(track.info.grid_locked);
                     d.c.beats_edit.set_bool(false);
                     d.c.cue_point.set(track.first_beat);
@@ -4239,6 +4242,9 @@ impl Engine {
         for (i, d) in self.decks.iter_mut().enumerate() {
             // Quiet once a buffer of a stopped deck came out (near) silent: what rang has died away.
             d.quiet = !plans[i].moving && deck_buf[i][..frames].iter().all(|s| s[0].abs() < 1e-9 && s[1].abs() < 1e-9);
+            if let Some(heard) = d.air.take_report() {
+                let _ = self.returned.push(Returned::Enhanced { deck: i, heard });
+            }
         }
         {
             // All decks at once, so their plugins work side by side.
