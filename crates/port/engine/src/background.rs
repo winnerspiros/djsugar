@@ -90,6 +90,37 @@ pub fn raise_priority() {
 static AUDIO_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(target_os = "android")]
 static BACKGROUND_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The slowest kind of cores, where background work goes once the phone warms (see `heat_cores`).
+#[cfg(target_os = "android")]
+static SMALL_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The cores of the slowest kind, as a bit set; 0 where all are alike. They do the same work for far less heat.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn small_cores(speeds: &[u64]) -> u64 {
+    let slowest = speeds.iter().copied().min().unwrap_or(0);
+    if speeds.iter().all(|&s| s == slowest) {
+        return 0;
+    }
+    (0..speeds.len().min(64)).filter(|&c| speeds[c] == slowest).fold(0u64, |m, c| m | 1 << c)
+}
+
+/// The cores background work keeps to at `heat`: the small ones from level 1, the background cores below that.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn heat_cores(heat: u8, background: u64, small: u64) -> u64 {
+    if heat >= 1 && small != 0 {
+        small
+    } else {
+        background
+    }
+}
+
+/// Keeps the calling thread to the cores background work may use at `heat` (see `heat_cores`).
+pub fn keep_to_heat_cores(heat: u8) {
+    #[cfg(target_os = "android")]
+    keep_to(heat_cores(heat, BACKGROUND_CORES.load(Ordering::Relaxed), SMALL_CORES.load(Ordering::Relaxed)));
+    #[cfg(not(target_os = "android"))]
+    let _ = heat;
+}
 
 /// From each core's top speed, the cores for the audio and those for background work, as bit sets: the audio
 /// takes the faster half of the cores faster than the slowest kind, background work the rest. Sharing cores, a
@@ -120,6 +151,7 @@ pub fn find_audio_cores() {
         let (audio, background) = split_cores(&speeds);
         AUDIO_CORES.store(audio, Ordering::Relaxed);
         BACKGROUND_CORES.store(background, Ordering::Relaxed);
+        SMALL_CORES.store(small_cores(&speeds), Ordering::Relaxed);
     }
 }
 
@@ -380,12 +412,15 @@ pub struct Pace {
     rested: std::time::Duration,
     held: std::time::Duration,
     pieces: u32,
+    /// Whether its threads keep to the small cores, once known; `moved` whether the last piece changed it.
+    small: Option<bool>,
+    moved: bool,
 }
 
 impl Pace {
     pub fn new(what: &'static str) -> Self {
         let zero = std::time::Duration::ZERO;
-        Pace { what, last: std::time::Instant::now(), rested: zero, held: zero, pieces: 0 }
+        Pace { what, last: std::time::Instant::now(), rested: zero, held: zero, pieces: 0, small: None, moved: false }
     }
 
     /// How long since the last piece began.
@@ -398,8 +433,24 @@ impl Pace {
     pub fn between(&mut self, waited_for: bool, wanted: impl Fn() -> bool) -> bool {
         let took = self.last.elapsed();
         let go = self.step(took, waited_for, heat, wanted, std::thread::sleep, crate::note);
+        let level = heat();
+        let small = level >= 1;
+        self.moved = self.small != Some(small);
+        if self.moved && cfg!(target_os = "android") {
+            self.small = Some(small);
+            // The calling thread and rten's pool, where Beat This! runs; other pools follow with `moved`.
+            keep_to_heat_cores(level);
+            rten::thread_pool().run(|| rayon::broadcast(|_| keep_to_heat_cores(level)));
+            let to = if small { "the small cores" } else { "the background cores" };
+            crate::note(&format!("{} keeps to {to}, heat level {level} of 4", self.what));
+        }
         self.last = std::time::Instant::now();
         go
+    }
+
+    /// Whether the last piece moved the work to other cores: a thread pool of its own should follow.
+    pub fn moved(&self) -> bool {
+        self.moved
     }
 
     fn step(
@@ -896,6 +947,12 @@ mod tests {
         assert_eq!(background, 0b0001_1111);
         assert_eq!(split_cores(&[1000; 4]), (0, 0));
         assert_eq!(split_cores(&[]), (0, 0));
+        let small = small_cores(&speeds);
+        assert_eq!(small, 0b0000_0111);
+        assert_eq!(small_cores(&[1000; 4]), 0);
+        assert_eq!(heat_cores(0, background, small), background, "cool: the background cores");
+        assert_eq!(heat_cores(1, background, small), small, "warm: the small cores");
+        assert_eq!(heat_cores(4, background, 0), background, "no small cores known");
     }
 
     #[test]

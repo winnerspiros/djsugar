@@ -248,14 +248,15 @@ const NEXT_JOB: std::time::Duration = std::time::Duration::from_secs(30);
 fn threads() -> RunOptions {
     crate::background::pause_while_away("whisper");
     // Each run is a piece the heat budget paces; the words of the song heard are waited for, so only slowed.
-    PACE.with(|pace| {
+    let moved = PACE.with(|pace| {
         let mut pace = pace.borrow_mut();
         if pace.as_ref().is_none_or(|p| p.idle() > NEXT_JOB) {
             *pace = Some(crate::background::Pace::new("whisper"));
         }
-        if let Some(p) = pace.as_mut() {
+        pace.as_mut().is_some_and(|p| {
             p.between(crate::background::playing(), || true);
-        }
+            p.moved()
+        })
     });
     static POOLS: [OnceLock<Arc<ThreadPool>>; 2] = [OnceLock::new(), OnceLock::new()];
     let gentle = crate::background::playing() || crate::background::heat() >= crate::background::HOT;
@@ -265,6 +266,10 @@ fn threads() -> RunOptions {
         pool.run(|| drop(rayon::broadcast(|_| crate::background::lower_priority())));
         Arc::new(pool)
     });
+    if moved && cfg!(target_os = "android") {
+        let level = crate::background::heat();
+        pool.run(|| drop(rayon::broadcast(|_| crate::background::keep_to_heat_cores(level))));
+    }
     RunOptions::default().with_thread_pool(Some(pool.clone()))
 }
 
