@@ -21,7 +21,26 @@ const HEART: u32 = rgb(0xff5a7a);
 /// A row of the queue: a song of the library, or one found online with what touching it does.
 enum Line {
     Song(u32),
-    Other(String, String, Target),
+    Other(Target),
+}
+
+/// The words of a queued or station row, worked out only for the rows drawn: not every queued row each frame.
+fn other_words(s: &State, t: Target) -> (String, String) {
+    match t {
+        Target::ListenQueued(m) => match s.listen.up_next.get(usize::from(m)) {
+            Some(crate::listen::Up::Track(k)) => {
+                s.entry_by_key(k).and_then(|i| s.entries.get(i)).map_or_else(Default::default, |e| {
+                    (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
+                })
+            }
+            Some(crate::listen::Up::Hit(h, _)) => (h.title.clone(), h.artist.clone()),
+            None => Default::default(),
+        },
+        Target::ListenStation(m) => {
+            s.listen.station.get(usize::from(m)).map_or_else(Default::default, |h| (h.title.clone(), h.artist.clone()))
+        }
+        _ => Default::default(),
+    }
 }
 
 /// How many of the station's songs the queue shows.
@@ -753,22 +772,10 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let mut lines: Vec<Line> = now.map(Line::Song).into_iter().collect();
     lines.extend(next.first().map(|&i| Line::Song(i)));
     let queued = lines.len();
-    for (m, u) in s.listen.up_next.iter().enumerate() {
-        let (title, by) = match u {
-            crate::listen::Up::Track(k) => {
-                s.entry_by_key(k).and_then(|i| s.entries.get(i)).map_or_else(Default::default, |e| {
-                    (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
-                })
-            }
-            crate::listen::Up::Hit(h, _) => (h.title.clone(), h.artist.clone()),
-        };
-        lines.push(Line::Other(title, by, Target::ListenQueued(m as u16)));
-    }
+    lines.extend((0..s.listen.up_next.len()).map(|m| Line::Other(Target::ListenQueued(m as u16))));
     lines.extend(next.iter().skip(1).map(|&i| Line::Song(i)));
     let shown = if s.listen.radio { STATION_SHOWN } else { 0 };
-    for (m, h) in s.listen.station.iter().take(shown).enumerate() {
-        lines.push(Line::Other(h.title.clone(), h.artist.clone(), Target::ListenStation(m as u16)));
-    }
+    lines.extend((0..s.listen.station.len().min(shown)).map(|m| Line::Other(Target::ListenStation(m as u16))));
     let at = s.listen.scroll[SCROLL_QUEUE].shown(p.scale());
     let clock = s.listen.springs.clock;
     s.listen.queued_top = list.y + 4.0 + queued as f32 * ROW - at;
@@ -803,7 +810,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         let first = n == 0 && now.is_some();
         let t = match line {
             Line::Song(i) => Target::ListenSong(*i),
-            Line::Other(_, _, t) => *t,
+            Line::Other(t) => *t,
         };
         let size = if first {
             1.0
@@ -828,9 +835,10 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
                 let Some(e) = s.entries.get(*i as usize) else { continue };
                 (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
             }
-            Line::Other(title, by, _) => {
-                blank(p, art, 9.0, title);
-                (title.clone(), by.clone())
+            Line::Other(t) => {
+                let (title, by) = other_words(s, *t);
+                blank(p, art, 9.0, &title);
+                (title, by)
             }
         };
         let tx = row.x + row.h + 6.0;
@@ -875,9 +883,10 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
                     (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string())
                 })
             }
-            Line::Other(title, by, _) => {
-                blank(p, art, 9.0, title);
-                (title.clone(), by.clone())
+            Line::Other(t) => {
+                let (title, by) = other_words(s, *t);
+                blank(p, art, 9.0, &title);
+                (title, by)
             }
         };
         let (title, by) = (&title, &by);
