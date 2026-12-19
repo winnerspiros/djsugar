@@ -461,7 +461,16 @@ impl Clients {
             Service::Vk | Service::Instagram | Service::AmazonMusic | Service::Audiomack => {
                 let own = match sv {
                     Service::Vk if sugar_net::vk::own_id(id) => self.vk.fetch(id, dir, progress).ok(),
-                    Service::Instagram => self.instagram.fetch(id, dir, progress).ok(),
+                    Service::Instagram => self
+                        .instagram
+                        .fetch(id, dir, progress)
+                        .inspect_err(|e| {
+                            signed_out_note(sv, e);
+                            crate::log::note(&format!(
+                                "INSTAGRAM {id}: its own sound not had ({e}); its match instead"
+                            ));
+                        })
+                        .ok(),
                     Service::Audiomack => self.audiomack.fetch(id, dir, progress).ok(),
                     _ => None,
                 };
