@@ -578,6 +578,17 @@ pub fn playing() -> bool {
     PLAYING.load(Ordering::Relaxed)
 }
 
+/// Whether the phone is on a charger (or full on one), read from the battery's state; a desktop always is.
+pub fn charging() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        std::fs::read_to_string("/sys/class/power_supply/battery/status")
+            .is_ok_and(|s| matches!(s.trim(), "Charging" | "Full"))
+    }
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
 /// Whether the player page is up (see [`set_player`]).
 pub fn player() -> bool {
     PLAYER.load(Ordering::Relaxed)

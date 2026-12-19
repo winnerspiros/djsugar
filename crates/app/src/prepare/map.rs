@@ -12,22 +12,82 @@ use djsugar_engine::songmap::{self, SongMap};
 /// two thirds of a core on the owner's phone.
 const HOLD_HEAT: u8 = 2;
 
-/// Why the pass should wait now, if it should: a deck loading, a mix under way, or the phone warm.
-fn held(loading: bool, mix: bool, heat: u8) -> Option<&'static str> {
-    if loading {
-        Some("a deck is loading")
-    } else if mix {
-        Some("a mix is under way")
-    } else if heat >= HOLD_HEAT {
-        Some("the phone is warm")
+/// What the phone is doing, as far as the pass's rule needs it.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    loading: bool,
+    mix: bool,
+    heat: u8,
+    playing: bool,
+    away: bool,
+    charging: bool,
+}
+
+/// How the pass may run now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rule {
+    /// Not at all, for this reason.
+    Stop(&'static str),
+    /// On the little cores only, resting between songs, with this reason.
+    Small(&'static str),
+    /// On the background cores.
+    Free,
+}
+
+/// The pass's rule: stops when warm, while a deck loads or a mix plays, and with the app off the screen unless
+/// charging; keeps to the little cores while music plays. Before, it held only for loading, a mix and heat.
+fn rule(n: Now) -> Rule {
+    if n.heat >= HOLD_HEAT {
+        Rule::Stop("the phone is warm")
+    } else if n.loading {
+        Rule::Stop("a deck is loading")
+    } else if n.mix {
+        Rule::Stop("a mix is under way")
+    } else if n.away && !n.charging {
+        Rule::Stop("the app is off the screen and the phone is not charging")
+    } else if n.playing {
+        Rule::Small("music is playing")
     } else {
-        None
+        Rule::Free
     }
 }
 
-fn held_now() -> Option<&'static str> {
+fn rule_now() -> Rule {
     use djsugar_engine::background as bg;
-    held(crate::estimate::loading(), bg::mix_under_way(), bg::heat())
+    rule(Now {
+        loading: crate::estimate::loading(),
+        mix: bg::mix_under_way(),
+        heat: bg::heat(),
+        playing: bg::playing(),
+        away: bg::away(),
+        charging: bg::charging(),
+    })
+}
+
+/// Says when the rule changes, at most once a minute: a change in between is said when the minute is up.
+struct Said {
+    last: Option<Rule>,
+    at: Option<std::time::Instant>,
+}
+
+impl Said {
+    /// The line to log for `r` at `now`, if one is due.
+    fn line(&mut self, r: Rule, now: std::time::Instant) -> Option<String> {
+        if self.last == Some(r) || self.at.is_some_and(|t| now.duration_since(t).as_secs() < 60) {
+            return None;
+        }
+        let first = self.last.is_none();
+        self.last = Some(r);
+        if first && r == Rule::Free {
+            return None;
+        }
+        self.at = Some(now);
+        Some(match r {
+            Rule::Stop(why) => format!("song maps stop: {why}"),
+            Rule::Small(why) => format!("song maps go on, on the little cores only: {why}"),
+            Rule::Free => "song maps go on at full pace".to_string(),
+        })
+    }
 }
 
 struct Pass {
@@ -142,7 +202,8 @@ fn work() {
     djsugar_engine::background::lower_priority();
     let p = pass();
     let mut pace = djsugar_engine::background::Pace::new("song maps");
-    let (mut made, mut read, mut ms) = (0u32, 0u32, 0u128);
+    let (mut made, mut read, mut refused, mut ms) = (0u32, 0u32, 0u32, 0u128);
+    let mut said = Said { last: None, at: None };
     loop {
         let path = {
             let mut q = lock(&p.queue);
@@ -150,9 +211,9 @@ fn work() {
                 if let Some(x) = q.pop_front() {
                     break x;
                 }
-                if made + read > 0 {
+                if made + read + refused > 0 {
                     crate::log::note(&format!("song maps: {made} made in {ms} ms, {read} read from disk, all done"));
-                    (made, read, ms) = (0, 0, 0);
+                    (made, read, refused, ms) = (0, 0, 0, 0);
                 }
                 q = p.wake.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
@@ -164,17 +225,25 @@ fn work() {
             }
             None if songmap::refused(&path) => {
                 lock(&p.tried).insert(path.clone());
+                refused += 1;
                 None
             }
             None => {
-                // Waits while a deck loads, while a mix plays and while the phone is warm; a share of the time below.
-                if let Some(why) = held_now() {
-                    let t = std::time::Instant::now();
-                    crate::log::note(&format!("song maps wait: {why}"));
-                    while held_now().is_some() {
-                        std::thread::sleep(std::time::Duration::from_millis(500));
+                // The rule is asked again every half second while it stops the pass; a share of the time below.
+                let small = loop {
+                    let r = rule_now();
+                    if let Some(line) = said.line(r, std::time::Instant::now()) {
+                        crate::log::note(&line);
                     }
-                    crate::log::note(&format!("song maps go on after {} ms waiting", t.elapsed().as_millis()));
+                    match r {
+                        Rule::Stop(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+                        Rule::Small(_) => break true,
+                        Rule::Free => break false,
+                    }
+                };
+                djsugar_engine::background::keep_to_heat_cores(u8::from(small));
+                if small {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 pace.between(false, || true);
                 // Song by song, after any work for a song heard: one heavy job at a time on a phone.
@@ -200,6 +269,7 @@ fn work() {
                         crate::log::note(&format!("song map of {} not made: {e}", path.display()));
                         if e == songmap::REFUSED {
                             songmap::refuse(&path);
+                            refused += 1;
                         }
                         lock(&p.tried).insert(path.clone());
                         None
@@ -223,12 +293,32 @@ pub fn put(path: &Path, map: SongMap) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn maps_hold_during_a_mix_and_from_heat_two() {
-        use super::held;
-        assert_eq!(held(false, false, 1), None, "cool and quiet: maps are made");
-        assert_eq!(held(false, false, 2), Some("the phone is warm"), "heat 2 holds now, where 3 did before");
-        assert_eq!(held(false, true, 0), Some("a mix is under way"), "the player's own mix has the phone");
-        assert_eq!(held(true, false, 0), Some("a deck is loading"));
+    fn the_pass_keeps_off_a_busy_or_warm_phone() {
+        use super::{Now, Rule, rule};
+        let n = Now::default();
+        assert_eq!(rule(n), Rule::Free, "cool, quiet and on the screen: full pace");
+        assert_eq!(rule(Now { heat: 2, ..n }), Rule::Stop("the phone is warm"));
+        assert_eq!(rule(Now { mix: true, ..n }), Rule::Stop("a mix is under way"));
+        assert_eq!(rule(Now { loading: true, ..n }), Rule::Stop("a deck is loading"));
+        assert_eq!(rule(Now { playing: true, ..n }), Rule::Small("music is playing"), "music: little cores");
+        assert!(matches!(rule(Now { away: true, ..n }), Rule::Stop(_)), "off the screen, not charging: stop");
+        assert_eq!(rule(Now { away: true, charging: true, ..n }), Rule::Free, "off the screen on a charger: on");
+        assert!(matches!(rule(Now { heat: 3, charging: true, away: true, ..n }), Rule::Stop(_)));
+    }
+
+    #[test]
+    fn the_rule_is_said_once_a_change_and_at_most_once_a_minute() {
+        use super::{Rule, Said};
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut s = Said { last: None, at: None };
+        assert_eq!(s.line(Rule::Free, t), None, "a pass that starts free says nothing");
+        assert!(s.line(Rule::Stop("x"), t).is_some_and(|l| l.contains("stop: x")));
+        assert_eq!(s.line(Rule::Stop("x"), t + Duration::from_secs(90)), None, "no change, no line");
+        let mut s = Said { last: None, at: None };
+        assert!(s.line(Rule::Stop("x"), t).is_some());
+        assert_eq!(s.line(Rule::Free, t + Duration::from_secs(10)), None, "within the minute: held back");
+        assert!(s.line(Rule::Free, t + Duration::from_secs(61)).is_some(), "said when the minute is up");
     }
 
     #[test]
