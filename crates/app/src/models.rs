@@ -68,6 +68,20 @@ fn hexagon() -> Option<&'static str> {
     })
 }
 
+/// The NPU list's lines in the order they are fetched, with how many come before Beat This! can run (the runtime and
+/// its part, a few megabytes, first: beat finding is the busiest CPU work) and before stems can (all but the aligner).
+#[cfg(any(target_os = "android", test))]
+fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize) {
+    let aligner = |l: &&str| l.starts_with("audio") || l.starts_with("text");
+    let mut lines: Vec<&str> = listed.lines().filter(|l| !aligner(l)).collect();
+    let beats = |l: &&str| l.starts_with("lib") || l.starts_with("beatthis");
+    lines.sort_by_key(|l| !beats(l));
+    let first = lines.iter().filter(|l| beats(l)).count();
+    let small = lines.len();
+    lines.extend(listed.lines().filter(aligner));
+    (lines, first, small)
+}
+
 /// Has the aligner's NPU parts and their runtime for this phone on hand, quietly, and hands them to the engine.
 /// Each file comes once, checked against the list's hash; a phone without a supported NPU keeps the CPU.
 #[cfg(target_os = "android")]
@@ -85,14 +99,7 @@ pub fn npu() {
             // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's gigabyte, and run as
             // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
-            let aligner = |l: &&str| l.starts_with("audio") || l.starts_with("text");
-            let mut lines: Vec<&str> = listed.lines().filter(|l| !aligner(l)).collect();
-            // Of those, the runtime and Beat This! (a few megabytes) first: beat finding is the busiest CPU work.
-            let beats = |l: &&str| l.starts_with("lib") || l.starts_with("beatthis");
-            lines.sort_by_key(|l| !beats(l));
-            let first = lines.iter().filter(|l| beats(l)).count();
-            let small = lines.len();
-            lines.extend(listed.lines().filter(aligner));
+            let (lines, first, small) = fetch_order(&listed);
             for (k, line) in lines.into_iter().enumerate() {
                 if k == first {
                     djsugar_engine::beatthis::set_npu(dir.clone());
@@ -154,4 +161,23 @@ pub fn install() {
         let got = sugar_net::http::sha256(to).map_err(|e| e.to_string())?;
         if got == hash { Ok(()) } else { Err("the download is damaged".into()) }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    /// A list naming Beat This!'s part and its binary has both fetched, with the runtime, before anything bigger,
+    /// and the engine told of the folder once they are in.
+    #[test]
+    fn beat_part_comes_first() {
+        let listed =
+            "audio.onnx 9 a\nhtdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nbeatthis.bin 2 d\nbeatthis.onnx 1 e\ntext.onnx 9 f\n";
+        let (lines, first, small) = super::fetch_order(listed);
+        let names: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["libQnnHtp.so", "beatthis.bin", "beatthis.onnx", "htdemucs.onnx", "audio.onnx", "text.onnx"]
+        );
+        assert_eq!((first, small), (3, 4));
+        assert!(names[..first].contains(&djsugar_engine::beatthis::PART));
+    }
 }
