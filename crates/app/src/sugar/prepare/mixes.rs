@@ -64,6 +64,8 @@ pub enum Mx {
     Rename,
     /// The open mix's notes, typed in the same window.
     Notes,
+    /// The export's artist, typed in the same window.
+    Artist,
     Delete,
     Relink,
     NewSeed,
@@ -451,6 +453,14 @@ impl Mixer {
         }
     }
 
+    /// Keeps the artist typed on the export sheet, for this export and the next.
+    pub fn artist(&mut self, name: &str) {
+        if let Some(sh) = self.sheet.as_mut() {
+            sh.options.artist = name.into();
+        }
+        export::remember_artist(name);
+    }
+
     fn edited(&mut self) {
         self.rev += 1;
         if !cfg!(test) {
@@ -708,6 +718,14 @@ impl Prepare {
                     s.name_buf = m.name.clone();
                     s.naming = Some(crate::state::Shelf::Recordings);
                     s.naming_mix = open;
+                }
+            }
+            Mx::Artist => {
+                if let (Some(sh), Some(_)) = (x.sheet.as_ref(), open) {
+                    s.name_buf = sh.options.artist.clone();
+                    s.naming = Some(crate::state::Shelf::Recordings);
+                    s.naming_mix = open;
+                    s.naming_artist = true;
                 }
             }
             Mx::Notes => {
@@ -2009,6 +2027,7 @@ impl Prepare {
             f.chip(p, s, name, k == n, Mx::Whole(n as u8));
         }
         f.line();
+        f.chip(p, s, &format!("ARTIST: {}", o.artist.to_uppercase()), false, Mx::Artist);
         f.chip(p, s, if o.pattern == "{name}" { "NAME: THE MIX'S" } else { "NAME: MIX AND DATE" }, false, Mx::Named);
         for (k, n) in ["IF THERE: NUMBER IT", "REPLACE", "STOP"].iter().enumerate() {
             f.chip(p, s, n, [Exists::Number, Exists::Replace, Exists::Stop][k] == o.exists, Mx::Exists(k as u8));
@@ -2113,6 +2132,25 @@ mod tests {
         assert_eq!(st.prepare.mix.mixes.mixes[i].notes, "for the late set");
         assert_eq!(st.prepare.mix.mixes.mixes[i].name, "n", "the name stays");
         assert!(!st.naming_note && st.naming.is_none());
+    }
+
+    #[test]
+    fn the_export_sheet_takes_the_artist_in_the_name_window() {
+        use crate::state::{Key, Mods};
+        let (mut s, _p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        prep.mix_press(&mut st, Mx::Artist);
+        st.prepare = prep;
+        assert!(st.naming_artist);
+        st.name_buf.clear();
+        st.type_text("DJ Test");
+        st.key(Key::Enter, Mods::default());
+        let sh = st.prepare.mix.sheet.as_ref().expect("the sheet stays open");
+        assert_eq!(sh.options.artist, "DJ Test");
+        assert_eq!(st.prepare.mix.mixes.mixes[i].name, "a", "the mix keeps its name");
     }
 
     #[test]

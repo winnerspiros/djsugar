@@ -1592,6 +1592,8 @@ pub struct State {
     pub naming_mix: Option<usize>,
     /// Whether the name window types that mix's notes rather than its name.
     pub naming_note: bool,
+    /// Whether the name window types the export sheet's artist.
+    pub naming_artist: bool,
     /// The player's Lists page has one of them open.
     pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
@@ -2071,6 +2073,7 @@ impl State {
             naming: None,
             naming_mix: None,
             naming_note: false,
+            naming_artist: false,
             listen_list: false,
             tag_menu: None,
             name_buf: String::new(),
@@ -4244,11 +4247,14 @@ impl State {
         let name = name.trim();
         let mix = self.naming_mix.take();
         let note = std::mem::take(&mut self.naming_note);
+        let artist = std::mem::take(&mut self.naming_artist);
         if !keep || name.is_empty() {
             return;
         }
         if let Some(i) = mix {
-            if note {
+            if artist {
+                self.prepare.mix.artist(name);
+            } else if note {
                 self.prepare.mix.note(i, name);
             } else {
                 self.prepare.mix.rename(i, name);
