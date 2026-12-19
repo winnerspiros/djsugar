@@ -112,7 +112,7 @@ fn artists(artist: &str) -> Vec<String> {
 }
 
 /// The title without what a catalogue adds in brackets or after a dash: a featured artist, a remaster.
-fn core(title: &str) -> &str {
+pub(crate) fn core(title: &str) -> &str {
     let cut = title.find(['(', '[']).unwrap_or(title.len());
     let cut = title.find(" - ").map_or(cut, |d| d.min(cut));
     let core = title[..cut].trim();
@@ -221,6 +221,42 @@ fn extra(h: &Hit, track: &Hit) -> usize {
     let known: Vec<String> = words(&track.title).into_iter().chain(words(&track.artist)).collect();
     let filler: Vec<String> = FILLER.iter().flat_map(|w| words(w)).collect();
     words(&h.title).iter().filter(|w| !known.contains(w) && !filler.contains(w) && w.len() > 1).count()
+}
+
+/// Seconds a find from another source may differ from the track's known length and still be it.
+pub(crate) const SAME_LENGTH: u32 = 4;
+
+/// The one judge of every source's find: the title's words and the main artist there in any script `words`
+/// folds, the length within a few seconds where known, no other take unless asked. Ok is how sure; Err why not.
+pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
+    if another_take(&h.title, &track.title) {
+        return Err("another take of the song".into());
+    }
+    let ours = words(core(&track.title));
+    let theirs = words(&h.title);
+    let (kind, beat) = (sound("type"), sound("beat"));
+    let beat = |w: &[String]| w.windows(2).any(|p| p[0] == kind && p[1] == beat);
+    if beat(&theirs) && !beat(&words(&track.title)) {
+        return Err("a type beat, not the song".into());
+    }
+    if ours.is_empty() || !ours.iter().all(|w| theirs.contains(w)) {
+        return Err(format!("another title, \"{}\"", h.title));
+    }
+    let mut sure = 50;
+    if let Some(main) = artists(&track.artist).into_iter().next() {
+        let channel = joined(&h.artist);
+        if channel.contains(&main) || (channel.len() >= 4 && main.contains(&channel)) {
+            sure += 20;
+        } else if !joined(&h.title).contains(&main) {
+            return Err(format!("by another artist, \"{}\"", h.artist));
+        }
+    }
+    match (track.seconds, h.seconds) {
+        (0, _) | (_, 0) => {}
+        (ours, theirs) if ours.abs_diff(theirs) <= SAME_LENGTH => sure += 30,
+        (ours, theirs) => return Err(format!("runs {theirs} s, not {ours} s")),
+    }
+    Ok(sure - 5 * extra(h, track).min(6) as i32)
 }
 
 /// How likely a find is the track: None where it surely is not. `song` says YouTube Music took it for a song,
@@ -631,5 +667,42 @@ mod tests {
             });
             println!("  taken {:?}", taken.map(|(h, m)| (h.id.clone(), h.title.clone(), m)));
         }
+    }
+
+    #[test]
+    fn one_judge_refuses_another_song_from_any_source() {
+        let track = hit("d", "Wang Tha Edina Ta Panta", "WANG", 170);
+        let judged = |h: &Hit| judge(h, &track);
+        // The log's case: a fallback source's find with another name and length.
+        assert!(judged(&hit("ht", "Посвящение奉献 (Vitas Version)", "someone", 266)).is_err());
+        assert!(judged(&hit("ht", "Wang Tha Edina Ta Panta", "WANG", 266)).is_err(), "another length");
+        assert!(judged(&hit("ig", "Wang Tha Edina Ta Panta", "WANG", 171)).is_ok());
+        assert!(judged(&hit("ig", "WANG - Wang Tha Edina Ta Panta (Official Audio)", "wang official", 169)).is_ok());
+        assert!(judged(&hit("sc", "Wang Tha Edina Ta Panta (sped up)", "WANG", 140)).is_err());
+        assert!(judged(&hit("sc", "Wang Tha Edina Ta Panta", "WANG", 0)).is_ok(), "no length given: the file says");
+
+        let greek = hit("d", "Δεν Έχει Να Πάει Πουθενά", "Κατερίνα Λιόλιου", 200);
+        let cases = [
+            (hit("a", "Den Ehei Na Paei Pouthena", "Katerina Lioliou", 201), true),
+            (hit("b", "Δεν Έχει Να Πάει Πουθενά (Live)", "Κατερίνα Λιόλιου", 200), false),
+            (hit("c", "Den Ehei Na Paei Pouthena", "Other Singer", 200), false),
+            (hit("d", "Den Ehei Na Paei", "Katerina Lioliou", 200), false),
+            (hit("e", "Δεν Έχει Να Πάει Πουθενά - Karaoke", "Karaoke Hits", 200), false),
+            (hit("f", "Δεν Έχει Να Πάει Πουθενά", "Κατερίνα Λιόλιου", 230), false),
+        ];
+        for (found, right) in cases {
+            assert_eq!(judge(&found, &greek).is_ok(), right, "{found:?}");
+        }
+        let feat = hit("d", "Blinding Lights (feat. Someone)", "Night Singer, Someone", 200);
+        assert!(judge(&hit("y", "Blinding Lights", "Night Singer", 202), &feat).is_ok(), "featured artists apart");
+        assert!(judge(&hit("y", "Blinding Lights type beat", "Prod Kid", 200), &feat).is_err());
+        let remix = hit("d", "Blinding Lights (Remix)", "Night Singer", 200);
+        assert!(judge(&hit("y", "Blinding Lights Remix", "Night Singer", 200), &remix).is_ok(), "asked for");
+        let sure = |h| judge(&h, &greek).unwrap_or(0);
+        assert!(
+            sure(hit("a", "Den Ehei Na Paei Pouthena", "Katerina Lioliou", 201))
+                > sure(hit("a", "Den Ehei Na Paei Pouthena", "Katerina Lioliou", 0)),
+            "a known like length is surer"
+        );
     }
 }

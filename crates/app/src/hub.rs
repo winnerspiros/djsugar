@@ -343,8 +343,8 @@ impl Clients {
     }
 
     /// The same track from any other source that keeps its own sound. Every source is asked at once by artist
-    /// and title; the finds that run as long come first, then those bearing the name, nearest source first.
-    /// Each is downloaded in turn until one whose sound runs as long as the track is had.
+    /// and title and every find goes through the one judge, `pick::judge`; the surest right finds are
+    /// downloaded in turn, nearer source first on a tie, until one whose file runs as long is had.
     fn elsewhere(
         self: &Arc<Self>,
         tried: Service,
@@ -352,20 +352,7 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Option<PathBuf> {
-        const OWN: [Service; 11] = [
-            Service::YouTube,
-            Service::Instagram,
-            Service::SoundCloud,
-            Service::Audiomack,
-            Service::Vk,
-            Service::Audius,
-            Service::Bandcamp,
-            Service::HearThis,
-            Service::Mixcloud,
-            Service::Panik,
-            Service::Archive,
-        ];
-        let words = format!("{} {}", hit.artist, hit.title);
+        let words = format!("{} {}", hit.artist, crate::pick::core(&hit.title));
         let words = words.trim();
         let began = std::time::Instant::now();
         let (tx, rx) = channel();
@@ -373,53 +360,81 @@ impl Clients {
         for &sv in &asked {
             let (me, tx, words) = (self.clone(), tx.clone(), words.to_owned());
             std::thread::spawn(move || {
-                let _ = tx.send((sv, me.search(sv, &words, None, false).map(|p| p.hits).unwrap_or_default()));
+                let at = std::time::Instant::now();
+                let found = me.search(sv, &words, None, false).map(|p| p.hits);
+                let _ = tx.send((sv, found, at.elapsed().as_millis()));
             });
         }
         drop(tx);
-        // Every source is heard out only while none has the track: once one has, the slower ones are given
-        // a moment more, as a nearer source's find comes first, and then are let go.
-        let mut pages: Vec<(Service, Vec<Hit>)> = Vec::new();
+        // Every source is heard out while none has a right find; once one has, the rest get a short while more,
+        // so the surest find wins rather than the first.
+        let mut said: Vec<String> = Vec::new();
+        let mut right_finds: Vec<(i32, usize, Service, Hit)> = Vec::new();
+        let mut heard: Vec<Service> = Vec::new();
         let mut found_at: Option<std::time::Instant> = None;
-        while pages.len() < asked.len() {
+        while heard.len() < asked.len() {
             let wait = found_at.map_or(ELSEWHERE_ALL, |at| ELSEWHERE_MORE.saturating_sub(at.elapsed()));
-            let Ok((sv, hits)) = rx.recv_timeout(wait) else { break };
-            if found_at.is_none() && crate::spotify::closest(&hits, hit).is_some() {
-                found_at = Some(std::time::Instant::now());
-            }
-            pages.push((sv, hits));
+            let Ok((sv, found, ms)) = rx.recv_timeout(wait) else { break };
+            heard.push(sv);
+            let rank = OWN.iter().position(|&o| o == sv).unwrap_or(OWN.len());
+            said.push(match found {
+                Err(why) => {
+                    signed_out_note(sv, &why);
+                    format!("{} refused ({why}) {ms} ms", sv.name())
+                }
+                Ok(hits) => {
+                    let mut refused = None;
+                    let before = right_finds.len();
+                    for h in hits {
+                        match crate::pick::judge(&h, hit) {
+                            Ok(sure) => right_finds.push((sure, rank, sv, h)),
+                            Err(why) => {
+                                refused.get_or_insert(why);
+                            }
+                        }
+                    }
+                    let fit = right_finds.len() - before;
+                    if fit > 0 && found_at.is_none() {
+                        found_at = Some(std::time::Instant::now());
+                    }
+                    match (fit, refused) {
+                        (0, None) => format!("{} nothing {ms} ms", sv.name()),
+                        (0, Some(why)) => format!("{} none right, first refused as {why} {ms} ms", sv.name()),
+                        (n, _) => format!("{} {n} right {ms} ms", sv.name()),
+                    }
+                }
+            });
         }
-        pages.sort_by_key(|(sv, _)| asked.iter().position(|a| a == sv));
+        let gone: Vec<&str> = asked.iter().filter(|sv| !heard.contains(sv)).map(|sv| sv.name()).collect();
         crate::log::note(&format!(
-            "{} of {} other sources answered for \"{words}\" in {} ms{}",
-            pages.len(),
-            asked.len(),
+            "other sources for \"{words}\" in {} ms: {}{}",
             began.elapsed().as_millis(),
-            if pages.len() < asked.len() { ", the rest let go as one had the track" } else { "" }
+            said.join("; "),
+            if gone.is_empty() { String::new() } else { format!("; not waited for: {}", gone.join(", ")) }
         ));
-        let picked = |pick: for<'a> fn(&'a [Hit], &Hit) -> Option<&'a Hit>| {
-            pages.iter().filter_map(|(sv, hits)| Some((*sv, pick(hits, hit)?))).collect::<Vec<_>>()
-        };
-        let mut seen = std::collections::HashSet::new();
-        for (sv, found) in [picked(crate::spotify::closest), picked(crate::spotify::nearest)].concat() {
-            if !seen.insert((sv as usize, &found.id)) {
-                continue;
-            }
+        right_finds.sort_by_key(|(sure, rank, _, _)| (std::cmp::Reverse(*sure), *rank));
+        for (_, _, sv, found) in right_finds.iter().take(ELSEWHERE_TRIES) {
             let at = std::time::Instant::now();
-            match self.fetch_from(sv, found, dir, progress) {
-                Ok(file) if right(&file, hit) => {
+            match self.fetch_from(*sv, found, dir, progress) {
+                Ok(file) if right_file(&file, found, hit) => {
                     let ms = at.elapsed().as_millis();
-                    crate::log::note(&format!("got \"{words}\" from {} instead, its file in {ms} ms", sv.name()));
+                    crate::log::note(&format!(
+                        "got \"{words}\" from {} instead as \"{}\" by {}, its file in {ms} ms",
+                        sv.name(),
+                        found.title,
+                        found.artist
+                    ));
                     return Some(file);
                 }
                 Ok(file) => {
-                    crate::log::note(&format!("{} {}: runs another length, not taken", sv.name(), found.id));
-                    forget(&file, sv, found, dir);
+                    crate::log::note(&format!("{} {}: its file runs another length, not taken", sv.name(), found.id));
+                    forget(&file, *sv, found, dir);
                 }
                 Err(sugar_net::Error::Stopped) => return None,
                 Err(e) => crate::log::note(&format!("{} {}: {e}", sv.name(), found.id)),
             }
         }
+        crate::log::note(&format!("no other source has \"{words}\" for sure: none is played in its place"));
         None
     }
 
@@ -1894,7 +1909,23 @@ const GOOD: u32 = 600;
 /// How long the other sources are heard out for a track none of its own had, and once one has it, how long
 /// the slower ones are waited for.
 const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
-const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(400);
+const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Right finds downloaded at most before the track is given up on.
+const ELSEWHERE_TRIES: usize = 4;
+/// The sources that keep their own sound, nearest first: a tie in how sure a find is goes to the nearer.
+const OWN: [Service; 11] = [
+    Service::YouTube,
+    Service::Instagram,
+    Service::SoundCloud,
+    Service::Audiomack,
+    Service::Vk,
+    Service::Audius,
+    Service::Bandcamp,
+    Service::HearThis,
+    Service::Mixcloud,
+    Service::Panik,
+    Service::Archive,
+];
 /// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.
@@ -1960,6 +1991,29 @@ fn spotify_page(url: &str, answer: &std::path::Path) {
 #[cfg(not(target_os = "android"))]
 fn spotify_page(url: &str, _: &std::path::Path) {
     crate::open::open(url);
+}
+
+/// Whether a file a fallback source gave runs as long as the track. Where the file's length cannot be read
+/// from its headers, the length the source gave must fit instead; with neither known it is refused.
+fn right_file(file: &std::path::Path, found: &Hit, hit: &Hit) -> bool {
+    if hit.seconds == 0 {
+        return true;
+    }
+    match sugar_decode::seconds(file) {
+        Some(s) => (s - f64::from(hit.seconds)).abs() <= f64::from(crate::pick::SAME_LENGTH),
+        None => found.seconds > 0 && found.seconds.abs_diff(hit.seconds) <= crate::pick::SAME_LENGTH,
+    }
+}
+
+/// Says once a launch that a source wants the owner signed in, as it then answers nothing while asked.
+fn signed_out_note(sv: Service, why: &sugar_net::Error) {
+    static SAID: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let sign_in = matches!(why, sugar_net::Error::Refused(w) if w.to_lowercase().contains("sign in"));
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sign_in && *said & (1 << sv as u64) == 0 {
+        *said |= 1 << sv as u64;
+        crate::log::note(&format!("{} is not signed in, so it is asked for no song until it is", sv.name()));
+    }
 }
 
 /// Whether a downloaded sound is the track: it runs as long, to the few seconds, as the track should. Taken
