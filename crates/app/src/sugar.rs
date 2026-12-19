@@ -2639,7 +2639,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect) {
         let ink = if held { ACCENT } else { fade(TEXT, 0x50) };
         p.rect(t.x, t.y + t.h * 0.5 - 22.0, 3.0, 44.0, 1.5, ink);
     }
-    hit(s, Rect::new(t.x - 5.0, t.y, 12.0, t.h), Target::ListsEdge);
+    hit(s, panes::lists_grab(t.x, t), Target::ListsEdge);
 }
 
 /// The column beside the rail: the lists, or the history, on two tabs over it.
