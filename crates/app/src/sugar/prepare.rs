@@ -244,6 +244,23 @@ fn fold(s: &str) -> String {
     crate::library::fold(s)
 }
 
+/// The keys of a set that fit in `room`: whole keys only, the rest told as a count.
+fn fitted_keys(p: &Painter, keys: &[String], room: f32) -> String {
+    let all = keys.join(" ");
+    if p.text_width(SOFT, &all) <= room {
+        return all;
+    }
+    let mut shown = keys.len();
+    while shown > 0 {
+        shown -= 1;
+        let line = format!("{} +{}", keys[..shown].join(" "), keys.len() - shown);
+        if p.text_width(SOFT, line.trim_start()) <= room {
+            return line.trim_start().to_string();
+        }
+    }
+    String::new()
+}
+
 fn key_words(k: Option<MusicKey>) -> String {
     k.map_or_else(|| "key unknown".into(), |k| format!("{} ({})", k.name(), k.wheel()))
 }
@@ -1266,7 +1283,6 @@ impl Prepare {
             let v = f32::from(self.worked.sung.get(i).copied().unwrap_or(0)) / 100.0;
             p.rect(x - 2.0, g.y + g.h - v * g.h * 0.35, 4.0, v * g.h * 0.35, 1.0, fade(rgb(0xffffff), 0x70));
         }
-        let keys = t.keys.join(" ");
         let names = ["WARM UP", "PEAK", "COOL DOWN", "JOURNEY"];
         let on = |n: usize| match st.shape {
             Shape::WarmUp => n == 0,
@@ -1279,7 +1295,7 @@ impl Prepare {
         let items: Vec<(&str, bool, Prep)> =
             names.iter().enumerate().map(|(n, l)| (*l, on(n), Prep::Shape(n as u8))).collect();
         let end = chips(p, s, r.x + 12.0, y, 24.0, &items);
-        p.text_in(end + 6.0, y + 16.0, r.x + r.w - end - 18.0, SOFT, &keys);
+        p.text_in(end + 6.0, y + 16.0, r.x + r.w - end - 18.0, SOFT, &fitted_keys(p, &t.keys, r.x + r.w - end - 18.0));
     }
 
     fn inspector(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
