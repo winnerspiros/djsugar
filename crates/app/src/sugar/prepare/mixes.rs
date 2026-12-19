@@ -582,6 +582,8 @@ impl Prepare {
             }
             Mx::Pick(k) => {
                 let k = usize::from(k);
+                // The pool is made again as the library and the maps change: a pick past its end is gone.
+                x.picks.retain(|&p| p < self.pool.len());
                 if let Some(at) = x.picks.iter().position(|&p| p == k) {
                     x.picks.remove(at);
                 } else {
@@ -1281,7 +1283,7 @@ impl Prepare {
         }
         let rh = 48.0;
         let list: Vec<usize> = {
-            let mut v: Vec<usize> = x.partners.iter().map(|q| q.0).collect();
+            let mut v: Vec<usize> = x.partners.iter().map(|q| q.0).filter(|&k| k < self.pool.len()).collect();
             let rest: Vec<usize> = (0..self.pool.len()).filter(|k| !v.contains(k)).collect();
             v.extend(rest);
             v
@@ -1985,5 +1987,18 @@ mod tests {
         s.prepare.mix.heard = Some((Instant::now(), 0.0, 0));
         frame(&mut s, &mut p);
         assert!(!s.prepare.mix.moving(), "no mix is open, so nothing moves");
+    }
+
+    #[test]
+    fn partners_and_picks_past_a_shrunk_pool_are_passed_over() {
+        let (mut s, mut p) = state();
+        frame(&mut s, &mut p);
+        s.prepare.mix.mashing = true;
+        s.prepare.mix.picks = vec![7];
+        s.prepare.mix.partners = vec![(5, 0.5, "a pool that was longer".into())];
+        frame(&mut s, &mut p);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Pick(0));
+        assert_eq!(prep.mix.picks, [0]);
     }
 }
