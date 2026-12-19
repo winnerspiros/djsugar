@@ -2484,9 +2484,14 @@ impl State {
                 }
                 (Job::Whole(d, n), Some(l)) if n == self.decks[d].load_number => self.whole(d, l),
                 (Job::Analysed(..) | Job::Whole(..), _) => {}
-                (Job::Deck(d, _), None) => {
-                    self.decks[d].loading = false;
+                (Job::Deck(d, n), None) => {
                     self.play_on_load = None;
+                    // A newer load of the deck is still coming; and what the deck holds is not the song asked for,
+                    // so the player's line goes on to the one after.
+                    if n == self.decks[d].load_number {
+                        self.decks[d].loading = false;
+                        self.listen.spent[d] = n;
+                    }
                 }
                 (Job::Sample(i, play, slot), Some(_)) => {
                     if play {
@@ -11249,11 +11254,41 @@ mod tests {
         s.jobs.0.send((Job::Deck(d, n), Some(song_of(&s, line[2], 200)))).unwrap();
         s.tick();
         assert!(s.telemetry.decks[d].playing, "the tapped song plays");
-        s.tick();
         assert!(s.decks[1 - d].loading, "a tapped song has the next one loading on the other deck");
         assert_eq!(asked_for(&s), Some(title(&s, line[3])), "the next is the row after the tapped one");
         // Next, previous, a search result, the queue and a tile on Home all start a song through the same
         // listen_begin and listen_step, so the same check readies their next song.
+    }
+
+    #[test]
+    fn a_next_song_that_cannot_be_loaded_is_passed_over_for_the_one_after() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        let title = |s: &State, i: usize| s.entries[i].title.to_string();
+        s.listen_play(line[2]);
+        let d = s.listen_start.map(|t| t.0).expect("the tap loads a deck");
+        assert_eq!(asked_for(&s), Some(title(&s, line[2])));
+        // The deck the next song goes to still holds a song heard before.
+        let o = 1 - d;
+        s.decks[o].load_number = 3;
+        s.decks[o].loaded = Some(song_of(&s, line[0], 60));
+        s.listen.spent[o] = 3;
+        let n = s.decks[d].load_number;
+        s.jobs.0.send((Job::Deck(d, n), Some(song_of(&s, line[2], 200)))).unwrap();
+        s.tick();
+        assert_eq!(asked_for(&s), Some(title(&s, line[3])), "the row after the tapped one is readied");
+        // Its file cannot be read: the song heard before must not stand as the next, the row after is asked for.
+        let failed = s.decks[o].load_number;
+        s.jobs.0.send((Job::Deck(o, failed), None)).unwrap();
+        s.tick();
+        assert!(s.decks[o].loading, "the deck is loading again");
+        assert_eq!(asked_for(&s), Some(title(&s, line[4])), "the song after the one that failed");
+        // The failed load's own word, coming late, takes nothing from the newer load.
+        s.jobs.0.send((Job::Deck(o, failed), None)).unwrap();
+        s.tick();
+        assert!(s.decks[o].loading, "an older load's failure leaves the newer one coming");
     }
 
     #[test]
