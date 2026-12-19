@@ -61,11 +61,13 @@ pub struct Springs {
     pub dt: f32,
     /// Seconds since the player was first drawn, for what moves on its own.
     pub clock: f32,
+    /// A step handed in by a test, so it can count frames without waiting on the wall clock.
+    pub step: Option<f32>,
 }
 
 impl Default for Springs {
     fn default() -> Self {
-        Self { kept: std::collections::HashMap::new(), frame: 0, last: Instant::now(), dt: 0.0, clock: 0.0 }
+        Self { kept: std::collections::HashMap::new(), frame: 0, last: Instant::now(), dt: 0.0, clock: 0.0, step: None }
     }
 }
 
@@ -78,7 +80,7 @@ impl Springs {
     /// Starts a frame: measures the time passed and lets go of springs nothing asked after for a while.
     pub fn begin(&mut self) {
         let now = Instant::now();
-        self.dt = now.duration_since(self.last).as_secs_f32().min(0.05);
+        self.dt = self.step.unwrap_or_else(|| now.duration_since(self.last).as_secs_f32().min(0.05));
         self.last = now;
         self.clock += self.dt;
         self.frame += 1;

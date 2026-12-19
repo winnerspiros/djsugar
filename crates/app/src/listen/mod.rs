@@ -1429,6 +1429,28 @@ pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_player_rests_within_its_springs_own_time() {
+        // Steps of a 120 Hz screen, handed in: one second of them is more than any spring of the player needs.
+        let mut s = crate::state::State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        s.view_at = None;
+        s.listen.springs.step = Some(1.0 / 120.0);
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut frames = 0;
+        while frames < 120 {
+            s.tick();
+            p.begin(1.0);
+            crate::sugar::paint(&mut p, &mut s, 1280.0, 800.0);
+            if !s.animating() {
+                break;
+            }
+            frames += 1;
+        }
+        println!("MEASURE Lib rests after {frames} frames of 8.3 ms");
+        assert!(frames < 120, "the player kept asking for frames: {:?}", s.listen.kept_by());
+    }
+
+    #[test]
     fn the_songs_heard_are_remembered_up_to_a_bound() {
         let mut p = super::Player::default();
         (0..500).for_each(|n| p.heard_one(n.to_string()));
