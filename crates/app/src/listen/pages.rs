@@ -5,10 +5,10 @@ use sugar_ui::{Painter, Style, Weight};
 
 use super::browse::{self, CHART, FOLLOWED, FOUND, Shelf};
 use super::glass::{self, BLACK, Mark, Palette, SOFT, TEXT, WHITE, mark, mix};
-use super::motion::{BOUNCE, SNAP, key};
+use super::motion::{BOUNCE, SNAP, arriving, key};
 use super::{
-    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH, backdrop, cover,
-    press, round, touch,
+    INK, K_CARD, K_PRESS, K_ROW, K_TILE, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH, cover, press, round,
+    touch,
 };
 use crate::state::{LISTEN_SEARCH, State, Target};
 use crate::sugar::{fade, hit};
@@ -473,6 +473,7 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
                 let (title, by) =
                     (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
                 let t = Target::ListenPick(i);
+                let line = Rect { x: line.x + arriving(y, ROW, (r.y + HEAD - 20.0, low)), ..line };
                 let c = row(p, s, line, (&title, &by, ""), key(K_ROW, 500 + n as u32), t);
                 cover(p, s, i, c, 11.0);
                 if reach(y) {
@@ -546,11 +547,11 @@ pub fn search(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         }
     }
     s.listen.scroll[SCROLL_SEARCH].max = (y - top + HEAD + foot + 12.0 - r.h).max(0.0);
+    let at = s.listen.scroll[SCROLL_SEARCH].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, r.y + HEAD + 30.0), at);
     // The head over the rows that go under it: the page's name and the field.
     p.layer();
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, HEAD - 14.0), pal);
-    let edge = super::page_colour(r, r.y + HEAD - 14.0, pal);
-    p.gradient(r.x, r.y + HEAD - 14.0, r.w, 14.0, 0.0, edge, fade(edge, 0), 0.0, 0);
+    super::head_over(p, r, r.y + HEAD, pal);
     p.text(x, r.y + 50.0, Style::new(34.0, Weight::Bold, TEXT), "Search");
     let field = Rect::new(x, r.y + 66.0, w, 48.0);
     let (words, on) = (s.listen.words.clone(), s.listen.typing);
@@ -660,11 +661,13 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let playing = s.listen_live().and_then(|d| s.listen_index(d));
     let on = s.listen_live().is_some_and(|d| s.telemetry.decks[d].playing);
     let top = list.y + STRIP;
+    // Pulled down past its top, the rows follow the finger and the gap shows the mark.
+    let pulled = (-s.listen.scroll[SCROLL_LIBRARY].at).max(0.0);
     let first = (s.scroll / ROW).floor().max(0.0) as usize;
     let clock = s.listen.springs.clock;
     s.genres_ready();
     for n in first..s.shown.len() {
-        let y = top + n as f32 * ROW - s.scroll;
+        let y = top + n as f32 * ROW - s.scroll + pulled;
         if y > r.y + r.h {
             break;
         }
@@ -672,7 +675,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
         let swipe = s.listen.row_swipe.filter(|w| w.what == Target::ListenSong(i) && w.across == Some(true));
         let dx = swipe.map_or(0.0, |w| w.dx);
         super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
-        let r = Rect { x: r.x + dx, ..r };
+        let r = Rect { x: r.x + dx + arriving(y, ROW, (top, list.y + list.h)), ..r };
         let lit = playing == Some(i);
         if lit {
             glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
@@ -693,20 +696,10 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
             glass::bars(p, (r.x + r.w - pad - 12.0, y + ROW * 0.5), clock, on, pal.lit);
         }
     }
+    super::refresher(p, s, (r.x + r.w * 0.5, top + 30.0), -pulled);
     // The head over the rows that go under it.
     p.layer();
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, top - r.y), pal);
-    p.gradient(
-        r.x,
-        top,
-        r.w,
-        14.0,
-        0.0,
-        super::page_colour(r, top, pal),
-        fade(super::page_colour(r, top, pal), 0),
-        0.0,
-        0,
-    );
+    super::head_over(p, r, top + 8.0, pal);
     let theirs = s.query.strip_prefix(crate::library::BY).and_then(|q| q.split_once('"')).map(|q| q.0.to_owned());
     // A list opened from the Lists page is a page of its own: its name, and the way back to them.
     let opened = s.listen_list.then(|| shelf_name(s)).flatten();
@@ -866,7 +859,14 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
                 continue;
             }
             let b = Rect::new(r.x + pad - 8.0, y, r.w - pad * 2.0 + 16.0, ROW - 4.0);
-            let c = row(p, s, b, (&title, &by, ""), key(K_ROW, 900 + n), t);
+            let c = row(
+                p,
+                s,
+                Rect { x: b.x + arriving(y, ROW, (area.y, bottom)), ..b },
+                (&title, &by, ""),
+                key(K_ROW, 900 + n),
+                t,
+            );
             // A service's lists all wear its colour; the others each their own name's.
             let of = if matches!(t, Target::ListenAccount(..)) { head } else { title.as_str() };
             glass::icon(p, c, glass::named(of), m);
@@ -878,6 +878,8 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
     }
     s.listen.scroll[SCROLL_LISTS].max =
         (y + s.listen.scroll[SCROLL_LISTS].at - start + 12.0 - (bottom - start)).max(0.0);
+    let at = s.listen.scroll[SCROLL_LISTS].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, start + 30.0), at);
 }
 
 fn plays(n: usize) -> String {

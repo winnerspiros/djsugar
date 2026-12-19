@@ -125,6 +125,18 @@ impl Springs {
     }
 }
 
+/// How far a row moves out of line at the edges of a list as it comes into sight.
+const ARRIVE: f32 = 26.0;
+
+/// How far right a row of a list stands as it comes into sight at either edge of `seen`, the part of the list in
+/// sight: all the way just outside, none once it is a row and a half in. Only where it lies counts, so a row moves
+/// only while its list does, and nothing is kept for it.
+pub fn arriving(y: f32, h: f32, (top, bottom): (f32, f32)) -> f32 {
+    let inside = (y + h - top).min(bottom - y);
+    let k = (inside / (h * 1.5)).clamp(0.0, 1.0);
+    (1.0 - k) * (1.0 - k) * ARRIVE
+}
+
 /// A list's place: dragged, flung to glide on and slow to a stop, and sprung back from past its ends. Flung again
 /// while still gliding the same way, it goes on faster.
 #[derive(Clone, Copy, Debug, Default)]
@@ -141,6 +153,9 @@ pub struct Scroll {
     stirred: Option<Instant>,
     /// The finger now on it came down with the list at its top: only such a pull looks again.
     from_top: bool,
+    /// A glide back to the top asked for by the bar of pages: where it set off, how long it has gone and how
+    /// long it takes, in seconds.
+    homing: Option<(f32, f32, f32)>,
 }
 
 /// The fastest a list glides, in points a second.
@@ -160,6 +175,7 @@ impl Scroll {
     pub fn drag(&mut self, d: f32) {
         let now = Instant::now();
         if !self.held {
+            self.homing = None;
             self.gliding = self.vel;
             self.vel = 0.0;
             self.from_top = self.at <= 0.0;
@@ -216,6 +232,7 @@ impl Scroll {
 
     /// A wheel or a key: straight there, kept within the ends.
     pub fn nudge(&mut self, d: f32) {
+        self.homing = None;
         self.at = (self.at + d).clamp(0.0, self.max.max(0.0));
         self.vel = 0.0;
         self.stirred = Some(Instant::now());
@@ -223,6 +240,7 @@ impl Scroll {
 
     /// Straight to `k` of the way down, 0 to 1, as its bar is dragged.
     pub fn place(&mut self, k: f32) {
+        self.homing = None;
         self.at = k.clamp(0.0, 1.0) * self.max.max(0.0);
         self.vel = 0.0;
         self.stirred = Some(Instant::now());
@@ -237,6 +255,15 @@ impl Scroll {
         // A place lost to a bad sum would keep the screen drawing for ever; it starts over at the top.
         if !self.at.is_finite() || !self.vel.is_finite() {
             (self.at, self.vel) = (0.0, 0.0);
+        }
+        if let Some((from, gone, takes)) = self.homing {
+            // Eased out: quick at first, settling softly on the top.
+            // Arrived, it says so for one more frame, so a list whose place at rest is kept elsewhere takes the top.
+            let k = ((gone + dt) / takes).clamp(0.0, 1.0);
+            self.at = from * (1.0 - k).powi(3);
+            self.homing = (gone < takes).then_some((from, gone + dt, takes));
+            self.stirred = Some(Instant::now());
+            return;
         }
         let max = if self.max.is_finite() { self.max.max(0.0) } else { 0.0 };
         let home = self.at.clamp(0.0, max);
@@ -261,13 +288,28 @@ impl Scroll {
         }
     }
 
+    /// Glides to the top in `takes` seconds from wherever it is, taking over a fling under way.
+    pub fn glide_up(&mut self, takes: f32) {
+        self.vel = 0.0;
+        self.gliding = 0.0;
+        self.homing = (self.at > 0.0).then_some((self.at, 0.0, takes.max(0.001)));
+        if self.at < 0.0 {
+            self.at = 0.0;
+        }
+    }
+
+    /// Whether it is at its top and still there.
+    pub fn at_top(&self) -> bool {
+        self.at <= 0.5 && self.homing.is_none() && self.vel == 0.0
+    }
+
     /// Whether a finger or a glide has it, so its place is its own to say.
     pub fn busy(&self) -> bool {
         self.held || self.moving()
     }
 
     pub fn moving(&self) -> bool {
-        !self.held && (self.vel != 0.0 || self.at < 0.0 || self.at > self.max.max(0.0))
+        !self.held && (self.homing.is_some() || self.vel != 0.0 || self.at < 0.0 || self.at > self.max.max(0.0))
     }
 
     /// How much of its bar shows, 1 while it moves down to 0 a little after it stops.
@@ -340,6 +382,32 @@ mod tests {
         // The second fling's own speed is timed by the clock, which a busy runner stretches; what it builds on
         // is not: the glide it caught, nine tenths of it, comes on top.
         assert!(l.vel > carried * 0.9 + 1.0, "{once} then {}", l.vel);
+    }
+
+    #[test]
+    fn a_glide_to_the_top_takes_over_a_fling_eases_and_then_rests() {
+        let mut l = Scroll { max: 10_000.0, at: 3000.0, vel: 5000.0, ..Scroll::default() };
+        l.glide_up(0.3);
+        l.step(0.15);
+        assert!(l.at > 0.0 && l.at < 1500.0, "eased: more than half way at half time, {}", l.at);
+        l.step(0.15);
+        assert_eq!(l.at, 0.0);
+        l.step(0.016);
+        assert!(!l.moving() && l.at_top());
+        let mut quick = Scroll { max: 10_000.0, at: 3000.0, ..Scroll::default() };
+        quick.glide_up(0.15);
+        quick.step(0.15);
+        assert_eq!(quick.at, 0.0, "the quicker glide is over in its own time");
+    }
+
+    #[test]
+    fn a_row_slides_into_line_as_it_comes_into_sight_and_stays_there() {
+        let seen = (100.0, 900.0);
+        assert_eq!(arriving(500.0, 68.0, seen), 0.0, "well inside, in line");
+        let entering = arriving(880.0, 68.0, seen);
+        assert!(entering > 15.0 && entering <= ARRIVE, "coming in at the foot: {entering}");
+        assert!(arriving(860.0, 68.0, seen) < entering, "farther in, nearer its place");
+        assert!(arriving(40.0, 68.0, seen) > 0.0, "coming in at the top too");
     }
 
     #[test]

@@ -4112,7 +4112,7 @@ impl State {
     }
 
     /// Closes the list open on the player's Lists page, back to all of them and the library whole.
-    fn close_listen_list(&mut self) {
+    pub(crate) fn close_listen_list(&mut self) {
         self.listen_list = false;
         self.shelf = Shelf::Tracks;
         let q = std::mem::take(&mut self.query);
@@ -6086,8 +6086,7 @@ impl State {
         self.search_focus =
             results || matches!(target, Some(Target::SearchFocus | Target::SearchClear | Target::ListSearch));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
-        self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe))
-            || target == Some(Target::ListenTab(LISTEN_SEARCH)) && self.listen_tab == LISTEN_SEARCH;
+        self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe));
         self.keys_asked |=
             self.search_focus || self.hub.focus || self.listen.typing || target == Some(Target::NameField);
         // A field touched again puts its caret under the finger, twice quickly chooses all; newly touched, its
@@ -6380,6 +6379,10 @@ impl State {
             }
             Target::MixNow => self.mix_now(),
             Target::MixSkip => self.mix_skip(),
+            // The tab of the page shown, pressed again, takes that page to its top or looks again.
+            Target::ListenTab(n) if n == self.listen_tab && self.view == View::Lib && !self.listen.open => {
+                self.tab_again(std::time::Instant::now());
+            }
             Target::ListenTab(n) => {
                 // The library is all of it; a list left open on the Lists page closes as it is touched again.
                 if (n == LISTEN_LIBRARY || n == LISTEN_LISTS && self.listen_tab == LISTEN_LISTS) && self.listen_list {
@@ -6819,7 +6822,7 @@ impl State {
                 let list = if playlists { crate::spotify::LISTS } else { crate::spotify::LIKED };
                 let title = if playlists { "Playlists" } else { "Liked" };
                 let ask = self.hub.list_asker(sv, list);
-                self.listen.online.open_list(&format!("{} {title}", sv.title()), sv, playlists, ask, 0.0);
+                self.listen.online.open_list(&format!("{} {title}", sv.title()), (sv, list), playlists, ask, 0.0);
                 self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             }
             Target::Shelf(sh) => {
@@ -8013,7 +8016,7 @@ impl State {
                 let n = self.listen_list();
                 self.listen.scroll[n].drag(delta.1);
             }
-            Target::Library if self.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
+            Target::Library if self.view != View::Lib && self.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
             }
             Target::Library if self.view == View::Lib => {
@@ -8798,7 +8801,7 @@ impl State {
         if shelf == crate::listen::browse::PAGE && self.listen.online.page().is_some_and(|p| p.playlists) {
             let at = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
             let ask = self.hub.list_asker(from, &hit.id);
-            self.listen.online.open_list(&hit.title, from, false, ask, at);
+            self.listen.online.open_list(&hit.title, (from, &hit.id), false, ask, at);
             self.listen.scroll[crate::listen::SCROLL_ARTIST] = Default::default();
             return;
         }
@@ -9755,28 +9758,58 @@ impl State {
         self.view == View::Lib && self.listen_tab == LISTEN_LISTS && self.listen_list && self.shelf == Shelf::History
     }
 
-    /// The player's page shown that looks again when pulled down past its top: History or Home.
+    /// The player's page shown, whose list looks again when pulled down past its top: every page and every
+    /// list opened in one, though not under the song's page or what plays next.
     fn listen_pullable(&self) -> Option<usize> {
-        let home = self.view == View::Lib && self.listen_tab == LISTEN_HOME && !self.listen.open;
-        if self.history_page() {
-            Some(crate::listen::SCROLL_HISTORY)
-        } else {
-            (home && self.listen_list() == crate::listen::SCROLL_HOME).then_some(crate::listen::SCROLL_HOME)
-        }
+        (self.view == View::Lib && !self.listen.open && !self.listen.queue).then(|| self.shown_list())
     }
 
-    /// Reads the plays again, as another copy of the app may have added to them; Home also asks again for the
-    /// songs picked for the listener.
-    fn listen_refresh(&mut self, page: usize) {
-        self.plays.reload();
-        self.history_from_plays();
-        if page == crate::listen::SCROLL_HOME {
-            self.listen.look_again();
-        } else {
-            let q = std::mem::take(&mut self.query);
-            self.search(q);
-        }
-        crate::log::note(&format!("the player's {} page looks again", if page == 0 { "Home" } else { "History" }));
+    /// Looks again for what the page with list `page` shows. What is shown stays until the answer replaces it.
+    pub(crate) fn listen_refresh(&mut self, page: usize) {
+        use crate::listen::{SCROLL_ARTIST, SCROLL_HISTORY, SCROLL_HOME, SCROLL_LIBRARY, SCROLL_LISTS, SCROLL_SEARCH};
+        let name = match page {
+            SCROLL_HOME => {
+                self.plays.reload();
+                self.history_from_plays();
+                self.listen.look_again();
+                "Home"
+            }
+            SCROLL_HISTORY => {
+                self.plays.reload();
+                self.history_from_plays();
+                let q = std::mem::take(&mut self.query);
+                self.search(q);
+                "History"
+            }
+            SCROLL_SEARCH => {
+                let search = self.hub.searcher();
+                self.listen.online.find_again(search);
+                "Search"
+            }
+            SCROLL_ARTIST => {
+                let list = self.listen.online.page().and_then(|p| Some((p.service?, p.list.clone())));
+                match list {
+                    Some((sv, list)) => {
+                        let ask = self.hub.list_asker(sv, &list);
+                        self.listen.online.page_again(ask);
+                    }
+                    None => self.listen.online.page_again(|| None),
+                }
+                "opened list"
+            }
+            // The library and the lists in it are the phone's songs: they are looked for again on the phone.
+            SCROLL_LIBRARY | SCROLL_LISTS => {
+                if !self.scan() {
+                    crate::log::note("the player cannot look again for the phone's songs: no music folders");
+                }
+                self.plays.reload();
+                let q = std::mem::take(&mut self.query);
+                self.search(q);
+                if page == SCROLL_LISTS { "Lists" } else { "Library" }
+            }
+            _ => return,
+        };
+        crate::log::note(&format!("the player's {name} page looks again"));
         self.refreshed = Some(std::time::Instant::now());
     }
 

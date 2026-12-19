@@ -65,6 +65,8 @@ pub struct Page {
     pub service: Option<Service>,
     /// Its rows are the account's playlists, each opening its own page.
     pub playlists: bool,
+    /// The account's list it shows, by the service's own name for it, to ask for it again.
+    pub list: String,
 }
 
 impl Page {
@@ -374,6 +376,10 @@ impl Online {
                 Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
                 Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
                 Got::Page(key, got) => {
+                    let blank = got.as_ref().map_or(0, |g| g.top.iter().filter(|h| h.title.trim().is_empty()).count());
+                    if blank > 0 {
+                        crate::log::note(&format!("{blank} songs of the page {key} came with no title"));
+                    }
                     if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
                         open.loading = false;
                         if let Some(got) = got {
@@ -556,17 +562,64 @@ impl Online {
     pub fn open_list(
         &mut self,
         title: &str,
-        sv: Service,
+        (sv, list): (Service, &str),
         playlists: bool,
         ask: impl FnOnce() -> Option<Vec<Hit>> + Send + 'static,
         from: f32,
     ) {
         let album = Album { id: format!("{}:{title}", sv.name()), title: title.to_owned(), ..Album::default() };
         let who = Artist { name: sv.title().to_owned(), ..Artist::default() };
-        let page = Page { who, album: Some(album), loading: true, service: Some(sv), playlists, ..Page::default() };
+        let (service, list) = (Some(sv), list.to_owned());
+        let page = Page { who, album: Some(album), loading: true, service, playlists, list, ..Page::default() };
         let key = page.key();
         self.over(page, from);
         self.ask(move || Got::Page(key, ask().map(|top| ArtistPage { top, ..ArtistPage::default() })));
+    }
+
+    /// Asks again for the page shown, keeping what it shows until the answer replaces it: an account's list
+    /// by `ask`, the others as they were first asked for.
+    pub fn page_again(&mut self, ask: impl FnOnce() -> Option<Vec<Hit>> + Send + 'static) {
+        let Some(page) = self.pages.last_mut() else { return };
+        page.loading = true;
+        let (key, listed) = (page.key(), page.service.is_some());
+        let (id, album) = (page.who.id.clone(), page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())));
+        let name = page.who.name.clone();
+        if listed {
+            self.ask(move || Got::Page(key, ask().map(|top| ArtistPage { top, ..ArtistPage::default() })));
+        } else if let Some((id, art)) = album {
+            self.ask(move || {
+                let top = catalog::album_songs(&id, &art).ok();
+                Got::Page(key, top.map(|top| ArtistPage { top, ..ArtistPage::default() }))
+            });
+        } else if id.starts_with("named ") {
+            self.ask(move || {
+                let found = catalog::artists(&name).unwrap_or_default();
+                let whole = found.iter().find(|a| a.name.eq_ignore_ascii_case(&name));
+                let who = whole.or(found.first()).map(|a| a.id.clone());
+                Got::Page(key, who.and_then(|id| catalog::artist_page(&id).ok()))
+            });
+        } else {
+            self.ask(move || Got::Page(key, catalog::artist_page(&id).ok()));
+        }
+    }
+
+    /// Asks again for what the words last searched for found, the songs shown staying until the answers come
+    /// in among them; with nothing searched, for the songs suggested instead.
+    pub fn find_again(&mut self, search: Search) {
+        let words = self.found.words.clone();
+        if words.is_empty() {
+            (self.charted, self.local_asked) = (false, false);
+            self.chart();
+            return;
+        }
+        self.found.next = vec![Some(None); SOURCES.len()];
+        self.found.asking = vec![false; SOURCES.len()];
+        self.search = Some(search);
+        self.ask(move || {
+            let artists = catalog::artists(&words).unwrap_or_default();
+            Got::Artists(words, artists)
+        });
+        self.more();
     }
 
     fn over(&mut self, page: Page, from: f32) {

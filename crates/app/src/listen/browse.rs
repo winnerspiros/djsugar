@@ -5,9 +5,9 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
 use super::glass::{self, Mark, Palette, SOFT, TEXT, mark};
-use super::motion::{BOUNCE, key};
+use super::motion::{BOUNCE, arriving, key};
 use super::pages::{pill, row};
-use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, backdrop, blank, round, touch};
+use super::{K_FOUND, K_PRESS, K_WHO, SCROLL_ARTIST, blank, round, touch};
 
 use crate::state::{State, Target};
 
@@ -110,10 +110,12 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         let h = s.listen.online.songs(shelf.of)[n].clone();
         let t = Target::ListenOnline(shelf.of, n as u16);
         let k = key(K_FOUND, u32::from(shelf.of) * 64 + n as u32);
+        // Drawn out of line as it comes into sight; touched where it rests.
+        let shown = Rect { x: cell.x + arriving(cell.y, tall, (shelf.seen.0, shelf.low)), ..cell };
         let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
-        picture(p, s, &h.art, glass::scaled(Rect::new(cell.x, cell.y, side, side), size), 16.0, &h.title);
-        p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &h.title);
-        p.text_in(cell.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &h.artist);
+        picture(p, s, &h.art, glass::scaled(Rect::new(shown.x, cell.y, side, side), size), 16.0, &h.title);
+        p.text_in(shown.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &h.title);
+        p.text_in(shown.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &h.artist);
         if shelf.reaches(cell) {
             touch(s, cell, t);
         }
@@ -132,6 +134,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
     for (n, h) in (first..).zip(&all) {
         let line = Rect::new(r.x - 8.0, r.y + n as f32 * ROW, r.w + 16.0, ROW);
         let t = Target::ListenOnline(shelf.of, n as u16);
+        let shown = Rect { x: line.x + arriving(line.y, ROW, (shelf.seen.0, shelf.low)), ..line };
         let getting = s.hub.fetching.iter().find(|f| f.0 == h.id).map(|f| f.2);
         let end = match getting {
             Some(done) => format!("{:.0}%", done * 100.0),
@@ -143,7 +146,7 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
             _ => h.artist.clone(),
         };
         let k = key(K_FOUND, u32::from(shelf.of) * 4096 + n as u32);
-        let c = row(p, s, line, (&h.title, &by, &end), k, t);
+        let c = row(p, s, shown, (&h.title, &by, &end), k, t);
         picture(p, s, &h.art, c, 11.0, &h.title);
         if let Some(done) = getting {
             p.rect(line.x + 8.0, line.y + ROW - 4.0, (line.w - 16.0) * done, 2.5, 1.25, lit);
@@ -257,16 +260,23 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         None => (who.art.clone(), who.name.clone(), true),
     };
     let fx = x + (w - face) * 0.5;
-    picture(p, s, &art, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+    // What has gone up past the page's top is not drawn: there is nothing over it there to hide it.
+    if y + face > r.y {
+        picture(p, s, &art, Rect::new(fx, y, face, face), if round_face { face * 0.5 } else { 18.0 }, &name);
+    }
     y += face + 16.0;
     let title = Style::new(30.0, Weight::Bold, TEXT);
-    middle(p, Rect::new(x, y, w, 30.0), title, &name);
+    if y >= r.y {
+        middle(p, Rect::new(x, y, w, 30.0), title, &name);
+    }
     y += 30.0;
     let under = match &album {
         Some(a) => format!("{} \u{b7} {}", who.name, a.date.get(..4).unwrap_or_default()),
         None => fans(who.fans),
     };
-    middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
+    if y + 4.0 >= r.y {
+        middle(p, Rect::new(x, y + 4.0, w, 20.0), Style::new(14.5, Weight::Regular, SOFT), &under);
+    }
     y += 40.0;
     // The buttons, side by side in the middle.
     let follows = s.listen.online.follows(&who.id);
@@ -303,18 +313,19 @@ pub fn artist(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) 
         y = avatars(p, s, Rect::new(x, y, w, 0.0), Shelf { most: 20, ..shelf });
     }
     s.listen.scroll[SCROLL_ARTIST].max = (y - start + TOP + foot + 12.0 - r.h).max(0.0);
+    let at = s.listen.scroll[SCROLL_ARTIST].at;
+    super::refresher(p, s, (r.x + r.w * 0.5, r.y + TOP + 30.0), at);
     // The way back, over what goes under it.
     p.layer();
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, TOP - 12.0), pal);
-    let edge = super::page_colour(r, r.y + TOP - 12.0, pal);
-    p.gradient(r.x, r.y + TOP - 12.0, r.w, 12.0, 0.0, edge, crate::sugar::fade(edge, 0), 0.0, 0);
-    let back = (x + 20.0, r.y + 26.0);
+    super::head_over(p, r, r.y + TOP, pal);
+    // The way back stands at the rows' own left edge, the name beside it on the same line.
+    let back = (x + 20.0, r.y + 28.0);
     round(p, s, back, 20.0, 0x26, key(K_PRESS, 73), Target::ListenBack);
     mark(p, Mark::Back, back, 8.0, TEXT);
     // The page's name comes into the bar as its own goes under it.
     let gone = ((r.y + TOP) - (start + face + 24.0)).clamp(0.0, 30.0) / 30.0;
     if gone > 0.0 {
         let st = Style::new(17.0, Weight::Bold, crate::sugar::fade(TEXT, (gone * 255.0) as u32));
-        middle(p, Rect::new(x + 50.0, r.y + 18.0, w - 100.0, 14.0), st, &name);
+        p.text_in(x + 52.0, back.1 + 6.0, w - 52.0, st, &name);
     }
 }
