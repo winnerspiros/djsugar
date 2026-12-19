@@ -1366,10 +1366,11 @@ pub fn shown(s: &State) -> bool {
 }
 
 /// How far right row `n` of the list `list`, holding `what`, stands: out of line only while it first slides into
-/// sight, then in line wherever it lies. One function for every list of rows in the player.
-pub(crate) fn arriving(s: &mut State, list: u32, what: u64, n: usize) -> f32 {
+/// sight, then in line wherever it lies. One function for every list of rows in the player. On a whole pixel at
+/// `scale`, so a row's words, picture and ground slide as one.
+pub(crate) fn arriving(s: &mut State, scale: f32, list: u32, what: u64, n: usize) -> f32 {
     let (frame, dt) = (s.listen.springs.frame(), s.listen.springs.dt);
-    let x = s.listen.arrivals.offset(list, what, n, frame, dt);
+    let x = motion::snap(s.listen.arrivals.offset(list, what, n, frame, dt), scale);
     if x > 0.0 {
         s.listen.smooth = true;
     }
@@ -1678,6 +1679,59 @@ mod tests {
         rows
     }
 
+    /// Lets the rows of the page slide in afresh at set steps and asks, at every frame of the slide, that each
+    /// part stands a whole number of device pixels right of where it rests: a row's words half a pixel off its
+    /// ground while it slides is the shake.
+    fn slides_as_one(name: &str, s: &mut State, scale: f32, w: f32, h: f32) {
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut paint = |s: &mut State| {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, s, w / scale, h / scale);
+            let mut xs: Vec<(String, f32)> = Vec::new();
+            xs.extend(p.quads().iter().filter(|q| q.soft == 0.0).map(|q| (format!("q{:.2}", q.rect[1]), q.rect[0])));
+            xs.extend(p.pics().iter().map(|q| (format!("p{:.2}", q.rect[1]), q.rect[0])));
+            xs.extend(p.glyphs().iter().map(|g| (format!("g{:.2} {:?}", g.pos[1], g.uv), g.pos[0])));
+            xs
+        };
+        s.listen.springs.step = Some(1.0 / 60.0);
+        for _ in 0..90 {
+            paint(s);
+        }
+        s.listen.arrivals = motion::Arrivals::default();
+        // Only the frames while rows slide: what moves after on its own clock is not a row.
+        let frames: Vec<_> = (0..90).map(|_| (paint(s), s.listen.arrivals.moving())).collect();
+        let rest = &frames.last().expect("painted").0;
+        let mut slid = 0;
+        let sliding = frames.iter().map(|(f, moving)| (f, *moving)).enumerate();
+        for (step, f) in sliding.filter(|(_, (f, moving))| *moving && f.len() == rest.len()).map(|(n, (f, _))| (n, f)) {
+            for ((key, x), (was, home)) in f.iter().zip(rest) {
+                if key != was {
+                    continue;
+                }
+                let d = x - home;
+                assert!((d - d.round()).abs() < 0.02, "{name} at {scale} step {step}: {key} stands {d} pixels right");
+                slid += usize::from(d.abs() > 0.5);
+            }
+        }
+        assert!(slid > 20, "{name} at {scale}: no rows slid in, {slid} parts out of line");
+        s.listen.springs.step = None;
+    }
+
+    #[test]
+    fn every_part_of_a_row_slides_in_as_one() {
+        for scale in [2.6f32, 2.36] {
+            for (name, mut s, _) in other_lists() {
+                if name == "search results" || name == "the Lists tab" || name == "history" {
+                    slides_as_one(name, &mut s, scale, 1080.0, 2316.0);
+                }
+            }
+            let mut s = player();
+            songs(&mut s, 200);
+            s.listen_tab = LISTEN_LIBRARY;
+            slides_as_one("player library", &mut s, scale, 1080.0, 2316.0);
+        }
+    }
+
     fn songs(s: &mut State, count: usize) {
         let first = s.entries.len();
         for n in 0..count {
@@ -1918,6 +1972,58 @@ mod tests {
             let px = s.scroll_drawn * 2.36;
             assert!((px - px.round()).abs() < 1e-3, "drawn on a whole pixel: {px}");
             assert!((s.scroll_drawn - s.scroll).abs() <= 0.5 / 2.36 + 1e-4, "within half a pixel of its place");
+        }
+    }
+
+    #[test]
+    fn every_lists_last_row_scrolls_clear_of_the_playing_songs_strip() {
+        for (w, h, scale) in [(1080.0f32, 2316.0f32, 2.6f32), (2316.0, 1080.0, 2.6), (1920.0, 1080.0, 1.0)] {
+            let (w, h) = (w / scale, h / scale);
+            let mut library = player();
+            songs(&mut library, 200);
+            library.listen_tab = LISTEN_LIBRARY;
+            let mut all = other_lists();
+            all.push(("player library", library, SCROLL_LIBRARY));
+            // The Lists tab made up here holds no lists, so no rows to reach the foot.
+            for (name, mut s, n) in all.into_iter().filter(|l| l.0 != "the Lists tab") {
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                s.listen.springs.step = Some(1.0 / 30.0);
+                for _ in 0..60 {
+                    s.listen.scroll[n].at = s.listen.scroll[n].max;
+                    if n == SCROLL_LIBRARY {
+                        s.scroll = s.listen.scroll[n].max;
+                    }
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w, h);
+                }
+                // Upright the playing song is a strip over the tabs; wide it stands beside the pages, and the tabs
+                // are what covers the list's foot.
+                let covers = |t: &&crate::state::Hit| {
+                    t.target == Target::ListenOpen || matches!(t.target, Target::ListenTab(_)) && t.rect.y > h * 0.5
+                };
+                let strip = s.hits.iter().filter(covers).map(|t| t.rect).min_by(|a, b| a.y.total_cmp(&b.y));
+                let strip = strip.unwrap_or_else(|| panic!("{name} at {w}x{h}: nothing drawn at the foot"));
+                let area = s.listen.areas[n];
+                let last = s
+                    .hits
+                    .iter()
+                    .filter(|t| t.rect.h >= 30.0 && t.rect.h < 120.0 && t.rect.w > area.w * 0.4)
+                    .filter(|t| {
+                        matches!(t.target, Target::ListenPick(_) | Target::ListenSong(_) | Target::ListenOnline(..))
+                    })
+                    .filter(|t| t.rect.y < strip.y + strip.h)
+                    .map(|t| t.rect.y + t.rect.h)
+                    .fold(0.0f32, f32::max);
+                // The library's rows answer as one area, its foot the last row's.
+                let last = if n == SCROLL_LIBRARY { s.library.y + s.library.h } else { last };
+                assert!(last > 0.0, "{name} at {w}x{h}: no rows drawn");
+                assert!(
+                    last <= strip.y + 0.5,
+                    "{name} at {w}x{h} scale {scale}: the last row ends at {last}, under the strip at {}",
+                    strip.y
+                );
+            }
         }
     }
 

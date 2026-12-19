@@ -127,7 +127,7 @@ pub fn page(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
             &Line::Play(n, i) => {
                 // Each play slides in once, as it first comes into sight.
                 let row = Rect::new(r.x + 8.0, y, r.w - 16.0, ROW);
-                let come = super::arriving(s, 1, super::what_of(lines.len(), &s.query), n);
+                let come = super::arriving(s, p.scale(), 1, super::what_of(lines.len(), &s.query), n);
                 play_row(p, s, Rect { x: row.x + come, ..row }, (n, i), (top, bottom), pal);
             }
         }
