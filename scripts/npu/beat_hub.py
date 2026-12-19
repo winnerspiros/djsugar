@@ -97,8 +97,8 @@ for d, c in jobs:
         out = run.download_output_data()
         if out is None:
             raise RuntimeError(f"ran nothing: {run.get_status().message}")
-        # Outputs come back renamed but in the source's order: beat, then downbeat.
-        gots = list(out.values())
+        # Outputs come back renamed output_<k> in the source's order (beat, downbeat), but the dict is not in k order.
+        gots = [out[n] for n in sorted(out, key=lambda n: int(n.rsplit("_", 1)[1]))]
         worst, agree = 1e9, True
         for k, want in enumerate(wants):
             for o in range(2):
