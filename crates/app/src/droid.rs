@@ -250,6 +250,9 @@ struct Beat {
     told: i64,
     /// A step between refreshes that is no screen's rate was told once.
     odd: bool,
+    /// Whether the refresh last asked for was the next one, and how many longer steps came in a row.
+    single: bool,
+    longer: u8,
 }
 
 impl Beat {
@@ -264,6 +267,7 @@ impl Beat {
     /// refreshes after the last frame that comes nearest the frame gap.
     fn ask(&mut self, touched: bool, gap: std::time::Duration) {
         let n = crate::state::Pace::spacing(touched, gap, self.period);
+        self.single = n <= 1;
         let now = beat::now();
         let asked = beat::due();
         if asked != 0 && now - asked > Self::DEAF {
@@ -299,24 +303,26 @@ impl Beat {
             crate::log::note("the screen's refreshes call the app back: frames are begun on them");
         }
         let step = at - self.seen;
-        // Refreshes closer than thought: the screen runs faster than 120 Hz, or one is seen for the first time.
-        if self.seen != 0 && step > 4_000_000 && step < self.period - 200_000 {
-            match crate::state::Pace::period_of(step) {
-                Some(period) => {
-                    self.period = period;
-                    crate::log::note(&format!("the screen refreshes every {:.2} ms", period as f64 / 1e6));
-                }
-                None if !self.odd => {
-                    self.odd = true;
-                    crate::log::note(&format!(
-                        "two refreshes came {:.2} ms apart, which is no screen's rate: a late callback, the period \
-                         stays {:.2} ms",
-                        step as f64 / 1e6,
-                        self.period as f64 / 1e6
-                    ));
-                }
-                None => {}
-            }
+        // Refreshes closer than thought are taken at once; farther apart, only when several in a row say so.
+        if self.seen != 0
+            && let Some(period) = crate::state::Pace::period_after(self.period, step, self.single, &mut self.longer)
+        {
+            let way = if period > self.period { "slower" } else { "faster" };
+            self.period = period;
+            crate::log::note(&format!("the screen refreshes every {:.2} ms, {way} than before", period as f64 / 1e6));
+        } else if self.seen != 0
+            && step > 4_000_000
+            && step < self.period - 200_000
+            && crate::state::Pace::period_of(step).is_none()
+            && !self.odd
+        {
+            self.odd = true;
+            crate::log::note(&format!(
+                "two refreshes came {:.2} ms apart, which is no screen's rate: a late callback, the period \
+                 stays {:.2} ms",
+                step as f64 / 1e6,
+                self.period as f64 / 1e6
+            ));
         }
         self.seen = at;
         if !touched && !moving {
@@ -690,7 +696,17 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
-        beat: Beat { on: true, drawn: 0, seen: 0, period: Beat::PERIOD, counted: (0, 0, 0), told: 0, odd: false },
+        beat: Beat {
+            on: true,
+            drawn: 0,
+            seen: 0,
+            period: Beat::PERIOD,
+            counted: (0, 0, 0),
+            told: 0,
+            odd: false,
+            single: true,
+            longer: 0,
+        },
     };
     crate::stage("waiting for window");
     loop {

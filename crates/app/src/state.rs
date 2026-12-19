@@ -10873,6 +10873,31 @@ impl Pace {
             .find(|p| (step_ns - p).abs() * 50 <= *p)
     }
 
+    /// The screen's period after a step of `step_ns` between two refreshes, the one before asked for next or
+    /// not (`single`): a shorter one at once, a longer one only once `RISE` such steps come in a row.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn period_after(period_ns: i64, step_ns: i64, single: bool, longer: &mut u8) -> Option<i64> {
+        const RISE: u8 = 4;
+        let seen = Self::period_of(step_ns).filter(|p| *p != period_ns);
+        match seen {
+            Some(p) if p < period_ns => {
+                *longer = 0;
+                Some(p)
+            }
+            Some(p) if single => {
+                *longer += 1;
+                (*longer >= RISE).then(|| {
+                    *longer = 0;
+                    p
+                })
+            }
+            _ => {
+                *longer = 0;
+                None
+            }
+        }
+    }
+
     /// The refreshes between frames: a change waits at most 16 ms (a finger down makes the gap 0). A frame for each
     /// change between the gap's frames made a list move now one refresh, now two, and shake.
     #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
@@ -10921,6 +10946,19 @@ mod tests {
             }
         }
         assert!(steps.iter().all(|s| *s == 2), "frames came {steps:?} refreshes apart");
+    }
+
+    #[test]
+    fn the_screens_period_rises_only_when_refreshes_in_a_row_say_so() {
+        let (fast, slow) = (8_333_333, 16_666_666);
+        let mut longer = 0;
+        assert_eq!(Pace::period_after(fast, slow, true, &mut longer), None, "one late refresh is not a new rate");
+        assert_eq!(Pace::period_after(fast, fast, true, &mut longer), None);
+        assert_eq!(longer, 0, "a refresh on time starts the count again");
+        assert_eq!(Pace::period_after(fast, slow, false, &mut longer), None, "two refreshes asked apart say nothing");
+        let said: Vec<_> = (0..4).map(|_| Pace::period_after(fast, slow, true, &mut longer)).collect();
+        assert_eq!(said, [None, None, None, Some(slow)], "the screen dropped to 60 Hz");
+        assert_eq!(Pace::period_after(slow, fast, false, &mut longer), Some(fast), "a faster screen is seen at once");
     }
 
     #[test]
