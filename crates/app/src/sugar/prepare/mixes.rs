@@ -269,6 +269,8 @@ pub struct Mixer {
     fit: bool,
     timeline: Rect,
     lanes_at: Vec<Rect>,
+    /// How far the lanes are moved up when they do not all fit, in points.
+    lane_scroll: f32,
     list_scroll: f32,
     side_scroll: f32,
     /// What each mix's last export made, by its name, for "rendered".
@@ -317,6 +319,7 @@ impl Default for Mixer {
             fit: false,
             timeline: Rect::default(),
             lanes_at: Vec::new(),
+            lane_scroll: 0.0,
             list_scroll: 0.0,
             side_scroll: 0.0,
             rendered: HashMap::new(),
@@ -1223,7 +1226,11 @@ impl Prepare {
                     g.lane = x.lanes_at.iter().position(|r| y >= r.y && y < r.y + r.h).unwrap_or(g.lane);
                 }
             }
-            Mx::Timeline | Mx::Ruler | Mx::Lane(_) => x.pan = (x.pan - f64::from(delta.0 / x.zoom)).max(0.0),
+            Mx::Ruler => x.pan = (x.pan - f64::from(delta.0 / x.zoom)).max(0.0),
+            Mx::Timeline | Mx::Lane(_) => {
+                x.pan = (x.pan - f64::from(delta.0 / x.zoom)).max(0.0);
+                x.lane_scroll = (x.lane_scroll - delta.1).max(0.0);
+            }
             Mx::List | Mx::Open(_) | Mx::Pick(_) | Mx::Proposal(_) => {
                 x.list_scroll = (x.list_scroll - delta.1).max(0.0)
             }
@@ -1788,13 +1795,16 @@ impl Prepare {
         let lh = room.clamp(if r.w < super::NARROW { 72.0 } else { 60.0 }, 140.0);
         let mut y = ruler.y + ruler.h + 4.0;
         let bottom = r.y + r.h;
-        let mut lanes_at = Vec::new();
+        // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
+        let fit = (((bottom - y + 4.0) / (lh + 4.0)).floor() as usize).max(1);
+        let first = ((x.lane_scroll / (lh + 4.0)) as usize).min(m.lanes.len().saturating_sub(fit));
+        let mut lanes_at = vec![Rect::default(); first];
         let flags = &x.flags;
         let chosen = x.chosen;
         let grab = x.grab;
         let held = x.point;
         points(p, s, &tempo, &m.tempo, held, &bx, (area.x, right));
-        for (l, lane) in m.lanes.iter().enumerate() {
+        for (l, lane) in m.lanes.iter().enumerate().skip(first) {
             if y + lh > bottom {
                 break;
             }
@@ -1980,6 +1990,7 @@ impl Prepare {
             p.rect(ph - 5.0, ruler.y, 10.0, 8.0, 3.0, ACCENT);
         }
         self.mix.lanes_at = lanes_at;
+        self.mix.lane_scroll = self.mix.lane_scroll.min(first as f32 * (lh + 4.0) + lh * 0.5);
         self.mix.curves = curves;
     }
 

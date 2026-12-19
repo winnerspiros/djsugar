@@ -1778,8 +1778,30 @@ mod tests {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = mixing(size.0, size.1);
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-mixes"));
+            s.prepare.mix_hold(Mx::Open(0), (size.0 * 0.6, size.1 * 0.3));
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-rowmenu"));
+            tap(&mut s, &mut p, Prep::Mix(Mx::CloseMenu), size);
             tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-editor"));
+            let fx = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes.len() - 1).unwrap();
+            if !s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(fx, 0)))) {
+                let (x, y) = spot(&s, Prep::Mix(Mx::Lane(0)));
+                s.pointer_down(3, x, y);
+                s.pointer_move(3, x, y - 160.0);
+                s.pointer_up(3, y - 160.0);
+                shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-lanes"));
+            }
+            if s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(fx, 0)))) {
+                tap(&mut s, &mut p, Prep::Mix(Mx::Clip(fx, 0)), size);
+                shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-fxclip"));
+            }
+            if !s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Clip(0, 0)))) {
+                let (x, y) = spot(&s, Prep::Mix(Mx::Timeline));
+                s.pointer_down(3, x, y);
+                s.pointer_move(3, x, y + 400.0);
+                s.pointer_up(3, y + 400.0);
+                frame(&mut s, &mut p, size.0, size.1);
+            }
             tap(&mut s, &mut p, Prep::Mix(Mx::Clip(0, 0)), size);
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-clip"));
             if s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Panel))) && s.prepare.mix_panel() {
@@ -1812,6 +1834,24 @@ mod tests {
             }
             assert!(s.prepare.mix.mixes.mixes.len() == 1);
         }
+    }
+
+    /// On the lying phone the lanes that do not fit are reached by dragging the lanes up.
+    #[test]
+    fn every_lane_is_reached_on_the_lying_phone() {
+        let size = (2316.0 / 2.6, 1080.0 / 2.6);
+        let (mut s, mut p) = mixing(size.0, size.1);
+        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
+        let last = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes.len() - 1).unwrap();
+        let shown = |s: &State| s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Mix(Mx::Lane(last))));
+        let (x, y) = spot(&s, Prep::Mix(Mx::Lane(0)));
+        s.pointer_down(3, x, y);
+        for k in 1..=8 {
+            s.pointer_move(3, x, y - 160.0 * k as f32 / 8.0);
+        }
+        s.pointer_up(3, y - 160.0);
+        frame(&mut s, &mut p, size.0, size.1);
+        assert!(shown(&s), "the last lane is on screen after dragging the lanes up");
     }
 
     /// A clip dragged a bar on is moved as one step to undo; Ctrl and the wheel zoom the timeline.
