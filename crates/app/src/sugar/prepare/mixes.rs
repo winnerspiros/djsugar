@@ -275,6 +275,8 @@ pub struct Mixer {
     side_scroll: f32,
     /// The height the panel's content took when last drawn; the panel under a narrow editor takes no more.
     side_need: f32,
+    /// The point last tapped and when, so a second tap soon after takes it away.
+    point_tap: Option<((u16, u16, u16), Instant)>,
     /// The clip last brought into sight among the lanes.
     shown: Option<At>,
     /// What each mix's last export made, by its name, for "rendered".
@@ -327,6 +329,7 @@ impl Default for Mixer {
             list_scroll: 0.0,
             side_scroll: 0.0,
             side_need: f32::MAX,
+            point_tap: None,
             shown: None,
             rendered: HashMap::new(),
         }
@@ -558,6 +561,18 @@ impl Mixer {
     }
 
     /// Changes a line of points as one undoable step: the tempo, or the amount of an effect clip of the open mix.
+    /// Takes point `k` off a line; the tempo keeps its last point.
+    fn remove_point(&mut self, l: u16, c: u16, k: u16) {
+        self.point = None;
+        if self.edit_line(l, c, |line| {
+            if usize::from(k) < line.len() && (l != TEMPO || line.len() > 1) {
+                line.remove(usize::from(k));
+            }
+        }) {
+            self.edited();
+        }
+    }
+
     fn edit_line(&mut self, l: u16, c: u16, f: impl FnOnce(&mut Vec<Point>)) -> bool {
         let Some(i) = self.open.filter(|&i| i < self.mixes.mixes.len()) else { return false };
         if l == TEMPO {
@@ -1074,7 +1089,16 @@ impl Prepare {
                     }
                 }
             }
-            Mx::Pt(..) => {}
+            // A second tap on the same point soon after the first takes it away, as a hold does.
+            Mx::Pt(l, c, k) => {
+                let now = Instant::now();
+                let again =
+                    x.point_tap.is_some_and(|(q, at)| q == (l, c, k) && now.duration_since(at).as_millis() < 400);
+                x.point_tap = if again { None } else { Some(((l, c, k), now)) };
+                if again {
+                    x.remove_point(l, c, k);
+                }
+            }
             Mx::Mend(k) => {
                 if let (Some(i), Some(fl)) = (open, x.flags.get(usize::from(k)).cloned())
                     && check::mend(&mut x.mixes, i, &fl)
@@ -1195,15 +1219,7 @@ impl Prepare {
             self.mix.grab = None;
             self.mix.menu = Some((a, at));
         } else if let Mx::Pt(l, c, k) = m {
-            let x = &mut self.mix;
-            x.point = None;
-            if x.edit_line(l, c, |line| {
-                if usize::from(k) < line.len() && (l != TEMPO || line.len() > 1) {
-                    line.remove(usize::from(k));
-                }
-            }) {
-                x.edited();
-            }
+            self.mix.remove_point(l, c, k);
         } else if let Mx::Open(k) = m
             && usize::from(k) < self.mix.mixes.mixes.len()
         {
@@ -2540,6 +2556,12 @@ mod tests {
         assert!(st.prepare.mix_release());
         let tempo = st.prepare.mix.mixes.mixes[i].tempo.clone();
         assert_eq!((tempo[1].bar, tempo[1].value), (12.0, 110.0), "a drag moves it");
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::Pt(TEMPO, TEMPO, 1));
+        assert_eq!(prep.mix.mixes.mixes[i].tempo.len(), 2, "one tap keeps the point");
+        prep.mix_press(&mut st, Mx::Pt(TEMPO, TEMPO, 1));
+        assert_eq!(prep.mix.mixes.mixes[i].tempo.len(), 1, "a double tap takes it away");
+        st.prepare = prep;
         st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 1), (0.0, 0.0));
         st.prepare.mix_hold(Mx::Pt(TEMPO, TEMPO, 0), (0.0, 0.0));
         assert_eq!(st.prepare.mix.mixes.mixes[i].tempo.len(), 1, "a hold removes one, never the last");
