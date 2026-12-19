@@ -236,6 +236,12 @@ impl Found {
         }
     }
 
+    /// Keeps the first `drawn` songs where they are for these words: rows once in sight never move under the eye,
+    /// and better songs found later go below them.
+    pub fn drawn(&mut self, drawn: usize) {
+        self.held = self.held.max(drawn.min(self.songs.len()));
+    }
+
     /// Puts the songs below those held in order of how well they match, keeping their places otherwise.
     fn rank(&mut self) {
         let held = self.held.min(self.songs.len());
@@ -1219,6 +1225,20 @@ mod tests {
         assert_eq!(&titles[..2], ["Ghosts", "Lights"], "the rows shown keep their places");
         f.hold(false);
         assert_eq!(f.held, 2, "letting go keeps what was held");
+    }
+
+    #[test]
+    fn rows_drawn_keep_their_places_as_sources_answer_late_and_out_of_order() {
+        let mut f = found("strobe deadmau5");
+        f.merge(at(Service::Audius), Service::Audius, page(vec![hit("Ghosts", "deadmau5"), hit("Lights", "x")]));
+        f.drawn(2);
+        let first: Vec<String> = f.songs.iter().map(|h| h.title.clone()).collect();
+        for sv in [Service::Bandcamp, Service::YouTube, Service::SoundCloud, Service::Deezer] {
+            f.merge(at(sv), sv, page(vec![hit("Strobe", "deadmau5"), hit("Lights", "x"), hit("Faxing Berlin", "y")]));
+            let now: Vec<String> = f.songs.iter().take(2).map(|h| h.title.clone()).collect();
+            assert_eq!(now, first, "the rows in sight stay as {sv:?} answers");
+        }
+        assert_eq!(f.songs[2].title, "Strobe", "the better song comes first below them");
     }
 
     #[test]

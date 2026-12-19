@@ -140,11 +140,15 @@ pub fn rows(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, lit: u32) -> 
     // Only the rows in sight are drawn: a search's list grows long.
     let first = (((shelf.seen.0 - r.y) / ROW).floor().max(0.0) as usize).min(count);
     let last = (((shelf.seen.1 - r.y) / ROW).ceil().max(0.0) as usize).min(count);
+    if shelf.of == FOUND {
+        s.listen.online.found.drawn(last);
+    }
     let all: Vec<_> = s.listen.online.songs(shelf.of)[first..last].to_vec();
+    // The list is known by its first song alone: rows coming in below, or scrolling, slid those in sight in again.
+    let what = super::what_of(0, s.listen.online.songs(shelf.of).first().map_or("", |h| h.id.as_str()));
     for (n, h) in (first..).zip(&all) {
         let line = Rect::new(r.x - 8.0, r.y + n as f32 * ROW, r.w + 16.0, ROW);
         let t = Target::ListenOnline(shelf.of, n as u16);
-        let what = super::what_of(count, all.first().map_or("", |h| h.id.as_str()));
         let shown = Rect { x: line.x + super::arriving(s, 100 + u32::from(shelf.of), what, n), ..line };
         let getting = s.hub.fetching.iter().find(|f| f.0 == h.id).map(|f| f.2);
         let end = match getting {
