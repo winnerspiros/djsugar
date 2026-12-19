@@ -4296,8 +4296,9 @@ impl State {
             '=' | '+' => self.press(Target::WaveZoom(1), 0.0, 0.0),
             '-' => self.press(Target::WaveZoom(-1), 0.0, 0.0),
             '0' => self.press(Target::WaveZoom(0), 0.0, 0.0),
-            n @ '1'..='6' if m.alt => {
-                const VIEWS: [View; 6] = [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl];
+            n @ '1'..='7' if m.alt => {
+                const VIEWS: [View; 7] =
+                    [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare];
                 self.press(Target::View(VIEWS[n as usize - '1' as usize]), 0.0, 0.0);
             }
             '5' => self.press(Target::ToggleFx, 0.0, 0.0),

@@ -20,7 +20,7 @@ const SIZES: [(&str, u32, u32, f32); 7] = [
 ];
 const TOOLBAR: [&str; 7] = ["Browse(0)", "Browse(1)", "ToggleFx", "ToggleSamplers", "AutoDj", "Record", "SearchFocus"];
 const FRAMES: u32 = 30;
-const VIEWS: [&str; 6] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL"];
+const VIEWS: [&str; 7] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP"];
 
 /// Wide windows: the Beat FX under the mixer, the top bar's menus, and the History tab and the filters of the
 /// browser.
@@ -305,7 +305,7 @@ fn main() {
         }
         for view in VIEWS {
             let tab = format!("View({})", view_name(view));
-            // Wide windows show three modes; the rest of the views are on Ctrl+Alt+1 to 6, as in the View menu.
+            // Wide windows show three modes; the rest of the views are on Ctrl+Alt+1 to 7, as in the View menu.
             let wide = w as f32 / scale >= 1100.0;
             if wide {
                 let n = VIEWS.iter().position(|v| *v == view).unwrap_or(0);
@@ -744,6 +744,7 @@ fn view_name(v: &str) -> &str {
         "LIB" => "Lib",
         "FX" => "Fx",
         "STREAM" => "Stream",
+        "PREP" => "Prepare",
         _ => "Ctl",
     }
 }
