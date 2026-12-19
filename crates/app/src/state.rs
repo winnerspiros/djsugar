@@ -779,7 +779,7 @@ pub enum Carried {
 }
 /// How long a message stays on screen.
 /// Fewer songs than this lined up on the player's station, and it is topped up from the song playing.
-const STATION_LOW: usize = 8;
+const STATION_LOW: usize = 10;
 /// How long after a look through the music folders coming back to the app does not look again.
 const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 pub const TOAST: std::time::Duration = std::time::Duration::from_secs(6);
@@ -3224,6 +3224,14 @@ impl State {
                 a.fade = None;
                 a.bass = 0;
                 self.mix_done(from);
+                // Mixed out at its end, not asked away: the owner let it play.
+                if !a.quick
+                    && self.view == View::Lib
+                    && let Some(l) = &self.decks[from].loaded
+                {
+                    let len = self.decks[from].seconds(l.frames as f64);
+                    self.listen.taste.heard(&l.entry.artist, len, len);
+                }
                 if let Some(i) = self.auto_next(&mut a, from) {
                     self.load_deck(from, i);
                 }
@@ -8850,12 +8858,12 @@ impl State {
             return;
         }
         self.listen.radio_for = Some(key);
-        self.listen.heard.push(crate::listen::plain_title(&title));
+        self.listen.heard.push(crate::related::song_key(&title));
         if self.listen.heard.len() > 120 {
             self.listen.heard.remove(0);
         }
         let heard = |h: &sugar_net::Hit| {
-            let n = crate::listen::plain_title(&h.title);
+            let n = crate::related::song_key(&h.title);
             self.listen.heard.contains(&n)
         };
         let fresh: Vec<_> = std::mem::take(&mut self.listen.station).into_iter().filter(|h| !heard(h)).collect();
@@ -8869,7 +8877,7 @@ impl State {
             next.title,
             self.listen.station.len()
         ));
-        self.listen.heard.push(crate::listen::plain_title(&next.title));
+        self.listen.heard.push(crate::related::song_key(&next.title));
         self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
@@ -8892,9 +8900,9 @@ impl State {
             } else {
                 let hits = std::mem::take(&mut self.hub.suggested);
                 let known = |h: &sugar_net::Hit| {
-                    let n = crate::listen::plain_title(&h.title);
+                    let n = crate::related::song_key(&h.title);
                     self.listen.heard.contains(&n)
-                        || self.listen.station.iter().any(|s| crate::listen::plain_title(&s.title) == n)
+                        || self.listen.station.iter().any(|s| crate::related::song_key(&s.title) == n)
                 };
                 let dropped = hits.iter().filter(|h| known(h)).count();
                 crate::log::note(&format!(
@@ -8923,18 +8931,31 @@ impl State {
         if self.listen.station.len() < STATION_LOW && self.listen.station_from.as_deref() != Some(asked.as_str()) {
             let more = self.listen.related[kept].1.clone();
             self.listen.station_from = Some(asked);
+            let began = std::time::Instant::now();
             // The station's names as said, worked out once: not again for every song offered.
             let mut known: std::collections::HashSet<String> =
-                self.listen.station.iter().map(|s| crate::listen::plain_title(&s.title)).collect();
+                self.listen.station.iter().map(|s| crate::related::song_key(&s.title)).collect();
             known.extend(self.listen.heard.iter().cloned());
-            for h in more {
-                let n = crate::listen::plain_title(&h.title);
-                let fits = (90..=540).contains(&h.seconds) || h.seconds == 0;
-                if fits && !n.is_empty() && !known.contains(&n) && !crate::listen::not_a_song(&h.title) {
-                    known.insert(n);
-                    self.listen.station.push(h);
+            known.insert(crate::related::song_key(&title));
+            let last = self.listen.station.last().map_or(artist.as_str(), |h| h.artist.as_str()).to_string();
+            let (new, refused) = crate::related::line_up(&title, more, &known, &self.listen.taste, &last);
+            let mut why: Vec<(&str, usize)> = Vec::new();
+            for (_, r) in &refused {
+                match why.iter_mut().find(|w| w.0 == r.why()) {
+                    Some(w) => w.1 += 1,
+                    None => why.push((r.why(), 1)),
                 }
             }
+            for (w, n) in why {
+                crate::log::note(&format!("related songs for \"{title}\": {n} refused, {w}"));
+            }
+            crate::log::note(&format!(
+                "the player's line is filled again: {} new from \"{title}\" by \"{artist}\" in {} ms, {} lined up",
+                new.len(),
+                began.elapsed().as_millis(),
+                self.listen.station.len() + new.len()
+            ));
+            self.listen.station.extend(new);
         }
     }
 
@@ -9147,7 +9168,7 @@ impl State {
         self.listen_settle();
         let d = self.listen_deck();
         self.mix_held[d] = None;
-        self.listen.heard.push(crate::listen::plain_title(&hit.title));
+        self.listen.heard.push(crate::related::song_key(&hit.title));
         self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
@@ -9247,6 +9268,11 @@ impl State {
             return self.listen_play(i);
         }
         let Some(live) = self.listen_live() else { return self.listen_toggle() };
+        if let Some(l) = &self.decks[live].loaded {
+            let (at, len) = (self.telemetry.decks[live].position, l.frames as f64);
+            let (at, len) = (self.decks[live].seconds(at), self.decks[live].seconds(len));
+            self.listen.taste.heard(&l.entry.artist, at, len);
+        }
         let other = 1 - live;
         let a = self.auto.get_or_insert_with(|| Auto::new(false));
         a.held = false;
@@ -9270,7 +9296,7 @@ impl State {
                         next.title,
                         self.listen.station.len()
                     ));
-                    self.listen.heard.push(crate::listen::plain_title(&next.title));
+                    self.listen.heard.push(crate::related::song_key(&next.title));
                     self.hub.fetch_hit(&next, crate::hub::SUGGESTER, other);
                     self.listen_start = Some((other, was, std::time::Instant::now()));
                 }
@@ -11899,7 +11925,7 @@ mod tests {
         let (mut s, _) = looked(8);
         s.view = View::Lib;
         s.listen.radio = true;
-        s.listen.heard.push(crate::listen::plain_title("Heard Before"));
+        s.listen.heard.push(crate::related::song_key("Heard Before"));
         let answer = |s: &mut State, of: usize| {
             let names = ["Heard Before", "Fresh One", "Fresh Two", "Fresh One", "Fresh Three"];
             s.hub.suggesting = false;

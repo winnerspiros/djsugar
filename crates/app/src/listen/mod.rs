@@ -158,6 +158,8 @@ pub struct Player {
     pub related: Vec<(String, Vec<sugar_net::Hit>)>,
     pub related_asked: Option<(String, Instant)>,
     pub related_asks: u32,
+    /// Which artists the owner lets play and which he passes over, for choosing the songs to line up.
+    pub taste: crate::related::Taste,
     /// Each deck's load that has been heard: a song that has played is never the next one again.
     pub spent: [u64; 2],
     /// The songs asked for next by a swipe along their row, in the order asked: they come before the list's
@@ -242,6 +244,7 @@ impl Default for Player {
             station_from: None,
             spent: [0; 2],
             related: Vec::new(),
+            taste: crate::related::Taste::default(),
             related_asked: None,
             related_asks: 0,
             up_next: Vec::new(),
