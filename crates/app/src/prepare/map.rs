@@ -8,8 +8,27 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use djsugar_engine::songmap::{self, SongMap};
 
-/// From this heat level up the pass waits, as stems and lyrics do.
-const HOLD_HEAT: u8 = 3;
+/// From this heat level up the pass waits: maps are for later, and at heat 2 during play they took a third to
+/// two thirds of a core on the owner's phone.
+const HOLD_HEAT: u8 = 2;
+
+/// Why the pass should wait now, if it should: a deck loading, a mix under way, or the phone warm.
+fn held(loading: bool, mix: bool, heat: u8) -> Option<&'static str> {
+    if loading {
+        Some("a deck is loading")
+    } else if mix {
+        Some("a mix is under way")
+    } else if heat >= HOLD_HEAT {
+        Some("the phone is warm")
+    } else {
+        None
+    }
+}
+
+fn held_now() -> Option<&'static str> {
+    use djsugar_engine::background as bg;
+    held(crate::estimate::loading(), bg::mix_under_way(), bg::heat())
+}
 
 struct Pass {
     maps: Mutex<HashMap<PathBuf, Arc<SongMap>>>,
@@ -103,15 +122,21 @@ fn work() {
                 Some(m)
             }
             None => {
-                // Waits while a deck loads and while the phone is hot; a share of the time below that.
-                while crate::estimate::loading() || djsugar_engine::background::heat() >= HOLD_HEAT {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                // Waits while a deck loads, while a mix plays and while the phone is warm; a share of the time below.
+                if let Some(why) = held_now() {
+                    let t = std::time::Instant::now();
+                    crate::log::note(&format!("song maps wait: {why}"));
+                    while held_now().is_some() {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                    crate::log::note(&format!("song maps go on after {} ms waiting", t.elapsed().as_millis()));
                 }
                 pace.between(false, || true);
                 // Song by song, after any work for a song heard: one heavy job at a time on a phone.
                 let _turn = djsugar_engine::background::turn(djsugar_engine::background::Work::Maps);
                 let t = std::time::Instant::now();
-                match songmap::map_file(&path, || djsugar_engine::background::heat() < HOLD_HEAT) {
+                // A map begun stops only when hot (heat 3): stopped, it is lost until the next launch.
+                match songmap::map_file(&path, || djsugar_engine::background::heat() < 3) {
                     Ok(m) => {
                         songmap::keep(&path, &m);
                         made += 1;
@@ -140,6 +165,15 @@ pub fn put(path: &Path, map: SongMap) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn maps_hold_during_a_mix_and_from_heat_two() {
+        use super::held;
+        assert_eq!(held(false, false, 1), None, "cool and quiet: maps are made");
+        assert_eq!(held(false, false, 2), Some("the phone is warm"), "heat 2 holds now, where 3 did before");
+        assert_eq!(held(false, true, 0), Some("a mix is under way"), "the player's own mix has the phone");
+        assert_eq!(held(true, false, 0), Some("a deck is loading"));
+    }
+
     #[test]
     fn a_guessed_map_says_so_and_has_no_parts() {
         let m = djsugar_engine::songmap::SongMap::guess(124.0, None, 200.0);

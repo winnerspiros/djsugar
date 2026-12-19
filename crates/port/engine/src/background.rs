@@ -497,6 +497,11 @@ impl Pace {
     }
 }
 
+/// Whether two or more decks sound at once right now (the player's own mix from one song into the next, or a DJ's).
+pub fn mix_under_way() -> bool {
+    mixing(PLAYING_DECKS.load(Ordering::Relaxed))
+}
+
 /// Whether the decks playing, one bit each, make a mix: two or more sound at once.
 fn mixing(decks: u8) -> bool {
     decks.count_ones() >= 2
