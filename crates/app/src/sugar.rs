@@ -1087,6 +1087,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
         ("FX", View::Fx),
         ("STREAM", View::Stream),
         ("CTL", View::Ctl),
+        ("PREP", View::Prepare),
     ];
     let tw = if two {
         ((r.w - x - 6.0) / views.len() as f32).min(64.0)

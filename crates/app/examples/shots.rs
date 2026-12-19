@@ -902,7 +902,11 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
         settle(ui, r);
         save(r, &out.join(format!("{name}-lib-ways.png")));
         if ui.tap("ListenVisMode(2)") {
-            for _ in 0..3 {
+            // The video's first frame comes when its decoder has it: waited for, within bounds, on a busy machine.
+            for n in 0..40 {
+                if n >= 3 && ui.targets().iter().any(|t| t.0 == "ListenFilm") {
+                    break;
+                }
                 settle(ui, r);
             }
             save(r, &out.join(format!("{name}-lib-video.png")));

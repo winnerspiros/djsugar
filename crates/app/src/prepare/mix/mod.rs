@@ -806,7 +806,7 @@ fn read_song(f: &[&str]) -> Option<SongClip> {
     })
 }
 
-/// Mixes from [`write`]'s text; lines it does not know are skipped, so a newer file opens as far as it can.
+/// Mixes from [`write()`]'s text; lines it does not know are skipped, so a newer file opens as far as it can.
 pub fn read(text: &str) -> Vec<Mix> {
     let mut out: Vec<Mix> = Vec::new();
     for l in text.lines() {
