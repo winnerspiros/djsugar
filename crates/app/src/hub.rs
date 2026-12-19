@@ -905,7 +905,7 @@ impl Hub {
     /// own view of the service.
     pub fn list_asker(&self, sv: Service, list: &str) -> impl FnOnce() -> Option<Vec<Hit>> + Send + 'static {
         let (c, list) = (self.clients.clone(), list.to_owned());
-        move || c.search(sv, &list, None, true).ok().map(|p| p.hits)
+        move || every_page(&format!("{} {list}", sv.title()), |more| c.search(sv, &list, more, true))
     }
 
     /// The shown service's account: its name, empty until the service has told it.
@@ -2256,8 +2256,72 @@ fn own_stem(sv: Service, id: &str) -> String {
     format!("{before}{id}")
 }
 
+/// The most pages of one list followed, so a service that keeps answering never holds a worker for good.
+const LIST_PAGES: usize = 1000;
+
+/// A whole list, page after page until the service says there is no more: an empty page that still names a
+/// next one is gone on from, a failed page is asked once more, and a token given twice ends it. Logs once how
+/// it ended. `None` only when not even the first page came.
+fn every_page(name: &str, mut ask: impl FnMut(Option<&str>) -> Result<Page>) -> Option<Vec<Hit>> {
+    let (mut hits, mut more, mut pages): (Vec<Hit>, Option<String>, usize) = (Vec::new(), None, 0);
+    let mut seen = std::collections::HashSet::new();
+    let mut tokens = std::collections::HashSet::new();
+    let why = loop {
+        let page = match ask(more.as_deref()).or_else(|_| ask(more.as_deref())) {
+            Ok(p) => p,
+            Err(e) if pages == 0 => {
+                crate::log::note(&format!("list {name}: the first page failed: {e}"));
+                return None;
+            }
+            Err(e) => break format!("page {} failed twice: {e}", pages + 1),
+        };
+        pages += 1;
+        hits.extend(page.hits.into_iter().filter(|h| seen.insert(h.id.clone())));
+        match page.more {
+            None => {
+                crate::log::note(&format!("list {name}: all {} rows here after {pages} pages", hits.len()));
+                return Some(hits);
+            }
+            Some(t) if !tokens.insert(t.clone()) => break "the service gave the same next page twice".into(),
+            Some(_) if pages >= LIST_PAGES => break format!("{LIST_PAGES} pages is the most followed"),
+            Some(t) => more = Some(t),
+        }
+    };
+    crate::log::note(&format!("list {name}: {} rows, stopped after {pages} pages: {why}", hits.len()));
+    Some(hits)
+}
+
 #[cfg(test)]
 mod tests {
+    fn rows(page: usize, n: usize) -> Vec<Hit> {
+        (0..n).map(|i| Hit { id: format!("{page}-{i}"), ..Hit::default() }).collect()
+    }
+
+    #[test]
+    fn an_account_list_is_followed_to_its_last_page() {
+        // Seven pages of 100, the third empty but going on, the fifth failing once.
+        let mut failed = false;
+        let got = every_page("made up", |more| {
+            let n: usize = more.map_or(0, |t| t.parse().unwrap());
+            if n == 4 && !failed {
+                failed = true;
+                return Err(sugar_net::Error::Status(503));
+            }
+            let hits = if n == 2 { Vec::new() } else { rows(n, 100) };
+            Ok(Page { hits, more: (n < 6).then(|| (n + 1).to_string()) })
+        })
+        .unwrap();
+        assert_eq!(got.len(), 600);
+        assert!(got.iter().any(|h| h.id == "6-99"));
+    }
+
+    #[test]
+    fn an_account_list_ends_when_a_token_comes_twice_or_no_first_page() {
+        let got = every_page("loop", |_| Ok(Page { hits: rows(0, 3), more: Some("same".into()) })).unwrap();
+        assert_eq!(got.len(), 3);
+        assert!(every_page("down", |_| Err(sugar_net::Error::Status(500))).is_none());
+    }
+
     use super::*;
 
     #[test]
