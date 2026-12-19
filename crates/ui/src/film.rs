@@ -15,6 +15,12 @@ const COLOURS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 struct Sheets {
     luma: wgpu::Texture,
     chroma: wgpu::Texture,
+    /// 10-bit pictures' planes, each 16-bit word as two bytes of a texel (`Rg8Unorm` for brightness, `Rgba8Unorm`
+    /// for the two colours), read back to its word exactly in film.wgsl: any GPU takes these, where `R16Unorm`
+    /// needs a feature phones may lack. A texel in size until a 10-bit picture comes.
+    luma16: wgpu::Texture,
+    chroma16: wgpu::Texture,
+    deep: bool,
     colours: wgpu::Texture,
     haze: wgpu::Texture,
     /// For turning the planes to colours, and for making the haze of the colours.
@@ -85,11 +91,35 @@ const SIZES: wgpu::BindingType = wgpu::BindingType::Buffer {
     min_binding_size: None,
 };
 
+/// What film.wgsl is told of a picture besides its size: 0 for 8-bit video as phones have always shown it (the
+/// shader's first path, untouched); else bits: 1 always, 2 the 10 bits low in the word, 4 BT.2020, 8 PQ, 16 HLG,
+/// 32 two bytes a sample.
+fn kind(f: &VideoFrame) -> f32 {
+    use crate::hdr::Transfer;
+    let c = f.colours;
+    if f.sample != 2 && !c.wide && c.transfer == Transfer::Sdr {
+        return 0.0;
+    }
+    let deep = f.sample == 2;
+    let transfer = match c.transfer {
+        Transfer::Sdr => 0,
+        Transfer::Pq => 8,
+        Transfer::Hlg => 16,
+    };
+    (1 | u32::from(deep && f.low) << 1 | u32::from(c.wide) << 2 | transfer | u32::from(deep) << 5) as f32
+}
+
 impl Film {
     pub(crate) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let turn_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[entry(0, planes(false)), entry(1, planes(false)), entry(4, SIZES)],
+            entries: &[
+                entry(0, planes(false)),
+                entry(1, planes(false)),
+                entry(4, SIZES),
+                entry(5, planes(false)),
+                entry(6, planes(false)),
+            ],
         });
         let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -141,7 +171,7 @@ impl Film {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sheets = Self::sheets(device, &turn_layout, &blur_layout, &sampler, &sizes, (HAZE, HAZE));
+        let sheets = Self::sheets(device, &turn_layout, &blur_layout, &sampler, &sizes, (HAZE, HAZE), false);
         Self { turn_layout, blur_layout, convert, haze, sampler, sizes, sheets, due: [false; 2] }
     }
 
@@ -152,18 +182,22 @@ impl Film {
         sampler: &wgpu::Sampler,
         sizes: &wgpu::Buffer,
         (w, h): (u32, u32),
+        deep: bool,
     ) -> Sheets {
         let luma = texture(device, (w, h), wgpu::TextureFormat::R8Unorm, false);
         let chroma = texture(device, (w.div_ceil(2), h.div_ceil(2)), wgpu::TextureFormat::Rg8Unorm, false);
+        let (dw, dh) = if deep { (w, h) } else { (1, 1) };
+        let luma16 = texture(device, (dw, dh), wgpu::TextureFormat::Rg8Unorm, false);
+        let chroma16 = texture(device, (dw.div_ceil(2), dh.div_ceil(2)), wgpu::TextureFormat::Rgba8Unorm, false);
         let colours = texture(device, (w, h), COLOURS, true);
         let haze = texture(device, (w / HAZE, h / HAZE), COLOURS, true);
-        let [l, c, k] = [&luma, &chroma, &colours].map(array);
+        let [l, c, k, l16, c16] = [&luma, &chroma, &colours, &luma16, &chroma16].map(array);
         let view = |b, v| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(v) };
         let sizes = wgpu::BindGroupEntry { binding: 4, resource: sizes.as_entire_binding() };
         let turn = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: turn_layout,
-            entries: &[view(0, &l), view(1, &c), sizes.clone()],
+            entries: &[view(0, &l), view(1, &c), sizes.clone(), view(5, &l16), view(6, &c16)],
         });
         let blur = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -174,7 +208,7 @@ impl Film {
                 sizes,
             ],
         });
-        Sheets { luma, chroma, colours, haze, turn, blur, size: (w, h) }
+        Sheets { luma, chroma, luma16, chroma16, deep, colours, haze, turn, blur, size: (w, h) }
     }
 
     /// The videos' colours and their hazes, as the shapes read them.
@@ -191,11 +225,14 @@ impl Film {
         videos: &mut [Option<VideoFrame>; 2],
     ) -> bool {
         let (w, h) = videos.iter().flatten().fold((0, 0), |(w, h), f| (w.max(f.width), h.max(f.height)));
-        let grown = w > self.sheets.size.0 || h > self.sheets.size.1;
+        let deeper = !self.sheets.deep && videos.iter().flatten().any(|f| f.sample == 2);
+        let grown = w > self.sheets.size.0 || h > self.sheets.size.1 || deeper;
         if grown {
             // A multiple of the haze's own texel, so that the two map onto each other exactly.
             let size = (w.next_multiple_of(64), h.next_multiple_of(64));
-            self.sheets = Self::sheets(device, &self.turn_layout, &self.blur_layout, &self.sampler, &self.sizes, size);
+            let deep = self.sheets.deep || deeper;
+            let (t, b, s) = (&self.turn_layout, &self.blur_layout, &self.sampler);
+            self.sheets = Self::sheets(device, t, b, s, &self.sizes, size, deep);
             videos.iter_mut().flatten().for_each(|f| f.fresh = true);
         }
         for (layer, f) in videos.iter_mut().enumerate() {
@@ -203,9 +240,15 @@ impl Film {
             f.fresh = false;
             self.due[layer] = true;
             let at = wgpu::Origin3d { x: 0, y: 0, z: layer as u32 };
+            let deep = f.sample == 2;
+            let (luma, chroma) = if deep {
+                (&self.sheets.luma16, &self.sheets.chroma16)
+            } else {
+                (&self.sheets.luma, &self.sheets.chroma)
+            };
             for (texture, bytes, stride, size) in [
-                (&self.sheets.luma, &f.luma, f.luma_stride, (f.width, f.height)),
-                (&self.sheets.chroma, &f.chroma, f.chroma_stride, (f.width.div_ceil(2), f.height.div_ceil(2))),
+                (luma, &f.luma, f.luma_stride, (f.width, f.height)),
+                (chroma, &f.chroma, f.chroma_stride, (f.width.div_ceil(2), f.height.div_ceil(2))),
             ] {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: at, aspect: wgpu::TextureAspect::All },
@@ -214,7 +257,7 @@ impl Film {
                     wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
                 );
             }
-            let size = [f.width as f32, f.height as f32, 0.0, 0.0];
+            let size = [f.width as f32, f.height as f32, kind(f), 0.0];
             queue.write_buffer(&self.sizes, layer as u64 * 16, bytemuck::cast_slice(&size));
         }
         grown

@@ -147,6 +147,12 @@ pub struct VideoFrame {
     pub luma_stride: u32,
     pub chroma: Vec<u8>,
     pub chroma_stride: u32,
+    /// Its colours as the decoder describes them: SDR unless told otherwise.
+    pub colours: crate::hdr::Described,
+    /// Bytes a sample: 1, or 2 for 10-bit video held in 16-bit words (little-endian).
+    pub sample: u8,
+    /// With 2 bytes a sample: the 10 bits are the low ones (planar 10-bit), not the high ones (P010).
+    pub low: bool,
     /// Not yet on the GPU.
     pub fresh: bool,
 }

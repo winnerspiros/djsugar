@@ -19,16 +19,25 @@ pub struct Layout {
     pub luma: Plane,
     pub u: Plane,
     pub v: Plane,
+    /// Bytes a sample: 1, or 2 for 10 bits held in a 16-bit word.
+    pub sample: usize,
+    /// With 2 bytes a sample, the 10 bits are the low ones (planar 10-bit) rather than the high ones (P010).
+    pub low: bool,
 }
 
 impl std::fmt::Display for Layout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { width, height, luma, u, v } = self;
+        let Self { width, height, luma, u, v, sample, low } = self;
         write!(
             f,
             "{width}x{height}, rows {} bytes apart, the colours from bytes {} and {} on, {} and {} apart in rows of {}",
             luma.row, u.at, v.at, u.step, v.step, u.row
-        )
+        )?;
+        match (sample, low) {
+            (1, _) => Ok(()),
+            (_, false) => write!(f, ", 10 bits a sample high in 16 (P010)"),
+            (_, true) => write!(f, ", 10 bits a sample low in 16"),
+        }
     }
 }
 
@@ -45,9 +54,11 @@ impl Layout {
         if kind != BRIGHT_AND_COLOURS || planes < 3 {
             return Err(format!("not brightness and two colours (kind {kind}, {planes} planes)"));
         }
-        if depth != 8 || held != 8 {
-            return Err(format!("{depth} bits a sample in {held}, where 8 are read"));
-        }
+        let sample = match (depth, held) {
+            (8, 8) => 1,
+            (10, 16) => 2,
+            _ => return Err(format!("{depth} bits a sample in {held}, where 8 in 8 or 10 in 16 are read")),
+        };
         let plane = |n: usize, halved: u32| {
             let p = &all[6 + n * 5..11 + n * 5];
             let (step, row) = (p[1] as i32, p[2] as i32);
@@ -56,21 +67,32 @@ impl Layout {
             }
             Ok(Plane { at: p[0] as usize, step: step as usize, row: row as usize })
         };
-        Ok(Self { width, height, luma: plane(0, 1)?, u: plane(1, 2)?, v: plane(2, 2)? })
+        let (luma, u, v) = (plane(0, 1)?, plane(1, 2)?, plane(2, 2)?);
+        // Android's P010 keeps the two colours side by side with the bits high in each word; decoders that hand
+        // the colours in planes of their own (software ones) keep them low, as FFmpeg's 10-bit planar layouts do.
+        let low = sample == 2 && !(u.step == 4 && v.at == u.at + 2);
+        Ok(Self { width, height, luma, u, v, sample, low })
     }
 
     /// Without a description: rows `stride` bytes apart, the colour after `slice` rows of brightness, its two
     /// planes sample by sample in one (`joined`) or one after the other.
+    #[cfg(test)]
     pub fn guessed(width: u32, height: u32, stride: usize, slice: usize, joined: bool) -> Self {
-        let luma = Plane { at: 0, step: 1, row: stride };
+        Self::guessed_in(width, height, stride, slice, joined, 1)
+    }
+
+    /// As `guessed`, for `sample` bytes a sample (2: P010 when `joined`, else 10 bits low in 16), `stride` in bytes.
+    pub fn guessed_in(width: u32, height: u32, stride: usize, slice: usize, joined: bool, sample: usize) -> Self {
+        let b = sample;
+        let luma = Plane { at: 0, step: b, row: stride };
         let at = stride * slice;
         let (u, v) = if joined {
-            (Plane { at, step: 2, row: stride }, Plane { at: at + 1, step: 2, row: stride })
+            (Plane { at, step: 2 * b, row: stride }, Plane { at: at + b, step: 2 * b, row: stride })
         } else {
-            let half = stride.div_ceil(2);
-            (Plane { at, step: 1, row: half }, Plane { at: at + half * slice.div_ceil(2), step: 1, row: half })
+            let half = (stride / b).div_ceil(2) * b;
+            (Plane { at, step: b, row: half }, Plane { at: at + half * slice.div_ceil(2), step: b, row: half })
         };
-        Self { width, height, luma, u, v }
+        Self { width, height, luma, u, v, sample, low: sample == 2 && !joined }
     }
 
     /// The part of it that is picture, when the decoder's frame is larger: from `left` and `top`, so wide and high.
@@ -95,35 +117,41 @@ impl Layout {
             return Err("no picture in it".into());
         }
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let end = |p: Plane, across: usize, down: usize| p.at + p.row * (down - 1) + p.step * (across - 1) + 1;
+        let b = self.sample.max(1);
+        let end = |p: Plane, across: usize, down: usize| p.at + p.row * (down - 1) + p.step * (across - 1) + b;
         let need = end(self.luma, w, h).max(end(self.u, cw, ch)).max(end(self.v, cw, ch));
         if need > raw.len() {
             return Err(format!("{} bytes where its layout takes {need}", raw.len()));
         }
         (f.width, f.height) = (self.width, self.height);
+        (f.sample, f.low) = (b as u8, self.low);
         f.luma.clear();
-        if self.luma.step == 1 && self.luma.row >= w {
+        if self.luma.step == b && self.luma.row >= w * b {
             f.luma_stride = self.luma.row as u32;
             f.luma.extend_from_slice(&raw[self.luma.at..end(self.luma, w, h)]);
         } else {
-            f.luma_stride = self.width;
-            f.luma.extend(
-                (0..h)
-                    .flat_map(|y| (0..w).map(move |x| (x, y)))
-                    .map(|(x, y)| raw[self.luma.at + y * self.luma.row + x * self.luma.step]),
-            );
+            f.luma_stride = (w * b) as u32;
+            f.luma.reserve(w * b * h);
+            for y in 0..h {
+                for x in 0..w {
+                    let at = self.luma.at + y * self.luma.row + x * self.luma.step;
+                    f.luma.extend_from_slice(&raw[at..at + b]);
+                }
+            }
         }
         f.chroma.clear();
-        if self.u.step == 2 && self.v == (Plane { at: self.u.at + 1, ..self.u }) && self.u.row >= cw * 2 {
+        if self.u.step == 2 * b && self.v == (Plane { at: self.u.at + b, ..self.u }) && self.u.row >= cw * 2 * b {
             f.chroma_stride = self.u.row as u32;
             f.chroma.extend_from_slice(&raw[self.u.at..end(self.v, cw, ch)]);
         } else {
-            f.chroma_stride = (cw * 2) as u32;
-            f.chroma.reserve(cw * 2 * ch);
+            f.chroma_stride = (cw * 2 * b) as u32;
+            f.chroma.reserve(cw * 2 * b * ch);
             for y in 0..ch {
                 for x in 0..cw {
-                    f.chroma.push(raw[self.u.at + y * self.u.row + x * self.u.step]);
-                    f.chroma.push(raw[self.v.at + y * self.v.row + x * self.v.step]);
+                    let (u, v) =
+                        (self.u.at + y * self.u.row + x * self.u.step, self.v.at + y * self.v.row + x * self.v.step);
+                    f.chroma.extend_from_slice(&raw[u..u + b]);
+                    f.chroma.extend_from_slice(&raw[v..v + b]);
                 }
             }
         }
@@ -231,10 +259,81 @@ mod tests {
         let mut f = VideoFrame::default();
         let why = l.fill(&vec![0; 216_551], &mut f).expect_err("a byte short");
         assert!(why.contains("216551") && why.contains("216552"), "{why}");
-        assert!(Layout::told(&described(360, 360, 384, 147_456, 10)).is_err(), "ten bits a sample");
+        assert!(Layout::told(&described(360, 360, 384, 147_456, 12)).is_err(), "twelve bits a sample");
         assert!(Layout::told(&[0; 40]).is_err(), "cut short");
         let mut odd = described(360, 360, 384, 147_456, 8);
         odd[0] = 3;
         assert!(Layout::told(&odd).is_err(), "another kind of picture");
+    }
+
+    /// A P010 description as a phone writes it: 10 bits in 16, rows of `row` bytes, the colours side by side.
+    fn described_p010(width: u32, height: u32, row: u32, colour_at: u32) -> Vec<u8> {
+        let planes = [[0, 2, row, 1, 1], [colour_at, 4, row, 2, 2], [colour_at + 2, 4, row, 2, 2], [0; 5]];
+        let words = [1, 3, width, height, 10, 16].into_iter().chain(planes.into_iter().flatten());
+        words.flat_map(u32::to_le_bytes).collect()
+    }
+
+    /// A made 10-bit frame: brightness a grey ramp from black (64) to peak (940), colours the three BT.2020
+    /// primaries' codes in turn, every word written as `place` puts its 10 bits (high for P010, low else).
+    fn ten_bit(l: &Layout, len: usize, low: bool) -> (Vec<u8>, Vec<u16>, Vec<[u16; 2]>) {
+        let put = |raw: &mut Vec<u8>, at: usize, code: u16| {
+            let word = if low { code } else { code << 6 };
+            raw[at..at + 2].copy_from_slice(&word.to_le_bytes());
+        };
+        let mut raw = vec![0xffu8; len];
+        let (w, h) = (l.width as usize, l.height as usize);
+        let ramp: Vec<u16> = (0..w).map(|x| (64 + x * 876 / (w - 1)) as u16).collect();
+        // Cb and Cr of BT.2020 red, green and blue at 10 bits in the studio range (from BT.2100's coefficients).
+        let bars = [[387u16, 960], [189, 100], [960, 476]];
+        for y in 0..h {
+            for (x, &code) in ramp.iter().enumerate() {
+                put(&mut raw, l.luma.at + y * l.luma.row + x * l.luma.step, code);
+            }
+        }
+        for y in 0..h.div_ceil(2) {
+            for x in 0..w.div_ceil(2) {
+                let [cb, cr] = bars[x % 3];
+                put(&mut raw, l.u.at + y * l.u.row + x * l.u.step, cb);
+                put(&mut raw, l.v.at + y * l.v.row + x * l.v.step, cr);
+            }
+        }
+        (raw, ramp, bars.to_vec())
+    }
+
+    fn word(b: &[u8], at: usize) -> u16 {
+        u16::from_le_bytes([b[at], b[at + 1]])
+    }
+
+    #[test]
+    fn ten_bit_frames_are_taken_as_16_bit_words_untouched() {
+        // P010 as a phone's hardware decoder hands it: rows padded to 512 bytes, the colours after 256 rows.
+        let l = Layout::told(&described_p010(200, 120, 512, 512 * 128)).expect("a P010 layout");
+        assert_eq!((l.sample, l.low), (2, false));
+        assert!(l.to_string().contains("P010"), "{l}");
+        let (raw, ramp, bars) = ten_bit(&l, 512 * 128 + 512 * 64, false);
+        let mut f = VideoFrame::default();
+        l.fill(&raw, &mut f).expect("a frame");
+        assert_eq!((f.sample, f.low, f.luma_stride, f.chroma_stride), (2, false, 512, 512), "copied as they lie");
+        for x in [0, 1, 99, 199] {
+            assert_eq!(word(&f.luma, 37 * 512 + x * 2) >> 6, ramp[x], "brightness at {x}");
+        }
+        assert_eq!(ramp[0], 64);
+        assert_eq!(ramp[199], 940);
+        for x in 0..6 {
+            let at = 11 * 512 + x * 4;
+            assert_eq!([word(&f.chroma, at) >> 6, word(&f.chroma, at + 2) >> 6], bars[x % 3], "colour at {x}");
+        }
+        // The same picture from a software decoder's three planes, 10 bits low in each word, cut odd.
+        let l = Layout::guessed_in(200, 120, 400, 120, false, 2);
+        assert_eq!((l.sample, l.low), (2, true));
+        let (raw, ramp, bars) = ten_bit(&l, 400 * 120 + 200 * 60 * 2, true);
+        let cut = l.cut(2, 2, 150, 101);
+        cut.fill(&raw, &mut f).expect("a frame");
+        assert_eq!((f.width, f.height, f.luma_stride, f.chroma_stride), (150, 101, 400, 300));
+        assert_eq!(word(&f.luma, 100 * 400 + 149 * 2), ramp[151]);
+        assert_eq!([word(&f.chroma, 50 * 300), word(&f.chroma, 50 * 300 + 2)], bars[1], "colour from 1 across");
+        assert_eq!(f.chroma.len(), 300 * 51);
+        let short = l.fill(&raw[..raw.len() - 1], &mut f).expect_err("a byte short");
+        assert!(short.contains("bytes where"), "{short}");
     }
 }

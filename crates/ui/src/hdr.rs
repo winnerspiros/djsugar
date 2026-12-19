@@ -3,15 +3,16 @@
 
 /// A stream's colours as decoders describe them (the numbers of Android's MediaFormat "color-standard" and
 /// "color-transfer", which follow H.273 in meaning, not in number).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Described {
     pub wide: bool,
     pub transfer: Transfer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transfer {
     /// SDR video's own curve, or none told: shown as today.
+    #[default]
     Sdr,
     /// SMPTE ST 2084, absolute light up to 10 000 nits.
     Pq,
@@ -31,8 +32,29 @@ impl Described {
         Self { wide: standard == Some(6), transfer }
     }
 
+    /// From FFprobe's names of a stream's transfer and primaries ("smpte2084", "arib-std-b67", "bt2020").
+    pub fn from_names(primaries: &str, transfer: &str) -> Self {
+        let transfer = match transfer {
+            "smpte2084" => Transfer::Pq,
+            "arib-std-b67" => Transfer::Hlg,
+            _ => Transfer::Sdr,
+        };
+        Self { wide: primaries.starts_with("bt2020"), transfer }
+    }
+
     pub fn is_hdr(self) -> bool {
         self.transfer != Transfer::Sdr
+    }
+}
+
+impl std::fmt::Display for Described {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let gamut = if self.wide { "BT.2020" } else { "BT.709" };
+        match self.transfer {
+            Transfer::Sdr => write!(f, "SDR ({gamut})"),
+            Transfer::Pq => write!(f, "HDR (PQ, {gamut})"),
+            Transfer::Hlg => write!(f, "HDR (HLG, {gamut})"),
+        }
     }
 }
 
@@ -78,6 +100,18 @@ pub fn tone_map(x: f32, peak: f32) -> f32 {
     // Extended Reinhard over what is above the knee, reaching 1.0 exactly at `peak`.
     let (t, top) = ((x - knee) / (1.0 - knee), (peak - knee) / (1.0 - knee));
     knee + (1.0 - knee) * t * (1.0 + t / (top * top)) / (1.0 + t)
+}
+
+/// A pixel's 10-bit studio-range codes (Y' 64 to 940, Cb and Cr about 512) to its R'G'B' (0 to 1), with BT.2020's
+/// coefficients when `wide`, else BT.709's: as film.wgsl does before `to_sdr`'s maths.
+pub fn from_codes([y, cb, cr]: [f32; 3], wide: bool) -> [f32; 3] {
+    let (y, u, v) = ((y - 64.0) / 876.0, (cb - 512.0) / 896.0, (cr - 512.0) / 896.0);
+    let e = if wide {
+        [y + 1.4746 * v, y - 0.16455 * u - 0.57135 * v, y + 1.8814 * u]
+    } else {
+        [y + 1.5748 * v, y - 0.1873 * u - 0.4681 * v, y + 1.8556 * u]
+    };
+    e.map(|c| c.clamp(0.0, 1.0))
 }
 
 /// One pixel of decoded video, its three components in the stream's transfer, to linear BT.709 light for an SDR
@@ -155,6 +189,29 @@ mod tests {
     }
 
     #[test]
+    fn ten_bit_codes_give_the_published_levels_and_primaries() {
+        // A grey ramp: black at 64, nominal peak at 940, mid at 502 (BT.2100 table 9).
+        for (code, level) in [(64.0, 0.0), (502.0, 0.5), (940.0, 1.0)] {
+            let e = from_codes([code, 512.0, 512.0], true);
+            assert!(e.iter().all(|&c| near(c, level, 1e-3)), "{code}: {e:?}");
+        }
+        // BT.2020's primaries as 10-bit codes: red 294/387/960, green 658/189/100, blue 116/960/476.
+        let red = from_codes([294.0, 387.0, 960.0], true);
+        let green = from_codes([658.0, 189.0, 100.0], true);
+        let blue = from_codes([116.0, 960.0, 476.0], true);
+        for (got, want) in [(red, [1.0, 0.0, 0.0]), (green, [0.0, 1.0, 0.0]), (blue, [0.0, 0.0, 1.0])] {
+            assert!(got.iter().zip(want).all(|(&g, w)| (g - w).abs() < 4e-3), "{got:?} for {want:?}");
+        }
+        // A 1000 nit PQ white (code 0.7518, 10-bit 723) is the peak: white on an SDR screen, not over it.
+        let d = Described { wide: true, transfer: Transfer::Pq };
+        let white = to_sdr(d, from_codes([723.0, 512.0, 512.0], true), 1000.0);
+        assert!(white.iter().all(|&c| c > 0.99 && c <= 1.0), "{white:?}");
+        // BT.2020's pure red at SDR white lands outside BT.709: red clips at most to 1, green and blue to 0.
+        let r = to_sdr(d, [0.5806, 0.0, 0.0], 1000.0);
+        assert!(r[0] > r[1] && r[1] == 0.0 && r[2] == 0.0, "{r:?}");
+    }
+
+    #[test]
     fn sdr_is_passed_through_untouched() {
         let d = Described::from_media_format(Some(1), Some(3));
         assert!(!d.is_hdr());
@@ -166,5 +223,9 @@ mod tests {
         assert_eq!(Described::from_media_format(Some(6), Some(6)), Described { wide: true, transfer: Transfer::Pq });
         assert_eq!(Described::from_media_format(Some(6), Some(7)).transfer, Transfer::Hlg);
         assert_eq!(Described::from_media_format(None, None).transfer, Transfer::Sdr);
+        assert_eq!(Described::from_names("bt2020", "smpte2084"), Described { wide: true, transfer: Transfer::Pq });
+        assert_eq!(Described::from_names("bt2020", "arib-std-b67").transfer, Transfer::Hlg);
+        assert_eq!(Described::from_names("bt709", "bt709"), Described::default());
+        assert_eq!(Described::from_names("bt2020", "smpte2084").to_string(), "HDR (PQ, BT.2020)");
     }
 }
