@@ -403,6 +403,8 @@ pub fn plain_title(title: &str) -> String {
         }
         plain.push_str(word);
     }
+    // Greek in capitals turned small ends its words in the final sigma, as it is written.
+    crate::lyrics::final_sigmas(&mut plain);
     plain
 }
 
@@ -1505,6 +1507,12 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_greek_title_in_capitals_turned_small_ends_its_words_in_the_final_sigma() {
+        assert_eq!(plain_title("ΕΡΩΤΑΣ ΚΑΙ ΣΙΩΠΗ (Official Video)"), "ερωτας και σιωπη");
+        assert_eq!(plain_title("Artist - ΤΟΥΣ ΦΙΛΟΥΣ"), "τους φιλους");
     }
 
     #[test]
