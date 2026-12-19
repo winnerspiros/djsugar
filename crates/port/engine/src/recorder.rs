@@ -462,6 +462,25 @@ trait Sink: Send {
     fn full(&self, frames: usize) -> bool;
 }
 
+/// A FLAC file written piece by piece with the recorder's encoder, for exports that are not recordings.
+pub struct FlacFile(Box<dyn Sink>);
+
+impl FlacFile {
+    /// `bits` is 16 or 24.
+    pub fn create(path: &Path, rate: u32, bits: u16) -> io::Result<Self> {
+        Ok(FlacFile(Box::new(FlacSink::create(path, rate, bits)?)))
+    }
+
+    /// Interleaved stereo, -1..1, rounded to the file's bits.
+    pub fn write(&mut self, samples: &[f32]) -> io::Result<()> {
+        self.0.write(samples)
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        self.0.finish()
+    }
+}
+
 fn open_sink(path: &Path, s: &RecordSettings, rate: f64) -> io::Result<Box<dyn Sink>> {
     let bits = if s.bits <= 16 { 16 } else { 24 };
     Ok(match s.format {

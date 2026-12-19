@@ -1126,8 +1126,9 @@ pub fn describe(m: &SongMap) -> String {
     s
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-songs"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod tests {
     use super::*;
 
     /// What plays in a synthesised part: drums, bass, chords, and a voice at a MIDI note.
