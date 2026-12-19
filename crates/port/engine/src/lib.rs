@@ -68,6 +68,7 @@ pub mod sampler;
 pub mod scale;
 pub mod scan;
 pub mod separation;
+pub mod songmap;
 pub mod stems;
 pub mod synth;
 pub mod tags;
