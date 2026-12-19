@@ -105,6 +105,69 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measure: prints the cost per frame of the player with a long list, a big library and a long queue"]
+    fn player_with_a_long_list_per_frame() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        many(&mut s, 20_000);
+        let rows: Vec<sugar_net::Hit> = (0..5000)
+            .map(|i| sugar_net::Hit { id: format!("{i}"), title: format!("song {i}"), ..Default::default() })
+            .collect();
+        s.listen.online.open_list(
+            "Liked",
+            (crate::hub::Service::YouTube, "liked"),
+            false,
+            move |_: &mut dyn FnMut(Vec<sugar_net::Hit>) -> bool| Some(rows),
+            0.0,
+        );
+        for _ in 0..2000 {
+            s.listen.online.poll();
+            if s.listen.online.page().is_some_and(|p| !p.loading) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let key = s.listen.online.page_key().expect("the list is open");
+        s.listen.online.line =
+            Some(crate::listen::online::Line { key, service: crate::hub::Service::YouTube, at: 2500, shuffle: None });
+        let last = s.entries.len() - 1;
+        s.decks[0].loaded = Some(crate::state::Loaded::drawn(s.entries[last].clone(), 60, Default::default()));
+        s.listen.up_next = (0..50)
+            .map(|i| match &s.entries[last - i].source {
+                crate::library::Source::File(f) => crate::listen::Up::Track(f.to_string_lossy().into_owned()),
+                crate::library::Source::Sample(n) => crate::listen::Up::Track(format!("sample:{n}")),
+            })
+            .collect();
+        s.view = View::Lib;
+        s.listen.open = true;
+        s.listen.queue = true;
+        let (w, h, scale) = (1080.0, 2316.0, 2.6);
+        let mut p = painter();
+        for _ in 0..5 {
+            s.tick();
+            p.begin(scale);
+            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+        }
+        p.begin(scale);
+        let frame = allocs(|| crate::sugar::paint(&mut p, &mut s, w / scale, h / scale));
+        let at = std::time::Instant::now();
+        for _ in 0..1000 {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+        }
+        let paint = at.elapsed().as_secs_f64();
+        let at = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box((s.listen_upcoming(60), s.listen_index(0), s.listen_movable()));
+        }
+        let lookups = at.elapsed().as_secs_f64();
+        println!(
+            "MEASURE player, 5000-row list, 20000 songs, 50 queued: {frame} allocations per painted frame, \
+             {:.3} ms per painted frame, {:.3} ms of it in the queue and playing-song lookups",
+            paint, lookups
+        );
+    }
+
+    #[test]
     #[ignore = "a measure: prints allocations per painted frame of an artist's page"]
     fn artist_page_per_frame() {
         let mut s = State::new(None, |_| None, None, 48_000);
