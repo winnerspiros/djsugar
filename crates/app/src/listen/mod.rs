@@ -2077,7 +2077,8 @@ mod tests {
             seconds: 150 + n as u32,
             art: String::new(),
         };
-        let shapes = [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.0), ("laptop", 1440.0, 900.0, 1.0)];
+        let shapes =
+            [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.6), ("laptop", 1920.0, 1080.0, 1.0)];
         for (shape, w, h, scale) in shapes {
             for page in ["liked", "lists", "lists-pulled", "search", "home", "history"] {
                 let mut s = player();
