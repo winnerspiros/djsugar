@@ -1552,6 +1552,10 @@ impl Hub {
             // Every song's sound first: a video looked for takes seconds no song should wait.
             let mut got = had;
             for h in todo {
+                // A deck already getting this song gets it for both: a second ask only slows the first.
+                if sugar_net::growing::under_way(&dir, &h.id) {
+                    continue;
+                }
                 let began = std::time::Instant::now();
                 match sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true)) {
                     Ok(file) => {
