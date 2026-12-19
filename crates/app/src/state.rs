@@ -91,6 +91,8 @@ const WHEEL_LATCH: f64 = 0.35;
 const WHEEL_BEND: f64 = 0.04;
 /// How long a wheel's pull lasts after its last notch.
 const WHEEL_BEND_HOLD: f64 = 0.15;
+/// How long a wheel notch takes to carry a stopped deck's waveform to its beat, in seconds: quick, yet seen.
+const WHEEL_GLIDE: f64 = 0.1;
 /// The waveform zoom a wheel notch with Ctrl makes, in doublings.
 const WHEEL_ZOOM: f32 = 0.25;
 /// The closest and the farthest the waveforms zoom, in doublings from the default.
@@ -919,6 +921,14 @@ struct Jog {
 
 /// A hand on a moving waveform: where it took hold, the song's place then, where it put the song since, and how
 /// fast it was going there, in frames a second.
+/// A stopped deck's song on its way to where wheel notches sent it: from where, to where, since when.
+#[derive(Clone, Copy, Debug)]
+struct WaveGlide {
+    from: f64,
+    to: f64,
+    at: std::time::Instant,
+}
+
 /// Two fingers on one deck's moving waveform: which fingers, the gap between them and the zoom when they met.
 #[derive(Clone, Copy, Debug)]
 struct WavePinch {
@@ -1580,6 +1590,7 @@ pub struct State {
     wave_bend: [Option<std::time::Instant>; DECKS],
     wave_coast: [Option<WaveGrab>; DECKS],
     wave_pinch: Option<WavePinch>,
+    wave_glide: [Option<WaveGlide>; DECKS],
     /// The large waveforms' height, each step a fifth taller; 0 is the default.
     pub wave_height: i8,
     /// The library's filter chips that are on, one bit per `FILTERS` entry.
@@ -1921,6 +1932,7 @@ impl State {
             wave_bend: [None; DECKS],
             wave_coast: [None; DECKS],
             wave_pinch: None,
+            wave_glide: [None; DECKS],
             wave_height: 0,
             filters: 0,
             search_focus: false,
@@ -2150,6 +2162,8 @@ impl State {
             || self.recorder.is_some()
             || self.telemetry.decks.iter().any(|d| d.playing)
             || !self.drags.is_empty()
+            || self.wave_glide.iter().any(Option::is_some)
+            || self.wave_coast.iter().any(Option::is_some)
             || self.decks.iter().any(|d| d.loading)
             || self.auto.is_some()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE)
@@ -7593,7 +7607,14 @@ impl State {
             _ if self.wheel_pixels => -f64::from(dy) * self.wave_per_px(d),
             _ => -notches * self.decks[d].beat().map_or(rate * 0.5, |(_, b)| b),
         };
-        let pos = (self.telemetry.decks[d].position + by).clamp(0.0, len);
+        let now = self.telemetry.decks[d].position;
+        // Notches add to where the glide is going, not to where it has got, so quick ones sum exactly.
+        let pos = (self.wave_glide[d].map_or(now, |g| g.to) + by).clamp(0.0, len);
+        if matches!(t, Target::WaveDeck(_)) && !self.wheel_pixels && !self.telemetry.decks[d].playing {
+            self.wave_glide[d] = Some(WaveGlide { from: now, to: pos, at: std::time::Instant::now() });
+            return;
+        }
+        self.wave_glide[d] = None;
         self.send(Command::Seek(d, pos));
         self.telemetry.decks[d].position = pos;
     }
@@ -7604,6 +7625,7 @@ impl State {
         let now = std::time::Instant::now();
         let start = self.drags.iter().find(|g| g.target == Some(Target::WaveDeck(d))).map_or(x, |g| g.start.0);
         if self.wave_grab[d].is_none() {
+            self.wave_glide[d] = None;
             let from = self.wave_coast[d].take().map_or(self.telemetry.decks[d].position, |c| c.to);
             self.wave_grab[d] = Some(WaveGrab { x: start, from, to: from, at: now, vel: 0.0, still: false });
         }
@@ -7645,6 +7667,13 @@ impl State {
             {
                 (g.still, g.vel) = (true, 0.0);
                 self.send(Command::Scratch(d, Some(0.0)));
+            }
+            if let Some(g) = self.wave_glide[d] {
+                let t = ((now - g.at).as_secs_f64() / WHEEL_GLIDE).min(1.0);
+                let pos = if t < 1.0 { g.from + (g.to - g.from) * (1.0 - (1.0 - t).powi(3)) } else { g.to };
+                self.wave_glide[d] = (t < 1.0).then_some(g);
+                self.send(Command::Seek(d, pos));
+                self.telemetry.decks[d].position = pos;
             }
             let Some(mut c) = self.wave_coast[d] else { continue };
             let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
@@ -10322,12 +10351,40 @@ mod tests {
     fn a_wheel_on_a_stopped_waveform_moves_the_song() {
         let mut s = waving(false);
         s.wheel(400.0, 350.0, -44.0);
+        std::thread::sleep(std::time::Duration::from_secs_f64(super::WHEEL_GLIDE));
+        s.tick();
         let at = s.telemetry.decks[0].position;
         assert_eq!(at, 44_100.0 * 20.5, "a notch down goes half a second on with no grid");
         s.wheel_pixels = true;
         s.wheel(400.0, 350.0, 10.0);
         let back = at - 10.0 * s.wave_per_px(0);
         assert!((s.telemetry.decks[0].position - back).abs() < 1e-6, "a trackpad's pixels move the song by pixels");
+    }
+
+    #[test]
+    fn quick_wheel_notches_glide_to_their_exact_sum_and_stop() {
+        use super::*;
+        let mut s = waving(false);
+        s.decks[0].loaded.as_mut().unwrap().grid = Some(sugar_analysis::Grid { bpm: 128.0, first_beat: 0.0 });
+        let beat = 60.0 * 44_100.0 / 128.0;
+        let at = s.telemetry.decks[0].position;
+        for _ in 0..5 {
+            s.wheel(400.0, 350.0, -44.0);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            s.tick();
+        }
+        let mid = s.telemetry.decks[0].position;
+        assert!(mid > at && mid < at + 5.0 * beat, "on its way, not there at once: {}", (mid - at) / beat);
+        let began = std::time::Instant::now();
+        while s.wave_glide[0].is_some() && began.elapsed().as_secs_f64() < 1.0 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            s.tick();
+        }
+        assert!(began.elapsed().as_secs_f64() <= WHEEL_GLIDE + 0.05, "the glide ends by itself, soon");
+        assert_eq!(s.telemetry.decks[0].position, at + 5.0 * beat, "five notches are five beats exactly");
+        s.tick();
+        assert!(s.wave_glide[0].is_none() && s.telemetry.decks[0].position == at + 5.0 * beat);
+        assert!(s.wave_coast[0].is_none() && !s.animating(), "nothing left to draw or send");
     }
 
     #[test]
