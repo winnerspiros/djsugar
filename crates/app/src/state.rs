@@ -2611,7 +2611,7 @@ impl State {
         }
         laps.lap("controllers and the tour");
         self.jog_step();
-        self.wave_step();
+        self.wave_step(std::time::Instant::now());
         self.skip_step();
         self.listen_step();
         laps.lap("the player");
@@ -7692,9 +7692,9 @@ impl State {
         }
     }
 
-    /// Each frame: a still hand holds the song still, a flick slows to a stop, a wheel's pull ends.
-    fn wave_step(&mut self) {
-        let now = std::time::Instant::now();
+    /// Each frame at `now`: a still hand holds the song still, a flick slows to a stop, a wheel's pull ends. The
+    /// time is handed in so a test steps it exactly rather than trusting how long a sleep took.
+    fn wave_step(&mut self, now: std::time::Instant) {
         for d in 0..DECKS {
             if self.wave_bend[d].is_some_and(|at| (now - at).as_secs_f64() > WHEEL_BEND_HOLD) {
                 self.wave_bend[d] = None;
@@ -10738,8 +10738,8 @@ mod tests {
     fn a_wheel_on_a_stopped_waveform_moves_the_song() {
         let mut s = waving(false);
         s.wheel(400.0, 350.0, -44.0);
-        std::thread::sleep(std::time::Duration::from_secs_f64(super::WHEEL_GLIDE));
-        s.tick();
+        let began = s.wave_glide[0].expect("a stopped deck glides").at;
+        s.wave_step(began + std::time::Duration::from_secs_f64(super::WHEEL_GLIDE));
         let at = s.telemetry.decks[0].position;
         assert_eq!(at, 44_100.0 * 20.5, "a notch down goes half a second on with no grid");
         s.wheel_pixels = true;
@@ -10755,19 +10755,22 @@ mod tests {
         s.decks[0].loaded.as_mut().unwrap().grid = Some(sugar_analysis::Grid { bpm: 128.0, first_beat: 0.0 });
         let beat = 60.0 * 44_100.0 / 128.0;
         let at = s.telemetry.decks[0].position;
+        // Frames 15 ms apart, each notch landing just before one.
+        let frame = std::time::Duration::from_millis(15);
         for _ in 0..5 {
             s.wheel(400.0, 350.0, -44.0);
-            std::thread::sleep(std::time::Duration::from_millis(15));
-            s.tick();
+            let began = s.wave_glide[0].expect("a stopped deck glides").at;
+            s.wave_step(began + frame);
         }
         let mid = s.telemetry.decks[0].position;
         assert!(mid > at && mid < at + 5.0 * beat, "on its way, not there at once: {}", (mid - at) / beat);
-        let began = std::time::Instant::now();
-        while s.wave_glide[0].is_some() && began.elapsed().as_secs_f64() < 1.0 {
-            std::thread::sleep(std::time::Duration::from_millis(8));
-            s.tick();
+        let began = s.wave_glide[0].expect("still gliding").at;
+        let mut gone = std::time::Duration::ZERO;
+        while s.wave_glide[0].is_some() && gone.as_secs_f64() < 1.0 {
+            gone += std::time::Duration::from_millis(8);
+            s.wave_step(began + gone);
         }
-        assert!(began.elapsed().as_secs_f64() <= WHEEL_GLIDE + 0.05, "the glide ends by itself, soon");
+        assert!(gone.as_secs_f64() <= WHEEL_GLIDE + 0.01, "the glide ends by itself, soon: {gone:?}");
         assert_eq!(s.telemetry.decks[0].position, at + 5.0 * beat, "five notches are five beats exactly");
         s.tick();
         assert!(s.wave_glide[0].is_none() && s.telemetry.decks[0].position == at + 5.0 * beat);
@@ -10779,9 +10782,10 @@ mod tests {
         let mut s = waving(true);
         s.wheel(400.0, 350.0, -44.0);
         assert_eq!(s.telemetry.decks[0].position, 44_100.0 * 20.0, "the music does not jump");
-        assert!(s.wave_bend[0].is_some(), "the tempo is pulled");
-        std::thread::sleep(std::time::Duration::from_secs_f64(super::WHEEL_BEND_HOLD + 0.05));
-        s.tick();
+        let pulled = s.wave_bend[0].expect("the tempo is pulled");
+        s.wave_step(pulled + std::time::Duration::from_secs_f64(super::WHEEL_BEND_HOLD - 0.01));
+        assert!(s.wave_bend[0].is_some(), "the pull holds a moment");
+        s.wave_step(pulled + std::time::Duration::from_secs_f64(super::WHEEL_BEND_HOLD + 0.01));
         assert!(s.wave_bend[0].is_none(), "the pull ends by itself");
     }
 
@@ -10860,10 +10864,10 @@ mod tests {
         }
         s.pointer_up(1, 350.0);
         let let_go = s.telemetry.decks[0].position;
-        assert!(s.wave_coast[0].is_some(), "a quick let go carries on");
+        let mut now = s.wave_coast[0].expect("a quick let go carries on").at;
         for _ in 0..200 {
-            std::thread::sleep(std::time::Duration::from_millis(8));
-            s.tick();
+            now += std::time::Duration::from_millis(8);
+            s.wave_step(now);
             if s.wave_coast[0].is_none() {
                 break;
             }
