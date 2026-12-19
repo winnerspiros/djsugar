@@ -815,6 +815,10 @@ fn face(id: &str) -> Option<String> {
 
 /// Where a row's picture is kept once fetched, named by its address, so it is fetched once for good.
 fn kept_as(url: &str) -> Option<PathBuf> {
+    // A test keeps nothing: the engine's cache folder is the real one when the app's tests run.
+    if cfg!(test) {
+        return None;
+    }
     // FNV-1a: stable from one build to the next, as the kept names must be.
     let key = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     djsugar_engine::cache::cache_dir().map(|d| d.join("online-art").join(format!("{key:016x}")))
@@ -823,6 +827,11 @@ fn kept_as(url: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_fetched_in_a_test_is_kept_nowhere() {
+        assert_eq!(kept_as("https://e-cdns-images.dzcdn.net/images/artist/x/250x250.jpg"), None);
+    }
 
     #[test]
     fn the_charts_are_not_asked_of_the_net_in_tests() {
