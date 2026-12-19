@@ -356,6 +356,18 @@ pub fn load_view() -> Option<String> {
     std::fs::read_to_string(dir()?.join("view.txt")).ok().map(|s| s.trim().to_owned())
 }
 
+/// The waveforms' zoom as the DJ left it.
+pub fn save_wave_zoom(zoom: &str) {
+    if let Some(d) = dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("wave-zoom.txt"), zoom);
+    }
+}
+
+pub fn load_wave_zoom() -> Option<String> {
+    std::fs::read_to_string(dir()?.join("wave-zoom.txt")).ok()
+}
+
 /// The size the DJ left the search box at.
 pub fn save_find_size(size: &str) {
     if let Some(d) = dir() {
