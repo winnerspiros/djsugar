@@ -342,10 +342,9 @@ fn pace(i: usize, names: usize) -> std::time::Duration {
     known.max(LATE).min(WAIT)
 }
 
-/// Asks [`PAGES`] by `names` (the likeliest two), [`AT_ONCE`] at a time in their order, until one of a wave has
-/// the words: what each had. In a wave, once one has answered, those trusted more are each waited for as long as
-/// they are known to take, and no longer; the best of the wave answering ends it at once. A site failed
-/// [`FAILS`] times is left out for the session. One log line says how each answered.
+/// Asks [`PAGES`] by `names` (the likeliest two), [`AT_ONCE`] at a time in order, until a wave has the words.
+/// Once one of a wave answers, those trusted more are waited for only as long as they are known to take; a
+/// site failed [`FAILS`] times is left out for the session. One log line says how each answered.
 fn plain_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'static str, Option<String>)> {
     let began = std::time::Instant::now();
     let mut said: Vec<String> = Vec::new();
