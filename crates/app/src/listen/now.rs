@@ -252,6 +252,11 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         }
         if has_words {
             touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::ListenWords);
+        } else if line.is_empty() && live.is_some() && crate::hub::ask_instagram() {
+            // Where no line is sung: a song went without its own source, and Instagram may have had it.
+            let st = Style::new(14.0, Weight::Semibold, pal.lit);
+            p.text_in(x, y + 17.0, w, st, "Instagram may have this song: sign in");
+            touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::InstagramSignIn);
         }
         y += 30.0;
     }
@@ -1634,6 +1639,23 @@ mod tests {
                 };
                 picture(&format!("video-{shape}-{name}"), size, set, video);
             }
+        }
+    }
+
+    /// Pictures of the offer to sign in to Instagram where no line is sung, upright, lying and on a computer.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn pictures_of_the_instagram_offer() {
+        for (shape, size) in [("upright", UPRIGHT), ("lying", LYING), ("computer", (3640.0, 2340.0))] {
+            let set = |s: &mut State| {
+                crate::hub::want_instagram();
+                if s.decks[0].loaded.is_none() {
+                    let entry = crate::library::file("/t/song.mp3".into(), "Wang Tha Edina Ta Panta", "Singer", "");
+                    let words = crate::lyrics::Lyrics::of(Vec::new());
+                    s.decks[0].loaded = Some(crate::state::Loaded::drawn(entry, 170, words));
+                }
+            };
+            picture(&format!("instagram-{shape}"), size, set, |_, _| {});
         }
     }
 }

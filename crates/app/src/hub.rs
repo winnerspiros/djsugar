@@ -418,6 +418,7 @@ impl Clients {
             match self.fetch_from(*sv, found, dir, progress) {
                 Ok(file) if right_file(&file, found, hit) => {
                     let ms = at.elapsed().as_millis();
+                    self.instagram_missed();
                     crate::log::note(&format!(
                         "got \"{words}\" from {} instead as \"{}\" by {}, its file in {ms} ms",
                         sv.name(),
@@ -434,8 +435,19 @@ impl Clients {
                 Err(e) => crate::log::note(&format!("{} {}: {e}", sv.name(), found.id)),
             }
         }
+        self.instagram_missed();
         crate::log::note(&format!("no other source has \"{words}\" for sure: none is played in its place"));
         None
+    }
+
+    /// Marks that a song went without its own source while Instagram, which may have had it, was signed out.
+    fn instagram_missed(&self) {
+        if !self.instagram.signed_in() {
+            let mut ask = INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *ask == Ask::Never {
+                *ask = Ask::Wanted;
+            }
+        }
     }
 
     fn fetch_from(
@@ -1560,7 +1572,11 @@ impl Hub {
             // A song kept on the phone is handed on at once: its picture, kept beside it, is not asked again, and
             // what viewers marked comes for the next time rather than holding up the sound.
             let had = youtube.then(|| kept(&dir, &id)).flatten();
-            let had_art = had.as_ref().is_some_and(|f| f.with_extension("jpg").is_file());
+            // A kept picture too small or a wide frame is looked for again, once: the `.tried` mark says it was.
+            let had_art = had.as_ref().is_some_and(|f| {
+                let (jpg, tried) = (f.with_extension("jpg"), f.with_extension("tried"));
+                tried.is_file() || std::fs::read(jpg).is_ok_and(|b| worth(&b) >= GOOD)
+            });
             let picture = (!had_art).then(|| {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
@@ -1660,8 +1676,12 @@ impl Hub {
                 let keep = move || {
                     if let Some(bytes) = picture.and_then(|p| p.join().ok().flatten()) {
                         let to = path.with_extension("jpg");
-                        if !to.is_file() {
-                            let _ = std::fs::write(to, bytes);
+                        let was = std::fs::read(&to).map_or(0, |b| worth(&b));
+                        if worth(&bytes) > was {
+                            let _ = std::fs::write(to, &bytes);
+                        }
+                        if was > 0 {
+                            let _ = std::fs::write(path.with_extension("tried"), b"");
                         }
                     }
                     // Asked once a track; a failed ask is made again the next time it is got. Not kept for a
@@ -2039,6 +2059,42 @@ fn right_file(file: &std::path::Path, found: &Hit, hit: &Hit) -> bool {
 }
 
 /// Says once a launch that a source wants the owner signed in, as it then answers nothing while asked.
+/// Whether the playing page offers the Instagram sign-in: once a session at most, for a while.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ask {
+    Never,
+    Wanted,
+    Shown(std::time::Instant),
+    Done,
+}
+
+static INSTAGRAM_ASK: std::sync::Mutex<Ask> = std::sync::Mutex::new(Ask::Never);
+
+/// How long the playing page offers the Instagram sign-in once it first shows it.
+const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether the playing page is to offer the Instagram sign-in now; the first time it is asked starts its while.
+pub fn ask_instagram() -> bool {
+    let mut ask = INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match *ask {
+        Ask::Wanted => *ask = Ask::Shown(std::time::Instant::now()),
+        Ask::Shown(at) if at.elapsed() > ASK_FOR => *ask = Ask::Done,
+        _ => {}
+    }
+    matches!(*ask, Ask::Shown(_))
+}
+
+/// Makes the offer wanted, as a song gone without its own source does.
+#[cfg(test)]
+pub fn want_instagram() {
+    *INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Wanted;
+}
+
+/// The offer was taken or is over: it is not made again this session.
+pub fn instagram_asked() {
+    *INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Done;
+}
+
 fn signed_out_note(sv: Service, why: &sugar_net::Error) {
     static SAID: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     let sign_in = matches!(why, sugar_net::Error::Refused(w) if w.to_lowercase().contains("sign in"));

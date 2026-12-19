@@ -310,6 +310,8 @@ pub enum Target {
     HubLoad(usize, usize),
     /// Signs in to the shown service, or gives up waiting for its page.
     HubSignIn,
+    /// The playing page's offer to sign in to Instagram.
+    InstagramSignIn,
     HubSignOut,
     /// One of the account's lists: liked songs, then the playlists.
     HubShow(u8),
@@ -6893,6 +6895,11 @@ impl State {
             }
             Target::HubLoad(hit, deck) => self.hub.fetch(hit, deck),
             Target::HubSignIn => self.hub.sign_in(),
+            Target::InstagramSignIn => {
+                crate::hub::instagram_asked();
+                self.hub.service = crate::hub::Service::Instagram;
+                self.hub.sign_in();
+            }
             Target::HubSignOut => self.hub.sign_out(),
             Target::HubShow(n) => self.hub.show([crate::spotify::LIKED, crate::spotify::LISTS][usize::from(n.min(1))]),
             Target::HubOpen(hit) => self.hub.open(hit),

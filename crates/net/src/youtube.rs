@@ -1680,7 +1680,7 @@ pub fn parse_search(v: &Value, cap: usize) -> Vec<Hit> {
                         && !title.is_empty()
                         && seen.insert(id.to_string())
                     {
-                        out.push(Hit { id: id.to_string(), title, artist, seconds, art: art(id, "mqdefault") });
+                        out.push(Hit { id: id.to_string(), title, artist, seconds, art: named_art(r, id) });
                     }
                     return;
                 }
@@ -2039,10 +2039,35 @@ pub fn piped_formats(v: &Value) -> Vec<Format> {
     rank(f)
 }
 
+/// The widest picture a search answer names for its video, which is there as it is named; `mqdefault` where it
+/// names none. No request is made to learn which sizes a video has.
+fn named_art(r: &Value, id: &str) -> String {
+    let named = r["thumbnail"]["thumbnails"].as_array().into_iter().flatten();
+    let widest = named
+        .filter(|t| t["url"].as_str().is_some_and(|u| u.starts_with("https://")))
+        .max_by_key(|t| t["width"].as_u64().unwrap_or(0));
+    widest.and_then(|t| t["url"].as_str()).map_or_else(|| art(id, "mqdefault"), str::to_owned)
+}
+
 /// A video's picture in one of YouTube's sizes: `mqdefault` is small and there for every video,
 /// `hq720` and `maxresdefault` are large and there for most; none of the three is boxed in black bars.
 pub fn art(id: &str, size: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/{size}.jpg")
+}
+
+#[cfg(test)]
+mod named_art_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_row_takes_the_widest_picture_its_answer_names() {
+        let r = json!({"thumbnail": {"thumbnails": [
+            {"url": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg?a", "width": 480},
+            {"url": "https://i.ytimg.com/vi/abcdefghijk/hq720.jpg?b", "width": 1280},
+            {"url": "//no-scheme/x.jpg", "width": 4000}]}});
+        assert_eq!(super::named_art(&r, "abcdefghijk"), "https://i.ytimg.com/vi/abcdefghijk/hq720.jpg?b");
+        assert_eq!(super::named_art(&json!({}), "abcdefghijk"), super::art("abcdefghijk", "mqdefault"));
+    }
 }
 
 #[cfg(test)]
