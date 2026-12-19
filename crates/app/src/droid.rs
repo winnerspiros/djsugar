@@ -425,12 +425,18 @@ impl Shell {
             Keycode::F10 => Key::F(10),
             Keycode::F11 => Key::F(11),
             Keycode::F12 => Key::F(12),
+            Keycode::MediaPlayPause => Key::PlayPause,
+            Keycode::MediaNext => Key::NextTrack,
+            Keycode::MediaPrevious => Key::PrevTrack,
             _ => {
                 // The layout's character with only Shift and Caps Lock, so Ctrl+O reads as o.
                 let shift = MetaState(meta.0 & 0x0010_00c1);
                 let map = self.app.device_key_character_map(e.device_id());
                 match map.ok().and_then(|m| m.get(code, shift).ok()) {
-                    Some(KeyMapChar::Unicode(c)) => Key::Char(c),
+                    Some(KeyMapChar::Unicode(c)) => {
+                        let ctrl = mods.ctrl && e.action() == KeyAction::Down;
+                        Key::Char(crate::keys::deck_char(c, crate::keys::android(u32::from(code)), ctrl))
+                    }
                     _ => return InputStatus::Unhandled,
                 }
             }

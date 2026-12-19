@@ -17,12 +17,17 @@ pub enum Event {
         button: u8,
         pressed: bool,
     },
-    /// A key; `mods` is the X modifier mask: 1 Shift, 4 Control, 8 Alt.
+    /// A key; `mods` is the X modifier mask: 1 Shift, 4 Control, 8 Alt. `code` is where the key sits, whatever
+    /// the layout; `repeat` marks a press the system made of a key held down.
     Key {
         sym: u32,
+        code: u8,
         pressed: bool,
+        repeat: bool,
         mods: u16,
     },
+    /// The window lost the keyboard; keys held go up unseen.
+    Unfocused,
     Close,
 }
 
@@ -87,6 +92,9 @@ pub mod keysym {
     pub const DELETE: u32 = 0xffff;
     /// F1; F2 to F12 follow it.
     pub const F1: u32 = 0xffbe;
+    pub const AUDIO_PLAY: u32 = 0x1008_ff14;
+    pub const AUDIO_PREV: u32 = 0x1008_ff16;
+    pub const AUDIO_NEXT: u32 = 0x1008_ff17;
 
     pub fn char(sym: u32) -> Option<char> {
         match sym {

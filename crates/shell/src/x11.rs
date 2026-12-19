@@ -19,6 +19,7 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
         | EventMask::STRUCTURE_NOTIFY
         | EventMask::KEY_PRESS
         | EventMask::KEY_RELEASE
+        | EventMask::FOCUS_CHANGE
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE
         | EventMask::POINTER_MOTION;
@@ -79,6 +80,7 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
         } else {
             Some(conn.wait_for_event().map_err(Error::from)?)
         };
+        let mut pending = None;
         while let Some(e) = event {
             let mapped = match e {
                 XEvent::Expose(e) if e.count == 0 => Some(Event::Redraw),
@@ -93,12 +95,27 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
                 XEvent::ButtonPress(e) => Some(Event::Button { button: e.detail, pressed: true }),
                 XEvent::ButtonRelease(e) => Some(Event::Button { button: e.detail, pressed: false }),
                 XEvent::KeyPress(e) => {
-                    let state = u16::from(e.state);
-                    Some(Event::Key { sym: keysym(e.detail, state & 1 != 0), pressed: true, mods: state })
+                    let (state, code) = (u16::from(e.state), e.detail);
+                    let sym = keysym(code, state & 1 != 0);
+                    Some(Event::Key { sym, code, pressed: true, repeat: false, mods: state })
                 }
                 XEvent::KeyRelease(e) => {
-                    Some(Event::Key { sym: keysym(e.detail, false), pressed: false, mods: u16::from(e.state) })
+                    // A key held down comes as a release and a press at the same moment: one held press, not two.
+                    let next = conn.poll_for_event().map_err(Error::from)?;
+                    match next {
+                        Some(XEvent::KeyPress(n)) if n.detail == e.detail && n.time == e.time => {
+                            let (state, code) = (u16::from(n.state), n.detail);
+                            let sym = keysym(code, state & 1 != 0);
+                            Some(Event::Key { sym, code, pressed: true, repeat: true, mods: state })
+                        }
+                        next => {
+                            pending = next;
+                            let (sym, code) = (keysym(e.detail, false), e.detail);
+                            Some(Event::Key { sym, code, pressed: false, repeat: false, mods: u16::from(e.state) })
+                        }
+                    }
                 }
+                XEvent::FocusOut(_) => Some(Event::Unfocused),
                 XEvent::ClientMessage(e) if e.data.as_data32()[0] == delete => Some(Event::Close),
                 _ => None,
             };
@@ -114,7 +131,10 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
             if app.closing() {
                 return Ok(());
             }
-            event = conn.poll_for_event().map_err(Error::from)?;
+            event = match pending.take() {
+                Some(e) => Some(e),
+                None => conn.poll_for_event().map_err(Error::from)?,
+            };
         }
         if let Some((w, h)) = app.wanted_size() {
             conn.configure_window(window, &ConfigureWindowAux::new().width(w).height(h)).map_err(Error::from)?;
