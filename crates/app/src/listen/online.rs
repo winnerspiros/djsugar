@@ -747,6 +747,11 @@ impl Online {
     /// by `ask`, the others as they were first asked for.
     pub fn page_again(&mut self, ask: impl Asker) {
         let Some(page) = self.pages.last_mut() else { return };
+        // A list still coming is not asked a second time: its whole fetch would run twice side by side.
+        if page.loading && page.service.is_some() {
+            crate::log::note(&format!("list {}: still coming, not asked again", page.list));
+            return;
+        }
         page.loading = true;
         let (key, listed, asking) = (page.key(), page.service.is_some(), page.asking.clone());
         let (id, album) = (page.who.id.clone(), page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())));
@@ -1174,6 +1179,39 @@ mod tests {
         let page = online.page().unwrap();
         assert_eq!((page.top.len(), page.loading), (700, false));
         assert_eq!(page.top[699].id, "6-99");
+    }
+
+    #[test]
+    fn a_list_still_coming_is_not_asked_again_by_a_second_look() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let asker = |asked: std::sync::Arc<AtomicUsize>,
+                     wait: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>| {
+            move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                let rows: Vec<Hit> = (0..100).map(|i| Hit { id: format!("{i}"), ..Hit::default() }).collect();
+                sink(rows.clone());
+                wait.lock().ok()?.recv().ok()?;
+                Some(rows)
+            }
+        };
+        let mut online = Online::default();
+        online.open_list("Liked", (Service::YouTube, "liked"), false, asker(asked.clone(), wait.clone()), 0.0);
+        for _ in 0..2000 {
+            online.poll();
+            if online.page().unwrap().top.len() == 100 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        online.page_again(asker(asked.clone(), wait.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        online.poll();
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the list being fetched is not asked again");
+        assert_eq!(online.page().unwrap().top.len(), 100, "a second look does not empty what is shown");
+        go.send(()).unwrap();
     }
 
     #[test]
