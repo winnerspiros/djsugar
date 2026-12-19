@@ -111,6 +111,59 @@ fn save(r: &Renderer<'_>, path: &Path) {
     });
 }
 
+/// The decks and the player at each screen, halved until no wider than 1280 so the pictures stay small.
+fn fit(out: &Path) {
+    let screens = [
+        ("1366x768", 1366, 768, 1.0),
+        ("1920x1080", 1920, 1080, 1.0),
+        ("3840x2160-at-1", 3840, 2160, 1.0),
+        ("3840x2160-at-2", 3840, 2160, 2.0),
+        ("3440x1440", 3440, 1440, 1.0),
+        ("1080x2316-phone", 1080, 2316, 2.625 * 0.45),
+    ];
+    for (name, w, h, scale) in screens {
+        let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+        played(&out.join("data"));
+        let mut ui = Ui::new(read_dir_sample);
+        if scale < 1.0 || w < h {
+            ui.listen_boost = 2.0;
+        }
+        ui.resize(w, h, scale);
+        for (n, view) in [(1, "dj"), (3, "player")] {
+            let tab = if n == 1 { "View(Dj)" } else { "View(Lib)" };
+            if w as f32 / scale >= 1100.0 {
+                ui.key(Key::Char(char::from(b'0' + n)), Mods { ctrl: true, alt: true, shift: false });
+            } else if !ui.tap(tab) {
+                via_decks(&mut ui, &mut r, tab);
+            }
+            for _ in 0..12 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                ui.render(&mut r);
+            }
+            save_small(&r, &out.join(format!("{name}-{view}.png")));
+        }
+    }
+}
+
+fn save_small(r: &Renderer<'_>, path: &Path) {
+    r.read(|p| {
+        let step = (p.width as usize).div_ceil(1280);
+        let (w, h) = (p.width as usize / step, p.height as usize / step);
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            let row = &p.bytes[y * step * p.stride..];
+            for x in 0..w {
+                let px = &row[x * step * 4..];
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            }
+        }
+        let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
+        let mut enc = png::Encoder::new(file, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header().and_then(|mut wr| wr.write_image_data(&rgb)).expect("write png");
+    });
+}
+
 fn pixels(r: &Renderer<'_>) -> Vec<u8> {
     let mut v = Vec::new();
     r.read(|p| v.extend_from_slice(p.bytes));
@@ -221,6 +274,11 @@ fn main() {
     let mut perf = Vec::new();
     // DJSUGAR_SHOTS names the one size to draw, for a quick look at a change.
     let only = std::env::var("DJSUGAR_SHOTS").ok();
+    // DJSUGAR_SHOTS_FIT draws only the decks and the player on screens from a laptop's to 4K and a phone's.
+    if std::env::var_os("DJSUGAR_SHOTS_FIT").is_some() {
+        fit(&out);
+        return;
+    }
     for (name, w, h, scale) in SIZES {
         if only.as_deref().is_some_and(|o| o != name) {
             continue;

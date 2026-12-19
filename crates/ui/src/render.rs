@@ -1048,6 +1048,32 @@ mod tests {
         assert_eq!(changed(&[], &longer), (0, 208));
     }
 
+    /// Two hundred sizes, each drawn with a pane of glass: what the GPU holds after them is what it held after the
+    /// first few, and a size of nothing draws nothing.
+    #[test]
+    fn resizes_leave_the_gpu_as_they_found_it() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(96, 64) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut held = Vec::new();
+        for n in 0..200u32 {
+            let (w, h) = (64 + n % 97, 48 + n * 7 % 61);
+            r.resize(w, h);
+            p.begin(1.0);
+            p.rect(0.0, 0.0, w as f32, h as f32, 0.0, 0xff10_2030);
+            p.glass(4.0, 4.0, 40.0, 30.0, 6.0, 0x40ff_ffff, 0x2000_0000, 1.0);
+            r.render(&mut p, 0);
+            let report = r.device.generate_allocator_report();
+            held.push(report.map_or(0, |a| a.allocations.len()));
+        }
+        assert_eq!(r.work().frames, 200);
+        let most = held[5..].iter().max().copied().unwrap_or(0);
+        eprintln!("GPU allocations after 5 sizes {}, after 200 up to {most}", held[4]);
+        assert!(most <= held[4] + 8, "allocations after 5 sizes {}, after 200 up to {most}", held[4]);
+        r.resize(0, 0);
+        assert_ne!(r.size(), (0, 0), "a size of nothing keeps the last target, drawn on by no one");
+    }
+
     #[test]
     fn rows_are_padded_for_copies() {
         assert_eq!(padded_row(64), 256);
