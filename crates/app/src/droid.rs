@@ -348,7 +348,6 @@ impl Shell {
             crate::android::keyboard_on(&self.app, &now.0, anchor, at, false);
             self.told = now;
         }
-        self.say_fit();
         let Some((_, renderer)) = &mut self.gpu else { return };
         self.ui.render(renderer);
         self.dirty = false;
@@ -599,6 +598,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
+        shell.say_fit();
         // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway. It
         // does not wait for a refresh asked for: asked that late, one comes a refresh later every few pictures.
         let sampled = std::time::Duration::from_millis(crate::state::Pace::SAMPLED);
