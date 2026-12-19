@@ -10732,7 +10732,7 @@ impl Pace {
     /// every frame after it by a rate no screen has.
     #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
     pub fn period_of(step_ns: i64) -> Option<i64> {
-        [165, 144, 120, 96, 90, 72, 60]
+        [165, 144, 120, 100, 96, 90, 72, 60, 50, 48, 30, 25, 24, 10]
             .into_iter()
             .map(|hz| 1_000_000_000 / hz)
             .find(|p| (step_ns - p).abs() * 50 <= *p)
@@ -10794,6 +10794,43 @@ mod tests {
         assert_eq!(Pace::period_of(7_330_000), None);
         assert_eq!(Pace::period_of(8_300_000), Some(8_333_333));
         assert_eq!(Pace::period_of(6_950_000), Some(6_944_444));
+    }
+
+    #[test]
+    fn every_rate_a_phone_screen_offers_is_taken_as_its_period() {
+        // The owner's display offers 120, 96, 60, 48, 30, 24 and 10 Hz; others offer 100, 50 and 25.
+        for hz in [120, 100, 96, 90, 60, 50, 48, 30, 25, 24, 10] {
+            let period = 1_000_000_000 / hz;
+            for step in [period - period / 100, period, period + period / 100] {
+                assert_eq!(Pace::period_of(step), Some(period), "{hz} Hz seen as a step of {step} ns");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_stay_evenly_spaced_at_every_rate_and_through_a_change_of_rate() {
+        use std::time::Duration;
+        // A fling with a finger off: frames for a 16 ms gap at the screen's rate, which drops halfway.
+        for (from, to) in [(120, 60), (120, 96), (96, 48), (60, 30), (120, 24), (48, 120)] {
+            let mut at = 0;
+            let mut drawn = 0;
+            for half in [from, to] {
+                let period = Pace::period_of(1_000_000_000 / half).expect("a screen's rate");
+                let n = Pace::spacing(true, Duration::from_millis(16), period);
+                let mut here = Vec::new();
+                for _ in 0..40 {
+                    at += period;
+                    if Pace::due_refresh(at, drawn, n, period) {
+                        here.push(at - drawn);
+                        drawn = at;
+                    }
+                }
+                // The first frame after the change bridges two rates; every later one is even.
+                let rest = &here[1..];
+                assert!(rest.iter().all(|s| *s == rest[0]), "{from} to {to} Hz at {half}: steps {here:?}");
+                assert!(rest[0] <= 17_000_000 + period, "{half} Hz paced too slow: {here:?}");
+            }
+        }
     }
 
     #[test]

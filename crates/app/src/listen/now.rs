@@ -726,7 +726,9 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     touch(s, r, Target::ListenQueue);
     let rise = r.h * 0.1;
     let drawn = s.listen.springs.px(key(K_ROW, 9000), s.listen.queue_pull, SNAP);
-    let sheet = Rect::new(r.x, r.y + rise + (1.0 - k) * r.h + drawn, r.w, r.h - rise);
+    // On a whole pixel, as the words on it are: between pixels its rows shook against their words as it came.
+    let y = crate::listen::motion::snap(r.y + rise + (1.0 - k) * r.h + drawn, p.scale());
+    let sheet = Rect::new(r.x, y, r.w, r.h - rise);
     s.listen.queue_tall = sheet.h;
     let ground = mix(mix(pal.deep, NIGHT, 0.72), BLACK, 0.1);
     let head = |p: &mut Painter| {
@@ -913,7 +915,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     p.text(chip.x + 32.0, chip.y + 19.5, st, from);
     // Floating at the foot: the order, coming round again, sleep; and the way back.
     let (cap, ch) = (156.0, 52.0);
-    let cy = r.y + r.h - 20.0 - ch + (1.0 - k) * r.h;
+    let cy = crate::listen::motion::snap(r.y + r.h - 20.0 - ch + (1.0 - k) * r.h, p.scale());
     let x0 = sheet.x + (sheet.w - cap - 10.0 - ch) * 0.5;
     p.gradient(sheet.x, cy - 30.0, sheet.w, r.y + r.h - cy + 30.0, 0.0, fade(ground, 0), ground, 0.0, 0);
     glass::pane(p, Rect::new(x0, cy, cap, ch), ch * 0.5, pal.glow, 1.0);
