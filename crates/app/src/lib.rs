@@ -1434,26 +1434,209 @@ fn core_speed(core: usize) -> String {
     )
 }
 
-/// The system's own font for the scripts the app's has none of: Japanese, Chinese, Korean.
-fn spare_font() -> Option<&'static [u8]> {
-    const PLACES: [&str; 10] = [
-        "/system/fonts/NotoSansCJK-Regular.ttc",
-        "/system/fonts/NotoSansCJKjp-Regular.otf",
-        "/system/fonts/DroidSansFallback.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "C:\\Windows\\Fonts\\YuGothR.ttc",
-        "C:\\Windows\\Fonts\\msgothic.ttc",
-    ];
-    let found = PLACES.iter().find_map(|place| Some((place, mapped(place)?)));
-    match &found {
-        Some((place, data)) => log::note(&format!("other scripts are drawn from {place}, {} KB", data.len() / 1024)),
-        None => log::note("no font of the system's for other scripts"),
+/// A script's name, its letters as first and last of each run, and the files that may carry it.
+type Script = (&'static str, &'static [(char, char)], &'static [&'static str]);
+
+/// Scripts the app's font lacks: the letters each covers and the files of the system's that carry it on Android
+/// (the names differ by release), Linux, macOS and Windows. Japanese, Chinese and Korean come last as the widest.
+
+const SCRIPTS: [Script; 9] = [
+    (
+        "Georgian",
+        &[('\u{10a0}', '\u{10ff}'), ('\u{1c90}', '\u{1cbf}'), ('\u{2d00}', '\u{2d2f}')],
+        &[
+            "/system/fonts/NotoSansGeorgian-VF.ttf",
+            "/system/fonts/NotoSansGeorgian-Regular.otf",
+            "/system/fonts/NotoSansGeorgian-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansGeorgian-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansGeorgian-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Georgian MN.ttc",
+            "C:\\Windows\\Fonts\\sylfaen.ttf",
+        ],
+    ),
+    (
+        "Armenian",
+        &[('\u{0530}', '\u{058f}'), ('\u{fb13}', '\u{fb17}')],
+        &[
+            "/system/fonts/NotoSansArmenian-VF.ttf",
+            "/system/fonts/NotoSansArmenian-Regular.otf",
+            "/system/fonts/NotoSansArmenian-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansArmenian-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Mshtakan.ttc",
+            "C:\\Windows\\Fonts\\sylfaen.ttf",
+        ],
+    ),
+    (
+        "Hebrew",
+        &[('\u{0590}', '\u{05ff}'), ('\u{fb1d}', '\u{fb4f}')],
+        &[
+            "/system/fonts/NotoSansHebrew-Regular.ttf",
+            "/system/fonts/NotoSansHebrew-VF.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/System/Library/Fonts/ArialHB.ttc",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ],
+    ),
+    (
+        "Arabic",
+        &[('\u{0600}', '\u{06ff}'), ('\u{0750}', '\u{077f}'), ('\u{fb50}', '\u{fdff}'), ('\u{fe70}', '\u{feff}')],
+        &[
+            "/system/fonts/NotoNaskhArabic-Regular.ttf",
+            "/system/fonts/NotoNaskhArabicUI-Regular.ttf",
+            "/system/fonts/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/System/Library/Fonts/GeezaPro.ttc",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ],
+    ),
+    (
+        "Thai",
+        &[('\u{0e00}', '\u{0e7f}')],
+        &[
+            "/system/fonts/NotoSansThai-Regular.ttf",
+            "/system/fonts/NotoSansThai-VF.ttf",
+            "/system/fonts/NotoSansThaiUI-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
+            "/usr/share/fonts/truetype/tlwg/Garuda.ttf",
+            "/System/Library/Fonts/Supplemental/Thonburi.ttc",
+            "C:\\Windows\\Fonts\\tahoma.ttf",
+        ],
+    ),
+    (
+        "Devanagari",
+        &[('\u{0900}', '\u{097f}'), ('\u{a8e0}', '\u{a8ff}')],
+        &[
+            "/system/fonts/NotoSansDevanagari-VF.ttf",
+            "/system/fonts/NotoSansDevanagari-Regular.otf",
+            "/system/fonts/NotoSansDevanagariUI-VF.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/DevanagariMT.ttc",
+            "C:\\Windows\\Fonts\\Nirmala.ttf",
+        ],
+    ),
+    (
+        "Bengali, Tamil and other Indic",
+        &[('\u{0980}', '\u{0dff}')],
+        &[
+            "/system/fonts/NotoSansBengali-VF.ttf",
+            "/system/fonts/NotoSansTamil-VF.ttf",
+            "C:\\Windows\\Fonts\\Nirmala.ttf",
+        ],
+    ),
+    (
+        "symbols",
+        &[('\u{2190}', '\u{2bff}'), ('\u{1f000}', '\u{1faff}')],
+        &[
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:\\Windows\\Fonts\\seguisym.ttf",
+        ],
+    ),
+    (
+        "Japanese, Chinese and Korean",
+        &[
+            ('\u{1100}', '\u{11ff}'),
+            ('\u{2e80}', '\u{9fff}'),
+            ('\u{ac00}', '\u{d7af}'),
+            ('\u{f900}', '\u{faff}'),
+            ('\u{ff00}', '\u{ffef}'),
+        ],
+        &[
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSansCJKjp-Regular.otf",
+            "/system/fonts/DroidSansFallback.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "C:\\Windows\\Fonts\\YuGothR.ttc",
+            "C:\\Windows\\Fonts\\msgothic.ttc",
+        ],
+    ),
+];
+
+/// The folders the system keeps its fonts in, looked through for a letter the table has no file for.
+const FONT_FOLDERS: [&str; 5] =
+    ["/system/fonts", "/usr/share/fonts", "/System/Library/Fonts", "/Library/Fonts", "C:\\Windows\\Fonts"];
+
+/// A font of the system's that has `c`, for the painter's chain: by the script's own files first, else the first
+/// font in the system's folders whose letters include it. Each script (or, outside the table, each block of 128
+/// letters) is looked for once; what was found or not is kept, and said in the log once.
+fn spare_font(c: char) -> Option<&'static [u8]> {
+    use std::collections::HashMap;
+    type Known = HashMap<u32, Option<&'static [u8]>>;
+    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    let script = SCRIPTS.iter().position(|(_, ranges, _)| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c)));
+    let key = script.map_or(u32::from(c) >> 7, |n| 0x10_0000 + n as u32);
+    let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(&got) = known.get(&key) {
+        return got.filter(|data| sugar_ui::has_letter(data, c));
     }
-    found.map(|(_, data)| data)
+    let began = std::time::Instant::now();
+    let name = script.map_or_else(|| format!("letters near U+{:04X}", u32::from(c)), |n| SCRIPTS[n].0.to_owned());
+    let listed = script.and_then(|n| SCRIPTS[n].2.iter().find_map(|p| Some((p.to_string(), mapped(p)?))));
+    let found = match listed {
+        Some((place, data)) if sugar_ui::has_letter(data, c) => Some((place, data)),
+        other => {
+            other.map(|(_, data)| let_go(data));
+            searched(c)
+        }
+    };
+    match &found {
+        Some((place, data)) => log::note(&format!(
+            "{name} is drawn from {place}, {} KB, found in {} ms",
+            data.len() / 1024,
+            began.elapsed().as_millis()
+        )),
+        None => log::note(&format!(
+            "no font of the system's has {name}, so they show as boxes (looked for {} ms)",
+            began.elapsed().as_millis()
+        )),
+    }
+    let got = found.map(|(_, data)| data);
+    known.insert(key, got);
+    got
+}
+
+/// The first font in the system's folders, two levels deep, whose letters include `c`, each file mapped only to
+/// read its table of letters.
+fn searched(c: char) -> Option<(String, &'static [u8])> {
+    if cfg!(not(unix)) {
+        return None;
+    }
+    let mut dirs: Vec<std::path::PathBuf> = FONT_FOLDERS.iter().map(std::path::PathBuf::from).collect();
+    let mut depth = 0;
+    while !dirs.is_empty() && depth < 3 {
+        let mut next = Vec::new();
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let font = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+                match font.as_deref() {
+                    Some("ttf" | "otf" | "ttc") => {
+                        let place = path.to_string_lossy().into_owned();
+                        match mapped(&place) {
+                            Some(data) if sugar_ui::has_letter(data, c) => return Some((place, data)),
+                            Some(data) => let_go(data),
+                            None => {}
+                        }
+                    }
+                    _ if path.is_dir() => next.push(path),
+                    _ => {}
+                }
+            }
+        }
+        dirs = next;
+        depth += 1;
+    }
+    None
 }
 
 /// The file at `path` mapped into memory for good: read whole, the 31 MB CJK font held the frame that first
@@ -1475,6 +1658,36 @@ fn mapped(path: &str) -> Option<&'static [u8]> {
 #[cfg(not(unix))]
 fn mapped(path: &str) -> Option<&'static [u8]> {
     std::fs::read(path).ok().map(|d| &*d.leak())
+}
+
+/// Gives back a font `mapped` that is not to be used after all, so a search through many keeps none of them.
+#[cfg(unix)]
+fn let_go(data: &'static [u8]) {
+    // SAFETY: `data` is a whole mapping made by `mapped` and handed to no one else; it is not touched again.
+    #[allow(unsafe_code, reason = "a mapping is given back with munmap")]
+    unsafe {
+        libc::munmap(data.as_ptr().cast_mut().cast(), data.len());
+    }
+}
+
+#[cfg(not(unix))]
+fn let_go(data: &'static [u8]) {
+    // Read whole off unix: what was read stays until the app ends, so the folder search is not run there.
+    let _ = data;
+}
+
+#[cfg(test)]
+mod spare_tests {
+    /// Whatever the machine carries, a font handed over has the letter asked for, and asking again gives the same.
+    #[test]
+    fn a_font_found_for_a_letter_has_it() {
+        for c in ['\u{10d0}', '\u{05d0}', '\u{0627}', '\u{0e01}', '\u{3042}', '\u{1f600}', '\u{0915}'] {
+            if let Some(data) = super::spare_font(c) {
+                assert!(sugar_ui::has_letter(data, c), "U+{:04X}", u32::from(c));
+            }
+            assert_eq!(super::spare_font(c).map(<[u8]>::len), super::spare_font(c).map(<[u8]>::len));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -38,15 +38,25 @@ struct Slot {
     top: i16,
 }
 
-/// Finds a font of the system's for the letters the app's own has none of.
-pub type Spare = fn() -> Option<&'static [u8]>;
+/// Finds a font of the system's that has a letter the fonts on hand lack, or None when the system has none.
+pub type Spare = fn(char) -> Option<&'static [u8]>;
+
+/// Whether the font in `data` (the first of a collection) has a glyph for `c`.
+pub fn has_letter(data: &'static [u8], c: char) -> bool {
+    Font::new(data, 0).is_some_and(|f| f.charmap().map_unicode(c).is_some())
+}
+
+/// How many of the system's fonts are held at most: each is mapped, not read, but each costs a parse.
+const SPARES: usize = 6;
 
 pub struct Fonts {
     faces: [ScalerFont; 3],
     scale_unit: f32,
-    /// The system's font for other scripts and its unit, once a letter wanted it; before that, how to find it.
-    spare: Option<(ScalerFont, f32)>,
+    /// The system's fonts for other scripts, each with its unit, taken as letters wanted them, and how to find more.
+    spares: Vec<(ScalerFont, f32)>,
     find_spare: Option<Spare>,
+    /// Letters no font of the system's has, so they are asked for once.
+    missing: std::collections::HashSet<char>,
     cache: HashMap<u64, Option<Slot>, BuildHasherDefault<IdHasher>>,
     /// Each letter's glyph, whether the spare font's, and its advance, by weight: looked up in the font once.
     found: std::cell::RefCell<HashMap<u64, Found, BuildHasherDefault<IdHasher>>>,
@@ -105,8 +115,9 @@ impl PathSink for Outline<'_> {
     }
 }
 
-/// A letter's glyph, whether it is the spare font's, and how far it moves the pen at one unit of size.
-type Found = Option<(GlyphId, bool, f32)>;
+/// A letter's glyph, which font has it (0 the app's own, then each spare from 1), and how far it moves the pen at
+/// one unit of size.
+type Found = Option<(GlyphId, u8, f32)>;
 
 pub(crate) struct Run {
     pub uv: [u16; 4],
@@ -123,8 +134,9 @@ impl Fonts {
         Self {
             faces,
             scale_unit,
-            spare: None,
+            spares: Vec::new(),
             find_spare: None,
+            missing: Default::default(),
             cache: HashMap::default(),
             found: std::cell::RefCell::default(),
             raster: Raster::new(),
@@ -134,7 +146,7 @@ impl Fonts {
         }
     }
 
-    /// Letters the font has none of are drawn from the one `find` gives, looked for when the first is met.
+    /// Letters the font has none of are drawn from fonts `find` gives, each looked for when its first letter is met.
     #[must_use]
     pub fn with_spare(mut self, find: Spare) -> Self {
         self.find_spare = Some(find);
@@ -142,7 +154,7 @@ impl Fonts {
     }
 
     /// The glyph for `c`, whether it is the spare font's, and how far it moves the pen at one unit of size.
-    fn find(&self, c: char, weight: Weight) -> Option<(GlyphId, bool, f32)> {
+    fn find(&self, c: char, weight: Weight) -> Found {
         let key = u64::from(u32::from(c)) | (weight as u64) << 32;
         if let Some(&known) = self.found.borrow().get(&key) {
             return known;
@@ -152,32 +164,57 @@ impl Fonts {
         looked
     }
 
-    fn look_up(&self, c: char, weight: Weight) -> Option<(GlyphId, bool, f32)> {
+    fn look_up(&self, c: char, weight: Weight) -> Found {
         let f = &self.faces[weight as usize];
         if let Some(g) = f.font().charmap().map_unicode(c) {
-            return Some((g, false, f.linear_glyph_metrics().h_advance(g) * self.scale_unit));
+            return Some((g, 0, f.linear_glyph_metrics().h_advance(g) * self.scale_unit));
         }
-        let (f, unit) = self.spare.as_ref()?;
-        let g = f.font().charmap().map_unicode(c)?;
-        Some((g, true, f.linear_glyph_metrics().h_advance(g) * unit))
+        for (n, (f, unit)) in self.spares.iter().enumerate() {
+            if let Some(g) = f.font().charmap().map_unicode(c) {
+                return Some((g, n as u8 + 1, f.linear_glyph_metrics().h_advance(g) * unit));
+            }
+        }
+        // A letter nothing has is the font's own missing-letter box, so a line of them is never blank.
+        let unseen = c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+        (!unseen).then(|| (GlyphId::NOTDEF, 0, f.linear_glyph_metrics().h_advance(GlyphId::NOTDEF) * self.scale_unit))
     }
 
-    /// Has the spare font on hand if `text` holds a letter the app's own lacks.
+    /// Has a font on hand for each letter of `text` the fonts held lack, asking the system once per letter.
     fn spare_for(&mut self, text: &str) {
-        if self.find_spare.is_none() || text.is_ascii() {
+        let Some(find) = self.find_spare else { return };
+        if text.is_ascii() {
             return;
         }
-        let map = self.faces[0].font().charmap();
-        if text.chars().all(|c| c.is_whitespace() || map.map_unicode(c).is_some()) {
-            return;
+        let mut took = false;
+        for c in text.chars() {
+            if c.is_whitespace() || self.missing.contains(&c) || self.has(c) {
+                continue;
+            }
+            let font = find(c).and_then(|data| Font::new(data, 0)).filter(|f| f.charmap().map_unicode(c).is_some());
+            match font {
+                Some(font) if self.spares.len() < SPARES => {
+                    let unit = f32::from(font.units_per_em()).recip();
+                    self.spares.push((ScalerFont::unhinted(font.instance_builder().build(), None), unit));
+                    took = true;
+                }
+                _ => {
+                    self.missing.insert(c);
+                }
+            }
         }
-        let found = self.find_spare.take().and_then(|find| find()).and_then(|data| Font::new(data, 0));
-        self.spare = found.map(|font| {
-            let unit = f32::from(font.units_per_em()).recip();
-            (ScalerFont::unhinted(font.instance_builder().build(), None), unit)
-        });
-        // A letter that was missing may be in the spare font.
-        self.found.get_mut().clear();
+        if took {
+            // Letters that were boxes may be in the font taken.
+            self.found.get_mut().clear();
+        }
+    }
+
+    /// Whether a font held has `c`.
+    fn has(&self, c: char) -> bool {
+        let held = |f: &ScalerFont| f.font().charmap().map_unicode(c).is_some();
+        held(&self.faces[0]) || self.spares.iter().any(|(f, _)| held(f))
     }
 
     pub fn width(&self, text: &str, px: f32, weight: Weight) -> f32 {
@@ -235,7 +272,10 @@ impl Fonts {
         if pen + adv - x > limit {
             return None;
         }
-        let s = if spare { px * self.spare.as_ref().map_or(self.scale_unit, |(_, unit)| *unit) } else { s };
+        let s = match spare {
+            0 => s,
+            n => px * self.spares.get(usize::from(n) - 1).map_or(self.scale_unit, |(_, unit)| *unit),
+        };
         let key =
             u64::from(g.to_u32()) | ((px * 4.0).round() as u64) << 16 | (weight as u64) << 40 | u64::from(spare) << 44;
         let slot = match self.cache.get(&key) {
@@ -258,10 +298,10 @@ impl Fonts {
         (usize::from(sy) + usize::from(sh) + 1).min(ATLAS)
     }
 
-    fn rasterize(&mut self, weight: Weight, spare: bool, g: GlyphId, s: f32) -> Option<Slot> {
-        let f = match &self.spare {
-            Some((f, _)) if spare => f,
-            _ => &self.faces[weight as usize],
+    fn rasterize(&mut self, weight: Weight, spare: u8, g: GlyphId, s: f32) -> Option<Slot> {
+        let f = match usize::from(spare).checked_sub(1).and_then(|n| self.spares.get(n)) {
+            Some((f, _)) => f,
+            None => &self.faces[weight as usize],
         };
         let e = f.linear_glyph_metrics().extents(g)?;
         if e.width <= 0.0 || e.height <= 0.0 {
@@ -401,24 +441,44 @@ mod tests {
 
     #[test]
     fn letters_the_font_lacks_come_from_the_spare() {
-        fn spare() -> Option<&'static [u8]> {
+        fn spare(_: char) -> Option<&'static [u8]> {
             let all = [
                 "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
                 "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
             ];
             all.iter().find_map(|p| std::fs::read(p).ok()).map(|data| &*data.leak())
         }
-        if spare().is_none() {
+        if spare('a').is_none() {
             return;
         }
-        let mut plain = Fonts::new(FONT);
         let mut runs = 0;
-        plain.layout("\u{3042}\u{6f22}", 0.0, 20.0, 16.0, Weight::Regular, 500.0, |_| runs += 1);
-        assert_eq!((runs, plain.width("\u{3042}", 16.0, Weight::Regular)), (0, 0.0));
         let mut f = Fonts::new(FONT).with_spare(spare);
         let wide = f.layout("a\u{3042}\u{6f22}", 0.0, 20.0, 16.0, Weight::Semibold, 500.0, |_| runs += 1);
         assert_eq!(runs, 3);
         assert!(wide > 30.0 && f.width("\u{3042}", 16.0, Weight::Regular) > 10.0, "{wide}");
+    }
+
+    #[test]
+    fn each_script_is_drawn_from_a_font_that_has_it_and_a_letter_none_has_is_a_box() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        // The app's own font stands in for a system font that has Georgian: what matters is which letters ask.
+        fn finder(c: char) -> Option<&'static [u8]> {
+            ASKED.fetch_add(1, Relaxed);
+            ('\u{10d0}'..='\u{10ff}').contains(&c).then_some(FONT)
+        }
+        let mut f = Fonts::new(FONT).with_spare(finder);
+        let mut runs = 0;
+        // Inter lacks Georgian, so with the made-up finder each letter is still boxed (the stand-in lacks it too),
+        // but each is asked for only once, however often the line is drawn.
+        for _ in 0..3 {
+            f.layout("ჩემთან", 0.0, 20.0, 16.0, Weight::Regular, f32::INFINITY, |_| runs += 1);
+        }
+        assert_eq!(ASKED.load(Relaxed), 6);
+        assert_eq!(runs, 18, "a letter no font has draws as a box, never as nothing");
+        assert!(f.width("ჩემთან", 16.0, Weight::Regular) > 30.0);
+        // Joiners and marks of no width stay unseen.
+        assert_eq!(f.width("\u{200d}\u{fe0f}", 16.0, Weight::Regular), 0.0);
     }
 
     #[test]
