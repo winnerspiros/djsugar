@@ -631,6 +631,7 @@ impl Covers {
 /// The player in `r`, under the app's own bar.
 pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     s.listen.springs.begin();
+    s.listen.arrivals.begin(s.listen.springs.frame());
     s.listen.covers.take_in();
     s.listen.bounds = r;
     let dt = s.listen.springs.dt;
