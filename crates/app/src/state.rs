@@ -7615,9 +7615,14 @@ fn from_front(
         Ok(dec) => dec,
         Err(why) => return Err(Box::new((entry, why))),
     };
-    // A file that does not say its length (opus in webm) takes the one the library measured.
-    if let Some(m) = crate::library::meta_cache::get(path) {
-        decoder.assume_seconds(f64::from(m.secs));
+    // A file that does not say its length (opus in webm) takes the one the library measured, the engine's last
+    // analysis found or the song's service told.
+    if !decoder.length_known() {
+        let measured = crate::library::meta_cache::get(path).map(|m| f64::from(m.secs)).filter(|&s| s > 0.0);
+        let analysed = || djsugar_engine::cache::head(path).map(|h| h.1).filter(|&s| s > 0.0);
+        if let Some(secs) = measured.or_else(analysed).or_else(|| crate::hub::expected(path).map(|e| e.0)) {
+            decoder.assume_seconds(secs);
+        }
     }
     if !decoder.length_known() {
         return Err(Box::new((entry, "its length is not known".into())));
