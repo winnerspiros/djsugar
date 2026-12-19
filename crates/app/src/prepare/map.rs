@@ -289,6 +289,12 @@ fn end_line(made: u32, ms: u128, kept: u32, refused: u32) -> String {
     format!("{made} songs mapped in {} s, {kept} skipped, {refused} refused", ms.div_ceil(1000))
 }
 
+/// Whether the pass has this song waiting first.
+#[cfg(test)]
+pub fn is_first(path: &Path) -> bool {
+    lock(&pass().queue).front().is_some_and(|x| x == path)
+}
+
 /// Puts a made map in, as the pass does.
 #[cfg(test)]
 pub fn put(path: &Path, map: SongMap) {
@@ -329,6 +335,16 @@ mod tests {
     #[test]
     fn the_end_line_counts_songs_seconds_skips_and_refusals() {
         assert_eq!(super::end_line(3, 4500, 700, 2), "3 songs mapped in 5 s, 700 skipped, 2 refused");
+    }
+
+    #[test]
+    fn a_song_put_on_a_deck_is_mapped_first() {
+        let path = std::path::PathBuf::from("/nowhere/map2-first.mp3");
+        let mut s = crate::state::State::new(None, |_| None, None, 48_000);
+        s.entries.push(crate::library::file(path.clone(), "first", "a", "m"));
+        s.meta = vec![None; s.entries.len()];
+        s.load_deck(1, s.entries.len() - 1);
+        assert!(super::is_first(&path), "the deck's song goes to the front of the maps");
     }
 
     #[test]

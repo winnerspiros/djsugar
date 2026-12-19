@@ -4785,6 +4785,8 @@ impl State {
         // Marked here, in the order asked, so a load that ends late can't take the deck's turn from a newer one.
         if let Source::File(p) = &self.entries[index].source {
             crate::lyrics::want(deck, p);
+            // The song playing and the one readied next are mapped before the rest of the library.
+            crate::prepare::map::first(p);
         }
         self.load(Job::Deck(deck, self.decks[deck].load_number), index);
     }
