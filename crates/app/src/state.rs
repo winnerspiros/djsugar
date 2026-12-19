@@ -9105,6 +9105,8 @@ impl State {
             let order = if shuffle.is_some() { "shuffled" } else { "in order" };
             crate::log::note(&format!("the player plays the list from row {n} of {rows}, {order}"));
         }
+        // A tap is the user's call, not the line's: the wait after failed loads starts over.
+        (self.listen.failed_in_row, self.listen.retry_at) = (0, None);
         // A song picked by itself starts a station of its own.
         self.listen.station.clear();
         self.listen.station_from = None;
@@ -13597,7 +13599,10 @@ mod tests {
     #[test]
     fn a_tap_on_a_row_of_a_long_list_copies_none_of_its_rows() {
         let mut s = opened_list(5000);
+        s.listen.failed_in_row = 6;
+        s.listen.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(64));
         let made = crate::bench::allocs(|| s.listen_online(crate::listen::browse::PAGE, 0));
         assert!(made < 100, "a tap made {made} allocations");
+        assert_eq!((s.listen.failed_in_row, s.listen.retry_at), (0, None), "the tap starts the wait over");
     }
 }
