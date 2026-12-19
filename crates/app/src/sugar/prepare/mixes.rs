@@ -1850,7 +1850,8 @@ impl Prepare {
         p.layer();
         hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::Sheet)));
         let w = (r.w - 16.0).min(600.0);
-        let hh = (r.h - 16.0).min(640.0);
+        // A narrow window stacks the choices high: there the sheet takes all the height there is.
+        let hh = (r.h - 16.0).min(if w < 420.0 { 1000.0 } else { 640.0 });
         let b = Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - hh) * 0.5, w, hh);
         p.glass(b.x, b.y, b.w, b.h, 14.0, theme::PANEL, theme::BORDER, 1.0);
         let h = if w < 420.0 { GOOD - 4.0 } else { TOUCH + 4.0 };
