@@ -499,6 +499,11 @@ impl Pace {
     }
 }
 
+/// Whether the player page's own mix from one song into the next is under way right now.
+pub fn mix_under_way() -> bool {
+    mixing(PLAYER.load(Ordering::Relaxed), PLAYING_DECKS.load(Ordering::Relaxed))
+}
+
 /// Whether the decks playing, one bit each, make a mix the player page blends: two or more sound at once. The DJ
 /// view keeps two decks going for as long as he likes and wants a deck's beats while he mixes it in.
 fn mixing(player: bool, decks: u8) -> bool {

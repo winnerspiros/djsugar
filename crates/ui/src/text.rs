@@ -67,6 +67,8 @@ pub struct Fonts {
     pub(crate) pixels: Vec<u8>,
     shelf: (u16, u16, u16),
     pub(crate) dirty: Option<(usize, usize)>,
+    /// Set when the atlas filled and was emptied since the frame began: letters placed before then are gone.
+    pub(crate) wiped: bool,
 }
 
 impl std::fmt::Debug for Fonts {
@@ -147,6 +149,7 @@ impl Fonts {
             pixels: vec![0; ATLAS * ATLAS],
             shelf: (1, 1, 0),
             dirty: None,
+            wiped: false,
         };
         for (w, weight) in [Weight::Regular, Weight::Semibold, Weight::Bold].into_iter().enumerate() {
             for c in 0..128u8 {
@@ -347,6 +350,7 @@ impl Fonts {
             self.pixels.fill(0);
             (sx, sy, sh) = (1, 1, 0);
             self.dirty = Some((0, ATLAS));
+            self.wiped = true;
         }
         self.raster.reset(w, h);
         let outline = f.outline(g)?;

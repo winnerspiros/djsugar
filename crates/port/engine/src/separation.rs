@@ -149,9 +149,19 @@ pub fn set_npu(dir: PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
     let _ = NPU.set(dir);
-    // Loading it onto the NPU takes a while the first time; done now, the first track's stems start at once.
-    crate::note("stems: HTDemucs's parts are here");
-    std::thread::spawn(demucs);
+    // Loaded when a stems job first asks, not now: held from launch it kept 145 MB for a session that may make no
+    // stems at all.
+    crate::note("stems: HTDemucs's parts are here, loaded when stems are first wanted");
+}
+
+/// How long loaded HTDemucs waits for the next stems job before letting its memory go.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const DEMUCS_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether HTDemucs, last used `idle` ago and held elsewhere by `users` jobs, should let its memory go now.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn let_demucs_go(idle: std::time::Duration, users: usize) -> bool {
+    users == 0 && idle >= DEMUCS_KEPT
 }
 
 /// The HTDemucs on this phone's NPU, once its parts are on hand and it loaded; None elsewhere, or where the NPU
@@ -166,12 +176,17 @@ fn demucs() -> Option<Arc<Demucs>> {
         Refused,
     }
     static NET: Mutex<Option<State>> = Mutex::new(None);
+    static USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let lock = || NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let used = || *USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
     {
         let mut net = lock();
         match &*net {
             Some(State::Ready(n)) if n.failed.load(Relaxed) => *net = Some(State::Refused),
-            Some(State::Ready(n)) => return Some(n.clone()),
+            Some(State::Ready(n)) => {
+                used();
+                return Some(n.clone());
+            }
             Some(_) => return None,
             None => {}
         }
@@ -197,6 +212,24 @@ fn demucs() -> Option<Arc<Demucs>> {
     };
     let ready = if let State::Ready(n) = &state { Some(n.clone()) } else { None };
     *lock() = Some(state);
+    if ready.is_some() {
+        used();
+        // Looks every few seconds while loaded, and is gone with the model: nothing wakes once it is let go.
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let idle = USED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .map_or(std::time::Duration::ZERO, |t| t.elapsed());
+            let mut net = lock();
+            let Some(State::Ready(n)) = &*net else { return };
+            if let_demucs_go(idle, Arc::strong_count(n) - 1) {
+                *net = None;
+                crate::note(&format!("stems: HTDemucs let go after {} s with no stems job", idle.as_secs()));
+                return;
+            }
+        });
+    }
     ready
 }
 
@@ -776,6 +809,14 @@ mod tests {
 
 #[cfg(test)]
 mod demucs_at_tests {
+    #[test]
+    fn htdemucs_lets_its_memory_go_some_seconds_after_the_last_stems_job() {
+        let s = std::time::Duration::from_secs;
+        assert!(!super::let_demucs_go(s(5), 0), "kept for the next track's stems");
+        assert!(!super::let_demucs_go(s(60), 1), "never while a job holds it");
+        assert!(super::let_demucs_go(s(30), 0));
+    }
+
     use super::*;
 
     /// All of the mix to the vocals, by the waveform branch alone.

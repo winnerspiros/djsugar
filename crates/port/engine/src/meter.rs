@@ -94,9 +94,22 @@ fn run(registry: Weak<ControlRegistry>, rate: f64, mut feed: Feed, r: Readings) 
             r.integrated.set(meter.integrated().unwrap_or(NO_READING));
             r.range.set(meter.range().unwrap_or(NO_READING));
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(meter_after(samples.iter().any(|&x| x != 0.0)));
     }
 }
+
+/// How long the meter sleeps after a drain that `heard` sound or not: in silence nothing on screen changes, and
+/// the ring holds eight seconds, so a slower look loses nothing.
+fn meter_after(heard: bool) -> Duration {
+    if heard {
+        POLL
+    } else {
+        QUIET_POLL
+    }
+}
+
+/// How often the meter empties the buffer while it gets only silence.
+const QUIET_POLL: Duration = Duration::from_millis(250);
 
 /// Recording or on air.
 fn is_live(reg: &ControlRegistry) -> bool {
@@ -107,6 +120,13 @@ fn is_live(reg: &ControlRegistry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_meter_wakes_four_times_a_second_not_thirty_three() {
+        let per_second = |heard| 1000 / meter_after(heard).as_millis();
+        assert_eq!(per_second(true), 33, "with sound: as before");
+        assert_eq!(per_second(false), 4, "in silence: was 33");
+    }
     use crate::recorder;
 
     fn wait_for(what: impl Fn() -> bool) -> bool {
