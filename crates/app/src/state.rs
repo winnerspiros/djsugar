@@ -2629,6 +2629,16 @@ impl State {
         let n = self.entries.len();
         let i = suits.or_else(|| (0..n).map(|k| (from + k) % n).find(|&i| Some(i) != at && fresh(self, i)))?;
         let e = &self.entries[i];
+        let pair = at.and_then(|a| Some((crate::prepare::traits_of(self.entries[a].path()?, "")?, e.path()?)));
+        if let Some(((from, _), (to, _))) = pair.and_then(|(f, p)| Some((f, crate::prepare::traits_of(p, "")?))) {
+            let c = crate::prepare::chem::chem(&from, &to, None, None, None, crate::prepare::Curve::Hold);
+            crate::log::note(&format!(
+                "automix picks \"{}\", chemistry {:.2}: {}",
+                e.title,
+                c.score,
+                c.reasons.join("; ")
+            ));
+        }
         self.mix_picked.push(entry_key(e));
         // Half the collection, and no more than the player remembers, is how long a track stays away.
         let keep = (n / 2).clamp(1, 120);
