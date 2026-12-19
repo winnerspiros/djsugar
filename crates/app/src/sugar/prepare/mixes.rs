@@ -1829,7 +1829,9 @@ impl Prepare {
         let bottom = r.y + r.h;
         // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
         let fit = (((bottom - y + 4.0) / (lh + 4.0)).floor() as usize).max(1);
-        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(m.lanes.len().saturating_sub(fit));
+        // The master row scrolls with the lanes as their last row, so the order on screen is always true.
+        let rows_n = m.lanes.len() + usize::from(!m.master.is_empty());
+        let mut first = ((x.lane_scroll / (lh + 4.0)) as usize).min(rows_n.saturating_sub(fit));
         // A clip newly chosen in a lane out of sight brings its lane into sight.
         if let Some(a) = x.chosen.filter(|a| x.shown != Some(*a))
             && (a.lane < first || a.lane >= first + fit)
@@ -1997,7 +1999,8 @@ impl Prepare {
             }
             y += lh + 4.0;
         }
-        if !m.master.is_empty() && y + 40.0 <= bottom {
+        let master_shown = !m.master.is_empty() && lanes_at.len() == m.lanes.len() && y + 40.0 <= bottom;
+        if master_shown {
             p.text_in(r.x + 10.0, y + 24.0, head_w - 14.0, LABEL, "MASTER");
             p.rect(area.x, y, area.w, 40.0, 4.0, theme::WELL);
             for e in &m.master {
@@ -2009,9 +2012,12 @@ impl Prepare {
             }
             y += 44.0;
         }
+        // Lanes past the foot are said there, as a finger dragged up brings them; the mix's own warnings stop above.
+        let below = m.lanes.len().saturating_sub(lanes_at.len()) + usize::from(!m.master.is_empty() && !master_shown);
+        let foot = if below > 0 { bottom - 24.0 } else { bottom };
         let mixwide: Vec<&Flag> = flags.iter().filter(|f| f.clip.is_none()).collect();
         for fl in mixwide {
-            if y + 18.0 > bottom {
+            if y + 18.0 > foot {
                 break;
             }
             p.text_in(
@@ -2023,8 +2029,6 @@ impl Prepare {
             );
             y += 18.0;
         }
-        // Lanes past the foot are said there, as a finger dragged up brings them.
-        let below = m.lanes.len().saturating_sub(lanes_at.len());
         if below > 0 {
             let words = if below == 1 { "1 more lane below".to_string() } else { format!("{below} more lanes below") };
             let w = 150.0_f32.min(area.w - 8.0);

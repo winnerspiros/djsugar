@@ -244,6 +244,23 @@ fn fold(s: &str) -> String {
     crate::library::fold(s)
 }
 
+/// The keys of a set that fit in `room`: whole keys only, the rest told as a count.
+fn fitted_keys(p: &Painter, keys: &[String], room: f32) -> String {
+    let all = keys.join(" ");
+    if p.text_width(SOFT, &all) <= room {
+        return all;
+    }
+    let mut shown = keys.len();
+    while shown > 0 {
+        shown -= 1;
+        let line = format!("{} +{}", keys[..shown].join(" "), keys.len() - shown);
+        if p.text_width(SOFT, line.trim_start()) <= room {
+            return line.trim_start().to_string();
+        }
+    }
+    String::new()
+}
+
 fn key_words(k: Option<MusicKey>) -> String {
     k.map_or_else(|| "key unknown".into(), |k| format!("{} ({})", k.name(), k.wheel()))
 }
@@ -1266,7 +1283,6 @@ impl Prepare {
             let v = f32::from(self.worked.sung.get(i).copied().unwrap_or(0)) / 100.0;
             p.rect(x - 2.0, g.y + g.h - v * g.h * 0.35, 4.0, v * g.h * 0.35, 1.0, fade(rgb(0xffffff), 0x70));
         }
-        let keys = t.keys.join(" ");
         let names = ["WARM UP", "PEAK", "COOL DOWN", "JOURNEY"];
         let on = |n: usize| match st.shape {
             Shape::WarmUp => n == 0,
@@ -1279,7 +1295,7 @@ impl Prepare {
         let items: Vec<(&str, bool, Prep)> =
             names.iter().enumerate().map(|(n, l)| (*l, on(n), Prep::Shape(n as u8))).collect();
         let end = chips(p, s, r.x + 12.0, y, 24.0, &items);
-        p.text_in(end + 6.0, y + 16.0, r.x + r.w - end - 18.0, SOFT, &keys);
+        p.text_in(end + 6.0, y + 16.0, r.x + r.w - end - 18.0, SOFT, &fitted_keys(p, &t.keys, r.x + r.w - end - 18.0));
     }
 
     fn inspector(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1459,16 +1475,17 @@ impl Prepare {
     fn suggestions(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let g = self.gap.unwrap_or(0);
         p.text(r.x, r.y + 16.0, HEAD, &format!("For place {}", g + 1));
-        p.text_in(
-            r.x,
-            r.y + 34.0,
-            r.w - 70.0,
-            SOFT,
-            "Ranked by chemistry with the songs either side. Search above for any other.",
-        );
+        // The line is cut into its two sentences when it does not fit beside the close button.
+        let says = ["Ranked by chemistry with the songs either side.", "Search above for any other."];
+        let one = says.join(" ");
+        let lines: Vec<&str> = if p.text_width(SOFT, &one) <= r.w - 70.0 { vec![&one] } else { says.to_vec() };
+        for (k, l) in lines.iter().enumerate() {
+            p.text_in(r.x, r.y + 34.0 + 16.0 * k as f32, r.w - 70.0, SOFT, l);
+        }
+        let down = 16.0 * (lines.len() - 1) as f32;
         let bh = if r.w < WIDE { 44.0 } else { 30.0 };
-        chips(p, s, r.x, r.y + 44.0, bh, &[("BRIDGE HERE", false, Prep::Bridge)]);
-        let top = r.y + 52.0 + bh;
+        chips(p, s, r.x, r.y + 44.0 + down, bh, &[("BRIDGE HERE", false, Prep::Bridge)]);
+        let top = r.y + 52.0 + bh + down;
         let rh = if r.w < 600.0 { 60.0 } else { 52.0 };
         if self.offers.is_empty() {
             return empty(p, Rect::new(r.x, top, r.w, 120.0), "Nothing to offer yet", "Suggestions need mapped songs.");
