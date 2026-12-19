@@ -267,7 +267,7 @@ impl Clients {
                 self.amazon.search(q).map(|hits| Page { hits, more: None })
             }
             Service::Audiomack => self.audiomack.search(q, more).map(|(hits, more)| Page { hits, more }),
-            Service::Panik => self.panik.search(q, more).map(|(hits, more)| Page { hits, more }),
+            Service::Panik => panik_search(&self.panik, q, more),
             // Unsigned, VK shows what it shows anyone of what was asked for, then the catalogue's.
             Service::Vk => {
                 let mut page = catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more })?;
@@ -1937,6 +1937,35 @@ const GOOD: u32 = 600;
 /// the slower ones are waited for.
 const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
 const ELSEWHERE_MORE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// The label's songs named like `q`. The site finds words in a song's title only, so "artist title" finds
+/// nothing: then the words after the first one or two are asked, and only songs whose artist and title hold
+/// every word asked are kept.
+fn panik_search(p: &sugar_net::panik::Panik, q: &str, more: Option<&str>) -> Result<Page> {
+    let (hits, next) = p.search(q, more)?;
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if !hits.is_empty() || more.is_some() || words.len() < 2 {
+        return Ok(Page { hits, more: next });
+    }
+    for skip in 1..words.len().min(3) {
+        let (found, _) = p.search(&words[skip..].join(" "), None)?;
+        let kept = panik_named(q, found);
+        if !kept.is_empty() {
+            return Ok(Page { hits: kept, more: None });
+        }
+    }
+    Ok(Page { hits: Vec::new(), more: None })
+}
+
+/// The songs among `hits` whose artist and title together hold every word of `q`, spelled as the library folds.
+fn panik_named(q: &str, hits: Vec<Hit>) -> Vec<Hit> {
+    let words: Vec<String> = q.split_whitespace().map(crate::library::fold).collect();
+    let named = |h: &Hit| {
+        let name = crate::library::fold(&format!("{} {}", h.artist, h.title));
+        words.iter().all(|w| name.contains(w.as_str()))
+    };
+    hits.into_iter().filter(named).collect()
+}
+
 /// Right finds downloaded at most before the track is given up on.
 const ELSEWHERE_TRIES: usize = 4;
 /// The sources that keep their own sound, nearest first: a tie in how sure a find is goes to the nearer.
@@ -2238,5 +2267,33 @@ mod tests {
         assert!(super::worth(&png(500, 500)) > super::worth(&jpeg(1280, 720)), "a cover beats a 16:9 frame");
         assert!(super::worth(&jpeg(1000, 1000)) > super::worth(&png(600, 600)), "the larger square wins");
         assert!(super::worth(&jpeg(320, 180)) < super::worth(&png(300, 300)));
+    }
+}
+
+#[cfg(test)]
+mod panik_tests {
+    use super::*;
+
+    #[test]
+    fn an_artist_and_title_search_keeps_the_label_songs_that_hold_every_word() {
+        // What the site gave for "Mi Milas", cut to three songs.
+        let hit = |t: &str, a: &str| Hit { title: t.into(), artist: a.into(), ..Default::default() };
+        let found = vec![hit("Mi Milas", "Anastasia"), hit("Mi Milas", "Other Singer"), hit("To Dikio", "Anastasia")];
+        let kept = panik_named("Anastasia Mi Milas", found);
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].artist.as_str(), kept[0].title.as_str()), ("Anastasia", "Mi Milas"));
+    }
+
+    #[test]
+    #[ignore = "asks the label's site"]
+    fn the_label_answers_its_artists_in_either_spelling_and_nothing_for_others() {
+        let p = sugar_net::panik::Panik;
+        for q in ["Josephine", "Anastasia Mi Milas", "Konstantinos Argiros", "Κωνσταντίνος Αργυρός", "Aphex Twin"]
+        {
+            let at = std::time::Instant::now();
+            let page = panik_search(&p, q, None).unwrap();
+            let first = page.hits.first().map(|h| format!("{} - {}", h.artist, h.title)).unwrap_or_default();
+            eprintln!("{q}: {} songs in {} ms, first {first}", page.hits.len(), at.elapsed().as_millis());
+        }
     }
 }
