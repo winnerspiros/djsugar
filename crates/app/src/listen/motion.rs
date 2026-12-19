@@ -101,6 +101,11 @@ impl Springs {
         k.spring.at
     }
 
+    /// The frame being drawn, counted from the first.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
     /// Puts the spring `key` at `at` from here, to go on from there to wherever it is next asked to go.
     pub fn set(&mut self, key: u64, at: f32) {
         let frame = self.frame;
@@ -125,16 +130,76 @@ impl Springs {
     }
 }
 
-/// How far a row moves out of line at the edges of a list as it comes into sight.
+/// How far a row moves out of line as it first comes into sight, and how long it takes to come back in.
 const ARRIVE: f32 = 26.0;
+const ARRIVING: f32 = 0.45;
 
-/// How far right a row of a list stands as it comes into sight at either edge of `seen`, the part of the list in
-/// sight: all the way just outside, none once it is a row and a half in. Only where it lies counts, so a row moves
-/// only while its list does, and nothing is kept for it.
-pub fn arriving(y: f32, h: f32, (top, bottom): (f32, f32)) -> f32 {
-    let inside = (y + h - top).min(bottom - y);
-    let k = (inside / (h * 1.5)).clamp(0.0, 1.0);
-    (1.0 - k) * (1.0 - k) * ARRIVE
+/// One list's rows already seen and those now sliding in.
+#[derive(Debug)]
+struct Arrival {
+    list: u32,
+    /// What the list holds, so rows of new content slide in afresh.
+    what: u64,
+    /// The rows already come into sight, first to last: rows come into sight in order.
+    seen: Option<(usize, usize)>,
+    /// Rows sliding in, with how far in they are, 0 to 1; dropped once in.
+    coming: Vec<(usize, f32)>,
+    /// The frame it was last drawn and stepped in.
+    frame: u64,
+}
+
+/// Rows that slide into line once, as they first come into sight, and then stand in line wherever they lie.
+/// Kept per list: the range of rows seen and the few still arriving. A list not drawn for a few frames, or
+/// holding something else, is forgotten, so its rows slide in again when it comes back.
+#[derive(Debug, Default)]
+pub struct Arrivals {
+    lists: Vec<Arrival>,
+}
+
+impl Arrivals {
+    /// How far right row `n` of `list`, holding `what`, stands this frame `frame`, `dt` seconds after the last.
+    pub fn offset(&mut self, list: u32, what: u64, n: usize, frame: u64, dt: f32) -> f32 {
+        self.lists.retain(|a| a.frame + 2 >= frame);
+        let at = match self.lists.iter().position(|a| a.list == list) {
+            Some(i) => i,
+            None => {
+                self.lists.push(Arrival { list, what, seen: None, coming: Vec::new(), frame });
+                self.lists.len() - 1
+            }
+        };
+        let a = &mut self.lists[at];
+        if a.what != what {
+            (a.what, a.seen) = (what, None);
+            a.coming.clear();
+        }
+        if a.frame != frame {
+            a.frame = frame;
+            for c in &mut a.coming {
+                c.1 += dt / ARRIVING;
+            }
+            a.coming.retain(|c| c.1 < 1.0);
+        }
+        match a.seen {
+            Some((lo, hi)) if (lo..=hi).contains(&n) => {}
+            seen => {
+                a.seen = Some(seen.map_or((n, n), |(lo, hi)| (lo.min(n), hi.max(n))));
+                a.coming.push((n, 0.0));
+            }
+        }
+        let k = a.coming.iter().find(|c| c.0 == n).map_or(1.0, |c| c.1);
+        (1.0 - k).powi(3) * ARRIVE
+    }
+
+    /// Whether any row is still sliding in.
+    pub fn moving(&self) -> bool {
+        self.lists.iter().any(|a| !a.coming.is_empty())
+    }
+
+    /// How many rows are kept sliding in, for the tests.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.lists.iter().map(|a| a.coming.len()).sum()
+    }
 }
 
 /// A list's place: dragged, flung to glide on and slow to a stop, and sprung back from past its ends. Flung again
@@ -401,13 +466,40 @@ mod tests {
     }
 
     #[test]
-    fn a_row_slides_into_line_as_it_comes_into_sight_and_stays_there() {
-        let seen = (100.0, 900.0);
-        assert_eq!(arriving(500.0, 68.0, seen), 0.0, "well inside, in line");
-        let entering = arriving(880.0, 68.0, seen);
-        assert!(entering > 15.0 && entering <= ARRIVE, "coming in at the foot: {entering}");
-        assert!(arriving(860.0, 68.0, seen) < entering, "farther in, nearer its place");
-        assert!(arriving(40.0, 68.0, seen) > 0.0, "coming in at the top too");
+    fn a_row_slides_in_once_and_then_stands_in_line_wherever_it_lies() {
+        let mut a = Arrivals::default();
+        let dt = 1.0 / 120.0;
+        // The page opens: the rows in sight arrive together.
+        let first: Vec<f32> = (0..8).map(|n| a.offset(1, 7, n, 1, dt)).collect();
+        assert!(first.iter().all(|&x| x == ARRIVE), "{first:?}");
+        let mut frame = 1;
+        for _ in 0..60 {
+            frame += 1;
+            for n in 0..8 {
+                a.offset(1, 7, n, frame, dt);
+            }
+        }
+        assert!((0..8).all(|n| a.offset(1, 7, n, frame, dt) == 0.0), "settled in line");
+        assert_eq!(a.kept(), 0, "nothing kept once settled");
+        assert!(!a.moving());
+        // Scrolled: row 8 comes in and slides, the others stay in line, at rest and in motion.
+        frame += 1;
+        assert!(a.offset(1, 7, 8, frame, dt) > 0.0);
+        assert_eq!(a.offset(1, 7, 3, frame, dt), 0.0);
+        assert_eq!(a.kept(), 1);
+        for _ in 0..60 {
+            frame += 1;
+            a.offset(1, 7, 8, frame, dt);
+        }
+        assert_eq!(a.offset(1, 7, 8, frame, dt), 0.0);
+        assert_eq!(a.kept(), 0);
+        // Scrolled back: rows seen before do not slide again.
+        assert_eq!(a.offset(1, 7, 0, frame, dt), 0.0);
+        // New content, or the page left and come back to: slides in again.
+        assert!(a.offset(1, 8, 0, frame, dt) > 0.0);
+        frame += 10;
+        assert!(a.offset(2, 1, 0, frame, dt) > 0.0);
+        assert!(a.offset(1, 8, 0, frame, dt) > 0.0, "a list left for a while is forgotten");
     }
 
     #[test]
