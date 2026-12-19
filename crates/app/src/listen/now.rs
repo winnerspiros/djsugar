@@ -33,13 +33,20 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     p.gradient(r.x, r.y, r.w, r.h, 0.0, pal.deep, mix(pal.foot, NIGHT, 0.5), 0.0, 0);
     // Behind it all the cover as a haze over the whole page, darker toward the foot for the buttons to read on.
     // Blurred once a song, it costs a frame no more than any picture.
-    if let Some(a) = live.and_then(|d| s.decks[d].loaded.as_ref()).and_then(|l| l.art.as_ref().or(l.big.as_ref())) {
-        if s.listen.haze.as_ref().is_none_or(|h| h.0 != a.key) {
-            s.listen.haze = Some((a.key, super::hazed(a)));
+    // A new song's haze fades in over the last one's, which stays until it has one: no flash of bare ground.
+    if let Some(a) = live.and_then(|d| s.decks[d].loaded.as_ref()).and_then(|l| l.art.as_ref().or(l.big.as_ref()))
+        && s.listen.haze.as_ref().is_none_or(|h| h.0 != a.key)
+    {
+        let was = s.listen.haze.replace((a.key, super::hazed(a))).map(|h| h.1);
+        s.listen.haze_was = (was, Some(std::time::Instant::now()));
+    }
+    if let Some((_, haze)) = s.listen.haze.as_ref().filter(|_| live.is_some()) {
+        let k = arriving(s.listen.haze_was.1);
+        if let Some(was) = s.listen.haze_was.0.as_ref().filter(|_| k < 1.0) {
+            was.draw(p, r, 0.0);
+            s.listen.smooth = true;
         }
-        if let Some((_, haze)) = &s.listen.haze {
-            haze.draw(p, r, 0.0);
-        }
+        faded(p, haze, r, 0.0, k);
         // Shapes are drawn under the pictures of their layer: what darkens the haze needs one above it.
         p.layer();
         p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(NIGHT, 0x30), fade(NIGHT, 0x98), 0.0, 0);
@@ -89,6 +96,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         ),
     };
     let has_words = loaded.is_some_and(|(_, l)| !l.lyrics.lines.is_empty());
+    let pic = loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())).cloned();
     // A card afloat on the haze, drawn back a little while the song is paused.
     let rest = s.listen.springs.from(key(K_ART, 0), 1.0, if on || live.is_none() { 1.0 } else { 0.94 }, SETTLE, 0.001);
     let card = Rect::new(r.x + (r.w - side) * 0.5, r.y + top + ((r.h - below - top - side) * 0.4).max(0.0), side, side);
@@ -104,8 +112,10 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         let shown = glass::scaled(art, 1.0 - open * 0.9);
         if open < 0.98 {
             if s.listen_video && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty()) {
-                // The video stands in for the cover, framed the same.
+                // The video stands in for the cover, framed the same, fading in over it rather than after a gap.
                 p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
+                cover_in_place(p, s, pic.as_ref(), shown, radius * (1.0 - open), &title);
+                p.layer();
                 if film(p, s, shown, radius * (1.0 - open)) {
                     filmed_at = Some(shown);
                     s.listen.film_from = (shown, radius * (1.0 - open));
@@ -119,10 +129,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 shade(p, r, shown.y + shown.h);
             } else {
                 p.glow(shown.x + 8.0, shown.y + 18.0, shown.w - 16.0, shown.h - 8.0, radius, 36.0, fade(BLACK, 0x80));
-                match loaded.and_then(|(_, l)| l.big.as_ref().or(l.art.as_ref())) {
-                    Some(a) => a.draw(p, shown, radius * (1.0 - open)),
-                    None => blank(p, shown, radius, &title),
-                }
+                cover_in_place(p, s, pic.as_ref(), shown, radius * (1.0 - open), &title);
                 p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, 0x20));
             }
         }
@@ -290,6 +297,51 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     }
 }
 
+/// How long a picture that comes takes to fade in over the one it takes the place of.
+const ARRIVING: f32 = 0.35;
+
+/// How far a picture that came at `at` has faded in, eased; all the way with none coming.
+fn arriving(at: Option<std::time::Instant>) -> f32 {
+    let k = at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / ARRIVING).min(1.0));
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// A picture drawn `k` of the way faded in.
+fn faded(p: &mut Painter, a: &crate::state::Art, r: Rect, radius: f32, k: f32) {
+    let tint = fade(WHITE, (k.clamp(0.0, 1.0) * 255.0) as u32);
+    if !p.picture(a.key, r.x, r.y, r.w, r.h, radius, tint) {
+        p.pictures.set(a.key, a.side, a.side, &a.rgba);
+        p.picture(a.key, r.x, r.y, r.w, r.h, radius, tint);
+    }
+}
+
+/// The song's cover in its place. A picture that comes fades in over the one shown; one that comes while another
+/// is still fading in takes that one's turn, so pictures coming close together (the cover, then a larger one)
+/// make one change.
+fn cover_in_place(p: &mut Painter, s: &mut State, pic: Option<&crate::state::Art>, r: Rect, radius: f32, title: &str) {
+    let slot = &mut s.listen.cover_slot;
+    if slot.1.as_ref().map(|a| a.key) != pic.map(|a| a.key) {
+        if arriving(slot.2) >= 1.0 {
+            slot.0 = slot.1.take();
+        }
+        slot.1 = pic.cloned();
+        slot.2 = Some(std::time::Instant::now());
+    }
+    let k = arriving(slot.2);
+    if k < 1.0 {
+        match &s.listen.cover_slot.0 {
+            Some(a) => a.draw(p, r, radius),
+            None => blank(p, r, radius, title),
+        }
+        s.listen.smooth = true;
+    }
+    match &s.listen.cover_slot.1 {
+        Some(a) => faded(p, a, r, radius, k),
+        None if k >= 1.0 => blank(p, r, radius, title),
+        None => {}
+    }
+}
+
 /// How a song's words are set, by its temper: a hard or fast one hits word by word in the middle of the page, a
 /// calm one breathes them in, and the rest run from the left with a lift on each word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -364,6 +416,12 @@ impl Words {
             })
             .collect();
         Self { of, lines }
+    }
+
+    /// How wide each row is laid, line by line: what the words' size and wrapping come to.
+    #[cfg(test)]
+    pub fn widths(&self) -> Vec<f32> {
+        self.lines.iter().flat_map(|l| l.0.iter().map(|r| r.wide)).collect()
     }
 }
 
@@ -858,10 +916,24 @@ const RING: u32 = 16;
 const OIL: u32 = 17;
 const RIDGES: u32 = 18;
 
-/// A song's temper: whether its genre is a hard one or a soft one, its pace, and how loud it is throughout.
-fn temper(s: &State, l: &crate::state::Loaded) -> (bool, bool, f32, f32) {
+/// Whether a song's genre is a hard one or a soft one, its pace, and how loud it is throughout.
+pub type Temper = (bool, bool, f32, f32);
+
+/// A song's [`Temper`].
+fn temper(s: &State, l: &crate::state::Loaded) -> Temper {
     // The genre and the style the song itself is filed under, not a guess from its artist's name.
     let key = crate::state::key_of(&l.entry);
+    // Taken once a song, as first seen: its beats come seconds later, and words that then grew or moved to the
+    // middle would jump.
+    let of = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        h.finish()
+    };
+    if let Some(t) = s.listen.tempers.borrow().iter().find(|t| t.0 == of) {
+        return t.1;
+    }
     let own: Vec<String> =
         s.genres.iter().filter(|(_, keys)| keys.iter().any(|k| *k == key)).map(|(g, _)| g.to_lowercase()).collect();
     let has = |gs: &[&str]| gs.iter().any(|g| own.iter().any(|o| o.contains(g)));
@@ -882,7 +954,13 @@ fn temper(s: &State, l: &crate::state::Loaded) -> (bool, bool, f32, f32) {
     let loud = l.detail.iter().step_by(16).map(|b| u32::from(b[1])).sum::<u32>() as f32
         / (l.detail.len() / 16).max(1) as f32
         / 255.0;
-    (hard, soft, l.grid.map_or(110.0, |g| g.bpm as f32), loud)
+    let t = (hard, soft, l.grid.map_or(110.0, |g| g.bpm as f32), loud);
+    let mut kept = s.listen.tempers.borrow_mut();
+    kept.push((of, t));
+    if kept.len() > 4 {
+        kept.remove(0);
+    }
+    t
 }
 
 /// What the bubbles behind the pages take from the song on deck `d`: how much bass there is now, how near the

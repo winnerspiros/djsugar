@@ -10149,6 +10149,80 @@ mod tests {
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
     }
 
+    #[test]
+    fn the_players_page_holds_still_as_a_songs_parts_arrive() {
+        use super::*;
+        let parts = [
+            Target::ListenCover,
+            Target::ListenWords,
+            Target::ListenPrev,
+            Target::ListenToggle,
+            Target::ListenNext,
+            Target::ListenShuffle,
+            Target::ListenRepeat,
+            Target::ListenLike,
+            Target::ListenSleep,
+            Target::ListenVis,
+            Target::ListenClose,
+            Target::ListenQueue,
+            Target::Cycle(crate::settings::Opt::ListenMix),
+        ];
+        let line = |n: usize, at: Option<f64>| djsugar_engine::lyrics::Line {
+            start: at,
+            text: format!("the words of line {n} are sung here"),
+            ..Default::default()
+        };
+        type Arrive = fn(&mut Loaded);
+        fn timed(ln: &djsugar_engine::lyrics::Line, at: f64) -> djsugar_engine::lyrics::Line {
+            djsugar_engine::lyrics::Line { start: Some(at), ..ln.clone() }
+        }
+        for words in [false, true] {
+            let (mut s, _) = looked(8);
+            s.view = View::Lib;
+            s.listen.open = true;
+            s.listen_words = words;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            s.decks[0].load_number = 1;
+            let mut song = song_of(&s, 0, 200);
+            // Loud from the first frame; its title and words, cover and beats come later.
+            song.detail.iter_mut().for_each(|b| b[1] = 230);
+            song.entry.title = "".into();
+            song.lyrics.lines = (0..12).map(|n| line(n, None)).collect();
+            s.decks[0].loaded = Some(song);
+            s.telemetry.decks[0].playing = true;
+            let arrivals: [(&str, Arrive); 6] = [
+                ("the cover", |l| l.art = Some(Art { key: 11, side: 2, rgba: vec![90u8; 16].into() })),
+                ("the larger cover", |l| l.big = Some(Art { key: 12, side: 2, rgba: vec![90u8; 16].into() })),
+                ("the words timed", |l| {
+                    l.lyrics.lines =
+                        l.lyrics.lines.iter().enumerate().map(|(n, ln)| timed(ln, n as f64 * 3.0)).collect()
+                }),
+                ("the words timed again", |l| {
+                    l.lyrics.lines =
+                        l.lyrics.lines.iter().enumerate().map(|(n, ln)| timed(ln, n as f64 * 3.1)).collect()
+                }),
+                ("the beats", |l| l.grid = Some(sugar_analysis::Grid { bpm: 140.0, first_beat: 0.0 })),
+                ("the title", |l| l.entry.title = "Known Late".into()),
+            ];
+            let shot = |s: &mut State, p: &mut sugar_ui::Painter| {
+                for _ in 0..3 {
+                    paint(s, p);
+                }
+                let rects: Vec<_> = parts.iter().map(|&t| (t, s.rect_of(t))).collect();
+                (rects, s.listen.words_widths())
+            };
+            let first = shot(&mut s, &mut p);
+            assert!(first.0.iter().filter(|r| r.1.is_some()).count() >= 11, "the page is drawn: {:?}", first.0);
+            assert!(!words || !first.1.is_empty(), "the words are laid out");
+            for (what, arrive) in arrivals {
+                arrive(s.decks[0].loaded.as_mut().unwrap());
+                let now = shot(&mut s, &mut p);
+                assert_eq!(now.0, first.0, "words open {words}: {what} moved the page's parts");
+                assert_eq!(now.1, first.1, "words open {words}: {what} laid the words out anew in another size");
+            }
+        }
+    }
+
     /// Home on a phone, a finger pressed at `at` of its list and moved `by` down in steps, then let go; says
     /// how far past its top the list was pulled before the finger lifted.
     fn home_pulled(s: &mut super::State, p: &mut sugar_ui::Painter, from: f32, by: f32) -> f32 {

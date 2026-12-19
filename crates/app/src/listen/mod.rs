@@ -125,6 +125,12 @@ pub struct Player {
     pub smooth: bool,
     /// The song's cover blurred to a haze for its page to lie on, and the cover it was made from.
     haze: Option<(u64, crate::state::Art)>,
+    /// The haze it took the place of and when, fading out under it.
+    haze_was: (Option<crate::state::Art>, Option<Instant>),
+    /// The picture in the cover's place before, the one now, and when that one came.
+    cover_slot: (Option<crate::state::Art>, Option<crate::state::Art>, Option<Instant>),
+    /// Each song's temper as first seen, by its key's hash: what comes of it later must not move its words.
+    tempers: std::cell::RefCell<Vec<(u64, now::Temper)>>,
     /// The words of the song as laid out, and what for.
     words_laid: Option<now::Words>,
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
@@ -215,6 +221,9 @@ impl Default for Player {
             smooth: false,
             haze: None,
             words_laid: None,
+            haze_was: (None, None),
+            cover_slot: (None, None, None),
+            tempers: std::cell::RefCell::new(Vec::new()),
             nav_was: 0.0,
             online: online::Online::default(),
             typing: false,
@@ -446,6 +455,12 @@ impl Player {
     /// stopped it.
     pub fn catch(&mut self) -> bool {
         self.scroll.iter_mut().fold(false, |fast, l| l.catch() | fast)
+    }
+
+    /// The rows of the song's words as last laid out, each by its width.
+    #[cfg(test)]
+    pub fn words_widths(&self) -> Vec<f32> {
+        self.words_laid.as_ref().map(now::Words::widths).unwrap_or_default()
     }
 
     /// Pulled down at its top, Home picks its songs for the listener anew.
