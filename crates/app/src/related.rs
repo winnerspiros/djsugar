@@ -463,6 +463,9 @@ mod press_tests {
 /// How many songs' related lists are kept, the newest.
 pub const KEEP_RELATED: usize = 300;
 
+/// How long after an empty answer a song's related songs are asked for again.
+pub const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// How many asks for related songs may be under way at once.
 pub const ASKS_AT_ONCE: usize = 2;
 

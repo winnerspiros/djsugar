@@ -29,7 +29,7 @@ fn hit_line(out: &mut String, h: &Hit) {
 /// followed by its songs, one a line led by a tab.
 pub fn written(l: &Lists) -> String {
     let mut out = String::new();
-    for (key, hits) in &l.related {
+    for (key, hits) in l.related.iter().filter(|r| !r.1.is_empty()) {
         let (artist, title) = key.split_once('\n').unwrap_or(("", key));
         out.push_str(&format!("S\t{}\t{}\n", clean(artist), clean(title)));
         hits.iter().take(PER_SONG).for_each(|h| hit_line(&mut out, h));
@@ -68,6 +68,8 @@ pub fn read(text: &str) -> Lists {
             _ => {}
         }
     }
+    // Empty lists were failed asks written by older versions: dropped, so those songs are asked again.
+    l.related.retain(|r| !r.1.is_empty());
     l
 }
 
@@ -135,6 +137,16 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_with_no_related_songs_is_neither_written_nor_read() {
+        let hit = Hit { id: "x".into(), title: "T".into(), ..Default::default() };
+        let l = Lists { related: vec![("A\nEmpty".into(), vec![]), ("B\nFull".into(), vec![hit])], picks: vec![] };
+        assert!(!written(&l).contains("Empty"));
+        let old = "S\tA\tEmpty\nS\tB\tFull\n\tx\tT\t\t0\t\nP\n";
+        let back: Vec<String> = read(old).related.into_iter().map(|r| r.0).collect();
+        assert_eq!(back, ["B\nFull"]);
+    }
 
     #[test]
     fn the_lists_read_back_as_written_and_300_songs_are_a_small_file() {

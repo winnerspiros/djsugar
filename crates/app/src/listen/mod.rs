@@ -169,6 +169,8 @@ pub struct Player {
     /// there have been.
     pub related: Vec<(String, Vec<sugar_net::Hit>)>,
     pub related_asks: u32,
+    /// Songs whose ask for related songs came back empty, and when: asked again after a while, never kept.
+    pub related_failed: Vec<(String, std::time::Instant)>,
     /// Which artists the owner lets play and which he passes over, for choosing the songs to line up.
     pub taste: crate::related::Taste,
     /// Next pressed again and again: only the song the presses end on is fetched.
@@ -275,6 +277,7 @@ impl Default for Player {
             pressed: crate::related::Presses::default(),
             kept: crate::related_kept::Kept::default(),
             related_asks: 0,
+            related_failed: Vec::new(),
             up_next: Vec::new(),
             held: None,
             passed: Vec::new(),
