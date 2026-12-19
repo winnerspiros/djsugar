@@ -91,6 +91,8 @@ const WHEEL_LATCH: f64 = 0.35;
 const WHEEL_BEND: f64 = 0.04;
 /// How long a wheel's pull lasts after its last notch.
 const WHEEL_BEND_HOLD: f64 = 0.15;
+/// How long a wheel notch takes to carry a stopped deck's waveform to its beat, in seconds: quick, yet seen.
+const WHEEL_GLIDE: f64 = 0.1;
 /// The waveform zoom a wheel notch with Ctrl makes, in doublings.
 const WHEEL_ZOOM: f32 = 0.25;
 /// The closest and the farthest the waveforms zoom, in doublings from the default.
@@ -919,6 +921,22 @@ struct Jog {
 
 /// A hand on a moving waveform: where it took hold, the song's place then, where it put the song since, and how
 /// fast it was going there, in frames a second.
+/// A stopped deck's song on its way to where wheel notches sent it: from where, to where, since when.
+#[derive(Clone, Copy, Debug)]
+struct WaveGlide {
+    from: f64,
+    to: f64,
+    at: std::time::Instant,
+}
+
+/// Two fingers on one deck's moving waveform: which fingers, the gap between them and the zoom when they met.
+#[derive(Clone, Copy, Debug)]
+struct WavePinch {
+    ids: [u64; 2],
+    gap: f32,
+    zoom: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct WaveGrab {
     x: f32,
@@ -1571,6 +1589,8 @@ pub struct State {
     wave_grab: [Option<WaveGrab>; DECKS],
     wave_bend: [Option<std::time::Instant>; DECKS],
     wave_coast: [Option<WaveGrab>; DECKS],
+    wave_pinch: Option<WavePinch>,
+    wave_glide: [Option<WaveGlide>; DECKS],
     /// The large waveforms' height, each step a fifth taller; 0 is the default.
     pub wave_height: i8,
     /// The library's filter chips that are on, one bit per `FILTERS` entry.
@@ -1911,6 +1931,8 @@ impl State {
             wave_grab: [None; DECKS],
             wave_bend: [None; DECKS],
             wave_coast: [None; DECKS],
+            wave_pinch: None,
+            wave_glide: [None; DECKS],
             wave_height: 0,
             filters: 0,
             search_focus: false,
@@ -2140,6 +2162,8 @@ impl State {
             || self.recorder.is_some()
             || self.telemetry.decks.iter().any(|d| d.playing)
             || !self.drags.is_empty()
+            || self.wave_glide.iter().any(Option::is_some)
+            || self.wave_coast.iter().any(Option::is_some)
             || self.decks.iter().any(|d| d.loading)
             || self.auto.is_some()
             || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE)
@@ -6029,7 +6053,7 @@ impl State {
         if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
             self.listen.film_woke = Some(std::time::Instant::now());
         }
-        if self.listen_pinch_starts() {
+        if self.listen_pinch_starts() || self.wave_pinch_starts(id) {
             return;
         }
         if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
@@ -7214,6 +7238,13 @@ impl State {
             self.drags[i].last = (x, y);
             return;
         }
+        if let Some(p) = self.wave_pinch
+            && p.ids.contains(&id)
+        {
+            self.drags[i].last = (x, y);
+            self.wave_pinched(p);
+            return;
+        }
         let d = &mut self.drags[i];
         let delta = (x - d.last.0, y - d.last.1);
         d.last = (x, y);
@@ -7243,6 +7274,17 @@ impl State {
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
             self.listen_pinch_ends();
+        }
+        // The finger left of a pinch does nothing until it lifts: had it gone on as a drag, the song would leap
+        // under a hand that only meant to zoom.
+        if let Some(p) = self.wave_pinch.filter(|p| p.ids.contains(&id)) {
+            self.wave_pinch = None;
+            for g in &mut self.drags {
+                if p.ids.contains(&g.id) {
+                    (g.target, g.moved) = (None, true);
+                }
+            }
+            return;
         }
         if matches!(d.target, Some(Target::FindList | Target::FindBox)) {
             self.search_focus = false;
@@ -7529,10 +7571,54 @@ impl State {
     /// on it and a turning wheel writes once.
     fn keep_zoom(&mut self) {
         let turning = self.wheel_last.is_some_and(|(_, _, at)| at.elapsed().as_secs_f64() < WHEEL_LATCH);
-        if self.wave_zoom != self.zoom_kept && !turning {
+        if self.wave_zoom != self.zoom_kept && !turning && self.wave_pinch.is_none() {
             self.zoom_kept = self.wave_zoom;
             crate::store::save_wave_zoom(&format!("{:.3}", self.wave_zoom));
         }
+    }
+
+    /// A second finger on the moving waveform another already holds starts a pinch: the song stays where the
+    /// first finger left it, and from now the two only zoom.
+    fn wave_pinch_starts(&mut self, id: u64) -> bool {
+        let Some(&Drag { target: Some(Target::WaveDeck(deck)), last: b, .. }) = self.drags.iter().find(|d| d.id == id)
+        else {
+            return false;
+        };
+        let held = self.drags.iter().find(|d| d.id != id && d.target == Some(Target::WaveDeck(deck)));
+        let Some(&Drag { id: other, last: a, .. }) = held else { return false };
+        if self.wave_pinch.is_some() {
+            return false;
+        }
+        if let Some(g) = self.wave_grab[deck].take() {
+            self.send(Command::Seek(deck, g.to));
+            self.send(Command::Scratch(deck, None));
+        }
+        let gap = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
+        self.wave_pinch = Some(WavePinch { ids: [other, id], gap, zoom: self.wave_zoom });
+        for d in &mut self.drags {
+            if d.id == id || d.id == other {
+                d.moved = true;
+            }
+        }
+        true
+    }
+
+    /// The pinch's zoom follows the gap between its fingers, a doubling of the gap a doubling of the zoom.
+    fn wave_pinched(&mut self, p: WavePinch) {
+        let at: Vec<(f32, f32)> = self.drags.iter().filter(|d| p.ids.contains(&d.id)).map(|d| d.last).collect();
+        let [a, b] = at[..] else { return };
+        let gap = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
+        self.wave_zoom = (p.zoom + (gap / p.gap).log2()).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS);
+    }
+
+    /// A trackpad's pinch over a waveform zooms it as Ctrl and the wheel do, by the magnification it reports.
+    pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
+        if self.prefs.is_some() || !matches!(self.hit(x, y), Some(Target::WaveDeck(_) | Target::Overview(_))) {
+            return;
+        }
+        self.wheel_last = Some((x, y, std::time::Instant::now()));
+        let by = (1.0 + by).max(0.01).log2();
+        self.wave_zoom = (self.wave_zoom + by).clamp(-WAVE_ZOOM_ENDS, WAVE_ZOOM_ENDS);
     }
 
     /// A wheel on a waveform: with Ctrl it zooms; on a playing deck it pulls the tempo for a moment, as a hand on
@@ -7557,7 +7643,14 @@ impl State {
             _ if self.wheel_pixels => -f64::from(dy) * self.wave_per_px(d),
             _ => -notches * self.decks[d].beat().map_or(rate * 0.5, |(_, b)| b),
         };
-        let pos = (self.telemetry.decks[d].position + by).clamp(0.0, len);
+        let now = self.telemetry.decks[d].position;
+        // Notches add to where the glide is going, not to where it has got, so quick ones sum exactly.
+        let pos = (self.wave_glide[d].map_or(now, |g| g.to) + by).clamp(0.0, len);
+        if matches!(t, Target::WaveDeck(_)) && !self.wheel_pixels && !self.telemetry.decks[d].playing {
+            self.wave_glide[d] = Some(WaveGlide { from: now, to: pos, at: std::time::Instant::now() });
+            return;
+        }
+        self.wave_glide[d] = None;
         self.send(Command::Seek(d, pos));
         self.telemetry.decks[d].position = pos;
     }
@@ -7568,6 +7661,7 @@ impl State {
         let now = std::time::Instant::now();
         let start = self.drags.iter().find(|g| g.target == Some(Target::WaveDeck(d))).map_or(x, |g| g.start.0);
         if self.wave_grab[d].is_none() {
+            self.wave_glide[d] = None;
             let from = self.wave_coast[d].take().map_or(self.telemetry.decks[d].position, |c| c.to);
             self.wave_grab[d] = Some(WaveGrab { x: start, from, to: from, at: now, vel: 0.0, still: false });
         }
@@ -7609,6 +7703,13 @@ impl State {
             {
                 (g.still, g.vel) = (true, 0.0);
                 self.send(Command::Scratch(d, Some(0.0)));
+            }
+            if let Some(g) = self.wave_glide[d] {
+                let t = ((now - g.at).as_secs_f64() / WHEEL_GLIDE).min(1.0);
+                let pos = if t < 1.0 { g.from + (g.to - g.from) * (1.0 - (1.0 - t).powi(3)) } else { g.to };
+                self.wave_glide[d] = (t < 1.0).then_some(g);
+                self.send(Command::Seek(d, pos));
+                self.telemetry.decks[d].position = pos;
             }
             let Some(mut c) = self.wave_coast[d] else { continue };
             let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
@@ -10286,12 +10387,40 @@ mod tests {
     fn a_wheel_on_a_stopped_waveform_moves_the_song() {
         let mut s = waving(false);
         s.wheel(400.0, 350.0, -44.0);
+        std::thread::sleep(std::time::Duration::from_secs_f64(super::WHEEL_GLIDE));
+        s.tick();
         let at = s.telemetry.decks[0].position;
         assert_eq!(at, 44_100.0 * 20.5, "a notch down goes half a second on with no grid");
         s.wheel_pixels = true;
         s.wheel(400.0, 350.0, 10.0);
         let back = at - 10.0 * s.wave_per_px(0);
         assert!((s.telemetry.decks[0].position - back).abs() < 1e-6, "a trackpad's pixels move the song by pixels");
+    }
+
+    #[test]
+    fn quick_wheel_notches_glide_to_their_exact_sum_and_stop() {
+        use super::*;
+        let mut s = waving(false);
+        s.decks[0].loaded.as_mut().unwrap().grid = Some(sugar_analysis::Grid { bpm: 128.0, first_beat: 0.0 });
+        let beat = 60.0 * 44_100.0 / 128.0;
+        let at = s.telemetry.decks[0].position;
+        for _ in 0..5 {
+            s.wheel(400.0, 350.0, -44.0);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            s.tick();
+        }
+        let mid = s.telemetry.decks[0].position;
+        assert!(mid > at && mid < at + 5.0 * beat, "on its way, not there at once: {}", (mid - at) / beat);
+        let began = std::time::Instant::now();
+        while s.wave_glide[0].is_some() && began.elapsed().as_secs_f64() < 1.0 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            s.tick();
+        }
+        assert!(began.elapsed().as_secs_f64() <= WHEEL_GLIDE + 0.05, "the glide ends by itself, soon");
+        assert_eq!(s.telemetry.decks[0].position, at + 5.0 * beat, "five notches are five beats exactly");
+        s.tick();
+        assert!(s.wave_glide[0].is_none() && s.telemetry.decks[0].position == at + 5.0 * beat);
+        assert!(s.wave_coast[0].is_none() && !s.animating(), "nothing left to draw or send");
     }
 
     #[test]
@@ -10390,6 +10519,66 @@ mod tests {
         }
         assert!(s.wave_coast[0].is_none(), "and settles");
         assert!(s.telemetry.decks[0].position > let_go, "further on than where it was let go");
+    }
+
+    #[test]
+    fn two_fingers_on_a_waveform_zoom_it_and_move_nothing() {
+        let mut s = waving(true);
+        let at = s.telemetry.decks[0].position;
+        s.pointer_down(1, 350.0, 350.0);
+        s.pointer_move(1, 340.0, 350.0);
+        s.pointer_down(2, 440.0, 350.0);
+        let held = s.telemetry.decks[0].position;
+        for k in 1..=10 {
+            let k = k as f32 * 5.0;
+            s.pointer_move(1, 340.0 - k, 350.0);
+            s.pointer_move(2, 440.0 + k, 350.0);
+            assert_eq!(s.telemetry.decks[0].position, held, "the song stays put while two fingers zoom");
+        }
+        assert!((s.wave_zoom - 1.0).abs() < 1e-4, "twice the gap is one doubling closer, got {}", s.wave_zoom);
+        s.keep_zoom();
+        assert_eq!(s.zoom_kept, 0.0, "nothing is written while the fingers are down");
+        s.pointer_up(2, 350.0);
+        s.pointer_move(1, 100.0, 350.0);
+        s.pointer_move(1, 50.0, 350.0);
+        s.pointer_up(1, 350.0);
+        assert_eq!(s.telemetry.decks[0].position, held, "the finger left behind moves nothing");
+        assert!((held - at).abs() <= 10.0 * s.wave_per_px(0) * 2.0, "only the first finger's own drag moved it");
+        s.keep_zoom();
+        assert_eq!(s.zoom_kept, s.wave_zoom, "the zoom is kept once the fingers are off");
+    }
+
+    #[test]
+    fn two_decks_dragged_at_once_each_follow_their_finger() {
+        use super::*;
+        let mut s = waving(false);
+        play_on(&mut s, 1, 1, 60);
+        s.telemetry.decks[1].playing = false;
+        s.telemetry.decks[1].position = 44_100.0 * 30.0;
+        s.hits.push(Hit { rect: Rect::new(0.0, 500.0, 800.0, 100.0), target: Target::WaveDeck(1) });
+        let per_px = [s.wave_per_px(0), s.wave_per_px(1)];
+        s.pointer_down(1, 400.0, 350.0);
+        s.pointer_down(2, 400.0, 550.0);
+        for k in 1..=5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.pointer_move(1, 400.0 - 20.0 * k as f32, 350.0);
+            s.pointer_move(2, 400.0 + 10.0 * k as f32, 550.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        s.pointer_up(1, 350.0);
+        s.pointer_up(2, 550.0);
+        assert!((s.telemetry.decks[0].position - (44_100.0 * 20.0 + 100.0 * per_px[0])).abs() < 1e-6);
+        assert!((s.telemetry.decks[1].position - (44_100.0 * 30.0 - 50.0 * per_px[1])).abs() < 1e-6);
+        assert_eq!(s.wave_zoom, 0.0, "fingers on two decks are no pinch");
+    }
+
+    #[test]
+    fn a_trackpad_pinch_zooms_the_waveform_under_it() {
+        let mut s = waving(true);
+        s.pinch(400.0, 350.0, 1.0);
+        assert!((s.wave_zoom - 1.0).abs() < 1e-6, "twice the size is one doubling");
+        s.pinch(400.0, 50.0, 1.0);
+        assert!((s.wave_zoom - 1.0).abs() < 1e-6, "a pinch away from the waveforms leaves them");
     }
 
     #[test]
@@ -10930,6 +11119,92 @@ mod tests {
         s.pointer_up(1, y + 20.0);
         println!("still (quads, glyphs, hits) {still:?}, most while dragging {most:?}");
         assert!(most.0 <= still.0 + 8 && most.1 <= still.1 + 8, "{still:?} against {most:?}");
+    }
+
+    /// The DJ view with a 60 s song at 128 BPM playing on deck A, 20 s in.
+    fn dj_playing() -> (super::State, sugar_ui::Painter) {
+        let (mut s, p) = dj_at(1920.0, 1080.0);
+        play_on(&mut s, 0, 0, 60);
+        s.decks[0].loaded.as_mut().unwrap().grid = Some(sugar_analysis::Grid { bpm: 128.0, first_beat: 0.0 });
+        s.telemetry.decks[0].position = 44_100.0 * 20.0;
+        (s, p)
+    }
+
+    /// What a painted frame costs: its quads, glyphs and hits.
+    fn cost(s: &mut super::State, p: &mut sugar_ui::Painter) -> [usize; 3] {
+        frame(s, p, 1920.0, 1080.0);
+        [p.quads().len(), p.glyphs().len(), s.hits.len()]
+    }
+
+    fn most(a: [usize; 3], b: [usize; 3]) -> [usize; 3] {
+        std::array::from_fn(|n| a[n].max(b[n]))
+    }
+
+    #[test]
+    fn a_frame_under_the_hand_costs_what_an_untouched_one_does() {
+        use super::*;
+        let (mut s, mut p) = dj_playing();
+        let mut still = [0; 3];
+        for k in 0..8 {
+            s.telemetry.decks[0].position += 44_100.0 / 60.0 * k as f64;
+            still = most(still, cost(&mut s, &mut p));
+        }
+        let (x, y) = spot(&s, Target::WaveDeck(0));
+        let mut dragged = [0; 3];
+        s.pointer_down(1, x, y);
+        for k in 1..=20 {
+            s.pointer_move(1, x - 7.0 * k as f32, y);
+            dragged = most(dragged, cost(&mut s, &mut p));
+        }
+        s.pointer_up(1, y);
+        let mut bent = [0; 3];
+        for _ in 0..5 {
+            s.wheel(x, y, -44.0);
+            bent = most(bent, cost(&mut s, &mut p));
+        }
+        let mut zooming = [0; 3];
+        s.wheel_mods = Mods { ctrl: true, ..Default::default() };
+        for _ in 0..4 {
+            s.wheel(x, y, 44.0);
+            zooming = most(zooming, cost(&mut s, &mut p));
+        }
+        s.wheel_mods = Mods::default();
+        let zoomed = cost(&mut s, &mut p);
+        println!("untouched {still:?} drag {dragged:?} bend {bent:?} zooming in {zooming:?} still there {zoomed:?}");
+        // A little: a beat line and its bar number can come into view at either edge as the song moves.
+        let little = |a: [usize; 3], b: [usize; 3]| a[0] <= b[0] + 4 && a[1] <= b[1] + 4 && a[2] == b[2];
+        assert!(little(dragged, still), "a drag {dragged:?} against {still:?}");
+        assert!(little(bent, still), "a bend {bent:?} against {still:?}");
+        assert!(little(zooming, most(still, zoomed)), "a zoom {zooming:?} against {still:?} and {zoomed:?}");
+    }
+
+    #[test]
+    fn four_waveforms_at_their_least_draw_a_column_a_pixel_inside_their_bands() {
+        use super::*;
+        let (mut s, mut p) = dj_playing();
+        s.settings.set(crate::settings::Opt::FourDecks, 1);
+        for d in 1..4 {
+            play_on(&mut s, d, 0, 60);
+            s.telemetry.decks[d].position = 44_100.0 * 20.0;
+        }
+        let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
+        cost(&mut s, &mut p);
+        let total = s.pane_rooms[shape].total;
+        s.splits[shape] = Some([4.0 * 34.0 / total, 0.3, 1.0 - 0.3 - 4.0 * 34.0 / total]);
+        cost(&mut s, &mut p);
+        cost(&mut s, &mut p);
+        let bands: Vec<Rect> =
+            (0..4).map(|d| s.hits.iter().find(|h| h.target == Target::WaveDeck(d)).expect("all four").rect).collect();
+        let stacks: Vec<_> = p.quads().iter().filter(|q| q.radial == -6.0).collect();
+        println!("bands {:?}, {} columns", bands.iter().map(|b| b.h).collect::<Vec<_>>(), stacks.len());
+        let width: f32 = bands.iter().map(|b| b.w).sum();
+        assert!(stacks.len() as f32 <= width, "no column drawn twice or off its band");
+        for q in &stacks {
+            let [x, y, w, h] = q.rect;
+            let fits = |b: &Rect| x >= b.x && x + w <= b.x + b.w + 0.5 && y >= b.y - 0.5 && y + h <= b.y + b.h + 0.5;
+            assert!(bands.iter().any(fits), "a column {:?} spills out of its band", q.rect);
+        }
+        assert!(bands.iter().all(|b| b.h >= 30.0), "each band keeps its height: {bands:?}");
     }
 
     /// Draws the DJ view at a few splits on the software GPU, as PPM pictures in `shots/` for a person to look at.

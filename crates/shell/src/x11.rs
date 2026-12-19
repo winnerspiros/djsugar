@@ -1,8 +1,8 @@
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, PropMode,
-    WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux, EventMask,
+    ImageFormat, PropMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -13,7 +13,8 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
     let (conn, screen) = RustConnection::connect(None).map_err(Error::from)?;
     let root = &conn.setup().roots[screen];
     let (root_window, depth) = (root.root, root.root_depth);
-    let scale = dpi_scale(root.height_in_pixels, root.height_in_millimeters);
+    let mm = root.height_in_millimeters;
+    let mut scale = dpi_scale(root.height_in_pixels, mm);
     let window = conn.generate_id().map_err(Error::from)?;
     let mask = EventMask::EXPOSURE
         | EventMask::STRUCTURE_NOTIFY
@@ -49,6 +50,9 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
     let gc = conn.generate_id().map_err(Error::from)?;
     conn.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0)).map_err(Error::from)?;
     conn.map_window(window).map_err(Error::from)?;
+    // The screen's own changes of size come too, so a new resolution brings its scale while running.
+    let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+    conn.change_window_attributes(root_window, &watch).map_err(Error::from)?;
     conn.flush().map_err(Error::from)?;
 
     let setup = conn.setup();
@@ -85,11 +89,7 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
             let mapped = match e {
                 XEvent::Expose(e) if e.count == 0 => Some(Event::Redraw),
                 XEvent::ConfigureNotify(e) => {
-                    let s = (u32::from(e.width), u32::from(e.height));
-                    (s != size).then(|| {
-                        size = s;
-                        Event::Resize { width: s.0, height: s.1, scale }
-                    })
+                    configured(e.window == root_window, (e.width, e.height), mm, &mut size, &mut scale)
                 }
                 XEvent::MotionNotify(e) => Some(Event::Pointer { x: f32::from(e.event_x), y: f32::from(e.event_y) }),
                 XEvent::ButtonPress(e) => Some(Event::Button { button: e.detail, pressed: true }),
@@ -168,6 +168,26 @@ fn put(conn: &RustConnection, window: u32, gc: u32, depth: u8, f: &Frame<'_>, ma
     Ok(())
 }
 
+/// A window or the screen took a size: the window's own resize, or the screen's new resolution with the scale it
+/// brings; nothing when neither the size nor the scale changed. The screen's height in millimetres is the one read
+/// at start, as the core protocol tells no other.
+fn configured(screen: bool, (w, h): (u16, u16), mm: u16, size: &mut (u32, u32), scale: &mut f32) -> Option<Event> {
+    if screen {
+        let now = dpi_scale(h, mm);
+        if now == *scale {
+            return None;
+        }
+        *scale = now;
+    } else {
+        let s = (u32::from(w), u32::from(h));
+        if s == *size {
+            return None;
+        }
+        *size = s;
+    }
+    Some(Event::Resize { width: size.0, height: size.1, scale: *scale })
+}
+
 fn dpi_scale(px: u16, mm: u16) -> f32 {
     if mm == 0 {
         return 1.0;
@@ -185,5 +205,20 @@ mod tests {
         assert_eq!(dpi_scale(1080, 286), 1.0);
         assert_eq!(dpi_scale(2160, 286), 2.0);
         assert_eq!(dpi_scale(1080, 0), 1.0);
+    }
+
+    #[test]
+    fn a_new_screen_resolution_brings_its_scale() {
+        let (mut size, mut scale) = ((800, 600), dpi_scale(1080, 286));
+        let resized = |e: Option<Event>| match e {
+            Some(Event::Resize { width, height, scale }) => Some((width, height, scale)),
+            _ => None,
+        };
+        assert_eq!(resized(configured(true, (1920, 1080), 286, &mut size, &mut scale)), None, "nothing changed");
+        let doubled = configured(true, (3840, 2160), 286, &mut size, &mut scale);
+        assert_eq!(resized(doubled), Some((800, 600, 2.0)), "the window keeps its size and takes the new scale");
+        let moved = configured(false, (1000, 700), 286, &mut size, &mut scale);
+        assert_eq!(resized(moved), Some((1000, 700, 2.0)), "and its resizes carry it on");
+        assert_eq!(resized(configured(false, (1000, 700), 286, &mut size, &mut scale)), None);
     }
 }
