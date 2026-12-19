@@ -3,6 +3,7 @@
 //! are the engine's isolator and sweep filter; the level is left to the caller's limiter.
 
 use std::collections::HashMap;
+use std::f64::consts::PI;
 use std::sync::Arc;
 
 use djsugar_engine::dsp::{Isolator, SweepFilter};
@@ -45,6 +46,13 @@ fn load(path: &str, stems: u8, rate: u32) -> Result<Frames, String> {
     Ok(Arc::new(sum))
 }
 
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.max(1)
+}
+
 /// Taps each side of a windowed-sinc resampler.
 const TAPS: i64 = 24;
 
@@ -57,26 +65,56 @@ pub fn resample(frames: &[[f32; 2]], from: u32, to: u32) -> Vec<[f32; 2]> {
     let cut = (f64::from(to) / f64::from(from)).min(1.0) * 0.97;
     let reach = (TAPS as f64 / cut).ceil() as i64;
     let n = (frames.len() as f64 / step).floor() as usize;
+    let kernel = |x: f64, c: i64| -> Vec<f64> {
+        let w: Vec<f64> = (c - reach + 1..=c + reach)
+            .map(|k| {
+                let d = x - k as f64;
+                let w = d / reach as f64;
+                let window = 0.42 + 0.5 * (PI * w).cos() + 0.08 * (2.0 * PI * w).cos();
+                let a = d * cut * PI;
+                if a.abs() < 1e-12 { window } else { a.sin() / a * window }
+            })
+            .collect();
+        let norm: f64 = w.iter().sum();
+        let norm = if norm.abs() > 1e-9 { norm } else { 1.0 };
+        w.into_iter().map(|s| s / norm).collect()
+    };
+    // The rates are whole numbers, so the kernel's offsets repeat every `to / gcd` frames: one kernel per phase,
+    // made once, instead of a sine and three cosines per tap per frame.
+    let g = gcd(from, to);
+    let phases = (to / g) as usize;
+    let table: Vec<Vec<f64>> = if phases <= 4096 {
+        (0..phases).map(|p| kernel((p as u64 * u64::from(g)) as f64 / f64::from(to), 0)).collect()
+    } else {
+        Vec::new()
+    };
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let x = i as f64 * step;
-        let c = x.floor() as i64;
+        let pos = i as u64 * u64::from(from);
+        let c = (pos / u64::from(to)) as i64;
+        let made;
+        let w = if table.is_empty() {
+            made = kernel(pos as f64 / f64::from(to), c);
+            &made
+        } else {
+            &table[((pos % u64::from(to)) / u64::from(g)) as usize]
+        };
         let mut acc = [0f64; 2];
-        let mut norm = 0.0;
-        for k in c - reach + 1..=c + reach {
-            let d = x - k as f64;
-            let w = d / reach as f64;
-            let window = 0.42 + 0.5 * (std::f64::consts::PI * w).cos() + 0.08 * (2.0 * std::f64::consts::PI * w).cos();
-            let a = d * cut * std::f64::consts::PI;
-            let s = if a.abs() < 1e-12 { 1.0 } else { a.sin() / a } * window;
-            norm += s;
-            if let Some(f) = usize::try_from(k).ok().and_then(|k| frames.get(k)) {
+        let first = c - reach + 1;
+        if first >= 0 && (c + reach) < frames.len() as i64 {
+            for (f, s) in frames[first as usize..=(c + reach) as usize].iter().zip(w) {
                 acc[0] += f64::from(f[0]) * s;
                 acc[1] += f64::from(f[1]) * s;
             }
+        } else {
+            for (k, s) in (first..=c + reach).zip(w) {
+                if let Some(f) = usize::try_from(k).ok().and_then(|k| frames.get(k)) {
+                    acc[0] += f64::from(f[0]) * s;
+                    acc[1] += f64::from(f[1]) * s;
+                }
+            }
         }
-        let norm = if norm.abs() > 1e-9 { norm } else { 1.0 };
-        out.push([(acc[0] / norm) as f32, (acc[1] / norm) as f32]);
+        out.push([acc[0] as f32, acc[1] as f32]);
     }
     out
 }

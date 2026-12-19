@@ -217,6 +217,19 @@ fn a_ready_mix_from_a_set_never_lays_a_voice_over_a_voice() {
     let flags = check(&mix, &songs);
     assert!(!flags.iter().any(|f| f.what.contains("sings over")), "{flags:?}");
     assert!(why.iter().any(|w| w.contains("into")), "{why:?}");
+    // The whole set rendered and exported: as long as the mix, sound all through, nothing past full scale.
+    let mut mix = mix;
+    mix.rate = RATE;
+    let want = Renderer::new(&mix, &songs, 0.0, None).end as usize;
+    let mut o = Options::new(d.join("out"));
+    (o.format, o.cover) = (Format::Flac16, false);
+    let path = export::export(&mix, &songs, &o, &export::Job::default()).unwrap().remove(0);
+    let got = read_back(&path);
+    assert!(got.len().abs_diff(want) <= 1, "{} frames against {want}", got.len());
+    assert!(got.iter().all(|f| f[0].is_finite() && f[0].abs() <= 1.0 && f[1].abs() <= 1.0));
+    let bar = mix.frame(1.0) as usize;
+    let quiet = got.chunks(bar).filter(|b| rms(b) < 1e-4).count();
+    assert!(quiet <= 1, "{quiet} silent bars in the set");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -502,6 +515,43 @@ fn an_export_that_cannot_write_says_so_in_words() {
     let e = export::export(&mix, &songs, &Options::new(d.join("out")), &export::Job::default()).unwrap_err();
     assert!(!e.is_empty());
     eprintln!("cannot write: {e}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn the_resampler_keeps_a_tone_and_its_length() {
+    use super::render::resample;
+    let tone: Vec<[f32; 2]> = (0..44_100).map(|i| [(i as f32 * 0.0627).sin() * 0.5; 2]).collect();
+    for to in [22_050, 48_000, 96_000] {
+        let out = resample(&tone, 44_100, to);
+        assert_eq!(out.len(), (44_100u64 * u64::from(to) / 44_100) as usize);
+        let mid = &out[out.len() / 4..3 * out.len() / 4];
+        let level = rms(mid) / rms(&tone[11_025..33_075]);
+        assert!((level - 1.0).abs() < 0.01, "{to}: level {level}");
+    }
+}
+
+/// The same minute with no stretch (the mix at the songs' own tempo): what the stretch costs.
+#[test]
+#[ignore = "a timing, run on its own"]
+fn bench_a_minute_unstretched() {
+    let d = dir("bench0");
+    let mut songs = Fake::default();
+    let a = made(&d, "pop", &pop(), &mut songs);
+    let b = made(&d, "beat", &beat(), &mut songs);
+    let mut mix = Mix::new("bench", 120.0);
+    mix.rate = 44_100;
+    let ca = SongClip::new(&a.song.path, "", "", Span::Bars(0, 32), 0.0);
+    let cb = SongClip::new(&b.song.path, "", "", Span::Bars(0, 32), 0.0);
+    mix.lanes = vec![
+        Lane { clips: vec![Clip::Song(ca)], ..Lane::default() },
+        Lane { clips: vec![Clip::Song(cb)], ..Lane::default() },
+    ];
+    let bars = mix.bar_at(60.0);
+    let _ = rendered(&mix, &songs, 0.0, 1.0);
+    let t = std::time::Instant::now();
+    let _ = rendered(&mix, &songs, 0.0, bars);
+    eprintln!("a minute of two lanes unstretched: {:.3} s", t.elapsed().as_secs_f64());
     let _ = std::fs::remove_dir_all(d);
 }
 
