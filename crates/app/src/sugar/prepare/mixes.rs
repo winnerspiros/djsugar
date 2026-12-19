@@ -154,6 +154,8 @@ struct Sheet {
     made: Vec<PathBuf>,
     copy: Arc<Mutex<Option<Result<bool, String>>>>,
     scroll: f32,
+    /// The folders offered, found once when the sheet opens: finding them reads a file.
+    folders: Vec<PathBuf>,
 }
 
 /// What a list row says of a mix, worked out on an edit.
@@ -582,6 +584,8 @@ impl Prepare {
             }
             Mx::Pick(k) => {
                 let k = usize::from(k);
+                // The pool is made again as the library and the maps change: a pick past its end is gone.
+                x.picks.retain(|&p| p < self.pool.len());
                 if let Some(at) = x.picks.iter().position(|&p| p == k) {
                     x.picks.remove(at);
                 } else {
@@ -804,6 +808,7 @@ impl Prepare {
                         made: Vec::new(),
                         copy,
                         scroll: 0.0,
+                        folders: folders(),
                     });
                 }
             }
@@ -861,7 +866,9 @@ impl Prepare {
                             };
                         }
                         Mx::Folder(k) => {
-                            o.dir = folders().get(usize::from(k)).cloned().unwrap_or_else(export::default_dir)
+                            if let Some(d) = sh.folders.get(usize::from(k)) {
+                                o.dir = d.clone();
+                            }
                         }
                         Mx::Named => {
                             o.pattern = if o.pattern == "{name}" { "{name} {date}".into() } else { "{name}".into() }
@@ -1036,24 +1043,27 @@ impl Prepare {
                 Err(e) => s.toast = Some((e, Instant::now())),
             }
         }
-        if let Some((t0, from, _)) = x.heard
-            && let Some(m) = x.mixes.mixes.get(x.open.unwrap_or(usize::MAX))
-        {
-            let bar = m.bar_at(m.seconds(from) + t0.elapsed().as_secs_f64());
-            if bar > from + PREVIEW_BARS {
-                x.heard = None;
-            } else {
-                x.play_head = bar;
+        if let Some((t0, from, _)) = x.heard {
+            match x.mixes.mixes.get(x.open.unwrap_or(usize::MAX)) {
+                Some(m) => {
+                    let bar = m.bar_at(m.seconds(from) + t0.elapsed().as_secs_f64());
+                    if bar > from + PREVIEW_BARS {
+                        x.heard = None;
+                    } else {
+                        x.play_head = bar;
+                    }
+                }
+                // With the mix shut no play head is drawn, and a watch left on would ask for frames for ever.
+                None => x.heard = None,
             }
         }
-        let names: Vec<String> = x.mixes.mixes.iter().map(|m| m.name.clone()).collect();
-        let open_name = x.open.and_then(|i| names.get(i).cloned()).unwrap_or_default();
-        let facts = x.open.and_then(|i| x.facts.get(i).cloned()).unwrap_or_default();
         if let Some(sh) = &mut x.sheet {
             if let Some(job) = &sh.job
                 && let Some(got) = job.take()
             {
                 sh.job = None;
+                let open_name = x.open.and_then(|i| x.mixes.mixes.get(i)).map(|m| m.name.clone()).unwrap_or_default();
+                let facts = x.open.and_then(|i| x.facts.get(i).cloned()).unwrap_or_default();
                 let ms = sh.started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
                 match got {
                     Ok(paths) => {
@@ -1277,7 +1287,7 @@ impl Prepare {
         }
         let rh = 48.0;
         let list: Vec<usize> = {
-            let mut v: Vec<usize> = x.partners.iter().map(|q| q.0).collect();
+            let mut v: Vec<usize> = x.partners.iter().map(|q| q.0).filter(|&k| k < self.pool.len()).collect();
             let rest: Vec<usize> = (0..self.pool.len()).filter(|k| !v.contains(k)).collect();
             v.extend(rest);
             v
@@ -1871,7 +1881,7 @@ impl Prepare {
         hit(s, body, Target::Prepare(t(Mx::Sheet)));
         let mut f = Flow::new(body, scroll, h);
         f.text(p, LABEL, "WHERE");
-        for (k, d) in folders().iter().enumerate() {
+        for (k, d) in sh.folders.iter().enumerate() {
             f.text(p, if *d == o.dir { Style { colour: ACCENT, ..SOFT } } else { SOFT }, &d.display().to_string());
             f.chip(p, s, if *d == o.dir { "SAVING HERE" } else { "SAVE HERE" }, *d == o.dir, Mx::Folder(k as u8));
             f.line();
@@ -1952,5 +1962,47 @@ impl Prepare {
             }
         }
         let _ = (TEXT, DIM);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::View;
+
+    fn state() -> (State, Painter) {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.entries.clear();
+        s.view = View::Prepare;
+        s.prepare.section = super::super::MIX;
+        let p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        (s, p)
+    }
+
+    fn frame(s: &mut State, p: &mut Painter) {
+        p.begin(1.0);
+        crate::sugar::paint(p, s, 1366.0, 768.0);
+    }
+
+    #[test]
+    fn a_preview_heard_after_its_mix_is_shut_lets_the_screen_rest() {
+        let (mut s, mut p) = state();
+        frame(&mut s, &mut p);
+        s.prepare.mix.heard = Some((Instant::now(), 0.0, 0));
+        frame(&mut s, &mut p);
+        assert!(!s.prepare.mix.moving(), "no mix is open, so nothing moves");
+    }
+
+    #[test]
+    fn partners_and_picks_past_a_shrunk_pool_are_passed_over() {
+        let (mut s, mut p) = state();
+        frame(&mut s, &mut p);
+        s.prepare.mix.mashing = true;
+        s.prepare.mix.picks = vec![7];
+        s.prepare.mix.partners = vec![(5, 0.5, "a pool that was longer".into())];
+        frame(&mut s, &mut p);
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Pick(0));
+        assert_eq!(prep.mix.picks, [0]);
     }
 }
