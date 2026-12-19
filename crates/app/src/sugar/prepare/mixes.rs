@@ -224,6 +224,8 @@ pub struct Mixer {
     /// The chooser's answer for a sample file, put here by its thread; when it was asked.
     file: Arc<Mutex<Option<Chosen>>>,
     choosing: Option<Instant>,
+    /// The mix a sound file was asked for, cleared when another is opened or it is shut.
+    asked_for: Option<usize>,
     pub mixes: Mixes,
     pub(crate) open: Option<usize>,
     chosen: Option<At>,
@@ -280,6 +282,7 @@ impl Default for Mixer {
             coming: Arc::default(),
             file: Arc::default(),
             choosing: None,
+            asked_for: None,
             mixes: Mixes::default(),
             open: None,
             chosen: None,
@@ -611,6 +614,9 @@ impl Mixer {
         if i >= self.mixes.mixes.len() {
             return;
         }
+        if self.open != Some(i) {
+            self.asked_for = None;
+        }
         self.open = Some(i);
         self.chosen = None;
         self.chosen_lane = 0;
@@ -737,6 +743,7 @@ impl Prepare {
             }
             Mx::Back => {
                 x.open = None;
+                x.asked_for = None;
                 x.panel = false;
                 x.menu = None;
             }
@@ -851,6 +858,7 @@ impl Prepare {
                 if let Some(i) = open {
                     x.mixes.delete(i);
                     x.open = None;
+                    x.asked_for = None;
                     x.edited();
                 }
             }
@@ -964,6 +972,7 @@ impl Prepare {
                     None => crate::log::note("Prepare mix sample file not asked: the app has no folder to keep it in"),
                     Some(into) => {
                         x.choosing = Some(t0);
+                        x.asked_for = open;
                         crate::log::note("Prepare mix sample file asked of the chooser");
                         if !cfg!(test) {
                             let slot = x.file.clone();
@@ -1082,6 +1091,7 @@ impl Prepare {
                         _ => {
                             let name = x.mixes.mixes[k].name.clone();
                             x.mixes.delete(k);
+                            x.asked_for = None;
                             x.open = x.open.and_then(|o| match o.cmp(&k) {
                                 std::cmp::Ordering::Less => Some(o),
                                 std::cmp::Ordering::Equal => None,
@@ -1324,7 +1334,7 @@ impl Prepare {
         let x = &mut self.mix;
         if let Some(got) = x.file.lock().ok().and_then(|mut c| c.take()) {
             let ms = x.choosing.take().map_or(0.0, |t0| t0.elapsed().as_secs_f64() * 1e3);
-            match (got, x.open) {
+            match (got, x.open.filter(|&i| x.asked_for.take() == Some(i))) {
                 (Ok(Some(path)), Some(i)) if i < x.mixes.mixes.len() => {
                     let c = SampleClip {
                         sound: Sound::File(path.to_string_lossy().into_owned()),
@@ -2490,6 +2500,25 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_file_chosen_after_its_mix_was_left_is_not_laid_in_another() {
+        let (mut s, _p) = state();
+        let a = s.prepare.mix.mixes.add(Mix::new("a", 120.0));
+        let b = s.prepare.mix.mixes.add(Mix::new("b", 120.0));
+        s.prepare.mix.mixes.add_lane(a, "a");
+        s.prepare.mix.mixes.add_lane(b, "b");
+        s.prepare.mix.opened(a, "test", Instant::now());
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::AddFile);
+        prep.mix.asked_for = Some(a);
+        prep.mix_press(&mut st, Mx::Back);
+        prep.mix_press(&mut st, Mx::Open(u16::try_from(b).unwrap()));
+        *prep.mix.file.lock().unwrap() = Some(Ok(Some(PathBuf::from("/x/hit.wav"))));
+        prep.mix_tick(&mut st);
+        let clips: usize = prep.mix.mixes.mixes[b].lanes.iter().map(|l| l.clips.len()).sum();
+        assert_eq!(clips, 0, "the file asked for mix a is not laid in mix b");
+    }
+
+    #[test]
     fn a_chosen_sound_file_becomes_a_clip_on_the_sample_lane() {
         let (mut s, _p) = state();
         let i = s.prepare.mix.mixes.add(Mix::new("f", 120.0));
@@ -2501,6 +2530,7 @@ mod tests {
         if crate::store::dir().is_some() {
             assert!(prep.mix.choosing.is_some(), "the chooser is asked, on its own thread outside tests");
         }
+        prep.mix.asked_for = Some(i);
         *prep.mix.file.lock().unwrap() = Some(Ok(Some(PathBuf::from("/x/hit.wav"))));
         prep.mix_tick(&mut st);
         assert!(prep.mix.choosing.is_none());
