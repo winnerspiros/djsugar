@@ -174,11 +174,13 @@ impl Fonts {
                 return Some((g, n as u8 + 1, f.linear_glyph_metrics().h_advance(g) * unit));
             }
         }
-        // A letter nothing has is the font's own missing-letter box, so a line of them is never blank.
+        // A letter nothing has is the font's own missing-letter box, so a line of them is never blank. Joiners
+        // and little pictures are left out instead: a box where a heart was meant reads as a fault.
         let unseen = c.is_whitespace()
             || c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
-            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{2600}'..='\u{27bf}'
+            | '\u{2b00}'..='\u{2bff}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{1f000}'..='\u{1faff}'
+            | '\u{e0000}'..='\u{e007f}');
         (!unseen).then(|| (GlyphId::NOTDEF, 0, f.linear_glyph_metrics().h_advance(GlyphId::NOTDEF) * self.scale_unit))
     }
 

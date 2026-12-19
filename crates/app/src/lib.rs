@@ -1464,7 +1464,6 @@ type Script = (&'static str, &'static [(char, char)], &'static [&'static str]);
 
 /// Scripts the app's font lacks: the letters each covers and the files of the system's that carry it on Android
 /// (the names differ by release), Linux, macOS and Windows. Japanese, Chinese and Korean come last as the widest.
-
 const SCRIPTS: [Script; 9] = [
     (
         "Georgian",
@@ -1589,14 +1588,14 @@ const FONT_FOLDERS: [&str; 5] =
     ["/system/fonts", "/usr/share/fonts", "/System/Library/Fonts", "/Library/Fonts", "C:\\Windows\\Fonts"];
 
 /// A font of the system's that has `c`, for the painter's chain: by the script's own files first, else the first
-/// font in the system's folders whose letters include it. Each script (or, outside the table, each block of 128
-/// letters) is looked for once; what was found or not is kept, and said in the log once.
+/// font in the system's folders whose letters include it. Each block of 128 letters is looked for once, as one
+/// script may lie in several fonts; what was found or not is kept, and said in the log once.
 fn spare_font(c: char) -> Option<&'static [u8]> {
     use std::collections::HashMap;
     type Known = HashMap<u32, Option<&'static [u8]>>;
     static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
     let script = SCRIPTS.iter().position(|(_, ranges, _)| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c)));
-    let key = script.map_or(u32::from(c) >> 7, |n| 0x10_0000 + n as u32);
+    let key = u32::from(c) >> 7;
     let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let known = known.get_or_insert_with(HashMap::new);
     if let Some(&got) = known.get(&key) {
@@ -1604,14 +1603,15 @@ fn spare_font(c: char) -> Option<&'static [u8]> {
     }
     let began = std::time::Instant::now();
     let name = script.map_or_else(|| format!("letters near U+{:04X}", u32::from(c)), |n| SCRIPTS[n].0.to_owned());
-    let listed = script.and_then(|n| SCRIPTS[n].2.iter().find_map(|p| Some((p.to_string(), mapped(p)?))));
-    let found = match listed {
-        Some((place, data)) if sugar_ui::has_letter(data, c) => Some((place, data)),
-        other => {
-            other.map(|(_, data)| let_go(data));
-            searched(c)
+    let having = |place: &&str| {
+        let data = mapped(place)?;
+        if sugar_ui::has_letter(data, c) {
+            return Some(((*place).to_owned(), data));
         }
+        let_go(data);
+        None
     };
+    let found = script.and_then(|n| SCRIPTS[n].2.iter().find_map(having)).or_else(|| searched(c));
     match &found {
         Some((place, data)) => log::note(&format!(
             "{name} is drawn from {place}, {} KB, found in {} ms",
