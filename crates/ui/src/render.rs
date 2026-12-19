@@ -1387,4 +1387,200 @@ mod tests {
             );
         }
     }
+
+    /// A flat frame of one grey, studio range, or a made-up colourful one with gradients, hard edges and patches.
+    fn words_frame(grey: Option<u8>) -> crate::VideoFrame {
+        let (w, h) = (640u32, 360u32);
+        let y_of = |x: u32, y: u32| match grey {
+            Some(g) => g,
+            None if (200..300).contains(&x) && (60..160).contains(&y) => 235,
+            None if (420..520).contains(&x) && (200..300).contains(&y) => 18,
+            None if (x / 40 + y / 40) % 2 == 0 && y > 280 => 200,
+            None => (40 + x * 150 / w + y * 40 / h) as u8,
+        };
+        let luma = (0..w * h).map(|i| y_of(i % w, i / w)).collect();
+        let (cw, ch) = (w / 2, h / 2);
+        let c_of = |x: u32, y: u32| match grey {
+            Some(_) => [128, 128],
+            None => [(60 + x * 140 / cw) as u8, (200 - y * 140 / ch) as u8],
+        };
+        let chroma = (0..cw * ch).flat_map(|i| c_of(i % cw, i / cw)).collect();
+        crate::VideoFrame { width: w, height: h, luma, luma_stride: w, chroma, chroma_stride: cw * 2, fresh: true }
+    }
+
+    /// The player's page at half a phone's size with the words `open` over a playing video, drawn with the calls
+    /// the page makes (crates/app/src/listen/now.rs): the softened video, then each line on its soft shadow.
+    const WORDS_SIZE: (u32, u32) = (540, 1158);
+    const PANE: [f32; 4] = [0.0, 60.0, 540.0, 760.0];
+    const SUNG_Y: f32 = 60.0 + 760.0 * 0.36;
+
+    fn words_page(p: &mut Painter, open: f32, text: bool) {
+        let (w, h) = (WORDS_SIZE.0 as f32, WORDS_SIZE.1 as f32);
+        let fade = |c: u32, a: f32| c & 0x00ff_ffff | ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24;
+        p.begin(1.0);
+        p.rect(0.0, 0.0, w, h, 0.0, crate::rgb(0x241830));
+        p.layer();
+        // The sharp card the words open over, its corners straightening as they come.
+        let side = 492.0 * (1.0 - open * 0.9);
+        p.video(0, 270.0 - side * 0.5, 366.0 - side * 0.5, side, side, 22.0 * (1.0 - open), 0xffff_ffff);
+        p.video_soft(0, [PANE[0] - 120.0, PANE[1], PANE[2] + 240.0, PANE[3]], 120.0, fade(0xa6a4a8, open));
+        p.layer();
+        let bar = PANE[1] + PANE[3];
+        p.text(24.0, bar + 40.0, crate::Style::new(22.0, crate::Weight::Bold, 0xffff_ffff), "A song with a video");
+        p.rect(24.0, bar + 90.0, 492.0, 4.0, 2.0, 0xff80_8080);
+        for x in [150.0, 270.0, 390.0] {
+            p.rect(x - 26.0, bar + 150.0, 52.0, 52.0, 26.0, 0xffff_ffff);
+        }
+        if !text {
+            return;
+        }
+        let lines =
+            ["the night was long", "and the lights went down", "SING IT LOUD NOW", "we will be fine", "till morning"];
+        for (n, line) in lines.iter().enumerate() {
+            let sung = n == 2;
+            let (size, light) = if sung { (34.0, 1.0) } else { (26.0, 0.5) };
+            let y = SUNG_Y + (n as f32 - 2.0) * 52.0;
+            let a = open * light;
+            let halo = if sung { 250.0 } else { 225.0 };
+            let dark = |n: f32| crate::Style::new(size, crate::Weight::Bold, fade(0, a * halo * n / 255.0));
+            p.text_soft(24.0, y + size * 0.05, 500.0, dark(1.0), line, size * 0.18);
+            p.text_soft(24.0, y, 500.0, dark(0.8), line, size * 0.06);
+            let ink = fade(0xffffff, open * light);
+            p.text_in(24.0, y, 500.0, crate::Style::new(size, crate::Weight::Bold, ink), line);
+        }
+    }
+
+    fn linear(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    }
+
+    /// Light of the pixel at x, y of a BGRA read-back, in linear light.
+    fn light(px: &[u8], x: u32, y: u32) -> f64 {
+        let i = ((y * WORDS_SIZE.0 + x) * 4) as usize;
+        0.0722 * linear(px[i]) + 0.7152 * linear(px[i + 1]) + 0.2126 * linear(px[i + 2])
+    }
+
+    fn drawn(r: &mut Renderer<'_>, p: &mut Painter, frame: crate::VideoFrame, open: f32, text: bool) -> Vec<u8> {
+        p.videos[0] = Some(frame);
+        words_page(p, open, text);
+        r.render(p, 0);
+        pixels(r)
+    }
+
+    #[test]
+    fn words_over_a_video_keep_its_light_and_still_read_on_snow() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(WORDS_SIZE.0, WORDS_SIZE.1) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let x = WORDS_SIZE.0 / 2;
+        // Between the lines, a little above the sung one: the ground the words lie on.
+        let y = (SUNG_Y - 40.0) as u32;
+        for (luma, least) in [(126u8, 0.40), (40, 0.40), (235, 0.15)] {
+            let sharp = drawn(&mut r, &mut p, words_frame(Some(luma)), 0.0, false);
+            let soft = drawn(&mut r, &mut p, words_frame(Some(luma)), 1.0, false);
+            let kept = light(&soft, x, y) / light(&sharp, 270, 360);
+            assert!(
+                kept >= least,
+                "a frame of grey {luma} keeps {kept:.3} of its light under the words, {least} wanted"
+            );
+        }
+        // White words over a white frame stand out from what is right around them.
+        let px = drawn(&mut r, &mut p, words_frame(Some(235)), 1.0, true);
+        let (top, foot) = ((SUNG_Y - 30.0) as u32, (SUNG_Y + 8.0) as u32);
+        let ink = |x: u32, y: u32| light(&px, x, y) > 0.9;
+        let (mut sum, mut n, mut glyphs) = (0.0, 0, 0);
+        for y in top..foot {
+            for x in 8..WORDS_SIZE.0 - 8 {
+                if ink(x, y) {
+                    glyphs += 1;
+                    continue;
+                }
+                let near = (1..=5).any(|d| ink(x + d, y) || ink(x - d, y) || ink(x, y + d) || ink(x, y - d));
+                let close = (1..=2).any(|d| ink(x + d, y) || ink(x - d, y) || ink(x, y + d) || ink(x, y - d));
+                if near && !close {
+                    sum += light(&px, x, y);
+                    n += 1;
+                }
+            }
+        }
+        assert!(glyphs > 200 && n > 100, "{glyphs} pixels of ink, {n} around them");
+        let contrast = 1.05 / (sum / f64::from(n) + 0.05);
+        assert!(
+            contrast >= 4.5,
+            "white words on snow stand at {contrast:.2} to 1, {:.3} around them",
+            sum / f64::from(n)
+        );
+    }
+
+    #[test]
+    fn the_ground_under_words_is_a_clean_blur_that_melts_into_the_page() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(WORDS_SIZE.0, WORDS_SIZE.1) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut stripes = test_frame(640, 360, 0);
+        stripes.fresh = true;
+        let px = drawn(&mut r, &mut p, stripes, 1.0, false);
+        let level = |x: u32, y: u32| i32::from(px[((y * WORDS_SIZE.0 + x) * 4 + 1) as usize]);
+        let mut worst = 0;
+        for y in (PANE[1] as u32 + 140..PANE[1] as u32 + 600).step_by(7) {
+            for x in 130..410 {
+                worst = worst.max((level(x + 1, y) - level(x, y)).abs()).max((level(x, y + 1) - level(x, y)).abs());
+            }
+        }
+        assert!(worst <= 4, "neighbouring pixels of the softened stripes differ by {worst} levels");
+        // Across the top and the foot of the words' ground over a flat grey: no step, no crease.
+        for open in [1.0, 0.5] {
+            let px = drawn(&mut r, &mut p, words_frame(Some(126)), open, false);
+            let row = |y: u32| {
+                (200..340).map(|x| f64::from(px[((y * WORDS_SIZE.0 + x) * 4 + 1) as usize])).sum::<f64>() / 140.0
+            };
+            for (from, to) in [(10u32, 110u32), (560, 815)] {
+                let at: Vec<f64> = (from..to).map(row).collect();
+                let step = at.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+                let crease = at.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f64::max);
+                assert!(
+                    step <= 2.0 && crease <= 1.0,
+                    "open {open}, rows {from}-{to}: step {step:.2}, crease {crease:.2}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_softened_video_not_shown_leaves_the_sharp_one_as_it_was() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(WORDS_SIZE.0, WORDS_SIZE.1) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let a = drawn(&mut r, &mut p, words_frame(None), 0.0, false);
+        p.videos[0] = Some(words_frame(None));
+        words_page(&mut p, 0.0, false);
+        p.video(0, 24.0, 120.0, 492.0, 492.0, 22.0, 0x00ff_ffff);
+        r.render(&mut p, 0);
+        assert!(a == pixels(&r), "nothing shown over the sharp card changes it");
+    }
+
+    /// The words' page over a colourful made-up video, open all the way, half and a quarter, as pictures for a person
+    /// to look at: written as PPM files to the folder `WORDS_SHOTS` names.
+    #[test]
+    #[ignore = "pictures to look at, not a check"]
+    fn words_page_pictures() {
+        let Ok(dir) = std::env::var("WORDS_SHOTS") else { return };
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(WORDS_SIZE.0, WORDS_SIZE.1) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        for (name, frame, open) in [
+            ("open", None, 1.0),
+            ("half", None, 0.5),
+            ("quarter", None, 0.25),
+            ("three", None, 0.75),
+            ("snow", Some(235), 1.0),
+            ("grey", Some(126), 1.0),
+        ] {
+            let px = drawn(&mut r, &mut p, words_frame(frame), open, true);
+            let mut out = format!("P6 {} {} 255\n", WORDS_SIZE.0, WORDS_SIZE.1).into_bytes();
+            out.extend(px.chunks(4).flat_map(|c| [c[2], c[1], c[0]]));
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        }
+    }
 }

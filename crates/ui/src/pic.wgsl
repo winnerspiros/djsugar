@@ -14,11 +14,18 @@ struct Out {
     @location(4) @interpolate(flat) shape: vec2<f32>,
     // The video's layer, or -1 for a picture.
     @location(5) @interpolate(flat) layer: i32,
-    // How bright a video is drawn, from its tint's grey: lowered so words read over it.
-    @location(6) @interpolate(flat) light: f32,
+    // How bright a video is drawn and in what cast, from its tint: lowered so words read over it.
+    @location(6) @interpolate(flat) light: vec3<f32>,
     // 1 for a video blown up as the soft ground under its own sharp picture.
     @location(7) @interpolate(flat) soft: f32,
+    // 1 for a video softened under words: its bright parts are held down more than its dark ones.
+    @location(8) @interpolate(flat) words: f32,
 }
+
+// How much harder the softened video under words is held down where it is bright, and harder still where it
+// is near white, so white words keep their edge on snow.
+const HOLD: f32 = 2.0;
+const HOLD_WHITE: f32 = 2.5;
 
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
 @group(0) @binding(2) var pictures: texture_2d<f32>;
@@ -40,11 +47,12 @@ fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
         o.origin = vec2(f32(p.uv.x - 32768u), f32(p.uv.y & 16383u));
         o.layer = i32((p.uv.y >> 14u) & 1u);
         o.soft = f32(p.uv.y >> 15u);
+        o.words = f32(p.uv.z >> 15u);
     }
-    o.size = vec2<f32>(p.uv.zw);
+    o.size = vec2<f32>(p.uv.zw & vec2(32767u));
     o.half = p.rect.zw * 0.5;
     o.shape = vec2(min(p.radius, min(o.half.x, o.half.y)), unpack4x8unorm(p.tint).a);
-    o.light = unpack4x8unorm(p.tint).g;
+    o.light = unpack4x8unorm(p.tint).rgb;
     return o;
 }
 
@@ -73,9 +81,26 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         if i.soft > 0.5 {
             // Its haze, stretched: one read where the picture was smeared once for all frames of the screen.
             let c = frame(i, hazes, at);
-            let e = p / i.half;
-            let edge = 1.0 - 0.55 * smoothstep(0.35, 1.4, length(e));
-            // Feathered as a sharp picture is, so a softened pane under words has no line where it ends.
+            if i.words > 0.5 {
+                // Under words: bright ground is pressed down harder than dark, so snow keeps a fifth of its light
+                // and a dark room over half, and the cut fades out on an eased curve with no crease.
+                var k = 1.0;
+                if i.shape.x < 0.0 {
+                    let near = clamp((i.half - abs(p)) / -i.shape.x, vec2(0.0), vec2(1.0));
+                    let n = near * near * near * (near * (near * 6.0 - 15.0) + 10.0);
+                    k = n.x * n.y;
+                }
+                let lit = c * i.light;
+                let l = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+                let held = lit / (1.0 + HOLD * l + HOLD_WHITE * l * l);
+                // About a level of noise as the screen stores it, so the long, slow fades show no bands.
+                let grain = (fract(52.9829189 * fract(dot(i.pos.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+                let step = 2.2 * pow(max(held, vec3(0.0005)), vec3(0.55));
+                let a = clamp(k + grain, 0.0, 1.0);
+                return vec4(max(held + grain * step, vec3(0.0)), 1.0) * a * i.shape.y;
+            }
+            let edge = 1.0 - 0.55 * smoothstep(0.35, 1.4, length(p / i.half));
+            // Feathered as a sharp picture is, so a softened pane has no line where it ends.
             var k = 1.0;
             if i.shape.x < 0.0 {
                 let near = i.half - abs(p);

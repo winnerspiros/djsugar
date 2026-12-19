@@ -51,15 +51,21 @@ fn at(i: Out, p: vec2<f32>) -> vec3<f32> {
         * 0.25;
 }
 
-// Eight taps on two rings a thirtieth and a seventieth of the picture's short side out smear it to a haze,
-// without the four ghosts a single ring leaves of a sharp edge.
+// A four by four grid of the picture's averages, weighted as a bell, smooths it to a haze with no ring of ghosts
+// in it, smooth enough at its own texel that stretched wide it shows no blocks or creases.
 @fragment
 fn haze(i: Out) -> @location(0) vec4<f32> {
     let c = i.pos.xy * HAZE;
-    let r = vec2(min(sizes[i.layer].x, sizes[i.layer].y) * 0.03);
-    let q = r * 0.45;
-    let sum = at(i, c + r * vec2(-1.0, -0.6)) + at(i, c + r * vec2(1.0, -0.6)) + at(i, c + r * vec2(-0.6, 1.0))
-        + at(i, c + r * vec2(0.6, 1.0)) + at(i, c + q * vec2(0.0, -1.0)) + at(i, c + q * vec2(1.0, 0.2))
-        + at(i, c + q * vec2(-1.0, 0.2)) + at(i, c + q * vec2(0.0, 1.0));
-    return vec4(sum * 0.125, 1.0);
+    let gap = HAZE;
+    var sum = vec3(0.0);
+    var weight = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let d = vec2(f32(x), f32(y)) - 1.5;
+            let w = exp(-dot(d, d) * 0.25);
+            sum += at(i, c + d * gap) * w;
+            weight += w;
+        }
+    }
+    return vec4(sum / weight, 1.0);
 }
