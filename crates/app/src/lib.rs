@@ -79,6 +79,8 @@ pub struct Ui {
     /// the last note.
     frames_kept: [u32; 5],
     what_changed: Option<sugar_ui::Change>,
+    /// The view the last frame showed, to tell once what the first frame of a new one cost.
+    view_shown: Option<crate::state::View>,
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
@@ -144,6 +146,7 @@ impl Ui {
             gpu_work: Default::default(),
             frames_kept: [0; 5],
             what_changed: None,
+            view_shown: None,
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
@@ -248,10 +251,26 @@ impl Ui {
         if let Some(w) = renderer.what_changed() {
             self.what_changed = Some(w);
         }
-        for note in renderer.notes() {
+        let notes = renderer.notes();
+        let made = notes.len();
+        for note in notes {
             log::note(&note);
         }
         let work = renderer.work();
+        let view = self.state.view;
+        if self.view_shown.is_some_and(|v| v != view) && log::on() {
+            log::note(&format!(
+                "the {view:?} view's first frame took {} ms ({} ms drawn up, {} ms writing commands): {} kB sent to the \
+                 GPU, {} draws, {} bind groups and {made} pipelines made",
+                began.elapsed().as_millis(),
+                spent.drawn_up.as_millis(),
+                spent.drawn[3].as_millis(),
+                work.bytes / 1024,
+                work.draws,
+                work.bound
+            ));
+        }
+        self.view_shown = Some(view);
         for (sum, n) in self.gpu_sent.iter_mut().zip([work.frames, work.draws, work.passes]) {
             *sum += u64::from(n);
         }

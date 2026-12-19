@@ -11651,6 +11651,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_deck_whose_song_is_still_decoding_paints_in_every_dj_layout() {
+        use super::*;
+        let sizes = [(1920.0, 1080.0, 1.0), (2316.0, 1080.0, 2.6), (1080.0, 2316.0, 2.6), (900.0, 600.0, 1.0)];
+        for (w, h, scale) in sizes {
+            for view in [View::Dj, View::Wave] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = view;
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+                play_on(&mut s, 0, 0, 3);
+                play_on(&mut s, 1, 1, 3);
+                for frame in 0..3 {
+                    // The second frame finds deck 0's song swapped for one with nothing looked through yet.
+                    if frame == 1 {
+                        let mut bare = song_of(&s, 2, 0);
+                        (bare.overview, bare.detail) = (Box::default(), Box::default());
+                        s.decks[0].loaded = Some(bare);
+                        s.decks[1].loaded.as_mut().unwrap().overview = Box::default();
+                    }
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures to look at"]
+    fn pictures_of_the_decks_pane_made_small() {
+        use super::*;
+        let dir = std::path::Path::new("/tmp/decks-small");
+        std::fs::create_dir_all(dir).unwrap();
+        let shapes =
+            [("lying", 2316.0, 1080.0, 1.15), ("lying-classic", 2316.0, 1080.0, 2.6), ("laptop", 1920.0, 1080.0, 1.0)];
+        for (shape_name, w, h, scale) in shapes {
+            for tall in [44.0, 56.0, 72.0, 90.0, 110.0, 140.0, 170.0, 200.0, 240.0] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Dj;
+                play_on(&mut s, 0, 0, 200);
+                play_on(&mut s, 1, 1, 200);
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                for _ in 0..3 {
+                    s.tick();
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                    let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
+                    let total = s.pane_rooms[shape].total;
+                    let waves = s.pane_rooms[shape].default[0] / total;
+                    let decks = tall / total;
+                    s.splits[shape] = Some([waves, decks, 1.0 - waves - decks]);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{shape_name}-{tall}.ppm")), out).unwrap();
+                });
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "prints what the DJ view's first frames make"]
+    fn what_the_first_frames_of_the_dj_view_make() {
+        use super::*;
+        let (w, h, scale) = (2316.0, 1080.0, 2.6);
+        let mut s = State::new(None, |_| None, None, 48_000);
+        play_on(&mut s, 0, 0, 200);
+        play_on(&mut s, 1, 1, 200);
+        s.view = View::Lib;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+        let frame = |s: &mut State, p: &mut sugar_ui::Painter, r: &mut sugar_ui::Renderer<'_>| {
+            s.tick();
+            p.begin(scale);
+            crate::sugar::paint(p, s, w / scale, h / scale);
+            let ground = p.ground();
+            let spent = r.render(p, ground);
+            let made = r.notes().len();
+            let work = r.work();
+            let atlas = p.glyphs().len();
+            (spent.drawn_up.as_micros(), made, work.bytes, work.draws, work.bound, atlas)
+        };
+        for _ in 0..20 {
+            frame(&mut s, &mut p, &mut r);
+        }
+        s.view = View::Dj;
+        for n in 0..5 {
+            let (us, made, bytes, draws, bound, glyphs) = frame(&mut s, &mut p, &mut r);
+            println!(
+                "frame {n}: {us} us drawn up, {made} pipelines, {bytes} bytes sent, {draws} draws, {bound} bind groups, \
+                 {glyphs} glyphs laid"
+            );
+        }
+    }
+
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
     }

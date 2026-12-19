@@ -23,8 +23,8 @@ pub const SPREAD: f32 = 208.0;
 /// Under this height the decks and the mixer are a slim row: the title, the readouts and the transport, the
 /// crossfader alone between them; the unit every size is drawn from stops shrinking here.
 const FULL: f32 = 26.0 * 8.0;
-/// The least height the slim row is laid out in; under it the band shuts.
-pub const LEAST: f32 = 100.0;
+/// The least height a slim deck's one row is laid out in; under it the band shuts.
+pub const LEAST: f32 = 44.0;
 
 pub fn row(p: &mut Painter, s: &mut State, r: Rect) {
     let side = ((r.w - MIXER - 2.0) * 0.5).floor();
@@ -145,30 +145,85 @@ fn deck(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     transport(p, s, Rect::new(pane.x, bottom - bh, pane.w, bh), d, u, false);
 }
 
-/// A deck in a short band: the title, the readouts if they fit, the transport at the foot.
+/// A deck in a short band, shaped by its height: the name and readouts in one row over the transport, with
+/// the overview between them where there is room for it; shorter, one row of the name, the time and small
+/// CUE, play and SYNC.
 fn slim(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
-    let u = 8.0;
-    let pane = Rect::new(r.x + u, r.y + u, r.w - 2.0 * u, r.h - 2.0 * u);
-    if pane.w < 120.0 || pane.h <= 0.0 {
+    let mirrored = d % 2 == 1;
+    let edge = (r.h * 0.07).clamp(4.0, 8.0).round();
+    let pane = Rect::new(r.x + 8.0, r.y + edge, r.w - 16.0, r.h - 2.0 * edge);
+    if pane.w < 120.0 || pane.h < KEYS.0 {
         return;
     }
-    let gap = (u * 0.7).round();
-    let head = (u * 3.1).round();
-    let th = (u * 2.9).round();
-    let bh = (u * 3.2).round().min(pane.h - head - gap).max(0.0);
-    title(p, s, Rect::new(pane.x, pane.y, pane.w, head), d, u);
-    if pane.h >= head + th + bh + 2.0 * gap {
-        readout(p, s, Rect::new(pane.x, pane.y + head + gap, pane.w, th), d, u);
+    let gap = 6.0;
+    let Some([top, foot]) = slim_rows(pane.h) else {
+        // One row: small transport at the inner end, the time beside it, the name in what is left.
+        let h = pane.h.min(KEYS.1);
+        let y = pane.y + (pane.h - h) * 0.5;
+        let u = (h / 2.75).clamp(8.0, 14.0);
+        let tw = (h * 4.6 + 2.0 * gap).min(pane.w * 0.5).max(3.0 * KEYS.0 + 2.0 * gap);
+        let tx = if mirrored { pane.x } else { pane.x + pane.w - tw };
+        transport(p, s, Rect::new(tx, y, tw, h), d, u.min(h / 3.0), false);
+        let time = time_left(s, d);
+        let st = bold(u * 1.6, TEXT);
+        let w = p.text_width(st, &time) + gap;
+        let x = if mirrored { tx + tw + gap } else { tx - gap - w };
+        p.text(x, y + h * 0.5 + st.px * 0.36, st, &time);
+        let rest = pane.w - tw - w - 2.0 * gap;
+        let nx = if mirrored { pane.x + pane.w - rest } else { pane.x };
+        title(p, s, Rect::new(nx, y, rest, h), d, u);
+        return;
+    };
+    // The readouts shrink to leave the name at least a third of the row.
+    let mut u = (top / 2.75).clamp(8.0, 14.0);
+    while u > 8.0 && readout_of(p, s, d, u).total > pane.w * 0.66 {
+        u -= 1.0;
     }
-    if bh >= 16.0 {
-        transport(p, s, Rect::new(pane.x, pane.y + pane.h - bh, pane.w, bh), d, u, false);
+    let rw = readout_of(p, s, d, u).total.min(pane.w - KEYS.0 - gap);
+    let rx = if mirrored { pane.x } else { pane.x + pane.w - rw };
+    readout(p, s, Rect::new(rx, pane.y, rw, top), d, u);
+    let nx = if mirrored { pane.x + rw + gap } else { pane.x };
+    title(p, s, Rect::new(nx, pane.y, pane.w - rw - gap, top), d, u);
+    let middle = pane.h - top - foot - 2.0 * gap;
+    if middle >= 12.0 {
+        let ov = Rect::new(pane.x, pane.y + top + gap, pane.w, middle);
+        if s.decks[d].loaded.is_some() {
+            overview(p, s, ov, d);
+        } else {
+            p.rect(ov.x, ov.y, ov.w, ov.h, u * 0.5, WELL);
+        }
+    }
+    let fy = pane.y + pane.h - foot;
+    transport(p, s, Rect::new(pane.x, fy, pane.w, foot), d, (foot / 3.2).clamp(8.0, 14.0), false);
+}
+
+/// The least and most a slim deck's row of keys is high.
+const KEYS: (f32, f32) = (24.0, 44.0);
+
+/// The heights of a slim deck's top row and its transport in `h`, both as much of the room as keys may take;
+/// none where only one row fits.
+fn slim_rows(h: f32) -> Option<[f32; 2]> {
+    let gap = 6.0;
+    if h < 2.0 * 30.0 + gap {
+        return None;
+    }
+    let each = ((h - gap) * 0.5).min(KEYS.1);
+    Some([each, each])
+}
+
+/// The time left on deck `d`, or dashes.
+fn time_left(s: &State, d: usize) -> String {
+    let deck = &s.decks[d];
+    match &deck.loaded {
+        Some(_) => format!("-{}", mmss(deck.seconds((deck.length() - s.telemetry.decks[d].position).max(0.0)))),
+        None => "--:--".to_string(),
     }
 }
 
 /// The deck's letter on its colour, then the title over the artist.
 fn title(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     let mirrored = d % 2 == 1;
-    let b = u * 2.0;
+    let b = (u * 2.0).max(KEYS.0).min(r.h);
     let bx = if mirrored { r.x + r.w - b } else { r.x };
     let badge = Rect::new(bx, r.y + (r.h - b) * 0.5, b, b);
     p.rect(badge.x, badge.y, badge.w, badge.h, u * 0.6, DECK[d]);
@@ -254,18 +309,23 @@ fn counter(p: &mut Painter, s: &State, r: Rect, d: usize, u: f32) -> f32 {
 }
 
 /// The time left, large, then the tempo and key chips and the key shift.
-fn readout(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
-    let mirrored = d % 2 == 1;
+/// What the readouts say and how wide each is: the time left, the tempo and the key, then the width of all
+/// of them with the pitch steps.
+struct Readout {
+    time: String,
+    low: bool,
+    bpm: String,
+    key: String,
+    widths: [f32; 3],
+    total: f32,
+}
+
+fn readout_of(p: &Painter, s: &State, d: usize, u: f32) -> Readout {
     let deck = &s.decks[d];
     let at = s.telemetry.decks[d].position;
     let rate = f64::from(deck.rate) * s.settings.rate_range();
-    let (time, low) = match &deck.loaded {
-        Some(_) => {
-            let left = deck.seconds((deck.length() - at).max(0.0));
-            (format!("-{}", mmss(left)), left < 30.0)
-        }
-        None => ("--:--".to_string(), false),
-    };
+    let time = time_left(s, d);
+    let low = deck.loaded.is_some() && deck.seconds((deck.length() - at).max(0.0)) < 30.0;
     let bpm = deck
         .loaded
         .as_ref()
@@ -273,17 +333,31 @@ fn readout(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
         .map_or_else(|| "BPM".to_string(), |g| format!("{:.2}", g.bpm * (1.0 + rate)));
     let key = deck.loaded.as_ref().and_then(|l| l.key).map_or_else(|| "KEY".to_string(), |k| s.settings.key(k));
     let st = deck.semitones;
-    let loaded = deck.loaded.is_some();
     let key = if st == 0 { key } else { format!("{key} {st:+}") };
+    let label = bold(u * 1.05, TEXT);
+    let widths = [
+        p.text_width(bold(u * 2.2, TEXT), &time) + u * 0.9,
+        p.text_width(label, &bpm) + u * 1.6,
+        p.text_width(label, &key) + u * 1.6,
+    ];
+    let total = widths.iter().sum::<f32>() + u + 2.0 * chip_side(u) + u * 0.5;
+    Readout { time, low, bpm, key, widths, total }
+}
+
+/// A chip's height and the pitch steps' width: never under what a finger can hit.
+fn chip_side(u: f32) -> f32 {
+    (u * 2.0).max(24.0)
+}
+
+fn readout(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
+    let mirrored = d % 2 == 1;
+    let Readout { time, low, bpm, key, widths, total } = readout_of(p, s, d, u);
+    let loaded = s.decks[d].loaded.is_some();
     let big = bold(u * 2.2, if low { DECK[d] } else { TEXT });
     let cp = u * 1.05;
-    let ch = (u * 2.0).max(18.0);
+    let ch = chip_side(u);
+    let step = ch;
     let cy = r.y + (r.h - ch) * 0.5;
-    let label = bold(cp, TEXT);
-    let widths =
-        [p.text_width(big, &time) + u * 0.9, p.text_width(label, &bpm) + u * 1.6, p.text_width(label, &key) + u * 1.6];
-    let step = ch.max(20.0);
-    let total: f32 = widths.iter().sum::<f32>() + u + 2.0 * step + u * 0.5;
     let mut x = if mirrored { r.x + r.w - total } else { r.x };
     p.text(x, r.y + r.h * 0.5 + big.px * 0.36, big, &time);
     x += widths[0];
@@ -572,7 +646,14 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect, pair: [usize; 2], xfader: bool
     let xf = 24.0;
     if r.h < FULL {
         if xfader {
-            let x = Rect::new(r.x + 18.0, r.y + (r.h - xf) * 0.5, r.w - 36.0, xf);
+            // Level with the decks' transport, or their one row.
+            let edge = (r.h * 0.07).clamp(4.0, 8.0).round();
+            let inner = r.h - 2.0 * edge;
+            let cy = match slim_rows(inner) {
+                Some([_, foot]) => r.y + r.h - edge - foot * 0.5,
+                None => r.y + r.h * 0.5,
+            };
+            let x = Rect::new(r.x + 18.0, cy - xf * 0.5, r.w - 36.0, xf);
             let tint = if s.auto.is_some() { crate::theme::AUTOMIX } else { PINK };
             fader(p, s, x, ((s.crossfader + 1.0) * 0.5, true, true), tint, Target::Crossfader);
         }
