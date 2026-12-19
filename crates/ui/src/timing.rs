@@ -82,10 +82,10 @@ impl Timing {
                 continue;
             }
             if let Ok(bytes) = b.buffer.slice(..).get_mapped_range() {
-                let ticks = bytes.as_chunks::<8>().0.iter().map(|&t| u64::from_le_bytes(t));
-                let spans: Vec<u64> = ticks.collect();
-                for (pass, kind) in spans.as_chunks::<2>().0.iter().zip(&b.kinds) {
-                    self.work.ns[*kind as usize] += (pass[1].saturating_sub(pass[0]) as f64 * self.period) as u64;
+                for (pass, kind) in bytes.as_chunks::<16>().0.iter().zip(&b.kinds) {
+                    let (from, to) = pass.split_at(8);
+                    let tick = |t: &[u8]| u64::from_le_bytes(t.try_into().unwrap_or_default());
+                    self.work.ns[*kind as usize] += (tick(to).saturating_sub(tick(from)) as f64 * self.period) as u64;
                 }
                 self.work.frames += 1;
             }
@@ -118,7 +118,8 @@ impl Timing {
         let Some(to) = self.going else { return };
         encoder.resolve_query_set(&self.set, 0..used * 2, &self.resolved, 0);
         encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.backs[to].buffer, 0, u64::from(used) * 16);
-        self.backs[to].kinds = std::mem::take(&mut *self.kinds.borrow_mut());
+        // Swapped, not taken: the empty list comes back with its room, so timing a frame asks for no memory.
+        std::mem::swap(&mut self.backs[to].kinds, &mut *self.kinds.borrow_mut());
     }
 
     /// Asks for the times, once the frame is with the GPU.
