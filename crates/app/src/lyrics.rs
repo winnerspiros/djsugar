@@ -19,8 +19,15 @@ impl Lyrics {
         let mut mended = 0;
         for l in &mut lines {
             mended += usize::from(final_sigmas(&mut l.text));
-            for w in &mut l.words {
-                final_sigmas(&mut w.text);
+            // Words timed by syllable split a word across pieces: mended as one text, so a sigma ending a piece
+            // but not the word stays as it is, then handed back piece by piece (the mend keeps the count of chars).
+            let mut joined: String = l.words.iter().map(|w| w.text.as_str()).collect();
+            if final_sigmas(&mut joined) {
+                let mut chars = joined.chars();
+                for w in &mut l.words {
+                    let n = w.text.chars().count();
+                    w.text = chars.by_ref().take(n).collect();
+                }
             }
         }
         Self { lines, mended }
@@ -1044,6 +1051,9 @@ mod tests {
         assert_eq!(mended("πωσ? ναι... ποιοσ"), "πως? ναι... ποιος");
         assert_eq!(mended("σ' αγαπώ σ ΣΑΣ"), "σ' αγαπώ σ ΣΑΣ");
         assert_eq!(mended("ο λόγοσ-μασ (τέλοσ) ok σας"), "ο λόγος-μας (τέλος) ok σας");
+        let by_syllable = Lyrics::parse("[00:10.00]<00:10.00>Κόσ<00:10.40>μοσ <00:11.00>μασ<00:11.50>");
+        let pieces: Vec<&str> = by_syllable.lines[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(pieces.concat(), "Κόσμος μας", "a sigma ending a syllable but not its word stays");
         let l = Lyrics::parse("[00:10.00]<00:10.00>Είσαι <00:10.40>ο κόσμοσ<00:11.50>");
         assert_eq!(l.lines[0].text, "Είσαι ο κόσμος");
         assert_eq!(l.lines[0].words.last().unwrap().text.trim(), "ο κόσμος");
