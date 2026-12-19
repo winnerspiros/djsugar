@@ -617,7 +617,7 @@ pub enum ListOp {
     Export,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Shelf {
     #[default]
     Tracks,
@@ -10101,6 +10101,7 @@ impl State {
         };
         crate::log::note(&format!("the player's {name} page looks again"));
         self.refreshed = Some(std::time::Instant::now());
+        self.listen.looked = self.refreshed;
     }
 
     fn listen_list(&self) -> usize {
@@ -12710,6 +12711,26 @@ mod tests {
         }
         home_pulled(&mut s, &mut p, 0.0, 60.0);
         assert!(s.refreshed.is_none(), "a short pull does not look again");
+    }
+
+    #[test]
+    fn the_ring_of_a_look_again_gives_up_on_an_answer_that_never_comes() {
+        use super::*;
+        use std::time::{Duration, Instant};
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        s.scans = 1;
+        p.begin(1.0);
+        // A look a moment ago, the scan it set off still going: the ring is kept turning.
+        let was = Instant::now().checked_sub(Duration::from_secs(1));
+        (s.refreshed, s.listen.looked) = (was, was);
+        crate::listen::refresher(&mut p, &mut s, (100.0, 100.0), 0.0);
+        assert!(s.refreshed > was, "kept turning while the answer is to come");
+        // Twenty seconds after the look, as the frame before moved it on: it is moved on no more.
+        let last = Some(Instant::now());
+        (s.refreshed, s.listen.looked) = (last, Instant::now().checked_sub(Duration::from_secs(20)));
+        crate::listen::refresher(&mut p, &mut s, (100.0, 100.0), 0.0);
+        assert_eq!(s.refreshed, last, "a scan still under way twenty seconds on no longer keeps the ring");
     }
 
     #[test]

@@ -190,6 +190,12 @@ impl Arrivals {
         (1.0 - k).powi(3) * ARRIVE
     }
 
+    /// Forgets the lists not drawn lately, at the start of frame `frame`: a page left while its rows slid in
+    /// would otherwise keep the screen drawing for ever.
+    pub fn begin(&mut self, frame: u64) {
+        self.lists.retain(|a| a.frame + 2 >= frame);
+    }
+
     /// Whether any row is still sliding in.
     pub fn moving(&self) -> bool {
         self.lists.iter().any(|a| !a.coming.is_empty())
@@ -390,6 +396,17 @@ impl Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_left_while_its_rows_slide_in_lets_the_screen_rest() {
+        let mut a = Arrivals::default();
+        a.offset(1, 7, 0, 1, 1.0 / 60.0);
+        assert!(a.moving());
+        for frame in 2..10 {
+            a.begin(frame);
+        }
+        assert!(!a.moving(), "no row of a list no longer drawn is kept moving");
+    }
 
     #[test]
     fn a_touch_stops_a_glide_and_a_slow_one_is_tapped_through() {

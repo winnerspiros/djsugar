@@ -218,6 +218,8 @@ pub struct Player {
     tab_tap: Option<(u8, Instant)>,
     /// Rows sliding into line as they first come into sight, for every list.
     pub arrivals: motion::Arrivals,
+    /// When a page last looked again, for the ring that turns until the answer is in to give up in time.
+    pub looked: Option<Instant>,
 }
 
 impl Default for Player {
@@ -288,6 +290,7 @@ impl Default for Player {
             film_spot: None,
             tab_tap: None,
             arrivals: motion::Arrivals::default(),
+            looked: None,
             leaving: None,
             queued_top: 0.0,
             row_swipe: None,
@@ -631,6 +634,7 @@ impl Covers {
 /// The player in `r`, under the app's own bar.
 pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     s.listen.springs.begin();
+    s.listen.arrivals.begin(s.listen.springs.frame());
     s.listen.covers.take_in();
     s.listen.bounds = r;
     let dt = s.listen.springs.dt;
@@ -973,7 +977,6 @@ fn page_colour(full: Rect, y: f32, pal: Palette) -> u32 {
     mix(mix(pal.deep, NIGHT, 0.3), NIGHT, ((y - full.y) / (full.h * 0.7).max(1.0)).clamp(0.0, 1.0))
 }
 
-/// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
 /// The head of a page over its rows, to `edge`: the page's own colour, the rows fading out softly as they pass
 /// under it instead of being cut.
 pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
@@ -984,6 +987,7 @@ pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
     p.gradient(r.x, solid, r.w, SOFT_EDGE, 0.0, c, fade(c, 0), 0.0, 0);
 }
 
+/// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
 fn backdrop(p: &mut Painter, full: Rect, part: Rect, pal: Palette) {
     let (top, foot) = (page_colour(full, part.y, pal), page_colour(full, part.y + part.h, pal));
     p.gradient(part.x, part.y, part.w, part.h, 0.0, top, foot, 0.0, 0);
@@ -1320,7 +1324,7 @@ pub(crate) fn arriving(s: &mut State, list: u32, what: u64, n: usize) -> f32 {
 }
 
 /// A cheap mark of what a list holds: its length and its first item, so new content slides in afresh.
-pub(crate) fn what_of(len: usize, first: &str) -> u64 {
+pub(crate) fn what_of(len: usize, first: impl std::hash::Hash) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (len, first).hash(&mut h);
@@ -1381,7 +1385,8 @@ impl State {
 pub fn refresher(p: &mut Painter, s: &mut State, (cx, cy): (f32, f32), at: f32) {
     // While the answer is still to come the ring turns on; it settles from when it is in. A look that never
     // answers lets it go after a while.
-    let asked = s.refreshed.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
+    // Timed from the look itself: timed from `refreshed`, which this moves on, it would never run out.
+    let asked = s.refreshed.and(s.listen.looked).map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
     if asked < 8.0 && (s.scanning() || s.listen.online.waiting()) {
         s.refreshed = Some(Instant::now());
     }
