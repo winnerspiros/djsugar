@@ -1627,29 +1627,41 @@ impl Hub {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
                 std::thread::spawn(move || {
-                    // The largest picture there is: YouTube's large ones, then the song's own asked for large, then
-                    // as it was. Small or none, Deezer and Apple are asked for the record's cover.
-                    let mut tried = if youtube { large.to_vec() } else { Vec::new() };
-                    tried.extend([sugar_net::catalog::larger(&art), art]);
-                    let side = |b: &[u8]| image_side(b);
-                    let mut best: Option<Vec<u8>> = None;
-                    let take = |urls: &[String], best: &mut Option<Vec<u8>>| {
+                    // The song's own picture asked for large, then the record's square cover from Deezer and Apple
+                    // by the judged name, and only then YouTube's frames: a 16:9 frame is often the cover shown
+                    // small inside a blurred copy of itself, so a square one is worth more than any frame.
+                    let at = std::time::Instant::now();
+                    let mut best: Option<(u32, Vec<u8>, String)> = None;
+                    let take = |urls: &[String], best: &mut Option<(u32, Vec<u8>, String)>| {
                         for u in urls.iter().filter(|u| !u.is_empty()) {
-                            if best.as_deref().is_some_and(|b| side(b) >= GOOD) {
+                            if best.as_ref().is_some_and(|b| b.0 >= GOOD) {
                                 return;
                             }
-                            if let Ok(b) = sugar_net::http::picture(u)
-                                && side(&b) > best.as_deref().map_or(0, side)
-                            {
-                                *best = Some(b);
+                            match sugar_net::http::picture(u) {
+                                Ok(b) if worth(&b) > best.as_ref().map_or(0, |b| b.0) => {
+                                    *best = Some((worth(&b), b, u.clone()));
+                                }
+                                Ok(_) => {}
+                                Err(e) => crate::log::note(&format!("picture for \"{title}\" not had from {u}: {e}")),
                             }
                         }
                     };
-                    take(&tried, &mut best);
-                    if best.as_deref().is_none_or(|b| side(b) < GOOD) {
+                    take(&[sugar_net::catalog::larger(&art), art], &mut best);
+                    if best.as_ref().is_none_or(|b| b.0 < GOOD) {
                         take(&sugar_net::catalog::covers(&artist, &title), &mut best);
                     }
-                    best
+                    if youtube {
+                        take(&large, &mut best);
+                    }
+                    match &best {
+                        Some((_, b, u)) => crate::log::note(&format!(
+                            "picture for \"{title}\": {} from {u} in {} ms",
+                            image_size(b).map_or("of unknown size".to_owned(), |(w, h)| format!("{w}x{h}")),
+                            at.elapsed().as_millis()
+                        )),
+                        None => crate::log::note(&format!("no picture found for \"{title}\"")),
+                    }
+                    best.map(|b| b.1)
                 })
             });
             let marked = (youtube && crate::skips::enabled()).then(|| {
@@ -1977,8 +1989,38 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
 }
 
 /// The shorter side of the picture in `bytes`; nothing that is not one counts as none.
-fn image_side(bytes: &[u8]) -> u32 {
-    djsugar_engine::cover::side(bytes).unwrap_or(0)
+/// The width and height of a JPEG or PNG from its header alone; others by their shorter side, taken as square.
+fn image_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be = |at: usize, n: usize| b.get(at..at + n).map(|s| s.iter().fold(0u32, |v, &x| v << 8 | u32::from(x)));
+    if b.starts_with(b"\x89PNG") {
+        return Some((be(16, 4)?, be(20, 4)?));
+    }
+    if b.starts_with(&[0xff, 0xd8]) {
+        let mut at = 2;
+        while at + 9 < b.len() {
+            if b[at] != 0xff {
+                return None;
+            }
+            let kind = b[at + 1];
+            // Start-of-frame markers, except those that are not frames: DHT, JPG and DAC.
+            if (0xc0..=0xcf).contains(&kind) && !matches!(kind, 0xc4 | 0xc8 | 0xcc) {
+                return Some((be(at + 7, 2)?, be(at + 5, 2)?));
+            }
+            at += 2 + be(at + 2, 2)? as usize;
+        }
+        return None;
+    }
+    djsugar_engine::cover::side(b).map(|s| (s, s))
+}
+
+/// What a picture is worth as a cover: its shorter side when it is about square, a third of that when it is
+/// a wide video frame, whose middle square is often the cover inside a blurred copy of itself.
+fn worth(b: &[u8]) -> u32 {
+    match image_size(b) {
+        Some((w, h)) if w.max(h) * 100 <= w.min(h) * 115 => w.min(h),
+        Some((w, h)) => w.min(h) / 3,
+        None => 0,
+    }
 }
 
 /// Spotify's sign-in page. On a phone it is shown over the app, which reads the way back to the app from it:
@@ -2088,5 +2130,27 @@ mod tests {
         assert_eq!(kept.len(), RECENT);
         assert_eq!(kept[0], "new");
         assert!(!kept.contains(&(RECENT - 1).to_string()));
+    }
+
+    #[test]
+    fn a_square_cover_is_worth_more_than_a_wide_frame_of_it() {
+        let png = |w: u32, h: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            b.extend(w.to_be_bytes());
+            b.extend(h.to_be_bytes());
+            b
+        };
+        let jpeg = |w: u16, h: u16| {
+            let mut b = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8];
+            b.extend(h.to_be_bytes());
+            b.extend(w.to_be_bytes());
+            b.extend([3, 0, 0, 0, 0]);
+            b
+        };
+        assert_eq!(super::image_size(&jpeg(1280, 720)), Some((1280, 720)));
+        assert_eq!(super::image_size(&png(600, 600)), Some((600, 600)));
+        assert!(super::worth(&png(500, 500)) > super::worth(&jpeg(1280, 720)), "a cover beats a 16:9 frame");
+        assert!(super::worth(&jpeg(1000, 1000)) > super::worth(&png(600, 600)), "the larger square wins");
+        assert!(super::worth(&jpeg(320, 180)) < super::worth(&png(300, 300)));
     }
 }
