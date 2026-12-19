@@ -11410,6 +11410,78 @@ mod tests {
         assert!(!s.lit(t), "nothing stays lit where the palm was");
     }
 
+    type Draw = fn(&mut sugar_ui::Painter, &mut super::State, f32, f32);
+
+    /// Draws with `draw` on the laptop shape, the mouse over the first target `want` picks (or away), and gives the
+    /// pixels of that target with its rect; a picture goes to /tmp/rows when `name` is given.
+    fn hovered_pixels(draw: Draw, want: fn(super::Target) -> bool, over: bool, name: &str) -> Vec<u8> {
+        let (w, h) = (1440.0, 900.0);
+        let (mut s, _) = looked(20);
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+        let mut at = None;
+        for _ in 0..4 {
+            s.tick();
+            p.begin(1.0);
+            s.hits.clear();
+            draw(&mut p, &mut s, w, h);
+            at = s.hits.iter().find(|h| want(h.target)).map(|h| h.rect);
+            let b = at.expect("the target is drawn");
+            let t = s.hits.iter().find(|h| want(h.target)).map(|h| h.target);
+            assert_eq!(s.hit(b.x + b.w * 0.5, b.y + b.h * 0.5), t, "the mouse finds the target");
+            s.pointer_move(u64::MAX, if over { b.x + b.w * 0.5 } else { -10.0 }, b.y + b.h * 0.5);
+        }
+        let b = at.unwrap();
+        let ground = p.ground();
+        r.render(&mut p, ground);
+        let mut got = Vec::new();
+        r.read(|px| {
+            for row in px.bytes.chunks(px.stride).skip(b.y as usize).take(b.h as usize) {
+                got.extend_from_slice(&row[b.x as usize * 4..(b.x + b.w) as usize * 4]);
+            }
+            if !name.is_empty() {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for c in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[c[2], c[1], c[0]]);
+                    }
+                }
+                std::fs::create_dir_all("/tmp/rows").unwrap();
+                std::fs::write(format!("/tmp/rows/{name}.ppm"), out).unwrap();
+            }
+        });
+        got
+    }
+
+    #[test]
+    fn a_deck_button_and_a_list_row_light_under_the_mouse() {
+        use super::*;
+        let play = |t| matches!(t, Target::Play(0));
+        let dj: Draw = |p, s, w, h| {
+            s.view = View::Dj;
+            crate::sugar::paint(p, s, w, h)
+        };
+        let list: Draw = |p, s, _, _| {
+            p.rect(0.0, 0.0, 600.0, 400.0, 0.0, 0xff10_1014);
+            crate::listen::pages::row(
+                p,
+                s,
+                Rect::new(20.0, 20.0, 400.0, 64.0),
+                ("Song", "Singer", "3:10"),
+                1,
+                Target::ListenPick(0),
+            );
+            s.hits.push(Hit { rect: Rect::new(20.0, 20.0, 400.0, 64.0), target: Target::ListenPick(0) });
+        };
+        let row = |t| matches!(t, Target::ListenPick(0));
+        let pics = std::env::var_os("ROWS_PICS").is_some();
+        let n = |s: &'static str| if pics { s } else { "" };
+        let lit = hovered_pixels(dj, play, false, "") != hovered_pixels(dj, play, true, n("play-lit"));
+        assert!(lit, "the play button lights under the mouse");
+        let lit = hovered_pixels(list, row, false, "") != hovered_pixels(list, row, true, n("row-lit"));
+        assert!(lit, "a song's row lights under the mouse");
+    }
+
     /// A state with a 60 s song on deck 0 and its moving waveform across the screen under the library.
     fn waving(playing: bool) -> super::State {
         use super::*;

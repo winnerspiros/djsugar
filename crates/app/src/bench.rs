@@ -105,6 +105,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measure: prints allocations per painted frame of an artist's page"]
+    fn artist_page_per_frame() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let who = sugar_net::catalog::Artist {
+            id: "1".into(),
+            name: "Someone".into(),
+            art: "https://pictures.invalid/someone".into(),
+            fans: 12_345,
+        };
+        s.listen.online.pages.push(crate::listen::online::Page { who, ..Default::default() });
+        let (r, pal) = (sugar_layout::Rect::new(0.0, 0.0, 415.0, 890.0), crate::listen::glass::Palette::default());
+        let mut p = painter();
+        for _ in 0..5 {
+            p.begin(2.6);
+            crate::listen::browse::artist(&mut p, &mut s, r, 0.0, pal);
+        }
+        p.begin(2.6);
+        let frame = allocs(|| crate::listen::browse::artist(&mut p, &mut s, r, 0.0, pal));
+        println!("MEASURE artist page: {frame} allocations per painted frame");
+    }
+
+    #[test]
     #[ignore = "a measure: prints allocations and time per painted frame of the long lists with 20000 tracks"]
     fn long_lists_per_frame() {
         let (w, h, scale) = (2316.0, 1080.0, 2.6);

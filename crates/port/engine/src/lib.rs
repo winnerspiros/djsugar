@@ -156,7 +156,7 @@ pub struct AudioEngine {
     xpad: Option<fxstation::instruments::LoaderHandle>,
     registry: Arc<ControlRegistry>,
     alerts: Alerts,
-    requests: Sender<loader::LoadRequest>,
+    requests: Sender<Option<loader::LoadRequest>>,
     loaded: LoadedTracks,
     visual: Arc<VisualPositions>,
     output: RefCell<output::Outputs>,
@@ -615,8 +615,14 @@ impl AudioEngine {
             return false;
         }
         self.recorder.track_loaded(deck, &track);
-        let _ = self.requests.send(loader::LoadRequest { deck, track });
+        let _ = self.requests.send(Some(loader::LoadRequest { deck, track }));
         true
+    }
+
+    /// Tells the loader a deck is being ejected, so it looks for the track handed back at its quick pace and the
+    /// deck empties on screen at once, even after a long still spell.
+    pub fn ejecting(&self) {
+        let _ = self.requests.send(None);
     }
 
     /// Records the master mix; see [`recorder`].

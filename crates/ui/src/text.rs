@@ -69,6 +69,12 @@ pub struct Fonts {
     pub(crate) dirty: Option<(usize, usize)>,
     /// Set when the atlas filled and was emptied since the frame began: letters placed before then are gone.
     pub(crate) wiped: bool,
+    /// Set while a frame is painted again after a wipe: a frame that alone needs more than the atlas holds grows
+    /// it by another `ATLAS` rows, up to `most`, instead of wiping letters it already placed.
+    pub(crate) grow: bool,
+    /// Rows the atlas has now, and the most it may have (the GPU's largest texture side).
+    pub(crate) height: usize,
+    pub(crate) most: usize,
 }
 
 impl std::fmt::Debug for Fonts {
@@ -150,6 +156,9 @@ impl Fonts {
             shelf: (1, 1, 0),
             dirty: None,
             wiped: false,
+            grow: false,
+            height: ATLAS,
+            most: 2 * ATLAS,
         };
         for (w, weight) in [Weight::Regular, Weight::Semibold, Weight::Bold].into_iter().enumerate() {
             for c in 0..128u8 {
@@ -319,7 +328,7 @@ impl Fonts {
     /// The atlas's rows that hold any glyph, from the top.
     pub(crate) fn rows_used(&self) -> usize {
         let (_, sy, sh) = self.shelf;
-        (usize::from(sy) + usize::from(sh) + 1).min(ATLAS)
+        (usize::from(sy) + usize::from(sh) + 1).min(self.height)
     }
 
     fn rasterize(&mut self, weight: Weight, spare: u8, g: GlyphId, s: f32) -> Option<Slot> {
@@ -345,11 +354,15 @@ impl Fonts {
             sy += sh + 1;
             sh = 0;
         }
-        if usize::from(sy) + h + 1 > ATLAS {
+        if usize::from(sy) + h + 1 > self.height && self.grow && self.height + ATLAS <= self.most {
+            self.height += ATLAS;
+            self.pixels.resize(self.height * ATLAS, 0);
+        }
+        if usize::from(sy) + h + 1 > self.height {
             self.cache.clear();
             self.pixels.fill(0);
             (sx, sy, sh) = (1, 1, 0);
-            self.dirty = Some((0, ATLAS));
+            self.dirty = Some((0, self.height));
             self.wiped = true;
         }
         self.raster.reset(w, h);

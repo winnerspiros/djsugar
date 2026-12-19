@@ -477,7 +477,7 @@ pub(crate) fn ranked(entries: &[crate::library::Entry], typed: &str) -> Vec<u32>
 }
 
 /// A song as a row of the search: what stands for its cover is drawn by the caller in the square returned.
-pub(super) fn row(
+pub(crate) fn row(
     p: &mut Painter,
     s: &mut State,
     r: Rect,
@@ -489,7 +489,7 @@ pub(super) fn row(
     let dx = s.listen.row_swipe.filter(|w| w.what == t && w.across == Some(true)).map_or(0.0, |w| w.dx);
     super::swiped_under(p, r, dx, WHITE);
     let r = glass::scaled(Rect { x: r.x + dx, ..r }, size);
-    if s.pressed(t) {
+    if s.lit(t) {
         glass::film(p, r, 16.0, 0x18, 1.0);
     }
     let c = Rect::new(r.x + 8.0, r.y + 7.0, r.h - 14.0, r.h - 14.0);

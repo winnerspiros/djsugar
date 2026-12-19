@@ -3936,7 +3936,7 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     let playing = s.telemetry.decks[d].playing;
     let bh = ((r.h - 4.0) * 0.5).min(r.w * 0.9);
     let play = Rect::new(r.x, r.y + r.h - 2.0 * bh - 4.0, r.w, bh);
-    let down = s.pressed(Target::Play(d));
+    let down = s.lit(Target::Play(d));
     let (fill, edge) = match (playing, down) {
         (true, _) => (fade(GREEN, 0x30), GREEN),
         (false, true) => (rgb(0x2c2c33), rgb(0x3a3a42)),
@@ -3957,7 +3957,7 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     }
     hit(s, play, Target::Play(d));
     let cue = Rect::new(r.x, play.y + bh + 4.0, r.w, bh);
-    let held = s.pressed(Target::Cue(d));
+    let held = s.lit(Target::Cue(d));
     let (fill, edge, ink) = if held { (fade(AMBER, 0x40), AMBER, AMBER) } else { (RAISED, EDGE, TEXT) };
     p.outlined(cue.x, cue.y, cue.w, cue.h, 5.0, fill, 1.0, edge);
     let cs = Style { colour: ink, ..TAB };

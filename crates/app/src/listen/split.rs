@@ -71,9 +71,11 @@ impl Split {
         }
         if let Some(kept) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.reading = None;
-            // A seam moved before the file came wins over what the file says.
-            if self.kept.is_empty() {
-                self.kept = kept;
+            // A seam moved before the file came wins for its shape; the file's other shapes stay.
+            for k in kept {
+                if !self.kept.iter().any(|s| s.0 == k.0) {
+                    self.kept.push(k);
+                }
             }
             crate::log::note(&format!("the player's seam comes back for {} shapes of screen", self.kept.len()));
         }
@@ -191,6 +193,23 @@ mod tests {
         drop(tx.send(vec![(shape(r), 0.5)]));
         assert!((s.left(r) - r.w * 0.5).abs() < 0.5, "then the kept one");
         assert!(s.reading.is_none());
+    }
+
+    #[test]
+    fn a_seam_dragged_before_the_file_comes_keeps_the_files_other_shapes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Split { loaded: true, reading: Some(rx), ..Split::default() };
+        let r = Rect::new(0.0, 0.0, 890.0, 415.0);
+        let start = s.left(r);
+        s.take(start);
+        s.drag(start + 40.0);
+        s.rest();
+        let other = shape(Rect::new(0.0, 0.0, 1440.0, 900.0));
+        assert_ne!(other, shape(r));
+        drop(tx.send(vec![(shape(r), 0.5), (other, 0.3)]));
+        let moved = s.left(r);
+        assert!((moved - (start + 40.0)).abs() < 1.0, "the drag wins for its own shape: {moved}");
+        assert!(s.kept.contains(&(other, 0.3)), "the other shape's seam stays: {:?}", s.kept);
     }
 
     #[test]
