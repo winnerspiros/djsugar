@@ -1061,8 +1061,10 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
         t @ (LISTEN_LIBRARY | LISTEN_SEARCH | LISTEN_LISTS) => t,
         _ => LISTEN_HOME,
     };
-    // A page arrives from a little below where it rests.
+    // A page arrives from a little below where it rests, on whole pixels: words snap to them, and a rise between
+    // pixels left a row's ground and pictures a fraction off its words, so the page shook as it came.
     let rise = (1.0 - s.listen.springs.from(key(K_PAGE, u32::from(tab)), 0.0, 1.0, GLIDE, 0.001)) * 18.0;
+    let rise = motion::snap(rise, p.scale());
     s.listen.online.poll();
     let search = s.listen.scroll[SCROLL_SEARCH];
     s.listen.online.found.hold(tab == LISTEN_SEARCH && (search.at > 0.0 || search.busy()));
@@ -1561,6 +1563,128 @@ mod tests {
         assert!(s.listen.scroll[SCROLL_LIBRARY].moving(), "one frame more, for the page to take the top");
         run(&mut s, SCROLL_LIBRARY, 1.0 / 120.0);
         assert!(!s.listen.scroll[SCROLL_LIBRARY].moving(), "then at rest, costing nothing");
+    }
+
+    /// Every quad, picture and glyph painted, keyed by what it is and where across, with its height on screen.
+    fn parts(p: &sugar_ui::Painter) -> std::collections::HashMap<String, Vec<f32>> {
+        let mut m: std::collections::HashMap<String, Vec<f32>> = std::collections::HashMap::new();
+        // A soft glow drifts on its own clock, and a scroll bar's thumb at its own pace: neither is a row.
+        for q in p.quads().iter().filter(|q| q.soft == 0.0 && q.rect[3] < q.rect[2] * 8.0) {
+            let [x, y, w, h] = q.rect;
+            m.entry(format!("q{x:.2} {w:.2} {h:.2} {} {}", q.fill, q.radius)).or_default().push(y);
+        }
+        for q in p.pics() {
+            let [x, y, w, h] = q.rect;
+            m.entry(format!("p{x:.2} {w:.2} {h:.2} {:?}", q.uv)).or_default().push(y);
+        }
+        for g in p.glyphs() {
+            m.entry(format!("g{:.2} {:?} {}", g.pos[0], g.uv, g.colour)).or_default().push(g.pos[1]);
+        }
+        m
+    }
+
+    /// Paints the list at each place in `at` and asks that every part that moves between two steps moves by the
+    /// same whole number of device pixels as every other: a row's words stepping a pixel apart from its ground
+    /// is the shake.
+    fn moves_as_one(
+        name: &str,
+        s: &mut State,
+        scale: f32,
+        w: f32,
+        h: f32,
+        at: &mut dyn FnMut(&mut State, usize) -> bool,
+    ) {
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut frames = Vec::new();
+        while at(s, frames.len()) {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, s, w / scale, h / scale);
+            frames.push(parts(&p));
+        }
+        let k = frames.len();
+        // Parts in every frame alike in shape and across: what grows or slides on its own clock is not a row.
+        let kept: Vec<&String> = frames[0]
+            .keys()
+            .filter(|key| frames.iter().all(|f| f.get(*key).map(Vec::len) == frames[0].get(*key).map(Vec::len)))
+            .collect();
+        assert!(kept.len() > 20, "{name}: only {} parts painted alike in every frame", kept.len());
+        for (step, pair) in frames.windows(2).enumerate() {
+            let mut moved = std::collections::BTreeSet::new();
+            for key in &kept {
+                for (a, b) in pair[0][*key].iter().zip(&pair[1][*key]) {
+                    let d = b - a;
+                    if d.abs() > 1e-3 {
+                        assert!((d - d.round()).abs() < 1e-2, "{name} step {step}: {key} moved {d} device pixels");
+                        moved.insert((d.round() as i32, (*key).clone()));
+                    }
+                }
+            }
+            let by: std::collections::BTreeSet<i32> = moved.iter().map(|m| m.0).collect();
+            assert!(by.len() <= 1, "{name} at {scale} step {step}: parts moved by {by:?} pixels apart: {moved:?}");
+        }
+        assert!(k > 3, "{name}: the list was painted at {k} places");
+    }
+
+    fn songs(s: &mut State, count: usize) {
+        let first = s.entries.len();
+        for n in 0..count {
+            s.entries.push(crate::library::file(format!("/m/{n}.mp3").into(), &format!("Song {n}"), "Its singer", "m"));
+        }
+        s.meta = vec![None; s.entries.len()];
+        s.shown = (first as u32..s.entries.len() as u32).collect();
+    }
+
+    #[test]
+    fn every_part_of_a_row_moves_as_one_while_lists_scroll_by_a_third_of_a_pixel() {
+        for scale in [2.6f32, 2.36] {
+            for (w, h) in [(1080.0, 2316.0), (2316.0, 1080.0)] {
+                let third = 1.0 / 3.0 / scale;
+                let mut s = player();
+                songs(&mut s, 200);
+                s.listen_tab = LISTEN_LIBRARY;
+                moves_as_one("player library", &mut s, scale, w, h, &mut |s, k| {
+                    s.scroll = 300.0 + k as f32 * third;
+                    k < 30
+                });
+                let mut s = player();
+                s.listen.online.picks.1 = (0..40)
+                    .map(|n| sugar_net::Hit {
+                        id: format!("v{n}"),
+                        title: format!("Song {n}"),
+                        artist: "Its singer".to_owned(),
+                        seconds: 180,
+                        art: String::new(),
+                    })
+                    .collect();
+                s.listen_tab = LISTEN_HOME;
+                moves_as_one("home", &mut s, scale, w, h, &mut |s, k| {
+                    s.listen.scroll[SCROLL_HOME].at = 200.0 + k as f32 * third;
+                    k < 30
+                });
+                let mut s = State::new(None, |_| None, None, 48_000);
+                songs(&mut s, 200);
+                moves_as_one("DJ library", &mut s, scale, w, h, &mut |s, k| {
+                    s.scroll = 300.0 + k as f32 * third;
+                    k < 30
+                });
+                // Easing after a fling, and springing back past the top.
+                let mut s = player();
+                songs(&mut s, 200);
+                s.listen_tab = LISTEN_LIBRARY;
+                moves_as_one("player library easing", &mut s, scale, w, h, &mut |s, k| {
+                    if k == 0 {
+                        s.listen.scroll[SCROLL_LIBRARY].max = 9000.0;
+                        s.listen.scroll[SCROLL_LIBRARY].at = 600.0;
+                        s.scroll = 600.0;
+                        s.listen.scroll[SCROLL_LIBRARY].drag(-40.0);
+                        s.listen.scroll[SCROLL_LIBRARY].release();
+                    } else {
+                        s.listen.scroll[SCROLL_LIBRARY].step(1.0 / 120.0);
+                    }
+                    k < 60
+                });
+            }
+        }
     }
 
     #[test]
