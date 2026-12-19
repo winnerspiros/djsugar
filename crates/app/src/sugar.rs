@@ -216,7 +216,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     s.lyrics_area = Rect::default();
     if s.mini {
         mini(p, s, w, h);
-        toast(p, s, w, h);
+        notices(p, s, w, h, h - 8.0, None);
         return;
     }
     p.floor(rgb(0x1e1e20));
@@ -273,8 +273,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     grid_menu(p, s, w, h);
     picker(p, s, w, h);
     tour(p, s, w, h);
-    toast(p, s, w, h);
-    getting(p, w, h);
+    let foot = if w >= 1100.0 && s.view != View::Lib { FOOTER } else { 0.0 };
+    notices(p, s, w, h, clear_of_status(s.view, h, foot), crate::models::getting());
     pulled(p, s);
     carried(p, s);
     track_menu(p, s, w, h);
@@ -1201,6 +1201,8 @@ pub(crate) fn pill(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: boo
 pub const TOP_BAR: f32 = 52.0;
 /// Height of the footer on a wide window.
 pub const FOOTER: f32 = 36.0;
+/// The bar under the library's list: what is loaded, or the hint to select a track.
+const LIB_BAR: f32 = 32.0;
 
 /// The top bar on a wide window: logo, menu and the three modes on the left, the
 /// search in the middle, and the panel switches, recorder and master level on the right.
@@ -2192,22 +2194,52 @@ fn tour(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
 }
 
-fn toast(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+/// The height of a toast and of the download's panel, and the room left between them.
+const TOAST_H: f32 = 36.0;
+const GETTING_H: f32 = 44.0;
+const NOTICE_GAP: f32 = 8.0;
+
+/// The lowest a notice may reach: above the library's bar under its list (what is loaded, or "Select a track to
+/// load") and the decks' footer with its status line, so no notice ever covers a line of status.
+fn clear_of_status(view: View, h: f32, foot: f32) -> f32 {
+    // The player has no such bar: its notices keep the height they always had over its foot.
+    let bar = if view == View::Lib { 16.0 } else { LIB_BAR };
+    h - foot - bar - NOTICE_GAP
+}
+
+/// Where the download's panel and the toast stand, by their tops: stacked up from `clear`, the download lowest as
+/// it stays longest, the toast above it.
+fn notice_tops(clear: f32, getting: bool, toast: bool) -> (Option<f32>, Option<f32>) {
+    let g = getting.then_some(clear - GETTING_H);
+    let above = g.map_or(clear, |y| y - NOTICE_GAP);
+    (g, toast.then_some(above - TOAST_H))
+}
+
+/// The notices over the screen, a download under way and the last toast, in their one place.
+fn notices(p: &mut Painter, s: &mut State, w: f32, h: f32, clear: f32, got: Option<(&str, u64, u64)>) {
     // The player shows what it does where it is done, and says nothing over its pages.
     if crate::listen::shown(s) {
         s.toast = None;
-        return;
     }
+    let live = s.toast.as_ref().is_some_and(|t| t.1.elapsed() < crate::state::TOAST);
+    let clear = clear.clamp(GETTING_H + TOAST_H + NOTICE_GAP, h);
+    let (g, t) = notice_tops(clear, got.is_some(), live);
+    if let (Some(y), Some(got)) = (g, got) {
+        getting(p, w, y, got);
+    }
+    if let Some(y) = t {
+        toast(p, s, w, y);
+    }
+}
+
+fn toast(p: &mut Painter, s: &State, w: f32, y: f32) {
     let Some((msg, at)) = &s.toast else { return };
     let age = at.elapsed();
-    if age >= crate::state::TOAST {
-        return;
-    }
     let left = (crate::state::TOAST - age).as_secs_f32();
     let alpha = (left.min(0.5) * 2.0 * 255.0) as u32;
     let st = Style::new(13.0, Weight::Semibold, fade(TEXT, alpha));
     let tw = p.text_width(st, msg).min(w - 48.0);
-    let r = Rect::new((w - tw) * 0.5 - 16.0, h - 64.0, tw + 32.0, 36.0);
+    let r = Rect::new((w - tw) * 0.5 - 16.0, y, tw + 32.0, TOAST_H);
     p.layer();
     p.outlined(r.x, r.y, r.w, r.h, 18.0, fade(theme::MENU, alpha), 1.0, fade(theme::MENU_BORDER, alpha));
     p.text_in(r.x + 16.0, r.y + 23.0, tw, st, msg);
@@ -2848,7 +2880,7 @@ fn table(p: &mut Painter, s: &mut State, r: Rect) {
     use crate::library::Column as C;
     p.rect(r.x, r.y, r.w, r.h, 0.0, BROWSER);
     let r = if r.h > 200.0 { list_bar(p, s, r) } else { r };
-    let bar = 32.0;
+    let bar = LIB_BAR;
     let list = Rect::new(r.x, r.y, r.w, r.h - bar);
     s.library = list;
     s.row_h = 26.0;
@@ -3999,19 +4031,79 @@ fn tracks(n: usize) -> String {
 }
 
 /// A model on its way down: what for, how far, as a bar at the foot of the screen.
-fn getting(p: &mut Painter, w: f32, h: f32) {
-    let Some((what, done, all)) = crate::models::getting() else { return };
+fn getting(p: &mut Painter, w: f32, y: f32, (what, done, all): (&str, u64, u64)) {
     let mb = |b: u64| b >> 20;
     let label = match (done * 100).checked_div(all) {
         Some(pc) => format!("Downloading {what}: {pc}% of {} MB", mb(all)),
         None => format!("Downloading {what}: {} MB", mb(done)),
     };
-    let (bw, bh) = ((w - 32.0).min(420.0), 44.0);
-    let (x, y) = ((w - bw) * 0.5, h - bh - 24.0);
+    let (bw, bh) = ((w - 32.0).min(420.0), GETTING_H);
+    let x = (w - bw) * 0.5;
     p.rect(x, y, bw, bh, 8.0, theme::PANEL);
     p.text_in(x + 12.0, y + 18.0, bw - 24.0, SMALL, &label);
     p.rect(x + 12.0, y + bh - 14.0, bw - 24.0, 4.0, 2.0, theme::RAISED);
     let f = if all > 0 { done as f32 / all as f32 } else { 0.0 };
     // In whole points, so the screen is redrawn when the bar visibly grows, not at every byte.
     p.rect(x + 12.0, y + bh - 14.0, ((bw - 24.0) * f.clamp(0.0, 1.0)).round(), 4.0, 2.0, ACCENT);
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn notices_stack_above_the_status_lines() {
+        let h = 1080.0;
+        let clear = clear_of_status(View::Dj, h, FOOTER);
+        assert!(clear <= h - FOOTER - LIB_BAR, "nothing reaches the library's bar or the footer");
+        let (g, t) = notice_tops(clear, true, true);
+        let (g, t) = (g.unwrap(), t.unwrap());
+        assert!(g + GETTING_H <= clear && t + TOAST_H <= g, "the toast stands above the download, apart");
+        assert_eq!(notice_tops(clear, false, true).1, Some(clear - TOAST_H), "alone it takes the lowest place");
+        assert_eq!(notice_tops(clear, true, false), (Some(clear - GETTING_H), None));
+    }
+
+    /// A download under way and a toast over the library at the owner's lying phone and a desktop, for the eye.
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn pictures_of_notices_over_the_library() {
+        let dir = std::path::Path::new("/tmp/notices");
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, (w, h, scale)) in [("phone-lying", (2316.0, 1080.0, 1.27)), ("desk", (1920.0, 1080.0, 1.0))] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Dj;
+            s.status = Some("Loading 1 track".into());
+            s.toast = Some(("The lyrics model is downloading".into(), std::time::Instant::now()));
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            let (lw, lh) = (w / scale, h / scale);
+            for _ in 0..3 {
+                s.tick();
+                p.begin(scale);
+                let toast = s.toast.take();
+                paint(&mut p, &mut s, lw, lh);
+                s.toast = toast;
+                let foot = if lw >= 1100.0 { FOOTER } else { 0.0 };
+                notices(
+                    &mut p,
+                    &mut s,
+                    lw,
+                    lh,
+                    clear_of_status(View::Dj, lh, foot),
+                    Some(("the lyrics model", 3 << 20, 9 << 20)),
+                );
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+        }
+    }
 }

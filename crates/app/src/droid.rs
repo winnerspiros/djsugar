@@ -131,9 +131,15 @@ struct Shell {
     /// The window's size, density and scale as last fitted, and when they changed if the log has not said so yet.
     fitted: (u32, u32, u32, f32),
     unsaid: Option<std::time::Instant>,
+    /// Which display the window is on and whether it shares the screen, as last fitted.
+    placed: Placed,
+    /// When the last change of size or density came, until a frame is drawn at it; then how long that took.
+    redrawn: (Option<std::time::Instant>, Option<u128>),
     cursor: (f32, f32),
     /// A right or middle click is down; its release is not a tap.
     side_click: bool,
+    /// The mouse or the pen is pressed as a tap or drag: fingers that touch meanwhile are the hand holding it.
+    pen_down: bool,
     keyboard: bool,
     /// The last key press taken, by key, when it went down and when it came (a held key repeats with one down time): a keyboard that hands the same press over twice
     /// (some do, when the app has no text box of Android's own) types it once.
@@ -191,6 +197,40 @@ fn top_hz() -> f32 {
             TOP_HZ
         }
     }
+}
+
+/// The window's density as it is now, the display it is on, and whether it shares the screen (split, a pop-up or
+/// a desktop's free window).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Placed {
+    dpi: u32,
+    display: i32,
+    shared: bool,
+}
+
+/// Asks the activity for its density, display and window mode as they are now.
+#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+fn placed() -> Result<Placed, String> {
+    use jni::objects::JObject;
+    use jni::{jni_sig, jni_str};
+    let app = crate::android::app().ok_or("no activity")?;
+    // SAFETY: the pointers are the running activity's own, alive while the app is.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<Placed> {
+        // SAFETY: as above; the activity outlives this call.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let res =
+            env.call_method(&activity, jni_str!("getResources"), jni_sig!("()Landroid/content/res/Resources;"), &[]);
+        let res = res?.l()?;
+        let sig = jni_sig!("()Landroid/content/res/Configuration;");
+        let config = env.call_method(&res, jni_str!("getConfiguration"), sig, &[])?.l()?;
+        let dpi = env.get_field(&config, jni_str!("densityDpi"), jni_sig!("I"))?.i()?;
+        let display = env.call_method(&activity, jni_str!("getDisplay"), jni_sig!("()Landroid/view/Display;"), &[])?;
+        let display = env.call_method(&display.l()?, jni_str!("getDisplayId"), jni_sig!("()I"), &[])?.i()?;
+        let shared = env.call_method(&activity, jni_str!("isInMultiWindowMode"), jni_sig!("()Z"), &[])?.z()?;
+        Ok(Placed { dpi: dpi.max(1) as u32, display, shared })
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Where the loop stands with the screen's refreshes.
@@ -346,7 +386,13 @@ impl Shell {
             self.size = size;
             renderer.resize(size.0, size.1);
         }
-        let dpi = self.app.config().density().unwrap_or(160) as f32;
+        // The configuration android-activity keeps is not refreshed when only the density changes (the display
+        // size setting, a desk monitor): the activity's own resources are, before the change is handed over.
+        let placed = placed().unwrap_or_else(|e| {
+            crate::log::note(&format!("the window's density could not be read ({e}): the app's configuration is used"));
+            Placed { dpi: self.app.config().density().unwrap_or(160), display: -1, shared: false }
+        });
+        let dpi = placed.dpi as f32;
         // On a big window (Samsung DeX, up to 4K) the density can be low or stale: the controls are then drawn so the
         // short side holds what a 1080p desktop's does, never smaller than on a phone. Sharp at any size, as the
         // drawing is at the window's own pixels.
@@ -355,9 +401,11 @@ impl Shell {
         let scale = (dpi / 160.0 * crate::UI_SCALE).max(floor);
         self.ui.resize(size.0, size.1, scale);
         let fitted = (size.0, size.1, dpi as u32, scale);
-        if fitted != self.fitted {
+        if fitted != self.fitted || placed != self.placed {
             self.fitted = fitted;
+            self.placed = placed;
             self.unsaid = Some(std::time::Instant::now());
+            self.redrawn = (Some(std::time::Instant::now()), None);
         }
         self.dirty = true;
     }
@@ -367,8 +415,12 @@ impl Shell {
         if self.unsaid.is_some_and(|at| at.elapsed() >= RESTED) {
             self.unsaid = None;
             let (w, h, dpi, scale) = self.fitted;
+            let Placed { display, shared, .. } = self.placed;
+            let mode = if shared { "sharing the screen" } else { "full screen" };
+            let first = self.redrawn.1.map_or("not drawn yet".to_string(), |ms| format!("first frame in {ms} ms"));
             crate::log::note(&format!(
-                "the window is {w} by {h} at {dpi} dpi: drawn {scale:.2} times its design size, with room for {:.0} by {:.0}",
+                "the window is {w} by {h} at {dpi} dpi: drawn {scale:.2} times its design size, with room for {:.0} by \
+                 {:.0}; {mode} on display {display}, {first}",
                 w as f32 / scale,
                 h as f32 / scale
             ));
@@ -397,6 +449,9 @@ impl Shell {
         let Some((_, renderer)) = &mut self.gpu else { return };
         self.ui.render(renderer);
         self.dirty = false;
+        if let (Some(at), None) = self.redrawn {
+            self.redrawn = (None, Some(at.elapsed().as_millis()));
+        }
         if !self.drawn {
             self.drawn = true;
             crate::stage("first frame");
@@ -405,10 +460,26 @@ impl Shell {
     }
 
     fn motion(&mut self, e: &MotionEvent<'_>) -> InputStatus {
+        use crate::pointer::Tool;
         let index = e.pointer_index();
         let p = e.pointer_at_index(index);
-        let mouse = matches!(p.tool_type(), ToolType::Mouse);
+        let tool = match p.tool_type() {
+            ToolType::Finger => Tool::Finger,
+            ToolType::Stylus => Tool::Pen,
+            ToolType::Eraser => Tool::Eraser,
+            ToolType::Mouse => Tool::Mouse,
+            _ => Tool::Other,
+        };
+        let mouse = crate::pointer::precise(tool);
         let (x, y) = (p.x(), p.y());
+        let b = e.button_state();
+        let buttons = crate::pointer::Buttons {
+            primary: b.primary(),
+            secondary: b.secondary(),
+            middle: b.teriary(),
+            back: b.back(),
+            pen_side: b.stylus_primary(),
+        };
         self.dirty = true;
         match e.action() {
             MotionAction::HoverMove | MotionAction::HoverEnter | MotionAction::HoverExit => {
@@ -419,22 +490,16 @@ impl Shell {
                 let (v, h) = (p.axis_value(Axis::Vscroll), p.axis_value(Axis::Hscroll));
                 self.ui.wheel(x, y, if v == 0.0 { h } else { v } * NOTCH);
             }
-            MotionAction::ButtonPress if mouse => {
-                let b = e.button_state();
-                if b.secondary() && !b.primary() {
-                    self.side_click = true;
-                    self.ui.context(x, y);
-                } else if b.back() {
-                    self.side_click = true;
-                    self.ui.back();
-                } else if b.teriary() {
-                    self.side_click = true;
-                }
+            // A button pressed while the pointer is already down, or hovering: the press that went down with it
+            // was decided there.
+            MotionAction::ButtonPress if mouse && !self.side_click && !self.pen_down => {
+                self.side(tool, buttons, x, y);
             }
-            MotionAction::ButtonRelease if mouse => {}
+            MotionAction::ButtonPress | MotionAction::ButtonRelease if mouse => {}
             MotionAction::Down | MotionAction::PointerDown if mouse => {
                 self.cursor = (x, y);
-                if !self.side_click {
+                if !self.side_click && !self.side(tool, buttons, x, y) {
+                    self.pen_down = true;
                     self.ui.pointer_down(MOUSE, x, y);
                 }
             }
@@ -443,10 +508,12 @@ impl Shell {
                 self.ui.pointer_move(MOUSE, x, y);
             }
             MotionAction::Up | MotionAction::PointerUp | MotionAction::Cancel if mouse => {
+                self.pen_down = false;
                 if !std::mem::take(&mut self.side_click) {
                     self.ui.pointer_up(MOUSE, y);
                 }
             }
+            MotionAction::Down | MotionAction::PointerDown if !crate::pointer::finger_taken(self.pen_down) => {}
             MotionAction::Down | MotionAction::PointerDown => self.ui.pointer_down(p.pointer_id() as u64, x, y),
             MotionAction::Up | MotionAction::PointerUp => self.ui.pointer_up(p.pointer_id() as u64, y),
             MotionAction::Move => {
@@ -464,6 +531,20 @@ impl Shell {
             crate::android::finish(&self.app);
         }
         InputStatus::Handled
+    }
+
+    /// Does what a press other than the main one asks (the long press's menu, Back); false for a main press.
+    fn side(&mut self, tool: crate::pointer::Tool, buttons: crate::pointer::Buttons, x: f32, y: f32) -> bool {
+        match crate::pointer::click(tool, buttons) {
+            crate::pointer::Click::Main => return false,
+            crate::pointer::Click::Context => self.ui.context(x, y),
+            crate::pointer::Click::Back => {
+                self.ui.back();
+            }
+            crate::pointer::Click::Ignored => {}
+        }
+        self.side_click = true;
+        true
     }
 
     fn key(&mut self, e: &android_activity::input::KeyEvent<'_>) -> InputStatus {
@@ -566,7 +647,10 @@ pub fn run(app: AndroidApp, read: Reader) {
         size: (0, 0),
         fitted: (0, 0, 0, 0.0),
         unsaid: None,
+        placed: Placed { dpi: 0, display: -1, shared: false },
+        redrawn: (None, None),
         cursor: (0.0, 0.0),
+        pen_down: false,
         side_click: false,
         keyboard: false,
         pressed: (Keycode::Unknown, 0, 0),
