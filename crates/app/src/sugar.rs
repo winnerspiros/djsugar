@@ -262,7 +262,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let under = s.view == View::Lib && bar > 0.0;
     if wide {
         if !under {
-            top_bar(p, s, Rect::new(0.0, 0.0, w, bar));
+            top_bar(p, s, Rect::new(0.0, 0.0, w, bar), INK);
         }
         // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
         let foot = if matches!(s.view, View::Lib | View::Prepare) { 0.0 } else { FOOTER };
@@ -273,17 +273,16 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r, tall) }
     } else {
         if bar > 0.0 && !under {
-            toolbar(p, s, Rect::new(0.0, 0.0, w, bar));
+            toolbar(p, s, Rect::new(0.0, 0.0, w, bar), theme::PANEL);
         }
         views(p, s, Rect::new(0.0, bar, w, h - bar), tall);
     }
     if under {
-        p.layer();
         let r = Rect::new(0.0, 0.0, w, bar);
-        // What scrolls up under the bar darkens into it first rather than meeting its edge as a cut.
+        // Frosted glass of the bar's own colour: what scrolls up under it blurs into it instead of being cut.
         let ink = if wide { INK } else { theme::PANEL };
-        p.gradient(0.0, bar, w, 16.0, 0.0, fade(ink, 0x90), fade(ink, 0), 0.0, 0);
-        if wide { top_bar(p, s, r) } else { toolbar(p, s, r) }
+        p.frost(r.x, r.y, r.w, r.h, fade(ink, 0xc8));
+        if wide { top_bar(p, s, r, 0) } else { toolbar(p, s, r, 0) }
     }
     if let Some(t) = s.view_at {
         let k = t.elapsed().as_secs_f32() / crate::state::VIEW_FADE.as_secs_f32();
@@ -1122,8 +1121,9 @@ fn mark(p: &mut Painter, x: f32, cy: f32) -> f32 {
     cx + rad + 8.0
 }
 
-fn toolbar(p: &mut Painter, s: &mut State, r: Rect) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
+/// The bar on a narrow window, on `fill`: none when it lies as glass over what scrolls under it.
+fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
+    p.rect(r.x, r.y, r.w, r.h, 0.0, fill);
     p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     let two = r.h > TOOLBAR;
     // The app menu button: three lines.
@@ -1274,9 +1274,10 @@ pub const FOOTER: f32 = 36.0;
 const LIB_BAR: f32 = 32.0;
 
 /// The top bar on a wide window: logo, menu and the three modes on the left, the
-/// search in the middle, and the panel switches, recorder and master level on the right.
-fn top_bar(p: &mut Painter, s: &mut State, r: Rect) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, INK);
+/// search in the middle, and the panel switches, recorder and master level on the right; on `fill`, none when
+/// it lies as glass over what scrolls under it.
+fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
+    p.rect(r.x, r.y, r.w, r.h, 0.0, fill);
     p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     let cy = r.y + r.h * 0.5;
     let mut x = logo(p, r.x + 14.0, cy) + 14.0;
