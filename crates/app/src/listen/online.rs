@@ -681,8 +681,23 @@ impl Online {
                 Got::Rows(key, rows, first) => {
                     // Not an answer: the list's last word is still to come.
                     self.waiting += 1;
-                    if let Some(open) = self.pages.iter_mut().find(|p| p.is(&key) && !p.held) {
-                        if first {
+                    if let Some(open) = self.pages.iter_mut().find(|p| p.is(&key)) {
+                        if open.held {
+                            // A list looked at again shows its newest rows at once, the first page's rows it lacks
+                            // put on top; the rest waits for the whole list.
+                            if first {
+                                let had: std::collections::HashSet<&str> =
+                                    open.top.iter().map(|h| h.id.as_str()).collect();
+                                let new: Vec<Hit> = rows.into_iter().filter(|h| !had.contains(h.id.as_str())).collect();
+                                if !new.is_empty() {
+                                    crate::log::note(&format!(
+                                        "list {key}: {} new rows on top from its first page",
+                                        new.len()
+                                    ));
+                                    open.top.splice(0..0, new);
+                                }
+                            }
+                        } else if first {
                             open.top = rows;
                         } else {
                             open.top.extend(rows);
@@ -1260,6 +1275,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_kept_list_looked_at_again_shows_its_newest_rows_on_its_first_page() {
+        let mut o = Online::default();
+        let row = |id: &str| Hit { id: id.into(), title: id.into(), ..Default::default() };
+        // The whole list never comes while the test looks: its first page alone is what is seen.
+        let (_hold, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let slow = || {
+            let wait = wait.clone();
+            move |_: &mut dyn FnMut(Vec<Hit>) -> bool| {
+                let _ = wait.lock().map(|w| w.recv());
+                None
+            }
+        };
+        o.kept_read = true;
+        o.open_list("Liked", (Service::YouTube, "liked"), false, slow(), 0.0);
+        let key = o.page_key().unwrap();
+        o.pages.clear();
+        o.kept.push((key.clone(), vec![row("a"), row("b")]));
+        o.open_list("Liked", (Service::YouTube, "liked"), false, slow(), 0.0);
+        o.tx.send(Got::Rows(key.clone(), vec![row("new"), row("a")], true)).unwrap();
+        o.poll();
+        let ids: Vec<&str> = o.page().unwrap().top.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["new", "a", "b"], "the new like is on top before the whole list has come");
+    }
 
     #[test]
     fn the_lists_kept_by_the_last_launch_come_in_by_poll_and_a_list_opened_before_just_fetches() {

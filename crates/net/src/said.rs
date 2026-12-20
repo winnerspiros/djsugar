@@ -98,9 +98,45 @@ fn stamped(line: &str) -> Option<(u32, &str)> {
     Some((m * 60 + s, rest.trim_start_matches([' ', '-', ']', ')']).trim()))
 }
 
+/// Words that name a film or record crew's job: a line holding one is a credit, not a verse.
+const ROLES: [&str; 24] = [
+    "producer",
+    "director",
+    "dop",
+    "camera",
+    "puller",
+    "gaffer",
+    "editor",
+    "editing",
+    "colorist",
+    "grading",
+    "cinematographer",
+    "cinematography",
+    "assistant",
+    "a.d.",
+    "production",
+    "make-up",
+    "makeup",
+    "stylist",
+    "choreographer",
+    "vfx",
+    "mastered",
+    "mastering",
+    "written by",
+    "lyrics by",
+];
+
 /// Whether a line could be sung: short, and nothing of a link, a tag or a credit about it.
 fn sung(line: &str) -> bool {
-    let credit = line.split_once(": ").is_some_and(|(_, said)| !said.is_empty());
+    let low = line.to_lowercase();
+    let role = ROLES.iter().any(|r| {
+        low.match_indices(r).any(|(at, _)| {
+            let before = low[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let after = low[at + r.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+            before && after
+        })
+    });
+    let credit = role || line.split_once(": ").is_some_and(|(_, said)| !said.is_empty());
     let marks = ["http", "www.", "@", "#", "\u{a9}", "\u{2117}", "\u{2022}"];
     line.chars().count() <= LONGEST && !credit && !marks.iter().any(|m| line.contains(m))
 }
@@ -176,6 +212,16 @@ mod tests {
         let told = "Official video\nhttps://example.com/buy\nDirector: Someone\nFollow @someone\n#pop";
         assert_eq!(verses(told), None);
         assert_eq!(verses("Producer: how many?\nSinger: yes"), None);
+    }
+
+    #[test]
+    fn a_film_crew_is_not_verses() {
+        let told = "Production Company - Filmorium Pictures\n\nDirector/DoP/Producer\n\n- Zio Kol (Zviad Tsikolia)\n\n\
+                    1 A.D. - Luka Kobidze\n\nLine Producer - Vazha Chikhradze\n\n1 Camera Assistant - Giorgi Phsitidze\n\n\
+                    2 Camera Assistant - Davit Khonelidze\n\nFocus Puller - Giorgi\n\nPataridze\nGaffer - Someone\n\
+                    Editor - Someone\nColorist - Someone\nMake-up - Someone\nStylist - Someone\nVFX - Someone";
+        assert_eq!(verses(told), None);
+        assert!(sung("Producing my dreams tonight"), "sung words stay sung");
     }
 
     #[test]
