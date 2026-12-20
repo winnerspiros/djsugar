@@ -12850,10 +12850,14 @@ pub(crate) mod tests {
             ("dj-lying", View::Dj, (2316.0, 1080.0, 2.6)),
             ("dj-desk", View::Dj, (1920.0, 1080.0, 1.0)),
             ("listen-desk", View::Lib, (1920.0, 1080.0, 1.0)),
+            ("mini-upright", View::Lib, (1080.0, 2316.0, 2.6)),
+            ("mini-lying", View::Lib, (2316.0, 1080.0, 2.6)),
+            ("stream-upright", View::Stream, (1080.0, 2316.0, 2.6)),
+            ("stream-lying", View::Stream, (2316.0, 1080.0, 2.6)),
         ] {
             let mut s = State::new(None, |_| None, None, 48_000);
             s.view = view;
-            s.listen.open = view == View::Lib;
+            s.listen.open = view == View::Lib && !name.starts_with("mini");
             s.decks[0].loaded = Some(Loaded {
                 entry: crate::library::file(file.clone(), "Night Mix", "Some DJ", ""),
                 frames: t.frames.len(),
