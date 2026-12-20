@@ -33,6 +33,7 @@ pub mod qq;
 pub mod said;
 pub mod soundcloud;
 pub mod sponsorblock;
+pub mod spotweb;
 pub mod tidal;
 pub mod vk;
 mod worded;
