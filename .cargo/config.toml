@@ -4,7 +4,8 @@ incremental = false
 
 [target.aarch64-linux-android]
 linker = "aarch64-linux-android33-clang"
-rustflags = ["-C", "target-feature=+dotprod,+fp16,+rcpc,+aes,+sha2,+crc"]
+# No features past Armv8.0: phones on Cortex-A53/A73 (Snapdragon 680 and the like) stop at the first such
+# instruction. Code that gains from newer ones asks the phone at run time (see asr/src/device.rs).
 
 [target.x86_64-linux-android]
 linker = "x86_64-linux-android33-clang"
