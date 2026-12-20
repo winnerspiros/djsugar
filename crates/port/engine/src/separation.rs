@@ -140,14 +140,47 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
     Ok(n)
 }
 
-/// The track's channels, whole.
-/// Where this phone's NPU runtime and HTDemucs are, once the app has them.
+/// Where this phone's NPU and GPU runtimes and HTDemucs are, once the app has them.
 static NPU: OnceLock<PathBuf> = OnceLock::new();
 
-/// Runs the HTDemucs on the NPU, with what is in `dir`, from the next track on.
+/// HTDemucs's core exported for LiteRT's GPU delegate (`htdemucs_g`): the STFT and its inverse stay here.
+pub const GPU_PART: &str = "htdemucs.tflite";
+/// HTDemucs compiled for the NPU.
+pub const NPU_PART: &str = "htdemucs.onnx";
+
+/// Where a model is tried, in turn, given which of its parts are on hand: the GPU first, as it ran HTDemucs whole
+/// three times as fast as the CPU on every phone measured (941 ms a piece on the Snapdragon 8 Gen 2's), then the NPU.
+/// The CPU takes the tracks where neither does (Spleeter for stems).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn routes(gpu: bool, npu: bool) -> Vec<Route> {
+    [(Route::Gpu, gpu), (Route::Npu, npu)].into_iter().filter_map(|(r, on)| on.then_some(r)).collect()
+}
+
+/// A chip a model can run on, besides the CPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Gpu,
+    Npu,
+}
+
+impl Route {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Route::Gpu => "the GPU",
+            Route::Npu => "the NPU",
+        }
+    }
+}
+
+/// Runs the HTDemucs on the GPU or the NPU, with what is in `dir`, from the next track on.
 pub fn set_npu(dir: PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    // The GPU's compiled programs: the first load compiles them, for seconds; later loads read them back.
+    if let Some(cache) = crate::cache::cache_dir() {
+        djsugar_infer::litert::set_cache(cache.join("gpu"));
+    }
     let _ = NPU.set(dir);
     // Loaded when a stems job first asks, not now: held from launch it kept 145 MB for a session that may make no
     // stems at all.
@@ -164,8 +197,8 @@ fn let_demucs_go(idle: std::time::Duration, users: usize) -> bool {
     users == 0 && idle >= DEMUCS_KEPT
 }
 
-/// The HTDemucs on this phone's NPU, once its parts are on hand and it loaded; None elsewhere, or where the NPU
-/// refused it or failed it once (Spleeter then does every track).
+/// The HTDemucs on this phone's GPU or NPU, once its parts are on hand and it loaded; None elsewhere, or where both
+/// refused it or it failed once (Spleeter then does every track).
 #[cfg(target_os = "android")]
 fn demucs() -> Option<Arc<Demucs>> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -190,26 +223,34 @@ fn demucs() -> Option<Arc<Demucs>> {
             Some(_) => return None,
             None => {}
         }
-        NPU.get().filter(|d| d.join("htdemucs.onnx").is_file())?;
+        NPU.get().filter(|d| d.join(GPU_PART).is_file() || d.join(NPU_PART).is_file())?;
         *net = Some(State::Loading);
     }
     // Loaded off the lock: a slow or stuck NPU holds back only itself, never a track's stems.
     let dir = NPU.get()?.clone();
-    crate::note("stems: loading HTDemucs onto the NPU");
-    let began = std::time::Instant::now();
-    djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
-    let opened = djsugar_asr::npu::Part::open(&dir, "htdemucs.onnx");
-    djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
-    let state = match opened {
-        Ok(part) => {
-            crate::note(&format!("stems: HTDemucs on the NPU, loaded in {} ms", began.elapsed().as_millis()));
-            State::Ready(Arc::new(Demucs { part, failed: false.into() }))
+    let mut state = State::Refused;
+    for route in routes(dir.join(GPU_PART).is_file(), dir.join(NPU_PART).is_file()) {
+        crate::note(&format!("stems: loading HTDemucs onto {}", route.name()));
+        let began = std::time::Instant::now();
+        let opened = match route {
+            Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
+            Route::Npu => {
+                djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
+                let opened = djsugar_asr::npu::Part::open(&dir, NPU_PART).map(Core::Npu);
+                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
+                opened
+            }
+        };
+        match opened {
+            Ok(core) => {
+                let ms = began.elapsed().as_millis();
+                crate::note(&format!("stems: HTDemucs on {}, loaded in {ms} ms", route.name()));
+                state = State::Ready(Arc::new(Demucs { core, route, failed: false.into() }));
+                break;
+            }
+            Err(e) => crate::note(&format!("stems: {} would not take HTDemucs: {e}", route.name())),
         }
-        Err(e) => {
-            crate::note(&format!("stems: the NPU would not take HTDemucs: {e}"));
-            State::Refused
-        }
-    };
+    }
     let ready = if let State::Ready(n) = &state { Some(n.clone()) } else { None };
     *lock() = Some(state);
     if ready.is_some() {
@@ -233,9 +274,31 @@ fn demucs() -> Option<Arc<Demucs>> {
     ready
 }
 
+/// HTDemucs's core loaded on one chip.
+#[cfg(target_os = "android")]
+enum Core {
+    Gpu(djsugar_infer::litert::Gpu),
+    Npu(djsugar_asr::npu::Part),
+}
+
+#[cfg(target_os = "android")]
+impl Core {
+    /// The spectrum's masks and the waveform branch's stems for a piece of `n` frames, `steps` STFT columns.
+    fn run(&self, mix: &[f32], spectrum: &[f32], n: usize, steps: usize) -> Result<Vec<Vec<f32>>, String> {
+        let (mix_shape, mag_shape) = ([1, 2, n], [1, 4, htdemucs::BINS, steps]);
+        match self {
+            // In the export's order: mix, mag in; spec, wave out.
+            Core::Gpu(g) => g.run_all(&[(&mix_shape, mix), (&mag_shape, spectrum)]),
+            Core::Npu(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
+        }
+    }
+}
+
 struct Demucs {
     #[cfg(target_os = "android")]
-    part: djsugar_asr::npu::Part,
+    core: Core,
+    #[cfg(target_os = "android")]
+    route: Route,
     /// Set once a piece failed: the track goes on with Spleeter, and so do the next.
     failed: std::sync::atomic::AtomicBool,
 }
@@ -243,19 +306,22 @@ struct Demucs {
 impl htdemucs::Network for Demucs {
     #[cfg(target_os = "android")]
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
-        use htdemucs::{Transform, BINS, SEGMENT};
+        use htdemucs::{Transform, SEGMENT};
         let n = mix.len() / 2;
-        let part = (n == SEGMENT).then_some(&self.part)?;
+        if n != SEGMENT {
+            return None;
+        }
         let steps = Transform::steps(n);
+        let chip = self.route.name();
         let mut tries = 0;
         loop {
             crate::background::pause_while_away("stems");
             let away = crate::background::times_away();
-            let got = part.run_named(&[("mix", &[1, 2, n], mix), ("mag", &[1, 4, BINS, steps], spectrum)]);
+            let got = self.core.run(mix, spectrum, n, steps);
             match got {
                 Ok(mut outs) if outs.len() == 2 => {
                     if tries > 0 {
-                        crate::note("stems: the NPU took the piece on its second try");
+                        crate::note(&format!("stems: {chip} took the piece on its second try"));
                     }
                     let wave = outs.pop()?;
                     return Some((outs.pop()?, wave));
@@ -265,13 +331,13 @@ impl htdemucs::Network for Demucs {
                     if crate::background::try_piece_again(tries) {
                         let gone = crate::background::times_away() != away;
                         crate::note(&format!(
-                            "stems: the NPU failed a piece ({why}){}; trying it once more",
+                            "stems: {chip} failed a piece ({why}){}; trying it once more",
                             if gone { " as the app went to the background" } else { "" }
                         ));
                         tries += 1;
                         continue;
                     }
-                    crate::note(&format!("stems: the NPU failed a piece twice: {why}; Spleeter goes on"));
+                    crate::note(&format!("stems: {chip} failed a piece twice: {why}; Spleeter goes on"));
                     self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     return None;
                 }
@@ -815,6 +881,15 @@ mod demucs_at_tests {
         assert!(!super::let_demucs_go(s(5), 0), "kept for the next track's stems");
         assert!(!super::let_demucs_go(s(60), 1), "never while a job holds it");
         assert!(super::let_demucs_go(s(30), 0));
+    }
+
+    #[test]
+    fn htdemucs_goes_to_the_gpu_before_the_npu_and_only_where_its_part_is() {
+        use super::{routes, Route};
+        assert_eq!(routes(true, true), [Route::Gpu, Route::Npu]);
+        assert_eq!(routes(false, true), [Route::Npu]);
+        assert_eq!(routes(true, false), [Route::Gpu]);
+        assert!(routes(false, false).is_empty(), "Spleeter, on the CPU, then");
     }
 
     use super::*;

@@ -54,18 +54,25 @@ fn set_getting(v: Option<(&'static str, u64, u64)>) {
     *GETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = v;
 }
 
-/// The Hexagon NPU generation of this phone's Snapdragon, where the NPU parts are built for it.
-#[cfg(target_os = "android")]
-fn hexagon() -> Option<&'static str> {
-    let out = std::process::Command::new("getprop").arg("ro.soc.model").output().ok()?;
-    Some(match String::from_utf8_lossy(&out.stdout).trim() {
+/// The parts this phone's chip gets: its Hexagon NPU generation's on Snapdragons the NPU parts are built for, else
+/// those for LiteRT's GPU delegate alone (Tensor, Exynos, Dimensity and older Snapdragons).
+#[cfg(any(target_os = "android", test))]
+fn parts(soc: &str) -> &'static str {
+    match soc {
         "SM8450" | "SM8475" | "SM7450" | "SM7475" => "v69",
         "SM8550" | "SM8635" | "QCS8550" => "v73",
         "SM8650" => "v75",
         "SM8750" => "v79",
         "SM8850" => "v81",
-        _ => return None,
-    })
+        _ => "gpu",
+    }
+}
+
+/// This phone's chip, as Android names it.
+#[cfg(target_os = "android")]
+fn soc() -> String {
+    let out = std::process::Command::new("getprop").arg("ro.soc.model").output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
 }
 
 /// The NPU list's lines in the order they are fetched, with how many come before Beat This! can run (the runtime and
@@ -97,14 +104,14 @@ fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>) -> [bool; 3] {
 }
 
 /// Has the aligner's NPU parts and their runtime for this phone on hand, quietly, and hands them to the engine.
-/// Each file comes once, checked against the list's hash; a phone without a supported NPU keeps the CPU.
+/// Each file comes once, checked against the list's hash; a phone without a supported NPU gets the GPU's parts.
 #[cfg(target_os = "android")]
 pub fn npu() {
     const NPU: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu";
     std::thread::spawn(|| {
         let got = (|| -> Result<std::path::PathBuf, String> {
-            let v = hexagon().ok_or("no NPU parts for this chip")?;
-            crate::log::note(&format!("the NPU: getting the parts for Hexagon {v}"));
+            let v = parts(&soc());
+            crate::log::note(&format!("the NPU: getting the parts for {v}"));
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join(format!("npu-{v}"));
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let list = dir.join("list.txt");
@@ -201,6 +208,15 @@ pub fn install() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapdragons_get_their_npus_parts_and_other_chips_the_gpus() {
+        assert_eq!(super::parts("SM8550"), "v73");
+        assert_eq!(super::parts("SM8650"), "v75");
+        assert_eq!(super::parts("Tensor G3"), "gpu");
+        assert_eq!(super::parts("s5e9945"), "gpu");
+        assert_eq!(super::parts(""), "gpu");
+    }
+
     /// A list naming Beat This!'s part and its binary has both fetched, with the runtime, before anything bigger,
     /// and the engine told of the folder once they are in.
     #[test]

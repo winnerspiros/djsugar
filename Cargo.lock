@@ -1221,6 +1221,7 @@ dependencies = [
  "cpal",
  "djsugar-asr",
  "djsugar-control",
+ "djsugar-infer",
  "djsugar-link",
  "djsugar-plugin-host",
  "djsugar-separation",
@@ -1265,6 +1266,7 @@ name = "djsugar-infer"
 version = "0.1.0"
 dependencies = [
  "half",
+ "libc",
  "ort",
  "rten",
 ]

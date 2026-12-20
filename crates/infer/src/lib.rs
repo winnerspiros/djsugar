@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(feature = "coreml")]
 pub mod coreml;
-#[cfg(feature = "litert")]
+#[cfg(unix)]
 pub mod litert;
 #[cfg(target_os = "android")]
 pub mod qnn;
@@ -121,7 +121,7 @@ fn backend(kind: Kind) -> Option<Box<dyn Backend>> {
     match kind {
         #[cfg(target_os = "android")]
         Kind::Qnn => Some(Box::new(qnn::Qnn)),
-        #[cfg(feature = "litert")]
+        #[cfg(unix)]
         Kind::LiteRtGpu => Some(Box::new(litert::LiteRtGpu)),
         #[cfg(feature = "coreml")]
         Kind::CoreMl => Some(Box::new(coreml::CoreMl)),

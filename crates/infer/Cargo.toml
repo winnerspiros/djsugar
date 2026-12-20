@@ -8,12 +8,15 @@ publish = false
 
 [features]
 # Backends not built yet: each refuses every model until it is.
-litert = []
 coreml = []
 
 [dependencies]
 # The CPU backend, in pure Rust; already in the tree for the engine's models.
 rten = { version = "0.24", default-features = false, features = ["rten_format", "onnx_format"] }
+
+# LiteRT's C API for the GPU, loaded at run time with dlopen.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # The Snapdragon NPU, through ONNX Runtime's QNN provider: both loaded at run time from what was downloaded for
 # the phone, so nothing of them is in the build.

@@ -21,6 +21,8 @@ pub const MEL: &str = "beat-this-mel.onnx";
 pub const SMALL: &str = "beat-this-small.onnx";
 /// The small beat model compiled for one chunk on this phone's NPU (`scripts/npu/beat_hub.py`).
 pub const PART: &str = "beatthis.onnx";
+/// The small beat model for one chunk on LiteRT's GPU delegate, cut so no tensor is wider than an Adreno texture.
+pub const GPU_PART: &str = "beatthis.tflite";
 
 /// Each model file and its SHA-256, as the `stem-models` release of DJ Sugar
 /// has them (`.github/workflows/stem-models.yml`).
@@ -220,11 +222,14 @@ pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>,
 #[cfg(target_os = "android")]
 static NPU: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Runs the beat model on the NPU, with the part in `dir`, from the next track on.
+/// Runs the beat model on the GPU or the NPU, with the parts in `dir`, from the next track on.
 #[cfg(target_os = "android")]
 pub fn set_npu(dir: std::path::PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    if let Some(cache) = crate::cache::cache_dir() {
+        djsugar_infer::litert::set_cache(cache.join("gpu"));
+    }
     if NPU.set(dir).is_ok() {
         // Loaded off every track once the first song plays steadily: the tracks meanwhile run on the CPU.
         std::thread::spawn(|| {
@@ -234,10 +239,11 @@ pub fn set_npu(dir: std::path::PathBuf) {
     }
 }
 
-/// The beat model on this phone's NPU, once its part is on hand and loaded; None while it loads, where there is no
-/// part for this chip, or where the NPU refused it or failed a chunk (the CPU then does every track).
+/// The beat model on this phone's GPU or NPU, once its part is on hand and loaded; None while it loads, where there
+/// is no part for this phone, or where both refused it or it failed a chunk (the CPU then does every track).
 #[cfg(target_os = "android")]
 fn npu() -> Option<Arc<dyn Chunks>> {
+    use crate::separation::{routes, Route};
     enum State {
         Loading,
         Ready(Arc<Part>),
@@ -258,30 +264,41 @@ fn npu() -> Option<Arc<dyn Chunks>> {
         if !crate::background::first_song_settled() {
             return None;
         }
-        if !dir.join(PART).is_file() {
-            crate::note("beats: no Beat This! part for this phone's NPU, the CPU finds the beats");
+        if !dir.join(PART).is_file() && !dir.join(GPU_PART).is_file() {
+            crate::note("beats: no Beat This! part for this phone, the CPU finds the beats");
             *state = Some(State::Refused);
             return None;
         }
         *state = Some(State::Loading);
     }
     let dir = NPU.get()?.clone();
-    crate::note("beats: loading Beat This! onto the NPU, the CPU finds the beats meanwhile");
-    let began = Instant::now();
-    djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
-    let opened = djsugar_asr::npu::Part::open(&dir, PART);
-    djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("beats: {l}")));
-    let (state, ready) = match opened {
-        Ok(part) => {
-            crate::note(&format!("beats: Beat This! on the NPU, loaded in {} ms", began.elapsed().as_millis()));
-            let part = Arc::new(Part { part, failed: AtomicBool::new(false) });
-            (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>))
+    let (mut state, mut ready) = (State::Refused, None);
+    for route in routes(dir.join(GPU_PART).is_file(), dir.join(PART).is_file()) {
+        let chip = route.name();
+        crate::note(&format!("beats: loading Beat This! onto {chip}, the CPU finds the beats meanwhile"));
+        let began = Instant::now();
+        let opened = match route {
+            Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
+            Route::Npu => {
+                djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
+                let opened = djsugar_asr::npu::Part::open(&dir, PART).map(Core::Npu);
+                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("beats: {l}")));
+                opened
+            }
+        };
+        match opened {
+            Ok(core) => {
+                crate::note(&format!("beats: Beat This! on {chip}, loaded in {} ms", began.elapsed().as_millis()));
+                let part = Arc::new(Part { core, failed: AtomicBool::new(false) });
+                (state, ready) = (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>));
+                break;
+            }
+            Err(e) => crate::note(&format!("beats: {chip} would not take Beat This!: {e}")),
         }
-        Err(e) => {
-            crate::note(&format!("beats: the NPU would not take Beat This!, the CPU finds the beats: {e}"));
-            (State::Refused, None)
-        }
-    };
+    }
+    if ready.is_none() {
+        crate::note("beats: the CPU finds the beats");
+    }
     *lock() = Some(state);
     ready
 }
@@ -308,9 +325,16 @@ fn source_order(names: &[String]) -> Option<[usize; 2]> {
     Some([at(*ks.iter().min()?)?, at(*ks.iter().max()?)?]).filter(|[b, d]| b != d)
 }
 
+/// The beat model loaded on one chip.
+#[cfg(target_os = "android")]
+enum Core {
+    Gpu(djsugar_infer::litert::Gpu),
+    Npu(djsugar_asr::npu::Part),
+}
+
 #[cfg(target_os = "android")]
 struct Part {
-    part: djsugar_asr::npu::Part,
+    core: Core,
     /// Set once a chunk failed: later tracks go to the CPU.
     failed: AtomicBool,
 }
@@ -320,10 +344,12 @@ impl Chunks for Part {
     fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
         // The NPU refuses work behind other apps: wait for the screen rather than lose it to the CPU for good.
         crate::background::pause_while_away("beats");
-        // One input, so by position. The outputs come renamed output_<k>, k in the source's order (beat,
-        // downbeat), but the part lists them in another order.
-        let got = self.part.run_all(&[(&[1, CHUNK, MELS], mel)]);
-        let order = self.part.output_names().map(|n| source_order(&n));
+        // One input, so by position. The GPU's export gives beat, downbeat in that order. The NPU's outputs come
+        // renamed output_<k>, k in the source's order, but the part lists them in another order.
+        let (got, order) = match &self.core {
+            Core::Gpu(g) => (g.run_all(&[(&[1, CHUNK, MELS], mel)]), Ok(Some([0, 1]))),
+            Core::Npu(p) => (p.run_all(&[(&[1, CHUNK, MELS], mel)]), p.output_names().map(|n| source_order(&n))),
+        };
         match (got, order) {
             (Ok(mut outs), Ok(Some([b, d]))) if outs.len() == 2 && b < 2 && d < 2 => {
                 Ok((std::mem::take(&mut outs[b]), std::mem::take(&mut outs[d])))
