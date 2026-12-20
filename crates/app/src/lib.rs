@@ -1882,3 +1882,18 @@ mod stand_tests {
         assert!(!super::may_stand(&s), "the mini player keeps the window as it is");
     }
 }
+
+#[cfg(test)]
+mod build_tests {
+    /// The library starts on every 64-bit Arm phone: on Armv8.0 cores (Cortex-A53/A73, as in the Snapdragon 680)
+    /// an instruction of a later version, such as `ldapr` of `rcpc`, stopped the app as it opened.
+    #[test]
+    fn the_android_build_asks_for_no_cpu_features_past_armv8_0() {
+        let config = include_str!("../../../.cargo/config.toml");
+        for line in config.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            for later in ["+dotprod", "+fp16", "+rcpc", "+lse", "+i8mm", "target-cpu"] {
+                assert!(!line.contains(later), "{later} in .cargo/config.toml: {line}");
+            }
+        }
+    }
+}
