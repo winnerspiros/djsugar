@@ -46,6 +46,14 @@ pub fn learn(path: &Path) {
     });
 }
 
+/// Gives a file a tracklist as if asked, for pictures of a mix.
+#[cfg(test)]
+pub fn know(path: &Path, segments: Vec<Segment>) {
+    let n = segments.len();
+    let mix = Mix { segments: segments.into(), lyrics: vec![None; n], asked: vec![true; n] };
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(path.to_owned(), Some(mix));
+}
+
 /// The song of a mix playing `secs` into the file, when its tracklist is known, with its lyrics once found.
 /// Lyrics are asked for only for the song playing and the next one, each once.
 pub fn now(path: &Path, secs: f64) -> Option<(Segment, Option<Arc<[Line]>>)> {

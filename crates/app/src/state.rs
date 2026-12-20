@@ -12807,6 +12807,75 @@ pub(crate) mod tests {
         }
     }
 
+    /// A mix with a tracklist in the player and the DJ view, upright, lying and on a desk.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_a_mix_naming_its_song() {
+        use super::*;
+        use sugar_net::youtube::Segment;
+        let dir = std::path::Path::new("/tmp/mix");
+        std::fs::create_dir_all(dir).unwrap();
+        let rate = 48_000;
+        let frames: Box<[[f32; 2]]> = (0..rate as usize * 30)
+            .map(|i| [((i as f32) * 0.05).sin() * 0.3, ((i as f32) * 0.05).sin() * 0.3])
+            .collect();
+        let t = Track::new(rate, frames);
+        let file = std::path::PathBuf::from("/nowhere/Night Mix [abcdefghijk].m4a");
+        let seg = |start_s, artist: &str, title: &str| Segment { start_s, artist: artist.into(), title: title.into() };
+        crate::mix::know(
+            &file,
+            vec![seg(0, "First Artist", "Opening"), seg(10, "Second Artist", "Middle Song"), seg(20, "", "Closer")],
+        );
+        for (name, view, (w, h, scale)) in [
+            ("listen-upright", View::Lib, (1080.0, 2316.0, 2.6)),
+            ("listen-lying", View::Lib, (2316.0, 1080.0, 2.6)),
+            ("dj-upright", View::Dj, (1080.0, 2316.0, 2.6)),
+            ("dj-lying", View::Dj, (2316.0, 1080.0, 2.6)),
+            ("dj-desk", View::Dj, (1920.0, 1080.0, 1.0)),
+            ("listen-desk", View::Lib, (1920.0, 1080.0, 1.0)),
+        ] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = view;
+            s.listen.open = view == View::Lib;
+            s.decks[0].loaded = Some(Loaded {
+                entry: crate::library::file(file.clone(), "Night Mix", "Some DJ", ""),
+                frames: t.frames.len(),
+                rate,
+                level: None,
+                sounding: (0, t.frames.len()),
+                sound: None,
+                overview: peaks(&t, OVERVIEW, 0),
+                detail: bands(&t, DETAIL_FRAMES),
+                grid: sugar_analysis::grid(rate, &t.frames),
+                key: None,
+                lyrics: crate::lyrics::Lyrics::default(),
+                art: None,
+                big: None,
+                skips: Vec::new(),
+                phrases: Vec::new(),
+            });
+            s.telemetry.decks[0].position = f64::from(rate) * 12.0;
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            for _ in 0..3 {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
+            });
+        }
+    }
+
     /// The bars of the player, the DJ view and Prepare on an upright phone at 1.18, and 2.36 as its player is drawn.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]

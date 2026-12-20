@@ -244,7 +244,15 @@ fn title(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     centred(p, badge, bold(u * 1.1, INK), NAMES[d]);
     let deck = &s.decks[d];
     let (name, artist, ink) = match &deck.loaded {
-        Some(l) => (l.entry.title.to_string(), l.entry.artist.to_string(), TEXT),
+        // In a mix the line under the title names the song playing in it.
+        Some(l) => {
+            let part = match &l.entry.source {
+                crate::library::Source::File(f) => crate::mix::now(f, deck.seconds(s.telemetry.decks[d].position)),
+                crate::library::Source::Sample(_) => None,
+            };
+            let under = part.map_or_else(|| l.entry.artist.to_string(), |(p, _)| p.name());
+            (l.entry.title.to_string(), under, TEXT)
+        }
         None if deck.loading => ("Loading".to_string(), String::new(), DIM),
         None => ("Drop a track here".to_string(), String::new(), DIM),
     };
