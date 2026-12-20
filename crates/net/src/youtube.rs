@@ -2610,3 +2610,225 @@ mod tests {
         assert_eq!(caption_lines(&json!({ "events": [{ "tStartMs": 5, "segs": [{ "utf8": "one" }] }] })), None);
     }
 }
+
+/// One song inside a mix, as the video's own tracklist names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub start_s: u32,
+    pub artist: String,
+    pub title: String,
+}
+
+impl Segment {
+    /// The name a player shows: "Artist - Title", or the title alone.
+    pub fn name(&self) -> String {
+        if self.artist.is_empty() { self.title.clone() } else { format!("{} - {}", self.artist, self.title) }
+    }
+}
+
+/// Where a mix's tracklist was found, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tracklist {
+    Chapters,
+    Description,
+    Comment,
+}
+
+impl Tracklist {
+    pub fn word(self) -> &'static str {
+        match self {
+            Tracklist::Chapters => "chapters",
+            Tracklist::Description => "description",
+            Tracklist::Comment => "comment",
+        }
+    }
+}
+
+/// The tracklist of a mix from the player/next replies (chapters first, then the description) or, as the
+/// last cheap try, the top comment's text. `length_s` 0 means unknown.
+pub fn mix_segments(replies: &[&Value], comment: Option<&str>, length_s: u32) -> Option<(Tracklist, Vec<Segment>)> {
+    let mut marks = Vec::new();
+    for r in replies {
+        chapter_marks(r, &mut marks);
+    }
+    let chapters: Vec<Segment> = marks.into_iter().map(|(s, t)| split_name(s, &t)).collect();
+    if let Some(s) = checked(chapters, length_s) {
+        return Some((Tracklist::Chapters, s));
+    }
+    let described = replies.iter().find_map(|r| r["videoDetails"]["shortDescription"].as_str());
+    if let Some(s) = described.and_then(|d| checked(timestamped(d), length_s)) {
+        return Some((Tracklist::Description, s));
+    }
+    comment.and_then(|c| checked(timestamped(c), length_s)).map(|s| (Tracklist::Comment, s))
+}
+
+/// The segment playing at `pos_s`: the last one that started at or before it.
+pub fn segment_at(segments: &[Segment], pos_s: f64) -> Option<usize> {
+    segments.iter().rposition(|s| f64::from(s.start_s) <= pos_s)
+}
+
+/// Chapters sit in several renderers depending on the reply; one walk finds them all.
+fn chapter_marks(v: &Value, out: &mut Vec<(u32, String)>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(c) = m.get("chapterRenderer") {
+                if let Some(ms) = c["timeRangeStartMillis"].as_u64() {
+                    out.push(((ms / 1000) as u32, text(&c["title"])));
+                }
+            } else if let Some(c) = m.get("macroMarkersListItemRenderer") {
+                let at = c["onTap"]["watchEndpoint"]["startTimeSeconds"]
+                    .as_u64()
+                    .map(|s| s as u32)
+                    .or_else(|| clock(&text(&c["timeDescription"])));
+                if let Some(at) = at {
+                    out.push((at, text(&c["title"])));
+                }
+            } else {
+                m.values().for_each(|x| chapter_marks(x, out));
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| chapter_marks(x, out)),
+        _ => {}
+    }
+}
+
+/// Keeps a list only when it reads as a tracklist: three or more marks, each later than the one before and
+/// inside the video, so a stray time in a description is not taken for one.
+fn checked(mut s: Vec<Segment>, length_s: u32) -> Option<Vec<Segment>> {
+    s.dedup_by(|b, a| a.start_s == b.start_s && a.title == b.title);
+    let ordered = s.windows(2).all(|w| w[0].start_s < w[1].start_s);
+    let inside = length_s == 0 || s.iter().all(|x| x.start_s < length_s);
+    (s.len() >= 3 && ordered && inside).then_some(s)
+}
+
+/// Lines like "0:00 Artist - Title", "1:02:33 Title", "[12:30] ...", "3. 4:10 ..." or "Title 4:10".
+fn timestamped(text: &str) -> Vec<Segment> {
+    text.lines().filter_map(timestamped_line).collect()
+}
+
+fn timestamped_line(line: &str) -> Option<Segment> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let first = words.iter().take(2).position(|w| stamp(w).is_some());
+    let (at, rest) = match first {
+        Some(i) if i == 0 || numbering(words[0]) => (stamp(words[i])?, words[i + 1..].join(" ")),
+        _ => {
+            let last = words.last()?;
+            (stamp(last)?, words[..words.len() - 1].join(" "))
+        }
+    };
+    let sep = |c: char| c.is_whitespace() || "-|:".contains(c) || c == '\u{2013}';
+    let rest = rest.trim_start_matches(|c: char| sep(c) || ".)]".contains(c)).trim_end_matches(sep);
+    (!rest.is_empty() && rest.chars().any(char::is_alphanumeric)).then(|| split_name(at, rest))
+}
+
+fn numbering(w: &str) -> bool {
+    let d = w.trim_end_matches(['.', ')']);
+    w.len() > d.len() && !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())
+}
+
+/// A time written as "m:ss" or "h:mm:ss", bare or in brackets.
+fn stamp(w: &str) -> Option<u32> {
+    let w = w.trim_start_matches(['[', '(']).trim_end_matches([']', ')', ',', '-']);
+    let parts: Vec<&str> = w.split(':').collect();
+    let shaped = (2..=3).contains(&parts.len())
+        && parts.iter().all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+        && parts[1..].iter().all(|p| p.len() == 2 && p.as_bytes()[0] < b'6');
+    if shaped { clock(w) } else { None }
+}
+
+fn split_name(start_s: u32, name: &str) -> Segment {
+    let name = name.trim();
+    for sep in [" - ", " \u{2013} ", " \u{2014} "] {
+        if let Some((a, t)) = name.split_once(sep) {
+            return Segment { start_s, artist: a.trim().to_string(), title: t.trim().to_string() };
+        }
+    }
+    Segment { start_s, artist: String::new(), title: name.to_string() }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn names(s: &[Segment]) -> Vec<(u32, String)> {
+        s.iter().map(|x| (x.start_s, x.name())).collect()
+    }
+
+    #[test]
+    fn chapters_come_first() {
+        let player = json!({"videoDetails": {"shortDescription": "0:00 a\n1:00 b\n2:00 c"}});
+        let next = json!({"engagementPanels": [{"x": {"contents": [
+            {"macroMarkersListItemRenderer": {"title": {"simpleText": "One - Uno"},
+                "onTap": {"watchEndpoint": {"startTimeSeconds": 0}}}},
+            {"macroMarkersListItemRenderer": {"title": {"simpleText": "Two - Dos"},
+                "timeDescription": {"simpleText": "4:05"}}},
+            {"macroMarkersListItemRenderer": {"title": {"runs": [{"text": "Tres"}]},
+                "onTap": {"watchEndpoint": {"startTimeSeconds": 3725}}}}]}}]});
+        let (from, s) = mix_segments(&[&player, &next], None, 4000).unwrap();
+        assert_eq!(from, Tracklist::Chapters);
+        assert_eq!(names(&s), [(0, "One - Uno".into()), (245, "Two - Dos".into()), (3725, "Tres".into())]);
+        assert_eq!(s[1].artist, "Two");
+    }
+
+    #[test]
+    fn chapter_renderer_in_milliseconds() {
+        let v = json!({"chapters": [
+            {"chapterRenderer": {"title": {"simpleText": "A"}, "timeRangeStartMillis": 0}},
+            {"chapterRenderer": {"title": {"simpleText": "B"}, "timeRangeStartMillis": 61500}},
+            {"chapterRenderer": {"title": {"simpleText": "C"}, "timeRangeStartMillis": 200000}}]});
+        let (_, s) = mix_segments(&[&v], None, 0).unwrap();
+        assert_eq!(s.iter().map(|x| x.start_s).collect::<Vec<_>>(), [0, 61, 200]);
+    }
+
+    #[test]
+    fn description_with_junk_hours_brackets_and_numbers() {
+        let d = "Best mix of the year!\nFollow me: https://example.com\n\nTracklist:\n\
+                 1. 0:00 Artist One - First Song\n[12:30] Artist Two \u{2013} Second (Remix)\n\
+                 junk 99:99 line\n1:02:33 Only A Title\nLast Song 1:10:00\n\nThanks 4 listening";
+        let player = json!({"videoDetails": {"shortDescription": d}});
+        let (from, s) = mix_segments(&[&player], None, 5000).unwrap();
+        assert_eq!(from, Tracklist::Description);
+        assert_eq!(
+            names(&s),
+            [
+                (0, "Artist One - First Song".into()),
+                (750, "Artist Two - Second (Remix)".into()),
+                (3753, "Only A Title".into()),
+                (4200, "Last Song".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn out_of_order_or_too_few_or_past_the_end_is_refused() {
+        let back = json!({"videoDetails": {"shortDescription": "0:00 a\n5:00 b\n3:00 c\n9:00 d"}});
+        assert_eq!(mix_segments(&[&back], None, 0), None);
+        let two = json!({"videoDetails": {"shortDescription": "0:00 a\n5:00 b"}});
+        assert_eq!(mix_segments(&[&two], None, 0), None);
+        let long = json!({"videoDetails": {"shortDescription": "0:00 a\n5:00 b\n9:00 c"}});
+        assert_eq!(mix_segments(&[&long], None, 400), None);
+        assert!(mix_segments(&[&long], None, 600).is_some());
+    }
+
+    #[test]
+    fn comment_is_the_last_try() {
+        let player = json!({"videoDetails": {"shortDescription": "no list here 3:00"}});
+        let c = "tracklist pls\n00:00 X - One\n03:10 Y - Two\n(07:45) Z - Three";
+        let (from, s) = mix_segments(&[&player], Some(c), 600).unwrap();
+        assert_eq!(from, Tracklist::Comment);
+        assert_eq!(s[2].start_s, 465);
+        assert_eq!(s[2].artist, "Z");
+    }
+
+    #[test]
+    fn lookup_by_position() {
+        let s: Vec<Segment> = [0, 100, 250].iter().map(|&t| split_name(t, "a - b")).collect();
+        assert_eq!(segment_at(&s, 0.0), Some(0));
+        assert_eq!(segment_at(&s, 99.9), Some(0));
+        assert_eq!(segment_at(&s, 100.0), Some(1));
+        assert_eq!(segment_at(&s, 9999.0), Some(2));
+        let late: Vec<Segment> = [30, 100, 250].iter().map(|&t| split_name(t, "a")).collect();
+        assert_eq!(segment_at(&late, 10.0), None);
+    }
+}
