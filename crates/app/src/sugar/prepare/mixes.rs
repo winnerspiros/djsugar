@@ -1594,13 +1594,14 @@ impl Prepare {
             let below = self.mix.panel && r.w < super::NARROW;
             let head = TOUCH + 14.0;
             let ph = if below { (self.mix.side_need + head).min(r.h * 0.5).round() } else { 0.0 };
-            self.editor(p, s, Rect::new(r.x, r.y, r.w, r.h - ph));
+            // Beside the editor the panel takes its own width, so no button of the editor's lies under it.
+            let pw = if self.mix.panel && !below { (r.w * 0.5).clamp(300.0, 440.0).round() } else { 0.0 };
+            self.editor(p, s, Rect::new(r.x, r.y, r.w - pw, r.h - ph));
             if self.mix.panel {
                 let sh = if below {
                     Rect::new(r.x, r.y + r.h - ph, r.w, ph)
                 } else {
-                    let w = (r.w * 0.5).clamp(300.0, 440.0).round();
-                    Rect::new(r.x + r.w - w, r.y, w, r.h)
+                    Rect::new(r.x + r.w - pw, r.y, pw, r.h)
                 };
                 p.layer();
                 p.glass(sh.x, sh.y, sh.w, sh.h, 12.0, theme::PANEL, theme::BORDER, 1.0);
@@ -2810,6 +2811,52 @@ mod tests {
         assert!(prep.mix_wheel(tl.x + tl.w / 2.0, tl.y + tl.h / 2.0, 120.0, true));
         assert!(prep.mix_wheel(tl.x + tl.w / 2.0, tl.y + tl.h / 2.0, 120.0, false));
         assert_eq!((prep.mix.zoom, prep.mix.pan), (zoom, pan), "the timeline under the sheet stays put");
+    }
+
+    /// The lying phone's window in points, and a mix open in it.
+    fn lying() -> (State, Painter, (f32, f32)) {
+        let (mut s, p) = state();
+        let mut m = Mix::new("l", 120.0);
+        m.lanes.push(crate::prepare::mix::Lane { name: "a".into(), gain_db: 0.0, mute: false, clips: Vec::new() });
+        let i = s.prepare.mix.mixes.add(m);
+        s.prepare.mix.opened(i, "test", Instant::now());
+        (s, p, (2316.0 / 2.6, 1080.0 / 2.6))
+    }
+
+    fn lying_frame(s: &mut State, p: &mut Painter, (w, h): (f32, f32)) {
+        p.begin(1.0);
+        crate::sugar::paint(p, s, w, h);
+    }
+
+    #[test]
+    fn on_a_lying_phone_the_open_panel_covers_no_button_of_the_editor() {
+        use crate::state::Target;
+        let (mut s, mut p, size) = lying();
+        s.prepare.mix.panel = true;
+        lying_frame(&mut s, &mut p, size);
+        let panel = s.hits.iter().find(|h| h.target == Target::Prepare(t(Mx::Sheet))).map(|h| h.rect).unwrap();
+        for m in [Mx::Export, Mx::Undo, Mx::Redo, Mx::Zoom(-1), Mx::Zoom(1), Mx::Panel] {
+            // The first of each: the panel's own CLOSE comes later.
+            let b = s.hits.iter().find(|h| h.target == Target::Prepare(t(m))).map(|h| h.rect);
+            let b = b.unwrap_or_else(|| panic!("{m:?} is on screen"));
+            assert!(b.x + b.w <= panel.x, "{m:?} at {b:?} stands clear of the panel at {panel:?}");
+            assert!(b.w >= 24.0 && b.h >= 24.0, "{m:?} is big enough to touch");
+        }
+    }
+
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_mix_editor_on_a_lying_phone() {
+        let (mut s, _, _) = lying();
+        s.prepare.mix.panel = true;
+        crate::picture(&mut s, (2316.0, 1080.0), 2.6, "/tmp/lying/prepare-panel.ppm");
+        s.prepare.mix.panel = false;
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        st.prepare = prep;
+        crate::picture(&mut st, (2316.0, 1080.0), 2.6, "/tmp/lying/prepare-export.ppm");
+        crate::picture(&mut st, (1080.0, 2316.0), 2.6, "/tmp/lying/prepare-export-upright.ppm");
+        crate::picture(&mut st, (1920.0, 1080.0), 1.0, "/tmp/lying/prepare-export-desktop.ppm");
     }
 
     #[test]

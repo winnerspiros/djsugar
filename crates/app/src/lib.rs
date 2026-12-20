@@ -42,6 +42,31 @@ mod automix;
 #[cfg(test)]
 mod bench;
 
+/// Paints `s` a few frames at `w` by `h` pixels and `scale` on the software GPU, and writes it to `path` as PPM,
+/// for a person to look at.
+#[cfg(test)]
+pub(crate) fn picture(s: &mut state::State, (w, h): (f32, f32), scale: f32, path: &str) {
+    let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+    let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+    for _ in 0..3 {
+        p.begin(scale);
+        sugar::paint(&mut p, s, w / scale, h / scale);
+    }
+    let ground = p.ground();
+    r.render(&mut p, ground);
+    r.read(|px| {
+        let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+        for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+            for b in row[..px.width as usize * 4].chunks(4) {
+                out.extend_from_slice(&[b[2], b[1], b[0]]);
+            }
+        }
+        let path = std::path::Path::new(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, out).unwrap();
+    });
+}
+
 /// Points the cache at one folder of the system's temporary ones, so tests never fill the user's cache; a fixed
 /// name, so runs reuse it rather than leave a new one each time.
 #[cfg(test)]
