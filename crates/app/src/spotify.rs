@@ -212,6 +212,8 @@ pub fn matched(
         Ok(video) => video,
         Err(_) => {
             let began = std::time::Instant::now();
+            // The label's site is asked alongside, so a song its own channel uploaded costs no extra wait.
+            let site = ask_label(hit);
             // A catalogue may spell a name as YouTube does not: nothing found that runs as long, YouTube Music
             // is asked, then the title alone; only then is a video of another length taken, by its name.
             let both = format!("{} {}", hit.artist, hit.title);
@@ -251,12 +253,108 @@ pub fn matched(
                 told(picks.first()),
                 told(picks.get(1))
             ));
+            let best = picks.first().and_then(|p| from_label(p.hit, hit, &site, began)).unwrap_or(best);
             let _ = std::fs::create_dir_all(cache);
             let _ = std::fs::write(&known, &best);
             best
         }
     };
-    youtube.fetch(&video, cache, progress)
+    match video.strip_prefix(LABEL) {
+        Some(id) => sugar_net::panik::Panik.fetch(id, cache, progress),
+        None => youtube.fetch(&video, cache, progress),
+    }
+}
+
+/// What a remembered match starts with when it is the label's own file rather than a video.
+const LABEL: &str = "panik:";
+/// The channels Panik Records uploads its own songs to, as YouTube names them under a video.
+/// The main one is PanikRecordsTube, channel UCE2a9E3B2EjO0_rg2mgVmlg.
+const LABEL_CHANNELS: [&str; 2] = ["panikrecordstube", "panikrecords"];
+/// How long after the match began the label's site may still answer; past it YouTube is kept.
+const LABEL_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+/// The least the label's site is waited for once the match is known, so a site that answers at once is heard.
+const LABEL_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The label's songs named like the track, asked on a thread of its own and handed back when they come.
+fn ask_label(track: &Hit) -> std::sync::mpsc::Receiver<Vec<Hit>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q = format!("{} {}", track.artist, track.title);
+    std::thread::spawn(move || {
+        let found = crate::hub::panik_search(&sugar_net::panik::Panik, &q, None).map(|p| p.hits);
+        let _ = tx.send(found.unwrap_or_default());
+    });
+    rx
+}
+
+/// Whether a video was uploaded by the label's own channel.
+fn by_label(video: &Hit) -> bool {
+    LABEL_CHANNELS.contains(&bare(&video.artist).as_str())
+}
+
+/// The label's own file to take in place of `video`, remembered as such, when the label uploaded the video and its
+/// site answered in time with the same song. Says why not when the video is the label's.
+fn from_label(
+    video: &Hit,
+    track: &Hit,
+    site: &std::sync::mpsc::Receiver<Vec<Hit>>,
+    began: std::time::Instant,
+) -> Option<String> {
+    if !by_label(video) {
+        return None;
+    }
+    let wait = LABEL_WAIT.saturating_sub(began.elapsed()).max(LABEL_GRACE);
+    let asked = std::time::Instant::now();
+    let Ok(found) = site.recv_timeout(wait) else {
+        crate::log::note(&format!(
+            "PANIK: {} kept as its YouTube upload {}: the label's site gave no answer in {} ms",
+            track.title,
+            video.id,
+            asked.elapsed().as_millis()
+        ));
+        return None;
+    };
+    match label_copy(video, track, &found) {
+        Ok(song) => {
+            crate::log::note(&format!(
+                "PANIK: {} taken from the label's site in place of its YouTube upload {} (song {}, {} s, answered \
+                 {} ms after the match began)",
+                track.title,
+                video.id,
+                song.id,
+                song.seconds,
+                began.elapsed().as_millis()
+            ));
+            Some(format!("{LABEL}{}", song.id))
+        }
+        Err(why) => {
+            crate::log::note(&format!("PANIK: {} kept as its YouTube upload {}: {why}", track.title, video.id));
+            None
+        }
+    }
+}
+
+/// The song among the label's site's finds that is the same as its upload `video` of `track`: named the same,
+/// by the same artist, running as long to the few seconds. Why none is, when none is.
+fn label_copy<'a>(video: &Hit, track: &Hit, found: &'a [Hit]) -> std::result::Result<&'a Hit, String> {
+    if found.is_empty() {
+        return Err("the label's site has no song by that name".into());
+    }
+    let artist = bare(&track.artist);
+    let same = |h: &&Hit| {
+        let name = bare(&h.title);
+        let by = bare(&h.artist);
+        let named = !name.is_empty() && (name == bare(&track.title) || named(video, &h.title));
+        named && !artist.is_empty() && (by.contains(&artist) || artist.contains(&by)) && !by.is_empty()
+    };
+    let alike: Vec<&Hit> = found.iter().filter(same).collect();
+    let Some(first) = alike.first() else {
+        return Err(format!("none of the site's {} songs is the same title by the same artist", found.len()));
+    };
+    alike
+        .iter()
+        .copied()
+        .find(|h| same_length(h, video.seconds))
+        .ok_or_else(|| format!("the site's {} runs {} s, the upload {} s", first.title, first.seconds, video.seconds))
 }
 
 /// The ranked finds the one judge takes, every other source's finds being judged so too.
@@ -267,6 +365,46 @@ fn judged<'a>(picks: Vec<crate::pick::Pick<'a>>, track: &Hit) -> Vec<crate::pick
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_labels_own_upload_is_taken_from_its_site_when_it_is_the_same_song() {
+        let hit = |id: &str, title: &str, artist: &str, seconds| Hit {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            seconds,
+            ..Default::default()
+        };
+        let track = hit("t", "Pao", "Marina Satti", 200);
+        let upload = hit("yt1", "Marina Satti - Pao - Official Music Video", "PanikRecordsTube", 201);
+        let stranger = hit("yt2", "Marina Satti - Pao", "Some Fan", 201);
+        assert!(by_label(&upload) && by_label(&hit("", "", "Panik Records", 0)));
+        assert!(!by_label(&stranger));
+        let site = [hit("901", "Other", "Marina Satti", 201), hit("902", "Pao", "Marina Satti", 202)];
+        assert_eq!(label_copy(&upload, &track, &site).map(|h| h.id.as_str()), Ok("902"));
+        let longer = [hit("903", "Pao", "Marina Satti", 240)];
+        assert!(label_copy(&upload, &track, &longer).unwrap_err().contains("runs 240 s"), "another length: YouTube");
+        assert!(label_copy(&upload, &track, &[hit("904", "Pao", "Someone Else", 201)]).is_err());
+        assert!(label_copy(&upload, &track, &[]).is_err());
+    }
+
+    #[test]
+    fn a_slow_label_site_leaves_the_youtube_match() {
+        let upload = Hit {
+            id: "yt1".into(),
+            title: "Pao".into(),
+            artist: "PanikRecordsTube".into(),
+            seconds: 200,
+            ..Default::default()
+        };
+        let track = Hit { title: "Pao".into(), artist: "Marina Satti".into(), seconds: 200, ..Default::default() };
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let long_ago = std::time::Instant::now() - LABEL_WAIT;
+        assert_eq!(from_label(&upload, &track, &rx, long_ago), None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(vec![Hit { id: "902".into(), ..track.clone() }]);
+        assert_eq!(from_label(&upload, &track, &rx, long_ago).as_deref(), Some("panik:902"));
+    }
 
     #[test]
     fn a_match_is_remembered_inside_the_cache_whatever_the_id() {

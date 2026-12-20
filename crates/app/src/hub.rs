@@ -1989,7 +1989,7 @@ const LITTLE: usize = 3;
 /// The label's songs named like `q`. The site finds words in a song's title only, so "artist title" finds
 /// nothing: then the words after the first one or two are asked, and only songs whose artist and title hold
 /// every word asked are kept.
-fn panik_search(p: &sugar_net::panik::Panik, q: &str, more: Option<&str>) -> Result<Page> {
+pub(crate) fn panik_search(p: &sugar_net::panik::Panik, q: &str, more: Option<&str>) -> Result<Page> {
     let (mut hits, next) = p.search(q, more)?;
     // The site matches spellings exactly: a Latin name that finds little is asked once more in the letters its
     // spellings share, and only the songs that read the same are kept.
