@@ -99,8 +99,8 @@ static SMALL_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// The cores of the slowest kind, as a bit set; 0 where all are alike. They do the same work for far less heat.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn small_cores(speeds: &[u64]) -> u64 {
-    let slowest = speeds.iter().copied().min().unwrap_or(0);
-    if speeds.iter().all(|&s| s == slowest) {
+    let slowest = speeds.iter().copied().filter(|&s| s > 0).min().unwrap_or(0);
+    if speeds.iter().all(|&s| s == slowest || s == 0) {
         return 0;
     }
     (0..speeds.len().min(64)).filter(|&c| speeds[c] == slowest).fold(0u64, |m, c| m | 1 << c)
@@ -126,19 +126,33 @@ pub fn keep_to_heat_cores(heat: u8) {
     let _ = heat;
 }
 
+/// Each core's speed by its number, 0 where unknown (a core switched off has no `cpufreq`): its `cpu_capacity`
+/// where every core known gives one, as that tells a big core from a little one at the same clock (as on the
+/// Unisoc T606, all at 1.6 GHz), else its top clock. Reads on past a core switched off, up to the last core there.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn core_speeds(read: impl Fn(usize, &str) -> Option<u64>) -> Vec<u64> {
+    let clock: Vec<Option<u64>> = (0..64).map(|c| read(c, "cpufreq/cpuinfo_max_freq")).collect();
+    let capacity: Vec<Option<u64>> = (0..64).map(|c| read(c, "cpu_capacity")).collect();
+    let last = (0..64).rev().find(|&c| clock[c].is_some() || capacity[c].is_some()).map_or(0, |c| c + 1);
+    let by_capacity = (0..last).filter(|&c| clock[c].is_some()).all(|c| capacity[c].is_some())
+        && capacity[..last].iter().flatten().any(|&k| k > 0);
+    let pick = if by_capacity { &capacity } else { &clock };
+    pick[..last].iter().map(|s| s.unwrap_or(0)).collect()
+}
+
 /// From each core's top speed, the cores for the audio and those for background work, as bit sets: the audio
 /// takes the faster half of the cores faster than the slowest kind, background work the rest. Sharing cores, a
 /// model loading or running beside the audio held its thread off the core for up to 110 ms.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn split_cores(speeds: &[u64]) -> (u64, u64) {
-    let slowest = speeds.iter().copied().min().unwrap_or(0);
+    let slowest = speeds.iter().copied().filter(|&s| s > 0).min().unwrap_or(0);
     let mut fast: Vec<usize> = (0..speeds.len().min(64)).filter(|&c| speeds[c] > slowest).collect();
     if fast.is_empty() {
         return (0, 0);
     }
     fast.sort_by_key(|&c| (std::cmp::Reverse(speeds[c]), std::cmp::Reverse(c)));
     let audio = fast[..fast.len().div_ceil(2)].iter().fold(0u64, |m, &c| m | 1 << c);
-    let all = (0..speeds.len().min(64)).fold(0u64, |m, c| m | 1 << c);
+    let all = (0..speeds.len().min(64)).filter(|&c| speeds[c] > 0).fold(0u64, |m, c| m | 1 << c);
     (audio, all & !audio)
 }
 
@@ -148,12 +162,12 @@ pub fn find_audio_cores() {
     static FOUND: Once = Once::new();
     #[cfg(target_os = "android")]
     FOUND.call_once(|| {
-        let max = |c: usize| {
-            std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))
+        let read = |c: usize, f: &str| {
+            std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/{f}"))
                 .ok()
                 .and_then(|s| s.trim().parse::<u64>().ok())
         };
-        let speeds: Vec<u64> = (0..64).map_while(max).collect();
+        let speeds = core_speeds(read);
         let (audio, background) = split_cores(&speeds);
         AUDIO_CORES.store(audio, Ordering::Relaxed);
         BACKGROUND_CORES.store(background, Ordering::Relaxed);
@@ -1184,6 +1198,31 @@ mod tests {
         assert_eq!(heat_cores(0, background, small), background, "cool: the background cores");
         assert_eq!(heat_cores(1, background, small), small, "warm: the small cores");
         assert_eq!(heat_cores(4, background, 0), background, "no small cores known");
+    }
+
+    #[test]
+    fn cores_are_told_apart_past_a_switched_off_core_and_at_the_same_clock() {
+        // Unisoc T606: two big and six little cores, all at 1.6 GHz, told apart only by their capacity.
+        let t606 = |c: usize, f: &str| match (c, f) {
+            (0..=5, "cpu_capacity") => Some(512),
+            (6..=7, "cpu_capacity") => Some(1024),
+            (0..=7, _) => Some(1_612_800),
+            _ => None,
+        };
+        let speeds = core_speeds(t606);
+        assert_eq!(split_cores(&speeds), (0b1000_0000, 0b0111_1111));
+        assert_eq!(small_cores(&speeds), 0b0011_1111);
+        // Core 2 switched off: the big cores after it are still found, and core 2 is in neither set.
+        let off = |c: usize, f: &str| match (c, f) {
+            (2, _) | (_, "cpu_capacity") => None,
+            (0..=3, _) => Some(1_800_000),
+            (4..=7, _) => Some(2_400_000),
+            _ => None,
+        };
+        let speeds = core_speeds(off);
+        assert_eq!(speeds, [1_800_000, 1_800_000, 0, 1_800_000, 2_400_000, 2_400_000, 2_400_000, 2_400_000]);
+        assert_eq!(split_cores(&speeds), (0b1100_0000, 0b0011_1011));
+        assert_eq!(small_cores(&speeds), 0b0000_1011);
     }
 
     #[test]
