@@ -17,6 +17,8 @@ pub const SIGN_IN: (&str, &str, &str) = ("https://www.instagram.com/accounts/log
 pub const LIKED: &str = "liked";
 /// Where the music library answers: the site itself has none of it.
 const API: &str = "https://i.instagram.com/api/v1";
+/// Where the site's own pages ask: the app's host answers a browser's session only with a refusal.
+const WEB_API: &str = "https://www.instagram.com/api/v1";
 /// Instagram's own site, as which it is asked.
 const APP: &str = "936619743392459";
 /// The phone browser the sign-in page is, as which the session was made.
@@ -125,87 +127,48 @@ impl Account {
             let _ = (agent_name, form);
             return fake(&format!("{app} {path}"));
         }
-        let csrf = cookies.split(';').find_map(|p| p.trim().strip_prefix("csrftoken=")).unwrap_or_default();
-        let url = format!("{API}/{path}");
-        let mid = cookies.split(';').find_map(|p| p.trim().strip_prefix("mid=")).unwrap_or_default();
-        // What only the app's own requests carry is made only for them.
-        let own = app == OWN_APP;
-        let android = if own { format!("android-{}", &device().replace('-', "")[..16]) } else { String::new() };
-        let user = cookies.split(';').find_map(|p| p.trim().strip_prefix("ds_user_id=")).unwrap_or_default();
-        let session = cookies.split(';').find_map(|p| p.trim().strip_prefix("sessionid=")).unwrap_or_default();
-        // The app carries its session as a token rather than cookies; the site's session makes one.
-        let bearer = if own {
-            let token =
-                serde_json::json!({"ds_user_id": user, "sessionid": session, "should_use_header_over_cookies": true});
-            format!("Bearer IGT:2:{}", crate::audiomack::base64(token.to_string().as_bytes()))
-        } else {
-            String::new()
-        };
-        let mut headers = vec![("User-Agent", agent_name), ("X-IG-App-ID", app), ("X-CSRFToken", csrf)];
-        if app == OWN_APP {
-            headers.extend([
-                ("Authorization", bearer.as_str()),
-                ("IG-U-DS-USER-ID", user),
-                ("IG-INTENDED-USER-ID", user),
-            ]);
-        } else {
-            headers.push(("Cookie", cookies.as_str()));
-        }
-        if app == OWN_APP {
-            // What the app says of the phone it is on, without which its library gives no answer.
-            headers.extend([
-                ("X-IG-Device-ID", device()),
-                ("X-IG-Android-ID", android.as_str()),
-                ("X-IG-Capabilities", "3brTv10="),
-                ("X-IG-Connection-Type", "WIFI"),
-                ("X-IG-App-Locale", "en_US"),
-                ("X-IG-Device-Locale", "en_US"),
-                ("X-IG-WWW-Claim", "0"),
-                ("X-MID", mid),
-                ("Accept-Language", "en-US"),
-            ]);
-        } else {
-            headers.extend([
-                ("X-Requested-With", "XMLHttpRequest"),
-                ("Referer", "https://www.instagram.com/"),
-                ("Origin", "https://www.instagram.com"),
-            ]);
-        }
+        let url = format!("{}/{path}", if app == OWN_APP { API } else { WEB_API });
+        let headers =
+            if app == OWN_APP { app_headers(&cookies, agent_name) } else { web_headers(&cookies, agent_name) };
         let sent = match form {
             Some(form) => {
                 let body: Vec<String> =
                     form.iter().map(|(k, v)| format!("{k}={}", crate::soundcloud::encode(v))).collect();
                 let mut ask = agent().post(&url).header("Content-Type", "application/x-www-form-urlencoded");
-                for (k, v) in headers {
-                    ask = ask.header(k, v);
+                for (k, v) in &headers {
+                    ask = ask.header(*k, v.as_str());
                 }
                 ask.config().timeout_global(Some(TIMEOUT)).build().send(body.join("&").as_str())
             }
             None => {
                 let mut ask = agent().get(&url);
-                for (k, v) in headers {
-                    ask = ask.header(k, v);
+                for (k, v) in &headers {
+                    ask = ask.header(*k, v.as_str());
                 }
                 ask.config().timeout_global(Some(TIMEOUT)).build().call()
             }
         };
-        let told = |body: &str| {
-            let v: Value = serde_json::from_str(body).unwrap_or_default();
-            v["message"].as_str().filter(|m| !m.is_empty()).map(str::to_owned)
+        let mut answer = sent.map_err(net)?;
+        let status = answer.status().as_u16();
+        let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+        let body = answer.body_mut().with_config().limit(32 << 20).read_to_string().map_err(net)?;
+        let refused = |why: &str| {
+            // The one line that tells, from a phone log, which part of the request Instagram took against it.
+            let names: Vec<&str> = headers.iter().map(|(k, _)| *k).collect();
+            let host = url.split('/').nth(2).unwrap_or("");
+            crate::note(&format!(
+                "instagram: {host} answered {path} with {status} ({kind}): {why}; sent {}",
+                names.join(", ")
+            ));
+            Error::Refused(format!("{status} to {path}: {why}"))
         };
-        match read(sent)? {
-            (200..=299, body) => {
-                let v: Value = serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?;
-                match v["status"].as_str() {
-                    Some("fail") => Err(Error::Refused(format!("200 to {path}: {}", told(&body).unwrap_or_default()))),
-                    _ => Ok(v),
-                }
-            }
-            (s @ 400..=499, body) => {
-                let why = told(&body).unwrap_or_default();
-                Err(Error::Refused(format!("{s} to {path}: {why}")))
-            }
-            (s, _) => Err(Error::Status(s)),
+        match status {
+            200..=299 => match judged(&body) {
+                Ok(v) => Ok(v),
+                Err(why) => Err(refused(&why)),
+            },
+            400..=499 => Err(refused(&judged(&body).err().unwrap_or_else(|| raw(&body)))),
+            s => Err(Error::Status(s)),
         }
     }
 
@@ -403,6 +366,96 @@ impl Account {
 }
 
 /// The name this phone goes by for as long as the app runs.
+/// What the site's own pages send with each request to its API, as the browser the session was made in.
+fn web_headers(cookies: &str, agent_name: &str) -> Vec<(&'static str, String)> {
+    let jar = jar(cookies);
+    let csrf = cookie(cookies, "csrftoken").to_owned();
+    vec![
+        ("User-Agent", agent_name.to_owned()),
+        ("X-IG-App-ID", APP.to_owned()),
+        ("X-CSRFToken", csrf),
+        ("X-ASBD-ID", "129477".to_owned()),
+        ("X-IG-WWW-Claim", "0".to_owned()),
+        ("X-Requested-With", "XMLHttpRequest".to_owned()),
+        ("Accept", "*/*".to_owned()),
+        // Its refusals come in the language asked for: English reads in the log, whatever the phone's.
+        ("Accept-Language", "en-US,en;q=0.9".to_owned()),
+        ("Referer", "https://www.instagram.com/".to_owned()),
+        ("Origin", "https://www.instagram.com".to_owned()),
+        ("Sec-Fetch-Dest", "empty".to_owned()),
+        ("Sec-Fetch-Mode", "cors".to_owned()),
+        ("Sec-Fetch-Site", "same-origin".to_owned()),
+        ("Cookie", jar),
+    ]
+}
+
+/// What Instagram's own app sends: the session as a token rather than cookies, and what it says of the phone.
+fn app_headers(cookies: &str, agent_name: &str) -> Vec<(&'static str, String)> {
+    let (user, session) = (cookie(cookies, "ds_user_id"), cookie(cookies, "sessionid"));
+    // The app's token carries the session as Instagram gave it, not as the cookie spells it.
+    let session = crate::tidal::decode(session);
+    let token = serde_json::json!({"ds_user_id": user, "sessionid": session, "should_use_header_over_cookies": true});
+    let bearer = format!("Bearer IGT:2:{}", crate::audiomack::base64(token.to_string().as_bytes()));
+    let android = format!("android-{}", &device().replace('-', "")[..16]);
+    vec![
+        ("User-Agent", agent_name.to_owned()),
+        ("X-IG-App-ID", OWN_APP.to_owned()),
+        ("X-CSRFToken", cookie(cookies, "csrftoken").to_owned()),
+        ("Authorization", bearer),
+        ("IG-U-DS-USER-ID", user.to_owned()),
+        ("IG-INTENDED-USER-ID", user.to_owned()),
+        ("X-IG-Device-ID", device().to_owned()),
+        ("X-IG-Android-ID", android),
+        ("X-IG-Capabilities", "3brTv10=".to_owned()),
+        ("X-IG-Connection-Type", "WIFI".to_owned()),
+        ("X-IG-App-Locale", "en_US".to_owned()),
+        ("X-IG-Device-Locale", "en_US".to_owned()),
+        ("X-IG-WWW-Claim", "0".to_owned()),
+        ("X-MID", cookie(cookies, "mid").to_owned()),
+        ("Accept-Language", "en-US".to_owned()),
+    ]
+}
+
+/// The value of one cookie as the sign-in page held it.
+fn cookie<'a>(cookies: &'a str, name: &str) -> &'a str {
+    cookies.split(';').find_map(|p| p.trim().strip_prefix(name).and_then(|r| r.strip_prefix('='))).map_or("", str::trim)
+}
+
+/// The cookies as one header: each once, the last kept, joined as browsers join them.
+fn jar(cookies: &str) -> String {
+    let mut kept: Vec<(&str, &str)> = Vec::new();
+    for (name, value) in cookies.split(';').filter_map(|p| p.trim().split_once('=')) {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        kept.retain(|(n, _)| *n != name);
+        kept.push((name, value.trim()));
+    }
+    kept.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+}
+
+/// An answer read: its JSON where Instagram answered, else why not, with its status and message where it gave
+/// them and the start of the body where it gave no JSON.
+fn judged(body: &str) -> std::result::Result<Value, String> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return Err(format!("not JSON: {}", raw(body))) };
+    let message = v["message"].as_str().unwrap_or("");
+    match v["status"].as_str() {
+        Some("fail") => Err(format!("status fail, message \"{message}\"")),
+        _ if v.get("status").is_none() && !message.is_empty() => Err(format!("message \"{message}\"")),
+        _ => Ok(v),
+    }
+}
+
+/// The first 200 bytes of a body, cut where a letter ends, on one line.
+fn raw(body: &str) -> String {
+    let mut end = body.len().min(200);
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("\"{}\"", body[..end].replace(['\n', '\r'], " "))
+}
+
 fn device() -> &'static str {
     static DEVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DEVICE.get_or_init(session)
@@ -577,5 +630,45 @@ mod tests {
     #[test]
     fn unsigned_it_asks_nothing() {
         assert!(matches!(Account::default().search("x", None), Err(Error::Refused(_))));
+    }
+
+    #[test]
+    fn the_site_is_asked_as_its_pages_ask_it() {
+        let held = "datr=a; csrftoken=TOK; ds_user_id=42; sessionid=42%3Aabc%3A1; csrftoken=NEW";
+        let h = web_headers(held, AGENT);
+        let get = |k: &str| h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("X-IG-App-ID"), Some(APP));
+        assert_eq!(get("X-CSRFToken"), Some("TOK"));
+        assert_eq!(get("Cookie"), Some("datr=a; ds_user_id=42; sessionid=42%3Aabc%3A1; csrftoken=NEW"));
+        for k in ["X-ASBD-ID", "X-IG-WWW-Claim", "X-Requested-With", "Referer", "Origin", "Sec-Fetch-Site"] {
+            assert!(get(k).is_some(), "{k}");
+        }
+        assert!(get("Accept-Language").is_some_and(|l| l.starts_with("en")));
+        assert!(get("Authorization").is_none());
+        assert!(WEB_API.starts_with("https://www.instagram.com/"));
+    }
+
+    #[test]
+    fn the_app_carries_the_session_unspelled_in_its_token() {
+        let h = app_headers("ds_user_id=42; sessionid=42%3Aabc", OWN_AGENT);
+        let bearer = &h.iter().find(|(n, _)| *n == "Authorization").unwrap().1;
+        assert_eq!(&bearer[..13], "Bearer IGT:2:");
+        assert!(h.iter().all(|(n, _)| *n != "Cookie"));
+        assert_eq!(crate::tidal::decode("42%3Aabc"), "42:abc");
+    }
+
+    #[test]
+    fn a_refusal_tells_its_status_message_or_start() {
+        let greek = r#"{"message":"\u039a\u03ac\u03c4\u03b9 \u03c0\u03ae\u03b3\u03b5","status":"fail"}"#;
+        assert_eq!(
+            judged(greek).unwrap_err(),
+            "status fail, message \"\u{39a}\u{3ac}\u{3c4}\u{3b9} \u{3c0}\u{3ae}\u{3b3}\u{3b5}\""
+        );
+        assert_eq!(judged(r#"{"message":"Please wait"}"#).unwrap_err(), "message \"Please wait\"");
+        assert!(judged(r#"{"items":[],"status":"ok"}"#).is_ok());
+        let page = format!("<html>\n{}", "\u{3b1}".repeat(150));
+        let why = judged(&page).unwrap_err();
+        assert!(why.starts_with("not JSON: \"<html> "), "{why}");
+        assert!(why.len() <= 200 + 14);
     }
 }
