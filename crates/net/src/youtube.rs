@@ -794,6 +794,33 @@ impl YouTube {
         Err(last)
     }
 
+    /// A mix's tracklist from the video's watch page reply (chapters, else its description). None where the
+    /// video has none; `length_s` 0 when not known. Logged once with where it came from.
+    pub fn tracklist(&self, video: &str, length_s: u32) -> Result<Option<(Tracklist, Vec<Segment>)>> {
+        if !valid_id(video) || self.resting() {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let body = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
+        let c = &SEARCH_CLIENTS[0];
+        let (status, v, raw) = self.post("next", c, body, SEARCH_TIMEOUT)?;
+        if let Some(why) = bot_check(status, &v, &raw) {
+            return Err(Error::Refused(why));
+        }
+        if status != 200 {
+            return Err(Error::Status(status));
+        }
+        let found = mix_segments(&[&v], None, length_s);
+        let ms = started.elapsed().as_millis();
+        match &found {
+            Some((from, s)) => {
+                crate::note(&format!("mix {video}: {} segments from {} in {ms} ms", s.len(), from.word()))
+            }
+            None => crate::note(&format!("mix {video}: no tracklist in its chapters or description ({ms} ms)")),
+        }
+        Ok(found)
+    }
+
     /// The captions somebody wrote for a video, as timed lyrics: None where there are none, or only those a
     /// machine made by ear, which are no use for a song. One client is asked, with no account.
     pub fn captions(&self, video: &str) -> Result<Option<String>> {
@@ -2655,7 +2682,8 @@ pub fn mix_segments(replies: &[&Value], comment: Option<&str>, length_s: u32) ->
     if let Some(s) = checked(chapters, length_s) {
         return Some((Tracklist::Chapters, s));
     }
-    let described = replies.iter().find_map(|r| r["videoDetails"]["shortDescription"].as_str());
+    let described =
+        replies.iter().find_map(|r| r["videoDetails"]["shortDescription"].as_str().or_else(|| described(r)));
     if let Some(s) = described.and_then(|d| checked(timestamped(d), length_s)) {
         return Some((Tracklist::Description, s));
     }
@@ -2689,6 +2717,18 @@ fn chapter_marks(v: &Value, out: &mut Vec<(u32, String)>) {
         }
         Value::Array(a) => a.iter().for_each(|x| chapter_marks(x, out)),
         _ => {}
+    }
+}
+
+/// The next reply holds the description in its panel rather than in videoDetails.
+fn described(v: &Value) -> Option<&str> {
+    match v {
+        Value::Object(m) => match m.get("attributedDescriptionBodyText") {
+            Some(d) => d["content"].as_str(),
+            None => m.values().find_map(described),
+        },
+        Value::Array(a) => a.iter().find_map(described),
+        _ => None,
     }
 }
 
@@ -2788,6 +2828,8 @@ mod mix_tests {
                  junk 99:99 line\n1:02:33 Only A Title\nLast Song 1:10:00\n\nThanks 4 listening";
         let player = json!({"videoDetails": {"shortDescription": d}});
         let (from, s) = mix_segments(&[&player], None, 5000).unwrap();
+        let next = json!({"panels": [{"attributedDescriptionBodyText": {"content": d}}]});
+        assert_eq!(mix_segments(&[&next], None, 5000).map(|x| x.1), Some(s.clone()));
         assert_eq!(from, Tracklist::Description);
         assert_eq!(
             names(&s),
