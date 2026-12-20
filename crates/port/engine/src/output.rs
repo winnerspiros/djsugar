@@ -398,6 +398,18 @@ impl Slow {
     }
 }
 
+/// The monotonic clock's time in ns, the clock of Android's audio and display timestamps. A `timespec` is 32
+/// bits wide on 32-bit phones, so it is widened before the seconds are scaled, which would overflow after two.
+#[cfg(unix)]
+pub fn monotonic_ns() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` is a timespec to write the time into.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    let secs = u64::try_from(t.tv_sec).unwrap_or(0);
+    let nanos = u32::try_from(t.tv_nsec).unwrap_or(0);
+    i64::try_from(std::time::Duration::new(secs, nanos).as_nanos()).unwrap_or(i64::MAX)
+}
+
 /// The calling thread's time on a core so far, in nanoseconds; `None` where the system doesn't say.
 fn thread_cpu_ns() -> Option<u64> {
     #[cfg(unix)]
@@ -2220,6 +2232,19 @@ mod tests {
     use super::*;
     use crate::engine::OUTPUT_CHANNELS;
 
+    #[cfg(unix)]
+    #[test]
+    fn monotonic_clock_reads_whole_nanoseconds_and_keeps_time() {
+        let wall = std::time::Instant::now();
+        let a = monotonic_ns();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let b = monotonic_ns();
+        let took = wall.elapsed();
+        assert!(a > 0, "{a}");
+        let passed = u128::try_from(b - a).unwrap();
+        assert!((20_000_000..=took.as_nanos() + 1_000_000).contains(&passed), "{passed} ns in {took:?}");
+    }
+
     #[test]
     fn outputs_calibrate_together_and_line_up() {
         // The phone's speaker straight from the engine, a USB card behind its queue, a Bluetooth speaker.
@@ -2699,10 +2724,7 @@ mod shared {
                 calls = calls.wrapping_add(1);
                 let asked = if calls % 16 == 1 { stream.timestamp(ndk::audio::Clockid::Monotonic).ok() } else { None };
                 if let Some(at) = asked {
-                    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                    // SAFETY: `now` is a timespec to write the time into.
-                    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-                    let nanos = now.tv_sec * 1_000_000_000 + now.tv_nsec;
+                    let nanos = super::monotonic_ns();
                     let heard = at.frame_position as f64 + (nanos - at.time_nanoseconds) as f64 / 1e9 * rate;
                     let ahead = (stream.frames_written() + i64::from(frames)) as f64 - heard;
                     let micros = (ahead / rate * 1e6).clamp(0.0, 2e6);

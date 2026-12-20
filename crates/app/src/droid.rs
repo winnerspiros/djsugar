@@ -46,7 +46,8 @@ mod beat {
     /// When the last refresh called back began, in ns of the monotonic clock; 0 before any.
     static AT: AtomicI64 = AtomicI64::new(0);
 
-    unsafe extern "C" fn called(at: std::os::raw::c_long, _: *mut std::os::raw::c_void) {
+    // The 64-bit callback: the older one hands the time in a C long, which on 32-bit phones wraps every 2 s.
+    unsafe extern "C" fn called(at: i64, _: *mut std::os::raw::c_void) {
         AT.store(at, Ordering::Release);
         DUE.store(0, Ordering::Release);
     }
@@ -64,12 +65,7 @@ mod beat {
         let ok = unsafe {
             let c = ndk_sys::AChoreographer_getInstance();
             if !c.is_null() {
-                ndk_sys::AChoreographer_postFrameCallbackDelayed(
-                    c,
-                    Some(called),
-                    std::ptr::null_mut(),
-                    delay_ms.into(),
-                );
+                ndk_sys::AChoreographer_postFrameCallbackDelayed64(c, Some(called), std::ptr::null_mut(), delay_ms);
             }
             !c.is_null()
         };
@@ -91,10 +87,7 @@ mod beat {
 
     /// The monotonic clock the choreographer's times are on, in ns.
     pub fn now() -> i64 {
-        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid out pointer for the call's length.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-        t.tv_sec * 1_000_000_000 + t.tv_nsec
+        djsugar_engine::monotonic_ns()
     }
 }
 

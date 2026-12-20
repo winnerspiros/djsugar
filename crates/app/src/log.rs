@@ -334,7 +334,7 @@ mod fatal {
             unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
             put(fd, &name[..name.iter().position(|&b| b == 0).unwrap_or(16)]);
             put(fd, b" (");
-            dec(fd, unsafe { libc::syscall(libc::SYS_gettid) });
+            dec(fd, i64::from(unsafe { libc::gettid() }));
             put(fd, b")");
             if !info.is_null() {
                 // SAFETY: the kernel hands a filled siginfo with SA_SIGINFO.
