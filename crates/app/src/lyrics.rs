@@ -809,8 +809,7 @@ pub fn find_named(
 /// what is kept is untimed and reads less like a song.
 fn better(found: &str, kept: Option<&str>) -> bool {
     let Some(kept) = kept else { return true };
-    found.contains('[')
-        || !kept.contains('[') && sugar_net::said::likeness(found) > sugar_net::said::likeness(kept)
+    found.contains('[') || !kept.contains('[') && sugar_net::said::likeness(found) > sugar_net::said::likeness(kept)
 }
 
 /// Timed lines for one song inside a mix, by its name alone: nothing is kept on disk, as the file is the mix.
