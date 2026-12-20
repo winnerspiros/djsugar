@@ -2526,9 +2526,10 @@ mod tests {
         let slow = meter.health.slow_record.take().expect("kept");
         assert!(slow.took_us >= 30_000, "{slow:?}");
         assert_eq!(slow.burst_us, 10_000);
-        // Some machines count a thread's time on a core in whole ticks of 10 ms.
+        // Some machines count a thread's time on a core in whole ticks of 10 ms, and a busy one can charge a tick to
+        // each end of the sleep: still, most of the time was spent off the core.
         if let Some(cpu) = slow.cpu_us {
-            assert!(slow.took_us - cpu >= 15_000, "{slow:?}");
+            assert!(slow.took_us - cpu >= 5_000, "{slow:?}");
         }
         let said = slow.say();
         assert!(said.contains("100 us taking commands, 250 us the decks, 150 us mixing and effects"), "{said}");
