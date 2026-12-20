@@ -1148,6 +1148,47 @@ fn vis_pick(p: &mut Painter, s: &mut State, pal: Palette) {
     }
 }
 
+/// The full-screen video's two ways of showing the words, dropped out of its mic while it is held: the lines
+/// being sung at the foot, or the words in full. A finger slid onto one and lifted, or a tap, chooses it; a tap
+/// off them folds them away.
+fn words_pick(p: &mut Painter, s: &mut State, pal: Palette) {
+    let open = s.listen.springs.unit(key(K_PRESS, 91), if s.listen.words_pick.is_some() { 1.0 } else { 0.0 }, SNAP);
+    if open < 0.01 {
+        s.listen.words_was = None;
+        return;
+    }
+    let Some(at) = s.listen.words_pick.or(s.listen.words_was) else { return };
+    s.listen.words_was = Some(at);
+    p.layer();
+    let b = s.listen.bounds;
+    if s.listen.words_pick.is_some() {
+        crate::sugar::hit(s, b, Target::ListenWordsOff);
+    }
+    let finger = s.finger_on(Target::ListenWords);
+    let ways = [("Lyrics", 1u8), ("Full lyrics", 2)];
+    let (w, h) = (176.0, 44.0);
+    let x = (at.0 - w * 0.5).clamp(b.x + 10.0, b.x + b.w - 10.0 - w);
+    for (n, &(words, mode)) in ways.iter().enumerate() {
+        // Each drops from the mic in turn, the nearer first.
+        let k = ((open - n as f32 * 0.15) / (1.0 - 0.15 * (ways.len() - 1) as f32)).clamp(0.0, 1.0);
+        let y = at.1 + 10.0 + n as f32 * (h + 8.0) * k;
+        let r = Rect::new(x, y, w, h);
+        let under = finger.is_some_and(|(fx, fy)| r.hit(fx, fy));
+        let chosen = if mode == 2 { s.listen_words } else { s.film_lines };
+        glass::pane(p, r, h * 0.5, pal.glow, k);
+        p.rect(r.x, r.y, r.w, r.h, h * 0.5, dim(fade(BLACK, if under { 0x50 } else { 0x88 }), k));
+        glass::film(p, r, h * 0.5, if under || s.pressed(Target::ListenWordsMode(mode)) { 0x30 } else { 0x14 }, k);
+        let c = dim(if chosen { pal.lit } else { TEXT }, k);
+        if chosen {
+            mark(p, Mark::Check, (r.x + 22.0, r.y + h * 0.5), 7.0, c);
+        }
+        p.text_in(r.x + 40.0, r.y + h * 0.5 + 5.0, w - 50.0, Style::new(14.0, Weight::Semibold, c), words);
+        if s.listen.words_pick.is_some() {
+            crate::sugar::hit(s, r, Target::ListenWordsMode(mode));
+        }
+    }
+}
+
 /// The music drawn in place of the cover by the GPU, in this run's look for the song, tinted from its cover, the
 /// line sung across it. Its levels are the bands found when the song was loaded, eased over a few moments, so
 /// nothing is listened to while it draws, and the whole picture is one shape.
@@ -1362,10 +1403,13 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let awake = !on || held || s.listen.film_woke.is_some_and(|t| t.elapsed() < super::FILM_AWAKE);
     let a = s.listen.springs.from(key(K_FILM, 1), 0.0, if awake { 1.0 } else { 0.0 }, GLIDE, 0.001);
     // Folded away, the words sung still lie over the picture's foot, rising above the controls while they show.
-    if open < 0.99 {
-        subtitles(p, s, win, d, 1.0 - open, a);
+    // Lines at the foot only when chosen: by default the video plays bare.
+    let lines = s.listen.springs.unit(key(K_FILM, 3), if s.film_lines { 1.0 } else { 0.0 }, GLIDE);
+    if open < 0.99 && lines > 0.01 {
+        subtitles(p, s, win, d, (1.0 - open) * lines, a);
     }
     if a < 0.01 {
+        words_pick(p, s, pal);
         return;
     }
     let Some(l) = s.decks[d].loaded.as_ref() else { return };
@@ -1387,10 +1431,10 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
             p,
             Rect::new(m.0 - 18.0, m.1 - 18.0, 36.0, 36.0),
             18.0,
-            if s.listen_words { 0x30 } else { 0x14 },
+            if s.listen_words || s.film_lines { 0x30 } else { 0x14 },
             a,
         );
-        mark(p, Mark::Mic, m, 7.5, dim(if s.listen_words { pal.lit } else { WHITE }, a));
+        mark(p, Mark::Mic, m, 7.5, dim(if s.listen_words || s.film_lines { pal.lit } else { WHITE }, a));
         if a > 0.5 {
             touch(s, Rect::new(m.0 - 24.0, m.1 - 24.0, 48.0, 48.0), Target::ListenWords);
         }
@@ -1403,6 +1447,8 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let bar = Rect::new(x, foot - 190.0, w, 24.0);
     groove(p, s, bar, live, (gone, total), pal, a);
     transport(p, s, (x + w * 0.5, foot - 82.0), 30.0, (w * 0.3).min(118.0), on, a);
+    // Over everything else, so its ways are never under the controls.
+    words_pick(p, s, pal);
 }
 
 /// How bright the softened video under words is drawn, as a grey in linear light; the shader then holds bright

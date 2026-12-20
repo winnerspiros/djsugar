@@ -495,6 +495,10 @@ pub enum Target {
     /// Held, the visualizer's button offers it with the song's words over it or bare: which, and anywhere off.
     ListenVisMode(u8),
     ListenVisOff,
+    /// Held, the full-screen video's mic offers the words as lines at its foot (`1`) or in full (`2`): which,
+    /// and anywhere off.
+    ListenWordsMode(u8),
+    ListenWordsOff,
     /// The artist of a song of the library, to show that artist's songs.
     ListenArtist(u32, u8),
     /// A song of the library picked by itself: played now, songs like it after.
@@ -1551,6 +1555,11 @@ pub struct State {
     listen_played: Vec<String>,
     /// The song playing shows its words in place of its cover.
     pub listen_words: bool,
+    /// Over the full-screen video, the lines being sung at its foot. Off at first: the video plays bare.
+    pub film_lines: bool,
+    /// The words last chosen over the full-screen video, which a tap on its mic brings back: `1` the lines at
+    /// its foot, `2` the words in full.
+    pub film_pick: u8,
     /// The cover given over to pictures the music draws.
     pub listen_vis: bool,
     /// The visualizer shown bare, without the line being sung over it.
@@ -1966,6 +1975,8 @@ impl State {
             listen_start: None,
             listen_played: Vec::new(),
             listen_words: false,
+            film_lines: false,
+            film_pick: 1,
             listen_vis: false,
             listen_vis_bare: false,
             listen_video: {
@@ -4954,6 +4965,17 @@ impl State {
             let r = self.hits.iter().rev().find(|h| h.target == Target::ListenVis).map(|h| h.rect);
             self.listen.vis_pick = Some(r.map_or(at, |r| (r.x + r.w * 0.5, r.y)));
         }
+        // Held, the full-screen video's mic offers its two ways of showing the words, under the mic.
+        if self.listen_film
+            && self.listen.words_pick.is_none()
+            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && g.target == Some(Target::ListenWords)
+        {
+            g.moved = true;
+            let at = g.start;
+            let r = self.hits.iter().rev().find(|h| h.target == Target::ListenWords).map(|h| h.rect);
+            self.listen.words_pick = Some(r.map_or(at, |r| (r.x + r.w * 0.5, r.y + r.h)));
+        }
         // Held, a song of Next up is picked up, to be moved along it.
         if self.listen.queue
             && self.listen.held.is_none()
@@ -6642,6 +6664,11 @@ impl State {
                     self.listen_play(i as usize);
                 }
             }
+            // Over the full-screen video the mic puts away whatever words show, or brings back the way last chosen.
+            Target::ListenWords if self.listen_film => {
+                let shown = self.listen_words || self.film_lines;
+                self.listen_words_mode(if shown { 0 } else { self.film_pick });
+            }
             Target::ListenWords => self.listen_words = !self.listen_words,
             Target::ListenOpen => self.listen.open = true,
             Target::ListenClose => {
@@ -6692,6 +6719,8 @@ impl State {
             Target::ListenSleep => self.listen_sleep(),
             Target::ListenMenuOff => self.listen.menu = None,
             Target::ListenVisOff => self.listen.vis_pick = None,
+            Target::ListenWordsOff => self.listen.words_pick = None,
+            Target::ListenWordsMode(n) => self.listen_words_mode(n),
             Target::ListenVisMode(n) => self.listen_vis_mode(n),
             Target::ListenMenu(n) => self.listen_menu(usize::from(n)),
             Target::OrderMenu => {
@@ -7522,6 +7551,14 @@ impl State {
         }
         if let Some(Target::WaveDeck(deck)) = d.target {
             self.wave_let_go(deck);
+        }
+        // Held on the full-screen video's mic and slid onto one of its ways, it is chosen as the finger lifts.
+        if d.target == Some(Target::ListenWords)
+            && self.listen.words_pick.is_some()
+            && let Some(Target::ListenWordsMode(n)) = self.hit(d.last.0, d.last.1)
+        {
+            self.listen_words_mode(n);
+            return;
         }
         // Held on the visualizer's button and slid onto one of its ways, it is chosen as the finger lifts.
         if d.target == Some(Target::ListenVis)
@@ -10113,6 +10150,17 @@ impl State {
         self.listen_vis_bare = n == 1;
         self.listen.vis_pick = None;
         self.listen_video(n == 2);
+    }
+
+    /// Over the full-screen video: no words (`0`), the lines being sung at its foot (`1`) or the words in full
+    /// (`2`); a way chosen is the one the mic's tap brings back. Folds the choice away.
+    fn listen_words_mode(&mut self, n: u8) {
+        self.listen_words = n == 2;
+        self.film_lines = n == 1;
+        if n != 0 {
+            self.film_pick = n;
+        }
+        self.listen.words_pick = None;
     }
 
     /// Starts or stops the music videos: fetching, matching and decoding them, and deleting them all when done.
@@ -13561,6 +13609,34 @@ mod tests {
         assert!(s.listen.film_woke.is_some());
         s.press(Target::ListenFilmWake, 0.0, 0.0);
         assert!(s.listen.film_woke.is_none());
+    }
+
+    #[test]
+    fn the_full_screen_videos_mic_shows_no_words_lines_or_the_whole_words() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        assert!(!s.listen_words && !s.film_lines, "the video plays bare at first");
+        s.press(Target::ListenWords, 0.0, 0.0);
+        assert!(s.film_lines && !s.listen_words, "a tap brings the lines at the foot");
+        s.press(Target::ListenWords, 0.0, 0.0);
+        assert!(!s.film_lines && !s.listen_words, "a tap again puts them away");
+        // Held, the mic offers its two ways under it; one slid onto and let go is chosen.
+        let mic = sugar_layout::Rect::new(900.0, 30.0, 48.0, 48.0);
+        crate::sugar::hit(&mut s, mic, Target::ListenWords);
+        s.pointer_down(1, 920.0, 50.0);
+        s.drags[0].at -= std::time::Duration::from_millis(LONG_PRESS_MS as u64 + 50);
+        s.tick();
+        assert!(s.listen.words_pick.is_some(), "holding the mic offers the ways");
+        crate::sugar::hit(&mut s, sugar_layout::Rect::new(830.0, 140.0, 176.0, 44.0), Target::ListenWordsMode(2));
+        s.pointer_move(1, 900.0, 160.0);
+        s.pointer_up(1, 160.0);
+        assert!(s.listen_words && !s.film_lines && s.listen.words_pick.is_none(), "full lyrics chosen");
+        s.press(Target::ListenWords, 0.0, 0.0);
+        assert!(!s.listen_words && !s.film_lines);
+        s.press(Target::ListenWords, 0.0, 0.0);
+        assert!(s.listen_words, "a tap brings back the way last chosen");
     }
 
     #[test]

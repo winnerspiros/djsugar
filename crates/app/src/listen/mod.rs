@@ -201,6 +201,10 @@ pub struct Player {
     pub vis_pick: Option<(f32, f32)>,
     /// Where they were last offered, drawn while they fold away.
     pub vis_was: Option<(f32, f32)>,
+    /// The full-screen video's two ways of showing the words, offered under its mic: the foot of the mic's
+    /// middle; and where they were last offered, drawn while they fold away.
+    pub words_pick: Option<(f32, f32)>,
+    pub words_was: Option<(f32, f32)>,
     /// The menu last open, drawn while it goes.
     pub menu_was: Option<SongMenu>,
     /// How many rows of Next up come before those that can be moved, as last drawn.
@@ -297,6 +301,8 @@ impl Default for Player {
             menu: None,
             vis_pick: None,
             vis_was: None,
+            words_pick: None,
+            words_was: None,
             menu_was: None,
             film_whole: false,
             film_woke: None,
