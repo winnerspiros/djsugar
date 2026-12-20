@@ -98,7 +98,7 @@ fn joined(name: &str) -> String {
     words(name).concat()
 }
 
-/// Whether letters other than Latin ones are left in a name once it is spelled out (Chinese characters are).
+/// Whether letters other than Latin ones are left in a name once it is spelled out (hanzi without a reading are).
 fn unread(name: &str) -> bool {
     words(name).iter().any(|w| w.chars().any(|c| c.is_alphabetic() && !c.is_ascii()))
 }
@@ -418,7 +418,8 @@ mod tests {
         assert_eq!(joined("Ώρες Μικρές"), joined("Ores Mikres"));
         assert_eq!(joined("Beyoncé"), joined("Beyonce"));
         assert_ne!(joined("Oulalala"), joined("Oulala"));
-        assert!(!unread("Ώρες Μικρές") && unread("月亮代表我的心"));
+        assert!(!unread("Ώρες Μικρές") && !unread("月亮代表我的心"));
+        assert_eq!(joined("月亮代表我的心"), joined("Yue Liang Dai Biao Wo De Xin"));
         assert_eq!(joined("Белые розы"), joined("Belye rozy"));
         assert_eq!(joined("Müller"), joined("Muller"));
     }

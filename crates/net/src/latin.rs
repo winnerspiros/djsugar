@@ -1,8 +1,8 @@
 //! Names in other scripts written in Latin letters as the catalogues spell them ("Κατερίνα Λιόλιου" is
 //! "Katerina Lioliou", "Земфира" is "Zemfira"): one catalogue knows a song only so, another only natively.
 
-/// `s` with its Greek, Cyrillic, Georgian, Armenian, Hebrew, Arabic, Thai, Hangul and kana letters spelled in
-/// Latin and accents dropped; the rest (Chinese and Japanese characters among it) as it was.
+/// `s` with its Greek, Cyrillic, Georgian, Armenian, Hebrew, Arabic, Thai, Hangul, kana and Chinese characters
+/// spelled in Latin and accents dropped: hanzi as toneless pinyin, a word each, and among kana as kanji read in names.
 pub fn latin(s: &str) -> String {
     spell(s, true)
 }
@@ -15,7 +15,7 @@ pub fn other_scripts(s: &str) -> String {
 fn spell(s: &str, greek: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
-    let mut pending = Pending::default();
+    let mut pending = Pending { japanese: s.chars().any(|c| kana(c).is_some()), ..Pending::default() };
     while let Some(c) = chars.next() {
         let upper = c.is_uppercase();
         let lower = c.to_lowercase().next().unwrap_or(c);
@@ -91,12 +91,70 @@ fn put(out: &mut String, s: &str, upper: bool) {
     }
 }
 
-/// What a letter leaves for the next: a doubled consonant (kana's small tsu) or a Thai vowel written before
-/// the consonant it follows in speech.
+/// What a letter leaves for the next: a doubled consonant (kana's small tsu), a Thai vowel written before
+/// the consonant it follows in speech, or a kanji whose word goes on; and whether kanji are read as Japanese.
 #[derive(Default)]
 struct Pending {
     double: bool,
     thai_vowel: &'static str,
+    kanji_run: bool,
+    japanese: bool,
+}
+
+/// Each hanzi's index into the syllables of han.rs from 1, as two bytes: U+3400 to U+4DBF, then U+4E00 to U+9FFF.
+static HANZI: &[u8] = include_bytes!("hanzi.bin");
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF)
+}
+
+/// A hanzi's Mandarin syllable without its tone.
+fn pinyin(c: char) -> Option<&'static str> {
+    let n = match c as u32 {
+        n @ 0x3400..=0x4DBF => n - 0x3400,
+        n @ 0x4E00..=0x9FFF => n - 0x4E00 + 0x19C0,
+        _ => return None,
+    } as usize;
+    let i = u16::from_le_bytes([*HANZI.get(2 * n)?, *HANZI.get(2 * n + 1)?]) as usize;
+    crate::han::SYLLABLES.get(i.checked_sub(1)?).copied()
+}
+
+/// A kanji as names read it; a kun reading after another kanji of its word starts voiced, as in "Yamada".
+fn kanji(c: char, first: bool) -> Option<String> {
+    let at = crate::han::KANJI.binary_search_by_key(&c, |k| k.0).ok()?;
+    let mut reading: Vec<char> = crate::han::KANJI[at].1.chars().collect();
+    if let Some(lead) = reading.first_mut().filter(|_| !first) {
+        let n = *lead as u32;
+        let voiced = match n {
+            0x304B..=0x3062 => (n - 0x304B) % 2 == 0,
+            0x3064..=0x3069 => (n - 0x3064) % 2 == 0,
+            0x306F..=0x307D => (n - 0x306F) % 3 == 0,
+            _ => false,
+        };
+        if voiced {
+            *lead = char::from_u32(n + 1).unwrap_or(*lead);
+        }
+    }
+    Some(spell(&reading.into_iter().collect::<String>(), false))
+}
+
+/// Spells a hanzi into `out` apart from the letters around it: in Chinese a word each, among kana each run
+/// of kanji one word. Pushes it unchanged when it has no reading.
+fn han(c: char, next: Option<char>, out: &mut String, pending: &mut Pending) {
+    let first = !std::mem::take(&mut pending.kanji_run);
+    let spelled = if pending.japanese { kanji(c, first) } else { pinyin(c).map(str::to_owned) };
+    let Some(spelled) = spelled else {
+        out.push(c);
+        return;
+    };
+    if (first || !pending.japanese) && out.chars().next_back().is_some_and(char::is_alphanumeric) {
+        out.push(' ');
+    }
+    out.push_str(&spelled);
+    pending.kanji_run = pending.japanese && next.is_some_and(is_han);
+    if next.is_some_and(|n| n.is_alphanumeric() && !is_han(n)) {
+        out.push(' ');
+    }
 }
 
 /// Latin letters U+00C0 to U+017F without their marks; '*' for those spelled in two letters, '.' for signs.
@@ -256,6 +314,10 @@ fn other(
             return;
         }
         0x30FC => "",
+        _ if is_han(c) => {
+            han(c, next, out, pending);
+            return;
+        }
         _ => match kana(c) {
             Some(0x22) => {
                 pending.double = true;
@@ -341,6 +403,24 @@ mod tests {
         assert_eq!(bare("방탄소년단"), bare("Bangtansonyeondan"));
         assert_eq!(bare("ნინო"), bare("Nino"));
         assert!(super::non_latin("Земфира") && super::non_latin("Νύχτα") && !super::non_latin("Beyoncé"));
-        assert!(!super::non_latin("周杰伦"));
+        assert!(super::non_latin("周杰伦"));
+    }
+
+    #[test]
+    fn chinese_is_spelled_in_pinyin_a_word_each() {
+        assert_eq!(latin("周杰倫"), "zhou jie lun");
+        assert_eq!(latin("周杰伦"), "zhou jie lun");
+        assert_eq!(latin("邓紫棋 - 光年之外"), "deng zi qi - guang nian zhi wai");
+        assert_eq!(latin("G.E.M.邓紫棋"), "G.E.M.deng zi qi");
+        assert_eq!(bare("周杰倫"), bare("Zhou Jielun"));
+    }
+
+    #[test]
+    fn kanji_among_kana_are_read_as_japanese_names() {
+        assert_eq!(latin("宇多田ヒカル"), "utada hikaru");
+        assert_eq!(bare("宇多田ヒカル"), bare("Utada Hikaru"));
+        assert_eq!(latin("山田さん"), "yamada san");
+        // Without kana nothing tells Japanese from Chinese, so a Japanese name is read in pinyin.
+        assert_eq!(latin("米津玄師"), "mi jin xuan shi");
     }
 }
