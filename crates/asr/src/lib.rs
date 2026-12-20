@@ -8,7 +8,6 @@ pub mod features;
 pub mod gpu;
 pub mod linear;
 pub mod model;
-#[cfg(target_os = "android")]
 pub mod npu;
 pub mod quant;
 pub mod roman;

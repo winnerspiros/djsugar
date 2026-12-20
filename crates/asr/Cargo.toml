@@ -17,15 +17,11 @@ half = "2"
 serde_json = "1"
 # Products on the GPU, through the same wgpu as the screen.
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+# The networks on an NPU, a GPU or the CPU, whichever this device runs them best on.
+djsugar-infer = { path = "../infer" }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["vulkan"] }
-
-# The Snapdragon NPU, through ONNX Runtime's QNN provider: both loaded at run time from what was downloaded for
-# the phone, so nothing of them is in the build.
-[target.'cfg(target_os = "android")'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "qnn", "api-24", "half"] }
-half = { version = "2.7", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["dx12", "vulkan"] }

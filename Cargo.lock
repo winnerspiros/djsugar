@@ -1182,8 +1182,8 @@ dependencies = [
 name = "djsugar-asr"
 version = "0.1.0"
 dependencies = [
+ "djsugar-infer",
  "half",
- "ort",
  "rayon",
  "realfft",
  "rten-gemm",
@@ -1258,6 +1258,15 @@ dependencies = [
  "jni-min-helper 0.3.4",
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "djsugar-infer"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "ort",
+ "rten",
 ]
 
 [[package]]

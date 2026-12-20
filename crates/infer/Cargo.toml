@@ -1,0 +1,25 @@
+[package]
+name = "djsugar-infer"
+description = "Runs fixed-shape models on the best backend a device has: NPU, GPU or CPU"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+# Backends not built yet: each refuses every model until it is.
+litert = []
+coreml = []
+
+[dependencies]
+# The CPU backend, in pure Rust; already in the tree for the engine's models.
+rten = { version = "0.24", default-features = false, features = ["rten_format", "onnx_format"] }
+
+# The Snapdragon NPU, through ONNX Runtime's QNN provider: both loaded at run time from what was downloaded for
+# the phone, so nothing of them is in the build.
+[target.'cfg(target_os = "android")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "qnn", "api-24", "half"] }
+half = { version = "2.7", default-features = false }
+
+[lints]
+workspace = true

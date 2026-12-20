@@ -1,14 +1,12 @@
-//! Models on a Snapdragon NPU. The aligner: its encoder and its text model compiled for the phone's Hexagon generation,
-//! run by ONNX Runtime's QNN provider. Fixed shapes, as the NPU needs: a piece of up to [`FRAMES`] mel frames,
-//! up to [`TOKENS`] embeddings; padding is masked (encoder) or after every real row (causal text model).
+//! The aligner on a fixed-shape backend: its encoder and its text model, compiled for the phone's NPU (or exported for
+//! another backend of [`djsugar_infer`]). Fixed shapes: a piece of up to [`FRAMES`] mel frames, up to [`TOKENS`]
+//! embeddings; padding is masked (encoder) or after every real row (causal text model).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 
-use half::f16;
-use ort::session::Session;
-use ort::value::TensorRef;
+#[cfg(target_os = "android")]
+pub use djsugar_infer::qnn::{Part, set_cool, take_loads};
+use djsugar_infer::{Backend, Session, Spec};
 
 /// Mel frames a piece is padded to: 32 s, whole attention windows.
 pub const FRAMES: usize = 3200;
@@ -17,153 +15,27 @@ pub const AUDIO: usize = FRAMES / 100 * 13;
 /// Rows the text model takes.
 pub const TOKENS: usize = 768;
 
-/// A model compiled for the NPU, ready to run.
-pub struct Part(Mutex<Session>);
-
-static COOL: AtomicBool = AtomicBool::new(false);
-static LOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Whether parts opened from now on run in the NPU's sustained mode rather than in bursts: a hot phone slows
-/// every core, so the app asks for it once the system says the phone is warm.
-pub fn set_cool(on: bool) {
-    COOL.store(on, Ordering::Relaxed);
-}
-
-/// How each part opened since the last call was loaded, one line each, for the log.
-pub fn take_loads() -> Vec<String> {
-    std::mem::take(&mut *LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
-}
-
-impl Part {
-    /// `name` in `dir`, with the runtime and QNN libraries; Err where the NPU refuses it, so the CPU takes over.
-    /// Each part is published already compiled for its Hexagon generation: the `.onnx` file is a stub naming the
-    /// context binary beside it, so there is nothing left to compile or keep, only that binary to load.
-    pub fn open(dir: &Path, name: &str) -> Result<Self, String> {
-        static RUNTIME: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
-        let env = RUNTIME.get_or_init(|| runtime(dir)).as_ref().map_err(Clone::clone)?;
-        let cool = COOL.load(Ordering::Relaxed);
-        let (mode, said) = if cool {
-            (ort::ep::qnn::PerformanceMode::SustainedHighPerformance, "sustained")
-        } else {
-            (ort::ep::qnn::PerformanceMode::Burst, "burst")
-        };
-        let began = std::time::Instant::now();
-        let qnn = ort::ep::qnn::QNN::default()
-            .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
-            .with_performance_mode(mode)
-            .build()
-            .error_on_failure();
-        let session = Session::builder(env)
-            .map_err(|e| e.to_string())?
-            .with_execution_providers([qnn])
-            .map_err(|e| e.to_string())?
-            .commit_from_file(dir.join(name))
-            .map_err(|e| e.to_string())?;
-        let mb = std::fs::metadata(dir.join(name).with_extension("bin")).map_or(0, |m| m.len() >> 20);
-        let line = format!(
-            "{name}: loaded its precompiled context ({mb} MB) in {} ms, {said} mode",
-            began.elapsed().as_millis()
-        );
-        LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
-        Ok(Part(Mutex::new(session)))
-    }
-
-    /// The first output for these inputs, each its shape and values.
-    pub fn run(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<f32>, String> {
-        let mut s = self.0.lock().map_err(|e| e.to_string())?;
-        let values = inputs
-            .iter()
-            .map(|(shape, data)| TensorRef::from_array_view((shape.to_vec(), *data)).map(Into::into))
-            .collect::<Result<Vec<ort::session::SessionInputValue<'_>>, _>>()
-            .map_err(|e| e.to_string())?;
-        let out = s.run(&values[..]).map_err(|e| e.to_string())?;
-        let (_, all) = out[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-        Ok(all.to_vec())
-    }
-
-    /// As [`Self::run`], every output in order. A part built in half floats gets and gives them as such.
-    pub fn run_all(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
-        let s = self.0.lock().map_err(|e| e.to_string())?;
-        let names: Vec<String> = s.inputs().iter().map(|i| i.name().to_owned()).collect();
-        drop(s);
-        let named: Vec<_> = names.iter().zip(inputs).map(|(n, (sh, d))| (n.as_str(), *sh, *d)).collect();
-        self.run_named(&named)
-    }
-
-    /// The part's output names in the order `run_all` returns them.
-    pub fn output_names(&self) -> Result<Vec<String>, String> {
-        let s = self.0.lock().map_err(|e| e.to_string())?;
-        Ok(s.outputs().iter().map(|o| o.name().to_owned()).collect())
-    }
-
-    /// Inputs by name (a compiled part may list them in another order), every output in order (it renames those).
-    pub fn run_named(&self, inputs: &[(&str, &[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
-        use ort::value::TensorElementType::Float16;
-        let mut s = self.0.lock().map_err(|e| e.to_string())?;
-        let half = |name: &str| s.inputs().iter().any(|i| i.name() == name && i.dtype().tensor_type() == Some(Float16));
-        let values = inputs
-            .iter()
-            .map(|&(name, shape, data)| {
-                let v: ort::session::SessionInputValue<'_> = if half(name) {
-                    let v: Vec<f16> = data.iter().map(|&x| f16::from_f32(x)).collect();
-                    ort::value::Tensor::from_array((shape.to_vec(), v)).map_err(|e| e.to_string())?.into()
-                } else {
-                    TensorRef::from_array_view((shape.to_vec(), data)).map_err(|e| e.to_string())?.into()
-                };
-                Ok((std::borrow::Cow::Borrowed(name), v))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let out = s.run(values).map_err(|e| e.to_string())?;
-        (0..out.len())
-            .map(|k| {
-                let o = &out[k];
-                match o.try_extract_tensor::<f16>() {
-                    Ok((_, v)) => Ok(v.iter().map(|x| x.to_f32()).collect()),
-                    Err(_) => o.try_extract_tensor::<f32>().map(|(_, v)| v.to_vec()).map_err(|e| e.to_string()),
-                }
-            })
-            .collect()
-    }
-}
-
-/// ONNX Runtime from `dir`, once a process: QNN's libraries first, dependencies before what needs them, as QNN
-/// finds its stub by name.
-fn runtime(dir: &Path) -> Result<ort::environment::Environment, String> {
-    let stub = std::fs::read_dir(dir)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|f| f.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("libQnnHtpV") && n.ends_with("Stub.so"))
-        .ok_or("no NPU stub")?;
-    for name in ["libQnnSystem.so", "libQnnHtp.so", &stub] {
-        ort::util::preload_dylib(dir.join(name)).map_err(|e| format!("{name}: {e:?}"))?;
-    }
-    ort::init_from(dir.join("libonnxruntime.so")).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())
-}
-
+#[derive(Debug)]
 pub struct Npu {
-    encoder: Part,
-    text: Part,
+    encoder: Box<dyn Session>,
+    text: Box<dyn Session>,
     /// What each output row is wide.
     width: usize,
 }
 
-impl std::fmt::Debug for Npu {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Npu")
-    }
-}
-
-impl std::fmt::Debug for Part {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Part")
-    }
-}
-
 impl Npu {
-    /// The aligner's two parts, `audio.onnx` and `text.onnx`, from `dir`.
-    pub fn load(dir: &Path, width: usize) -> Result<Self, String> {
-        Ok(Npu { encoder: Part::open(dir, "audio.onnx")?, text: Part::open(dir, "text.onnx")?, width })
+    /// The aligner's two parts, `audio` and `text`, from `dir` on the first of `backends` that opens each. The
+    /// pick is remembered in `dir`, which holds the parts made for this device class.
+    pub fn load(dir: &Path, mels: usize, width: usize, backends: &[Box<dyn Backend>]) -> Result<Self, String> {
+        let device = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let picks = djsugar_infer::Picks::new(dir.join("picks"), &device);
+        let open = |name: &str, inputs| {
+            let spec = Spec { name: name.into(), inputs };
+            djsugar_infer::open(&spec, dir, backends, Some(&picks), &|_| Ok(())).map(|o| o.session)
+        };
+        let encoder = open("audio", vec![vec![1, 1, mels, FRAMES], vec![1, AUDIO]])?;
+        let text = open("text", vec![vec![1, TOKENS, width]])?;
+        Ok(Npu { encoder, text, width })
     }
 
     /// `[mels][frames]` of at most [`FRAMES`] to the text model's `[tokens][width]` for its `tokens` real rows.
@@ -176,7 +48,7 @@ impl Npu {
             to[..frames].copy_from_slice(from);
         }
         let keep: Vec<f32> = (0..AUDIO).map(|i| f32::from(u8::from(i < tokens))).collect();
-        let mut all = self.encoder.run(&[(&[1, 1, mels, FRAMES], &padded), (&[1, AUDIO], &keep)])?;
+        let mut all = first(self.encoder.run(&[(&[1, 1, mels, FRAMES], &padded), (&[1, AUDIO], &keep)])?)?;
         all.truncate(tokens * self.width);
         Ok(all)
     }
@@ -189,8 +61,75 @@ impl Npu {
         }
         let mut padded = vec![0.0f32; TOKENS * self.width];
         padded[..embeds.len()].copy_from_slice(embeds);
-        let mut all = self.text.run(&[(&[1, TOKENS, self.width], &padded)])?;
+        let mut all = first(self.text.run(&[(&[1, TOKENS, self.width], &padded)])?)?;
         all.truncate(embeds.len());
         Ok(all)
+    }
+}
+
+fn first(outputs: Vec<Vec<f32>>) -> Result<Vec<f32>, String> {
+    outputs.into_iter().next().ok_or_else(|| "the model gave nothing".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use djsugar_infer::Kind;
+
+    /// Gives back the first input's values as its one output.
+    #[derive(Debug)]
+    struct Echo;
+
+    impl Session for Echo {
+        fn run(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
+            for (shape, data) in inputs {
+                assert_eq!(shape.iter().product::<usize>(), data.len());
+            }
+            Ok(vec![inputs[0].1.to_vec()])
+        }
+
+        fn kind(&self) -> Kind {
+            Kind::Rten
+        }
+    }
+
+    #[derive(Debug)]
+    struct Opens;
+
+    impl Backend for Opens {
+        fn kind(&self) -> Kind {
+            Kind::Rten
+        }
+
+        fn open(&self, spec: &Spec, _: &Path) -> Result<Box<dyn Session>, String> {
+            assert!(spec.name == "audio" || spec.name == "text");
+            Ok(Box::new(Echo))
+        }
+    }
+
+    fn npu(width: usize) -> Npu {
+        let dir = std::env::temp_dir().join(format!("djsugar-asr-npu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = Npu::load(&dir, 2, width, &[Box::new(Opens)]).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        n
+    }
+
+    #[test]
+    fn a_piece_is_padded_to_the_fixed_shape_and_cut_back() {
+        let n = npu(3);
+        let mel = [1.0, 2.0, 3.0, 4.0];
+        let out = n.encode(&mel, 2, 2, 2).unwrap();
+        assert_eq!(out, [1.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(n.encode(&mel, 2, FRAMES + 1, 2).is_err());
+        let rows = [5.0; 6];
+        assert_eq!(n.text(&rows).unwrap(), rows);
+        assert!(n.text(&vec![0.0; (TOKENS + 1) * 3]).is_err());
+    }
+
+    #[test]
+    fn nothing_to_open_leaves_the_cpu() {
+        let dir = std::env::temp_dir();
+        assert!(Npu::load(&dir, 2, 3, &[]).is_err());
     }
 }

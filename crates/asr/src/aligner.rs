@@ -41,7 +41,6 @@ pub struct Aligner {
     pool: rayon::ThreadPool,
     stamp: u32,
     step: f64,
-    #[cfg(target_os = "android")]
     npu: Option<crate::npu::Npu>,
 }
 
@@ -62,39 +61,29 @@ impl Aligner {
         let top: serde_json::Value = serde_json::from_slice(&config).map_err(|e| e.to_string())?;
         let stamp = top["timestamp_token_id"].as_u64().ok_or("config lacks timestamp_token_id")? as u32;
         let step = top["timestamp_segment_time"].as_f64().unwrap_or(80.0) / 1000.0;
-        Ok(Aligner {
-            encoder,
-            decoder,
-            tokens,
-            kernel,
-            mel: Mel::new(cfg.mels),
-            pool,
-            stamp,
-            step,
-            #[cfg(target_os = "android")]
-            npu: None,
-        })
+        Ok(Aligner { encoder, decoder, tokens, kernel, mel: Mel::new(cfg.mels), pool, stamp, step, npu: None })
     }
 
     /// Runs on the NPU from now on, with the parts and libraries in `dir`; Err, and the CPU kept, where it can't.
-    #[cfg(target_os = "android")]
     pub fn use_npu(&mut self, dir: &Path) -> Result<(), String> {
-        self.npu = Some(crate::npu::Npu::load(dir, self.decoder.cfg.hidden)?);
+        self.use_backends(dir, &djsugar_infer::backends())
+    }
+
+    /// As [`Self::use_npu`], on the first of `backends` that opens the parts.
+    pub fn use_backends(&mut self, dir: &Path, backends: &[Box<dyn djsugar_infer::Backend>]) -> Result<(), String> {
+        let c = &self.decoder.cfg;
+        self.npu = Some(crate::npu::Npu::load(dir, c.mels, c.hidden, backends)?);
         Ok(())
     }
 
     /// Whether pieces go to the NPU.
     pub fn on_npu(&self) -> bool {
-        #[cfg(target_os = "android")]
-        return self.npu.is_some();
-        #[cfg(not(target_os = "android"))]
-        false
+        self.npu.is_some()
     }
 
     /// The encoder's rows for a piece, on the NPU where there is one. A piece it refuses is not run on the CPU:
     /// there it took minutes a song, so the words go to Whisper instead.
     fn encode(&self, mel: &[f32], frames: usize) -> Result<Vec<f32>, String> {
-        #[cfg(target_os = "android")]
         if let Some(n) = &self.npu {
             let c = &self.decoder.cfg;
             return n.encode(mel, c.mels, frames, c.tokens(frames));
@@ -106,7 +95,6 @@ impl Aligner {
     /// The text model's normed rows at `slots`.
     fn text(&self, x: Vec<f32>, slots: &[usize]) -> Result<Vec<f32>, String> {
         let h = self.decoder.cfg.hidden;
-        #[cfg(target_os = "android")]
         if let Some(n) = &self.npu {
             let all = n.text(&x)?;
             return Ok(slots.iter().flat_map(|&r| all[r * h..][..h].iter().copied()).collect());
@@ -114,7 +102,6 @@ impl Aligner {
         if self.encoder.is_none() {
             return Err("the aligner was loaded for an NPU".into());
         }
-        let _ = h;
         Ok(self.decoder.forward(&self.kernel, x, &mut self.decoder.single_pass(), slots))
     }
 
