@@ -256,10 +256,6 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         );
         round(p, s, (r.x + r.w - pad - 20.0, y), 20.0, 0, key(K_PRESS, 11), Target::ListenQueue);
         mark(p, Mark::Queue, (r.x + r.w - pad - 20.0, y), 9.0, TEXT);
-        // The way to Prepare, marked as on the player's home page, so the song playing can be worked on there.
-        let prepare = (r.x + r.w - pad - 68.0, y);
-        round(p, s, prepare, 20.0, 0, key(K_PRESS, 12), Target::View(crate::state::View::Prepare));
-        mark(p, Mark::Blocks, prepare, 9.0, TEXT);
     }
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
     // Everything under the cover hangs from the page's foot, so the cover takes what room is left.
@@ -1761,7 +1757,7 @@ mod tests {
     }
 
     #[test]
-    fn the_open_player_has_a_way_to_prepare_clear_of_its_other_buttons() {
+    fn the_open_player_has_no_way_to_prepare() {
         use crate::state::Target;
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = crate::state::View::Lib;
@@ -1772,12 +1768,9 @@ mod tests {
             crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
         }
         let at = |t: Target| s.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect);
-        let door = at(Target::View(crate::state::View::Prepare)).expect("the player has a way to Prepare");
-        assert!(door.w >= 24.0 && door.h >= 24.0, "big enough to touch: {door:?}");
+        assert!(at(Target::View(crate::state::View::Prepare)).is_none(), "the player's head has no way to Prepare");
         for t in [Target::ListenQueue, Target::ListenClose] {
-            let o = at(t).expect("the player's head has its buttons");
-            let apart = door.x >= o.x + o.w || o.x >= door.x + door.w || door.y >= o.y + o.h || o.y >= door.y + door.h;
-            assert!(apart, "{door:?} and {t:?} at {o:?} do not overlap");
+            assert!(at(t).is_some(), "the player's head keeps {t:?}");
         }
     }
 
