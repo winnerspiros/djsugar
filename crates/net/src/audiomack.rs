@@ -84,7 +84,9 @@ impl Audiomack {
         let with = [("q", query), ("show", "songs"), ("sort", "popular"), ("limit", &limit), ("page", &at)];
         let v = self.get(&format!("{API}/search"), &with)?;
         let all = v["results"].as_array().map_or(&[][..], Vec::as_slice);
-        let hits = all.iter().filter_map(song).map(|(hit, _)| hit).collect();
+        // Signed out, a song kept for paying listeners is refused at play: it would be found and never heard.
+        let open = self.signed_in();
+        let hits = all.iter().filter(|t| open || streamed(t)).filter_map(song).map(|(hit, _)| hit).collect();
         Ok((hits, next(page, all.len())))
     }
 
@@ -213,6 +215,11 @@ fn song(t: &Value) -> Option<(Hit, String)> {
     Some((hit, t["genre"].as_str().unwrap_or_default().to_owned()))
 }
 
+/// Whether Audiomack streams the song to anyone, not only to its paying listeners.
+fn streamed(t: &Value) -> bool {
+    t["audiomod"].as_str() != Some("plus-only") && t["premium_user_only"].as_str() != Some("yes")
+}
+
 /// The page after page `page`, which held `rows`: a short page comes in the middle too (songs taken down), so only
 /// an empty one ends the list.
 fn next(page: usize, rows: usize) -> Option<String> {
@@ -248,6 +255,13 @@ mod tests {
         assert_eq!(base64(b"a"), "YQ==");
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
+    }
+
+    #[test]
+    fn a_song_for_paying_listeners_only_is_not_streamed() {
+        assert!(!streamed(&json!({"id": 1, "title": "x", "audiomod": "plus-only", "premium_user_only": "no"})));
+        assert!(!streamed(&json!({"id": 1, "title": "x", "premium_user_only": "yes"})));
+        assert!(streamed(&json!({"id": 1, "title": "x", "audiomod": "yes", "premium_user_only": "no"})));
     }
 
     #[test]
