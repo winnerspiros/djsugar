@@ -2286,7 +2286,7 @@ impl State {
     /// Sets the gap the pulled list has open for this frame: it follows the finger, stays open while the list
     /// refreshes, and springs shut.
     pub fn pull_gap(&mut self) {
-        let dt = self.gap_at.elapsed().as_secs_f32().min(0.1);
+        let dt = crate::clock::since(self.gap_at, 0.1);
         self.gap_at = std::time::Instant::now();
         if !self.refreshing() {
             self.refresh = None;
@@ -13886,7 +13886,6 @@ mod tests {
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
             let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
             for _ in 0..90 {
-                std::thread::sleep(std::time::Duration::from_millis(u64::from(queue) * 12));
                 s.tick();
                 p.begin(scale);
                 crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);

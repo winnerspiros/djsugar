@@ -79,9 +79,8 @@ pub const fn key(kind: u32, n: u32) -> u64 {
 impl Springs {
     /// Starts a frame: measures the time passed and lets go of springs nothing asked after for a while.
     pub fn begin(&mut self) {
-        let now = Instant::now();
-        self.dt = self.step.unwrap_or_else(|| now.duration_since(self.last).as_secs_f32().min(0.05));
-        self.last = now;
+        self.dt = self.step.unwrap_or_else(|| crate::clock::since(self.last, 0.05));
+        self.last = Instant::now();
         self.clock += self.dt;
         self.frame += 1;
         let frame = self.frame;
