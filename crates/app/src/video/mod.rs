@@ -3,6 +3,7 @@
 //! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
 
 mod bands;
+pub mod canvas;
 pub(crate) mod hunt;
 mod mask;
 mod planes;
@@ -84,6 +85,8 @@ pub struct Got {
     pub onsets: Option<Vec<f32>>,
     /// The video streamed as it plays, when it is: `file` is then where its decoder reads it.
     pub stream: Option<Arc<stream::Stream>>,
+    /// A Spotify Canvas, shown for a song with no music video: looped as it is, never matched to the song.
+    pub canvas: bool,
 }
 
 pub type Fetch = Arc<dyn Fn(&Ask) -> Option<Got> + Send + Sync>;
@@ -356,7 +359,10 @@ impl Videos {
                     k.map = Some(None);
                 }
                 // Another video's sound is not the song's: matched by their onsets like one searched for.
-                k.own &= !got.as_ref().is_some_and(|g| g.other);
+                k.own &= !got.as_ref().is_some_and(|g| g.other || g.canvas);
+                if got.as_ref().is_some_and(|g| g.canvas) {
+                    k.sharp = u32::MAX;
+                }
                 k.got = got;
             }
             if let Some(got) = k.sharpening.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -578,6 +584,11 @@ impl Videos {
             if !songs.iter().any(|s| s.key == k.key) {
                 continue;
             }
+            if got.canvas {
+                crate::log::note(&format!("video for {}: ready, a canvas looped as it is, not matched", k.key));
+                k.map = Some(Some(Map::same()));
+                continue;
+            }
             if k.own {
                 // Known once the song is on a deck, and its length with it.
                 if let Some((.., secs)) = clock(&k.key) {
@@ -615,12 +626,12 @@ impl Videos {
         }
         match self.kept.iter().find(|k| k.key == now.key).and_then(Kept::ready) {
             Some((got, _)) => {
-                let file = got.file.clone();
+                let (file, lap) = (got.file.clone(), got.secs.filter(|_| got.canvas));
                 crate::log::note(&format!("video for {}: shown from {}", now.key, file.display()));
                 self.front = 1 - self.front;
                 self.framed[self.front] = false;
                 self.opened[self.front] = Instant::now();
-                self.decoders[self.front].open(Some(file), &now.key);
+                self.decoders[self.front].open_as(Some(file), &now.key, lap);
                 self.shown[self.front] = Some(now.key.clone());
                 self.pace[self.front] = (0.0, Instant::now(), 1.0);
                 painter.videos[self.front] = None;
@@ -700,12 +711,16 @@ struct Shared {
     quit: bool,
     /// When the screen last told the time: a page not drawn tells none, and its decoder rests.
     told: Option<Instant>,
+    /// The length of a canvas, which plays round and round from its start, and has no black bars to look for.
+    lap: Option<f64>,
 }
 
 impl Shared {
     fn now(&self) -> f64 {
         let (at, when, moving, pace) = self.clock;
-        if moving { at + when.map_or(0.0, |t| t.elapsed().as_secs_f64()) * pace } else { at }
+        let at = if moving { at + when.map_or(0.0, |t| t.elapsed().as_secs_f64()) * pace } else { at };
+        // Past its end a canvas is wanted from its start again: the decoder goes back as for a jump.
+        self.lap.filter(|l| *l > 0.0).map_or(at, |l| at.rem_euclid(l))
     }
 }
 
@@ -945,9 +960,15 @@ impl Decoder {
     }
 
     pub fn open(&mut self, file: Option<PathBuf>, key: &str) {
+        self.open_as(file, key, None);
+    }
+
+    /// Opens `file` to play round and round, `lap` seconds long, as a canvas does; with none it plays once.
+    pub fn open_as(&mut self, file: Option<PathBuf>, key: &str, lap: Option<f64>) {
         let mut s = lock(&self.link);
         s.file = file;
         key.clone_into(&mut s.key);
+        s.lap = lap;
         s.round += 1;
         s.frame = None;
         drop(s);
@@ -1134,6 +1155,8 @@ mod desk {
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
         let mut trim = Trim::new(&file.display().to_string(), key);
         let mut mask = super::mask::Mask::new(&file.display().to_string());
+        // A canvas fills its picture: nothing in it is a bar to zoom past.
+        let plain = lock(link).lap.is_some();
         let mut was = std::time::Instant::now();
         let (w, h, fps, _) = probe(file).ok_or("not a video FFprobe reads")?;
         let (w, h) = (w & !1, h & !1);
@@ -1194,10 +1217,10 @@ mod desk {
                 }
                 last = pts;
                 hand(link, |f| {
-                    let l = if sample == 1 { trim.laid(layout, &raw, false) } else { layout };
+                    let l = if sample == 1 && !plain { trim.laid(layout, &raw, false) } else { layout };
                     let ms = was.elapsed().as_secs_f32() * 1000.0;
                     was = std::time::Instant::now();
-                    f.bars = if sample == 1 { mask.look(&raw, &l, 16, ms) } else { [0.0; 4] };
+                    f.bars = if sample == 1 && !plain { mask.look(&raw, &l, 16, ms) } else { [0.0; 4] };
                     l.fill(&raw, f)?;
                     f.colours = described;
                     Ok(())
@@ -1470,6 +1493,8 @@ mod droid {
         lock(link).running = true;
         let mut chase = Chase::new();
         let mut mask = super::mask::Mask::new(&file.display().to_string());
+        // A canvas fills its picture: nothing in it is a bar to zoom past.
+        let plain = lock(link).lap.is_some();
         let mut was = std::time::Instant::now();
         let mut ended = false;
         let mut n = Counts::default();
@@ -1573,10 +1598,10 @@ mod droid {
                             crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                         }
                         hand(link, |f| {
-                            let l = trim.laid(l, raw, full);
+                            let l = if plain { l } else { trim.laid(l, raw, full) };
                             let ms = was.elapsed().as_secs_f32() * 1000.0;
                             was = std::time::Instant::now();
-                            f.bars = mask.look(raw, &l, if full { 0 } else { 16 }, ms);
+                            f.bars = if plain { [0.0; 4] } else { mask.look(raw, &l, if full { 0 } else { 16 }, ms) };
                             l.fill(raw, f)?;
                             f.colours = colours;
                             Ok(())
@@ -1863,6 +1888,41 @@ mod tests {
             assert_eq!(videos.kept[0].map.as_ref().unwrap().is_some(), !other);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_canvas_is_shown_at_once_looped_and_never_matched_or_sharpened() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-canvas-{}", std::process::id()));
+        let fetch: Fetch =
+            Arc::new(|_: &Ask| Some(Got { id: "canvas t3".into(), secs: Some(6.0), canvas: true, ..Got::default() }));
+        let key = root.join("songs").join("5Ky6cgVovcE.webm").to_string_lossy().into_owned();
+        let (artist, title) = ("Someone".to_owned(), "Something".to_owned());
+        let songs = vec![Song { key, id: Some("5Ky6cgVovcE".into()), artist, title, secs: 200 }];
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        videos.ask(&songs);
+        let began = Instant::now();
+        while videos.kept[0].got.is_none() && began.elapsed().as_secs() < 10 {
+            videos.collect(&mut painter);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!videos.kept[0].own, "a canvas's sound is none of the song's");
+        assert_eq!(videos.kept[0].sharp, u32::MAX, "nothing sharper is asked of a canvas");
+        // No onsets of either side are needed: it is ready as soon as the song is wanted.
+        videos.match_up(&songs, |_| None, |_| None);
+        assert_eq!(videos.kept[0].map, Some(Some(Map::same())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_canvas_plays_round_and_round_where_a_video_holds_its_end() {
+        let at =
+            |lap: Option<f64>, heard: f64| Shared { lap, clock: (heard, None, false, 1.0), ..Shared::default() }.now();
+        assert!((at(Some(6.0), 15.5) - 3.5).abs() < 1e-9, "the third time round, 3.5 s in");
+        assert!((at(Some(6.0), 5.9) - 5.9).abs() < 1e-9);
+        assert_eq!(at(None, 15.5), 15.5, "a music video is not looped");
+        // Coming round again is a jump back, which a decoder seeks for, from the start.
+        assert!(far(at(Some(6.0), 6.02), at(Some(6.0), 5.97)));
     }
 
     /// A sharper picture not had (the network failed) is asked again once the wait is over, not given up for good.

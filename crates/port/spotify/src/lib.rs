@@ -3,6 +3,7 @@
 //! Lists and lyrics come from the client endpoints of the session; the sound of a track is got elsewhere.
 
 mod browse;
+mod canvas;
 mod lyrics;
 
 use std::future::Future;
@@ -449,6 +450,25 @@ pub fn lyrics(dir: &Path, track: &str) -> Result<Option<String>, String> {
             Ok(reply) => Ok(serde_json::from_slice(&reply).ok().and_then(|v| lyrics::to_lrc(&v))),
             Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("Lyrics: {e}")),
+        }
+    })
+}
+
+/// The link of a track's (base62 id) Canvas video, None when it has none, asked of the canvaz cache as the
+/// account's own client asks. Blocks until done.
+pub fn canvas(dir: &Path, track: &str) -> Result<Option<String>, String> {
+    let (dir, uri) = (dir.to_path_buf(), format!("spotify:track:{track}"));
+    guarded(move || async move {
+        let session = session(&dir).await?;
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/x-protobuf"));
+        headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/protobuf"));
+        let body = canvas::request(&uri);
+        let method = http::Method::POST;
+        match session.spclient().request(&method, canvas::PATH, Some(headers), Some(&body)).await {
+            Ok(reply) => Ok(canvas::video(&reply, &uri)),
+            Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("Canvas: {e}")),
         }
     })
 }

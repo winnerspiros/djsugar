@@ -1328,7 +1328,7 @@ mod tests {
     /// The full-screen video as the phone shows it: fitted to the width over its blurred ground, words over it.
     fn full_screen(p: &mut Painter, (w, h): (f32, f32)) {
         p.begin(1.0);
-        p.video_ground(0, [0.0, 0.0, w, h], 0xff60_6060);
+        p.video_ground(0, [0.0, 0.0, w, h], 0.0, 0xff60_6060);
         let fh = w * 720.0 / 1280.0;
         p.video(0, 0.0, (h - fh) * 0.5, w, fh, 0.0, 0xffff_ffff);
         p.rect(60.0, h - 200.0, w - 120.0, 10.0, 5.0, 0xffff_ffff);
@@ -2015,9 +2015,9 @@ mod tests {
         for i in 0..16 {
             p.rect(i as f32 * 40.0, 0.0, 20.0, h as f32, 0.0, 0xff30_6030);
         }
-        p.video_ground(0, [0.0, 0.0, 640.0, 360.0], 0xffff_ffff);
+        p.video_ground(0, [0.0, 0.0, 640.0, 360.0], 0.0, 0xffff_ffff);
         p.video(0, 0.0, 0.0, 640.0, 360.0, 0.0, 0xffff_ffff);
-        p.video_ground(0, [0.0, 380.0, 300.0, 170.0], 0xffff_ffff);
+        p.video_ground(0, [0.0, 380.0, 300.0, 170.0], 0.0, 0xffff_ffff);
         p.video(0, 20.0, 400.0, 260.0, 146.0, 24.0, 0xffff_ffff);
         p.video_soft(0, [330.0, 400.0, 290.0, 163.0], 24.0, 0xffff_ffff);
         p.video(1, 0.0, 580.0, 640.0, 160.0, 0.0, 0xffff_ffff);

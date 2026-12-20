@@ -1377,7 +1377,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     };
     if ground {
         for &(layer, a) in &layers {
-            p.video_ground(layer, [win.x, win.y, win.w, win.h], fade(rgb(0x6a6a6a), (a * k * 255.0) as u32));
+            p.video_ground(layer, [win.x, win.y, win.w, win.h], 0.0, fade(rgb(0x6a6a6a), (a * k * 255.0) as u32));
         }
     }
     // The words over it cross-fade the picture to a softened one of itself, still moving under them.
@@ -1599,12 +1599,23 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
 }
 
 /// The song's music video over `r`, cut to fill it, the last song's fading out beneath; false while there is none
-/// sure to show, and the visualizer stands in.
+/// sure to show, and the visualizer stands in. A standing picture (a canvas) in a wider box is shown whole on a
+/// blurred ground of itself, as cutting it to fill would leave only a band of its middle.
 fn film(p: &mut Painter, s: &State, r: Rect, radius: f32) -> bool {
     let Some(v) = s.videos.as_ref() else { return false };
     let mut drawn = false;
     for (layer, k) in v.layers(p) {
-        drawn |= p.video(layer, r.x, r.y, r.w, r.h, radius, fade(WHITE, (k * 255.0) as u32));
+        let (fit, ground) = match p.video_size(layer) {
+            Some((w, h)) if h > w && r.w > r.h * 0.8 => fitted((w as f32, h as f32), r),
+            _ => (r, false),
+        };
+        if ground {
+            p.video_ground(layer, [r.x, r.y, r.w, r.h], radius, fade(rgb(0x6a6a6a), (k * 255.0) as u32));
+            let feather = -(fit.w.min(fit.h) * 0.06).min(24.0);
+            drawn |= p.video(layer, fit.x, fit.y, fit.w, fit.h, feather, fade(WHITE, (k * 255.0) as u32));
+        } else {
+            drawn |= p.video(layer, r.x, r.y, r.w, r.h, radius, fade(WHITE, (k * 255.0) as u32));
+        }
     }
     drawn
 }

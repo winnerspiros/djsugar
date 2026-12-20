@@ -124,6 +124,11 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
             if i.shape.x < 0.0 {
                 let near = i.half - abs(p);
                 k = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
+            } else if i.shape.x > 0.0 {
+                // Rounded as the box it fills, so a ground in a small picture keeps its corners.
+                let q = abs(p) - i.half + i.shape.x;
+                let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
+                k = clamp(0.5 - d, 0.0, 1.0);
             }
             return vec4(c * i.light * edge, 1.0) * k * i.shape.y;
         }

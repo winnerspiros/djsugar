@@ -147,6 +147,11 @@ pub fn kept_in(dir: &Path) {
     let _ = ACCOUNT.set(dir.to_path_buf());
 }
 
+/// Where the account signed in is kept; None while none is.
+pub fn account() -> Option<&'static Path> {
+    ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d)).map(PathBuf::as_path)
+}
+
 /// Spotify's lyrics for a track of any origin: the track is looked up by name and must run as long, to the
 /// few seconds. None without an account, a match or lyrics.
 pub fn words(artist: &str, title: &str, seconds: f64) -> Option<String> {
