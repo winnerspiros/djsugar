@@ -27,4 +27,4 @@ Belye = "Belye"
 Seeked = "Seeked"
 
 [files]
-extend-exclude = ["res/samples", "res/controllers", "docs/controller-status.txt", "*.lock"]
+extend-exclude = ["res/samples", "res/controllers", "docs/controller-status.txt", "*.lock", "crates/net/src/han.rs"]

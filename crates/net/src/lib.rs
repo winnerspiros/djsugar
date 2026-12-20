@@ -15,6 +15,7 @@ pub mod deezer;
 pub mod genius;
 pub mod genre;
 pub mod growing;
+mod han;
 pub mod hearthis;
 pub mod hls;
 pub mod http;
