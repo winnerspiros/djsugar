@@ -19,6 +19,7 @@ mod listen;
 mod log;
 mod lyrics;
 mod media;
+mod mix;
 mod models;
 mod open;
 mod pick;

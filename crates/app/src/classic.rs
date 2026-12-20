@@ -197,7 +197,13 @@ fn header(p: &mut Painter, s: &mut State, r: Rect, d: usize, mirrored: bool) {
     let (title, sub) = match &deck.loaded {
         Some(l) => {
             let bpm = l.grid.map(|g| g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range()));
-            let sub = bpm.map_or(Cow::Borrowed(&*l.entry.artist), |b| format!("{}  |  {b:.2}", l.entry.artist).into());
+            // In a mix the line names the song playing in it rather than who made the mix.
+            let part = match &l.entry.source {
+                crate::library::Source::File(f) => crate::mix::now(f, deck.seconds(s.telemetry.decks[d].position)),
+                crate::library::Source::Sample(_) => None,
+            };
+            let who = part.map_or(Cow::Borrowed(&*l.entry.artist), |(p, _)| Cow::Owned(p.name()));
+            let sub = bpm.map_or(who.clone(), |b| format!("{who}  |  {b:.2}").into());
             (Cow::Borrowed(&*l.entry.title), sub)
         }
         None if deck.loading => (Cow::Borrowed("Loading"), Cow::Borrowed("")),
@@ -527,6 +533,16 @@ pub(crate) fn overview(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         for (i, cue) in deck.cues.iter().enumerate() {
             if let Some(cue) = cue {
                 p.rect(r.x + (cue / len) as f32 * r.w, r.y, 1.5, r.h, 0.0, cue_colour(s, d, i));
+            }
+        }
+        // Where each song of a mix starts, as short ticks from the top so they read apart from the cues.
+        if let crate::library::Source::File(f) = &l.entry.source
+            && let Some(segments) = crate::mix::segments(f)
+        {
+            let secs = deck.seconds(len).max(0.001);
+            for seg in segments.iter().skip(1) {
+                let x = r.x + r.w * (f64::from(seg.start_s) / secs).min(1.0) as f32;
+                p.rect(x - 0.75, r.y, 1.5, r.h * 0.4, 0.0, WHITE);
             }
         }
         if s.settings.on(crate::settings::Opt::SkipNonMusic) {
