@@ -670,6 +670,8 @@ pub struct Hub {
     pub searching: bool,
     /// Services that came to another account by a sign-in while signed in, for their kept lists to go.
     pub switched: Vec<Service>,
+    /// Signed in to Instagram on its page just now: the playing song's lyrics are to be asked for again.
+    pub instagram_again: bool,
     pub status: String,
     /// Downloads under way: video, deck, done 0..1.
     /// What the service suggests for the track of the Related tab, the track it was asked for, and whether the
@@ -786,6 +788,7 @@ impl Hub {
             more: None,
             searching: false,
             switched: Vec::new(),
+            instagram_again: false,
             status: String::new(),
             fetching: Vec::new(),
             suggested: Vec::new(),
@@ -1867,6 +1870,10 @@ impl Hub {
                             if fresh && sv == Service::YouTube {
                                 self.ask_channels();
                             }
+                            if fresh && sv == Service::Instagram {
+                                crate::log::note("Instagram signed in, so the playing song's lyrics are asked again");
+                                self.instagram_again = true;
+                            }
                             if fresh && sv == self.service {
                                 self.status = String::new();
                                 self.show(crate::spotify::LIKED);
@@ -2228,9 +2235,25 @@ static INSTAGRAM_ASK: std::sync::Mutex<Ask> = std::sync::Mutex::new(Ask::Never);
 /// How long the playing page offers the Instagram sign-in once it first shows it.
 const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Whether the playing page is to offer the Instagram sign-in now; the first time it is asked starts its while.
-pub fn ask_instagram() -> bool {
-    let mut ask = INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+/// The owner's notice that Instagram wants the account confirmed: once a launch at most, for a while.
+static CONFIRM_ASK: std::sync::Mutex<Ask> = std::sync::Mutex::new(Ask::Never);
+
+/// What the playing page is to offer of Instagram's sign-in now, if anything: the notice that Instagram wants the
+/// account confirmed before the offer to sign in. The first time either is asked starts its while.
+pub fn ask_instagram() -> Option<&'static str> {
+    if sugar_net::instagram::wants_confirming() {
+        sugar_net::instagram::confirm_asked();
+        crate::log::note("the playing page asks the owner to confirm the Instagram account");
+        *CONFIRM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Wanted;
+    }
+    if shown(&CONFIRM_ASK) {
+        return Some("Instagram wants you to confirm your account");
+    }
+    shown(&INSTAGRAM_ASK).then_some("Instagram may have this song: sign in")
+}
+
+fn shown(ask: &std::sync::Mutex<Ask>) -> bool {
+    let mut ask = ask.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match *ask {
         Ask::Wanted => *ask = Ask::Shown(std::time::Instant::now()),
         Ask::Shown(at) if at.elapsed() > ASK_FOR => *ask = Ask::Done,
@@ -2245,9 +2268,17 @@ pub fn want_instagram() {
     *INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Wanted;
 }
 
-/// The offer was taken or is over: it is not made again this session.
+/// Makes the notice wanted, as Instagram refusing the account after its refresh does.
+#[cfg(test)]
+pub fn want_confirming() {
+    *CONFIRM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Wanted;
+}
+
+/// The offer or notice was taken or is over: neither is made again this session.
 pub fn instagram_asked() {
-    *INSTAGRAM_ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Done;
+    for ask in [&INSTAGRAM_ASK, &CONFIRM_ASK] {
+        *ask.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Ask::Done;
+    }
 }
 
 /// Says once a launch that a source wants the owner signed in, as it then answers nothing while asked.
@@ -2412,11 +2443,21 @@ mod tests {
         hub.tx.send(Reply::Account(Service::Instagram, Ok("bob".into()), hub.signs)).unwrap();
         hub.poll();
         assert_eq!(hub.switched, [Service::Instagram]);
+        assert!(std::mem::take(&mut hub.instagram_again), "signed in, the playing song's lyrics are asked again");
         hub.switched.clear();
         hub.signing = Some(Service::Instagram);
         hub.tx.send(Reply::Account(Service::Instagram, Ok("bob".into()), hub.signs)).unwrap();
         hub.poll();
         assert!(hub.switched.is_empty(), "the same account keeps its lists");
+    }
+
+    #[test]
+    fn the_notice_to_confirm_instagram_shows_once_and_goes_with_a_tap() {
+        want_confirming();
+        assert_eq!(ask_instagram(), Some("Instagram wants you to confirm your account"));
+        assert_eq!(ask_instagram(), Some("Instagram wants you to confirm your account"), "it stays a while");
+        instagram_asked();
+        assert_eq!(ask_instagram(), None, "tapped, it is not shown again this launch");
     }
 
     #[test]
