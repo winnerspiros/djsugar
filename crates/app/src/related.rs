@@ -132,10 +132,10 @@ impl Taste {
     }
 }
 
-/// A name as it sounds, for telling one song in other spellings: Greek and Georgian letters spelled in Latin,
+/// A name as it sounds, for telling one song in other spellings: letters of other scripts spelled in Latin,
 /// accents, case and marks dropped, and the spellings Latin has for one sound made one.
 pub fn sound(name: &str) -> String {
-    let latin = sugar_net::latin::latin(&georgian(name)).to_lowercase();
+    let latin = sugar_net::latin::latin(name).to_lowercase();
     let mut plain = String::with_capacity(latin.len());
     for c in latin.chars() {
         if c.is_alphanumeric() {
@@ -161,22 +161,6 @@ pub fn sound(name: &str) -> String {
         }
     }
     keyed
-}
-
-/// Georgian letters spelled in Latin as the uploads do; the rest as it was.
-fn georgian(s: &str) -> String {
-    const LETTERS: [&str; 33] = [
-        "a", "b", "g", "d", "e", "v", "z", "t", "i", "k", "l", "m", "n", "o", "p", "zh", "r", "s", "t", "u", "p", "k",
-        "gh", "q", "sh", "ch", "ts", "dz", "ts", "ch", "kh", "j", "h",
-    ];
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match (c as u32).checked_sub(0x10D0).map(|n| n as usize).and_then(|n| LETTERS.get(n)) {
-            Some(l) => out.push_str(l),
-            None => out.push(c),
-        }
-    }
-    out
 }
 
 /// Words that make an upload another cut of a song, or not a song to play next at all.
@@ -304,6 +288,7 @@ mod line_tests {
         assert_eq!(sound("Φοίβος Δεληβοριάς"), sound("Foivos Delivorias"));
         assert_eq!(sound("ΝΙΝΟ"), sound("Nino"));
         assert_eq!(sound("ნინო"), sound("Nino"));
+        assert_eq!(sound("Земфира"), sound("Zemfira"));
         assert_eq!(sound("Thanasis Papakonstantinou"), sound("Θανάσης Παπακωνσταντίνου"));
         assert_ne!(sound("Nino"), sound("Nina"));
     }

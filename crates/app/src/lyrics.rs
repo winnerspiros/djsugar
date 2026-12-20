@@ -215,14 +215,14 @@ fn act(artist: &str) -> String {
     a.to_string()
 }
 
-/// A Greek name as it is written in Latin letters.
+/// A name in Greek or another script as it is written in Latin letters.
 fn latin(name: &str) -> String {
     let mut low = name.to_lowercase();
     for (greek, latin) in [("ου", "ou"), ("ού", "ou"), ("ευ", "ev"), ("εύ", "ev"), ("αυ", "av"), ("αύ", "av")]
     {
         low = low.replace(greek, latin);
     }
-    crate::library::fold(&low)
+    sugar_net::latin::other_scripts(&crate::library::fold(&low))
 }
 
 /// The names to ask the services for, likeliest first: a video called "Artist - Song (Official Video)" on a channel
@@ -1072,6 +1072,7 @@ mod tests {
         let n = names("Mazonakis Official", "Γιώργος Μαζωνάκης - Οινόπνευμα Φτηνό - Official Music Video");
         assert!(n.contains(&("giorgos mazonakis".to_string(), "oinopnevma ftino".to_string())), "{n:?}");
         assert_eq!(latin("Που είσαι αύριο"), "pou eisai avrio");
+        assert_eq!(latin("Земфира"), "zemfira");
         assert!(n.last().unwrap().0.is_empty());
     }
 
