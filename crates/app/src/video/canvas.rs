@@ -69,29 +69,43 @@ fn looked() -> &'static Mutex<HashMap<String, Option<PathBuf>>> {
     LOOKED.get_or_init(Mutex::default)
 }
 
+/// The file `name`'s canvas is in, looked up once a launch: `look` says Some(None) when there surely is none, and
+/// None when that is not known, which is not kept so it is asked again.
+fn remembered(
+    memo: &Mutex<HashMap<String, Option<PathBuf>>>,
+    name: &str,
+    said: &dyn Fn(&str),
+    look: impl FnOnce() -> Option<Option<PathBuf>>,
+) -> Option<PathBuf> {
+    let memo = || memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Taken out first: a guard in the match's head would live through its arms, and the insert below would wait on
+    // it forever.
+    let had = memo().get(name).cloned();
+    match had {
+        Some(had) => {
+            said(if had.is_some() { "found earlier this launch" } else { "none, as found earlier this launch" });
+            had
+        }
+        None => {
+            let file = look()?;
+            memo().insert(name.to_owned(), file.clone());
+            file
+        }
+    }
+}
+
 /// The song's canvas as a video to show looped, when Spotify has one for it; each step says what it found.
 pub fn fetch(ask: &Ask) -> Option<Got> {
     let name = format!("{} - {}", ask.artist, ask.title);
     let at = std::time::Instant::now();
     let said = |what: &str| crate::log::note(&format!("canvas for {name}: {what}"));
-    let memo = || looked().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let file = match memo().get(&name).cloned() {
-        Some(had) => {
-            said(if had.is_some() { "found earlier this launch" } else { "none, as found earlier this launch" });
-            had?
-        }
-        None => {
-            let file = look(ask, &said)?;
-            memo().insert(name.clone(), file.clone());
-            file?
-        }
-    };
+    let file = remembered(looked(), &name, &said, || look(ask, &said))?;
     let probed = std::time::Instant::now();
     let secs = std::fs::File::open(&file).ok().and_then(|mut f| runs(&mut f)).or_else(|| super::length(&file));
     let Some(secs) = secs.filter(|s| *s > 0.5) else {
         said(&format!("refused, {} is no video that plays", file.display()));
         let _ = std::fs::remove_file(&file);
-        memo().remove(&name);
+        looked().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&name);
         return None;
     };
     if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
@@ -234,6 +248,21 @@ mod tests {
 
     fn hit(id: &str, artist: &str, title: &str, seconds: u32) -> Hit {
         Hit { id: id.into(), artist: artist.into(), title: title.into(), seconds, ..Hit::default() }
+    }
+
+    /// A canvas looked up for the first time is kept for the launch, and the lookup does not wait on itself.
+    #[test]
+    fn a_canvas_looked_up_is_kept_without_waiting_on_its_own_memo() {
+        let memo: std::sync::Arc<Mutex<HashMap<String, Option<PathBuf>>>> = std::sync::Arc::default();
+        let (done, back) = std::sync::mpsc::channel();
+        let held = memo.clone();
+        std::thread::spawn(move || {
+            let first = remembered(&held, "a - t", &|_| (), || Some(Some(PathBuf::from("c.mp4"))));
+            let again = remembered(&held, "a - t", &|_| (), || panic!("asked twice"));
+            let _ = done.send((first, again));
+        });
+        let got = back.recv_timeout(std::time::Duration::from_secs(5)).expect("the lookup waited on its memo");
+        assert_eq!(got, (Some(PathBuf::from("c.mp4")), Some(PathBuf::from("c.mp4"))));
     }
 
     #[test]

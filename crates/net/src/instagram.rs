@@ -36,6 +36,9 @@ static CHALLENGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Instagram's page where the account is to be confirmed, as its challenge named it.
 static CHECKPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Instagram's challenge named its page for a suspended or disabled account: nothing the app asks is answered
+/// until the owner settles that in Instagram's own app, so nothing is asked until signed in anew.
+static SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The one silent refresh of the session a launch makes when Instagram refuses it.
 static REFRESHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether the owner is to be asked to confirm the account: 0 not, 1 to be asked, 2 asked or signed in since.
@@ -93,6 +96,14 @@ fn challenge(body: &str) -> Option<Challenge> {
     Some(if url.contains("unsupported_version") { Challenge::Outdated(url) } else { Challenge::Checkpoint(url) })
 }
 
+const SUSPENDED_WHY: &str =
+    "Instagram has suspended or disabled the account: it is settled only in Instagram's own app";
+
+/// Whether a challenge's page is Instagram's word that the account is suspended or disabled, not a check to pass.
+fn suspended(url: &str) -> bool {
+    url.contains("/accounts/suspended") || url.contains("/accounts/disabled")
+}
+
 /// The sign-in page that goes on to `checkpoint` once signed in: the sign-in page starts a fresh session.
 fn confirm_page(checkpoint: &str) -> String {
     let path = checkpoint.splitn(4, '/').nth(3).map_or(String::new(), |p| format!("/{p}"));
@@ -143,6 +154,7 @@ impl Account {
     pub fn sign_in(&self, cookies: &str) -> Result<String> {
         // Signed in anew, the account may have passed Instagram's check: asked the app's way again.
         CHALLENGED.store(false, Ordering::Relaxed);
+        SUSPENDED.store(false, Ordering::Relaxed);
         if CONFIRM.swap(2, Ordering::Relaxed) == 1 {
             crate::note("instagram: signed in again, so it is no longer taken as refused");
         }
@@ -158,6 +170,9 @@ impl Account {
     /// Asks `path` as the account, with `form` posted when there is one: as the browser the session was made
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
+        if SUSPENDED.load(Ordering::Relaxed) {
+            return Err(Error::Refused(SUSPENDED_WHY.into()));
+        }
         match self.ask_as(AGENT, APP, path, form) {
             Err(first @ (Error::Refused(_) | Error::Parse(_)))
                 if self.signed_in() && !CHALLENGED.load(Ordering::Relaxed) =>
@@ -237,6 +252,13 @@ impl Account {
                         format!("old {url}"),
                         &format!("instagram: it says this app's version is out of date ({url})"),
                     );
+                }
+                Challenge::Checkpoint(url) if suspended(url) => {
+                    if !SUSPENDED.swap(true, Ordering::Relaxed) {
+                        crate::note(&format!(
+                            "instagram: {SUSPENDED_WHY} ({url}), so it is not asked again until signed in anew"
+                        ));
+                    }
                 }
                 Challenge::Checkpoint(url) => {
                     let _ = CHECKPOINT.set(url.clone());
@@ -350,7 +372,7 @@ impl Account {
     /// and asked again; refused still, the owner is to be asked to confirm the account on Instagram's page.
     fn found_refreshed(&self, query: &str) -> Result<Value> {
         let why = match self.found(query) {
-            Err(Error::Refused(why)) if self.signed_in() => why,
+            Err(Error::Refused(why)) if self.signed_in() && !SUSPENDED.load(Ordering::Relaxed) => why,
             answer => return answer,
         };
         if !REFRESHED.swap(true, Ordering::Relaxed) {
@@ -775,6 +797,9 @@ mod tests {
         assert_eq!(challenge(r#"{"message":"challenge_required","status":"fail"}"#), None);
         assert_eq!(challenge("<html>"), None);
         assert_eq!(confirm_page(&page), "https://www.instagram.com/accounts/login/?next=%2Fchallenge%2F123%2FAbC%2F");
+        assert!(suspended("https://www.instagram.com/accounts/suspended/"), "a suspended account is no check to pass");
+        assert!(suspended("https://www.instagram.com/accounts/disabled/"));
+        assert!(!suspended(&page), "a real checkpoint is still offered to confirm");
     }
 
     #[test]
