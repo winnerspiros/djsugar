@@ -2,6 +2,7 @@
 //! threads fitted to the machine's fast cores.
 
 pub mod aligner;
+pub mod ctc;
 pub mod device;
 pub mod features;
 pub mod gpu;
@@ -10,6 +11,8 @@ pub mod model;
 #[cfg(target_os = "android")]
 pub mod npu;
 pub mod quant;
+pub mod roman;
+pub mod route;
 pub mod tokenizer;
 pub mod weights;
 
