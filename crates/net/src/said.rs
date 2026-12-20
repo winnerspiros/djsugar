@@ -177,15 +177,52 @@ pub fn verses(text: &str) -> Option<String> {
 /// A line no verse holds, to close the last run.
 const LINK: &str = "http";
 
-/// The words written under `video`, from its description or else its most liked comments.
+/// How much `words` read as a song rather than other short lines: each line counts, a line sung again (a chorus)
+/// counts more, and a line that names someone after a job or a dash ("Focus Puller - Giorgi") counts against.
+pub fn likeness(words: &str) -> i32 {
+    let lines: Vec<&str> = words.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut score = lines.len() as i32;
+    for (n, l) in lines.iter().enumerate() {
+        if lines[..n].iter().any(|o| o.eq_ignore_ascii_case(l)) {
+            score += 3;
+        }
+    }
+    let named = |l: &&&str| {
+        l.starts_with("- ")
+            || l.rsplit_once(" - ").is_some_and(|(_, who)| {
+                let names: Vec<&str> = who.split_whitespace().collect();
+                (1..=3).contains(&names.len()) && names.iter().all(|w| w.starts_with(char::is_uppercase))
+            })
+    };
+    score - 4 * lines.iter().filter(named).count() as i32
+}
+
+/// A song's words read under a video score at least this: as many as the fewest verses, crew lists falling short.
+const LIKE_A_SONG: i32 = VERSES as i32;
+
+/// The words written under `video`: of its description and its most liked comments, timed words first, else the
+/// text that reads most like a song. A description with a chorus is taken without reading the comments.
 pub fn find(video: &str) -> Result<Option<String>> {
     let (told, more) = page(&post(&json!({ "videoId": video }))?);
+    let mut best: Option<(i32, String)> = None;
+    let mut weigh = |words: String| {
+        let score = likeness(&words);
+        if score >= LIKE_A_SONG && best.as_ref().is_none_or(|b| score > b.0) {
+            best = Some((score, words));
+        }
+    };
     if let Some(words) = verses(&told) {
-        return Ok(Some(words));
+        if words.starts_with('[') {
+            return Ok(Some(words));
+        }
+        let lines = words.lines().count() as i32;
+        let chorus = likeness(&words) > lines;
+        weigh(words.clone());
+        if chorus {
+            return Ok(Some(words));
+        }
     }
-    let Some(more) = more else { return Ok(None) };
-    // Timed words from any page beat plain ones; of plain ones the longest is the likeliest to be whole.
-    let (mut next, mut plain) = (Some(more), None::<String>);
+    let mut next = more;
     for _ in 0..PAGES {
         let Some(token) = next.take() else { break };
         let Ok(page) = post(&json!({ "continuation": token })) else { break };
@@ -194,13 +231,11 @@ pub fn find(video: &str) -> Result<Option<String>> {
             if words.starts_with('[') {
                 return Ok(Some(words));
             }
-            if plain.as_ref().is_none_or(|p| words.len() > p.len()) {
-                plain = Some(words);
-            }
+            weigh(words);
         }
         next = more;
     }
-    Ok(plain)
+    Ok(best.map(|b| b.1))
 }
 
 #[cfg(test)]
@@ -222,6 +257,15 @@ mod tests {
                     Editor - Someone\nColorist - Someone\nMake-up - Someone\nStylist - Someone\nVFX - Someone";
         assert_eq!(verses(told), None);
         assert!(sung("Producing my dreams tonight"), "sung words stay sung");
+    }
+
+    #[test]
+    fn a_song_reads_more_like_one_than_a_list_of_names() {
+        let crew = (0..14).map(|i| format!("Job {i} - Some Name")).collect::<Vec<_>>().join("\n");
+        let chorus =
+            "Nana nana my love\nwhere did you go\n".repeat(4) + "the night is long\nand so am I\nnana nana my love";
+        assert!(likeness(&crew) < LIKE_A_SONG, "{}", likeness(&crew));
+        assert!(likeness(&chorus) > LIKE_A_SONG, "{}", likeness(&chorus));
     }
 
     #[test]
