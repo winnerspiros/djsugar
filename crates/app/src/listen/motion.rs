@@ -256,7 +256,7 @@ impl Scroll {
 
     /// Moves with a finger that went `d` along the list. Past an end it follows at a third.
     pub fn drag(&mut self, d: f32) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         if !self.held {
             self.homing = None;
             self.gliding = self.vel;
@@ -309,7 +309,7 @@ impl Scroll {
             return;
         }
         self.held = false;
-        if self.moved.is_none_or(|t| t.elapsed().as_millis() > 90) {
+        if self.moved.is_none_or(|t| crate::clock::elapsed(t).as_millis() > 90) {
             self.vel = 0.0;
         } else if self.gliding * self.vel > 0.0 {
             self.vel += self.gliding * 0.9;
@@ -324,7 +324,7 @@ impl Scroll {
         self.homing = None;
         self.at = (self.at + d).clamp(0.0, self.max.max(0.0));
         self.vel = 0.0;
-        self.stirred = Some(Instant::now());
+        self.stirred = Some(crate::clock::now());
     }
 
     /// Straight to `k` of the way down, 0 to 1, as its bar is dragged.
@@ -332,7 +332,7 @@ impl Scroll {
         self.homing = None;
         self.at = k.clamp(0.0, 1.0) * self.max.max(0.0);
         self.vel = 0.0;
-        self.stirred = Some(Instant::now());
+        self.stirred = Some(crate::clock::now());
     }
 
     /// A frame of going on: gliding and slowing, and pulled back from past an end, running a little way past it
@@ -351,7 +351,7 @@ impl Scroll {
             let k = ((gone + dt) / takes).clamp(0.0, 1.0);
             self.at = from * (1.0 - k).powi(3);
             self.homing = (gone < takes).then_some((from, gone + dt, takes));
-            self.stirred = Some(Instant::now());
+            self.stirred = Some(crate::clock::now());
             return;
         }
         let max = if self.max.is_finite() { self.max.max(0.0) } else { 0.0 };
@@ -373,7 +373,7 @@ impl Scroll {
             }
         }
         if self.vel != 0.0 {
-            self.stirred = Some(Instant::now());
+            self.stirred = Some(crate::clock::now());
         }
     }
 
@@ -406,8 +406,9 @@ impl Scroll {
         if self.held {
             return 1.0;
         }
-        self.stirred
-            .map_or(0.0, |t| (1.0 - (t.elapsed().as_secs_f32() - BAR_STAYS * 0.5) / (BAR_STAYS * 0.5)).clamp(0.0, 1.0))
+        self.stirred.map_or(0.0, |t| {
+            (1.0 - (crate::clock::elapsed(t).as_secs_f32() - BAR_STAYS * 0.5) / (BAR_STAYS * 0.5)).clamp(0.0, 1.0)
+        })
     }
 }
 
@@ -494,7 +495,7 @@ mod tests {
             l.moved = None;
             for _ in 0..4 {
                 l.drag(-40.0);
-                std::thread::sleep(std::time::Duration::from_millis(8));
+                crate::clock::pass(std::time::Duration::from_millis(8));
             }
             l.release();
         };
@@ -505,8 +506,7 @@ mod tests {
         l.step(0.016);
         let carried = l.vel;
         fling(&mut l);
-        // The second fling's own speed is timed by the clock, which a busy runner stretches; what it builds on
-        // is not: the glide it caught, nine tenths of it, comes on top.
+        // On top of the second fling's own speed comes nine tenths of the glide it caught.
         assert!(l.vel > carried * 0.9 + 1.0, "{once} then {}", l.vel);
     }
 

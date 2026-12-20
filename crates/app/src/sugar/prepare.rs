@@ -278,7 +278,7 @@ fn neighbours(k: MusicKey) -> String {
 impl Prepare {
     /// Whether something in the view is still settling, so frames are wanted.
     pub fn moving(&self) -> bool {
-        self.changed.is_some_and(|t| t.elapsed() < SETTLE)
+        self.changed.is_some_and(|t| crate::clock::elapsed(t) < SETTLE)
             || self.moving.is_some()
             || self.carry.is_some()
             || self.mix.moving()
@@ -287,7 +287,7 @@ impl Prepare {
     fn touched(&mut self) {
         self.rev += 1;
         self.edited = true;
-        self.changed = Some(Instant::now());
+        self.changed = Some(crate::clock::now());
         if !cfg!(test) {
             set::save(&self.sets);
         }
@@ -446,7 +446,7 @@ impl Prepare {
         self.join = None;
         self.sheet = true;
         self.rev += 1;
-        self.changed = Some(Instant::now());
+        self.changed = Some(crate::clock::now());
     }
 }
 
@@ -518,7 +518,7 @@ impl Prepare {
             Prep::Section(n) => {
                 self.section = n;
                 self.sheet = false;
-                self.changed = Some(Instant::now());
+                self.changed = Some(crate::clock::now());
             }
             Prep::Row(i) => {
                 let path = s.entries.get(i).and_then(|e| e.path()).map(|p| p.to_string_lossy().into_owned());
@@ -532,7 +532,7 @@ impl Prepare {
             Prep::MapNow => {
                 if let Some(p) = &self.picked {
                     map::first(std::path::Path::new(p));
-                    s.toast = Some(("This song is mapped next".into(), Instant::now()));
+                    s.toast = Some(("This song is mapped next".into(), crate::clock::now()));
                 }
             }
             Prep::AddPicked => {
@@ -554,7 +554,7 @@ impl Prepare {
                         sec.kind.name(),
                         sec.start
                     ),
-                    Instant::now(),
+                    crate::clock::now(),
                 ));
                 self.cursor = self.rows.iter().position(|&r| r == row).unwrap_or(self.cursor);
             }
@@ -587,12 +587,12 @@ impl Prepare {
                 if let Some(dir) = folder()
                     && let Some(name) = self.export_to(&dir)
                 {
-                    s.toast = Some((format!("Saved {}", dir.join(name).display()), Instant::now()));
+                    s.toast = Some((format!("Saved {}", dir.join(name).display()), crate::clock::now()));
                 }
             }
             Prep::Import => {
                 let n = folder().map_or(0, |d| self.import_from(&d));
-                s.toast = Some((format!("{n} sets brought in from the sets folder"), Instant::now()));
+                s.toast = Some((format!("{n} sets brought in from the sets folder"), crate::clock::now()));
             }
             Prep::Item(i) => {
                 self.item = Some(i);
@@ -649,7 +649,7 @@ impl Prepare {
             Prep::Bridge => {
                 let at = self.gap.or(self.item).unwrap_or(0).saturating_sub(usize::from(self.gap.is_some()));
                 let n = self.sets.bridge(self.open, at, &self.pool);
-                s.toast = Some((format!("{n} songs bridge the gap"), Instant::now()));
+                s.toast = Some((format!("{n} songs bridge the gap"), crate::clock::now()));
                 self.touched();
             }
             Prep::Play => self.play(s),
@@ -698,7 +698,7 @@ impl Prepare {
             self.worked_ms
         ));
         s.toast =
-            Some((format!("{n} songs of {} are in the automix list: start the automix", st.name), Instant::now()));
+            Some((format!("{n} songs of {} are in the automix list: start the automix", st.name), crate::clock::now()));
         s.view = View::Dj;
     }
 
@@ -1151,7 +1151,7 @@ impl Prepare {
         let gap = if r.w < WIDE { 52.0 } else { 46.0 };
         let total = st.songs.len() as f32 * (card + gap) + gap;
         self.scroll[1] = self.scroll[1].min((total - area.h).max(0.0));
-        let settle = self.changed.map_or(1.0, |t| ease(t.elapsed().as_secs_f32() / SETTLE.as_secs_f32()));
+        let settle = self.changed.map_or(1.0, |t| ease(crate::clock::elapsed(t).as_secs_f32() / SETTLE.as_secs_f32()));
         let mut yy = area.y - self.scroll[1];
         for i in 0..st.songs.len() {
             let c = Rect::new(area.x + 10.0, yy, area.w - 20.0, card);
@@ -1493,7 +1493,7 @@ impl Prepare {
         if self.offers.is_empty() {
             return empty(p, Rect::new(r.x, top, r.w, 120.0), "Nothing to offer yet", "Suggestions need mapped songs.");
         }
-        let settle = self.changed.map_or(1.0, |t| ease(t.elapsed().as_secs_f32() / SETTLE.as_secs_f32()));
+        let settle = self.changed.map_or(1.0, |t| ease(crate::clock::elapsed(t).as_secs_f32() / SETTLE.as_secs_f32()));
         let a = (0x60 as f32 + 0x9f as f32 * settle) as u32;
         // Scrolled no further than the last offer showing at the foot.
         self.scroll[2] = self.scroll[2].min((self.offers.len() as f32 * rh - (r.y + r.h - top)).max(0.0));

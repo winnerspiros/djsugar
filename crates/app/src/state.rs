@@ -2252,8 +2252,8 @@ impl State {
             || self.wave_coast.iter().any(Option::is_some)
             || self.decks.iter().any(|d| d.loading)
             || self.auto.is_some()
-            || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE)
-            || self.toast.as_ref().is_some_and(|t| t.1.elapsed() < TOAST)
+            || self.view_at.is_some_and(|t| crate::clock::elapsed(t) < VIEW_FADE)
+            || self.toast.as_ref().is_some_and(|t| crate::clock::elapsed(t.1) < TOAST)
             || self.hub.busy()
             || self.find.busy()
             || crate::estimate::pending()
@@ -2322,7 +2322,7 @@ impl State {
             || !self.drags.is_empty()
             || self.settling()
             || self.find.moving()
-            || self.view_at.is_some_and(|t| t.elapsed() < VIEW_FADE);
+            || self.view_at.is_some_and(|t| crate::clock::elapsed(t) < VIEW_FADE);
         let lib = self.view == View::Lib;
         Pace {
             lib,
@@ -2419,7 +2419,7 @@ impl State {
         }
         for msg in self.control.as_ref().map(Control::alerts).unwrap_or_default() {
             crate::log::note(&msg);
-            self.toast = Some((msg, std::time::Instant::now()));
+            self.toast = Some((msg, crate::clock::now()));
         }
         for n in 0..2 {
             let msg = if n == 0 { self.status.as_deref().unwrap_or_default() } else { &self.hub.status };
@@ -2431,7 +2431,7 @@ impl State {
             let msg = msg.to_owned();
             if !msg.is_empty() && !quiet {
                 crate::diag(&msg);
-                self.toast = Some((msg.clone(), std::time::Instant::now()));
+                self.toast = Some((msg.clone(), crate::clock::now()));
             }
             self.last_msgs[n] = msg;
         }
@@ -2722,7 +2722,7 @@ impl State {
         }
         laps.lap("controllers and the tour");
         self.jog_step();
-        self.wave_step(std::time::Instant::now());
+        self.wave_step(crate::clock::now());
         self.skip_step();
         self.listen_step();
         laps.lap("the player");
@@ -4262,7 +4262,7 @@ impl State {
     /// A right click: what holding there would open.
     pub fn context(&mut self, x: f32, y: f32) {
         let target = self.hit(x, y);
-        let now = std::time::Instant::now();
+        let now = crate::clock::now();
         let at = now.checked_sub(std::time::Duration::from_millis(LONG_PRESS_MS as u64)).unwrap_or(now);
         self.drags.push(Drag { id: CONTEXT, target, start: (x, y), last: (x, y), moved: false, at });
         self.holds();
@@ -4824,7 +4824,8 @@ impl State {
 
     /// What a finger held still, or a right click, opens.
     fn holds(&mut self) {
-        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+        if let Some(g) =
+            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Prepare(t)) = g.target
             && matches!(t, crate::sugar::prepare::Prep::Mix(_))
         {
@@ -4832,7 +4833,8 @@ impl State {
             let at = g.start;
             self.prepare_hold(t, at);
         }
-        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+        if let Some(g) =
+            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(w) = g.target.and_then(Self::hold_opens)
         {
             g.moved = true;
@@ -4844,7 +4846,8 @@ impl State {
             self.wins.open(w, at);
         }
         // Held on a field, the word under the finger is chosen.
-        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+        if let Some(g) =
+            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && matches!(g.target, Some(Target::ListenField | Target::SearchFocus))
         {
             g.moved = true;
@@ -4854,7 +4857,8 @@ impl State {
             self.caret = crate::edit::word_around(&text, self.caret.at);
         }
         if self.cue_menu.is_none()
-            && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Pad(d, p)) = g.target
             && self.decks[d].mode == Mode::Cues
             && self.decks[d].cues[p].is_some()
@@ -4862,7 +4866,8 @@ impl State {
             self.cue_menu = Some((d, p, g.start.0, g.start.1));
             self.submenu = None;
         }
-        if let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+        if let Some(g) =
+            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Sync(d)) = g.target
         {
             g.moved = true;
@@ -4878,7 +4883,8 @@ impl State {
         if self.listen.menu.is_none()
             && !self.listen.queue
             && self.view == View::Lib
-            && let Some(at) = self.drags.iter().position(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(at) =
+                self.drags.iter().position(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(t) = match self.drags[at].target {
                 Some(Target::Library) => library_row(self, self.drags[at].start.1).map(Target::ListenSong),
                 Some(Target::ListenOnline(shelf, n)) => {
@@ -4897,7 +4903,8 @@ impl State {
         if self.carry.is_none()
             && self.track_menu.is_none()
             && self.listen.menu.is_none()
-            && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
         {
             let what = match g.target {
                 Some(Target::Library) if g.start.1 > self.library.y + 30.0 => {
@@ -4920,7 +4927,8 @@ impl State {
             self.carry = what.map(|w| (w, g.id, g.start));
         }
         if self.fx_menu.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::FxOn(d, slot)) = g.target
         {
             g.moved = true;
@@ -4928,7 +4936,8 @@ impl State {
             self.menu_at = g.start;
         }
         if self.tag_menu.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Shelf(Shelf::Tag(n))) = g.target
         {
             g.moved = true;
@@ -4936,7 +4945,8 @@ impl State {
             self.menu_at = g.start;
         }
         if self.chip_menu.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Filter(n @ (0 | 2))) = g.target
         {
             g.moved = true;
@@ -4944,7 +4954,8 @@ impl State {
             self.menu_at = g.start;
         }
         if !self.column_menu
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Sort(_)) = g.target
         {
             g.moved = true;
@@ -4952,7 +4963,8 @@ impl State {
             self.menu_at = g.start;
         }
         if self.list_menu.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Shelf(Shelf::Playlist(n))) = g.target
         {
             g.moved = true;
@@ -4961,7 +4973,8 @@ impl State {
         }
         // Held, the visualizer's button offers its two ways, at the button.
         if self.listen.vis_pick.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && g.target == Some(Target::ListenVis)
         {
             g.moved = true;
@@ -4972,7 +4985,8 @@ impl State {
         // Held, the full-screen video's mic offers its two ways of showing the words, under the mic.
         if self.listen_film
             && self.listen.words_pick.is_none()
-            && let Some(g) = self.drags.iter_mut().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && g.target == Some(Target::ListenWords)
         {
             g.moved = true;
@@ -4983,7 +4997,8 @@ impl State {
         // Held, a song of Next up is picked up, to be moved along it.
         if self.listen.queue
             && self.listen.held.is_none()
-            && let Some(at) = self.drags.iter().position(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(at) =
+                self.drags.iter().position(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(t) = self.drags[at].target
         {
             use crate::listen::QueueRow;
@@ -5001,7 +5016,8 @@ impl State {
             }
         }
         if self.picker.is_none()
-            && let Some(g) = self.drags.iter().find(|g| !g.moved && g.at.elapsed().as_millis() >= LONG_PRESS_MS)
+            && let Some(g) =
+                self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(Target::Pad(d, p)) = g.target
             && self.decks[d].mode == Mode::Samples
         {
@@ -5538,7 +5554,7 @@ impl State {
     }
 
     fn restart_note(&mut self) {
-        self.toast = Some(("Restart DJ Sugar for this to take effect".into(), std::time::Instant::now()));
+        self.toast = Some(("Restart DJ Sugar for this to take effect".into(), crate::clock::now()));
     }
 
     fn prefs_scroll_by(&mut self, dy: f32) {
@@ -6271,7 +6287,7 @@ impl State {
         // the touch counts as moved and lifting it plays nothing.
         let caught = self.view == View::Lib && self.listen.catch();
         self.drags.retain(|d| d.id != id);
-        self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: std::time::Instant::now() });
+        self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: crate::clock::now() });
         self.hands_on(target);
         // A finger on the full-screen video's controls keeps them up; one on the bare picture is its tap's to tell.
         if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
@@ -6717,7 +6733,7 @@ impl State {
             Target::ListenRepeat => {
                 self.listen.repeat = (self.listen.repeat + 1) % 3;
                 let how = ["Songs come round again", "This song comes round again", "Stops after the last song"];
-                self.toast = Some((how[usize::from(self.listen.repeat)].into(), std::time::Instant::now()));
+                self.toast = Some((how[usize::from(self.listen.repeat)].into(), crate::clock::now()));
             }
             Target::ListenLike => self.listen_like(),
             Target::ListenSleep => self.listen_sleep(),
@@ -7304,7 +7320,7 @@ impl State {
             }
             Target::View(v) => {
                 if self.view != v {
-                    self.view_at = Some(std::time::Instant::now());
+                    self.view_at = Some(crate::clock::now());
                 }
                 self.view = v;
             }
@@ -7938,7 +7954,7 @@ impl State {
     /// A hand dragging a moving waveform keeps the song's place under it, the sound following as a scratch.
     fn wave_drag(&mut self, d: usize, x: f32) {
         let Some(rate) = self.decks[d].loaded.as_ref().map(|l| f64::from(l.rate.max(1))) else { return };
-        let now = std::time::Instant::now();
+        let now = crate::clock::now();
         let start = self.drags.iter().find(|g| g.target == Some(Target::WaveDeck(d))).map_or(x, |g| g.start.0);
         if self.wave_grab[d].is_none() {
             self.wave_glide[d] = None;
@@ -7960,9 +7976,9 @@ impl State {
     /// The hand off a waveform: a flick carries on and settles, else the song goes on from where it was put.
     fn wave_let_go(&mut self, d: usize) {
         let Some(g) = self.wave_grab[d].take() else { return };
-        let fresh = g.at.elapsed().as_secs_f64() < JOG_STILL * 2.0;
+        let fresh = crate::clock::elapsed(g.at).as_secs_f64() < JOG_STILL * 2.0;
         if fresh && g.vel.abs() / self.wave_per_px(d) > FLICK {
-            self.wave_coast[d] = Some(WaveGrab { at: std::time::Instant::now(), ..g });
+            self.wave_coast[d] = Some(WaveGrab { at: crate::clock::now(), ..g });
         } else {
             self.send(Command::Seek(d, g.to));
             self.send(Command::Scratch(d, None));
@@ -8097,7 +8113,7 @@ impl State {
                     if !keys.contains(&k) {
                         keys.push(k);
                     }
-                    self.toast = Some((format!("Added to {name}"), std::time::Instant::now()));
+                    self.toast = Some((format!("Added to {name}"), crate::clock::now()));
                     crate::store::save_playlists(&self.playlists);
                 }
             }
@@ -8122,7 +8138,7 @@ impl State {
             self.queue_saved();
         }
         let to = if aside { "the Sidelist" } else { "Automix" };
-        self.toast = Some((format!("Added \"{name}\" to {to}"), std::time::Instant::now()));
+        self.toast = Some((format!("Added \"{name}\" to {to}"), crate::clock::now()));
     }
 
     pub(crate) fn rect_of(&self, t: Target) -> Option<Rect> {
@@ -9192,7 +9208,7 @@ impl State {
         self.hub.fetch_hit(&hit, from, d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
-        self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
+        self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
     }
 
     /// Plays the opened list shuffled, from a random row of it: the player's shuffle is put on.
@@ -9465,7 +9481,7 @@ impl State {
             Up::Track(key) => self.entry_by_key(key).map_or_else(String::new, |i| self.entries[i].title.to_string()),
             Up::Hit(h, _) => h.title.clone(),
         };
-        self.toast = Some((format!("\"{name}\" added to the queue"), std::time::Instant::now()));
+        self.toast = Some((format!("\"{name}\" added to the queue"), crate::clock::now()));
         let Some(live) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else {
             // Nothing plays: it plays now.
             return self.listen_up(up, None);
@@ -9644,7 +9660,7 @@ impl State {
         self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
-        self.toast = Some((format!("Getting \"{}\"", hit.title), std::time::Instant::now()));
+        self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
     }
 
     /// Takes in the related songs and picks kept from the last launch, the ones asked since winning; keeps
@@ -9767,7 +9783,7 @@ impl State {
         if self.listen.words_rest() && self.view == View::Lib && self.listen_tab == LISTEN_SEARCH {
             self.listen_find();
         }
-        if self.listen.sleep.is_some_and(|(at, _)| at <= std::time::Instant::now()) {
+        if self.listen.sleep.is_some_and(|(at, _)| at <= crate::clock::now()) {
             self.listen.sleep = None;
             if self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing) {
                 self.listen_toggle();
@@ -10204,7 +10220,7 @@ impl State {
             Target::ListenSong(i) | Target::ListenPick(i) => Some(i),
             _ => None,
         };
-        let now = std::time::Instant::now();
+        let now = crate::clock::now();
         match line {
             MenuLine::Lists => {
                 self.listen.menu = Some(crate::listen::SongMenu { lists: true, ..m });
@@ -10299,7 +10315,7 @@ impl State {
     /// The timer that stops the music: each press a longer one, then none.
     fn listen_sleep(&mut self) {
         let n = self.listen.sleep.map_or(0, |(_, n)| n + 1);
-        let now = std::time::Instant::now();
+        let now = crate::clock::now();
         self.listen.sleep = crate::listen::SLEEP.get(n).map(|&m| (now + std::time::Duration::from_secs(m * 60), n));
         let said = match self.listen.sleep {
             Some((_, n)) => format!("The music stops in {} minutes", crate::listen::SLEEP[n]),
@@ -11968,10 +11984,10 @@ pub(crate) mod tests {
         let per_px = s.wave_per_px(0);
         s.pointer_down(1, 400.0, 350.0);
         for x in [390.0, 370.0, 340.0, 300.0] {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::clock::pass(std::time::Duration::from_millis(20));
             s.pointer_move(1, x, 350.0);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        crate::clock::pass(std::time::Duration::from_millis(100));
         s.tick();
         s.pointer_up(1, 350.0);
         let want = 44_100.0 * 20.0 + 100.0 * per_px;
@@ -11984,7 +12000,7 @@ pub(crate) mod tests {
         let mut s = waving(false);
         s.pointer_down(1, 400.0, 350.0);
         for x in [380.0, 340.0, 280.0] {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            crate::clock::pass(std::time::Duration::from_millis(10));
             s.pointer_move(1, x, 350.0);
         }
         s.pointer_up(1, 350.0);
@@ -12040,11 +12056,11 @@ pub(crate) mod tests {
         s.pointer_down(1, 400.0, 350.0);
         s.pointer_down(2, 400.0, 550.0);
         for k in 1..=5 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::clock::pass(std::time::Duration::from_millis(20));
             s.pointer_move(1, 400.0 - 20.0 * k as f32, 350.0);
             s.pointer_move(2, 400.0 + 10.0 * k as f32, 550.0);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        crate::clock::pass(std::time::Duration::from_millis(100));
         s.pointer_up(1, 350.0);
         s.pointer_up(2, 550.0);
         assert!((s.telemetry.decks[0].position - (44_100.0 * 20.0 + 100.0 * per_px[0])).abs() < 1e-6);
@@ -13488,7 +13504,7 @@ pub(crate) mod tests {
         let (mut s, mut p) = queue_open();
         let (x, y) = middle(&s, Target::ListenQueued(0));
         s.pointer_down(1, x, y);
-        std::thread::sleep(std::time::Duration::from_millis(LONG_PRESS_MS as u64 + 30));
+        crate::clock::pass(std::time::Duration::from_millis(LONG_PRESS_MS as u64));
         paint(&mut s, &mut p);
         assert!(s.listen.held.is_some(), "picked up");
         for k in 1..=20 {

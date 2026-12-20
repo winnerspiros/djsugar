@@ -800,11 +800,11 @@ impl Prepare {
             Mx::FromSet => {
                 let Some(st) = self.sets.sets.get(self.open).cloned() else {
                     s.toast =
-                        Some(("Make a set in SETS first: a ready mix is built from a set".into(), Instant::now()));
+                        Some(("Make a set in SETS first: a ready mix is built from a set".into(), crate::clock::now()));
                     return;
                 };
                 if st.songs.is_empty() {
-                    s.toast = Some((format!("The set {} has no songs yet", st.name), Instant::now()));
+                    s.toast = Some((format!("The set {} has no songs yet", st.name), crate::clock::now()));
                     return;
                 }
                 let o = SetOptions { length: x.length, adventurous: x.adventure, seed: x.seed };
@@ -835,7 +835,7 @@ impl Prepare {
                 if x.proposals.is_empty() {
                     s.toast = Some((
                         "These songs give no mashup: no clean voice or no bars to lay it on".into(),
-                        Instant::now(),
+                        crate::clock::now(),
                     ));
                 }
             }
@@ -861,7 +861,9 @@ impl Prepare {
                 };
                 match made {
                     Some((mix, why)) => x.add_made(mix, why, t0),
-                    None => s.toast = Some(("The song's map gives nothing to build that from".into(), Instant::now())),
+                    None => {
+                        s.toast = Some(("The song's map gives nothing to build that from".into(), crate::clock::now()))
+                    }
                 }
             }
             Mx::Undo => {
@@ -920,7 +922,7 @@ impl Prepare {
             Mx::Relink => {
                 let n = x.mixes.relink(&self.pool);
                 x.edited();
-                s.toast = Some((format!("{n} clips found their moved songs"), Instant::now()));
+                s.toast = Some((format!("{n} clips found their moved songs"), crate::clock::now()));
             }
             Mx::NewSeed => {
                 x.seed = x.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 1;
@@ -1168,7 +1170,7 @@ impl Prepare {
                                 std::cmp::Ordering::Greater => Some(o - 1),
                             });
                             x.edited();
-                            s.toast = Some((format!("Deleted {name}: UNDO brings it back"), Instant::now()));
+                            s.toast = Some((format!("Deleted {name}: UNDO brings it back"), crate::clock::now()));
                         }
                     }
                 }
@@ -1429,7 +1431,7 @@ impl Prepare {
                 )),
                 (Err(e), _) => {
                     crate::log::note(&format!("Prepare mix sample file could not be chosen: {e}"));
-                    s.toast = Some((format!("The sound file could not be opened: {e}"), Instant::now()));
+                    s.toast = Some((format!("The sound file could not be opened: {e}"), crate::clock::now()));
                 }
             }
         }
@@ -1451,13 +1453,13 @@ impl Prepare {
                         None => {
                             s.toast = Some((
                                 "Both decks are playing: the preview waits for a free deck".into(),
-                                Instant::now(),
+                                crate::clock::now(),
                             ));
                         }
                     }
                 }
                 Ok(_) => {}
-                Err(e) => s.toast = Some((e, Instant::now())),
+                Err(e) => s.toast = Some((e, crate::clock::now())),
             }
         }
         if let Some((t0, from, _)) = x.heard {
@@ -1519,7 +1521,7 @@ impl Prepare {
                         Ok(false) => "No copy made: the chooser was closed".into(),
                         Err(e) => e,
                     },
-                    Instant::now(),
+                    crate::clock::now(),
                 ));
             }
         }
