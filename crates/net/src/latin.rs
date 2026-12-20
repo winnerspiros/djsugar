@@ -4,18 +4,41 @@
 /// `s` with its Greek, Cyrillic, Georgian, Armenian, Hebrew, Arabic, Thai, Hangul, kana and Chinese characters
 /// spelled in Latin and accents dropped: hanzi as toneless pinyin, a word each, and among kana as kanji read in names.
 pub fn latin(s: &str) -> String {
-    spell(s, true)
+    spell(s, true, None)
+}
+
+/// The ways `s` may be spelled in Latin: [`latin`], and for hanzi without kana also as a Japanese name reads them,
+/// since nothing tells a kanji-only Japanese name from a Chinese one.
+pub fn readings(s: &str) -> Vec<String> {
+    let mut out = vec![latin(s)];
+    if s.chars().any(is_han) && !s.chars().any(|c| kana(c).is_some()) {
+        let japanese = spell(s, true, Some(true));
+        if japanese != out[0] {
+            out.push(japanese);
+        }
+    }
+    out
+}
+
+/// Whether two names are one in Latin letters: in any of their [`readings`], one's bare letters equal or hold
+/// the other's, so a catalogue's romanized name meets the native one.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let bared = |s: &str| readings(s).iter().map(|r| bare(r)).filter(|r| !r.is_empty()).collect::<Vec<_>>();
+    let (a, b) = (bared(a), bared(b));
+    a.iter().any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str())))
 }
 
 /// As [`latin`], but Greek left as it is, for callers with their own Greek spelling.
 pub fn other_scripts(s: &str) -> String {
-    spell(s, false)
+    spell(s, false, None)
 }
 
-fn spell(s: &str, greek: bool) -> String {
+/// Spells `s`; `japanese` forces how hanzi are read, else kana among them say Japanese.
+fn spell(s: &str, greek: bool, japanese: Option<bool>) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
-    let mut pending = Pending { japanese: s.chars().any(|c| kana(c).is_some()), ..Pending::default() };
+    let mut pending =
+        Pending { japanese: japanese.unwrap_or_else(|| s.chars().any(|c| kana(c).is_some())), ..Pending::default() };
     while let Some(c) = chars.next() {
         let upper = c.is_uppercase();
         let lower = c.to_lowercase().next().unwrap_or(c);
@@ -135,7 +158,7 @@ fn kanji(c: char, first: bool) -> Option<String> {
             *lead = char::from_u32(n + 1).unwrap_or(*lead);
         }
     }
-    Some(spell(&reading.into_iter().collect::<String>(), false))
+    Some(spell(&reading.into_iter().collect::<String>(), false, None))
 }
 
 /// Spells a hanzi into `out` apart from the letters around it: in Chinese a word each, among kana each run
@@ -422,5 +445,14 @@ mod tests {
         assert_eq!(latin("山田さん"), "yamada san");
         // Without kana nothing tells Japanese from Chinese, so a Japanese name is read in pinyin.
         assert_eq!(latin("米津玄師"), "mi jin xuan shi");
+    }
+
+    #[test]
+    fn a_kanji_only_name_matches_its_romaji_and_its_pinyin() {
+        assert_eq!(super::readings("宇多田"), ["yu duo tian", "utada"]);
+        assert!(super::same_name("宇多田", "Utada") && super::same_name("Utada", "宇多田"));
+        assert!(super::same_name("周杰倫", "Zhou Jielun") && super::same_name("Земфира", "Zemfira Live"));
+        assert!(!super::same_name("宇多田", "Yonezu") && !super::same_name("Земфира", "Zivert"));
+        assert_eq!(super::readings("Utada"), ["Utada"]);
     }
 }

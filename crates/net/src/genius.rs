@@ -33,9 +33,11 @@ fn pick(found: &Value, artist: &str, title: &str) -> Option<u64> {
     let ours = |h: &&Value| {
         let song = &h["result"];
         let by = plain(song["artist_names"].as_str().unwrap_or_default());
-        plain(song["title"].as_str().unwrap_or_default()) == title
+        let named = song["title"].as_str().unwrap_or_default();
+        (plain(named) == title || crate::latin::same_name(named, &title))
             && song["instrumental"].as_bool() != Some(true)
-            && artist.split(' ').filter(|w| w.chars().count() > 1).any(|w| by.split(' ').any(|k| k == w))
+            && (artist.split(' ').filter(|w| w.chars().count() > 1).any(|w| by.split(' ').any(|k| k == w))
+                || crate::latin::same_name(&by, &artist))
     };
     found["response"]["hits"].as_array()?.iter().find(ours)?["result"]["id"].as_u64()
 }
@@ -78,6 +80,9 @@ mod tests {
         ]}});
         assert_eq!(pick(&found, "Daft Punk", "one more time"), Some(4));
         assert_eq!(pick(&found, "Daft Punk", "Aerodynamic"), None);
+        let romanized = serde_json::json!({"response": {"hits": [hit(5, "Utada", "Utada", false)]}});
+        assert_eq!(pick(&romanized, "宇多田", "宇多田"), Some(5));
+        assert_eq!(pick(&romanized, "宇多田", "Aerodynamic"), None);
         assert_eq!(words("[Intro]\n One\n Two\n \n [Verse 1]\n Three").unwrap(), "One\nTwo\n\nThree");
         assert_eq!(words("[Instrumental]"), None);
     }
