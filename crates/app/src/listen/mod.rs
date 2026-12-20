@@ -1754,6 +1754,16 @@ mod tests {
         }
     }
 
+    /// A song of the library playing on the first deck: the bar of what plays and its moving marks are shown.
+    fn playing(s: &mut State) {
+        if s.entries.is_empty() {
+            songs(s, 1);
+        }
+        s.decks[0].loaded = Some(crate::state::tests::song_of(s, 0, 4));
+        s.decks[0].load_number = 1;
+        s.telemetry.decks[0].playing = true;
+    }
+
     fn songs(s: &mut State, count: usize) {
         let first = s.entries.len();
         for n in 0..count {
@@ -1856,7 +1866,9 @@ mod tests {
             let mut s = player();
             let album = album.then(|| sugar_net::catalog::Album { title: "An album".into(), ..Default::default() });
             let service = service.then_some(crate::hub::Service::ALL[0]);
-            s.listen.online.pages.push(online::Page { service, album, top: hits(80), ..online::Page::default() });
+            // An account's list still coming shows that more is on its way under its rows.
+            let loading = service.is_some();
+            s.listen.online.pages.push(online::Page { service, album, top: hits(80), loading, ..Default::default() });
             s
         };
         let mut search = player();
@@ -1896,8 +1908,14 @@ mod tests {
         for (w, h) in [(1080.0f32, 2316.0f32)] {
             for scale in [2.6f32, 2.36] {
                 let third = 1.0 / 3.0 / scale;
-                for (name, mut s, n) in other_lists() {
+                for (on, (name, mut s, n)) in
+                    [false, true].into_iter().flat_map(|on| other_lists().into_iter().map(move |l| (on, l)))
+                {
                     let lists = name == "the Lists tab";
+                    if on {
+                        playing(&mut s);
+                    }
+                    let name = &format!("{name}{}", if on { " with a song playing" } else { "" });
                     // The page's own arrival settled first: its heading rises with it, not with the rows.
                     let mut p =
                         sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
@@ -1908,6 +1926,20 @@ mod tests {
                     }
                     // What eases on its own goes on by set steps, so no frame of the proof waits on the clock.
                     s.listen.springs.step = Some(1.0 / 120.0);
+                    // Near its foot, where the last rows and what says more is coming pass the bars at the bottom.
+                    let foot = s.listen.scroll[n].max;
+                    if !lists && foot > 200.0 {
+                        // The rows there slide in as they are first seen: let them settle before the proof.
+                        s.listen.scroll[n].at = foot - 40.0;
+                        for _ in 0..60 {
+                            p.begin(scale);
+                            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                        }
+                        moves_as_one(&format!("{name} at its foot"), &mut s, scale, w, h, &mut |s, k| {
+                            s.listen.scroll[n].at = foot - 40.0 + k as f32 * third;
+                            k < 30
+                        });
+                    }
                     let rows = moves_as_one(name, &mut s, scale, w, h, &mut |s, k| {
                         s.listen.scroll[n].max = s.listen.scroll[n].max.max(9000.0);
                         s.listen.scroll[n].at = if lists { k as f32 * third } else { 200.0 + k as f32 * third };
@@ -2039,6 +2071,50 @@ mod tests {
                     let t = Target::ListenSong(s.shown[2]);
                     swipes_as_one(name, &mut s, t, scale);
                 }
+            }
+        }
+    }
+
+    /// Pictures of what the scroll proof covers: a list still loading at its foot with a song playing, and a
+    /// library row swiped halfway, upright on the phone and on a desktop.
+    #[test]
+    #[ignore]
+    fn pictures_of_the_scroll_proof_cases() {
+        let dir = std::path::Path::new("/tmp/proof");
+        std::fs::create_dir_all(dir).unwrap();
+        for (shape, (w, h, scale)) in [("phone", (1080.0f32, 2316.0f32, 2.6f32)), ("desktop", (1920.0, 1080.0, 1.0))] {
+            let (_, mut foot, n) = other_lists().swap_remove(1);
+            playing(&mut foot);
+            let mut swiped = player();
+            songs(&mut swiped, 200);
+            swiped.listen_tab = LISTEN_LIBRARY;
+            let t = Target::ListenSong(swiped.shown[3]);
+            for (name, mut s) in [("foot", foot), ("swiped", swiped)] {
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                s.listen.springs.step = Some(1.0 / 30.0);
+                for k in 0..90 {
+                    if name == "foot" && k == 10 {
+                        s.listen.scroll[n].at = s.listen.scroll[n].max - 40.0;
+                    }
+                    if name == "swiped" {
+                        s.listen.row_swipe = Some(RowSwipe { what: t, dx: 44.3, across: Some(true) });
+                    }
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{name}-{shape}.ppm")), out).unwrap();
+                });
             }
         }
     }

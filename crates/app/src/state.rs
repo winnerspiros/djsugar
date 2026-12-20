@@ -11000,7 +11000,7 @@ impl Pace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn frames_keep_an_even_spacing_while_changes_come_between() {
         use std::time::Duration;
@@ -11422,7 +11422,7 @@ mod tests {
     }
 
     /// The library's track `i` as a deck has it loaded, `secs` long.
-    fn song_of(s: &super::State, i: usize, secs: usize) -> super::Loaded {
+    pub(crate) fn song_of(s: &super::State, i: usize, secs: usize) -> super::Loaded {
         use super::*;
         let frames: Box<[[f32; 2]]> = (0..secs * 44_100).map(|n| [((n % 100) as f32 / 100.0 - 0.5) * 0.5; 2]).collect();
         let t = Track::new(44_100, frames);
