@@ -791,13 +791,26 @@ pub fn find_named(
     let refused = std::fs::read_to_string(path.with_extension(REFUSED)).ok();
     let found = fetch(video(path), artist, title, seconds, refused.as_deref());
     if let Some(text) = &found.text
-        && (kept.is_none() || text.contains('['))
+        && better(text, kept.as_deref())
     {
         let mark = if found.unsure { format!("{UNSURE}\n") } else { String::new() };
         let _ = std::fs::write(&lrc, format!("{mark}{text}"));
         return (Lyrics::parse(text), found.song);
     }
+    // Untimed words kept from before that read as no song (a video's credits) are not shown, nor kept.
+    let kept = kept.filter(|t| t.contains('[') || sugar_net::said::likeness(t) >= sugar_net::said::LIKE_A_SONG);
+    if kept.is_none() {
+        let _ = std::fs::remove_file(&lrc);
+    }
     (kept.map(|t| Lyrics::parse(&t)).unwrap_or_default(), found.song)
+}
+
+/// Whether lyrics just found take over from those kept: timed ones always, untimed ones when nothing is kept or
+/// what is kept is untimed and reads less like a song.
+fn better(found: &str, kept: Option<&str>) -> bool {
+    let Some(kept) = kept else { return true };
+    found.contains('[')
+        || !kept.contains('[') && sugar_net::said::likeness(found) > sugar_net::said::likeness(kept)
 }
 
 /// Timed lines for one song inside a mix, by its name alone: nothing is kept on disk, as the file is the mix.
@@ -988,6 +1001,16 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn untimed_words_that_read_more_like_a_song_take_over_credits_kept_before() {
+        let crew = "Production Company - Filmorium Pictures\nDirector - Zio Kol\n1 A.D. - Luka Kobidze\n\
+                    Line Producer - Vazha Chikhradze\nFocus Puller - Giorgi Pataridze";
+        let song = "nana nana my love\nwhere did you go\n".repeat(4);
+        assert!(super::better(&song, Some(crew)), "the song's words replace the credits");
+        assert!(!super::better(crew, Some(&song)), "credits never replace a song");
+        assert!(!super::better(&song, Some("[00:01.00]timed")), "timed words kept stay");
+    }
+
     use super::*;
 
     #[test]
