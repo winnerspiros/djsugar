@@ -256,7 +256,13 @@ pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
     if beat(&theirs) && !beat(&words(&track.title)) {
         return Err("a type beat, not the song".into());
     }
-    if ours.is_empty() || !ours.iter().all(|w| theirs.contains(w)) {
+    // A kanji-only name in a find's romaji is read as Japanese too, which the pinyin of `words` misses.
+    let romanized = |a: &str, b: &str| {
+        let kanji = |s: &str| sugar_net::latin::readings(s).len() > 1;
+        (kanji(a) || kanji(b)) && sugar_net::latin::same_name(a, b)
+    };
+    let same_title = !ours.is_empty() && ours.iter().all(|w| theirs.contains(w));
+    if !same_title && !romanized(core(&track.title), &h.title) {
         return Err(format!("another title, \"{}\"", h.title));
     }
     // With neither an artist nor a length to check, any song of that title would pass as this one.
@@ -266,7 +272,10 @@ pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
     let mut sure = 50;
     if let Some(main) = artists(&track.artist).into_iter().next() {
         let channel = joined(&h.artist);
-        if channel.contains(&main) || (channel.len() >= 4 && main.contains(&channel)) {
+        if channel.contains(&main)
+            || (channel.len() >= 4 && main.contains(&channel))
+            || romanized(&track.artist, &h.artist)
+        {
             sure += 20;
         } else if !joined(&h.title).contains(&main) {
             return Err(format!("by another artist, \"{}\"", h.artist));
@@ -477,6 +486,18 @@ mod tests {
         assert!(!another_take("Alive and Delivered", "Alive and Delivered"));
         let feat = hit("", "Kako Duo (feat. Light)", "Ivan Greko, Light", 126);
         assert_eq!(best(&[], &[hit("f", "Light - Kako Duo", "Light", 127)], &feat).as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn a_kanji_only_name_is_judged_by_its_japanese_reading_too() {
+        let hit = |title: &str, artist: &str| Hit {
+            title: title.into(),
+            artist: artist.into(),
+            seconds: 200,
+            ..Hit::default()
+        };
+        assert!(judge(&hit("Utada", "Utada"), &hit("宇多田", "宇多田")).is_ok());
+        assert!(judge(&hit("Yonezu", "Utada"), &hit("宇多田", "宇多田")).is_err());
     }
 
     #[test]

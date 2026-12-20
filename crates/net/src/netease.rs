@@ -66,6 +66,9 @@ pub(crate) fn named(found: &str, title: &str) -> bool {
     if f.is_empty() || t.is_empty() {
         return false;
     }
+    if crate::latin::non_latin(found) != crate::latin::non_latin(title) && crate::latin::same_name(found, title) {
+        return true;
+    }
     let holds = |a: &[String], b: &[String]| b.iter().all(|w| a.iter().any(|v| near(v, w)));
     // A found name inside the title must still be most of it ("Love" is not "Love Me Again").
     holds(&f, &t) || (holds(&t, &f) && f.len() >= t.len().min(2))
@@ -179,6 +182,8 @@ mod tests {
         assert!(!named("Σ' αγαπώ", "Βενζίνη στα σεντόνια"));
         assert!(!named("Love", "Love Me Again"));
         assert!(named("Venzini Sta Sentonia", "Βενζίνη στα σεντόνια"));
+        // A kanji-only title found under its Japanese reading, and a Chinese one under its pinyin.
+        assert!(named("Utada", "宇多田") && named("宇多田", "Utada") && named("Guang Nian Zhi Wai", "光年之外"));
         assert!(named("Pagkosmia Mera Psefti", "Παγκόσμια μέρα ψεύτη"));
         assert!(!named("Pagkosmia Mera Psefti", "Βενζίνη στα σεντόνια"));
         assert!(!named("Logariasmos", "Βενζίνη στα σεντόνια"));

@@ -391,10 +391,11 @@ impl Clients {
         let (tx, rx) = channel();
         let asked: Vec<Service> = OWN.into_iter().filter(|&sv| sv != tried).collect();
         for &sv in &asked {
-            let (me, tx, words) = (self.clone(), tx.clone(), words.to_owned());
+            let (me, tx, words, want) = (self.clone(), tx.clone(), words.to_owned(), hit.clone());
             std::thread::spawn(move || {
                 let at = std::time::Instant::now();
                 let found = me.search(sv, &words, None, false).map(|p| p.hits);
+                let found = again_in_latin(found, &words, &want, |w| me.search(sv, w, None, false).map(|p| p.hits));
                 let _ = tx.send((sv, found, at.elapsed().as_millis()));
             });
         }
@@ -2024,6 +2025,34 @@ pub fn expected(path: &std::path::Path) -> Option<(f64, std::time::Instant)> {
 
 /// A cover this many pixels on a side is sharp across a phone; smaller, others are looked for.
 const GOOD: u32 = 600;
+/// A source's finds, and when none is right and the name is in another script, its finds asked again in Latin
+/// spelling too: a source may know the song only so.
+fn again_in_latin<E>(
+    found: std::result::Result<Vec<Hit>, E>,
+    words: &str,
+    want: &Hit,
+    ask: impl FnOnce(&str) -> std::result::Result<Vec<Hit>, E>,
+) -> std::result::Result<Vec<Hit>, E> {
+    let right = |hits: &[Hit]| hits.iter().any(|h| crate::pick::judge(h, want).is_ok());
+    match found {
+        Ok(hits) if !sugar_net::latin::non_latin(words) || right(&hits) => Ok(hits),
+        Err(e) if !sugar_net::latin::non_latin(words) => Err(e),
+        first => {
+            let latin = sugar_net::latin::latin(words);
+            crate::log::note(&format!("other sources: asked again as \"{latin}\""));
+            match (first, ask(&latin)) {
+                (Ok(mut hits), Ok(more)) => {
+                    let new: Vec<Hit> = more.into_iter().filter(|m| !hits.iter().any(|h| h.id == m.id)).collect();
+                    hits.extend(new);
+                    Ok(hits)
+                }
+                (Ok(hits), Err(_)) => Ok(hits),
+                (Err(_), again) => again,
+            }
+        }
+    }
+}
+
 /// How long the other sources are heard out for a track none of its own had, and once one has it, how long
 /// the slower ones are waited for.
 const ELSEWHERE_ALL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -2441,6 +2470,34 @@ fn every_page(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn another_source_is_asked_again_in_latin_when_the_native_name_finds_nothing_right() {
+        let hit = |id: &str, title: &str, artist: &str| Hit {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            seconds: 220,
+            ..Hit::default()
+        };
+        let want = hit("t", "Искала", "Земфира");
+        let wrong = hit("x", "Другая", "Кто-то");
+        let mut asked = None;
+        let got = super::again_in_latin(Ok::<_, ()>(vec![wrong.clone()]), "Земфира Искала", &want, |w| {
+            asked = Some(w.to_owned());
+            Ok(vec![hit("v", "Iskala", "Zemfira"), wrong.clone()])
+        });
+        assert_eq!(asked.as_deref(), Some("Zemfira Iskala"));
+        let got = got.unwrap();
+        assert_eq!(got.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["x", "v"]);
+        assert!(crate::pick::judge(&got[1], &want).is_ok(), "judged in Latin on both sides");
+        let latin = super::again_in_latin(Ok::<_, ()>(vec![]), "Zemfira Iskala", &want, |_| panic!("asked again"));
+        assert!(latin.unwrap().is_empty(), "a Latin name is not asked twice");
+        let right = vec![hit("r", "Искала", "Земфира")];
+        let kept =
+            super::again_in_latin(Ok::<_, ()>(right), "Земфира Искала", &want, |_| panic!("asked again"));
+        assert_eq!(kept.unwrap().len(), 1, "a right native find is not asked again");
+    }
+
     fn rows(page: usize, n: usize) -> Vec<Hit> {
         (0..n).map(|i| Hit { id: format!("{page}-{i}"), ..Hit::default() }).collect()
     }

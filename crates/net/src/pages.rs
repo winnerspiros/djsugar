@@ -148,7 +148,8 @@ fn tone_songs<'a>(html: &'a str, title: &str) -> Vec<&'a str> {
 /// The words of a Tone song page, if it is `artist`'s: each line in a span of its own, its section in its id.
 fn tone_words(html: &str, artist: &str) -> Option<String> {
     let by = html.split_once("\"byArtist\":")?.1.split_once(']')?.0;
-    if !by.split("\"name\":\"").skip(1).any(|n| dashed(n.split('"').next().unwrap_or("")) == dashed(artist)) {
+    let ours = |n: &str| dashed(n) == dashed(artist) || crate::latin::same_name(n, artist);
+    if !by.split("\"name\":\"").skip(1).any(|n| ours(n.split('"').next().unwrap_or(""))) {
         return None;
     }
     let mut part = String::new();
@@ -261,11 +262,13 @@ fn rows(html: &str) -> Vec<(&str, String, String)> {
 
 /// The found song that is this one: of the same name, and by the artist when more than one is.
 fn pick<'a>(rows: &[(&'a str, String, String)], artist: &str, title: &str) -> Option<&'a str> {
-    let same: Vec<_> = rows.iter().filter(|r| plain(&r.1) == plain(title)).collect();
+    let same: Vec<_> =
+        rows.iter().filter(|r| plain(&r.1) == plain(title) || crate::latin::same_name(&r.1, title)).collect();
     let artist = plain(artist);
     let theirs = |r: &&&(&str, String, String)| {
         let known = format!("{} {}", plain(&r.2), r.0.to_lowercase().replace('-', " "));
         artist.split(' ').filter(|w| w.chars().count() > 2).any(|w| known.split(' ').any(|k| k == w))
+            || crate::latin::same_name(&r.2, &artist)
     };
     match same.iter().find(theirs) {
         Some(r) => Some(r.0),
@@ -665,6 +668,7 @@ mod tests {
             <div data-line-id=\"s2-l2\"><span data-slot=\"lyrics-line-text\" class=\"b\">Ποτέ δεν ήσουν</span></div>";
         assert_eq!(tone_words(song, "Snik").unwrap(), "Σου 'πα θα ανεβούμε μαζί\nΘα πέσεις μόνος\n\nΠοτέ δεν ήσουν");
         assert_eq!(tone_words(song, "Light"), None, "another artist's song of the name is not taken");
+        assert!(tone_words(song, "Σνικ").is_some(), "the artist asked in Greek letters is the page's Latin one");
     }
 
     #[test]
