@@ -198,7 +198,7 @@ pub fn likeness(words: &str) -> i32 {
 }
 
 /// A song's words read under a video score at least this: as many as the fewest verses, crew lists falling short.
-const LIKE_A_SONG: i32 = VERSES as i32;
+pub const LIKE_A_SONG: i32 = VERSES as i32;
 
 /// The words written under `video`: of its description and its most liked comments, timed words first, else the
 /// text that reads most like a song. A description with a chorus is taken without reading the comments.
