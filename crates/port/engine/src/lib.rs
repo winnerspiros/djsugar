@@ -15,6 +15,7 @@ pub mod capture;
 pub mod clock_in;
 mod controls;
 pub mod cover;
+pub mod ctc;
 pub mod deck_eq;
 pub mod decode;
 mod drift;

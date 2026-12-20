@@ -265,7 +265,7 @@ fn unaccented(c: char) -> char {
         'ό' | 'ὸ' | 'ὀ' | 'ὁ' => 'ο',
         'ύ' | 'ϋ' | 'ΰ' | 'ῦ' | 'ὺ' | 'ὐ' | 'ὑ' => 'υ',
         'ώ' | 'ῶ' | 'ὼ' | 'ὠ' | 'ὡ' => 'ω',
-        c => c,
+        c => crate::roman::greek_base(c),
     }
 }
 
@@ -414,5 +414,11 @@ mod romanize_tests {
         assert_eq!(romanize("ντουλάπα"), "dulapa");
         assert_eq!(romanize("αυγή"), "avyi");
         assert_eq!(romanize("Hello"), "Hello");
+    }
+
+    #[test]
+    fn reads_polytonic_greek_as_modern() {
+        assert_eq!(romanize("ὥρα"), "ora");
+        assert_eq!(romanize("ᾄδω"), "ado");
     }
 }
