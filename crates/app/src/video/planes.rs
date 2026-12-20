@@ -145,17 +145,40 @@ impl Layout {
             f.chroma.extend_from_slice(&raw[self.u.at..end(self.v, cw, ch)]);
         } else {
             f.chroma_stride = (cw * 2 * b) as u32;
-            f.chroma.reserve(cw * 2 * b * ch);
-            for y in 0..ch {
-                for x in 0..cw {
-                    let (u, v) =
-                        (self.u.at + y * self.u.row + x * self.u.step, self.v.at + y * self.v.row + x * self.v.step);
-                    f.chroma.extend_from_slice(&raw[u..u + b]);
-                    f.chroma.extend_from_slice(&raw[v..v + b]);
+            self.join_colours(raw, &mut f.chroma, (cw, ch));
+        }
+        Ok(())
+    }
+
+    /// The two colour planes side by side, sample by sample, in rows with no gap: a row at a time where each
+    /// plane's samples lie next to each other (separate planes, as most phones give), else sample by sample.
+    fn join_colours(&self, raw: &[u8], out: &mut Vec<u8>, (cw, ch): (usize, usize)) {
+        let b = self.sample.max(1);
+        out.resize(cw * 2 * b * ch, 0);
+        let packed = self.u.step == b && self.v.step == b;
+        for (y, dst) in out.chunks_exact_mut(cw * 2 * b).enumerate() {
+            let (u, v) = (self.u.at + y * self.u.row, self.v.at + y * self.v.row);
+            match (packed, b) {
+                (true, 1) => interleave::<1>(dst, &raw[u..u + cw], &raw[v..v + cw]),
+                (true, 2) => interleave::<2>(dst, &raw[u..u + cw * 2], &raw[v..v + cw * 2]),
+                _ => {
+                    for (x, pair) in dst.chunks_exact_mut(2 * b).enumerate() {
+                        let (u, v) = (u + x * self.u.step, v + x * self.v.step);
+                        pair[..b].copy_from_slice(&raw[u..u + b]);
+                        pair[b..].copy_from_slice(&raw[v..v + b]);
+                    }
                 }
             }
         }
-        Ok(())
+    }
+}
+
+/// `u` and `v`, samples of `B` bytes, taken in turn into `dst`.
+fn interleave<const B: usize>(dst: &mut [u8], u: &[u8], v: &[u8]) {
+    let (u, v) = (u.as_chunks::<B>().0, v.as_chunks::<B>().0);
+    for ((pair, u), v) in dst.chunks_exact_mut(2 * B).zip(u).zip(v) {
+        pair[..B].copy_from_slice(u);
+        pair[B..].copy_from_slice(v);
     }
 }
 
@@ -238,6 +261,52 @@ mod tests {
         let joined = Layout::guessed(322, 182, 336, 192, true);
         joined.fill(&bytes(&joined, 336 * 192 + 336 * 96), &mut f).expect("a frame");
         sound(&joined, &f);
+    }
+
+    /// Every sample read one at a time where the layout puts it: what `fill` must give, however it copies.
+    fn one_by_one(l: &Layout, raw: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let (w, h, b) = (l.width as usize, l.height as usize, l.sample.max(1));
+        let at = |p: Plane, x: usize, y: usize| &raw[p.at + y * p.row + x * p.step..][..b];
+        let luma = (0..h).flat_map(|y| (0..w).flat_map(move |x| at(l.luma, x, y).to_vec())).collect();
+        let chroma = (0..h.div_ceil(2))
+            .flat_map(|y| (0..w.div_ceil(2)).flat_map(move |x| [at(l.u, x, y), at(l.v, x, y)].concat()))
+            .collect();
+        (luma, chroma)
+    }
+
+    #[test]
+    fn rows_copied_whole_hold_the_same_samples_as_read_one_by_one() {
+        for (w, h) in [(64, 48), (33, 17), (1, 1)] {
+            for sample in [1, 2] {
+                for (stride, joined) in [(w * sample, false), (w * sample + 24, false), (w * sample + 8, true)] {
+                    let l = Layout::guessed_in(w as u32, h as u32, stride, h, joined, sample);
+                    let len = stride * h + stride * h.div_ceil(2) * 2 + 64;
+                    let raw: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
+                    let cuts =
+                        [l, l.cut(1, 1, (w as u32).saturating_sub(2).max(1), (h as u32).saturating_sub(2).max(1))];
+                    for l in cuts {
+                        let mut f = VideoFrame::default();
+                        l.fill(&raw, &mut f).expect("a frame");
+                        let (luma, chroma) = one_by_one(&l, &raw);
+                        let rows = |bytes: &[u8], stride: u32, row: usize, n: usize| {
+                            bytes.chunks(stride as usize).take(n).flat_map(|r| r[..row].to_vec()).collect::<Vec<u8>>()
+                        };
+                        let (lw, lh) = (l.width as usize, l.height as usize);
+                        assert_eq!(
+                            rows(&f.luma, f.luma_stride, lw * sample, lh),
+                            luma,
+                            "{w}x{h} {sample} {stride} {joined}"
+                        );
+                        let (cw, ch) = (lw.div_ceil(2), lh.div_ceil(2));
+                        assert_eq!(
+                            rows(&f.chroma, f.chroma_stride, cw * 2 * sample, ch),
+                            chroma,
+                            "{w}x{h} {sample} {stride} {joined}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
