@@ -121,7 +121,8 @@ pub fn hook() {
     djsugar_engine::notes_to(note);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        note(&format!("PANIC {info}"));
+        let frames = std::backtrace::Backtrace::force_capture();
+        note(&panic_words(std::thread::current().name(), info, &frames));
         before(info);
     }));
     #[cfg(target_os = "android")]
@@ -129,22 +130,27 @@ pub fn hook() {
 }
 
 /// A line in the log when native code (the NPU's or the sound's libraries) brings the app down, which the panic
-/// hook never sees. The system's own handler runs after, so the crash report is still made.
+/// hook never sees. The system's own handler runs after, so the crash report is still made. With it go the thread's
+/// name, who sent the signal, what was last written to stderr (where the runtime says why it aborts) and the frames.
 #[cfg(target_os = "android")]
 mod fatal {
     use std::sync::atomic::{AtomicI32, Ordering};
 
     /// The log file's descriptor, -1 while there is none.
     static FD: AtomicI32 = AtomicI32::new(-1);
+    /// The end of the pipe stderr goes to, -1 while there is none.
+    static ERR: AtomicI32 = AtomicI32::new(-1);
     const SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
     /// The handlers there were before, in the order of [`SIGNALS`], for the signal to go on to.
     static mut BEFORE: [std::mem::MaybeUninit<libc::sigaction>; 5] = [std::mem::MaybeUninit::zeroed(); 5];
+    /// The most frames written of the crashing thread.
+    const FRAMES: usize = 48;
 
     pub fn to(fd: i32) {
         FD.store(fd, Ordering::Relaxed);
     }
 
-    #[allow(unsafe_code, reason = "a signal handler is set with sigaction")]
+    #[allow(unsafe_code, reason = "a signal handler is set with sigaction, stderr is put into a pipe")]
     pub fn catch() {
         for (i, &sig) in SIGNALS.iter().enumerate() {
             // SAFETY: called once at start, before any of these signals can be handled; the struct is zeroed.
@@ -156,22 +162,202 @@ mod fatal {
                 libc::sigaction(sig, &on, (*std::ptr::addr_of_mut!(BEFORE))[i].as_mut_ptr());
             }
         }
+        // On a phone stderr goes nowhere, yet the runtime writes there why it aborts with no panic (memory that
+        // could not be had, a panic while panicking). A thread copies it to the log; the handler takes the rest.
+        let mut ends = [0; 2];
+        // SAFETY: pipe fills the two ints; dup2 onto 2 only swaps where stderr goes.
+        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 || unsafe { libc::dup2(ends[1], 2) } < 0 {
+            super::note("stderr is not kept in the log: no pipe for it");
+            return;
+        }
+        ERR.store(ends[0], Ordering::Relaxed);
+        let copied = std::thread::Builder::new().name("stderr-to-log".into()).spawn(move || {
+            let mut buf = [0u8; 1024];
+            loop {
+                // SAFETY: reads into the buffer, no more than its length.
+                let n = unsafe { libc::read(ends[0], buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..n as usize]);
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    super::note(&format!("stderr: {line}"));
+                }
+            }
+        });
+        if copied.is_err() {
+            super::note("stderr is not kept in the log: no thread to copy it");
+        }
     }
 
-    /// Writes the line with nothing but `write`, the one thing safe in a signal handler, then puts the old
-    /// handler back: a fault happens again on return and reaches it; an abort is raised again.
-    #[allow(unsafe_code, reason = "runs as a signal handler")]
-    extern "C" fn handle(sig: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
-        let fd = FD.load(Ordering::Relaxed);
-        let mut line = *b"CRASH in native code, signal 00\n";
-        let n = line.len();
-        line[n - 3] = b'0' + (sig / 10 % 10) as u8;
-        line[n - 2] = b'0' + (sig % 10) as u8;
-        // SAFETY: write, sigaction and raise are async-signal-safe; BEFORE was filled in by `catch`.
-        unsafe {
-            if fd >= 0 {
-                libc::write(fd, line.as_ptr().cast(), n);
+    /// Writes all of `bytes` to `fd`.
+    #[allow(unsafe_code, reason = "write in a signal handler")]
+    fn put(fd: i32, bytes: &[u8]) {
+        // SAFETY: write is async-signal-safe and reads no more than the slice.
+        unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+    }
+
+    /// Writes `n` in hexadecimal, with no allocation.
+    fn hex(fd: i32, n: usize) {
+        let mut buf = [0u8; 18];
+        let mut i = buf.len();
+        let mut v = n;
+        loop {
+            i -= 1;
+            buf[i] = b"0123456789abcdef"[v & 15];
+            v >>= 4;
+            if v == 0 {
+                break;
             }
+        }
+        i -= 2;
+        buf[i] = b'0';
+        buf[i + 1] = b'x';
+        put(fd, &buf[i..]);
+    }
+
+    /// Writes `n` in decimal, with no allocation.
+    fn dec(fd: i32, n: i64) {
+        let mut buf = [0u8; 21];
+        let mut i = buf.len();
+        let mut v = n.unsigned_abs();
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if n < 0 {
+            i -= 1;
+            buf[i] = b'-';
+        }
+        put(fd, &buf[i..]);
+    }
+
+    /// The frames' addresses, filled by the unwinder.
+    struct Frames {
+        at: [usize; FRAMES],
+        n: usize,
+    }
+
+    #[allow(unsafe_code, reason = "the unwinder's two calls, from the system's libunwind")]
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(
+            trace: extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> libc::c_int,
+            arg: *mut libc::c_void,
+        ) -> libc::c_int;
+        fn _Unwind_GetIP(context: *mut libc::c_void) -> usize;
+    }
+
+    #[allow(unsafe_code, reason = "called by the unwinder with its context and our Frames")]
+    extern "C" fn frame(context: *mut libc::c_void, arg: *mut libc::c_void) -> libc::c_int {
+        // SAFETY: arg is the Frames handed to _Unwind_Backtrace below, context the unwinder's own.
+        let frames = unsafe { &mut *arg.cast::<Frames>() };
+        if frames.n >= FRAMES {
+            return 5; // _URC_END_OF_STACK: stop there
+        }
+        frames.at[frames.n] = unsafe { _Unwind_GetIP(context) };
+        frames.n += 1;
+        0
+    }
+
+    /// Writes the crashing thread's frames, each as its library and the offset in it, as a tombstone gives them.
+    /// The unwinder and dladdr are not promised to be signal-safe, but the process ends right after.
+    #[allow(unsafe_code, reason = "walks the stack in a signal handler")]
+    fn frames(fd: i32) {
+        let mut frames = Frames { at: [0; FRAMES], n: 0 };
+        // SAFETY: frame only writes into `frames`, which outlives the call.
+        unsafe { _Unwind_Backtrace(frame, std::ptr::addr_of_mut!(frames).cast()) };
+        for (i, &pc) in frames.at[..frames.n].iter().enumerate() {
+            put(fd, b"  #");
+            dec(fd, i as i64);
+            put(fd, b" pc ");
+            // SAFETY: dladdr fills the struct, zeroed first; the names it gives live as long as the library.
+            let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+            if unsafe { libc::dladdr(pc as *const libc::c_void, &mut info) } != 0 && !info.dli_fname.is_null() {
+                hex(fd, pc.wrapping_sub(info.dli_fbase as usize));
+                put(fd, b" ");
+                put(fd, unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_bytes());
+                if !info.dli_sname.is_null() {
+                    put(fd, b" (");
+                    put(fd, unsafe { std::ffi::CStr::from_ptr(info.dli_sname) }.to_bytes());
+                    put(fd, b"+");
+                    hex(fd, pc.wrapping_sub(info.dli_saddr as usize));
+                    put(fd, b")");
+                }
+            } else {
+                hex(fd, pc);
+            }
+            put(fd, b"\n");
+        }
+    }
+
+    /// Writes what is still in the stderr pipe, which the copying thread had no time to take.
+    #[allow(unsafe_code, reason = "poll and read in a signal handler")]
+    fn rest_of_stderr(fd: i32) {
+        let err = ERR.load(Ordering::Relaxed);
+        if err < 0 {
+            return;
+        }
+        let mut buf = [0u8; 1024];
+        for _ in 0..8 {
+            let mut p = libc::pollfd { fd: err, events: libc::POLLIN, revents: 0 };
+            // SAFETY: poll with no wait on one fd, read no more than the buffer: both async-signal-safe.
+            let n = unsafe {
+                if libc::poll(&mut p, 1, 0) <= 0 {
+                    return;
+                }
+                libc::read(err, buf.as_mut_ptr().cast(), buf.len())
+            };
+            if n <= 0 {
+                return;
+            }
+            put(fd, b"CRASH stderr said: ");
+            put(fd, &buf[..n as usize]);
+            put(fd, b"\n");
+        }
+    }
+
+    /// Writes the lines with little but `write`, then puts the old handler back: a fault happens again on return
+    /// and reaches it; an abort is raised again.
+    #[allow(unsafe_code, reason = "runs as a signal handler")]
+    extern "C" fn handle(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        let fd = FD.load(Ordering::Relaxed);
+        if fd >= 0 {
+            put(fd, b"CRASH in native code, signal ");
+            dec(fd, i64::from(sig));
+            put(fd, b" on thread ");
+            let mut name = [0u8; 17];
+            // SAFETY: PR_GET_NAME writes at most 16 bytes and a nul; getpid and gettid are plain syscalls.
+            unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+            put(fd, &name[..name.iter().position(|&b| b == 0).unwrap_or(16)]);
+            put(fd, b" (");
+            dec(fd, unsafe { libc::syscall(libc::SYS_gettid) });
+            put(fd, b")");
+            if !info.is_null() {
+                // SAFETY: the kernel hands a filled siginfo with SA_SIGINFO.
+                let (code, pid) = unsafe { ((*info).si_code, (*info).si_pid()) };
+                put(fd, b", code ");
+                dec(fd, i64::from(code));
+                if sig == libc::SIGABRT {
+                    put(fd, if pid == unsafe { libc::getpid() } { b", raised by the app" } else { b", sent by pid " });
+                    if pid != unsafe { libc::getpid() } {
+                        dec(fd, i64::from(pid));
+                    }
+                } else {
+                    put(fd, b", at address ");
+                    hex(fd, unsafe { (*info).si_addr() } as usize);
+                }
+            }
+            put(fd, b"\n");
+            rest_of_stderr(fd);
+            put(fd, b"CRASH frames of that thread:\n");
+            frames(fd);
+        }
+        // SAFETY: sigaction and raise are async-signal-safe; BEFORE was filled in by `catch`.
+        unsafe {
             if let Some(i) = SIGNALS.iter().position(|&s| s == sig) {
                 libc::sigaction(sig, (*std::ptr::addr_of!(BEFORE))[i].as_ptr(), std::ptr::null_mut());
             }
@@ -180,6 +366,11 @@ mod fatal {
             }
         }
     }
+}
+
+/// The panic's line for the log: its message and place, the thread it was on, and its frames.
+fn panic_words(thread: Option<&str>, info: &dyn std::fmt::Display, frames: &dyn std::fmt::Display) -> String {
+    format!("PANIC on thread {}: {info}\n{frames}", thread.unwrap_or("with no name"))
 }
 
 /// The end of the log, from the start of a line.
@@ -268,4 +459,32 @@ pub fn power() -> String {
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_panic_in_a_callback_thread_is_told_with_its_message_place_and_thread() {
+        use std::sync::{Arc, Mutex};
+        let said = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&said);
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some("audio-callback") {
+                *kept.lock().unwrap() = super::panic_words(std::thread::current().name(), info, &"  frames");
+            }
+        }));
+        let ran = std::thread::Builder::new()
+            .name("audio-callback".into())
+            .spawn(|| panic!("the stream was let go"))
+            .unwrap()
+            .join();
+        std::panic::set_hook(before);
+        assert!(ran.is_err());
+        let said = said.lock().unwrap().clone();
+        assert!(said.starts_with("PANIC on thread audio-callback: "), "{said}");
+        assert!(said.contains("the stream was let go"), "{said}");
+        assert!(said.contains("log.rs:"), "the place is told: {said}");
+        assert!(said.ends_with("\n  frames"), "{said}");
+    }
 }
