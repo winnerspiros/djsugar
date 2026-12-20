@@ -30,6 +30,8 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 #[derive(Debug, Default)]
 pub struct Account {
     cookies: Mutex<String>,
+    /// Instagram asked the app's way of asking to prove itself: not asked that way again until signed in anew.
+    challenged: std::sync::atomic::AtomicBool,
     /// Where each track seen had its sound: the links run out, so they are asked again when they fail.
     sounds: Mutex<HashMap<String, String>>,
 }
@@ -48,6 +50,7 @@ impl Account {
     }
 
     pub fn restore(&self, cookies: &str) {
+        self.challenged.store(false, Ordering::Relaxed);
         *self.cookies.lock().unwrap_or_else(PoisonError::into_inner) = cookies.trim().to_owned();
     }
 
@@ -66,9 +69,19 @@ impl Account {
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
         match self.ask_as(AGENT, APP, path, form) {
-            Err(Error::Refused(first)) if self.signed_in() => {
+            Err(Error::Refused(first)) if self.signed_in() && !self.challenged.load(Ordering::Relaxed) => {
                 self.ask_as(OWN_AGENT, OWN_APP, path, form).map_err(|second| match second {
-                    Error::Refused(second) => Error::Refused(format!("{first}; as the app: {second}")),
+                    Error::Refused(second) => {
+                        // A checkpoint is passed only on Instagram's own page: asking again only adds to it.
+                        if second.contains("challenge_required") {
+                            self.challenged.store(true, Ordering::Relaxed);
+                            crate::note(
+                                "instagram: it asks the account to confirm itself, so it is asked only as the site \
+                                 until signed in again on its page",
+                            );
+                        }
+                        Error::Refused(format!("{first}; as the app: {second}"))
+                    }
                     other => other,
                 })
             }
@@ -184,6 +197,12 @@ impl Account {
     }
 
     pub fn search(&self, query: &str, _more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
+        self.found(query).map(|v| (self.read(&v), None))
+    }
+
+    /// Instagram's answer to a search of its music: the search the app makes now, and where that finds nothing or
+    /// is turned away, the one it made before. Both are needed: each is refused by some accounts the other answers.
+    fn found(&self, query: &str) -> Result<Value> {
         let (search, browse) = (session(), session());
         let form = [
             ("from_typeahead", "false"),
@@ -200,12 +219,17 @@ impl Account {
             browse,
             search
         );
-        let first = self.ask(&global, None).map(|v| self.read(&v));
+        let first = self.ask(&global, None);
+        let any = |v: &Value| {
+            let mut found = Vec::new();
+            tracks(v, &mut found);
+            !found.is_empty()
+        };
         match first {
-            Ok(hits) if !hits.is_empty() => Ok((hits, None)),
+            Ok(v) if any(&v) => Ok(v),
             first => match self.ask("music/search_v2/", Some(&form)) {
-                Ok(v) => Ok((self.read(&v), None)),
-                Err(e) => first.map(|h| (h, None)).map_err(|f| match (f, e) {
+                Ok(v) => Ok(v),
+                Err(e) => first.map_err(|f| match (f, e) {
                     (Error::Refused(f), Error::Refused(e)) => Error::Refused(format!("{f}; then {e}")),
                     (_, e) => e,
                 }),
@@ -217,14 +241,7 @@ impl Account {
     /// seconds, with its lyrics where the search carried them and else asked for by the track. None where no such
     /// track or no lyrics; refused without an account.
     pub fn timed_words(&self, artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
-        let query = format!("{artist} {title}");
-        let global = format!(
-            "music/audio_global_search/?query={}&browse_session_id={}&search_session_id={}",
-            crate::soundcloud::encode(query.trim()),
-            session(),
-            session()
-        );
-        let answer = self.ask(&global, None)?;
+        let answer = self.found(format!("{artist} {title}").trim())?;
         let Some(track) = same_track(&answer, title, seconds) else { return Ok(None) };
         if let Some(lrc) = phrases(&track["lyrics"]) {
             return Ok(Some(lrc));
