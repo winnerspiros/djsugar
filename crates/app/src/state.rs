@@ -2555,13 +2555,17 @@ impl State {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
                     {
-                        let timed = ly.lines.iter().filter(|l| l.start.is_some()).count();
-                        let n = ly.lines.len();
-                        crate::log::note(&format!(
-                            "lyrics on deck {}: {n} lines, {timed} timed, {} given a final sigma",
-                            d + 1,
-                            ly.mended
-                        ));
+                        let timed = |ly: &crate::lyrics::Lyrics| ly.lines.iter().filter(|l| l.start.is_some()).count();
+                        let shape = |ly: &crate::lyrics::Lyrics| (ly.lines.len(), timed(ly), ly.mended);
+                        // Listening sends the words again every few seconds as it times them: said when they change
+                        // in count, not each time.
+                        let (n, timed, mended) = shape(&ly);
+                        if shape(&l.lyrics) != (n, timed, mended) {
+                            crate::log::note(&format!(
+                                "lyrics on deck {}: {n} lines, {timed} timed, {mended} given a final sigma",
+                                d + 1
+                            ));
+                        }
                         l.lyrics = ly;
                     }
                 }

@@ -309,10 +309,10 @@ pub(crate) struct Found {
 pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
     let rungs = ladder(&track.artist, &track.title);
     let mut found = Found { id: None, sure: false, ms: 0, asks: 0 };
-    // A song with no name has nothing to search by: the words alone would bring any video at all.
-    if own.is_empty()
-        && format!("{} {}", main_artist(&track.artist), core(&track.title, &track.artist)).trim().is_empty()
-    {
+    // A song with no name has nothing to search by: the words alone would bring any video at all. With its own
+    // upload, only the service's pairing of that is asked.
+    let named = !format!("{} {}", main_artist(&track.artist), core(&track.title, &track.artist)).trim().is_empty();
+    if own.is_empty() && !named {
         crate::log::note("no music video is looked for: the song has neither artist nor title");
         return found;
     }
@@ -338,6 +338,12 @@ pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
             return said(found, track);
         }
         steps.push(first);
+        if !named {
+            crate::log::note(&format!(
+                "video {own}: no search by name after the service's pairing: the song has neither artist nor title"
+            ));
+            return found;
+        }
     }
     let first = step(net, &rungs[0], track, own);
     (found.ms, found.asks) = (found.ms + first.ms, found.asks + 1);
@@ -705,6 +711,11 @@ mod tests {
         let nameless = slow(Vec::new());
         let found = hunt(&nameless, &hit("", "", "", 200), "");
         assert_eq!((found.id, found.sure, nameless.asked.lock().unwrap().len()), (None, false, 0), "nothing asked");
+        // With its own upload, a song with no name is not searched for by blank words either.
+        let own = slow(Vec::new());
+        let _ = hunt(&own, &hit("", "", "", 200), "own");
+        let asked = own.asked.lock().unwrap();
+        assert!(!asked.iter().any(|q| q.contains("official") || q.trim().is_empty()), "blank searches: {asked:?}");
     }
 
     #[test]
