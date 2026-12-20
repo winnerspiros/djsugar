@@ -9441,6 +9441,10 @@ impl State {
         });
         self.listen.related_asks += self.hub.ask_related(&wanted) as u32;
         let Some(kept) = self.listen.related.iter().position(|r| r.0 == asked) else { return };
+        // A song just picked is still on its way: the one fading out is not what its line is to follow.
+        if self.listen_start.is_some() {
+            return;
+        }
         // The station runs low: topped up from the song playing, its songs after those already lined up.
         if self.listen.station.len() < STATION_LOW && self.listen.station_from.as_deref() != Some(asked.as_str()) {
             let more = self.listen.related[kept].1.clone();
@@ -13383,6 +13387,27 @@ pub(crate) mod tests {
         s.listen_pressed(std::time::Instant::now() + crate::related::PRESS_GAP);
         assert_eq!(s.decks[1].load_number, loads + 1, "one load");
         assert!(s.listen.pressed.song().is_none());
+    }
+
+    #[test]
+    fn a_song_still_loading_after_a_pick_does_not_fill_the_line_from_the_one_before() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.listen.radio = true;
+        s.hub.ask_net = false;
+        s.decks[0].load_number += 1;
+        play_on(&mut s, 0, 0, 200);
+        let k0 = format!("{}\n{}", s.entries[0].artist, s.entries[0].title);
+        let like =
+            sugar_net::Hit { id: "x".into(), title: "Like The Old One".into(), seconds: 200, ..Default::default() };
+        s.hub.related_came(k0, vec![like]);
+        s.listen_start = Some((1, s.decks[1].load_number, std::time::Instant::now()));
+        s.listen_related();
+        assert!(s.listen.station.is_empty(), "the line waits for the song picked: {:?}", s.listen.station);
+        s.listen_start = None;
+        s.listen_related();
+        assert_eq!(s.listen.station.len(), 1, "once nothing is on its way the line fills");
     }
 
     #[test]
