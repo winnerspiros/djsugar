@@ -329,6 +329,15 @@ impl Painter {
         self.pane(true, [x, y, w, h], radius, tint, shade, there);
     }
 
+    /// A flat sheet of frost over everything drawn so far, with no curve or rim: for bars that run to the edges
+    /// of what they cover, where a lit rim would read as a seam. `tint`'s alpha is how much of its colour it has.
+    pub fn frost(&mut self, x: f32, y: f32, w: f32, h: f32, tint: u32) {
+        self.glass(x, y, w, h, 0.0, tint, 0, 1.0);
+        if let Some(p) = self.panes.last_mut() {
+            (p.curve, p.bend) = (0.0, 0.0);
+        }
+    }
+
     fn pane(&mut self, join: bool, [x, y, w, h]: [f32; 4], radius: f32, tint: u32, shade: u32, there: f32) {
         let s = self.scale;
         let n = self.panes.len() as u32;

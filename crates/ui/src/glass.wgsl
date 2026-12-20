@@ -145,6 +145,11 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3(grey), c, 1.35), vec3(0.0));
     c = mix(c, i.tint.rgb, i.tint.a);
+    // A flat sheet of frost has no curve to bend or light: its edge must not show as a line.
+    if i.shape.w <= 0.0 {
+        let a = cover * there;
+        return vec4(c * a, a);
+    }
     c = c * 1.04 + 0.012;
     // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
     let spill = exp(-depth * 3.0) * 0.22;

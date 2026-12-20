@@ -148,7 +148,7 @@ pub struct Player {
     /// The sung lines over the video as last broken into rows, by deck, song, line, width and size.
     subs_laid: [Option<(now::SubKey, sugar_ui::Rows, f32)>; 2],
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
-    nav_was: f32,
+    nav_was: Option<f32>,
     /// What is shown from outside the library.
     pub online: online::Online,
     /// What is typed goes to the search; its words, when they last changed, and the library's songs they find.
@@ -273,7 +273,7 @@ impl Default for Player {
             haze_was: (None, None),
             cover_slot: (None, None, None),
             tempers: std::cell::RefCell::new(Vec::new()),
-            nav_was: 0.0,
+            nav_was: None,
             online: online::Online::default(),
             typing: false,
             words: String::new(),
@@ -1034,17 +1034,15 @@ fn page_colour(full: Rect, y: f32, pal: Palette) -> u32 {
     mix(mix(pal.deep, NIGHT, 0.3), NIGHT, ((y - full.y) / (full.h * 0.7).max(1.0)).clamp(0.0, 1.0))
 }
 
-/// The head of a page over its rows, to `edge`: the page's own colour, the rows fading out softly as they pass
-/// under it instead of being cut.
+/// The head of a page over its rows, to `edge`: frosted glass of the page's own colour, the rows blurring and
+/// fading out softly as they pass under it instead of being cut.
 pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
-    // The fade ends where it always did, so rows at rest are not dimmed; it starts higher and runs longer, so
-    // bright things going under (a white pill) melt away instead of meeting a line.
-    const ABOVE: f32 = 34.0;
+    // Frost, not paint: the page's moving lights show through it blurred, so the head is no darker band over
+    // them. The fade ends where it always did, so rows at rest are not dimmed.
     const BELOW: f32 = 14.0;
-    let solid = edge - ABOVE;
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, solid - r.y), pal);
-    let c = page_colour(r, solid, pal);
-    p.gradient(r.x, solid, r.w, ABOVE + BELOW, 0.0, c, fade(c, 0), 0.0, 0);
+    p.frost(r.x, r.y, r.w, edge - r.y, fade(page_colour(r, r.y, pal), 0x90));
+    let c = page_colour(r, edge, pal);
+    p.gradient(r.x, r.y, r.w, edge + BELOW - r.y, 0.0, fade(c, 0x80), fade(c, 0), 0.0, 0);
 }
 
 /// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
@@ -1178,7 +1176,8 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let held = s.tab_held();
     let home = held.map_or(r.x + 6.0 + at as f32 * w, |f| (f - w * 0.5).clamp(r.x + 6.0, r.x + r.w - 6.0 - w));
     let x = s.listen.springs.px(key(K_NAV, 0), home, SETTLE);
-    let was = std::mem::replace(&mut s.listen.nav_was, x);
+    // The first frame has no step behind it: taken from nowhere, it read as a dash and lit the lens at rest.
+    let was = s.listen.nav_was.replace(x).unwrap_or(x);
     let lift = s.listen.springs.unit(key(K_NAV, 1), if held.is_some() { 1.0 } else { 0.0 }, SETTLE).clamp(0.0, 1.2);
     // Under way it runs long, as a drop drawn along the bar does, and stands a little proud of it; held, it grows
     // into the lens.
@@ -2244,6 +2243,34 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_of_pages_shows_no_lens_on_its_first_frame() {
+        let mut s = player();
+        s.listen_tab = LISTEN_LIBRARY;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(2.6);
+        crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        // The lens is a round pane narrower than a third of the screen, low on it, over the bar.
+        let lens = p.panes().iter().find(|g| {
+            let [_, y, w, h] = g.rect;
+            w < 1080.0 / 3.0 && y > 2316.0 - 140.0 * 2.6 && g.radius >= h * 0.45
+        });
+        assert!(lens.is_none(), "no lens lit at rest on the first frame: {:?}", lens.map(|g| g.rect));
+    }
+
+    #[test]
+    fn page_heads_are_frost_with_no_rim_to_show_as_a_seam() {
+        let mut s = player();
+        songs(&mut s, 50);
+        s.listen_tab = LISTEN_LIBRARY;
+        s.listen_list = true;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(2.6);
+        crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        let head = p.panes().iter().find(|g| g.rect[1] <= 0.0 && g.rect[2] >= 1080.0 - 1.0);
+        assert!(head.is_some_and(|g| g.curve == 0.0 && g.bend == 0.0), "a flat frosted head over the page");
+    }
+
+    #[test]
     fn a_tap_on_the_library_is_read_against_the_rows_as_drawn() {
         let mut s = player();
         s.listen_tab = LISTEN_LIBRARY;
@@ -2464,7 +2491,8 @@ mod tests {
             let on = |r: &[f32; 4]| {
                 words.iter().any(|q| q[0] >= r[0] && q[0] < r[0] + r[2] && q[1] >= r[1] && q[1] < r[1] + r[3])
             };
-            seen.extend(p.panes().iter().filter(|g| on(&g.rect)).map(|g| (at, g.rect)));
+            // The head's own frost lies under its words by design; flat, it is told from the rows' glass.
+            seen.extend(p.panes().iter().filter(|g| g.curve > 0.0 && on(&g.rect)).map(|g| (at, g.rect)));
         }
         assert!(seen.is_empty(), "glass of rows scrolled up lies on the top's words: {seen:?}");
     }
