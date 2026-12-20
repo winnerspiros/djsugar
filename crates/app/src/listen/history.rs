@@ -170,6 +170,8 @@ fn play_row(p: &mut Painter, s: &mut State, r: Rect, (n, i): (usize, Option<u32>
     let t = i.map(Target::ListenSong);
     let dx = t.map_or(0.0, |t| super::swiped(s, t, p.scale()));
     super::swiped_under(p, r, dx, pal.lit);
+    // The finger keeps the row's own place: drawn aside or pressed smaller, the row must not let go of it.
+    let home = r;
     let held = t.is_some_and(|t| s.pressed(t));
     let size =
         s.listen.springs.from(key(K_HISTORY, 20_000 + n as u32), 1.0, if held { 0.97 } else { 1.0 }, SNAP, 0.001);
@@ -227,7 +229,7 @@ fn play_row(p: &mut Painter, s: &mut State, r: Rect, (n, i): (usize, Option<u32>
         && r.y >= seen.0 - 0.5
         && r.y + r.h <= seen.1 + 0.5
     {
-        touch(s, Rect::new(r.x - dx, r.y, r.w, r.h), t);
+        touch(s, home, t);
     }
 }
 

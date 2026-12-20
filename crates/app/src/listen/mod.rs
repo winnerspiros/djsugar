@@ -2105,6 +2105,41 @@ mod tests {
         s.listen.springs.step = None;
     }
 
+    /// Swipes a row of each list right past the screen's edge: all the way, its touch keeps the row's own place,
+    /// so the finger never loses the row it drags.
+    #[test]
+    fn a_row_swiped_right_all_the_way_keeps_its_touch_where_the_row_stands() {
+        let scale = 2.6;
+        for (name, mut s, _) in other_lists() {
+            if !matches!(name, "search results" | "an artist" | "history") {
+                continue;
+            }
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            let mut paint = |s: &mut State| {
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(&mut p, s, 1080.0 / scale, 2316.0 / scale);
+            };
+            for _ in 0..60 {
+                paint(&mut s);
+            }
+            let row = |t: Target| matches!(t, Target::ListenSong(_) | Target::ListenOnline(..));
+            let home = s.hits.iter().filter(|h| row(h.target)).nth(2).unwrap_or_else(|| panic!("{name}: no row"));
+            let (home, t) = (home.rect, home.target);
+            let (x, y) = (home.x + home.w * 0.5, home.y + home.h * 0.5);
+            s.pointer_down(1, x, y);
+            for k in 1..=40 {
+                s.pointer_move(1, x + k as f32 * 12.0, y);
+                paint(&mut s);
+                let at = s.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect);
+                assert_eq!(at, Some(home), "{name}: {} points along, the row's touch left its place", k * 12);
+            }
+            let dx = s.listen.row_swipe.map_or(0.0, |w| w.dx);
+            assert!(dx > 400.0, "{name}: the row went {dx} with the finger");
+            s.pointer_up(1, y);
+        }
+    }
+
     #[test]
     fn every_part_of_a_swiped_row_follows_the_finger_as_one() {
         for scale in [2.6f32, 2.36] {
