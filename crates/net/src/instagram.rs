@@ -27,11 +27,13 @@ const OWN_AGENT: &str =
     "Instagram 361.0.0.46.88 Android (34/14; 480dpi; 1080x2340; samsung; SM-S918B; dm3q; qcom; en_US; 674675155)";
 const TIMEOUT: Duration = Duration::from_secs(12);
 
+/// Instagram asked the app's way of asking to prove the account: not asked that way again, by any of the app's
+/// handles on the account, until signed in anew.
+static CHALLENGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, Default)]
 pub struct Account {
     cookies: Mutex<String>,
-    /// Instagram asked the app's way of asking to prove itself: not asked that way again until signed in anew.
-    challenged: std::sync::atomic::AtomicBool,
     /// Where each track seen had its sound: the links run out, so they are asked again when they fail.
     sounds: Mutex<HashMap<String, String>>,
 }
@@ -50,12 +52,13 @@ impl Account {
     }
 
     pub fn restore(&self, cookies: &str) {
-        self.challenged.store(false, Ordering::Relaxed);
         *self.cookies.lock().unwrap_or_else(PoisonError::into_inner) = cookies.trim().to_owned();
     }
 
     /// Takes the sign-in page's cookies; the account's name, where Instagram tells it.
     pub fn sign_in(&self, cookies: &str) -> Result<String> {
+        // Signed in anew, the account may have passed Instagram's check: asked the app's way again.
+        CHALLENGED.store(false, Ordering::Relaxed);
         if !cookies.split(';').any(|p| p.trim().strip_prefix("sessionid=").is_some_and(|id| !id.is_empty())) {
             return Err(Error::Refused("Instagram gave no session".into()));
         }
@@ -69,12 +72,11 @@ impl Account {
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
         match self.ask_as(AGENT, APP, path, form) {
-            Err(Error::Refused(first)) if self.signed_in() && !self.challenged.load(Ordering::Relaxed) => {
+            Err(Error::Refused(first)) if self.signed_in() && !CHALLENGED.load(Ordering::Relaxed) => {
                 self.ask_as(OWN_AGENT, OWN_APP, path, form).map_err(|second| match second {
                     Error::Refused(second) => {
                         // A checkpoint is passed only on Instagram's own page: asking again only adds to it.
-                        if second.contains("challenge_required") {
-                            self.challenged.store(true, Ordering::Relaxed);
+                        if second.contains("challenge_required") && !CHALLENGED.swap(true, Ordering::Relaxed) {
                             crate::note(
                                 "instagram: it asks the account to confirm itself, so it is asked only as the site \
                                  until signed in again on its page",
