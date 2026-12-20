@@ -2354,7 +2354,9 @@ impl Prepare {
         let Some(sh) = &self.mix.sheet else { return };
         p.layer();
         hit(s, Rect::new(0.0, 0.0, 1.0e5, 1.0e5), Target::Prepare(t(Mx::Sheet)));
-        let w = (r.w - 16.0).min(600.0);
+        // A short wide window (a lying phone) lays the choices in two columns, so all the main ones show at once.
+        let two = r.h < 560.0 && r.w >= 760.0;
+        let w = (r.w - 16.0).min(if two { 960.0 } else { 600.0 });
         // A narrow window stacks the choices high: there the sheet takes all the height there is.
         let hh = (r.h - 16.0).min(if w < 420.0 { 1000.0 } else { 640.0 });
         let b = Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - hh) * 0.5, w, hh);
@@ -2371,10 +2373,12 @@ impl Prepare {
         let progress = sh.job.as_ref().map(|j| j.progress());
         let scroll = sh.scroll;
         // The result and the go button keep the foot; the choices scroll above them.
-        let foot_h = 2.0 * GOOD + 24.0;
+        // In two columns the result stands beside the buttons, in one row.
+        let foot_h = if two { GOOD + 16.0 } else { 2.0 * GOOD + 24.0 };
         let body = Rect::new(b.x, b.y + GOOD, b.w, b.h - GOOD - foot_h);
         hit(s, body, Target::Prepare(t(Mx::Sheet)));
-        let mut f = Flow::new(body, scroll, h);
+        let half = Rect { w: if two { (b.w * 0.5).floor() } else { b.w }, ..body };
+        let mut f = Flow::new(half, scroll, h);
         f.text(p, LABEL, "WHERE");
         for (k, d) in sh.folders.iter().enumerate() {
             f.text(p, if *d == o.dir { Style { colour: ACCENT, ..SOFT } } else { SOFT }, &d.display().to_string());
@@ -2386,6 +2390,10 @@ impl Prepare {
             f.chip(p, s, fm.name(), *fm == o.format, Mx::Format(k as u8));
         }
         f.line();
+        let first = f.y;
+        if two {
+            f = Flow::new(Rect { x: half.x + half.w, ..half }, scroll, h);
+        }
         f.text(p, LABEL, "SAMPLE RATE");
         for (k, (n, v)) in
             [("THE MIX'S", None), ("44.1 kHz", Some(44100)), ("48 kHz", Some(48000)), ("96 kHz", Some(96000))]
@@ -2424,31 +2432,28 @@ impl Prepare {
         f.chip(p, s, "COVER PICTURE", o.cover, Mx::Cover);
         f.chip(p, s, "CUE SHEET AND TRACK LIST", o.track_list, Mx::TrackList);
         f.line();
-        let most = (f.y + scroll - body.y - body.h + 16.0).max(0.0);
+        let most = (f.y.max(first) + scroll - body.y - body.h + 16.0).max(0.0);
         if let Some(sh) = &mut self.mix.sheet {
             sh.scroll = sh.scroll.min(most);
         }
         let fy = b.y + b.h - foot_h;
         p.rect(b.x + 12.0, fy, b.w - 24.0, 1.0, 0.0, theme::SEPARATOR);
+        let bw = ((b.w - 36.0) / 2.0).min(200.0);
+        // Beside the two buttons when in one row, under the line over them otherwise.
+        let (tx, ty) = if two { (b.x + 30.0 + bw * 2.0, fy + GOOD * 0.5 + 12.0) } else { (b.x + 14.0, fy + 22.0) };
+        let tw = b.x + b.w - 14.0 - tx;
         let _ = match (progress, &said) {
             (Some(v), _) => {
-                p.text_in(b.x + 14.0, fy + 22.0, b.w - 28.0, BODY, &format!("Exporting: {:.0} %", v * 100.0));
-                p.rect(b.x + 14.0, fy + 30.0, b.w - 28.0, 4.0, 2.0, theme::RAISED);
-                p.rect(b.x + 14.0, fy + 30.0, (b.w - 28.0) * v, 4.0, 2.0, ACCENT);
+                p.text_in(tx, ty, tw, BODY, &format!("Exporting: {:.0} %", v * 100.0));
+                p.rect(tx, ty + 8.0, tw, 4.0, 2.0, theme::RAISED);
+                p.rect(tx, ty + 8.0, tw * v, 4.0, 2.0, ACCENT);
                 0.0
             }
-            (None, Some(Ok(w))) => p.text_in(b.x + 14.0, fy + 22.0, b.w - 28.0, Style { colour: ACCENT, ..BODY }, w),
-            (None, Some(Err(e))) => p.text_in(b.x + 14.0, fy + 22.0, b.w - 28.0, Style { colour: AMBER, ..BODY }, e),
-            _ => p.text_in(
-                b.x + 14.0,
-                fy + 22.0,
-                b.w - 28.0,
-                SOFT,
-                &format!("{} to {}", o.format.name(), o.dir.display()),
-            ),
+            (None, Some(Ok(w))) => p.text_in(tx, ty, tw, Style { colour: ACCENT, ..BODY }, w),
+            (None, Some(Err(e))) => p.text_in(tx, ty, tw, Style { colour: AMBER, ..BODY }, e),
+            _ => p.text_in(tx, ty, tw, SOFT, &format!("{} to {}", o.format.name(), o.dir.display())),
         };
         let by = b.y + b.h - GOOD - 8.0;
-        let bw = ((b.w - 36.0) / 2.0).min(200.0);
         if busy {
             chip(p, s, Rect::new(b.x + 14.0, by, bw, GOOD), "CANCEL", false, t(Mx::Cancel));
         } else {
@@ -2841,6 +2846,23 @@ mod tests {
             let b = b.unwrap_or_else(|| panic!("{m:?} is on screen"));
             assert!(b.x + b.w <= panel.x, "{m:?} at {b:?} stands clear of the panel at {panel:?}");
             assert!(b.w >= 24.0 && b.h >= 24.0, "{m:?} is big enough to touch");
+        }
+    }
+
+    #[test]
+    fn on_a_lying_phone_the_export_sheet_shows_its_main_choices_unscrolled() {
+        use crate::state::Target;
+        let (mut s, mut p, size) = lying();
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Export);
+        st.prepare = prep;
+        lying_frame(&mut st, &mut p, size);
+        let fmts = FORMATS.len() as u8;
+        let wanted = (0..fmts).map(Mx::Format).chain((0..4).map(Mx::SampleRate)).chain((0..3).map(Mx::Loudness));
+        for m in wanted.chain([Mx::Whole(0), Mx::Go]) {
+            let b = st.hits.iter().rev().find(|h| h.target == Target::Prepare(t(m))).map(|h| h.rect);
+            let b = b.unwrap_or_else(|| panic!("{m:?} shows without scrolling"));
+            assert!(b.y >= 0.0 && b.y + b.h <= size.1, "{m:?} at {b:?} lies on the screen");
         }
     }
 
