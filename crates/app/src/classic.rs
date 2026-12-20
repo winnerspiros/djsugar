@@ -535,6 +535,16 @@ pub(crate) fn overview(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 p.rect(r.x + (cue / len) as f32 * r.w, r.y, 1.5, r.h, 0.0, cue_colour(s, d, i));
             }
         }
+        // Where each song of a mix starts, as short ticks from the top so they read apart from the cues.
+        if let crate::library::Source::File(f) = &l.entry.source
+            && let Some(segments) = crate::mix::segments(f)
+        {
+            let secs = deck.seconds(len).max(0.001);
+            for seg in segments.iter().skip(1) {
+                let x = r.x + r.w * (f64::from(seg.start_s) / secs).min(1.0) as f32;
+                p.rect(x - 0.75, r.y, 1.5, r.h * 0.4, 0.0, WHITE);
+            }
+        }
         if s.settings.on(crate::settings::Opt::SkipNonMusic) {
             let secs = deck.seconds(len).max(0.001);
             for &(a, b) in &l.skips {

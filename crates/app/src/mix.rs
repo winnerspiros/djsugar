@@ -54,6 +54,12 @@ pub fn know(path: &Path, segments: Vec<Segment>) {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(path.to_owned(), Some(mix));
 }
 
+/// A file's tracklist, when known: shared, so a painter takes it without copying.
+pub fn segments(path: &Path) -> Option<Arc<[Segment]>> {
+    let known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    known.as_ref()?.get(path)?.as_ref().map(|m| m.segments.clone())
+}
+
 /// The song of a mix playing `secs` into the file, when its tracklist is known, with its lyrics once found.
 /// Lyrics are asked for only for the song playing and the next one, each once.
 pub fn now(path: &Path, secs: f64) -> Option<(Segment, Option<Arc<[Line]>>)> {
