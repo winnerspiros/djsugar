@@ -3827,7 +3827,7 @@ pub(crate) fn lyrics(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, body, Target::Lyrics);
     s.lyrics_area = body;
     let held = s.pressed(Target::Lyrics) || s.lyrics_touch.is_some_and(|t| t.elapsed() < crate::state::LYRICS_REST);
-    let dt = s.lyrics_seen.elapsed().as_secs_f32().min(0.1);
+    let dt = crate::clock::since(s.lyrics_seen, 0.1);
     let ease = |from: f32, to: f32, rate: f32| {
         let v = from + (to - from) * (1.0 - (-dt * rate).exp());
         if (v - to).abs() < 0.5 { to } else { v }

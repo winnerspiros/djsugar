@@ -361,9 +361,8 @@ fn lay(s: &mut State, words: &str) -> (Vec<Item>, bool) {
 pub fn draw(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let words = s.query.trim().to_owned();
     let f = &mut s.find;
-    let now = Instant::now();
-    let dt = now.duration_since(f.last).as_secs_f32().min(0.05);
-    f.last = now;
+    let dt = crate::clock::since(f.last, 0.05);
+    f.last = Instant::now();
     let field = f.field;
     let open = f.open && !words.is_empty() && field.w > 0.0;
     f.shown.step(if open { 1.0 } else { 0.0 }, dt, GLIDE, 0.001);

@@ -2220,14 +2220,14 @@ impl State {
     }
 
     /// Moves each gliding deck's tempo on towards the track's own, easing in over [`GLIDE`].
-    fn glide_rates(&mut self) {
+    fn glide_rates(&mut self, now: std::time::Instant) {
         for d in 0..DECKS {
             let Some((from, at)) = self.glide[d] else { continue };
             if self.drags.iter().any(|g| g.target == Some(Target::Rate(d))) {
                 self.glide[d] = None;
                 continue;
             }
-            let t = (at.elapsed().as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
+            let t = (now.saturating_duration_since(at).as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
             let v = from * (1.0 - t * t * (3.0 - 2.0 * t));
             let v = if t >= 1.0 { 0.0 } else { v };
             self.decks[d].rate = v;
@@ -2286,7 +2286,7 @@ impl State {
     /// Sets the gap the pulled list has open for this frame: it follows the finger, stays open while the list
     /// refreshes, and springs shut.
     pub fn pull_gap(&mut self) {
-        let dt = self.gap_at.elapsed().as_secs_f32().min(0.1);
+        let dt = crate::clock::since(self.gap_at, 0.1);
         self.gap_at = std::time::Instant::now();
         if !self.refreshing() {
             self.refresh = None;
@@ -2413,7 +2413,7 @@ impl State {
             self.cut_close();
         }
         laps.lap("searching and recording");
-        self.glide_rates();
+        self.glide_rates(std::time::Instant::now());
         if self.picker.is_none() && self.fx_menu.is_none() && self.fx_edit.is_none() && self.prefs.is_none() {
             self.prefs = self.back_to_prefs.take();
         }
@@ -12366,12 +12366,12 @@ mod tests {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.decks[0].rate = 0.5;
         s.press(Target::RateHome(0), 0.0, 0.0);
-        std::thread::sleep(GLIDE / 2);
-        s.glide_rates();
+        // The time is handed in: a slow runner's sleep would have taken the whole glide.
+        let began = s.glide[0].expect("it glides").1;
+        s.glide_rates(began + GLIDE / 2);
         let half = s.decks[0].rate;
         assert!(half > 0.0 && half < 0.5, "{half}");
-        std::thread::sleep(GLIDE / 2 + std::time::Duration::from_millis(50));
-        s.glide_rates();
+        s.glide_rates(began + GLIDE + std::time::Duration::from_millis(50));
         assert!(s.at_home(0) && !s.animating());
     }
 
@@ -13009,7 +13009,8 @@ mod tests {
                 wide(&mut s, &mut p);
             }
             for _ in 0..4 {
-                std::thread::sleep(std::time::Duration::from_millis(260));
+                // A quarter of a second gone by, without waiting it out.
+                s.list_edge = s.list_edge.map(|t| t - std::time::Duration::from_millis(260));
                 s.tick();
                 wide(&mut s, &mut p);
             }
@@ -13890,7 +13891,6 @@ mod tests {
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
             let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
             for _ in 0..90 {
-                std::thread::sleep(std::time::Duration::from_millis(u64::from(queue) * 12));
                 s.tick();
                 p.begin(scale);
                 crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);

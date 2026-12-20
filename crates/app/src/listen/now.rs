@@ -829,6 +829,8 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         let swiped = s.listen.row_swipe.filter(|w| n >= queued && w.what == t && w.across == Some(true));
         let dx = s.listen.springs.px(key(K_ROW, 30_000 + n as u32), swiped.map_or(0.0, |w| w.dx), SNAP);
         crate::listen::swiped_off(p, row, dx);
+        // The finger keeps the row's own place: drawn off the sheet, the row must not let go of the swipe.
+        let home = row;
         let row = Rect::new(row.x + dx, row.y, row.w, row.h);
         if first {
             glass::film(p, row, 14.0, 0x1c, 1.0);
@@ -856,7 +858,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         if first {
             glass::bars(p, (row.x + row.w - 24.0, row.y + row.h * 0.5), clock, on, pal.lit);
         } else if y + ROW * 0.5 > list.y && y + ROW < r.y + r.h - 84.0 {
-            touch(s, row, t);
+            touch(s, home, t);
         }
     }
     // A row swiped off slides on out of the sheet, fading as it goes.
@@ -1726,8 +1728,6 @@ mod tests {
         (s.listen.open, s.listen_words, s.listen_vis) = (true, true, true);
         sung(&mut s);
         s.put_at(0, 14.0 * 48_000.0);
-        // The page opens by steps handed in: by the clock a quick machine drew its sixty frames before it had.
-        s.listen.stepped(1.0 / 60.0);
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         for _ in 0..60 {
             s.tick();

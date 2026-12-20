@@ -1787,10 +1787,10 @@ mod tests {
                 moves_as_one("home springing back", &mut s, scale, w, h, &mut |s, k| {
                     if k == 0 {
                         s.listen.scroll[SCROLL_HOME].at = 0.0;
-                        s.listen.scroll[SCROLL_HOME].drag(-60.0);
+                        s.listen.scroll[SCROLL_HOME].drag(60.0);
                         s.listen.scroll[SCROLL_HOME].release();
                     } else {
-                        s.listen.scroll[SCROLL_HOME].step(1.0 / 120.0);
+                        s.listen.scroll[SCROLL_HOME].step(1.0 / 1200.0);
                     }
                     k < 60
                 });
@@ -1806,6 +1806,8 @@ mod tests {
                 let mut s = player();
                 songs(&mut s, 200);
                 s.listen_tab = LISTEN_LIBRARY;
+                // Its springs step as finely as the fling does, so what eases with the rows keeps within a step.
+                s.listen.stepped(1.0 / 1200.0);
                 moves_as_one("player library easing", &mut s, scale, w, h, &mut |s, k| {
                     if k == 0 {
                         s.listen.scroll[SCROLL_LIBRARY].max = 9000.0;
@@ -2288,7 +2290,6 @@ mod tests {
                         _ if f < 30 => 0.0,
                         _ => 420.0,
                     };
-                    std::thread::sleep(std::time::Duration::from_millis(16));
                     s.tick();
                     p.begin(scale);
                     crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);

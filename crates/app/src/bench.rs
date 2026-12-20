@@ -300,7 +300,7 @@ mod tests {
         );
     }
 
-    // The player's springs step by the wall clock, so each frame here waits a little as a screen would.
+    // Springs step a set step a frame under test, but fades and timers keep the wall clock: each frame waits a little.
     #[test]
     #[ignore = "a measure: prints how many frames each view draws before it rests"]
     fn rests_after_input_on_every_view() {
