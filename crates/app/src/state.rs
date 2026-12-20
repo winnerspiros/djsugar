@@ -2440,6 +2440,9 @@ impl State {
         for sv in std::mem::take(&mut self.hub.switched) {
             self.listen.online.signed_out(sv);
         }
+        if std::mem::take(&mut self.hub.instagram_again) {
+            self.words_again();
+        }
         for (path, title, artist, deck, service) in ready {
             let key = path.to_string_lossy().into_owned();
             if !self.streamed.iter().any(|t| t.0 == key) {
@@ -9069,6 +9072,21 @@ impl State {
         (0..2).find(|&d| playing(d)).or_else(|| {
             [usize::from(self.crossfader > 0.0), usize::from(self.crossfader <= 0.0)].into_iter().find(|&d| loaded(d))
         })
+    }
+
+    /// Asks again for the lyrics of the song Listen plays where they lack times, as a source that refused may
+    /// answer now; off the screen's thread.
+    fn words_again(&self) {
+        let Some(d) = self.listen_live() else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let Source::File(p) = &l.entry.source else { return };
+        if l.lyrics.lines.iter().any(|w| w.start.is_some()) {
+            crate::log::note("the playing song's lyrics already have times, so they are not asked again");
+            return;
+        }
+        let secs = l.frames as f64 / f64::from(l.rate.max(1));
+        let (tx, p, e, kept) = (self.jobs.0.clone(), p.clone(), l.entry.clone(), l.lyrics.lines.clone());
+        std::thread::spawn(move || words(d, &p, &e, secs, kept, (true, false), &tx));
     }
 
     /// The deck Listen loads its next song on: the one not playing.

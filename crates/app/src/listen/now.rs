@@ -133,9 +133,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         None => (title, artist, gone, total, kind, line, reach),
     };
     // Where no line is sung: a song went without its own source, and Instagram may have had it.
-    let offer = line.is_empty() && !has_words && live.is_some() && crate::hub::ask_instagram();
+    let offer = if line.is_empty() && !has_words && live.is_some() { crate::hub::ask_instagram() } else { None };
     // Lying down the page has no row for the sung line, so the offer takes one from the cover.
-    let (below, side) = if compact && offer {
+    let (below, side) = if compact && offer.is_some() {
         (below + 26.0, (r.w - pad * 2.0).min(r.h - below - 26.0 - top - 6.0).max(0.0))
     } else {
         (below, side)
@@ -297,15 +297,15 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         }
         if has_words {
             touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::ListenWords);
-        } else if offer {
+        } else if let Some(offer) = offer {
             let st = Style::new(14.0, Weight::Semibold, pal.lit);
-            p.text_in(x, y + 17.0, w, st, "Instagram may have this song: sign in");
+            p.text_in(x, y + 17.0, w, st, offer);
             touch(s, Rect::new(x, y - 4.0, w, 30.0), Target::InstagramSignIn);
         }
         y += 30.0;
-    } else if offer {
+    } else if let Some(offer) = offer {
         let st = Style::new(13.0, Weight::Semibold, pal.lit);
-        p.text_in(x, y + 15.0, w, st, "Instagram may have this song: sign in");
+        p.text_in(x, y + 15.0, w, st, offer);
         touch(s, Rect::new(x, y - 2.0, w, 26.0), Target::InstagramSignIn);
         y += 26.0;
     }
@@ -1849,20 +1849,28 @@ mod tests {
         }
     }
 
-    /// Pictures of the offer to sign in to Instagram where no line is sung, upright, lying and on a computer.
+    /// Pictures of the offer to sign in to Instagram where no line is sung, and of the notice that Instagram
+    /// wants the account confirmed, upright, lying and on a computer.
     #[test]
     #[ignore = "writes pictures"]
     fn pictures_of_the_instagram_offer() {
-        for (shape, size) in [("upright", UPRIGHT), ("lying", LYING), ("computer", (3640.0, 2340.0))] {
-            let set = |s: &mut State| {
-                crate::hub::want_instagram();
+        let shapes = [("upright", UPRIGHT), ("lying", LYING), ("computer", (3640.0, 2340.0))];
+        for ((shape, size), confirm) in shapes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let set = move |s: &mut State| {
+                crate::hub::instagram_asked();
+                if confirm {
+                    crate::hub::want_confirming();
+                } else {
+                    crate::hub::want_instagram();
+                }
                 if s.decks[0].loaded.is_none() {
                     let entry = crate::library::file("/t/song.mp3".into(), "Wang Tha Edina Ta Panta", "Singer", "");
                     let words = crate::lyrics::Lyrics::of(Vec::new());
                     s.decks[0].loaded = Some(crate::state::Loaded::drawn(entry, 170, words));
                 }
             };
-            picture(&format!("instagram-{shape}"), size, set, |_, _| {});
+            let name = if confirm { "confirm" } else { "offer" };
+            picture(&format!("instagram-{name}-{shape}"), size, set, |_, _| {});
         }
     }
 }

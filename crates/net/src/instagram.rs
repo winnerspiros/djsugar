@@ -30,12 +30,33 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 /// Instagram asked the app's way of asking to prove the account: not asked that way again, by any of the app's
 /// handles on the account, until signed in anew.
 static CHALLENGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The one silent refresh of the session a launch makes when Instagram refuses it.
+static REFRESHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the owner is to be asked to confirm the account: 0 not, 1 to be asked, 2 asked or signed in since.
+static CONFIRM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether Instagram refused the account even after its session was refreshed, and the owner has not yet been
+/// asked to confirm it on Instagram's page.
+pub fn wants_confirming() -> bool {
+    CONFIRM.load(Ordering::Relaxed) == 1
+}
+
+/// The owner was asked to confirm the account: not asked again this launch.
+pub fn confirm_asked() {
+    CONFIRM.store(2, Ordering::Relaxed);
+}
+
+/// Answers made up for tests, by path, in place of the net.
+#[cfg(test)]
+type Fake = fn(&str) -> Result<Value>;
 
 #[derive(Debug, Default)]
 pub struct Account {
     cookies: Mutex<String>,
     /// Where each track seen had its sound: the links run out, so they are asked again when they fail.
     sounds: Mutex<HashMap<String, String>>,
+    #[cfg(test)]
+    fake: Option<Fake>,
 }
 
 impl Account {
@@ -59,6 +80,9 @@ impl Account {
     pub fn sign_in(&self, cookies: &str) -> Result<String> {
         // Signed in anew, the account may have passed Instagram's check: asked the app's way again.
         CHALLENGED.store(false, Ordering::Relaxed);
+        if CONFIRM.swap(2, Ordering::Relaxed) == 1 {
+            crate::note("instagram: signed in again, so it is no longer taken as refused");
+        }
         if !cookies.split(';').any(|p| p.trim().strip_prefix("sessionid=").is_some_and(|id| !id.is_empty())) {
             return Err(Error::Refused("Instagram gave no session".into()));
         }
@@ -95,6 +119,11 @@ impl Account {
         let cookies = self.held();
         if cookies.is_empty() {
             return Err(Error::Refused("Sign in to Instagram to use its music".into()));
+        }
+        #[cfg(test)]
+        if let Some(fake) = self.fake {
+            let _ = (agent_name, form);
+            return fake(&format!("{app} {path}"));
         }
         let csrf = cookies.split(';').find_map(|p| p.trim().strip_prefix("csrftoken=")).unwrap_or_default();
         let url = format!("{API}/{path}");
@@ -243,7 +272,7 @@ impl Account {
     /// seconds, with its lyrics where the search carried them and else asked for by the track. None where no such
     /// track or no lyrics; refused without an account.
     pub fn timed_words(&self, artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
-        let answer = self.found(format!("{artist} {title}").trim())?;
+        let answer = self.found_refreshed(format!("{artist} {title}").trim())?;
         let Some(track) = same_track(&answer, title, seconds) else { return Ok(None) };
         if let Some(lrc) = phrases(&track["lyrics"]) {
             return Ok(Some(lrc));
@@ -260,6 +289,82 @@ impl Account {
             }
         }
         Ok(None)
+    }
+
+    /// [`Self::found`], and where Instagram refuses the signed-in account, once a launch the session is refreshed
+    /// and asked again; refused still, the owner is to be asked to confirm the account on Instagram's page.
+    fn found_refreshed(&self, query: &str) -> Result<Value> {
+        let why = match self.found(query) {
+            Err(Error::Refused(why)) if self.signed_in() => why,
+            answer => return answer,
+        };
+        if !REFRESHED.swap(true, Ordering::Relaxed) {
+            let began = std::time::Instant::now();
+            crate::note(&format!("instagram: the account was refused ({why}), so its session is refreshed once"));
+            match self.refresh() {
+                Ok(()) => crate::note(&format!(
+                    "instagram: session refreshed in {} ms, asked once more",
+                    began.elapsed().as_millis()
+                )),
+                Err(e) => crate::note(&format!("instagram: the session could not be refreshed: {e}")),
+            }
+            match self.found(query) {
+                Err(Error::Refused(again)) => {
+                    crate::note(&format!("instagram: refused after the refresh too: {again}"))
+                }
+                answer => {
+                    crate::note("instagram: the refreshed session was answered");
+                    return answer;
+                }
+            }
+        }
+        if CONFIRM.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            crate::note("instagram: still refused, so the owner is asked once to confirm the account on its page");
+        }
+        Err(Error::Refused(why))
+    }
+
+    /// Takes the csrftoken Instagram's site sets for the session in place of the one it was made with, which
+    /// Instagram may have turned. The session itself is kept: only the owner can renew that, on Instagram's page.
+    fn refresh(&self) -> Result<()> {
+        let token = self.fresh_token()?;
+        let cookies = self.held();
+        let mut parts: Vec<String> = cookies
+            .split(';')
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !p.starts_with("csrftoken="))
+            .map(str::to_owned)
+            .collect();
+        parts.push(format!("csrftoken={token}"));
+        self.restore(&parts.join("; "));
+        Ok(())
+    }
+
+    fn fresh_token(&self) -> Result<String> {
+        #[cfg(test)]
+        if let Some(fake) = self.fake {
+            return fake("refresh").map(|v| v.as_str().unwrap_or_default().to_owned());
+        }
+        let sent = agent()
+            .get("https://www.instagram.com/")
+            .header("User-Agent", AGENT)
+            .header("Cookie", &self.held())
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .call();
+        let set =
+            match &sent {
+                Ok(r) => r.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok()).find_map(|c| {
+                    c.strip_prefix("csrftoken=").map(|v| v.split(';').next().unwrap_or_default().to_owned())
+                }),
+                Err(_) => None,
+            };
+        match (read(sent)?, set) {
+            ((200..=399, _), Some(token)) if !token.is_empty() => Ok(token),
+            ((200..=399, _), _) => Err(Error::Parse("no csrftoken set")),
+            ((s, _), _) => Err(Error::Status(s)),
+        }
     }
 
     /// The sounds the account saved.
@@ -413,6 +518,39 @@ mod tests {
         );
         assert!(same_track(&v, "Physical", 203.0).is_none(), "another name is another song");
         assert!(phrases(&json!({"phrases": []})).is_none());
+    }
+
+    #[test]
+    fn a_refused_account_is_refreshed_once_then_the_owner_is_asked_once() {
+        fn refused(asked: &str) -> Result<Value> {
+            match asked {
+                "refresh" => Ok(json!("new")),
+                a if a.starts_with(OWN_APP) => Err(Error::Refused("400 to x: challenge_required".into())),
+                _ => Err(Error::Refused("200 to x: Something went wrong. Try again.".into())),
+            }
+        }
+        let account = Account { fake: Some(refused), ..Account::default() };
+        account.restore("sessionid=s; csrftoken=old; mid=m");
+        assert!(account.timed_words("a", "b", 200.0).is_err());
+        assert!(account.held().contains("csrftoken=new") && !account.held().contains("old"), "refreshed once");
+        assert!(wants_confirming(), "refused after the refresh, the owner is asked");
+        confirm_asked();
+        assert!(account.timed_words("a", "b", 200.0).is_err());
+        assert!(!wants_confirming(), "asked once a launch only");
+        assert!(REFRESHED.load(Ordering::Relaxed), "and refreshed no more");
+        fn answered(asked: &str) -> Result<Value> {
+            match asked {
+                a if a.contains("current_user") => Ok(json!({"user": {"username": "ann"}})),
+                _ => Ok(json!({"items": [{"track": {"id": "1", "title": "b", "duration_in_ms": 200_000,
+                    "lyrics": {"phrases": [{"phrase": "la", "start_time_in_ms": 1000},
+                    {"phrase": "da", "start_time_in_ms": 2000}]}}}]})),
+            }
+        }
+        let signed = Account { fake: Some(answered), ..Account::default() };
+        CHALLENGED.store(true, Ordering::Relaxed);
+        assert_eq!(signed.sign_in("sessionid=t").unwrap(), "ann");
+        assert!(!CHALLENGED.load(Ordering::Relaxed), "signing in clears the refusal");
+        assert_eq!(signed.timed_words("a", "b", 200.0).unwrap().as_deref(), Some("[00:01.00]la\n[00:02.00]da"));
     }
 
     #[test]
