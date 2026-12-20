@@ -413,6 +413,13 @@ impl Player {
     }
 }
 
+/// How far row `t` is swiped across, on a whole pixel at `scale`: the finger goes by fractions of one, and a
+/// row's words standing half a pixel off its ground shake as it follows.
+pub(crate) fn swiped(s: &State, t: Target, scale: f32) -> f32 {
+    let dx = s.listen.row_swipe.filter(|w| w.what == t && w.across == Some(true)).map_or(0.0, |w| w.dx);
+    motion::snap(dx, scale)
+}
+
 /// What a swiped row shows behind it, `dx` drawn aside in `r`: a lit strip with a plus, brighter once let go
 /// would queue the song.
 pub fn swiped_under(p: &mut Painter, r: Rect, dx: f32, lit: u32) {
@@ -1972,6 +1979,66 @@ mod tests {
                     }
                 }
                 assert!(by.len() <= 1, "at {scale} step {step}: parts moved by {by:?} pixels apart");
+            }
+        }
+    }
+
+    /// Swipes row `t` across by thirds of a device pixel and asks, at every step, that each part of the screen
+    /// moves by whole pixels: the row's words stepping half a pixel apart from its ground is the shake.
+    fn swipes_as_one(name: &str, s: &mut State, t: Target, scale: f32) {
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut paint = |s: &mut State| {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, s, 1080.0 / scale, 2316.0 / scale);
+            let mut xs: Vec<(String, f32)> = Vec::new();
+            let quads = p.quads().iter().filter(|q| q.soft == 0.0);
+            xs.extend(quads.map(|q| (format!("q{:.2} {:.2} {}", q.rect[1], q.rect[2], q.fill), q.rect[0])));
+            xs.extend(p.pics().iter().map(|q| (format!("p{:.2}", q.rect[1]), q.rect[0])));
+            xs.extend(p.glyphs().iter().map(|g| (format!("g{:.2} {:?}", g.pos[1], g.uv), g.pos[0])));
+            xs
+        };
+        s.listen.springs.step = Some(1.0 / 60.0);
+        for _ in 0..90 {
+            paint(s);
+        }
+        let mut was = paint(s);
+        let mut slid = 0;
+        for k in 1..40 {
+            s.listen.row_swipe = Some(RowSwipe { what: t, dx: 4.0 + k as f32 / 3.0 / scale, across: Some(true) });
+            let f = paint(s);
+            // Each part against its nearest like a frame before: the row steps a pixel at most.
+            for (key, x) in &f {
+                let near = was.iter().filter(|(k, _)| k == key).map(|(_, w)| x - w);
+                let Some(d) = near.min_by(|a, b| a.abs().total_cmp(&b.abs())).filter(|d| d.abs() <= 2.5) else {
+                    continue;
+                };
+                // Glass settling below drifts by tenths of a pixel on its own clock; it is not the row.
+                if d.abs() <= 0.15 {
+                    continue;
+                }
+                assert!((d - d.round()).abs() < 0.02, "{name} at {scale} step {k}: {key} at {x} moved {d} pixels");
+                slid += usize::from(d.abs() > 0.5);
+            }
+            was = f;
+        }
+        assert!(slid > 20, "{name} at {scale}: the row did not follow, {slid} parts out of line");
+        s.listen.row_swipe = None;
+        s.listen.springs.step = None;
+    }
+
+    #[test]
+    fn every_part_of_a_swiped_row_follows_the_finger_as_one() {
+        for scale in [2.6f32, 2.36] {
+            let mut s = player();
+            songs(&mut s, 200);
+            s.listen_tab = LISTEN_LIBRARY;
+            let t = Target::ListenSong(s.shown[3]);
+            swipes_as_one("player library", &mut s, t, scale);
+            for (name, mut s, _) in other_lists() {
+                if name == "history" {
+                    let t = Target::ListenSong(s.shown[2]);
+                    swipes_as_one(name, &mut s, t, scale);
+                }
             }
         }
     }

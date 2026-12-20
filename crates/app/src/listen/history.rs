@@ -168,7 +168,7 @@ pub fn page(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
 fn play_row(p: &mut Painter, s: &mut State, r: Rect, (n, i): (usize, Option<u32>), seen: (f32, f32), pal: Palette) {
     let Some(play) = s.plays.all.get(n).cloned() else { return };
     let t = i.map(Target::ListenSong);
-    let dx = s.listen.row_swipe.filter(|w| t == Some(w.what) && w.across == Some(true)).map_or(0.0, |w| w.dx);
+    let dx = t.map_or(0.0, |t| super::swiped(s, t, p.scale()));
     super::swiped_under(p, r, dx, pal.lit);
     let held = t.is_some_and(|t| s.pressed(t));
     let size =

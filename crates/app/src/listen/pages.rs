@@ -494,7 +494,7 @@ pub(crate) fn row(
     t: Target,
 ) -> Rect {
     let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.96 } else { 1.0 }, SNAP, 0.001);
-    let dx = s.listen.row_swipe.filter(|w| w.what == t && w.across == Some(true)).map_or(0.0, |w| w.dx);
+    let dx = super::swiped(s, t, p.scale());
     super::swiped_under(p, r, dx, WHITE);
     let r = glass::scaled(Rect { x: r.x + dx, ..r }, size);
     if s.lit(t) {
@@ -753,8 +753,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
             break;
         }
         let i = s.shown[n];
-        let swipe = s.listen.row_swipe.filter(|w| w.what == Target::ListenSong(i) && w.across == Some(true));
-        let dx = swipe.map_or(0.0, |w| w.dx);
+        let dx = super::swiped(s, Target::ListenSong(i), p.scale());
         super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
         let r = Rect { x: r.x + dx + super::arriving(s, p.scale(), 2, what, n), ..r };
         let lit = playing == Some(i);
