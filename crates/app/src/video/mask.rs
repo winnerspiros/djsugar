@@ -6,8 +6,8 @@ use super::planes::Layout;
 
 /// Frames in a row that must show the same bars before the mask goes after them.
 const AGREE: u32 = 2;
-/// Time the mask takes to open or close all the way, in ms.
-const EASE: f32 = 150.0;
+/// Time the mask takes to open or close all the way, in ms: the picture zooms over it, so a glide, not a pop.
+const EASE: f32 = 400.0;
 /// The least time between two lines in the log about the mask, in ms.
 const QUIET: f32 = 3000.0;
 

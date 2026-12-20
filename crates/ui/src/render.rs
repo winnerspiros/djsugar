@@ -1917,17 +1917,16 @@ mod tests {
         Some(pixels(&r))
     }
 
-    /// The black bars of a video are see-through: the red ground shows there, the picture inside is untouched.
+    /// The picture inside a video's black bars is zoomed to fill its box: neither the bars nor the ground behind
+    /// them (the cover, on the player's page) shows.
     #[test]
-    fn a_videos_black_bars_show_the_ground_behind() {
+    fn a_videos_picture_inside_its_bars_fills_the_box() {
         let (Some(open), Some(whole)) = (barred([0.0, 0.0, 0.25, 0.25], 0.0), barred([0.0; 4], 0.0)) else { return };
         let at = |px: &[u8], x: u32| px[((16 * 64 + x) * 4) as usize..][..3].to_vec();
-        assert_eq!(at(&whole, 4), at(&whole, 60));
         assert!(at(&whole, 4)[2] < 40, "without a mask the bar is black: {:?}", at(&whole, 4));
-        assert_eq!(at(&open, 4), vec![255, 0, 0], "the left bar shows red");
-        assert_eq!(at(&open, 60), vec![255, 0, 0], "the right bar shows red");
-        for x in 18..46 {
-            assert_eq!(at(&open, x), at(&whole, x), "the picture at {x} is its own");
+        for x in [1, 4, 32, 60, 62] {
+            assert_ne!(at(&open, x), vec![255, 0, 0], "no ground shows at {x}");
+            assert_eq!(at(&open, x), at(&whole, 32), "the picture fills at {x}");
         }
     }
 
@@ -1965,9 +1964,9 @@ mod tests {
         assert!(rows(&got) == rows(&want), "the word drawn after a full atlas is as it is alone");
     }
 
-    /// An HDR frame's black bars are see-through as an SDR frame's are, in either layer.
+    /// An HDR frame's picture inside its bars fills the box as an SDR frame's does, in either layer.
     #[test]
-    fn an_hdr_videos_black_bars_show_the_ground_behind() {
+    fn an_hdr_videos_picture_inside_its_bars_fills_the_box() {
         for (layer, zoom, both) in [(0, 1, false), (1, 1, false), (0, 3, false), (1, 3, false), (1, 3, true)] {
             let mut f = hdr_frame();
             f.bars = [0.5, 0.0, 0.0, 0.0];
@@ -1985,23 +1984,21 @@ mod tests {
             r.render(&mut p, 0);
             let px = pixels(&r);
             let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize..][..3].to_vec();
-            assert_eq!(
-                at(w / 2, h / 8),
-                vec![255, 0, 0],
-                "layer {layer} at {zoom}x, both {both}: the top bar shows the red ground"
-            );
+            for y in [0, h / 8, h / 2, h - 1] {
+                assert_ne!(at(w / 2, y), vec![255, 0, 0], "layer {layer} at {zoom}x, both {both}: ground at {y}");
+            }
         }
     }
 
-    /// A small picture with round corners keeps them under the mask: the picture inside the bars is rounded.
+    /// A small picture with round corners and bars, zoomed to fill, keeps the box's round corners.
     #[test]
     fn a_rounded_videos_picture_inside_its_bars_keeps_round_corners() {
         let Some(open) = barred([0.0, 0.0, 0.25, 0.25], 8.0) else { return };
         let at = |x: u32, y: u32| open[((y * 64 + x) * 4) as usize..][..3].to_vec();
-        assert_eq!(at(16, 0), vec![255, 0, 0], "the inside's top left corner is cut round");
-        assert_eq!(at(47, 31), vec![255, 0, 0], "the inside's foot right corner is cut round");
-        assert_ne!(at(16, 16), vec![255, 0, 0], "the inside's left edge is picture");
-        assert_ne!(at(24, 0), vec![255, 0, 0], "the inside's top edge is picture");
+        assert_eq!(at(0, 0), vec![255, 0, 0], "the box's top left corner is cut round");
+        assert_eq!(at(63, 31), vec![255, 0, 0], "the box's foot right corner is cut round");
+        assert_ne!(at(0, 16), vec![255, 0, 0], "the box's left edge is picture");
+        assert_ne!(at(32, 0), vec![255, 0, 0], "the box's top edge is picture");
     }
 
     /// A picture of the bar mask to look at, run by hand: a frame with black sides over its own blurred ground,

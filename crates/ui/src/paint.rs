@@ -485,9 +485,14 @@ impl Painter {
         if fw < 2.0 || fh < 2.0 || w <= 0.0 || h <= 0.0 {
             return false;
         }
-        let k = (w / fw).max(h / fh);
-        let (cw, ch) = ((w / k).min(fw), (h / k).min(fh));
-        let (cx, cy) = (((fw - cw) * 0.5) as u16, ((fh - ch) * 0.5) as u16);
+        // The picture inside the bars the mask follows fills the box, zoomed in as they come and out as they
+        // go: drawn see-through, they showed whatever lay beneath (the cover) where they were.
+        let [top, foot, left, right] = f.bars.map(|b| b.clamp(0.0, 0.5));
+        let (ix, iy) = (left * fw, top * fh);
+        let (iw, ih) = ((fw - ix - right * fw).max(2.0), (fh - iy - foot * fh).max(2.0));
+        let k = (w / iw).max(h / ih);
+        let (cw, ch) = ((w / k).min(iw), (h / k).min(ih));
+        let (cx, cy) = ((ix + (iw - cw) * 0.5) as u16, (iy + (ih - ch) * 0.5) as u16);
         let uv = [
             0x8000 | cx,
             (u16::from(soft) << 15) | ((layer as u16 & 1) << 14) | cy,
