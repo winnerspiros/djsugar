@@ -710,6 +710,9 @@ pub enum Reply {
     Related(String, Vec<Hit>),
 }
 
+/// Said before Instagram's sign-in first opens: it may ask for a phone and lock the account it sees.
+const INSTAGRAM_SPARE: &str = "Use a spare Instagram account, not your own: Instagram may ask for a phone number or lock it. Tap Sign in again to go on";
+
 #[derive(Debug)]
 pub struct Hub {
     pub service: Service,
@@ -751,6 +754,8 @@ pub struct Hub {
     accounts: [Option<String>; Service::ALL.len()],
     /// The service whose sign-in page is open, and what ends the wait for it.
     signing: Option<Service>,
+    /// Whether this launch has said to sign in to Instagram with a spare account, before its page first opens.
+    warned: bool,
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// The account's list shown: liked songs, the playlists, one playlist or a Spotify search; none for a search.
     pub list: String,
@@ -855,6 +860,7 @@ impl Hub {
             thumbs: std::collections::HashMap::new(),
             accounts,
             signing: None,
+            warned: false,
             stop: Arc::default(),
             list: String::new(),
             channels: Vec::new(),
@@ -1002,7 +1008,7 @@ impl Hub {
         }
     }
 
-    /// Opens the service's sign-in page and waits for it; a second call gives the wait up.
+    /// Opens the service's sign-in page and waits for it; Instagram's first tap only says to use a spare account; a second call gives the wait up.
     pub fn sign_in(&mut self) {
         if self.signing.is_some() {
             self.stop_waiting();
@@ -1037,6 +1043,10 @@ impl Hub {
             return;
         }
         let Some(form) = sv.form() else { return };
+        if sv == Service::Instagram && !std::mem::replace(&mut self.warned, true) {
+            self.status = INSTAGRAM_SPARE.into();
+            return;
+        }
         let _ = std::fs::remove_file(&c.answer);
         if !crate::signin::open(form, &c.answer) {
             self.status = format!("The sign-in page for {} did not open", sv.title());
@@ -2558,6 +2568,14 @@ mod tests {
             &mut |_| asked.get() < 2,
         );
         assert_eq!((asked.get(), got.map(|g| g.len())), (2, Some(200)), "no page is asked after the list is left");
+    }
+
+    #[test]
+    fn instagram_sign_in_first_says_to_use_a_spare_account() {
+        let mut hub = Hub::new(std::env::temp_dir().join("djsugar-no-cache"));
+        hub.service = Service::Instagram;
+        hub.sign_in();
+        assert_eq!((hub.status.as_str(), hub.signing), (INSTAGRAM_SPARE, None), "the page waits for a second tap");
     }
 
     #[test]
