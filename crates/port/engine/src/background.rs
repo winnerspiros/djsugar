@@ -51,6 +51,8 @@ pub fn lower_priority() {
     #[cfg(target_os = "android")]
     {
         nice(19);
+        // Found here too: a thread started before the sound opened kept every core, the audio's included.
+        find_audio_cores();
         keep_to(BACKGROUND_CORES.load(Ordering::Relaxed));
     }
     #[cfg(windows)]
@@ -117,6 +119,8 @@ fn heat_cores(heat: u8, background: u64, small: u64) -> u64 {
 /// Keeps the calling thread to the cores background work may use at `heat` (see `heat_cores`).
 pub fn keep_to_heat_cores(heat: u8) {
     #[cfg(target_os = "android")]
+    find_audio_cores();
+    #[cfg(target_os = "android")]
     keep_to(heat_cores(heat, BACKGROUND_CORES.load(Ordering::Relaxed), SMALL_CORES.load(Ordering::Relaxed)));
     #[cfg(not(target_os = "android"))]
     let _ = heat;
@@ -141,7 +145,9 @@ fn split_cores(speeds: &[u64]) -> (u64, u64) {
 /// Finds the cores [`raise_priority`] keeps the audio thread to; call before the stream starts.
 pub fn find_audio_cores() {
     #[cfg(target_os = "android")]
-    {
+    static FOUND: Once = Once::new();
+    #[cfg(target_os = "android")]
+    FOUND.call_once(|| {
         let max = |c: usize| {
             std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))
                 .ok()
@@ -152,7 +158,13 @@ pub fn find_audio_cores() {
         AUDIO_CORES.store(audio, Ordering::Relaxed);
         BACKGROUND_CORES.store(background, Ordering::Relaxed);
         SMALL_CORES.store(small_cores(&speeds), Ordering::Relaxed);
-    }
+        let cores = |m: u64| (0..64).filter(|c| m >> c & 1 == 1).map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+        crate::note(&format!(
+            "cores found: the audio keeps to {}, background work to {}",
+            cores(audio),
+            cores(background)
+        ));
+    });
 }
 
 /// How the calling thread is scheduled: real-time or not, its nice value, and the cores it may run on, one bit
@@ -236,6 +248,10 @@ pub fn lower_rten_priority() {
 pub fn set_playing(decks: u8) {
     PLAYING.store(decks != 0, Ordering::Relaxed);
     let was = PLAYING_DECKS.swap(decks, Ordering::Relaxed);
+    if (was == 0) != (decks == 0) {
+        let at = if decks == 0 { 0 } else { since_base().as_nanos().max(1) as u64 };
+        MUSIC_SINCE.store(at, Ordering::Relaxed);
+    }
     if was != decks {
         let now = std::time::Instant::now();
         let mut since = PLAYING_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -243,6 +259,55 @@ pub fn set_playing(decks: u8) {
             *s = (decks >> d & 1 == 1).then(|| s.unwrap_or(now));
         }
     }
+}
+
+/// When music last began without a stop since, in nanoseconds after [`BASE`]; 0 while none plays.
+static MUSIC_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Whether a first song has played [`FIRST_SETTLE`] without a stop; it stays so.
+static FIRST_SETTLED: AtomicBool = AtomicBool::new(false);
+static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn since_base() -> std::time::Duration {
+    BASE.get_or_init(std::time::Instant::now).elapsed()
+}
+
+/// How long the first song must have played steadily before heavy model loads start and the sound's queue goes
+/// short: on the owner's phone the only dropouts came in the first 20 s, while models loaded beside the start.
+const FIRST_SETTLE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Whether music that has played `for_` (None: none plays) has settled in, the first song included.
+fn steady_enough(for_: Option<std::time::Duration>) -> bool {
+    for_.is_some_and(|p| p >= FIRST_SETTLE)
+}
+
+/// Whether the first song has played a few seconds steadily, so heavy loads may start. Always so off a phone,
+/// where nothing loads onto an NPU and the system schedules the audio first. Makes no allocation and takes no
+/// lock: the audio thread asks it.
+pub fn first_song_settled() -> bool {
+    if !cfg!(target_os = "android") || FIRST_SETTLED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let at = MUSIC_SINCE.load(Ordering::Relaxed);
+    let for_ = (at != 0).then(|| since_base().saturating_sub(std::time::Duration::from_nanos(at)));
+    let settled = steady_enough(for_);
+    if settled {
+        FIRST_SETTLED.store(true, Ordering::Relaxed);
+    }
+    settled
+}
+
+/// Waits until the first song has settled (see [`first_song_settled`]) before `what` starts. The log says once
+/// that it waits and once how long it did.
+pub fn wait_for_first_song(what: &str) {
+    if first_song_settled() {
+        return;
+    }
+    let began = std::time::Instant::now();
+    crate::note(&format!("{what} waits until the first song has played {} s steadily", FIRST_SETTLE.as_secs()));
+    while !first_song_settled() {
+        std::thread::sleep(POLL);
+    }
+    crate::note(&format!("{what} waited for the first song to settle: {} ms", ms(began)));
 }
 
 /// Since when each deck has played without a stop.
@@ -813,6 +878,16 @@ pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn heavy_loads_wait_for_the_first_song_to_play_steadily() {
+        use super::{steady_enough, FIRST_SETTLE};
+        let s = std::time::Duration::from_secs;
+        assert!(!steady_enough(None), "nothing plays yet");
+        assert!(!steady_enough(Some(s(4))), "the song has just begun");
+        assert!(steady_enough(Some(FIRST_SETTLE)));
+        assert!(steady_enough(Some(s(60))));
+    }
+
     use super::*;
 
     #[test]

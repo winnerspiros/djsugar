@@ -226,8 +226,11 @@ pub fn set_npu(dir: std::path::PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
     if NPU.set(dir).is_ok() {
-        // Loaded now, off every track: the tracks meanwhile run on the CPU.
-        std::thread::spawn(npu);
+        // Loaded off every track once the first song plays steadily: the tracks meanwhile run on the CPU.
+        std::thread::spawn(|| {
+            crate::background::wait_for_first_song("beats: loading Beat This! onto the NPU");
+            npu()
+        });
     }
 }
 
@@ -251,6 +254,10 @@ fn npu() -> Option<Arc<dyn Chunks>> {
             None => {}
         }
         let dir = NPU.get()?;
+        // Loaded beside the start, the NPU's context held the audio off its core: the CPU finds beats till then.
+        if !crate::background::first_song_settled() {
+            return None;
+        }
         if !dir.join(PART).is_file() {
             crate::note("beats: no Beat This! part for this phone's NPU, the CPU finds the beats");
             *state = Some(State::Refused);

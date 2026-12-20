@@ -321,6 +321,7 @@ fn start_ear(model: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
     let spawned = std::thread::Builder::new().name("aligner".into()).spawn(move || {
         crate::background::lower_priority();
         djsugar_asr::on_thread_start(crate::background::lower_priority);
+        crate::background::wait_for_first_song("aligner");
         let began = std::time::Instant::now();
         // Loading onto the NPU stalls the phone for a moment now and then: the sound is queued deep meanwhile.
         let busy = crate::output::heavy();

@@ -21,6 +21,8 @@ struct Now {
     playing: bool,
     away: bool,
     charging: bool,
+    /// The first song has not yet played a few seconds steadily: the sound is still settling in.
+    early: bool,
 }
 
 /// How the pass may run now.
@@ -47,6 +49,8 @@ fn rule(n: Now) -> Rule {
         Rule::Stop("the app is off the screen and the phone is not charging")
     } else if n.playing {
         Rule::Small("music is playing")
+    } else if n.early {
+        Rule::Small("the first song has not yet played a few seconds steadily")
     } else {
         Rule::Free
     }
@@ -61,6 +65,7 @@ fn rule_now() -> Rule {
         playing: bg::playing(),
         away: bg::away(),
         charging: bg::charging(),
+        early: !bg::first_song_settled(),
     })
 }
 
@@ -312,6 +317,8 @@ mod tests {
         assert_eq!(rule(Now { mix: true, ..n }), Rule::Stop("a mix is under way"));
         assert_eq!(rule(Now { loading: true, ..n }), Rule::Stop("a deck is loading"));
         assert_eq!(rule(Now { playing: true, ..n }), Rule::Small("music is playing"), "music: little cores");
+        assert!(matches!(rule(Now { early: true, ..n }), Rule::Small(_)), "before the first song settles: little");
+        assert!(matches!(rule(Now { early: true, loading: true, ..n }), Rule::Stop(_)));
         assert!(matches!(rule(Now { away: true, ..n }), Rule::Stop(_)), "off the screen, not charging: stop");
         assert_eq!(rule(Now { away: true, charging: true, ..n }), Rule::Free, "off the screen on a charger: on");
         assert!(matches!(rule(Now { heat: 3, charging: true, away: true, ..n }), Rule::Stop(_)));

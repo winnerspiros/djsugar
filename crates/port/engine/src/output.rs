@@ -606,13 +606,19 @@ impl Meter {
         }
     }
 
-    /// After a callback that started at `start` (and `cpu`, the thread's time on a core then) and rendered
-    /// `period` seconds of audio, of which the engine's time went as `split` says.
-    fn measure(&mut self, start: Instant, cpu: Option<u64>, period: f64, split: crate::engine::Split) {
+    /// Raises the audio thread once, as its first callback begins: raised after it, that callback ran its work
+    /// at normal priority on any core.
+    fn raise_once(&mut self) {
         if !self.first {
             self.first = true;
             crate::background::raise_priority();
         }
+    }
+
+    /// After a callback that started at `start` (and `cpu`, the thread's time on a core then) and rendered
+    /// `period` seconds of audio, of which the engine's time went as `split` says.
+    fn measure(&mut self, start: Instant, cpu: Option<u64>, period: f64, split: crate::engine::Split) {
+        self.raise_once();
         let now = Instant::now();
         let took = now.duration_since(start);
         let used = took.as_secs_f64() / period;
@@ -1675,6 +1681,7 @@ impl Outputs {
         let routes = d.routes.iter().map(|r| r.2).collect();
         let device = d.device.expect("the clock device is there");
         self.streams.push(stream(&device, &config, buffer, &self.health, None, routes, move |data: &mut [f32]| {
+            meter.raise_once();
             let start = Instant::now();
             let cpu = thread_cpu_ns();
             let frames = data.len() / channels;
@@ -2716,7 +2723,8 @@ mod shared {
                 }
                 // A heavy job running, the queue is as deep as it goes; short again a while after it, as the phone
                 // still stalls for a moment once the job is done.
-                let heavy = super::HEAVY.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                let heavy = super::HEAVY.load(std::sync::atomic::Ordering::Relaxed) > 0
+                    || !crate::background::first_song_settled();
                 if heavy {
                     linger = (super::HEAVY_TAIL * rate) as i64;
                 } else if deep {
@@ -2748,6 +2756,13 @@ mod shared {
         let held = stream.set_buffer_size_in_frames(burst * 2).unwrap_or_else(|_| stream.buffer_size_in_frames());
         stream.request_start().map_err(|e| e.to_string())?;
         crate::note(&format!("audio output: the phone's own path, its sound effects on, {held} frames queued"));
+        if !crate::background::first_song_settled() {
+            // The models and the first song load in the first seconds: only then did the phone run the queue dry.
+            crate::note(&format!(
+                "audio output: queued deep ({} frames) until the first song has played a few seconds steadily",
+                stream.buffer_capacity_in_frames()
+            ));
+        }
         Ok(Stream(stream))
     }
 }
