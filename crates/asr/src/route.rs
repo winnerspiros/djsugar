@@ -88,6 +88,11 @@ pub fn language(text: &str) -> Option<&'static str> {
     }
 }
 
+/// Qwen3-ForcedAligner's languages the CTC aligner places better, as measured: on JamendoLyrics' vocals (English,
+/// Spanish, French, German) 94.8% of words start within 0.3 s with the CTC aligner against 73% with Qwen in the
+/// pieces it runs in. Its others stay with Qwen until measured.
+pub const CTC_BETTER: [&str; 4] = ["English", "Spanish", "French", "German"];
+
 /// Where a song's words go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -99,16 +104,17 @@ pub enum Route {
     Neither,
 }
 
-/// Where `text`'s words go: to Qwen3-ForcedAligner in a language it learned; else to the CTC aligner when `ctc`
-/// (its model is at hand) and most letters can be spelled. Without it, as before there was one: text mostly in
+/// Where `text`'s words go: to the CTC aligner when `ctc` (its model is at hand), nine letters in ten can be
+/// spelled, and the language is not one Qwen3-ForcedAligner places better; else to Qwen in a language it learned. Without it, as before there was one: text mostly in
 /// scripts Qwen reads (Greek given romanized) still goes to Qwen, other scripts to neither.
 pub fn route(text: &str, ctc: bool) -> Route {
-    if let Some(l) = language(text) {
-        return Route::Qwen(l);
-    }
     let letters = text.chars().filter(|c| script(*c).is_some()).count();
     let spelled = text.chars().filter(|c| script(*c).is_some() && !crate::roman::spell(&c.to_string()).is_empty());
-    if ctc && letters > 0 && spelled.count() * 10 >= letters * 9 {
+    let ctc = ctc && letters > 0 && spelled.count() * 10 >= letters * 9;
+    if let Some(l) = language(text) {
+        return if ctc && CTC_BETTER.contains(&l) { Route::Ctc } else { Route::Qwen(l) };
+    }
+    if ctc {
         return Route::Ctc;
     }
     if qwen_reads(text) { Route::Qwen("") } else { Route::Neither }
@@ -165,7 +171,10 @@ mod tests {
 
     #[test]
     fn routes_to_ctc_only_when_its_model_is_at_hand() {
-        assert_eq!(route("Hello there", true), Route::Qwen("English"));
+        assert_eq!(route("Hello there", false), Route::Qwen("English"));
+        assert_eq!(route("Группа крови", true), Route::Qwen("Russian"));
+        assert_eq!(route("사랑해요", true), Route::Qwen("Korean"));
+        assert_eq!(route("月亮代表我的心", true), Route::Qwen("Chinese"));
         assert_eq!(route("საქართველო", true), Route::Ctc);
         assert_eq!(route("Σ' αγαπώ", true), Route::Ctc);
         assert_eq!(route("Dziś prawdziwych", true), Route::Ctc);
@@ -177,6 +186,15 @@ mod tests {
         // Scripts nothing here spells go to Whisper even with it.
         assert_eq!(route("สวัสดี", true), Route::Neither);
         assert_eq!(route("...", true), Route::Neither);
+    }
+
+    #[test]
+    fn the_languages_the_ctc_aligner_places_better_go_to_it() {
+        assert_eq!(route("Hello there", true), Route::Ctc);
+        assert_eq!(route("Über den Wolken", true), Route::Ctc);
+        assert_eq!(route("Señor, ¿dónde estás?", true), Route::Ctc);
+        assert_eq!(route("Ça plane pour moi", true), Route::Ctc);
+        assert_eq!(route("Più bella cosa", true), Route::Qwen("Italian"));
     }
 
     #[test]

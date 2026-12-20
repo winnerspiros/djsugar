@@ -43,10 +43,10 @@ fn going() -> bool {
 /// Where [`time_words`] reports its [`Stage`].
 pub type Report = std::sync::Arc<dyn Fn(Stage) + Send + Sync>;
 
-/// Times each word of `lines` from the track at `path` (its vocal stem if any): Qwen3-ForcedAligner on an NPU
-/// ([`crate::aligner::on_npu`]), else Whisper ([`Ear::follow`]), lines shown as timed ([`Stage::Timed`]).
+/// Times each word of `lines` from the track at `path` (its vocal stem if any): DJ Sugar's own CTC aligner or
+/// Qwen3-ForcedAligner on an NPU, whichever [`crate::aligner::route`] picks, else Whisper ([`Ear::follow`]), lines shown as timed ([`Stage::Timed`]).
 pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Line>, String> {
-    if crate::aligner::on_npu() {
+    if crate::aligner::on_npu() || crate::aligner::ctc_ready() {
         match by_aligner(path, lines, &report) {
             Ok(Some(timed)) => return Ok(timed),
             Ok(None) => {}
@@ -122,11 +122,14 @@ const WORD_LONGEST: f64 = 1.5;
 fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec<Line>>, String> {
     let written = spoken(lines);
     let words: Vec<String> = written.iter().map(|w| w.1.clone()).collect();
-    if words.is_empty() || !crate::aligner::covers(&words.concat()) {
+    let route = crate::aligner::route(&words.concat());
+    if words.is_empty() || route == crate::aligner::Route::Neither {
         return Ok(None);
     }
     STOP.store(false, Relaxed);
-    if crate::aligner::MODELS.iter().any(|(name, _)| crate::separation::model(name).is_none()) {
+    if matches!(route, crate::aligner::Route::Qwen(_))
+        && crate::aligner::MODELS.iter().any(|(name, _)| crate::separation::model(name).is_none())
+    {
         report(Stage::Downloading);
     }
     // The aligner is heavy work like Whisper: it waits its turn behind the song's beats.

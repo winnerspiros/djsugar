@@ -3,6 +3,7 @@
 //! weights.
 
 use djsugar_asr::aligner::{self, Aligner};
+pub use djsugar_asr::route::Route;
 use djsugar_asr::Plan;
 
 /// The packed aligner: settings, tokenizer and weights in one 737 MB file.
@@ -28,28 +29,6 @@ const VOICE: u8 = 40;
 /// Kept around each sung stretch, and the shortest quiet between two that splits them, in seconds.
 const PAD: f64 = 0.4;
 const GAP: f64 = 1.5;
-
-/// Whether `text` is in the scripts the aligner learned (Latin, Cyrillic, Han, kana, Hangul) or in Greek, which
-/// it is given in Latin letters: at least nine letters in ten. Other scripts (Georgian, Arabic, Hebrew, the
-/// Indian ones, Thai) are left to Whisper.
-pub fn covers(text: &str) -> bool {
-    let (mut letters, mut known) = (0usize, 0usize);
-    for c in text.chars().filter(|c| c.is_alphabetic()) {
-        letters += 1;
-        let u = u32::from(c);
-        if matches!(u,
-            0x41..=0x24F | 0x1E00..=0x1EFF // Latin
-            | 0x400..=0x52F                // Cyrillic
-            | 0x370..=0x3FF | 0x1F00..=0x1FFF // Greek
-            | 0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F // kana
-            | 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF // Hangul
-            | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2CEAF // Han
-        ) {
-            known += 1;
-        }
-    }
-    letters > 0 && known * 10 >= letters * 9
-}
 
 /// The stretches of `len` samples at `rate` worth listening to, as `(from, to)` sample ranges: those `levels`
 /// (`level_rate` a second) mark as sung, widened by [`PAD`] and joined across quiet shorter than [`GAP`].
@@ -83,9 +62,24 @@ fn sung(len: usize, rate: f64, levels: Option<&[u8]>, level_rate: f64) -> Vec<(u
 /// Each word's `(start, end)` in seconds, None for one with nothing to place.
 pub type Times = Vec<Option<(f64, f64)>>;
 
+/// The aligner `text`'s words go to here: DJ Sugar's own CTC aligner where its parts are on hand
+/// ([`ctc_ready`]) and it places the language best, Qwen3-ForcedAligner where its NPU parts are and it learned
+/// the language, else none (Whisper follows the words).
+pub fn route(text: &str) -> Route {
+    usable(djsugar_asr::route::route(text, ctc_ready()), on_npu())
+}
+
+/// `route` where Qwen runs only on the NPU (`npu`): on a CPU it took minutes a song, so Whisper follows instead.
+fn usable(route: Route, npu: bool) -> Route {
+    match route {
+        Route::Qwen(_) if !npu => Route::Neither,
+        r => r,
+    }
+}
+
 /// Each of `words`' (start, end) in the track whose vocals are `samples` (mono, 16 kHz), placed by the
-/// aligner; None for a word with nothing to place (punctuation alone). None in all when the aligner can't be
-/// used here: the words are in a script it doesn't know, or its model can't be had.
+/// aligner [`route`] picks; None for a word with nothing to place (punctuation alone). None in all when no aligner
+/// can be used here: the words are in a script none knows, or its model can't be had.
 pub fn times(
     samples: &[f32],
     levels: Option<&[u8]>,
@@ -95,9 +89,18 @@ pub fn times(
     told: &dyn Fn(i32),
 ) -> Result<Option<Times>, String> {
     let all: String = words.concat();
-    if !covers(&all) {
-        return Ok(None);
-    }
+    let language = match route(&all) {
+        Route::Neither => return Ok(None),
+        Route::Ctc => return by_ctc(samples, levels, level_rate, words, going, told),
+        // Qwen is told only Japanese, as before: told the others it placed words no better.
+        Route::Qwen(l) => {
+            if l == "Japanese" {
+                "Japanese"
+            } else {
+                ""
+            }
+        }
+    };
     if let Some(why) = held_back() {
         crate::note(&format!("aligner: left to Whisper, {why}"));
         return Ok(None);
@@ -110,54 +113,154 @@ pub fn times(
     if !going() {
         return Ok(None);
     }
-    let japanese = all.chars().any(|c| matches!(u32::from(c), 0x3040..=0x30FF));
-    let language = if japanese { "Japanese" } else { "" };
     crate::note(&format!("aligner: {} s of singing", sung.sound.len() / RATE as usize));
     told(5);
     let npu = on_npu();
     let (span, crowded, most) = if npu { (NPU_SPAN, NPU_CROWDED, NPU_WORDS) } else { (SPAN, CROWDED, usize::MAX) };
-    // Piece by piece: each is given its share of the words left and more, and keeps those placed before its
-    // crowded end; the next begins where the last kept word ends.
-    let len = sung.sound.len();
-    let mut out: Times = Vec::with_capacity(words.len());
-    let (mut from, mut next) = (0, 0);
-    // Each piece is paced to the heat; the words of the song heard are waited for, so only slowed.
-    let mut pace = crate::background::Pace::new("aligner");
-    while next < words.len() {
-        if !pace.between(crate::background::playing(), going) {
-            return Ok(None);
-        }
-        from = from.min(len.saturating_sub(RATE as usize));
-        let to = len.min(from + (span * RATE) as usize);
-        let left = words.len() - next;
-        let share = (left as f64 * (to - from) as f64 / (len - from).max(1) as f64 * SHARE).ceil() as usize;
-        // The track's end takes every word left, so the last piece always finishes; on the NPU no more than a
-        // piece holds, the rest following in a piece of their own rather than the whole going back to the CPU.
-        let end = to == len;
-        let last = end && left <= most;
-        let given = if last { left } else { left.min(share + SPARE).min(most) };
+    let walk = Walk { span, crowded, most };
+    let place = |from: usize, to: usize, words: &[String]| {
         let at = std::time::Instant::now();
-        let Some(times) = place(&model, &sung.sound[from..to], &words[next..next + given], language, going)? else {
-            return Ok(None);
-        };
+        let got = place(&model, &sung.sound[from..to], words, language, going);
         crate::note(&format!(
-            "aligner: {} s piece, {given} words in {} ms",
+            "aligner: {} s piece, {} words in {} ms",
             (to - from) / RATE as usize,
+            words.len(),
             at.elapsed().as_millis()
         ));
-        let limit = (to - from) as f64 / RATE - crowded;
-        let kept =
-            if end { given } else { times.iter().position(|t| t.is_some_and(|(_, e)| e > limit)).unwrap_or(given) };
-        let offset = from as f64 / RATE;
-        out.extend(times[..kept].iter().map(|t| t.map(|(s, e)| (sung.track(s + offset), sung.track(e + offset)))));
-        next += kept;
-        told((5 + next * 95 / words.len()) as i32);
-        from += match times[..kept].iter().rev().find_map(|t| t.map(|(_, e)| e)) {
-            Some(end) => (end * RATE) as usize,
-            None => ((span - crowded) * RATE) as usize,
-        };
+        got
+    };
+    let Some(out) = walk.through(sung.sound.len(), words, going, told, &place)? else { return Ok(None) };
+    Ok(Some(out.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect()))
+}
+
+/// Places the words given in the samples `from..to` of the sung sound: their times from `from`.
+type Placer<'a> = dyn Fn(usize, usize, &[String]) -> Result<Option<Times>, String> + 'a;
+
+/// How the sung sound is gone through piece by piece: pieces of at most `span` s, the words ending within `crowded`
+/// s of a piece's end placed again with the next, at most `most` words a piece.
+struct Walk {
+    span: f64,
+    crowded: f64,
+    most: usize,
+}
+
+impl Walk {
+    /// Each of `words`' (start, end) in seconds of a sound `len` samples long, `place` placing those given in the
+    /// samples `from..to`. Each piece is given its share of the words left and more, and keeps those placed before
+    /// its crowded end; the next begins where the last kept word ends. None when stopped or `place` gave none.
+    fn through(
+        &self,
+        len: usize,
+        words: &[String],
+        going: &dyn Fn() -> bool,
+        told: &dyn Fn(i32),
+        place: &Placer<'_>,
+    ) -> Result<Option<Times>, String> {
+        let mut out: Times = Vec::with_capacity(words.len());
+        let (mut from, mut next) = (0, 0);
+        // Each piece is paced to the heat; the words of the song heard are waited for, so only slowed.
+        let mut pace = crate::background::Pace::new("aligner");
+        while next < words.len() {
+            if !pace.between(crate::background::playing(), going) {
+                return Ok(None);
+            }
+            from = from.min(len.saturating_sub(RATE as usize));
+            let to = len.min(from + (self.span * RATE) as usize);
+            let left = words.len() - next;
+            let share = (left as f64 * (to - from) as f64 / (len - from).max(1) as f64 * SHARE).ceil() as usize;
+            // The track's end takes every word left, so the last piece always finishes; on the NPU no more than
+            // a piece holds, the rest following in a piece of their own rather than the whole going back to the CPU.
+            let end = to == len;
+            let last = end && left <= self.most;
+            let given = if last { left } else { left.min(share + SPARE).min(self.most) };
+            let Some(times) = place(from, to, &words[next..next + given])? else { return Ok(None) };
+            let limit = (to - from) as f64 / RATE - self.crowded;
+            let kept =
+                if end { given } else { times.iter().position(|t| t.is_some_and(|(_, e)| e > limit)).unwrap_or(given) };
+            let offset = from as f64 / RATE;
+            out.extend(times[..kept].iter().map(|t| t.map(|(s, e)| (s + offset, e + offset))));
+            next += kept;
+            told((5 + next * 95 / words.len()) as i32);
+            from += match times[..kept].iter().rev().find_map(|t| t.map(|(_, e)| e)) {
+                Some(end) => (end * RATE) as usize,
+                None => ((self.span - self.crowded) * RATE) as usize,
+            };
+        }
+        Ok(Some(out))
     }
-    Ok(Some(out))
+}
+
+/// The CTC aligner's pieces: the whole song's frames are scored once, so a piece only lays words along them, which
+/// takes memory by frames times letters; pieces of a minute keep that to megabytes.
+const CTC_SPAN: f64 = 60.0;
+const CTC_CROWDED: f64 = 15.0;
+
+/// How the names of DJ Sugar's own aligner's parts begin, in the NPU lists.
+pub const CTC_PARTS: &str = "ctc.";
+
+/// Where DJ Sugar's own aligner's parts are, once on hand.
+static CTC: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Runs the CTC aligner with the parts in `dir` (its letters, a part for the CPU, one for the NPU where the
+/// phone has one).
+pub fn set_ctc(dir: std::path::PathBuf) {
+    let _ = CTC.set(dir);
+}
+
+/// Whether the CTC aligner's parts are on hand.
+pub fn ctc_ready() -> bool {
+    CTC.get().is_some()
+}
+
+/// The CTC aligner, loaded once and kept: a few hundred megabytes, against Qwen's gigabyte and more.
+static CTC_LOADED: std::sync::Mutex<Option<std::sync::Arc<djsugar_asr::ctc::Aligner>>> = std::sync::Mutex::new(None);
+
+fn ctc_aligner() -> Result<std::sync::Arc<djsugar_asr::ctc::Aligner>, String> {
+    let mut slot = CTC_LOADED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(al) = slot.as_ref() {
+        return Ok(al.clone());
+    }
+    let dir = CTC.get().ok_or("no CTC parts")?;
+    let began = std::time::Instant::now();
+    let al = std::sync::Arc::new(djsugar_asr::ctc::load(dir, &djsugar_infer::backends())?);
+    crate::note(&format!("aligner: the CTC model loaded as {al:?} in {} ms", began.elapsed().as_millis()));
+    *slot = Some(al.clone());
+    Ok(al)
+}
+
+/// [`times`] by the CTC aligner: on the separated vocals, scaled by the whole track's level as it was taught.
+fn by_ctc(
+    samples: &[f32],
+    levels: Option<&[u8]>,
+    level_rate: f64,
+    words: &[String],
+    going: &dyn Fn() -> bool,
+    told: &dyn Fn(i32),
+) -> Result<Option<Times>, String> {
+    crate::background::pause_while_away("aligner");
+    if !going() {
+        return Ok(None);
+    }
+    let al = ctc_aligner()?;
+    let sung = Sung::of(samples, levels, level_rate);
+    told(5);
+    let at = std::time::Instant::now();
+    let e = al.emissions(&sung.sound, djsugar_asr::ctc::level(samples))?;
+    crate::note(&format!(
+        "aligner: {} s of singing scored by the CTC model in {} ms",
+        sung.sound.len() / RATE as usize,
+        at.elapsed().as_millis()
+    ));
+    let frame = djsugar_asr::ctc::STRIDE;
+    // A piece starts on the frame `from` falls in: its times are moved by what lies between.
+    let place = |from: usize, to: usize, words: &[String]| {
+        let early = (from % frame) as f64 / RATE;
+        let got = djsugar_asr::ctc::place(&e.slice(from / frame, to.div_ceil(frame)), &al.vocab, words)?;
+        Ok(Some(got.into_iter().map(|t| t.map(|(s, e)| (s - early, e - early))).collect()))
+    };
+    let walk = Walk { span: CTC_SPAN, crowded: CTC_CROWDED, most: usize::MAX };
+    let Some(out) = walk.through(sung.sound.len(), words, going, told, &place)? else { return Ok(None) };
+    Ok(Some(out.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect()))
 }
 
 /// Memory the phone must have free beyond the model's file before it is loaded: its weights take about the file's
@@ -498,13 +601,11 @@ mod tests {
     }
 
     #[test]
-    fn knows_its_scripts() {
-        assert!(covers("Twinkle twinkle little star"));
-        assert!(covers("Привет мир"));
-        assert!(covers("我爱你 사랑해 あいしてる"));
-        assert!(!covers("გამარჯობა მსოფლიო"));
-        assert!(covers("Καλημέρα κόσμε"));
-        assert!(!covers("...!"));
+    fn qwen_is_routed_to_only_on_the_npu_and_the_own_aligner_anywhere() {
+        assert_eq!(usable(Route::Qwen("Korean"), true), Route::Qwen("Korean"));
+        assert_eq!(usable(Route::Qwen("Korean"), false), Route::Neither);
+        assert_eq!(usable(Route::Ctc, false), Route::Ctc);
+        assert_eq!(usable(Route::Neither, true), Route::Neither);
     }
 
     #[test]

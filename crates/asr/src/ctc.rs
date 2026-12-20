@@ -14,6 +14,10 @@ pub trait Emitter: Send + Sync {
     fn window(&self) -> usize;
     /// The letters and blank each frame scores.
     fn classes(&self) -> usize;
+    /// Samples from one frame to the next (320 for wav2vec2's 20 ms). A window gives a few frames fewer than
+    /// `window() / stride()` where the network reads more than one stride a frame, so the frame's length is this,
+    /// not the window over its frames.
+    fn stride(&self) -> usize;
     /// The log-chances for `sound`, exactly `window()` samples long.
     fn run(&self, sound: &[f32]) -> Result<Vec<f32>, String>;
     /// A name for the log ("NPU", "CPU").
@@ -34,6 +38,13 @@ impl Emissions {
         self.rows.len() / self.classes.max(1)
     }
 
+    /// Frames `from..to` (in frames), as emissions of their own.
+    pub fn slice(&self, from: usize, to: usize) -> Emissions {
+        let (from, to) = (from.min(self.frames()), to.min(self.frames()));
+        let rows = self.rows[from * self.classes..to.max(from) * self.classes].to_vec();
+        Emissions { classes: self.classes, rows, step: self.step }
+    }
+
     fn at(&self, frame: usize, class: u32) -> f32 {
         self.rows[frame * self.classes + class as usize]
     }
@@ -44,6 +55,8 @@ impl Emissions {
 pub struct Vocab {
     ids: HashMap<char, u32>,
     pub blank: u32,
+    /// How many classes a frame scores: every label, the blank and those left out included.
+    pub classes: usize,
 }
 
 impl Vocab {
@@ -61,7 +74,7 @@ impl Vocab {
                 ids.entry(c.to_ascii_lowercase()).or_insert(i as u32);
             }
         }
-        Vocab { ids, blank }
+        Vocab { ids, blank, classes: labels.len() }
     }
 
     /// From a model's vocabulary JSON: an object of label to class, or an array of labels in class order.
@@ -90,18 +103,29 @@ impl Vocab {
     }
 }
 
-/// Runs `emitters` over `sound` window by window: for each, the first that doesn't refuse it. Frames that only
-/// heard the silence padding the last window are dropped.
-pub fn emissions(emitters: &[&dyn Emitter], sound: &[f32]) -> Result<Emissions, String> {
+/// Runs `emitters` over `sound` in windows `hop` samples apart, each by the first that doesn't refuse it. A frame
+/// comes from the window that heard most around it (the seam is mid-overlap: an edge frame hears one side only).
+/// Frames that only heard the silence padding the last window are dropped.
+pub fn emissions(emitters: &[&dyn Emitter], sound: &[f32], hop: usize) -> Result<Emissions, String> {
     let first = emitters.first().ok_or("no way to run the model")?;
-    let (window, classes) = (first.window(), first.classes());
-    if window == 0 || classes == 0 || emitters.iter().any(|e| e.window() != window || e.classes() != classes) {
+    let (window, classes, stride) = (first.window(), first.classes(), first.stride());
+    if window == 0
+        || classes == 0
+        || stride == 0
+        || emitters.iter().any(|e| e.window() != window || e.classes() != classes || e.stride() != stride)
+    {
         return Err("the model's ways of running disagree on its shapes".into());
     }
+    if hop == 0 || hop > window || !hop.is_multiple_of(stride) {
+        return Err(format!("windows {hop} samples apart don't fit {window}-sample windows of {stride}-sample frames"));
+    }
+    let hop_frames = hop / stride;
     let mut rows = Vec::new();
     let mut per = None;
     let mut padded = vec![0.0; window];
-    for piece in sound.chunks(window) {
+    let mut start = 0;
+    loop {
+        let piece = &sound[start.min(sound.len())..sound.len().min(start + window)];
         let input = if piece.len() == window {
             piece
         } else {
@@ -117,11 +141,33 @@ pub fn emissions(emitters: &[&dyn Emitter], sound: &[f32]) -> Result<Emissions, 
         }
         let frames = out.len() / classes;
         per = Some(frames);
-        let heard = (piece.len() * frames).div_ceil(window);
-        rows.extend_from_slice(&out[..heard * classes]);
+        if frames < hop_frames {
+            return Err(format!("{frames} frames a window can't cover windows {hop} samples apart"));
+        }
+        let lead = (frames - hop_frames).div_ceil(2);
+        let last = start + window >= sound.len();
+        let from = if start == 0 { 0 } else { lead };
+        let to = if last { frames } else { lead + hop_frames };
+        rows.extend_from_slice(&out[from * classes..to * classes]);
+        if last {
+            break;
+        }
+        start += hop;
     }
-    let step = per.map_or(0.0, |p| window as f64 / p as f64 / RATE);
-    Ok(Emissions { classes, rows, step })
+    rows.truncate(sound.len().div_ceil(stride) * classes);
+    Ok(Emissions { classes, rows, step: stride as f64 / RATE })
+}
+
+/// The mean and spread of a whole song's samples: each window the network reads is scaled by these, not by its
+/// own, as the model was taught (a window's own put the words of quiet and loud stretches apart).
+pub fn level(song: &[f32]) -> (f32, f32) {
+    if song.is_empty() {
+        return (0.0, 1.0);
+    }
+    let n = song.len() as f64;
+    let mean = song.iter().map(|&x| f64::from(x)).sum::<f64>() / n;
+    let var = song.iter().map(|&x| (f64::from(x) - mean).powi(2)).sum::<f64>() / n;
+    (mean as f32, var.sqrt() as f32)
 }
 
 /// Where one letter was: frames `start..end`.
@@ -216,10 +262,12 @@ pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Optio
         .collect())
 }
 
-/// A CTC aligner: its alphabet and its ways of running, the first preferred (an NPU, then the CPU).
+/// A CTC aligner: its alphabet and its ways of running, the first preferred (an NPU, then the CPU), and how far
+/// apart its windows are.
 pub struct Aligner {
     pub vocab: Vocab,
     pub emitters: Vec<Box<dyn Emitter>>,
+    pub hop: usize,
 }
 
 impl std::fmt::Debug for Aligner {
@@ -230,14 +278,92 @@ impl std::fmt::Debug for Aligner {
 }
 
 impl Aligner {
-    /// Places `words` (as [`crate::aligner::words`] splits text) in 16 kHz mono `sound`.
-    pub fn align(&self, sound: &[f32], words: &[String]) -> Result<Vec<Option<(f64, f64)>>, String> {
+    /// The log-chances of 16 kHz mono `sound`, scaled by its song's `level` ([`level`]) first.
+    pub fn emissions(&self, sound: &[f32], level: (f32, f32)) -> Result<Emissions, String> {
+        let (mean, spread) = level;
+        let scaled: Vec<f32> = sound.iter().map(|&x| (x - mean) / (spread + 1e-5)).collect();
+        let ways: Vec<&dyn Emitter> = self.emitters.iter().map(|e| e.as_ref()).collect();
+        emissions(&ways, &scaled, self.hop)
+    }
+
+    /// Places `words` (as [`crate::aligner::words`] splits text) in 16 kHz mono `sound` of a song at `level`.
+    pub fn align(&self, sound: &[f32], words: &[String], level: (f32, f32)) -> Result<Vec<Option<(f64, f64)>>, String> {
         if words.is_empty() || sound.is_empty() {
             return Ok(vec![None; words.len()]);
         }
-        let ways: Vec<&dyn Emitter> = self.emitters.iter().map(|e| e.as_ref()).collect();
-        place(&emissions(&ways, sound)?, &self.vocab, words)
+        place(&self.emissions(sound, level)?, &self.vocab, words)
     }
+}
+
+/// DJ Sugar's own aligner (xlsr6fe128b: XLS-R's first six layers, 85.5M weights, over 28 romanized letters): the
+/// files it goes by (`ctc.onnx` + `ctc.bin` compiled for an NPU, `ctc.rten` for the CPU, `ctc.json` its letters),
+/// the 10 s it reads at once, its 20 ms frames, and windows 7 s apart.
+pub const NAME: &str = "ctc";
+pub const WINDOW: usize = 160_000;
+pub const STRIDE: usize = 320;
+pub const HOP: usize = 112_000;
+
+/// Log-chances, whatever the network gave: raw scores or log-chances already, which this leaves as they are.
+pub fn log_softmax(row: &mut [f32]) {
+    let top = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f32 = row.iter().map(|&x| (x - top).exp()).sum();
+    let norm = top + sum.ln();
+    row.iter_mut().for_each(|x| *x -= norm);
+}
+
+/// The network opened on one backend of [`djsugar_infer`].
+#[derive(Debug)]
+pub struct Part {
+    session: Box<dyn djsugar_infer::Session>,
+    classes: usize,
+}
+
+impl Emitter for Part {
+    fn window(&self) -> usize {
+        WINDOW
+    }
+
+    fn classes(&self) -> usize {
+        self.classes
+    }
+
+    fn stride(&self) -> usize {
+        STRIDE
+    }
+
+    fn run(&self, sound: &[f32]) -> Result<Vec<f32>, String> {
+        let mut out = self.session.run(&[(&[1, WINDOW], sound)])?.into_iter().next().ok_or("the model gave nothing")?;
+        if out.is_empty() || out.len() % self.classes != 0 {
+            return Err(format!("the model gave {} scores, not frames of {}", out.len(), self.classes));
+        }
+        out.chunks_exact_mut(self.classes).for_each(log_softmax);
+        Ok(out)
+    }
+
+    fn name(&self) -> &str {
+        self.session.kind().name()
+    }
+}
+
+/// The aligner from `dir`: its letters from `ctc.json` and its network on the first of `backends` that opens it
+/// and reads a window of silence into frames of as many classes (the backend kept is remembered in `dir`).
+pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>]) -> Result<Aligner, String> {
+    let vocab = std::fs::read(dir.join(format!("{NAME}.json"))).map_err(|e| format!("{NAME}.json: {e}"))?;
+    let vocab = Vocab::from_json(&vocab)?;
+    let classes = vocab.classes;
+    let spec = djsugar_infer::Spec { name: NAME.into(), inputs: vec![vec![1, WINDOW]] };
+    let device = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let picks = djsugar_infer::Picks::new(dir.join("picks"), &device);
+    let check = |s: &dyn djsugar_infer::Session| {
+        let out = s.run(&[(&[1, WINDOW], &vec![0.0; WINDOW])])?;
+        match out.first() {
+            Some(o) if !o.is_empty() && o.len() % classes == 0 => Ok(()),
+            _ => Err(format!("it does not score {classes} classes a frame")),
+        }
+    };
+    let opened = djsugar_infer::open(&spec, dir, backends, Some(&picks), &check)?;
+    let part = Part { session: opened.session, classes };
+    Ok(Aligner { vocab, emitters: vec![Box::new(part)], hop: HOP })
 }
 
 #[cfg(test)]
@@ -314,26 +440,51 @@ mod tests {
         assert_eq!((a.blank, a.encode("yx")), (2, vec![3, 1]));
     }
 
-    /// A model of two classes whose frames are 4 samples: class 1 where the sound is loud.
+    /// A model of two classes over `window` samples, a frame every `stride` and `frames` of them: class 1 where the
+    /// sound is loud, or ([`Fake::echo`]) each frame's first sample and its place in the window.
     struct Fake {
         refuse: bool,
+        echo: bool,
+        window: usize,
+        stride: usize,
+        frames: usize,
         runs: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fake {
+        fn new(refuse: bool) -> Self {
+            Fake { refuse, echo: false, window: 8, stride: 4, frames: 2, runs: Default::default() }
+        }
+
+        fn echo(window: usize, stride: usize, frames: usize) -> Self {
+            Fake { refuse: false, echo: true, window, stride, frames, runs: Default::default() }
+        }
     }
 
     impl Emitter for Fake {
         fn window(&self) -> usize {
-            8
+            self.window
         }
         fn classes(&self) -> usize {
             2
+        }
+        fn stride(&self) -> usize {
+            self.stride
         }
         fn run(&self, sound: &[f32]) -> Result<Vec<f32>, String> {
             self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if self.refuse {
                 return Err("refused".into());
             }
-            assert_eq!(sound.len(), 8);
-            Ok(sound.chunks(4).flat_map(|f| if f[0] > 0.5 { [LOW, 0.0] } else { [0.0, LOW] }).collect())
+            assert_eq!(sound.len(), self.window);
+            let frame = |f: usize| sound[f * self.stride];
+            Ok((0..self.frames)
+                .flat_map(|f| match (self.echo, frame(f) > 0.5) {
+                    (true, _) => [frame(f), f as f32],
+                    (false, true) => [LOW, 0.0],
+                    (false, false) => [0.0, LOW],
+                })
+                .collect())
         }
         fn name(&self) -> &str {
             if self.refuse { "NPU" } else { "CPU" }
@@ -342,17 +493,93 @@ mod tests {
 
     #[test]
     fn windows_a_refused_run_falls_back_and_padding_is_dropped() {
-        let npu = Fake { refuse: true, runs: Default::default() };
-        let cpu = Fake { refuse: false, runs: Default::default() };
+        let npu = Fake::new(true);
+        let cpu = Fake::new(false);
         // 20 samples: three windows, the last half padding; frames 0,1 | 2,3 | 4 (5 is padding).
         let mut sound = vec![0.0; 20];
         sound[8..12].fill(1.0);
-        let e = emissions(&[&npu, &cpu], &sound).unwrap();
+        let e = emissions(&[&npu, &cpu], &sound, 8).unwrap();
         assert_eq!(e.frames(), 5);
         assert!((e.step - 4.0 / RATE).abs() < 1e-12);
         assert_eq!(trellis(&e, &[1], 0).unwrap(), vec![Span { start: 2, end: 3 }]);
         let n = |f: &Fake| f.runs.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!((n(&npu), n(&cpu)), (3, 3));
-        assert!(emissions(&[&npu], &sound).unwrap_err().contains("NPU: refused"));
+        assert!(emissions(&[&npu], &sound, 8).unwrap_err().contains("NPU: refused"));
+    }
+
+    #[test]
+    fn overlapping_windows_give_each_frame_from_the_window_that_heard_most_around_it() {
+        // Windows of 8 samples, 4 apart, 4 frames of 2 samples each: a window keeps its middle two frames, the
+        // first its start and the last its end. Every frame of the sound comes once, in order.
+        let fake = Fake::echo(8, 2, 4);
+        let sound: Vec<f32> = (0..20).map(|i| i as f32).collect();
+        let e = emissions(&[&fake], &sound, 4).unwrap();
+        let heard: Vec<f32> = e.rows.chunks(2).map(|f| f[0]).collect();
+        let place: Vec<f32> = e.rows.chunks(2).map(|f| f[1]).collect();
+        assert_eq!(heard, (0..10).map(|f| (2 * f) as f32).collect::<Vec<_>>());
+        assert_eq!(place, [0.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 3.0]);
+        assert!(emissions(&[&fake], &sound, 3).is_err(), "a hop between frames");
+    }
+
+    #[test]
+    fn a_frame_lasts_the_models_stride_not_the_window_over_its_frames() {
+        // As wav2vec2: 160000 samples give 499 frames of 320, not 500. Here 8 samples give 3 frames of 2.
+        let fake = Fake::echo(8, 2, 3);
+        let e = emissions(&[&fake], &[0.0; 8], 6).unwrap();
+        assert!((e.step - 2.0 / RATE).abs() < 1e-12, "{}", e.step);
+    }
+
+    #[test]
+    fn every_window_is_scaled_by_the_whole_songs_level() {
+        let song: Vec<f32> = [1.0f32, 3.0].repeat(8);
+        let (mean, spread) = level(&song);
+        assert!((mean - 2.0).abs() < 1e-6 && (spread - 1.0).abs() < 1e-6);
+        let al = Aligner { vocab: Vocab::new(&["-", "a"]), emitters: vec![Box::new(Fake::echo(4, 2, 2))], hop: 4 };
+        // A piece of the song that is all 3s: scaled by the song, it reads 1 everywhere, not 0 as its own would.
+        let e = al.emissions(&[3.0; 8], (mean, spread)).unwrap();
+        assert!(e.rows.chunks(2).all(|f| (f[0] - 1.0).abs() < 1e-3), "{:?}", e.rows);
+    }
+
+    #[test]
+    fn a_slice_keeps_its_frames_and_their_length() {
+        let e = sure(2, &[0, 1, 1, 0]);
+        let s = e.slice(1, 3);
+        assert_eq!((s.frames(), s.step), (2, e.step));
+        assert_eq!(trellis(&s, &[1], 0).unwrap(), vec![Span { start: 0, end: 2 }]);
+        assert_eq!(e.slice(3, 9).frames(), 1);
+    }
+
+    #[test]
+    fn scores_become_log_chances_and_log_chances_stay() {
+        let mut row = [1.0f32, 2.0, 3.0];
+        log_softmax(&mut row);
+        let total: f32 = row.iter().map(|x| x.exp()).sum();
+        assert!((total - 1.0).abs() < 1e-6);
+        let once = row;
+        log_softmax(&mut row);
+        assert!(row.iter().zip(once).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    /// The shipped model through rten on the CPU, where `DJSUGAR_CTC` names a folder with `ctc.rten`, `ctc.json`
+    /// and a window `ref.in` with ONNX Runtime's log-chances for it, `ref.out`.
+    #[test]
+    fn the_shipped_model_reads_as_onnx_runtime_does() {
+        let Some(dir) = std::env::var_os("DJSUGAR_CTC").map(std::path::PathBuf::from) else { return };
+        let floats = |name: &str| -> Vec<f32> {
+            std::fs::read(dir.join(name)).unwrap().as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
+        };
+        let backends: Vec<Box<dyn djsugar_infer::Backend>> = vec![Box::new(djsugar_infer::rten::Rten)];
+        let al = load(&dir, &backends).unwrap();
+        assert_eq!(al.vocab.classes, 28);
+        let (sound, want) = (floats("ref.in"), floats("ref.out"));
+        let at = std::time::Instant::now();
+        let got = al.emitters[0].run(&sound).unwrap();
+        eprintln!("rten: one window in {} ms", at.elapsed().as_millis());
+        assert_eq!(got.len(), want.len());
+        let best = |r: &[f32]| r.iter().enumerate().fold(0, |b, (i, &x)| if x > r[b] { i } else { b });
+        let same = got.chunks(28).zip(want.chunks(28)).filter(|(a, b)| best(a) == best(b)).count();
+        let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        eprintln!("rten vs ORT: {same}/{} frames agree, worst {worst}", got.len() / 28);
+        assert!(same * 100 >= got.len() / 28 * 98, "{same}");
     }
 }
