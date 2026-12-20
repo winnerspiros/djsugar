@@ -828,6 +828,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         // Swiped to the left, the row slides over what taking it off shows; let go short, it springs back.
         let swiped = s.listen.row_swipe.filter(|w| n >= queued && w.what == t && w.across == Some(true));
         let dx = s.listen.springs.px(key(K_ROW, 30_000 + n as u32), swiped.map_or(0.0, |w| w.dx), SNAP);
+        let dx = crate::listen::motion::snap(dx, p.scale());
         crate::listen::swiped_off(p, row, dx);
         // The finger keeps the row's own place: drawn off the sheet, the row must not let go of the swipe.
         let home = row;

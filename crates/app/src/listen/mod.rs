@@ -413,6 +413,13 @@ impl Player {
     }
 }
 
+/// How far row `t` is swiped across, on a whole pixel at `scale`: the finger goes by fractions of one, and a
+/// row's words standing half a pixel off its ground shake as it follows.
+pub(crate) fn swiped(s: &State, t: Target, scale: f32) -> f32 {
+    let dx = s.listen.row_swipe.filter(|w| w.what == t && w.across == Some(true)).map_or(0.0, |w| w.dx);
+    motion::snap(dx, scale)
+}
+
 /// What a swiped row shows behind it, `dx` drawn aside in `r`: a lit strip with a plus, brighter once let go
 /// would queue the song.
 pub fn swiped_under(p: &mut Painter, r: Rect, dx: f32, lit: u32) {
@@ -1747,6 +1754,16 @@ mod tests {
         }
     }
 
+    /// A song of the library playing on the first deck: the bar of what plays and its moving marks are shown.
+    fn playing(s: &mut State) {
+        if s.entries.is_empty() {
+            songs(s, 1);
+        }
+        s.decks[0].loaded = Some(crate::state::tests::song_of(s, 0, 4));
+        s.decks[0].load_number = 1;
+        s.telemetry.decks[0].playing = true;
+    }
+
     fn songs(s: &mut State, count: usize) {
         let first = s.entries.len();
         for n in 0..count {
@@ -1851,7 +1868,9 @@ mod tests {
             let mut s = player();
             let album = album.then(|| sugar_net::catalog::Album { title: "An album".into(), ..Default::default() });
             let service = service.then_some(crate::hub::Service::ALL[0]);
-            s.listen.online.pages.push(online::Page { service, album, top: hits(80), ..online::Page::default() });
+            // An account's list still coming shows that more is on its way under its rows.
+            let loading = service.is_some();
+            s.listen.online.pages.push(online::Page { service, album, top: hits(80), loading, ..Default::default() });
             s
         };
         let mut search = player();
@@ -1891,8 +1910,14 @@ mod tests {
         for (w, h) in [(1080.0f32, 2316.0f32)] {
             for scale in [2.6f32, 2.36] {
                 let third = 1.0 / 3.0 / scale;
-                for (name, mut s, n) in other_lists() {
+                for (on, (name, mut s, n)) in
+                    [false, true].into_iter().flat_map(|on| other_lists().into_iter().map(move |l| (on, l)))
+                {
                     let lists = name == "the Lists tab";
+                    if on {
+                        playing(&mut s);
+                    }
+                    let name = &format!("{name}{}", if on { " with a song playing" } else { "" });
                     // The page's own arrival settled first: its heading rises with it, not with the rows.
                     let mut p =
                         sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
@@ -1903,6 +1928,20 @@ mod tests {
                     }
                     // What eases on its own goes on by set steps, so no frame of the proof waits on the clock.
                     s.listen.springs.step = Some(1.0 / 120.0);
+                    // Near its foot, where the last rows and what says more is coming pass the bars at the bottom.
+                    let foot = s.listen.scroll[n].max;
+                    if !lists && foot > 200.0 {
+                        // The rows there slide in as they are first seen: let them settle before the proof.
+                        s.listen.scroll[n].at = foot - 40.0;
+                        for _ in 0..60 {
+                            p.begin(scale);
+                            crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                        }
+                        moves_as_one(&format!("{name} at its foot"), &mut s, scale, w, h, &mut |s, k| {
+                            s.listen.scroll[n].at = foot - 40.0 + k as f32 * third;
+                            k < 30
+                        });
+                    }
                     let rows = moves_as_one(name, &mut s, scale, w, h, &mut |s, k| {
                         s.listen.scroll[n].max = s.listen.scroll[n].max.max(9000.0);
                         s.listen.scroll[n].at = if lists { k as f32 * third } else { 200.0 + k as f32 * third };
@@ -1954,6 +1993,7 @@ mod tests {
             let r = Rect::new(0.0, 0.0, 1080.0 / scale, 2316.0 / scale);
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
             let mut frames = Vec::new();
+            s.listen.stepped(1.0 / 120.0);
             for k in 0..30 {
                 // The sheet coming up a third of a device pixel a frame.
                 let shown = 1.0 - (40.0 - k as f32 / 3.0) / scale / r.h;
@@ -1961,6 +2001,15 @@ mod tests {
                 now::queue(&mut p, &mut s, r, None, Palette::default(), shown);
                 frames.push(parts(&p));
             }
+            // Then up and dragged down by its grip a third of a pixel a frame, the sheet easing after the finger.
+            let up = frames.len();
+            for k in 0..60 {
+                s.listen.queue_pull = k as f32 / 3.0 / scale;
+                p.begin(scale);
+                now::queue(&mut p, &mut s, r, None, Palette::default(), 1.0);
+                frames.push(parts(&p));
+            }
+            let frames: Vec<_> = frames.into_iter().enumerate().filter(|(n, _)| *n != up).map(|(_, f)| f).collect();
             for (step, pair) in frames.windows(2).enumerate() {
                 let mut by = std::collections::BTreeSet::new();
                 for (key, ys) in &pair[1] {
@@ -1974,6 +2023,152 @@ mod tests {
                     }
                 }
                 assert!(by.len() <= 1, "at {scale} step {step}: parts moved by {by:?} pixels apart");
+            }
+        }
+    }
+
+    /// Swipes row `t` across by thirds of a device pixel and asks, at every step, that each part of the screen
+    /// moves by whole pixels: the row's words stepping half a pixel apart from its ground is the shake.
+    fn swipes_as_one(name: &str, s: &mut State, t: Target, scale: f32) {
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut paint = |s: &mut State| {
+            p.begin(scale);
+            crate::sugar::paint(&mut p, s, 1080.0 / scale, 2316.0 / scale);
+            let mut xs: Vec<(String, f32)> = Vec::new();
+            let quads = p.quads().iter().filter(|q| q.soft == 0.0);
+            xs.extend(quads.map(|q| (format!("q{:.2} {:.2} {}", q.rect[1], q.rect[2], q.fill), q.rect[0])));
+            xs.extend(p.pics().iter().map(|q| (format!("p{:.2}", q.rect[1]), q.rect[0])));
+            xs.extend(p.glyphs().iter().map(|g| (format!("g{:.2} {:?}", g.pos[1], g.uv), g.pos[0])));
+            xs
+        };
+        s.listen.springs.step = Some(1.0 / 60.0);
+        for _ in 0..90 {
+            paint(s);
+        }
+        let mut was = paint(s);
+        let mut slid = 0;
+        for k in 1..40 {
+            s.listen.row_swipe = Some(RowSwipe { what: t, dx: 4.0 + k as f32 / 3.0 / scale, across: Some(true) });
+            let f = paint(s);
+            // Each part against its nearest like a frame before: the row steps a pixel at most.
+            for (key, x) in &f {
+                let near = was.iter().filter(|(k, _)| k == key).map(|(_, w)| x - w);
+                let Some(d) = near.min_by(|a, b| a.abs().total_cmp(&b.abs())).filter(|d| d.abs() <= 2.5) else {
+                    continue;
+                };
+                // Glass settling below drifts by tenths of a pixel on its own clock; it is not the row.
+                if d.abs() <= 0.15 {
+                    continue;
+                }
+                assert!((d - d.round()).abs() < 0.02, "{name} at {scale} step {k}: {key} at {x} moved {d} pixels");
+                slid += usize::from(d.abs() > 0.5);
+            }
+            was = f;
+        }
+        assert!(slid > 20, "{name} at {scale}: the row did not follow, {slid} parts out of line");
+        s.listen.row_swipe = None;
+        s.listen.springs.step = None;
+    }
+
+    #[test]
+    fn every_part_of_a_swiped_row_follows_the_finger_as_one() {
+        for scale in [2.6f32, 2.36] {
+            let mut s = player();
+            songs(&mut s, 200);
+            s.listen_tab = LISTEN_LIBRARY;
+            let t = Target::ListenSong(s.shown[3]);
+            swipes_as_one("player library", &mut s, t, scale);
+            for (name, mut s, _) in other_lists() {
+                if name == "history" {
+                    let t = Target::ListenSong(s.shown[2]);
+                    swipes_as_one(name, &mut s, t, scale);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_part_moves_as_one_when_rows_come_or_the_phone_turns_while_a_list_moves() {
+        for scale in [2.6f32, 2.36] {
+            let third = 1.0 / 3.0 / scale;
+            let (w, h) = (1080.0, 2316.0);
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            // An account's list whose next rows come while it scrolls: those in sight go on as one.
+            let (_, mut s, n) = other_lists().swap_remove(1);
+            s.listen.online.pages[0].top.truncate(30);
+            s.listen.springs.step = Some(1.0 / 30.0);
+            for _ in 0..60 {
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            s.listen.springs.step = Some(1.0 / 120.0);
+            moves_as_one("a list whose rows come while it scrolls", &mut s, scale, w, h, &mut |s, k| {
+                if k == 12 {
+                    let page = s.listen.online.pages.last_mut().expect("the page");
+                    page.top = hits(80);
+                    page.loading = false;
+                }
+                s.listen.scroll[n].at = 300.0 + k as f32 * third;
+                k < 30
+            });
+            // Dragged upright, then the phone turns on its side under the finger and the drag goes on.
+            let mut s = player();
+            s.listen.online.picks.1 = hits(40);
+            s.listen_tab = LISTEN_HOME;
+            s.listen.scroll[SCROLL_HOME].at = 200.0;
+            for _ in 0..10 {
+                s.listen.scroll[SCROLL_HOME].drag(-third);
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            moves_as_one("home dragged as the phone turns", &mut s, scale, h, w, &mut |s, k| {
+                s.listen.scroll[SCROLL_HOME].drag(-third);
+                k < 30
+            });
+            s.listen.springs.step = None;
+        }
+    }
+
+    /// Pictures of what the scroll proof covers: a list still loading at its foot with a song playing, and a
+    /// library row swiped halfway, upright on the phone and on a desktop.
+    #[test]
+    #[ignore]
+    fn pictures_of_the_scroll_proof_cases() {
+        let dir = std::path::Path::new("/tmp/proof");
+        std::fs::create_dir_all(dir).unwrap();
+        for (shape, (w, h, scale)) in [("phone", (1080.0f32, 2316.0f32, 2.6f32)), ("desktop", (1920.0, 1080.0, 1.0))] {
+            let (_, mut foot, n) = other_lists().swap_remove(1);
+            playing(&mut foot);
+            let mut swiped = player();
+            songs(&mut swiped, 200);
+            swiped.listen_tab = LISTEN_LIBRARY;
+            let t = Target::ListenSong(swiped.shown[3]);
+            for (name, mut s) in [("foot", foot), ("swiped", swiped)] {
+                let mut p =
+                    sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+                s.listen.springs.step = Some(1.0 / 30.0);
+                for k in 0..90 {
+                    if name == "foot" && k == 10 {
+                        s.listen.scroll[n].at = s.listen.scroll[n].max - 40.0;
+                    }
+                    if name == "swiped" {
+                        s.listen.row_swipe = Some(RowSwipe { what: t, dx: 44.3, across: Some(true) });
+                    }
+                    p.begin(scale);
+                    crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+                }
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{name}-{shape}.ppm")), out).unwrap();
+                });
             }
         }
     }
