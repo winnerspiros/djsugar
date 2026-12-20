@@ -86,16 +86,72 @@ pub fn fetch(ask: &Ask) -> Option<Got> {
             file?
         }
     };
-    let secs = super::length(&file).filter(|s| *s > 0.5);
-    let Some(secs) = secs else {
+    let probed = std::time::Instant::now();
+    let secs = std::fs::File::open(&file).ok().and_then(|mut f| runs(&mut f)).or_else(|| super::length(&file));
+    let Some(secs) = secs.filter(|s| *s > 0.5) else {
         said(&format!("refused, {} is no video that plays", file.display()));
         let _ = std::fs::remove_file(&file);
         memo().remove(&name);
         return None;
     };
-    said(&format!("shown looped every {secs:.1} s, muted, after {} ms", at.elapsed().as_millis()));
+    if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+        said("not shown, its song was left before it was had");
+        return None;
+    }
+    said(&format!(
+        "had, {secs:.1} s long (read in {} ms), handed to the video player after {} ms",
+        probed.elapsed().as_millis(),
+        at.elapsed().as_millis()
+    ));
     let id = file.file_stem().map(|s| format!("canvas {}", s.to_string_lossy())).unwrap_or_default();
     Some(Got { file, id, secs: Some(secs), canvas: true, ..Got::default() })
+}
+
+/// How long an MP4 runs, from its movie header: read by hand, so a canvas waits on no decoder of the phone's.
+fn runs(f: &mut (impl std::io::Read + std::io::Seek)) -> Option<f64> {
+    use std::io::SeekFrom;
+    // The end of the box `name` among those from here to `end`, read up to its body.
+    fn find(f: &mut (impl std::io::Read + std::io::Seek), name: &[u8; 4], end: u64) -> Option<u64> {
+        loop {
+            let at = f.stream_position().ok()?;
+            if at + 8 > end {
+                return None;
+            }
+            let mut head = [0u8; 8];
+            f.read_exact(&mut head).ok()?;
+            let mut size = u64::from(u32::from_be_bytes(head[..4].try_into().ok()?));
+            if size == 1 {
+                let mut big = [0u8; 8];
+                f.read_exact(&mut big).ok()?;
+                size = u64::from_be_bytes(big);
+            } else if size == 0 {
+                size = end - at;
+            }
+            if &head[4..] == name {
+                return Some(at + size);
+            }
+            if size < 8 {
+                return None;
+            }
+            f.seek(SeekFrom::Start(at + size)).ok()?;
+        }
+    }
+    let end = f.seek(SeekFrom::End(0)).ok()?;
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let moov = find(f, b"moov", end)?;
+    find(f, b"mvhd", moov)?;
+    let mut v = [0u8; 4];
+    f.read_exact(&mut v).ok()?;
+    let (scale, length) = if v[0] == 1 {
+        let mut b = [0u8; 28];
+        f.read_exact(&mut b).ok()?;
+        (u32::from_be_bytes(b[16..20].try_into().ok()?), u64::from_be_bytes(b[20..28].try_into().ok()?))
+    } else {
+        let mut b = [0u8; 16];
+        f.read_exact(&mut b).ok()?;
+        (u32::from_be_bytes(b[8..12].try_into().ok()?), u64::from(u32::from_be_bytes(b[12..16].try_into().ok()?)))
+    };
+    (scale > 0).then(|| length as f64 / f64::from(scale))
 }
 
 /// Looks the song up and fetches its canvas: Some(None) when it surely has none, None when that is not known
@@ -199,6 +255,16 @@ mod tests {
         let song = hit("", "Lia", "Sun", 200);
         assert_eq!(track(&found, &song).map(|h| h.id.as_str()), Some("t3"));
         assert_eq!(track(&found[..3], &song), None, "no take of the same length");
+    }
+
+    #[test]
+    fn a_canvas_length_is_read_from_its_movie_header() {
+        let bx = |name: &[u8; 4], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], name, body].concat();
+        let mvhd = [&[0u8; 4][..], &[0; 8], &600u32.to_be_bytes(), &4500u32.to_be_bytes(), &[0; 80]].concat();
+        let moov = bx(b"moov", &[bx(b"udta", &[1, 2, 3]), bx(b"mvhd", &mvhd)].concat());
+        let file = [bx(b"ftyp", b"isom"), bx(b"mdat", &[0; 64]), moov].concat();
+        assert_eq!(runs(&mut std::io::Cursor::new(file)), Some(7.5));
+        assert_eq!(runs(&mut std::io::Cursor::new(bx(b"ftyp", b"isom"))), None, "no movie header");
     }
 
     #[test]
