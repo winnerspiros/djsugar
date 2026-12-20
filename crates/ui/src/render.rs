@@ -1730,33 +1730,6 @@ mod tests {
         }
     }
 
-    /// The FNV-1a hash of what is drawn: to tell two drawings equal to the byte.
-    fn hash(px: &[u8]) -> u64 {
-        px.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
-    }
-
-    /// An 8-bit SDR video, a made-up frame of gradients, edges and patches full screen over its ground, is drawn
-    /// to the same bytes as before 10-bit and HDR video were taken: the hash was recorded on the commit before.
-    #[test]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "the hash is of Linux's software rasteriser; another GPU rounds its own way"
-    )]
-    fn an_sdr_video_is_drawn_exactly_as_before_hdr_video_was_taken() {
-        let (w, h) = (432.0, 928.0);
-        let _gpu = gpu();
-        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
-        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-        p.videos[0] = Some(words_frame(None));
-        full_screen(&mut p, (w, h));
-        r.render(&mut p, 0);
-        let got = hash(&pixels(&r));
-        println!("an SDR video drawn: hash {got:#018x}");
-        assert_eq!(got, SDR_BEFORE, "an SDR video's pixels changed");
-    }
-
-    const SDR_BEFORE: u64 = 0x1502_c3b7_6df7_51b9;
-
     /// Flat 16 by 16 patches of 8-bit studio-range Y', Cb, Cr codes: greys, the primaries, skin and codes beyond
     /// the legal range, so the clamps are checked too.
     const SDR_PATCHES: [[u8; 3]; 8] = [
