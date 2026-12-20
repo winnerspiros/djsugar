@@ -25,7 +25,12 @@ impl Entry {
     fn new(source: Source, name: &str, folder: &str) -> Self {
         let (artist, title) = name.split_once(" - ").map_or(("", name), |(a, t)| (a.trim(), t.trim()));
         let title = title.replace('_', " ");
-        let key = fold(&format!("{title} {artist} {folder}"));
+        let named = format!("{title} {artist} {folder}");
+        let mut key = fold(&named);
+        // Kept in both spellings: a search typed in Latin letters finds a name written in another script.
+        if sugar_net::latin::non_latin(&named) {
+            key = format!("{key} {}", fold(&sugar_net::latin::other_scripts(&named)));
+        }
         let loose = key.replace('h', "");
         Self {
             source,
@@ -328,7 +333,8 @@ impl Query {
             .split_whitespace()
             .map(|w| {
                 let (negate, w) = w.strip_prefix('-').map_or((false, w), |r| (true, r));
-                let w = fold(w).trim().to_owned();
+                // In Latin letters, as every name is kept too: "Земфира" finds "Zemfira".
+                let w = fold(&sugar_net::latin::other_scripts(w)).trim().to_owned();
                 let loose = w.replace('h', "");
                 (negate, w, loose)
             })
@@ -678,6 +684,13 @@ mod tests {
         assert!(matches(&t, ""));
         assert!(!matches(&t, "-break"));
         assert!(matches(&t, "amen -kick"));
+    }
+
+    #[test]
+    fn names_in_another_script_match_their_latin_spelling() {
+        assert!(matches(&e("Земфира - Искала", "Rock"), "zemfira iskala"));
+        assert!(matches(&e("Zemfira - Iskala", "Rock"), "Земфира"));
+        assert!(matches(&e("Земфира - Искала", "Rock"), "Земфира"));
     }
 
     #[test]

@@ -237,6 +237,15 @@ pub fn matched(
             });
             let alone;
             let mut picks = judged(crate::pick::ranked(&songs, &first, hit), hit);
+            let spelled;
+            // A name in another script that found nothing right is asked once more as the catalogues spell it.
+            if picks.is_empty()
+                && let Some(latin) = spelled_out(&both)
+            {
+                crate::log::note(&format!("match: asked again as \"{latin}\""));
+                spelled = ask(&latin);
+                picks = judged(crate::pick::ranked(&[], &spelled, hit), hit);
+            }
             if picks.is_empty() {
                 alone = ask(&hit.title);
                 picks = judged(crate::pick::ranked(&[], &alone, hit), hit);
@@ -400,6 +409,12 @@ fn label_copy<'a>(video: &Hit, track: &Hit, found: &'a [Hit]) -> std::result::Re
 }
 
 /// The ranked finds the one judge takes, every other source's finds being judged so too.
+/// `words` in Latin letters when they are written in another script; None for words in Latin, asked once only.
+fn spelled_out(words: &str) -> Option<String> {
+    let latin = sugar_net::latin::latin(words);
+    (sugar_net::latin::non_latin(words) && !latin.trim().is_empty()).then_some(latin)
+}
+
 fn judged<'a>(picks: Vec<crate::pick::Pick<'a>>, track: &Hit) -> Vec<crate::pick::Pick<'a>> {
     picks.into_iter().filter(|p| crate::pick::judge(p.hit, track).is_ok()).collect()
 }
@@ -407,6 +422,27 @@ fn judged<'a>(picks: Vec<crate::pick::Pick<'a>>, track: &Hit) -> Vec<crate::pick
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_in_another_script_is_asked_again_in_latin_letters() {
+        assert_eq!(spelled_out("Земфира Искала").as_deref(), Some("Zemfira Iskala"));
+        assert_eq!(spelled_out("Zemfira Iskala"), None);
+        let track = Hit {
+            id: "t".into(),
+            title: "Искала".into(),
+            artist: "Земфира".into(),
+            seconds: 220,
+            ..Default::default()
+        };
+        let video = Hit {
+            id: "v".into(),
+            title: "Zemfira - Iskala".into(),
+            artist: "Zemfira".into(),
+            seconds: 221,
+            ..Default::default()
+        };
+        assert!(crate::pick::judge(&video, &track).is_ok(), "the judge reads both sides in Latin letters");
+    }
 
     #[test]
     fn the_labels_own_upload_is_taken_from_its_site_when_it_is_the_same_song() {

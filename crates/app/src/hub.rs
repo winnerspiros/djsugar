@@ -239,7 +239,40 @@ struct Clients {
     videos_on: std::sync::atomic::AtomicBool,
 }
 
+/// The rows of `first`, then those of `second` that are not among them.
+fn merged(mut first: Vec<Hit>, second: Vec<Hit>) -> Vec<Hit> {
+    for hit in second {
+        if !first.iter().any(|h| h.id == hit.id) {
+            first.push(hit);
+        }
+    }
+    first
+}
+
 impl Clients {
+    /// The first page of a search; words in another script are asked in Latin letters too, at once, as many
+    /// catalogues know a name only so, and the second's rows not already found follow the first's.
+    fn search_both(&self, sv: Service, q: &str, listed: bool) -> Result<Page> {
+        let latin = sugar_net::latin::latin(q);
+        if listed || !sugar_net::latin::non_latin(q) || latin.trim().is_empty() {
+            return self.search(sv, q, None, listed);
+        }
+        crate::log::note(&format!("search: asked again as \"{latin}\""));
+        let (native, spelled) = std::thread::scope(|scope| {
+            let spelled = scope.spawn(|| self.search(sv, &latin, None, false));
+            (self.search(sv, q, None, false), spelled.join().unwrap_or(Err(sugar_net::Error::Unreachable)))
+        });
+        match (native, spelled) {
+            (Ok(mut page), Ok(more)) => {
+                page.hits = merged(page.hits, more.hits);
+                Ok(page)
+            }
+            (Ok(page), Err(_)) => Ok(page),
+            (Err(_), Ok(page)) => Ok(Page { hits: page.hits, more: None }),
+            (Err(e), Err(_)) => Err(e),
+        }
+    }
+
     /// A page of a search, or of the account's list `q` when `listed`.
     fn search(&self, sv: Service, q: &str, more: Option<&str>, listed: bool) -> Result<Page> {
         match sv {
@@ -1205,7 +1238,7 @@ impl Hub {
         }
         let refused = tx.clone();
         let taken = crate::pool::run("search", move || {
-            let _ = tx.send(match c.search(sv, &q, None, listed) {
+            let _ = tx.send(match c.search_both(sv, &q, listed) {
                 Ok(p) => Reply::Page(p, false, era),
                 Err(e) => Reply::Failed(None, plain(sv, &e)),
             });
@@ -2640,5 +2673,17 @@ mod panik_tests {
             let first = page.hits.first().map(|h| format!("{} - {}", h.artist, h.title)).unwrap_or_default();
             eprintln!("{q}: {} songs in {} ms, first {first}", page.hits.len(), at.elapsed().as_millis());
         }
+    }
+}
+
+#[cfg(test)]
+mod spelled {
+    use super::*;
+
+    #[test]
+    fn a_search_in_latin_letters_adds_only_rows_not_found_natively() {
+        let hit = |id: &str| Hit { id: id.into(), ..Default::default() };
+        let ids = |hits: Vec<Hit>| hits.into_iter().map(|h| h.id).collect::<Vec<_>>();
+        assert_eq!(ids(merged(vec![hit("a"), hit("b")], vec![hit("b"), hit("c")])), ["a", "b", "c"]);
     }
 }

@@ -158,7 +158,8 @@ fn worded_as(text: &str) -> std::collections::HashSet<String> {
             _ => {}
         }
     }
-    crate::library::fold(&bare).split_whitespace().filter(|w| w.chars().count() > 2).map(str::to_owned).collect()
+    // Both sides in Latin letters: words sung in Cyrillic are the same words as those spelled out in Latin.
+    latin(&bare).split_whitespace().filter(|w| w.chars().count() > 2).map(str::to_owned).collect()
 }
 
 /// How far two sets of lyrics are of the same song, of 1: the share of the shorter's words the longer has.
@@ -249,10 +250,9 @@ pub fn names(artist: &str, title: &str) -> Vec<(String, String)> {
         out.push((a[..n].trim().to_string(), t.clone()));
     }
     out.push((artist.trim().to_string(), title.trim().to_string()));
-    // Greek names are kept in Latin letters by some.
-    let latin = (latin(&out[0].0), latin(&out[0].1));
-    if latin.1.is_ascii() && !out[0].1.is_ascii() {
-        out.push(latin);
+    // Names in another script are kept in Latin letters by some: asked so after the native names.
+    if let Some(twin) = twin(&out[0]) {
+        out.push(twin);
     }
     out.push((String::new(), t));
     let mut seen: Vec<(String, String)> = Vec::new();
@@ -264,6 +264,14 @@ pub fn names(artist: &str, title: &str) -> Vec<(String, String)> {
         }
     });
     out
+}
+
+/// The name in Latin letters, when its artist or title is written in another script; None for a Latin name,
+/// which is never asked twice.
+fn twin((artist, title): &(String, String)) -> Option<(String, String)> {
+    let other = sugar_net::latin::non_latin(artist) || sugar_net::latin::non_latin(title);
+    let latin = (latin(artist), latin(title));
+    (other && !latin.1.trim().is_empty() && latin != (artist.to_lowercase(), title.to_lowercase())).then_some(latin)
 }
 
 /// One service's lookup, by artist, title and length.
@@ -646,8 +654,13 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     };
     // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
     let until = std::time::Instant::now() + WAIT * 2;
+    let mut twin = names.first().and_then(twin);
     for (round, answers) in asking.into_iter().flatten() {
         let round = &round[..];
+        // The Latin spelling's answers are weighed only once the native name found nothing right.
+        if let Some((a, t)) = twin.take_if(|n| round.contains(n)) {
+            crate::log::note(&format!("lyrics: asked again as \"{a} {t}\""));
+        }
         let mut got = taken(answers, until).unwrap_or_default();
         got.retain(|(_, who, text)| fits(who, text));
         // Services that agree, each once: one service asked under two names gives its one answer twice.
@@ -1074,6 +1087,21 @@ mod tests {
         assert_eq!(latin("Που είσαι αύριο"), "pou eisai avrio");
         assert_eq!(latin("Земфира"), "zemfira");
         assert!(n.last().unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn names_in_another_script_are_also_asked_in_latin_letters() {
+        let names = names("Земфира", "Hello");
+        assert!(names.contains(&("zemfira".into(), "hello".into())), "{names:?}");
+        assert_eq!(super::names("Zemfira", "Hello").len(), 2, "a Latin name is never asked twice");
+    }
+
+    #[test]
+    fn lyrics_in_cyrillic_are_the_same_song_as_spelled_in_latin() {
+        let native = "Я искала тебя годами долгими искала тебя дворами тёмными в журналах в кино среди \
+                      друзей и в день когда нашла с ума сошла";
+        let spelled = sugar_net::latin::latin(native);
+        assert!(alike(native, &spelled) >= SAME, "{spelled}");
     }
 
     #[test]
