@@ -583,7 +583,8 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
         y += if rows.is_empty() { small * 0.9 } else { rows.len() as f32 * size * 1.24 + small * 0.62 };
     }
     let aim = now.map_or(-24.0, |i| sizes[i].0 - r.h * 0.36);
-    let at = s.listen.springs.px(key(K_WORDS, 2), aim, GLIDE);
+    // On whole pixels as it glides, or every line shimmers as its letters step between two.
+    let at = super::motion::snap(s.listen.springs.px(key(K_WORDS, 2), aim, GLIDE), p.scale());
     let fade_in = 54.0;
     let lit = mix(WHITE, pal.lit, 0.4);
     for (i, (rows, again)) in laid.lines.iter().enumerate() {
@@ -1777,6 +1778,50 @@ mod tests {
             .filter(|g| g.turn[1] == 0 && g.turn[0] < i16::MAX && g.colour & 0xff_ffff == 0 && g.colour >> 24 > 0)
             .count();
         assert!(soft > 0, "the words have a soft shadow to read by over the light");
+    }
+
+    /// The lines sung before glide up as one: a line stepping a pixel ahead of its neighbour is the shimmer.
+    #[test]
+    fn the_words_glide_to_the_line_sung_as_one() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        (s.listen.open, s.listen_words) = (true, true);
+        sung(&mut s);
+        s.put_at(0, 10.0 * 48_000.0);
+        let scale = 2.6;
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let frame = |s: &mut State, p: &mut Painter| {
+            s.tick();
+            p.begin(scale);
+            crate::sugar::paint(p, s, 1080.0 / scale, 2316.0 / scale);
+            p.glyphs().iter().map(|g| (g.pos[0].to_bits(), g.uv, g.pos[1])).collect::<Vec<_>>()
+        };
+        for _ in 0..60 {
+            frame(&mut s, &mut p);
+        }
+        s.put_at(0, 34.0 * 48_000.0);
+        // The line left and the line come change size first, a step apart for a moment: the glide is after.
+        for _ in 0..16 {
+            frame(&mut s, &mut p);
+        }
+        let (mut was, mut steps, mut apart) = (frame(&mut s, &mut p), 0, Vec::new());
+        for _ in 0..40 {
+            let now = frame(&mut s, &mut p);
+            let mut by: Vec<i32> = Vec::new();
+            for &(x, uv, y) in was.iter().filter(|g| g.2 < 2316.0 * 0.25) {
+                let Some(&(.., to)) = now.iter().find(|g| g.0 == x && g.1 == uv) else { continue };
+                let d = (to - y).round() as i32;
+                if d != 0 && d.abs() < 60 && !by.contains(&d) {
+                    by.push(d);
+                }
+            }
+            steps += usize::from(!by.is_empty());
+            if by.len() > 1 {
+                apart.push((steps, by));
+            }
+            was = now;
+        }
+        assert!(steps > 8 && apart.is_empty(), "{steps} steps, lines apart in {apart:?}");
     }
 
     /// Pictures of a long sung line under the artist at its start, middle and end, and of the lines over the
