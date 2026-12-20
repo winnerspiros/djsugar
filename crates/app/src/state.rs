@@ -2182,6 +2182,7 @@ impl State {
             && let Some(c) = &mut self.control
             && let Some(sound) = l.sound.take()
         {
+            crate::mix::hear(&path, &sound);
             c.load_at(d, &path, sound, at, was.playing);
         }
         self.decks[d].loaded = Some(l);
@@ -2385,6 +2386,13 @@ impl State {
                 Source::Sample(_) => None,
             });
             deck.mix.follow(path, secs);
+            // Each song of a mix keeps its own tempo: the deck takes the playing one's grid unless locked.
+            if let Some(g) = deck.mix.new_grid()
+                && !deck.grid_locked
+                && let Some(l) = &mut deck.loaded
+            {
+                l.grid = Some(crate::settings::fold(g));
+            }
         }
     }
 
@@ -2498,6 +2506,7 @@ impl State {
                         && let Some(c) = &mut self.control
                         && let Some(sound) = l.sound.take()
                     {
+                        crate::mix::hear(&path, &sound);
                         c.load(d, &path, sound);
                     }
                     self.decks[d].loaded = Some(l);
@@ -14044,5 +14053,38 @@ pub(crate) mod tests {
         assert_eq!(s.listen_movable().len(), 1, "only the songs queued by hand move; the list's rows are shown");
         s.listen_line_jump(4);
         assert_eq!(line_ids(&mut s, 1), ["16"], "a tap on a list row in the queue goes on from there");
+    }
+}
+
+#[cfg(test)]
+mod mix_tempo {
+    use super::*;
+
+    #[test]
+    fn a_deck_takes_the_tempo_of_the_mix_song_it_plays() {
+        use sugar_net::youtube::Segment;
+        let mut frames = crate::mix::tests::clicks(120.0, 30, 0);
+        frames.extend(crate::mix::tests::clicks(128.0, 30, 0));
+        let sound = Arc::new(djsugar_engine::Audio::from_frames(48_000, frames));
+        let file = std::path::PathBuf::from("/nowhere/Tempo Mix [tempomix123].m4a");
+        let seg = |start_s, title: &str| Segment { start_s, artist: String::new(), title: title.into() };
+        crate::mix::know(&file, vec![seg(0, "One"), seg(30, "Two")]);
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let mut l = Loaded::drawn(crate::library::file(file.clone(), "Tempo Mix", "", ""), 60, Default::default());
+        l.grid = Some(sugar_analysis::Grid { bpm: 124.0, first_beat: 0.0 });
+        s.decks[0].loaded = Some(l);
+        crate::mix::hear(&file, &sound);
+        let bpm = |s: &mut State, at: f64| {
+            s.telemetry.decks[0].position = 48_000.0 * at;
+            s.follow_mixes();
+            s.decks[0].beat().map(|(g, _)| g.bpm).unwrap_or_default()
+        };
+        let began = std::time::Instant::now();
+        while (bpm(&mut s, 10.0) - 124.0).abs() < 0.01 && began.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!((bpm(&mut s, 10.0) - 120.0).abs() < 0.6, "in the first song");
+        assert!((bpm(&mut s, 45.0) - 128.0).abs() < 0.6, "after crossing into the second");
+        assert!((bpm(&mut s, 5.0) - 120.0).abs() < 0.6, "back in the first");
     }
 }
