@@ -188,12 +188,18 @@ impl Decoder {
             }
             let channels = spec.channels().count().max(1);
             decoded.copy_to_vec_interleaved(&mut buf);
-            stereo.clear();
-            for f in buf.chunks_exact(channels) {
-                stereo.extend_from_slice(&[f[0], if channels > 1 { f[1] } else { f[0] }]);
-            }
-            frames += (stereo.len() / 2) as u64;
-            if !each(rate, &stereo) {
+            // Stereo is passed on as decoded; other layouts are made into two channels first.
+            let two = if channels == 2 {
+                &buf
+            } else {
+                stereo.clear();
+                for f in buf.chunks_exact(channels) {
+                    stereo.extend_from_slice(&[f[0], if channels > 1 { f[1] } else { f[0] }]);
+                }
+                &stereo
+            };
+            frames += (two.len() / 2) as u64;
+            if !each(rate, two) {
                 return Err(format!("{}: decoding cancelled", path.display()));
             }
         }

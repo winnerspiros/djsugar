@@ -330,60 +330,8 @@ pub fn map(mono: &[f32], known: &Known) -> Option<SongMap> {
     }
     let rate = f64::from(RATE);
     let fs = rate / HOP as f64;
-    let mut planner = RealFftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(WIN);
-    let window: Vec<f32> =
-        (0..WIN).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WIN as f32).cos()).collect();
-    let (mut input, mut out) = (fft.make_input_vec(), fft.make_output_vec());
-    let hz = |b: usize| b as f32 * RATE as f32 / WIN as f32;
-    let band_of = |b: usize| {
-        if hz(b) < 150.0 {
-            0
-        } else if hz(b) < 2000.0 {
-            1
-        } else {
-            2
-        }
-    };
-    let class: Vec<Option<usize>> = (0..BINS)
-        .map(|b| {
-            let f = hz(b);
-            (80.0..2000.0)
-                .contains(&f)
-                .then(|| ((12.0 * (f / 440.0).log2() + 69.0).round() as i32).rem_euclid(12) as usize)
-        })
-        .collect();
-    let count = (mono.len() - WIN) / HOP;
-    let mut mags: Vec<Vec<f32>> = Vec::with_capacity(count);
-    let mut frames = Vec::with_capacity(count);
-    let mut prev = vec![0f32; BINS];
-    for n in 0..count {
-        for (i, x) in input.iter_mut().enumerate() {
-            *x = mono[n * HOP + i] * window[i];
-        }
-        fft.process(&mut input, &mut out).ok()?;
-        let mag: Vec<f32> = out.iter().map(|c| c.norm()).collect();
-        let mut f = Frame { bands: [0.0; 3], chroma: [0.0; 12], kick: 0.0, onset: 0.0, centroid: 0.0 };
-        let (mut num, mut den) = (0.0, 1e-9);
-        for b in 1..BINS {
-            let p = mag[b] * mag[b];
-            f.bands[band_of(b)] += p;
-            if let Some(c) = class[b] {
-                f.chroma[c] += mag[b];
-            }
-            let rise = (mag[b] - prev[b]).max(0.0);
-            f.onset += rise;
-            if hz(b) < 150.0 {
-                f.kick += rise;
-            }
-            num += hz(b) * p;
-            den += p;
-        }
-        f.centroid = num / den;
-        prev.clone_from(&mag);
-        mags.push(mag);
-        frames.push(f);
-    }
+    let (mags, frames) = spectra(mono)?;
+    let count = frames.len();
     let (bpm, first) = match known.grid {
         Some(g) if g.0 > 0.0 => g,
         _ => tempo(&frames.iter().map(|f| f.onset).collect::<Vec<_>>(), fs)?,
@@ -504,6 +452,59 @@ pub fn map(mono: &[f32], known: &Known) -> Option<SongMap> {
             dense: (dense * 10.0).min(255.0) as u8,
         },
     })
+}
+
+/// Each window's magnitudes and the cues taken from them, a window every [`HOP`] samples.
+fn spectra(mono: &[f32]) -> Option<(Vec<Vec<f32>>, Vec<Frame>)> {
+    let mut planner = RealFftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(WIN);
+    let window: Vec<f32> =
+        (0..WIN).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WIN as f32).cos()).collect();
+    let (mut input, mut out) = (fft.make_input_vec(), fft.make_output_vec());
+    // Each bin's frequency, band and pitch class, worked out once instead of in every window.
+    let hz: Vec<f32> = (0..BINS).map(|b| b as f32 * RATE as f32 / WIN as f32).collect();
+    let band: Vec<usize> = hz.iter().map(|&f| usize::from(f >= 150.0) + usize::from(f >= 2000.0)).collect();
+    let class: Vec<Option<usize>> = hz
+        .iter()
+        .map(|&f| {
+            (80.0..2000.0)
+                .contains(&f)
+                .then(|| ((12.0 * (f / 440.0).log2() + 69.0).round() as i32).rem_euclid(12) as usize)
+        })
+        .collect();
+    let count = (mono.len() - WIN) / HOP;
+    let mut mags: Vec<Vec<f32>> = Vec::with_capacity(count);
+    let mut frames = Vec::with_capacity(count);
+    let mut prev = vec![0f32; BINS];
+    for n in 0..count {
+        for ((x, &s), &w) in input.iter_mut().zip(&mono[n * HOP..n * HOP + WIN]).zip(&window) {
+            *x = s * w;
+        }
+        fft.process(&mut input, &mut out).ok()?;
+        let mag: Vec<f32> = out.iter().map(|c| c.norm()).collect();
+        let mut f = Frame { bands: [0.0; 3], chroma: [0.0; 12], kick: 0.0, onset: 0.0, centroid: 0.0 };
+        let (mut num, mut den) = (0.0, 1e-9);
+        for b in 1..BINS {
+            let (m, h) = (mag[b], hz[b]);
+            let p = m * m;
+            f.bands[band[b]] += p;
+            if let Some(c) = class[b] {
+                f.chroma[c] += m;
+            }
+            let rise = (m - prev[b]).max(0.0);
+            f.onset += rise;
+            if h < 150.0 {
+                f.kick += rise;
+            }
+            num += h * p;
+            den += p;
+        }
+        f.centroid = num / den;
+        prev.clone_from(&mag);
+        mags.push(mag);
+        frames.push(f);
+    }
+    Some((mags, frames))
 }
 
 /// Tempo and first beat from the onsets alone, for a song with no kept grid: the lag that repeats best, folded
@@ -688,32 +689,37 @@ fn voice_in(mags: &[Vec<f32>], frames: &[Frame], stats: &mut VoiceStats) -> BarV
         for (c, m) in col.iter_mut().zip(mags) {
             *c = m[b];
         }
-        col.sort_unstable_by(f32::total_cmp);
-        median[b] = col[n / 2];
+        median[b] = *col.select_nth_unstable_by(n / 2, f32::total_cmp).1;
     }
     let mut voiced = 0;
     let mut pitches = Vec::new();
     let (mut moving_e, mut all_e) = (0f32, 1e-9f32);
     let (mut run, mut last, mut was) = (0u32, 0f32, false);
+    // Each note's harmonics and the points between them as bins, the same for every frame; out of reach is None.
+    let reach = |h: f32| Some(bin(h)).filter(|&b| b + 1 < z);
+    let notes: Vec<[(Option<usize>, Option<usize>); 8]> = (45..=84)
+        .map(|midi| {
+            let f0 = 440.0 * ((midi as f32 - 69.0) / 12.0).exp2();
+            std::array::from_fn(|k| (reach(f0 * (k + 1) as f32), reach(f0 * ((k + 1) as f32 - 0.5))))
+        })
+        .collect();
+    let (mut res, mut near) = (vec![0f32; z], vec![0f32; z]);
     for (m, f) in mags.iter().zip(frames) {
-        let res: Vec<f32> = (0..z).map(|b| if b < a { 0.0 } else { (m[b] - 1.3 * median[b]).max(0.0) }).collect();
+        for ((r, &m), &md) in res[a..].iter_mut().zip(&m[a..z]).zip(&median[a..]) {
+            *r = (m - 1.3 * md).max(0.0);
+        }
+        for b in 1..z - 1 {
+            near[b] = res[b].max(res[b + 1]).max(res[b - 1]);
+        }
         let e: f32 = res.iter().map(|r| r * r).sum();
         all_e += f.bands[1] + f.bands[2] * 0.3;
         // A voice: its harmonics stand out of what moves, and the move is no drum's broadband hit.
         let (mut best, mut best_s) = (0f32, 0f32);
-        for midi in 45..=84 {
-            let f0 = 440.0 * ((midi as f32 - 69.0) / 12.0).exp2();
+        for (midi, harmonics) in (45..=84).zip(&notes) {
             // Harmonics count evenly and the points between them count against, so the octave above, whose
             // in-between points are the true note's odd harmonics, loses.
-            let at = |h: f32| {
-                let b = bin(f0 * h);
-                if b + 1 >= z {
-                    0.0
-                } else {
-                    res[b].max(res[b + 1]).max(res[b - 1])
-                }
-            };
-            let s: f32 = (1..=8).map(|k| at(k as f32) - 0.7 * at(k as f32 - 0.5)).sum();
+            let at = |b: Option<usize>| b.map_or(0.0, |b| near[b]);
+            let s: f32 = harmonics.iter().map(|&(h, mid)| at(h) - 0.7 * at(mid)).sum();
             if s > best_s {
                 (best, best_s) = (midi as f32, s);
             }
@@ -1425,6 +1431,185 @@ pub mod tests {
         assert!((m.downbeat - 1.5).abs() < 0.06, "downbeat {}", m.downbeat);
         let t = map(&s, &Known::default()).unwrap();
         assert!((t.bpm - 120.0).abs() < 1.0, "tempo {}", t.bpm);
+    }
+
+    /// [`spectra`] as first written, to hold the faster one to.
+    fn spectra_before(mono: &[f32]) -> Option<(Vec<Vec<f32>>, Vec<Frame>)> {
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(WIN);
+        let window: Vec<f32> =
+            (0..WIN).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WIN as f32).cos()).collect();
+        let (mut input, mut out) = (fft.make_input_vec(), fft.make_output_vec());
+        let hz = |b: usize| b as f32 * RATE as f32 / WIN as f32;
+        let band_of = |b: usize| {
+            if hz(b) < 150.0 {
+                0
+            } else if hz(b) < 2000.0 {
+                1
+            } else {
+                2
+            }
+        };
+        let class: Vec<Option<usize>> = (0..BINS)
+            .map(|b| {
+                let f = hz(b);
+                (80.0..2000.0)
+                    .contains(&f)
+                    .then(|| ((12.0 * (f / 440.0).log2() + 69.0).round() as i32).rem_euclid(12) as usize)
+            })
+            .collect();
+        let count = (mono.len() - WIN) / HOP;
+        let mut mags: Vec<Vec<f32>> = Vec::with_capacity(count);
+        let mut frames = Vec::with_capacity(count);
+        let mut prev = vec![0f32; BINS];
+        for n in 0..count {
+            for (i, x) in input.iter_mut().enumerate() {
+                *x = mono[n * HOP + i] * window[i];
+            }
+            fft.process(&mut input, &mut out).ok()?;
+            let mag: Vec<f32> = out.iter().map(|c| c.norm()).collect();
+            let mut f = Frame { bands: [0.0; 3], chroma: [0.0; 12], kick: 0.0, onset: 0.0, centroid: 0.0 };
+            let (mut num, mut den) = (0.0, 1e-9);
+            for b in 1..BINS {
+                let p = mag[b] * mag[b];
+                f.bands[band_of(b)] += p;
+                if let Some(c) = class[b] {
+                    f.chroma[c] += mag[b];
+                }
+                let rise = (mag[b] - prev[b]).max(0.0);
+                f.onset += rise;
+                if hz(b) < 150.0 {
+                    f.kick += rise;
+                }
+                num += hz(b) * p;
+                den += p;
+            }
+            f.centroid = num / den;
+            prev.clone_from(&mag);
+            mags.push(mag);
+            frames.push(f);
+        }
+        Some((mags, frames))
+    }
+
+    /// [`voice_in`] as first written, one harmonic's bin at a time, to hold the faster one to.
+    fn voice_in_before(mags: &[Vec<f32>], frames: &[Frame], stats: &mut VoiceStats) -> BarVoice {
+        let n = mags.len();
+        let none = BarVoice { share: 0.0, forward: 0, pitch: 0, pitches: Vec::new() };
+        if n < 4 {
+            return none;
+        }
+        let bin = |hz: f32| (hz * WIN as f32 / RATE as f32).round() as usize;
+        let (a, z) = (bin(120.0), bin(3500.0));
+        let mut median = vec![0f32; z];
+        let mut col = vec![0f32; n];
+        for b in a..z {
+            for (c, m) in col.iter_mut().zip(mags) {
+                *c = m[b];
+            }
+            col.sort_unstable_by(f32::total_cmp);
+            median[b] = col[n / 2];
+        }
+        let mut voiced = 0;
+        let mut pitches = Vec::new();
+        let (mut moving_e, mut all_e) = (0f32, 1e-9f32);
+        let (mut run, mut last, mut was) = (0u32, 0f32, false);
+        for (m, f) in mags.iter().zip(frames) {
+            let res: Vec<f32> = (0..z).map(|b| if b < a { 0.0 } else { (m[b] - 1.3 * median[b]).max(0.0) }).collect();
+            let e: f32 = res.iter().map(|r| r * r).sum();
+            all_e += f.bands[1] + f.bands[2] * 0.3;
+            // A voice: its harmonics stand out of what moves, and the move is no drum's broadband hit.
+            let (mut best, mut best_s) = (0f32, 0f32);
+            for midi in 45..=84 {
+                let f0 = 440.0 * ((midi as f32 - 69.0) / 12.0).exp2();
+                // Harmonics count evenly and the points between them count against, so the octave above, whose
+                // in-between points are the true note's odd harmonics, loses.
+                let at = |h: f32| {
+                    let b = bin(f0 * h);
+                    if b + 1 >= z {
+                        0.0
+                    } else {
+                        res[b].max(res[b + 1]).max(res[b - 1])
+                    }
+                };
+                let s: f32 = (1..=8).map(|k| at(k as f32) - 0.7 * at(k as f32 - 0.5)).sum();
+                if s > best_s {
+                    (best, best_s) = (midi as f32, s);
+                }
+            }
+            let flat = res.iter().sum::<f32>() / (z - a) as f32;
+            let clear = best_s > flat * 24.0 && e > 0.3 * (f.bands[1] + f.bands[2]) && f.kick < f.onset * 0.3;
+            if clear {
+                voiced += 1;
+                moving_e += e;
+                pitches.push((best, best_s));
+                let c: f32 = res.iter().enumerate().map(|(b, r)| b as f32 * RATE as f32 / WIN as f32 * r).sum::<f32>()
+                    / res.iter().sum::<f32>().max(1e-9);
+                stats.centre += c;
+                stats.voiced += 1;
+                if !was {
+                    stats.syllables += 1;
+                }
+                if was && (best - last).abs() < 0.6 {
+                    run += 1;
+                } else {
+                    if run > 0 {
+                        stats.steady.push(run);
+                    }
+                    run = 1;
+                }
+                last = best;
+            } else if run > 0 {
+                stats.steady.push(run);
+                run = 0;
+            }
+            was = clear;
+        }
+        if run > 0 {
+            stats.steady.push(run);
+        }
+        let share = voiced as f32 / n as f32;
+        let fwd = 10.0 * (moving_e / all_e).max(1e-6).log10();
+        let mut ps: Vec<f32> = pitches.iter().map(|p| p.0).collect();
+        ps.sort_unstable_by(f32::total_cmp);
+        BarVoice {
+            share,
+            forward: if share >= SUNG { ((fwd + 30.0) / 30.0 * 100.0).clamp(1.0, 100.0) as u8 } else { 0 },
+            pitch: if share >= SUNG { ps[ps.len() / 2] as u8 } else { 0 },
+            pitches,
+        }
+    }
+
+    #[test]
+    fn the_spectra_and_voice_are_the_same_bits_as_first_written() {
+        let mono = song(&pop());
+        let (mags, frames) = spectra(&mono).unwrap();
+        let (want_mags, want_frames) = spectra_before(&mono).unwrap();
+        assert_eq!(mags, want_mags);
+        let cues = |f: &Frame| [f.bands.to_vec(), f.chroma.to_vec(), vec![f.kick, f.onset, f.centroid]].concat();
+        for (f, w) in frames.iter().zip(&want_frames) {
+            assert_eq!(
+                cues(f).iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                cues(w).iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            );
+        }
+        let (mut stats, mut want_stats) = (VoiceStats::default(), VoiceStats::default());
+        for len in [3, 40, 43, 90] {
+            for at in (0..frames.len() - len).step_by(len) {
+                let (v, w) = (
+                    voice_in(&mags[at..at + len], &frames[at..at + len], &mut stats),
+                    voice_in_before(&mags[at..at + len], &frames[at..at + len], &mut want_stats),
+                );
+                assert_eq!((v.share.to_bits(), v.forward, v.pitch), (w.share.to_bits(), w.forward, w.pitch));
+                assert_eq!(v.pitches, w.pitches);
+            }
+        }
+        assert!(want_stats.voiced > 0, "the song has a voice to find");
+        assert_eq!(
+            (stats.steady, stats.syllables, stats.voiced),
+            (want_stats.steady, want_stats.syllables, want_stats.voiced)
+        );
+        assert_eq!(stats.centre.to_bits(), want_stats.centre.to_bits());
     }
 
     /// Maps the file named by `SONGMAP_FILE` and prints the map; timed after the decode.
