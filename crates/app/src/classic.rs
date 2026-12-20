@@ -198,11 +198,7 @@ fn header(p: &mut Painter, s: &mut State, r: Rect, d: usize, mirrored: bool) {
         Some(l) => {
             let bpm = l.grid.map(|g| g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range()));
             // In a mix the line names the song playing in it rather than who made the mix.
-            let part = match &l.entry.source {
-                crate::library::Source::File(f) => crate::mix::now(f, deck.seconds(s.telemetry.decks[d].position)),
-                crate::library::Source::Sample(_) => None,
-            };
-            let who = part.map_or(Cow::Borrowed(&*l.entry.artist), |(p, _)| Cow::Owned(p.name()));
+            let who = deck.mix.segment().map_or(Cow::Borrowed(&*l.entry.artist), |p| Cow::Owned(p.name()));
             let sub = bpm.map_or(who.clone(), |b| format!("{who}  |  {b:.2}").into());
             (Cow::Borrowed(&*l.entry.title), sub)
         }

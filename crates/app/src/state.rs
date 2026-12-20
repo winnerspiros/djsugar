@@ -1133,6 +1133,8 @@ pub struct DeckUi {
     pub auto_gain: f32,
     auto_gain_to: f32,
     pub semitones: i8,
+    /// The song of a mix playing in this deck, followed by the tick so painters take no lock.
+    pub mix: crate::mix::Playing,
 }
 
 impl DeckUi {
@@ -2374,6 +2376,18 @@ impl State {
         }
     }
 
+    /// Each deck notes the song of a mix it has reached; the shared tracklist is looked into only on crossing.
+    fn follow_mixes(&mut self) {
+        for (deck, t) in self.decks.iter_mut().zip(&self.telemetry.decks) {
+            let secs = deck.seconds(t.position);
+            let path = deck.loaded.as_ref().and_then(|l| match &l.entry.source {
+                Source::File(f) => Some(&**f),
+                Source::Sample(_) => None,
+            });
+            deck.mix.follow(path, secs);
+        }
+    }
+
     pub fn tick(&mut self) {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
@@ -2387,6 +2401,7 @@ impl State {
         self.rest_tick();
         laps.lap("the sound's rest");
         self.float_tick();
+        self.follow_mixes();
         laps.lap("the floating player");
         if self.view != self.view_kept {
             self.view_kept = self.view;
@@ -4819,7 +4834,9 @@ impl State {
         // Marked here, in the order asked, so a load that ends late can't take the deck's turn from a newer one.
         if let Source::File(p) = &self.entries[index].source {
             crate::lyrics::want(deck, p);
-            crate::mix::learn(p);
+            if self.settings.on(crate::settings::Opt::LyricsOnline) {
+                crate::mix::learn(p, self.hub.tracklist_asker());
+            }
             // The song playing and the one readied next are mapped before the rest of the library.
             crate::prepare::map::first(p);
         }

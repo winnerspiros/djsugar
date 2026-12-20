@@ -12,6 +12,7 @@ use sugar_net::catalog::{self, Which};
 use sugar_net::hearthis::HearThis;
 use sugar_net::mixcloud::Mixcloud;
 use sugar_net::soundcloud::SoundCloud;
+use sugar_net::youtube::Segment;
 use sugar_net::youtube::YouTube;
 use sugar_net::ytmusic::{self, Channel};
 use sugar_net::{Hit, Result};
@@ -959,6 +960,14 @@ impl Hub {
         move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
             every_page(&format!("{} {list}", sv.title()), |more| c.search(sv, &list, more, true), sink)
         }
+    }
+
+    /// Asks a mix's tracklist with the hub's own YouTube session, so its visitor ID and pacing are shared.
+    pub fn tracklist_asker(
+        &self,
+    ) -> impl FnOnce(&str) -> std::result::Result<Option<Vec<Segment>>, String> + Send + 'static {
+        let c = self.clients.clone();
+        move |id: &str| c.youtube.tracklist(id, 0).map(|t| t.map(|(_, s)| s)).map_err(|e| e.to_string())
     }
 
     /// The shown service's account: its name, empty until the service has told it.

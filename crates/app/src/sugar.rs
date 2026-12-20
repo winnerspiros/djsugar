@@ -3995,7 +3995,19 @@ fn info(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     match &deck.loaded {
         Some(l) => {
             p.text_in(tx, r.y + r.h * 0.42, tw, TITLE, &l.entry.title);
-            p.text_in(tx, r.y + r.h * 0.42 + 14.0, tw, ARTIST, &l.entry.folder);
+            // In a mix the line under the title names the song playing in it.
+            match deck.mix.segment() {
+                Some(m) if !m.artist.is_empty() => {
+                    let name = crate::short::short(format_args!("{} - {}", m.artist, m.title));
+                    p.text_in(tx, r.y + r.h * 0.42 + 14.0, tw, ARTIST, &name);
+                }
+                Some(m) => {
+                    p.text_in(tx, r.y + r.h * 0.42 + 14.0, tw, ARTIST, &m.title);
+                }
+                None => {
+                    p.text_in(tx, r.y + r.h * 0.42 + 14.0, tw, ARTIST, &l.entry.folder);
+                }
+            }
             let remain = deck.seconds(deck.length() - t.position);
             let rx = r.x + r.w - right;
             let time = crate::short::clock("-", remain);

@@ -1224,7 +1224,11 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         Some((d, l)) => {
             let total = l.frames as f64;
             let gone = if total > 0.0 { (s.telemetry.decks[d].position / total).clamp(0.0, 1.0) } else { 0.0 };
-            (&l.entry.title, &l.entry.artist, gone as f32)
+            // In a mix the song playing is named, not the video.
+            match s.decks[d].mix.segment() {
+                Some(p) => (&p.title, if p.artist.is_empty() { &*l.entry.title } else { &p.artist }, gone as f32),
+                None => (&l.entry.title, &l.entry.artist, gone as f32),
+            }
         }
         None => ("Nothing playing", "Pick a song to start", 0.0),
     };
