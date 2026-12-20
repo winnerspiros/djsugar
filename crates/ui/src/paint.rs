@@ -155,7 +155,7 @@ pub struct VideoFrame {
     pub low: bool,
     /// Not yet on the GPU.
     pub fresh: bool,
-    /// The black bars drawn see-through: top, foot, left and right as fractions of the picture.
+    /// The black bars the picture is zoomed past: top, foot, left and right as fractions of the picture.
     pub bars: [f32; 4],
 }
 

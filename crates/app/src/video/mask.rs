@@ -1,5 +1,5 @@
-//! A see-through mask over a video's black bars that follows them frame by frame, beside the slow cut of bands.rs:
-//! the bars are drawn with no colour so the ground behind shows, and the picture never moves or changes size.
+//! A mask over a video's black bars that follows them frame by frame, beside the slow cut of bands.rs: the
+//! picture inside them is zoomed to fill its box, gliding as they come and go.
 
 use super::bands::{SCENE, middle, side};
 use super::planes::Layout;
@@ -10,6 +10,9 @@ const AGREE: u32 = 2;
 const EASE: f32 = 400.0;
 /// The least time between two lines in the log about the mask, in ms.
 const QUIET: f32 = 3000.0;
+/// A side darker than the rest over less than this share is the edge of the picture, not a bar: zooming past a
+/// few lines of it would only make the picture breathe.
+const LEAST: f32 = 0.02;
 
 /// Follows one layer's bars: top, foot, left and right as fractions of the picture, eased.
 pub struct Mask {
@@ -45,11 +48,13 @@ impl Mask {
         let sides = [(true, false), (true, true), (false, false), (false, true)]
             .map(|(across, end)| side(raw, l, across, end, black));
         let lens = [l.height, l.height, l.width, l.width];
-        let now: [f32; 4] =
-            std::array::from_fn(|i| if sides[i].clean { sides[i].cut as f32 / lens[i].max(1) as f32 } else { 0.0 });
+        let now: [f32; 4] = std::array::from_fn(|i| {
+            let share = if sides[i].clean { sides[i].cut as f32 / lens[i].max(1) as f32 } else { 0.0 };
+            if share < LEAST { 0.0 } else { share }
+        });
         let mid = middle(raw, l);
         // The first frame has no mask on screen to ease from: a stream started anew (a sharper picture fading in
-        // over the one playing) shows its bars see-through at once, as the one beneath does.
+        // over the one playing) is zoomed past its bars at once, as the one beneath does.
         let cut = self.mid.is_none_or(|m| m.abs_diff(mid) >= SCENE);
         self.mid = Some(mid);
         self.agreed = if now == self.seen { self.agreed + 1 } else { 1 };
@@ -72,11 +77,11 @@ impl Mask {
             let line = match cols {
                 [0, 0, 0, 0] => format!("video {name}: black bars gone, the picture fills its frame"),
                 [0, 0, l, r] => format!(
-                    "video {name}: black bars at the sides are see-through from here, {l} columns at the left \
+                    "video {name}: black bars at the sides are zoomed past from here, {l} columns at the left \
                      and {r} at the right"
                 ),
                 [t, f, l, r] => format!(
-                    "video {name}: black bars are see-through from here, {t} lines at the top and {f} at the \
+                    "video {name}: black bars are zoomed past from here, {t} lines at the top and {f} at the \
                      foot, {l} columns at the left and {r} at the right"
                 ),
             };
@@ -129,7 +134,16 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_started_anew_shows_its_bars_see_through_from_its_first_frame() {
+    fn a_few_dark_lines_at_an_edge_are_not_a_bar() {
+        // Three dark lines at the foot of 360, as a phone log showed: the picture would zoom by under 1 % and back.
+        let got = run(20, |t, x, y| if y >= H - 3 { 16 } else { picture(t, x, y) });
+        assert!(got.iter().all(|m| *m == [0.0; 4]), "{:?}", got.last());
+        let got = run(20, |t, x, y| if y >= H - 45 { 16 } else { picture(t, x, y) });
+        assert!(got[19][1] > 0.1, "a real bar is still followed: {:?}", got[19]);
+    }
+
+    #[test]
+    fn a_stream_started_anew_is_zoomed_past_its_bars_from_its_first_frame() {
         let got = run(3, |t, x, y| if (80..W - 80).contains(&x) { picture(t, x, y) } else { 16 });
         let full = 80.0 / W as f32;
         assert!((got[0][2] - full).abs() < 0.01 && (got[0][3] - full).abs() < 0.01, "{:?}", got[0]);
