@@ -472,7 +472,13 @@ impl Clients {
             // Their own sound where they give it, else the track's match.
             Service::Vk | Service::Instagram | Service::AmazonMusic | Service::Audiomack => {
                 let own = match sv {
-                    Service::Vk if sugar_net::vk::own_id(id) => self.vk.fetch(id, dir, progress).ok(),
+                    Service::Vk if sugar_net::vk::own_id(id) => self
+                        .vk
+                        .fetch(id, dir, progress)
+                        .inspect_err(|e| {
+                            crate::log::note(&format!("VK {id}: its own sound not had ({e}); its match instead"))
+                        })
+                        .ok(),
                     Service::Instagram => self
                         .instagram
                         .fetch(id, dir, progress)
@@ -483,7 +489,13 @@ impl Clients {
                             ));
                         })
                         .ok(),
-                    Service::Audiomack => self.audiomack.fetch(id, dir, progress).ok(),
+                    Service::Audiomack => self
+                        .audiomack
+                        .fetch(id, dir, progress)
+                        .inspect_err(|e| {
+                            crate::log::note(&format!("AUDIOMACK {id}: its own sound not had ({e}); its match instead"))
+                        })
+                        .ok(),
                     _ => None,
                 };
                 match own {
