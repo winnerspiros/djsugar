@@ -1991,6 +1991,7 @@ mod tests {
             let r = Rect::new(0.0, 0.0, 1080.0 / scale, 2316.0 / scale);
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
             let mut frames = Vec::new();
+            s.listen.stepped(1.0 / 120.0);
             for k in 0..30 {
                 // The sheet coming up a third of a device pixel a frame.
                 let shown = 1.0 - (40.0 - k as f32 / 3.0) / scale / r.h;
@@ -1998,6 +1999,15 @@ mod tests {
                 now::queue(&mut p, &mut s, r, None, Palette::default(), shown);
                 frames.push(parts(&p));
             }
+            // Then up and dragged down by its grip a third of a pixel a frame, the sheet easing after the finger.
+            let up = frames.len();
+            for k in 0..60 {
+                s.listen.queue_pull = k as f32 / 3.0 / scale;
+                p.begin(scale);
+                now::queue(&mut p, &mut s, r, None, Palette::default(), 1.0);
+                frames.push(parts(&p));
+            }
+            let frames: Vec<_> = frames.into_iter().enumerate().filter(|(n, _)| *n != up).map(|(_, f)| f).collect();
             for (step, pair) in frames.windows(2).enumerate() {
                 let mut by = std::collections::BTreeSet::new();
                 for (key, ys) in &pair[1] {
@@ -2072,6 +2082,48 @@ mod tests {
                     swipes_as_one(name, &mut s, t, scale);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_part_moves_as_one_when_rows_come_or_the_phone_turns_while_a_list_moves() {
+        for scale in [2.6f32, 2.36] {
+            let third = 1.0 / 3.0 / scale;
+            let (w, h) = (1080.0, 2316.0);
+            let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            // An account's list whose next rows come while it scrolls: those in sight go on as one.
+            let (_, mut s, n) = other_lists().swap_remove(1);
+            s.listen.online.pages[0].top.truncate(30);
+            s.listen.springs.step = Some(1.0 / 30.0);
+            for _ in 0..60 {
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            s.listen.springs.step = Some(1.0 / 120.0);
+            moves_as_one("a list whose rows come while it scrolls", &mut s, scale, w, h, &mut |s, k| {
+                if k == 12 {
+                    let page = s.listen.online.pages.last_mut().expect("the page");
+                    page.top = hits(80);
+                    page.loading = false;
+                }
+                s.listen.scroll[n].at = 300.0 + k as f32 * third;
+                k < 30
+            });
+            // Dragged upright, then the phone turns on its side under the finger and the drag goes on.
+            let mut s = player();
+            s.listen.online.picks.1 = hits(40);
+            s.listen_tab = LISTEN_HOME;
+            s.listen.scroll[SCROLL_HOME].at = 200.0;
+            for _ in 0..10 {
+                s.listen.scroll[SCROLL_HOME].drag(-third);
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
+            }
+            moves_as_one("home dragged as the phone turns", &mut s, scale, h, w, &mut |s, k| {
+                s.listen.scroll[SCROLL_HOME].drag(-third);
+                k < 30
+            });
+            s.listen.springs.step = None;
         }
     }
 
