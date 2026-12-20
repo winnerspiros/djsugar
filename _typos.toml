@@ -19,6 +19,10 @@ skool = "skool"
 continous = "continous"
 # A Greek song title in a live test.
 Tha = "Tha"
+# Syllables of names spelled in Latin letters.
+ba = "ba"
+ue = "ue"
+Belye = "Belye"
 # The MPRIS signal name.
 Seeked = "Seeked"
 
