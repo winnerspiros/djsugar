@@ -150,7 +150,10 @@ impl Service {
             Self::AppleMusic => (sugar_net::apple::SIGN_IN, true),
             Self::Beatport => (sugar_net::beatport::SIGN_IN, true),
             Self::Vk => (sugar_net::vk::SIGN_IN, false),
-            Self::Instagram => (sugar_net::instagram::SIGN_IN, false),
+            Self::Instagram => {
+                let (_, host, cookie) = sugar_net::instagram::SIGN_IN;
+                ((sugar_net::instagram::sign_in_page(), host, cookie), false)
+            }
             Self::AmazonMusic => (sugar_net::amazon::SIGN_IN, false),
             Self::Audiomack => (sugar_net::audiomack::SIGN_IN, false),
             _ => return None,

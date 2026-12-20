@@ -17,6 +17,8 @@ fo = "fo"
 skool = "skool"
 # A field name fixed by the plugin standard.
 continous = "continous"
+# A header name fixed by Instagram's app.
+Bloks = "Bloks"
 # A Greek song title in a live test.
 Tha = "Tha"
 # Syllables of names spelled in Latin letters.

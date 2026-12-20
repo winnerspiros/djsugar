@@ -15,23 +15,27 @@ use crate::{Error, Hit, Result};
 /// Signing in to Instagram: its page, the site, and the cookie that is the session.
 pub const SIGN_IN: (&str, &str, &str) = ("https://www.instagram.com/accounts/login/", "www.instagram.com", "sessionid");
 pub const LIKED: &str = "liked";
-/// Where the music library answers: the site itself has none of it.
+/// Where the music library answers, both ways of asking: the site's own host answers music/ only with a page.
 const API: &str = "https://i.instagram.com/api/v1";
-/// Where the site's own pages ask: the app's host answers a browser's session only with a refusal.
-const WEB_API: &str = "https://www.instagram.com/api/v1";
 /// Instagram's own site, as which it is asked.
 const APP: &str = "936619743392459";
 /// The phone browser the sign-in page is, as which the session was made.
 const AGENT: &str = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 /// Instagram's own app on a phone, which its music library may answer where it will not answer a browser.
 const OWN_APP: &str = "567067343352427";
-const OWN_AGENT: &str =
-    "Instagram 361.0.0.46.88 Android (34/14; 480dpi; 1080x2340; samsung; SM-S918B; dm3q; qcom; en_US; 674675155)";
+/// The app's version, that version's build number and the id of the screens it ships, which belong together:
+/// an old version is sent to `web/unsupported_version/` in place of an answer.
+const OWN_BUILD: (&str, &str, &str) =
+    ("449.0.0.52.84", "1079242191", "799db3e387d7a21a19c72918b8698b6cd28a1516ade363792c100ed45a0f9f0b");
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Instagram asked the app's way of asking to prove the account: not asked that way again, by any of the app's
 /// handles on the account, until signed in anew.
 static CHALLENGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Instagram said the app's version is too old: confirming the account cannot mend that.
+static OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Instagram's page where the account is to be confirmed, as its challenge named it.
+static CHECKPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The one silent refresh of the session a launch makes when Instagram refuses it.
 static REFRESHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether the owner is to be asked to confirm the account: 0 not, 1 to be asked, 2 asked or signed in since.
@@ -46,6 +50,63 @@ pub fn wants_confirming() -> bool {
 /// The owner was asked to confirm the account: not asked again this launch.
 pub fn confirm_asked() {
     CONFIRM.store(2, Ordering::Relaxed);
+}
+
+/// The page the sign-in opens: where Instagram named a page to confirm the account, that page once signed in.
+pub fn sign_in_page() -> &'static str {
+    static PAGE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    match CHECKPOINT.get() {
+        Some(url) => PAGE.get_or_init(|| {
+            crate::note(&format!("instagram: the sign-in opens on the page that confirms the account, {url}"));
+            String::leak(confirm_page(url))
+        }),
+        None => SIGN_IN.0,
+    }
+}
+
+/// Instagram's own app as which the app's way asks.
+fn own_agent() -> String {
+    format!(
+        "Instagram {} Android (34/14; 480dpi; 1080x2340; samsung; SM-S918B; dm3q; qcom; en_US; {})",
+        OWN_BUILD.0, OWN_BUILD.1
+    )
+}
+
+/// Where a path of the music library is asked.
+fn address(path: &str) -> String {
+    format!("{API}/{}", path.trim_start_matches('/'))
+}
+
+/// What Instagram's challenge asks for: a newer app, or the account confirmed on the page it names.
+#[derive(Debug, PartialEq, Eq)]
+enum Challenge {
+    Outdated(String),
+    Checkpoint(String),
+}
+
+fn challenge(body: &str) -> Option<Challenge> {
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    let c = &v["challenge"];
+    let url = c["url"].as_str().filter(|u| u.starts_with("https://")).map(str::to_owned).or_else(|| {
+        c["api_path"].as_str().filter(|p| p.starts_with('/')).map(|p| format!("https://i.instagram.com{p}"))
+    })?;
+    Some(if url.contains("unsupported_version") { Challenge::Outdated(url) } else { Challenge::Checkpoint(url) })
+}
+
+/// The sign-in page that goes on to `checkpoint` once signed in: the sign-in page starts a fresh session.
+fn confirm_page(checkpoint: &str) -> String {
+    let path = checkpoint.splitn(4, '/').nth(3).map_or(String::new(), |p| format!("/{p}"));
+    format!("{}?next={}", SIGN_IN.0, crate::soundcloud::encode(&path))
+}
+
+/// Says `line` once a launch for each `key`: the same refusal comes for every song asked.
+fn once(key: String, line: &str) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if !said.contains(&key) {
+        said.push(key);
+        crate::note(line);
+    }
 }
 
 /// Answers made up for tests, by path, in place of the net.
@@ -98,8 +159,10 @@ impl Account {
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
         match self.ask_as(AGENT, APP, path, form) {
-            Err(Error::Refused(first)) if self.signed_in() && !CHALLENGED.load(Ordering::Relaxed) => {
-                self.ask_as(OWN_AGENT, OWN_APP, path, form).map_err(|second| match second {
+            Err(first @ (Error::Refused(_) | Error::Parse(_)))
+                if self.signed_in() && !CHALLENGED.load(Ordering::Relaxed) =>
+            {
+                self.ask_as(&own_agent(), OWN_APP, path, form).map_err(|second| match second {
                     Error::Refused(second) => {
                         // A checkpoint is passed only on Instagram's own page: asking again only adds to it.
                         if second.contains("challenge_required") && !CHALLENGED.swap(true, Ordering::Relaxed) {
@@ -110,6 +173,7 @@ impl Account {
                         }
                         Error::Refused(format!("{first}; as the app: {second}"))
                     }
+                    Error::Parse(_) => first,
                     other => other,
                 })
             }
@@ -127,7 +191,7 @@ impl Account {
             let _ = (agent_name, form);
             return fake(&format!("{app} {path}"));
         }
-        let url = format!("{}/{path}", if app == OWN_APP { API } else { WEB_API });
+        let url = address(path);
         let headers =
             if app == OWN_APP { app_headers(&cookies, agent_name) } else { web_headers(&cookies, agent_name) };
         let sent = match form {
@@ -152,23 +216,51 @@ impl Account {
         let status = answer.status().as_u16();
         let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
         let body = answer.body_mut().with_config().limit(32 << 20).read_to_string().map_err(net)?;
-        let refused = |why: &str| {
+        let stem = path.split('?').next().unwrap_or(path);
+        let way = if app == OWN_APP { "as the app" } else { "as the site" };
+        let told = |why: &str, key: &str| {
             // The one line that tells, from a phone log, which part of the request Instagram took against it.
             let names: Vec<&str> = headers.iter().map(|(k, _)| *k).collect();
-            let host = url.split('/').nth(2).unwrap_or("");
-            crate::note(&format!(
-                "instagram: {host} answered {path} with {status} ({kind}): {why}; sent {}",
-                names.join(", ")
-            ));
-            Error::Refused(format!("{status} to {path}: {why}"))
+            once(
+                format!("{way} {stem} {status} {key}"),
+                &format!(
+                    "instagram: asked {way}, {url} answered with {status} ({kind}): {why}; sent {}",
+                    names.join(", ")
+                ),
+            );
         };
-        match status {
-            200..=299 => match judged(&body) {
-                Ok(v) => Ok(v),
-                Err(why) => Err(refused(&why)),
-            },
-            400..=499 => Err(refused(&judged(&body).err().unwrap_or_else(|| raw(&body)))),
-            s => Err(Error::Status(s)),
+        if let Some(c) = (400..=499).contains(&status).then(|| challenge(&body)).flatten() {
+            match &c {
+                Challenge::Outdated(url) => {
+                    OUTDATED.store(true, Ordering::Relaxed);
+                    once(
+                        format!("old {url}"),
+                        &format!("instagram: it says this app's version is out of date ({url})"),
+                    );
+                }
+                Challenge::Checkpoint(url) => {
+                    let _ = CHECKPOINT.set(url.clone());
+                    once(format!("check {url}"), &format!("instagram: it asks the account to be confirmed at {url}"));
+                }
+            }
+        }
+        let read = judged(&body);
+        match (status, read) {
+            (200..=299, Ok(v)) => Ok(v),
+            // A page is not a word on the account: a wrong address or a host that does not serve this.
+            (_, Err(why)) if why.starts_with("not JSON") => {
+                told(&why, "page");
+                Err(Error::Parse("Instagram answered with a page, not its data"))
+            }
+            (200..=299 | 400..=499, Err(why)) => {
+                told(&why, &why);
+                Err(Error::Refused(format!("{status} to {stem}: {why}")))
+            }
+            (400..=499, Ok(_)) => {
+                told(&raw(&body), "body");
+                Err(Error::Refused(format!("{status} to {stem}: {}", raw(&body))))
+            }
+            (s, _) => Err(Error::Status(s)),
         }
     }
 
@@ -281,7 +373,9 @@ impl Account {
                 }
             }
         }
-        if CONFIRM.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        if OUTDATED.load(Ordering::Relaxed) {
+            once("outdated".into(), "instagram: refused for the app's version, so the owner is not asked to confirm");
+        } else if CONFIRM.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             crate::note("instagram: still refused, so the owner is asked once to confirm the account on its page");
         }
         Err(Error::Refused(why))
@@ -384,7 +478,7 @@ fn web_headers(cookies: &str, agent_name: &str) -> Vec<(&'static str, String)> {
         ("Origin", "https://www.instagram.com".to_owned()),
         ("Sec-Fetch-Dest", "empty".to_owned()),
         ("Sec-Fetch-Mode", "cors".to_owned()),
-        ("Sec-Fetch-Site", "same-origin".to_owned()),
+        ("Sec-Fetch-Site", "same-site".to_owned()),
         ("Cookie", jar),
     ]
 }
@@ -400,6 +494,7 @@ fn app_headers(cookies: &str, agent_name: &str) -> Vec<(&'static str, String)> {
     vec![
         ("User-Agent", agent_name.to_owned()),
         ("X-IG-App-ID", OWN_APP.to_owned()),
+        ("X-Bloks-Version-Id", OWN_BUILD.2.to_owned()),
         ("X-CSRFToken", cookie(cookies, "csrftoken").to_owned()),
         ("Authorization", bearer),
         ("IG-U-DS-USER-ID", user.to_owned()),
@@ -645,12 +740,46 @@ mod tests {
         }
         assert!(get("Accept-Language").is_some_and(|l| l.starts_with("en")));
         assert!(get("Authorization").is_none());
-        assert!(WEB_API.starts_with("https://www.instagram.com/"));
+    }
+
+    #[test]
+    fn both_ways_ask_the_music_host_once_slashed() {
+        assert_eq!(address("music/search_v2/"), "https://i.instagram.com/api/v1/music/search_v2/");
+        assert_eq!(address("/music/x/?query=a%20b"), "https://i.instagram.com/api/v1/music/x/?query=a%20b");
+        assert!(!address("/a").contains("v1//"));
+    }
+
+    #[test]
+    fn the_app_is_a_current_build_in_one_place() {
+        let agent = own_agent();
+        assert!(agent.starts_with(&format!("Instagram {} Android (", OWN_BUILD.0)), "{agent}");
+        assert!(agent.ends_with(&format!("; {})", OWN_BUILD.1)), "{agent}");
+        let major: u32 = OWN_BUILD.0.split('.').next().unwrap().parse().unwrap();
+        assert!(major >= 449, "older builds are sent to unsupported_version");
+        let h = app_headers("ds_user_id=1; sessionid=s", &agent);
+        let get = |k: &str| h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+        assert_eq!((get("X-IG-App-ID"), get("X-Bloks-Version-Id")), (Some(OWN_APP), Some(OWN_BUILD.2)));
+        assert_eq!(OWN_BUILD.2.len(), 64);
+    }
+
+    #[test]
+    fn a_challenge_tells_an_old_app_from_a_page_to_confirm() {
+        let old = r#"{"message":"challenge_required","challenge":{"url":"https://i.instagram.com/web/unsupported_version/",
+            "api_path":"/web/unsupported_version/"},"status":"fail"}"#;
+        let url = "https://i.instagram.com/web/unsupported_version/".to_owned();
+        assert_eq!(challenge(old), Some(Challenge::Outdated(url)));
+        let check =
+            r#"{"message":"challenge_required","challenge":{"api_path":"/challenge/123/AbC/"},"status":"fail"}"#;
+        let page = "https://i.instagram.com/challenge/123/AbC/".to_owned();
+        assert_eq!(challenge(check), Some(Challenge::Checkpoint(page.clone())));
+        assert_eq!(challenge(r#"{"message":"challenge_required","status":"fail"}"#), None);
+        assert_eq!(challenge("<html>"), None);
+        assert_eq!(confirm_page(&page), "https://www.instagram.com/accounts/login/?next=%2Fchallenge%2F123%2FAbC%2F");
     }
 
     #[test]
     fn the_app_carries_the_session_unspelled_in_its_token() {
-        let h = app_headers("ds_user_id=42; sessionid=42%3Aabc", OWN_AGENT);
+        let h = app_headers("ds_user_id=42; sessionid=42%3Aabc", &own_agent());
         let bearer = &h.iter().find(|(n, _)| *n == "Authorization").unwrap().1;
         assert_eq!(&bearer[..13], "Bearer IGT:2:");
         assert!(h.iter().all(|(n, _)| *n != "Cookie"));
