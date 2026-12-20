@@ -787,6 +787,11 @@ pub fn find_named(
     (kept.map(|t| Lyrics::parse(&t)).unwrap_or_default(), found.song)
 }
 
+/// Timed lines for one song inside a mix, by its name alone: nothing is kept on disk, as the file is the mix.
+pub fn of_song(artist: &str, title: &str, seconds: f64) -> Vec<Line> {
+    fetch(None, artist, title, seconds, None).text.map(|t| Lyrics::parse(&t).lines).unwrap_or_default()
+}
+
 /// The vocal level, of 255, from which a moment counts as sung.
 const SUNG: u8 = 128;
 
