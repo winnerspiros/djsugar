@@ -280,6 +280,9 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if under {
         p.layer();
         let r = Rect::new(0.0, 0.0, w, bar);
+        // What scrolls up under the bar darkens into it first rather than meeting its edge as a cut.
+        let ink = if wide { INK } else { theme::PANEL };
+        p.gradient(0.0, bar, w, 16.0, 0.0, fade(ink, 0x90), fade(ink, 0), 0.0, 0);
         if wide { top_bar(p, s, r) } else { toolbar(p, s, r) }
     }
     if let Some(t) = s.view_at {

@@ -244,12 +244,16 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         mark(p, Mark::Down, (r.x + pad + 20.0, y), 9.0, TEXT);
         centred(
             p,
-            Rect::new(r.x + 80.0, y - 10.0, r.w - 160.0, 20.0),
+            Rect::new(r.x + pad + 96.0, y - 10.0, r.w - 2.0 * (pad + 96.0), 20.0),
             Style::new(11.0, Weight::Bold, SOFT),
             "NOW PLAYING",
         );
         round(p, s, (r.x + r.w - pad - 20.0, y), 20.0, 0, key(K_PRESS, 11), Target::ListenQueue);
         mark(p, Mark::Queue, (r.x + r.w - pad - 20.0, y), 9.0, TEXT);
+        // The way to Prepare, marked as on the player's home page, so the song playing can be worked on there.
+        let prepare = (r.x + r.w - pad - 68.0, y);
+        round(p, s, prepare, 20.0, 0, key(K_PRESS, 12), Target::View(crate::state::View::Prepare));
+        mark(p, Mark::Blocks, prepare, 9.0, TEXT);
     }
     let (x, w) = (r.x + pad, r.w - pad * 2.0);
     // Everything under the cover hangs from the page's foot, so the cover takes what room is left.
@@ -1677,6 +1681,38 @@ mod tests {
             }
             std::fs::write(dir.join(format!("{name}.ppm")), out).unwrap();
         });
+    }
+
+    #[test]
+    fn the_open_player_has_a_way_to_prepare_clear_of_its_other_buttons() {
+        use crate::state::Target;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        s.listen.open = true;
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        for _ in 0..3 {
+            p.begin(2.6);
+            crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        }
+        let at = |t: Target| s.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect);
+        let door = at(Target::View(crate::state::View::Prepare)).expect("the player has a way to Prepare");
+        assert!(door.w >= 24.0 && door.h >= 24.0, "big enough to touch: {door:?}");
+        for t in [Target::ListenQueue, Target::ListenClose] {
+            let o = at(t).expect("the player's head has its buttons");
+            let apart = door.x >= o.x + o.w || o.x >= door.x + door.w || door.y >= o.y + o.h || o.y >= door.y + door.h;
+            assert!(apart, "{door:?} and {t:?} at {o:?} do not overlap");
+        }
+    }
+
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_open_player_head() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        s.listen.open = true;
+        crate::picture(&mut s, (1080.0, 2316.0), 2.6, "/tmp/lying/player-upright.ppm");
+        crate::picture(&mut s, (2316.0, 1080.0), 2.6, "/tmp/lying/player-lying.ppm");
+        crate::picture(&mut s, (1920.0, 1080.0), 1.0, "/tmp/lying/player-desktop.ppm");
     }
 
     const UPRIGHT: (f32, f32) = (1080.0, 2316.0);

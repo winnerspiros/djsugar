@@ -1037,11 +1037,14 @@ fn page_colour(full: Rect, y: f32, pal: Palette) -> u32 {
 /// The head of a page over its rows, to `edge`: the page's own colour, the rows fading out softly as they pass
 /// under it instead of being cut.
 pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
-    const SOFT_EDGE: f32 = 28.0;
-    let solid = edge - SOFT_EDGE * 0.5;
+    // The fade ends where it always did, so rows at rest are not dimmed; it starts higher and runs longer, so
+    // bright things going under (a white pill) melt away instead of meeting a line.
+    const ABOVE: f32 = 34.0;
+    const BELOW: f32 = 14.0;
+    let solid = edge - ABOVE;
     backdrop(p, r, Rect::new(r.x, r.y, r.w, solid - r.y), pal);
     let c = page_colour(r, solid, pal);
-    p.gradient(r.x, solid, r.w, SOFT_EDGE, 0.0, c, fade(c, 0), 0.0, 0);
+    p.gradient(r.x, solid, r.w, ABOVE + BELOW, 0.0, c, fade(c, 0), 0.0, 0);
 }
 
 /// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
@@ -1771,6 +1774,38 @@ mod tests {
         }
         s.meta = vec![None; s.entries.len()];
         s.shown = (first as u32..s.entries.len() as u32).collect();
+    }
+
+    /// A list scrolled part way under its head, the head's pills and the bar over it, upright, lying and on a
+    /// desktop; `tag` names the run.
+    fn list_pictures(tag: &str) {
+        for (shape, size, scale) in
+            [("upright", (1080.0, 2316.0), 2.6), ("lying", (2316.0, 1080.0), 2.6), ("desktop", (1920.0, 1080.0), 1.0)]
+        {
+            for (page, at) in [("library", 37.0), ("home", 120.0)] {
+                let mut s = player();
+                songs(&mut s, 200);
+                s.listen_tab = if page == "home" { LISTEN_HOME } else { LISTEN_LIBRARY };
+                s.listen_list = page == "library";
+                s.scroll = at;
+                s.listen.scroll[SCROLL_HOME].at = at;
+                crate::picture(&mut s, size, scale, &format!("/tmp/lying/{tag}-{page}-{shape}.ppm"));
+            }
+            for at in [300.0, 390.0, 410.0] {
+                let mut s = player();
+                let service = Some(crate::hub::Service::ALL[0]);
+                s.listen.online.pages.push(online::Page { service, top: hits(40), ..online::Page::default() });
+                s.listen.scroll[SCROLL_ARTIST].max = 5000.0;
+                s.listen.scroll[SCROLL_ARTIST].at = at;
+                crate::picture(&mut s, size, scale, &format!("/tmp/lying/{tag}-opened-{shape}-{at}.ppm"));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_lists_under_their_heads() {
+        list_pictures("list");
     }
 
     #[test]
