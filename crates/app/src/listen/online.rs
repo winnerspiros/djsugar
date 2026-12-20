@@ -95,6 +95,14 @@ impl Page {
     fn key(&self) -> String {
         self.album.as_ref().map_or_else(|| format!("a{}", self.who.id), |a| format!("r{}", a.id))
     }
+
+    /// Whether `key` is this page's, read without building the key: the queue asks it every frame.
+    fn is(&self, key: &str) -> bool {
+        match &self.album {
+            Some(a) => key.strip_prefix('r') == Some(a.id.as_str()),
+            None => key.strip_prefix('a') == Some(self.who.id.as_str()),
+        }
+    }
 }
 
 /// Asks for an account's list, handing each page's new rows to the sink as they come (the sink answers
@@ -673,7 +681,7 @@ impl Online {
                 Got::Rows(key, rows, first) => {
                     // Not an answer: the list's last word is still to come.
                     self.waiting += 1;
-                    if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key && !p.held) {
+                    if let Some(open) = self.pages.iter_mut().find(|p| p.is(&key) && !p.held) {
                         if first {
                             open.top = rows;
                         } else {
@@ -686,7 +694,7 @@ impl Online {
                     if blank > 0 {
                         crate::log::note(&format!("{blank} songs of the page {key} came with no title"));
                     }
-                    if let Some(open) = self.pages.iter_mut().find(|p| p.key() == key) {
+                    if let Some(open) = self.pages.iter_mut().find(|p| p.is(&key)) {
                         open.loading = false;
                         let held = std::mem::take(&mut open.held);
                         if let (Some(got), true) = (&got, open.service.is_some()) {
@@ -914,7 +922,7 @@ impl Online {
     /// An account list's rows by its page key: an open page's, else those kept from its last look; and whether
     /// more may still come.
     pub fn list_rows(&self, key: &str) -> Option<(&[Hit], bool)> {
-        if let Some(p) = self.pages.iter().rev().find(|p| p.key() == key) {
+        if let Some(p) = self.pages.iter().rev().find(|p| p.is(key)) {
             return Some((&p.top, p.loading));
         }
         self.kept.iter().find(|k| k.0 == key).map(|k| (k.1.as_slice(), false))
@@ -1243,6 +1251,14 @@ fn kept_as(url: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_knows_its_key_without_building_it() {
+        let mut p = super::Page { who: super::Artist { id: "x1".into(), ..Default::default() }, ..Default::default() };
+        assert!(p.is(&p.key()) && !p.is("rx1") && !p.is("ax") && !p.is(""));
+        p.album = Some(sugar_net::catalog::Album { id: "y2".into(), ..Default::default() });
+        assert!(p.is(&p.key()) && !p.is("ax1") && !p.is("ry"));
+    }
+
     use super::*;
 
     #[test]
