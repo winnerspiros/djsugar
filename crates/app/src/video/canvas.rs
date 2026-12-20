@@ -1,6 +1,6 @@
 //! Spotify's Canvas, the few seconds of looping video it shows with a song, as the music video of a song that
-//! has no real one: looked up by name and length on the account signed in, kept on disk once fetched, and shown
-//! looped as it is, never matched to the song's beats.
+//! has no real one: looked up by name and length on the account signed in, or as the web player does without
+//! one, kept on disk once fetched, and shown looped as it is, never matched to the song's beats.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -99,20 +99,24 @@ pub fn fetch(ask: &Ask) -> Option<Got> {
 }
 
 /// Looks the song up and fetches its canvas: Some(None) when it surely has none, None when that is not known
-/// (no account, the network), so it is asked again with the next song's turn.
+/// (a refused token, the network), so it is asked again with the next song's turn.
 fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
-    let Some(account) = crate::spotify::account() else {
-        said("refused, no Spotify account is signed in");
-        return None;
-    };
+    let account = crate::spotify::account();
+    if account.is_none() {
+        said("asked without an account, with the web player's anonymous token");
+    }
     let Some(dir) = dir() else {
         said("refused, no folder to keep it in");
         return None;
     };
     let at = std::time::Instant::now();
     let words = format!("{} {}", ask.artist, ask.title);
-    let found = match crate::spotify::list(account, &crate::spotify::search(&words), None) {
-        Ok(p) => p.hits,
+    let found = match account {
+        Some(a) => crate::spotify::list(a, &crate::spotify::search(&words), None).map(|p| p.hits),
+        None => sugar_net::spotweb::search(&words),
+    };
+    let found = match found {
+        Ok(hits) => hits,
         Err(e) => {
             said(&format!("refused, Spotify's search failed: {e}"));
             return None;
@@ -128,8 +132,17 @@ fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
         said(&format!("found as track {}, kept from an earlier launch", hit.id));
         return Some(Some(to));
     }
-    let url = match djsugar_spotify::canvas(account, &hit.id) {
+    let asked = match account {
+        Some(a) => djsugar_spotify::canvas(a, &hit.id),
+        None => sugar_net::spotweb::canvas(&hit.id).map_err(|e| e.to_string()),
+    };
+    let url = match asked {
         Ok(Some(url)) => url,
+        Ok(None) if account.is_none() => {
+            // Spotify gives anonymous tokens hardly any canvas, so this none is not kept: signed in, it may show.
+            said(&format!("none for track {} without an account ({} ms)", hit.id, at.elapsed().as_millis()));
+            return None;
+        }
         Ok(None) => {
             said(&format!("none, track {} has no canvas ({} ms)", hit.id, at.elapsed().as_millis()));
             return Some(None);
