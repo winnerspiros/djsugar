@@ -148,7 +148,7 @@ pub struct Player {
     /// The sung lines over the video as last broken into rows, by deck, song, line, width and size.
     subs_laid: [Option<(now::SubKey, sugar_ui::Rows, f32)>; 2],
     /// Where the drop of the bar of pages was last frame, for how fast it goes.
-    nav_was: f32,
+    nav_was: Option<f32>,
     /// What is shown from outside the library.
     pub online: online::Online,
     /// What is typed goes to the search; its words, when they last changed, and the library's songs they find.
@@ -273,7 +273,7 @@ impl Default for Player {
             haze_was: (None, None),
             cover_slot: (None, None, None),
             tempers: std::cell::RefCell::new(Vec::new()),
-            nav_was: 0.0,
+            nav_was: None,
             online: online::Online::default(),
             typing: false,
             words: String::new(),
@@ -1178,7 +1178,8 @@ fn bar(p: &mut Painter, s: &mut State, r: Rect, tab: u8, pal: Palette) {
     let held = s.tab_held();
     let home = held.map_or(r.x + 6.0 + at as f32 * w, |f| (f - w * 0.5).clamp(r.x + 6.0, r.x + r.w - 6.0 - w));
     let x = s.listen.springs.px(key(K_NAV, 0), home, SETTLE);
-    let was = std::mem::replace(&mut s.listen.nav_was, x);
+    // The first frame has no step behind it: taken from nowhere, it read as a dash and lit the lens at rest.
+    let was = s.listen.nav_was.replace(x).unwrap_or(x);
     let lift = s.listen.springs.unit(key(K_NAV, 1), if held.is_some() { 1.0 } else { 0.0 }, SETTLE).clamp(0.0, 1.2);
     // Under way it runs long, as a drop drawn along the bar does, and stands a little proud of it; held, it grows
     // into the lens.
@@ -2206,6 +2207,21 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn the_bar_of_pages_shows_no_lens_on_its_first_frame() {
+        let mut s = player();
+        s.listen_tab = LISTEN_LIBRARY;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(2.6);
+        crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        // The lens is a round pane narrower than a third of the screen, low on it, over the bar.
+        let lens = p.panes().iter().find(|g| {
+            let [_, y, w, h] = g.rect;
+            w < 1080.0 / 3.0 && y > 2316.0 - 140.0 * 2.6 && g.radius >= h * 0.45
+        });
+        assert!(lens.is_none(), "no lens lit at rest on the first frame: {:?}", lens.map(|g| g.rect));
     }
 
     #[test]
