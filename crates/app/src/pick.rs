@@ -82,6 +82,7 @@ fn sound(word: &str) -> String {
 
 /// A name's words as they sound, in small Latin letters where it can be written so.
 pub(crate) fn words(name: &str) -> Vec<String> {
+    let name = sugar_net::latin::other_scripts(name);
     let mut flat = String::with_capacity(name.len());
     for c in name.chars().flat_map(char::to_lowercase) {
         match latin(c) {
@@ -97,7 +98,7 @@ fn joined(name: &str) -> String {
     words(name).concat()
 }
 
-/// Whether letters other than Latin ones are left in a name once Greek is spelled out.
+/// Whether letters other than Latin ones are left in a name once it is spelled out (Chinese characters are).
 fn unread(name: &str) -> bool {
     words(name).iter().any(|w| w.chars().any(|c| c.is_alphabetic() && !c.is_ascii()))
 }
@@ -417,7 +418,9 @@ mod tests {
         assert_eq!(joined("Ώρες Μικρές"), joined("Ores Mikres"));
         assert_eq!(joined("Beyoncé"), joined("Beyonce"));
         assert_ne!(joined("Oulalala"), joined("Oulala"));
-        assert!(!unread("Ώρες Μικρές") && unread("Белые розы"));
+        assert!(!unread("Ώρες Μικρές") && unread("月亮代表我的心"));
+        assert_eq!(joined("Белые розы"), joined("Belye rozy"));
+        assert_eq!(joined("Müller"), joined("Muller"));
     }
 
     #[test]
@@ -552,6 +555,11 @@ mod tests {
         for (found, right) in cases {
             assert_eq!(judge(&found, &greek).is_ok(), right, "{found:?}");
         }
+        let russian = hit("d", "Хочешь?", "Земфира", 200);
+        assert!(judge(&hit("r", "Khochesh", "Zemfira", 201), &russian).is_ok(), "the catalogue spelling");
+        assert!(judge(&hit("r", "Iskala", "Zemfira", 201), &russian).is_err(), "another song");
+        let korean = hit("d", "봄날", "방탄소년단", 200);
+        assert!(judge(&hit("k", "Bomnal", "Bangtansonyeondan", 200), &korean).is_ok(), "Hangul spelled out");
         let feat = hit("d", "Blinding Lights (feat. Someone)", "Night Singer, Someone", 200);
         assert!(judge(&hit("y", "Blinding Lights", "Night Singer", 202), &feat).is_ok(), "featured artists apart");
         assert!(judge(&hit("y", "Blinding Lights type beat", "Prod Kid", 200), &feat).is_err());

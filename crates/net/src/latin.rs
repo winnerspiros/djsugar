@@ -1,14 +1,29 @@
-//! Greek written in Latin letters as the catalogues spell it ("Κατερίνα Λιόλιου" is "Katerina Lioliou"):
-//! Deezer and Apple Music know most Greek songs only so.
+//! Names in other scripts written in Latin letters as the catalogues spell them ("Κατερίνα Λιόλιου" is
+//! "Katerina Lioliou", "Земфира" is "Zemfira"): one catalogue knows a song only so, another only natively.
 
-/// `s` with its Greek letters spelled in Latin, accents dropped; the rest as it was.
+/// `s` with its Greek, Cyrillic, Georgian, Armenian, Hebrew, Arabic, Thai, Hangul and kana letters spelled in
+/// Latin and accents dropped; the rest (Chinese and Japanese characters among it) as it was.
 pub fn latin(s: &str) -> String {
+    spell(s, true)
+}
+
+/// As [`latin`], but Greek left as it is, for callers with their own Greek spelling.
+pub fn other_scripts(s: &str) -> String {
+    spell(s, false)
+}
+
+fn spell(s: &str, greek: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
+    let mut pending = Pending::default();
     while let Some(c) = chars.next() {
         let upper = c.is_uppercase();
         let lower = c.to_lowercase().next().unwrap_or(c);
         let next = chars.peek().map(|n| n.to_lowercase().next().unwrap_or(*n));
+        if !greek || !is_greek(lower) {
+            other(c, lower, next, upper, &mut chars, &mut out, &mut pending);
+            continue;
+        }
         let pair = match (lower, next) {
             ('ο' | 'ό', Some('υ' | 'ύ')) => Some("ou"),
             ('μ', Some('π')) if out.is_empty() || out.ends_with(' ') => Some("b"),
@@ -49,29 +64,283 @@ pub fn latin(s: &str) -> String {
                 }
             }
         };
-        let mut letters = spelled.chars();
-        if let Some(first) = letters.next() {
-            if upper {
-                out.extend(first.to_uppercase());
-            } else {
-                out.push(first);
-            }
-            out.extend(letters);
-        }
+        put(&mut out, spelled, upper);
     }
     out
 }
 
-/// A name for comparing: in Latin letters, lower case, letters and digits alone ("ch" as Greeklish's "h").
+/// Whether `s` has letters of a script other than Latin that [`latin`] spells in Latin ones.
+pub fn non_latin(s: &str) -> bool {
+    s.chars().any(|c| c.is_alphabetic() && c >= '\u{250}' && !('\u{1e00}'..='\u{1eff}').contains(&c)) && latin(s) != s
+}
+
+fn is_greek(c: char) -> bool {
+    matches!(c, 'α'..='ω' | 'ά' | 'έ' | 'ή' | 'ί' | 'ϊ' | 'ΐ' | 'ό' | 'ύ' | 'ϋ' | 'ΰ' | 'ώ')
+}
+
+/// Pushes `s`, its first letter in capitals when the letter it spells was one.
+fn put(out: &mut String, s: &str, upper: bool) {
+    let mut letters = s.chars();
+    if let Some(first) = letters.next() {
+        if upper {
+            out.extend(first.to_uppercase());
+        } else {
+            out.push(first);
+        }
+        out.extend(letters);
+    }
+}
+
+/// What a letter leaves for the next: a doubled consonant (kana's small tsu) or a Thai vowel written before
+/// the consonant it follows in speech.
+#[derive(Default)]
+struct Pending {
+    double: bool,
+    thai_vowel: &'static str,
+}
+
+/// Latin letters U+00C0 to U+017F without their marks; '*' for those spelled in two letters, '.' for signs.
+const LATIN_BASE: &str = concat!(
+    "AAAAAA*CEEEEIIIIDNOOOOO.OUUUUY**aaaaaa*ceeeeiiiidnooooo.ouuuuy*y",
+    "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi**JjKkkLlLlLlLlLlNnNnNnnNnOoOoOo**RrRrRrSsSsSsSsTtTtTt",
+    "UuUuUuUuUuUuWwYyYZzZzZzs",
+);
+
+const CYRILLIC: [&str; 32] = [
+    "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "kh",
+    "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya",
+];
+
+const GEORGIAN: [&str; 33] = [
+    "a", "b", "g", "d", "e", "v", "z", "t", "i", "k", "l", "m", "n", "o", "p", "zh", "r", "s", "t", "u", "p", "k",
+    "gh", "q", "sh", "ch", "ts", "dz", "ts", "ch", "kh", "j", "h",
+];
+
+const ARMENIAN: [&str; 38] = [
+    "a", "b", "g", "d", "e", "z", "e", "y", "t", "zh", "i", "l", "kh", "ts", "k", "h", "dz", "gh", "ch", "m", "y", "n",
+    "sh", "o", "ch", "p", "j", "r", "s", "v", "t", "r", "ts", "v", "p", "k", "o", "f",
+];
+
+const HEBREW: [&str; 27] = [
+    "", "b", "g", "d", "h", "v", "z", "kh", "t", "y", "kh", "k", "l", "m", "m", "n", "n", "s", "", "f", "p", "ts",
+    "ts", "k", "r", "sh", "t",
+];
+
+const ARABIC: [&str; 42] = [
+    "", "a", "a", "w", "i", "y", "a", "b", "h", "t", "th", "j", "h", "kh", "d", "dh", "r", "z", "s", "sh", "s", "d",
+    "t", "z", "", "gh", "", "", "", "", "", "", "f", "q", "k", "l", "m", "n", "h", "w", "a", "y",
+];
+
+const THAI: [&str; 46] = [
+    "k", "kh", "kh", "kh", "kh", "kh", "ng", "ch", "ch", "ch", "s", "ch", "y", "d", "t", "th", "th", "th", "n", "d",
+    "t", "th", "th", "th", "n", "b", "p", "ph", "f", "ph", "f", "ph", "m", "y", "r", "rue", "l", "lue", "w", "s", "s",
+    "s", "h", "l", "", "h",
+];
+
+const KANA: [&str; 86] = [
+    "a", "a", "i", "i", "u", "u", "e", "e", "o", "o", "ka", "ga", "ki", "gi", "ku", "gu", "ke", "ge", "ko", "go", "sa",
+    "za", "shi", "ji", "su", "zu", "se", "ze", "so", "zo", "ta", "da", "chi", "ji", "", "tsu", "zu", "te", "de", "to",
+    "do", "na", "ni", "nu", "ne", "no", "ha", "ba", "pa", "hi", "bi", "pi", "fu", "bu", "pu", "he", "be", "pe", "ho",
+    "bo", "po", "ma", "mi", "mu", "me", "mo", "ya", "ya", "yu", "yu", "yo", "yo", "ra", "ri", "ru", "re", "ro", "wa",
+    "wa", "i", "e", "o", "n", "vu", "ka", "ke",
+];
+
+const HANGUL_LEAD: [&str; 19] =
+    ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+const HANGUL_VOWEL: [&str; 21] = [
+    "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu",
+    "ui", "i",
+];
+const HANGUL_TAIL: [&str; 28] = [
+    "", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t",
+    "t", "k", "t", "p", "t",
+];
+
+/// A kana's index in the hiragana block, katakana taken as the hiragana they sound as.
+fn kana(c: char) -> Option<u32> {
+    match c as u32 {
+        n @ 0x3041..=0x3096 => Some(n - 0x3041),
+        n @ 0x30A1..=0x30F6 => Some(n - 0x30A1),
+        _ => None,
+    }
+}
+
+/// Spells `c`, a letter of a script other than Greek, in Latin into `out`; pushes it unchanged when it has none.
+fn other(
+    c: char,
+    lower: char,
+    next: Option<char>,
+    upper: bool,
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+    out: &mut String,
+    pending: &mut Pending,
+) {
+    let code = c as u32;
+    let spelled: &str = match code {
+        0xC0..=0x17F => match LATIN_BASE.as_bytes()[(code - 0xC0) as usize] {
+            b'.' => {
+                out.push(c);
+                return;
+            }
+            b'*' => match lower {
+                'æ' => "ae",
+                'þ' => "th",
+                'ß' => "ss",
+                'ĳ' => "ij",
+                _ => "oe",
+            },
+            b => {
+                out.push(b as char);
+                return;
+            }
+        },
+        0x218..=0x21B => ["S", "s", "T", "t"][(code - 0x218) as usize],
+        0x400..=0x45F => match lower {
+            'а'..='я' => CYRILLIC[(lower as u32 - 0x430) as usize],
+            'ё' => "e",
+            'є' => "ye",
+            'і' => "i",
+            'ї' => "yi",
+            'ђ' => "dj",
+            'ј' => "j",
+            'љ' => "lj",
+            'њ' => "nj",
+            'ћ' => "c",
+            'џ' => "dz",
+            'ў' => "u",
+            'ѓ' => "gj",
+            'ќ' => "kj",
+            'ѕ' => "dz",
+            _ => "",
+        },
+        0x490 | 0x491 => "g",
+        0x10D0..=0x10F0 => GEORGIAN[(code - 0x10D0) as usize],
+        0x1C90..=0x1CB0 => GEORGIAN[(code - 0x1C90) as usize],
+        0x531..=0x556 | 0x561..=0x587 => {
+            let low = lower as u32;
+            if low == 0x587 {
+                "ev"
+            } else if low == 0x578 && next == Some('ւ') {
+                chars.next();
+                "u"
+            } else {
+                ARMENIAN[(low - 0x561) as usize]
+            }
+        }
+        0x5B0..=0x5C7 | 0x64B..=0x65F | 0x670 => "",
+        0x5D0..=0x5EA => HEBREW[(code - 0x5D0) as usize],
+        0x621..=0x64A => ARABIC[(code - 0x621) as usize],
+        0x67E => "p",
+        0x686 => "ch",
+        0x698 => "zh",
+        0x6A9 => "k",
+        0x6AF => "g",
+        0x6CC => "y",
+        0xE01..=0xE2E => {
+            let consonant = THAI[(code - 0xE01) as usize];
+            put(out, consonant, false);
+            out.push_str(std::mem::take(&mut pending.thai_vowel));
+            return;
+        }
+        0xE40..=0xE44 => {
+            pending.thai_vowel = ["e", "ae", "o", "ai", "ai"][(code - 0xE40) as usize];
+            return;
+        }
+        0xE30..=0xE3A => ["a", "a", "a", "am", "i", "i", "ue", "ue", "u", "u", ""][(code - 0xE30) as usize],
+        0xE45..=0xE4E => "",
+        0xAC00..=0xD7A3 => {
+            let n = (code - 0xAC00) as usize;
+            put(out, HANGUL_LEAD[n / 588], false);
+            out.push_str(HANGUL_VOWEL[n % 588 / 28]);
+            out.push_str(HANGUL_TAIL[n % 28]);
+            return;
+        }
+        0x30FC => "",
+        _ => match kana(c) {
+            Some(0x22) => {
+                pending.double = true;
+                return;
+            }
+            Some(k) => {
+                let syllable = KANA[k as usize];
+                let small = next.and_then(kana).filter(|n| matches!(n, 0x42 | 0x44 | 0x46));
+                if pending.double {
+                    pending.double = false;
+                    out.push(if syllable.starts_with("ch") { 't' } else { syllable.chars().next().unwrap_or('k') });
+                }
+                if let Some(small) = small.filter(|_| syllable.len() >= 2 && syllable.ends_with('i')) {
+                    chars.next();
+                    let stem = &syllable[..syllable.len() - 1];
+                    out.push_str(stem);
+                    let vowel = KANA[small as usize];
+                    if matches!(stem, "sh" | "ch" | "j") {
+                        out.push_str(&vowel[1..]);
+                    } else {
+                        out.push_str(vowel);
+                    }
+                    return;
+                }
+                syllable
+            }
+            None => {
+                out.push(c);
+                return;
+            }
+        },
+    };
+    put(out, spelled, upper);
+}
+
+/// A name for comparing: in Latin letters, lower case, letters and digits alone ("ch" as Greeklish's "h"), and
+/// "ae", "oe" and "ue" as the "a", "o" and "u" they stand for ("Mueller" is "Müller").
 pub fn bare(s: &str) -> String {
-    latin(s).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>().replace("ch", "h")
+    latin(s)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .replace("ch", "h")
+        .replace("ae", "a")
+        .replace("oe", "o")
+        .replace("ue", "u")
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{bare, latin};
+
     #[test]
     fn greek_is_spelled_as_the_catalogues_do() {
-        assert_eq!(super::latin("Κατερίνα Λιόλιου - Λογαριασμός"), "Katerina Lioliou - Logariasmos");
-        assert_eq!(super::bare("Δεν Έχει Να Πάει Πουθενά"), super::bare("Den Ehei Na Paei Pouthena"));
+        assert_eq!(latin("Κατερίνα Λιόλιου - Λογαριασμός"), "Katerina Lioliou - Logariasmos");
+        assert_eq!(bare("Δεν Έχει Να Πάει Πουθενά"), bare("Den Ehei Na Paei Pouthena"));
+    }
+
+    #[test]
+    fn other_scripts_are_spelled_as_the_catalogues_do() {
+        assert_eq!(latin("Земфира"), "Zemfira");
+        assert_eq!(latin("Жуки - Щастя"), "Zhuki - Shchastya");
+        assert_eq!(latin("Хабиб Ягодка малинка"), "Khabib Yagodka malinka");
+        assert_eq!(latin("Бели Ђурђевак"), "Beli Djurdjevak");
+        assert_eq!(latin("მგზავრები"), "mgzavrebi");
+        assert_eq!(latin("შენ"), "shen");
+        assert_eq!(latin("あいみょん"), "aimyon");
+        assert_eq!(latin("きゃりーぱみゅぱみゅ"), "kyaripamyupamyu");
+        assert_eq!(latin("ずっと"), "zutto");
+        assert_eq!(latin("방탄소년단"), "bangtansonyeondan");
+        assert_eq!(latin("Արամ"), "Aram");
+        assert_eq!(latin("שלום"), "shlvm");
+        assert_eq!(latin("Straße Łódź Øre Ærø Œuvre Þór"), "Strasse Lodz Ore Aero Oeuvre Thor");
+    }
+
+    #[test]
+    fn a_name_matches_its_native_and_latin_spellings() {
+        assert_eq!(bare("Müller"), bare("Mueller"));
+        assert_eq!(bare("Müller"), bare("Muller"));
+        assert_eq!(bare("Земфира"), bare("Zemfira"));
+        assert_eq!(bare("あいみょん"), bare("Aimyon"));
+        assert_eq!(bare("방탄소년단"), bare("Bangtansonyeondan"));
+        assert_eq!(bare("ნინო"), bare("Nino"));
+        assert!(super::non_latin("Земфира") && super::non_latin("Νύχτα") && !super::non_latin("Beyoncé"));
+        assert!(!super::non_latin("周杰伦"));
     }
 }

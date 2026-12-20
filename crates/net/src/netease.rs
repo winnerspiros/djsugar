@@ -73,7 +73,7 @@ pub(crate) fn named(found: &str, title: &str) -> bool {
 
 /// A name's words in plain Latin letters as they sound, before any bracket.
 fn words(s: &str) -> Vec<String> {
-    let head = s.split(['(', '[']).next().unwrap_or(s).to_lowercase();
+    let head = crate::latin::other_scripts(s.split(['(', '[']).next().unwrap_or(s)).to_lowercase();
     // Greek pairs that make one sound.
     let head =
         [("ού", "ou"), ("ου", "ou"), ("αύ", "av"), ("αυ", "av"), ("εύ", "ef"), ("ευ", "ef"), ("μπ", "b"), ("ντ", "d")]

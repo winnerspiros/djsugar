@@ -64,17 +64,13 @@ fn core<'a>(title: &'a str, artist: &str) -> &'a str {
     if cut.is_empty() { core } else { cut }
 }
 
-fn greek(s: &str) -> bool {
-    s.chars().any(|c| ('\u{370}'..='\u{3ff}').contains(&c) || ('\u{1f00}'..='\u{1fff}').contains(&c))
-}
-
 /// The searches tried for a song, in order: main artist and title, the same in Latin letters where it is
-/// written in Greek, and the artist's uploads by the song's name alone.
+/// written in another script, and the artist's uploads by the song's name alone.
 pub(crate) fn ladder(artist: &str, title: &str) -> Vec<Rung> {
     let (main, core) = (main_artist(artist), core(title, artist));
     let named = format!("{main} {core}").trim().to_owned();
     let mut out = vec![Rung { words: format!("{named} official music video"), what: "main artist and title" }];
-    if greek(&named) {
+    if sugar_net::latin::non_latin(&named) {
         let latin = sugar_net::latin::latin(&named);
         out.push(Rung { words: format!("{latin} official video"), what: "the title in Latin letters" });
     }
@@ -504,6 +500,11 @@ mod tests {
             words,
             ["Άρτεμις Νύχτα Μου official music video", "Artemis Nyhta Mou official video", "Άρτεμις Νύχτα Μου"]
         );
+        let rungs = ladder("Земфира", "Хочешь?");
+        assert_eq!(rungs[1].words, "Zemfira Khochesh? official video", "Cyrillic is asked in Latin letters too");
+        let track = hit("t", "Хочешь?", "Земфира", 200);
+        let hits = [hit("v", "Zemfira - Khochesh? (Official Video)", "Zemfira", 201)];
+        assert_eq!(judge(&hits, &track, "").likely.len(), 1, "the Latin upload is the song's video");
         let latin = ladder("Kosmas X Mira feat. Lola", "Pames");
         assert_eq!(latin.len(), 2, "no other spelling of a Latin title");
         assert_eq!(latin[0].words, "Kosmas Pames official music video");
