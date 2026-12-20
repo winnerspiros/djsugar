@@ -810,15 +810,50 @@ impl YouTube {
         if status != 200 {
             return Err(Error::Status(status));
         }
-        let found = mix_segments(&[&v], None, length_s);
+        let mut found = mix_segments(&[&v], &[], length_s);
+        if found.is_none() {
+            found = self.commented(video, &v, length_s);
+        }
         let ms = started.elapsed().as_millis();
         match &found {
             Some((from, s)) => {
                 crate::note(&format!("mix {video}: {} segments from {} in {ms} ms", s.len(), from.word()))
             }
-            None => crate::note(&format!("mix {video}: no tracklist in its chapters or description ({ms} ms)")),
+            None => {
+                crate::note(&format!("mix {video}: no tracklist in its chapters, description or comments ({ms} ms)"))
+            }
         }
         Ok(found)
+    }
+
+    /// The tracklist from the pinned comment or one of the most liked, asked only when the video names none.
+    fn commented(&self, video: &str, next: &Value, length_s: u32) -> Option<(Tracklist, Vec<Segment>)> {
+        let Some(token) = comments_token(next) else {
+            crate::note(&format!("mix {video}: its page has no comments to ask"));
+            return None;
+        };
+        let started = Instant::now();
+        let body = json!({ "continuation": token });
+        match self.post("next", &SEARCH_CLIENTS[0], body, SEARCH_TIMEOUT) {
+            Ok((200, v, _)) => {
+                let texts = top_comments(&v);
+                crate::note(&format!(
+                    "mix {video}: {} top comments read in {} ms",
+                    texts.len(),
+                    started.elapsed().as_millis()
+                ));
+                let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+                mix_segments(&[], &texts, length_s)
+            }
+            Ok((status, ..)) => {
+                crate::note(&format!("mix {video}: the comments were refused with status {status}"));
+                None
+            }
+            Err(e) => {
+                crate::note(&format!("mix {video}: the comments could not be asked: {e}"));
+                None
+            }
+        }
     }
 
     /// The captions somebody wrote for a video, as timed lyrics: None where there are none, or only those a
@@ -2672,8 +2707,8 @@ impl Tracklist {
 }
 
 /// The tracklist of a mix from the player/next replies (chapters first, then the description) or, as the
-/// last cheap try, the top comment's text. `length_s` 0 means unknown.
-pub fn mix_segments(replies: &[&Value], comment: Option<&str>, length_s: u32) -> Option<(Tracklist, Vec<Segment>)> {
+/// last try, the first of `comments` (pinned, then most liked) that reads as one. `length_s` 0 means unknown.
+pub fn mix_segments(replies: &[&Value], comments: &[&str], length_s: u32) -> Option<(Tracklist, Vec<Segment>)> {
     let mut marks = Vec::new();
     for r in replies {
         chapter_marks(r, &mut marks);
@@ -2687,7 +2722,91 @@ pub fn mix_segments(replies: &[&Value], comment: Option<&str>, length_s: u32) ->
     if let Some(s) = described.and_then(|d| checked(timestamped(d), length_s)) {
         return Some((Tracklist::Description, s));
     }
-    comment.and_then(|c| checked(timestamped(c), length_s)).map(|s| (Tracklist::Comment, s))
+    comments.iter().find_map(|c| checked(timestamped(c), length_s)).map(|s| (Tracklist::Comment, s))
+}
+
+/// The comments section's continuation, sorted by top: the sort menu's first item, else the section's own.
+pub fn comments_token(next: &Value) -> Option<String> {
+    fn sorted(v: &Value) -> Option<&str> {
+        match v {
+            Value::Object(m) => match m.get("sortFilterSubMenuRenderer") {
+                Some(r) => r["subMenuItems"][0]["serviceEndpoint"]["continuationCommand"]["token"].as_str(),
+                None => m.values().find_map(sorted),
+            },
+            Value::Array(a) => a.iter().find_map(sorted),
+            _ => None,
+        }
+    }
+    fn section(v: &Value) -> Option<&str> {
+        match v {
+            Value::Object(m) => {
+                let r = &m.get("itemSectionRenderer");
+                if let Some(r) = r.filter(|r| r["sectionIdentifier"] == "comment-item-section") {
+                    return r["contents"].as_array()?.iter().find_map(|c| {
+                        c["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]["token"].as_str()
+                    });
+                }
+                m.values().find_map(section)
+            }
+            Value::Array(a) => a.iter().find_map(section),
+            _ => None,
+        }
+    }
+    sorted(next).or_else(|| section(next)).map(str::to_owned)
+}
+
+/// How many comments a tracklist is looked for in besides the pinned one.
+const LIKED: usize = 5;
+
+/// The pinned comment, then up to five most liked, from a comments reply in either shape: the older
+/// commentRenderer, or the newer commentViewModel whose text sits in frameworkUpdates' commentEntityPayload.
+pub fn top_comments(v: &Value) -> Vec<String> {
+    let mut found: Vec<(bool, u64, String)> = Vec::new();
+    let mut pinned_ids = Vec::new();
+    walk_comments(v, &mut found, &mut pinned_ids);
+    let mutations = v["frameworkUpdates"]["entityBatchUpdate"]["mutations"].as_array();
+    for m in mutations.into_iter().flatten() {
+        let p = &m["payload"]["commentEntityPayload"];
+        let Some(text) = p["properties"]["content"]["content"].as_str() else { continue };
+        let id = p["properties"]["commentId"].as_str().unwrap_or("");
+        let likes = p["toolbar"]["likeCountNotliked"].as_str().map_or(0, likes);
+        found.push((pinned_ids.iter().any(|p| p == id), likes, text.to_owned()));
+    }
+    // Pinned first, then by likes; a stable sort keeps the reply's own order among equals.
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    let pinned = usize::from(found.first().is_some_and(|f| f.0));
+    found.truncate(pinned + LIKED);
+    found.into_iter().map(|f| f.2).collect()
+}
+
+fn walk_comments(v: &Value, out: &mut Vec<(bool, u64, String)>, pinned: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(c) = m.get("commentRenderer") {
+                let likes = c["voteCount"]["simpleText"].as_str().map_or(0, likes);
+                out.push((c.get("pinnedCommentBadge").is_some(), likes, text(&c["contentText"])));
+            } else if let Some(c) = m.get("commentViewModel").filter(|c| c.get("commentId").is_some()) {
+                if c.get("pinnedText").is_some() {
+                    pinned.push(c["commentId"].as_str().unwrap_or("").to_owned());
+                }
+            } else {
+                m.values().for_each(|x| walk_comments(x, out, pinned));
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| walk_comments(x, out, pinned)),
+        _ => {}
+    }
+}
+
+/// "1.2K", "3M" or "57" likes as a number.
+fn likes(s: &str) -> u64 {
+    let s = s.trim().replace(',', "");
+    let (n, by) = match s.chars().last() {
+        Some('K' | 'k') => (&s[..s.len() - 1], 1e3),
+        Some('M' | 'm') => (&s[..s.len() - 1], 1e6),
+        _ => (s.as_str(), 1.0),
+    };
+    n.parse::<f64>().map_or(0, |n| (n * by) as u64)
 }
 
 /// The segment playing at `pos_s`: the last one that started at or before it.
@@ -2805,7 +2924,7 @@ mod mix_tests {
                 "timeDescription": {"simpleText": "4:05"}}},
             {"macroMarkersListItemRenderer": {"title": {"runs": [{"text": "Tres"}]},
                 "onTap": {"watchEndpoint": {"startTimeSeconds": 3725}}}}]}}]});
-        let (from, s) = mix_segments(&[&player, &next], None, 4000).unwrap();
+        let (from, s) = mix_segments(&[&player, &next], &[], 4000).unwrap();
         assert_eq!(from, Tracklist::Chapters);
         assert_eq!(names(&s), [(0, "One - Uno".into()), (245, "Two - Dos".into()), (3725, "Tres".into())]);
         assert_eq!(s[1].artist, "Two");
@@ -2817,7 +2936,7 @@ mod mix_tests {
             {"chapterRenderer": {"title": {"simpleText": "A"}, "timeRangeStartMillis": 0}},
             {"chapterRenderer": {"title": {"simpleText": "B"}, "timeRangeStartMillis": 61500}},
             {"chapterRenderer": {"title": {"simpleText": "C"}, "timeRangeStartMillis": 200000}}]});
-        let (_, s) = mix_segments(&[&v], None, 0).unwrap();
+        let (_, s) = mix_segments(&[&v], &[], 0).unwrap();
         assert_eq!(s.iter().map(|x| x.start_s).collect::<Vec<_>>(), [0, 61, 200]);
     }
 
@@ -2827,9 +2946,9 @@ mod mix_tests {
                  1. 0:00 Artist One - First Song\n[12:30] Artist Two \u{2013} Second (Remix)\n\
                  junk 99:99 line\n1:02:33 Only A Title\nLast Song 1:10:00\n\nThanks 4 listening";
         let player = json!({"videoDetails": {"shortDescription": d}});
-        let (from, s) = mix_segments(&[&player], None, 5000).unwrap();
+        let (from, s) = mix_segments(&[&player], &[], 5000).unwrap();
         let next = json!({"panels": [{"attributedDescriptionBodyText": {"content": d}}]});
-        assert_eq!(mix_segments(&[&next], None, 5000).map(|x| x.1), Some(s.clone()));
+        assert_eq!(mix_segments(&[&next], &[], 5000).map(|x| x.1), Some(s.clone()));
         assert_eq!(from, Tracklist::Description);
         assert_eq!(
             names(&s),
@@ -2845,19 +2964,19 @@ mod mix_tests {
     #[test]
     fn out_of_order_or_too_few_or_past_the_end_is_refused() {
         let back = json!({"videoDetails": {"shortDescription": "0:00 a\n5:00 b\n3:00 c\n9:00 d"}});
-        assert_eq!(mix_segments(&[&back], None, 0), None);
+        assert_eq!(mix_segments(&[&back], &[], 0), None);
         let two = json!({"videoDetails": {"shortDescription": "0:00 a\n5:00 b"}});
-        assert_eq!(mix_segments(&[&two], None, 0), None);
+        assert_eq!(mix_segments(&[&two], &[], 0), None);
         let long = json!({"videoDetails": {"shortDescription": "0:00 a\n5:00 b\n9:00 c"}});
-        assert_eq!(mix_segments(&[&long], None, 400), None);
-        assert!(mix_segments(&[&long], None, 600).is_some());
+        assert_eq!(mix_segments(&[&long], &[], 400), None);
+        assert!(mix_segments(&[&long], &[], 600).is_some());
     }
 
     #[test]
     fn comment_is_the_last_try() {
         let player = json!({"videoDetails": {"shortDescription": "no list here 3:00"}});
         let c = "tracklist pls\n00:00 X - One\n03:10 Y - Two\n(07:45) Z - Three";
-        let (from, s) = mix_segments(&[&player], Some(c), 600).unwrap();
+        let (from, s) = mix_segments(&[&player], &[c], 600).unwrap();
         assert_eq!(from, Tracklist::Comment);
         assert_eq!(s[2].start_s, 465);
         assert_eq!(s[2].artist, "Z");
@@ -2872,5 +2991,48 @@ mod mix_tests {
         assert_eq!(segment_at(&s, 9999.0), Some(2));
         let late: Vec<Segment> = [30, 100, 250].iter().map(|&t| split_name(t, "a")).collect();
         assert_eq!(segment_at(&late, 10.0), None);
+    }
+
+    #[test]
+    fn comments_are_read_in_both_shapes_pinned_first() {
+        let next = json!({"engagementPanels": [{"sortFilterSubMenuRenderer": {"subMenuItems": [
+            {"title": "Top", "serviceEndpoint": {"continuationCommand": {"token": "TOP"}}},
+            {"title": "Newest", "serviceEndpoint": {"continuationCommand": {"token": "NEW"}}}]}}],
+            "contents": {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [
+                {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "SEC"}}}}]}}});
+        assert_eq!(comments_token(&next).as_deref(), Some("TOP"));
+        let plain = json!({"x": {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [
+            {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "SEC"}}}}]}}});
+        assert_eq!(comments_token(&plain).as_deref(), Some("SEC"));
+        let list = "0:00 A - One\n4:00 B - Two\n8:00 C - Three";
+        let view = |id: &str, pin: bool| {
+            let mut m = json!({"commentId": id, "commentKey": "k"});
+            if pin {
+                m["pinnedText"] = json!("Pinned by mixer");
+            }
+            json!({"commentThreadRenderer": {"commentViewModel": {"commentViewModel": m}}})
+        };
+        let entity = |id: &str, text: &str, likes: &str| {
+            json!({"payload": {"commentEntityPayload": {"properties": {"commentId": id, "content": {"content": text}},
+                "toolbar": {"likeCountNotliked": likes}}}})
+        };
+        let reply = json!({
+            "onResponseReceivedEndpoints": [{"reloadContinuationItemsCommand": {"continuationItems": [
+                view("a", false), view("b", false), view("p", true)]}}],
+            "frameworkUpdates": {"entityBatchUpdate": {"mutations": [
+                entity("a", "great mix 1:00", "12"), entity("b", list, "1.2K"), entity("p", "thanks all", "3")]}}});
+        let texts = top_comments(&reply);
+        assert_eq!(texts[0], "thanks all");
+        assert_eq!(texts[1], list);
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let (from, s) = mix_segments(&[], &refs, 600).unwrap();
+        assert_eq!((from, s.len(), s[2].artist.as_str()), (Tracklist::Comment, 3, "C"));
+        let old = json!({"items": [
+            {"commentThreadRenderer": {"comment": {"commentRenderer": {"contentText": {"runs": [{"text": "nice"}]},
+                "voteCount": {"simpleText": "40"}}}}},
+            {"commentThreadRenderer": {"comment": {"commentRenderer": {"contentText": {"runs": [{"text": list}]},
+                "voteCount": {"simpleText": "2K"}, "pinnedCommentBadge": {}}}}}]});
+        assert_eq!(top_comments(&old), vec![list.to_string(), "nice".to_string()]);
+        assert_eq!(likes("1,234"), 1234);
     }
 }

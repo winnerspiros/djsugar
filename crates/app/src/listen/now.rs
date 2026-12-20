@@ -108,16 +108,12 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             let kind = format!("{ext} \u{b7} {:.1} kHz", f64::from(l.rate) / 1000.0);
             let heard = s.heard(d);
             // In a mix the song playing is named, not the video, and its own lyrics are shown.
-            let part = match &l.entry.source {
-                Source::File(f) => crate::mix::now(f, gone),
-                Source::Sample(_) => None,
-            };
-            let own = part.as_ref().and_then(|p| p.1.clone());
-            let lines: &[djsugar_engine::lyrics::Line] = own.as_deref().unwrap_or(&l.lyrics.lines);
+            let mix = &s.decks[d].mix;
+            let lines: &[djsugar_engine::lyrics::Line] = mix.lyrics.as_deref().unwrap_or(&l.lyrics.lines);
             let n = lines.iter().rposition(|ln| ln.start.is_some_and(|t| t <= heard));
             let line = n.map(|n| (lines[n].text.clone(), reached(lines, n, heard))).unwrap_or_default();
-            let (title, artist) = match part {
-                Some((p, _)) => (p.title, if p.artist.is_empty() { l.entry.title.to_string() } else { p.artist }),
+            let (title, artist) = match mix.segment() {
+                Some(p) => (p.title.clone(), if p.artist.is_empty() { &*l.entry.title } else { &p.artist }.to_string()),
                 None => (l.entry.title.to_string(), l.entry.artist.to_string()),
             };
             (title, artist, gone, total, kind, line)
