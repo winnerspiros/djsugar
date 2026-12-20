@@ -229,6 +229,7 @@ fn above_the_pages(tops: impl Iterator<Item = f32> + Clone, h: f32) -> f32 {
 }
 
 pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    crate::clock::frame();
     s.hits.clear();
     s.pull_gap();
     s.lyrics_area = Rect::default();
@@ -2287,7 +2288,7 @@ fn notices(p: &mut Painter, s: &mut State, w: f32, h: f32, clear: f32, got: Opti
     if crate::listen::shown(s) {
         s.toast = None;
     }
-    let live = s.toast.as_ref().is_some_and(|t| t.1.elapsed() < crate::state::TOAST);
+    let live = s.toast.as_ref().is_some_and(|t| crate::clock::elapsed(t.1) < crate::state::TOAST);
     let clear = clear.clamp(GETTING_H + TOAST_H + NOTICE_GAP, h);
     let (g, t) = notice_tops(clear, got.is_some(), live);
     if let (Some(y), Some(got)) = (g, got) {
@@ -4293,7 +4294,7 @@ mod notice_tests {
             let mut s = State::new(None, |_| None, None, 48_000);
             s.view = if name.starts_with("player") { View::Lib } else { View::Dj };
             s.status = Some("Loading 1 track".into());
-            s.toast = Some(("The lyrics model is downloading".into(), std::time::Instant::now()));
+            s.toast = Some(("The lyrics model is downloading".into(), crate::clock::now()));
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
             let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
             let (lw, lh) = (w / scale, h / scale);

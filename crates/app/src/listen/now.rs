@@ -62,7 +62,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         && s.listen.haze.as_ref().is_none_or(|h| h.0 != a.key)
     {
         let was = s.listen.haze.replace((a.key, super::hazed(a))).map(|h| h.1);
-        s.listen.haze_was = (was, Some(std::time::Instant::now()));
+        s.listen.haze_was = (was, Some(crate::clock::now()));
     }
     if let Some((_, haze)) = s.listen.haze.as_ref().filter(|_| live.is_some()) {
         let k = arriving(s.listen.haze_was.1);
@@ -366,7 +366,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     }
     vis_pick(p, s, pal);
     if !compact {
-        let left = s.listen.sleep.map(|(at, _)| at.saturating_duration_since(std::time::Instant::now()).as_secs());
+        let left = s.listen.sleep.map(|(at, _)| at.saturating_duration_since(crate::clock::now()).as_secs());
         let note = match left {
             Some(secs) => format!("Stops in {} min", secs.div_ceil(60)),
             None => kind,
@@ -387,7 +387,7 @@ const ARRIVING: f32 = 0.35;
 
 /// How far a picture that came at `at` has faded in, eased; all the way with none coming.
 fn arriving(at: Option<std::time::Instant>) -> f32 {
-    let k = at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / ARRIVING).min(1.0));
+    let k = at.map_or(1.0, |t| (crate::clock::elapsed(t).as_secs_f32() / ARRIVING).min(1.0));
     k * k * (3.0 - 2.0 * k)
 }
 
@@ -410,7 +410,7 @@ fn cover_in_place(p: &mut Painter, s: &mut State, pic: Option<&crate::state::Art
             slot.0 = slot.1.take();
         }
         slot.1 = pic.cloned();
-        slot.2 = Some(std::time::Instant::now());
+        slot.2 = Some(crate::clock::now());
     }
     let k = arriving(slot.2);
     if k < 1.0 {

@@ -2043,6 +2043,10 @@ mod tests {
                 now::queue(&mut p, &mut s, r, None, Palette::default(), 1.0);
                 frames.push(parts(&p));
             }
+            let (first, last) = (&frames[up], &frames[frames.len() - 1]);
+            let fell =
+                first.iter().filter_map(|(key, a)| Some(last.get(key)?.first()? - a.first()?)).fold(0.0, f32::max);
+            assert!(fell >= 4.0, "at {scale} the sheet dragged by its grip came down only {fell} device pixels");
             let frames: Vec<_> = frames.into_iter().enumerate().filter(|(n, _)| *n != up).map(|(_, f)| f).collect();
             for (step, pair) in frames.windows(2).enumerate() {
                 let mut by = std::collections::BTreeSet::new();

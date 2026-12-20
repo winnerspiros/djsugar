@@ -605,7 +605,7 @@ impl Ui {
         let Some(h) = self.state.hits.iter().rev().find(|h| format!("{:?}", h.target) == name) else { return false };
         let (x, y) = (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5);
         self.state.pointer_down(0, x, y);
-        std::thread::sleep(std::time::Duration::from_millis(crate::state::LONG_PRESS_MS as u64 + 50));
+        crate::clock::pass(std::time::Duration::from_millis(crate::state::LONG_PRESS_MS as u64));
         self.state.tick();
         self.state.pointer_up(0, y);
         true
@@ -627,7 +627,7 @@ impl Ui {
     /// The streaming search text.
     /// The message on screen, if one is.
     pub fn toast(&self) -> Option<String> {
-        self.state.toast.as_ref().filter(|t| t.1.elapsed() < state::TOAST).map(|t| t.0.clone())
+        self.state.toast.as_ref().filter(|t| crate::clock::elapsed(t.1) < state::TOAST).map(|t| t.0.clone())
     }
 
     pub fn query(&self) -> &str {
