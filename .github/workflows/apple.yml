@@ -53,10 +53,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@beta
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-darwin
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
+      # The simulator and Intel Macs, checked from the same Mac: no installer is made for either.
+      - run: cargo clippy --target aarch64-apple-ios-sim -p djsugar --locked -- -D clippy::all
+      - run: cargo clippy --target x86_64-apple-darwin -p djsugar --locked -- -D clippy::all
       - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
       - name: App archive
         run: bash platform/package.sh ios dist

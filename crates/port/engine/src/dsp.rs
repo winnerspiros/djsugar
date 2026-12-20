@@ -1653,6 +1653,15 @@ pub fn flush_denormals() {
         csr |= 0x8040;
         std::arch::asm!("ldmxcsr [{}]", in(reg) &csr, options(nostack, readonly));
     }
+    // 32-bit ARM phones: the scalar unit's FPSCR has the same flag at the same bit.
+    #[cfg(target_arch = "arm")]
+    // SAFETY: only sets the FPSCR flush-to-zero flag (bit 24) of this thread.
+    unsafe {
+        let mut fpscr: u32;
+        std::arch::asm!("vmrs {}, fpscr", out(reg) fpscr, options(nomem, nostack));
+        fpscr |= 1 << 24;
+        std::arch::asm!("vmsr fpscr, {}", in(reg) fpscr, options(nomem, nostack));
+    }
     #[cfg(target_arch = "aarch64")]
     // SAFETY: only sets the FPCR flush-to-zero flag (bit 24) of this thread.
     unsafe {

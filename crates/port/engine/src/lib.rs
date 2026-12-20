@@ -55,6 +55,8 @@ pub mod lyrics;
 pub mod meter;
 pub mod midi_clock;
 mod output;
+#[cfg(unix)]
+pub use output::monotonic_ns;
 pub mod packed;
 pub mod pad_seq;
 pub mod paths;
