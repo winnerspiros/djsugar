@@ -1034,17 +1034,15 @@ fn page_colour(full: Rect, y: f32, pal: Palette) -> u32 {
     mix(mix(pal.deep, NIGHT, 0.3), NIGHT, ((y - full.y) / (full.h * 0.7).max(1.0)).clamp(0.0, 1.0))
 }
 
-/// The head of a page over its rows, to `edge`: the page's own colour, the rows fading out softly as they pass
-/// under it instead of being cut.
+/// The head of a page over its rows, to `edge`: frosted glass of the page's own colour, the rows blurring and
+/// fading out softly as they pass under it instead of being cut.
 pub(crate) fn head_over(p: &mut Painter, r: Rect, edge: f32, pal: Palette) {
-    // The fade ends where it always did, so rows at rest are not dimmed; it starts higher and runs longer, so
-    // bright things going under (a white pill) melt away instead of meeting a line.
-    const ABOVE: f32 = 34.0;
+    // Frost, not paint: the page's moving lights show through it blurred, so the head is no darker band over
+    // them. The fade ends where it always did, so rows at rest are not dimmed.
     const BELOW: f32 = 14.0;
-    let solid = edge - ABOVE;
-    backdrop(p, r, Rect::new(r.x, r.y, r.w, solid - r.y), pal);
-    let c = page_colour(r, solid, pal);
-    p.gradient(r.x, solid, r.w, ABOVE + BELOW, 0.0, c, fade(c, 0), 0.0, 0);
+    p.frost(r.x, r.y, r.w, edge - r.y, fade(page_colour(r, r.y, pal), 0x90));
+    let c = page_colour(r, edge, pal);
+    p.gradient(r.x, r.y, r.w, edge + BELOW - r.y, 0.0, fade(c, 0x80), fade(c, 0), 0.0, 0);
 }
 
 /// The page's own colours over `part` of it: what a page starts from, and what covers rows gone under a head.
@@ -2225,6 +2223,19 @@ mod tests {
     }
 
     #[test]
+    fn page_heads_are_frost_with_no_rim_to_show_as_a_seam() {
+        let mut s = player();
+        songs(&mut s, 50);
+        s.listen_tab = LISTEN_LIBRARY;
+        s.listen_list = true;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(2.6);
+        crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        let head = p.panes().iter().find(|g| g.rect[1] <= 0.0 && g.rect[2] >= 1080.0 - 1.0);
+        assert!(head.is_some_and(|g| g.curve == 0.0 && g.bend == 0.0), "a flat frosted head over the page");
+    }
+
+    #[test]
     fn a_tap_on_the_library_is_read_against_the_rows_as_drawn() {
         let mut s = player();
         s.listen_tab = LISTEN_LIBRARY;
@@ -2445,7 +2456,8 @@ mod tests {
             let on = |r: &[f32; 4]| {
                 words.iter().any(|q| q[0] >= r[0] && q[0] < r[0] + r[2] && q[1] >= r[1] && q[1] < r[1] + r[3])
             };
-            seen.extend(p.panes().iter().filter(|g| on(&g.rect)).map(|g| (at, g.rect)));
+            // The head's own frost lies under its words by design; flat, it is told from the rows' glass.
+            seen.extend(p.panes().iter().filter(|g| g.curve > 0.0 && on(&g.rect)).map(|g| (at, g.rect)));
         }
         assert!(seen.is_empty(), "glass of rows scrolled up lies on the top's words: {seen:?}");
     }
