@@ -330,6 +330,12 @@ pub fn alike(query: &str, hits: Vec<Hit>) -> Vec<Hit> {
     hits.into_iter().filter(meant).collect()
 }
 
+/// A name in any spelling, Greek or Greeklish, reduced to the same letters: its Greek spelled in Latin, the ways of
+/// writing one Greek sound made one, only letters and digits left. Two spellings of one name read the same.
+pub fn spelled(name: &str) -> String {
+    fold(&crate::latin::latin(name)).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
 /// A Latin name with the ways of writing one Greek sound made one, so two spellings of a word read the same.
 fn fold(name: &str) -> String {
     let name = name.to_lowercase().replace("ch", "x").replace("ks", "x");

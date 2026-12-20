@@ -338,27 +338,64 @@ fn from_label(
     }
 }
 
-/// The song among the label's site's finds that is the same as its upload `video` of `track`: named the same,
-/// by the same artist, running as long to the few seconds. Why none is, when none is.
+/// A song name as matched against the label's: what it says in brackets or after a "feat" left off, then spelled
+/// alike however its Greek is written ("Mia Zografia (o kosmos mas)" reads as "Μια Ζωγραφιά" does).
+fn label_key(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let cut = ["(", "[", " feat", " ft.", " ft ", " featuring", " με τ"]
+        .iter()
+        .filter_map(|m| lower.find(m))
+        .min()
+        .unwrap_or(lower.len());
+    sugar_net::panik::spelled(&lower[..cut])
+}
+
+/// Whether two keyed names are one: the same, or one holding the other when it is long enough not to be chance.
+fn one_name(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && (a == b || (a.len().min(b.len()) >= 4 && (a.contains(b) || b.contains(a))))
+}
+
+/// Whether the site's artist is the track's: any of either's names (split at "&", ",", "feat" and the like) is the
+/// other's, or the upload's own title names the site's artist.
+fn one_artist(site: &str, track: &str, upload: &str) -> bool {
+    let names = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(['&', ',', '/', '+', ';'])
+            .flat_map(|p| p.split(" feat").flat_map(|p| p.split(" ft.")).flat_map(|p| p.split(" x ")))
+            .flat_map(|p| p.split(" και "))
+            .map(sugar_net::panik::spelled)
+            .filter(|n| n.len() >= 3)
+            .collect()
+    };
+    let (ours, theirs) = (names(track), names(site));
+    let upload = sugar_net::panik::spelled(upload);
+    ours.iter().any(|o| theirs.iter().any(|t| one_name(o, t))) || theirs.iter().any(|t| upload.contains(t.as_str()))
+}
+
+/// The song among the label's site's finds that is the same as its upload `video` of `track`: named the same
+/// however its Greek is spelled and whatever it adds in brackets, by the same artist, running as long to the few
+/// seconds (the nearest when more do). Why none is, when none is.
 fn label_copy<'a>(video: &Hit, track: &Hit, found: &'a [Hit]) -> std::result::Result<&'a Hit, String> {
     if found.is_empty() {
         return Err("the label's site has no song by that name".into());
     }
-    let artist = bare(&track.artist);
+    let title = label_key(&track.title);
+    let upload = sugar_net::panik::spelled(&video.title);
     let same = |h: &&Hit| {
-        let name = bare(&h.title);
-        let by = bare(&h.artist);
-        let named = !name.is_empty() && (name == bare(&track.title) || named(video, &h.title));
-        named && !artist.is_empty() && (by.contains(&artist) || artist.contains(&by)) && !by.is_empty()
+        let name = label_key(&h.title);
+        let named = one_name(&name, &title) || (name.len() >= 4 && upload.contains(&name));
+        named && one_artist(&h.artist, &track.artist, &video.title)
     };
     let alike: Vec<&Hit> = found.iter().filter(same).collect();
     let Some(first) = alike.first() else {
         return Err(format!("none of the site's {} songs is the same title by the same artist", found.len()));
     };
+    let lengths = [video.seconds, track.seconds];
     alike
         .iter()
         .copied()
-        .find(|h| same_length(h, video.seconds))
+        .filter(|h| lengths.iter().any(|&s| same_length(h, s)))
+        .min_by_key(|h| lengths.iter().filter(|&&s| s > 0).map(|&s| h.seconds.abs_diff(s)).min().unwrap_or(u32::MAX))
         .ok_or_else(|| format!("the site's {} runs {} s, the upload {} s", first.title, first.seconds, video.seconds))
 }
 
@@ -391,6 +428,26 @@ mod tests {
         assert!(label_copy(&upload, &track, &longer).unwrap_err().contains("runs 240 s"), "another length: YouTube");
         assert!(label_copy(&upload, &track, &[hit("904", "Pao", "Someone Else", 201)]).is_err());
         assert!(label_copy(&upload, &track, &[]).is_err());
+    }
+
+    #[test]
+    fn the_labels_copy_is_found_however_its_greek_is_spelled() {
+        let hit = |id: &str, title: &str, artist: &str, seconds| Hit {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            seconds,
+            ..Default::default()
+        };
+        let track = hit("t", "Mia Zografia (o kosmos mas)", "Midenistis", 237);
+        let upload = hit("yt", "Μηδενιστής - Μια Ζωγραφιά (Ο Κόσμος Μας) feat. Demy", "PanikRecordsTube", 236);
+        let site = [hit("1", "Μια Ζωγραφιά", "Μηδενιστής & Demy", 238), hit("2", "Άλλο", "Μηδενιστής", 237)];
+        assert_eq!(label_copy(&upload, &track, &site).map(|h| h.id.as_str()), Ok("1"));
+        let greeklish = [hit("3", "Mia Zwgrafia", "Midenistis feat. Demy", 237)];
+        assert_eq!(label_copy(&upload, &track, &greeklish).map(|h| h.id.as_str()), Ok("3"));
+        let nearest = [hit("4", "Mia Zografia", "Midenistis", 239), hit("5", "Mia Zografia", "Midenistis", 236)];
+        assert_eq!(label_copy(&upload, &track, &nearest).map(|h| h.id.as_str()), Ok("5"));
+        assert!(label_copy(&upload, &track, &[hit("6", "Μια Ζωγραφιά", "Άλλος Τραγουδιστής", 237)]).is_err());
     }
 
     #[test]
