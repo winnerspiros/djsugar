@@ -1831,9 +1831,12 @@ pub struct Auto {
     held: bool,
     /// The next mix is a short one, as a song picked or skipped by hand.
     quick: bool,
-    /// The player's line of songs: its mixes stay the player's, whichever page is turned to, until a hand is
-    /// put on the decks.
+    /// The player's line of songs: its mixes stay the player's (a short crossfade, each song at its own
+    /// tempo), whichever page is turned to.
     plain: bool,
+    /// A hand was put on the decks between the player's mixes: the tempo and sync the DJ set are left as they
+    /// are, the mixes stay the player's. Taken back when the player page is turned to again.
+    dj_tempo: bool,
 }
 
 impl std::fmt::Debug for State {
@@ -3257,9 +3260,10 @@ impl State {
         // Between mixes the page shown says whose the line is; a mix under way stays whose it began as.
         if a.fade.is_none() && self.view == View::Lib {
             a.plain = self.player_mix();
+            a.dj_tempo = false;
             self.auto = Some(a);
         }
-        if a.plain {
+        if a.plain && !a.dj_tempo {
             (0..2).for_each(|d| self.own_tempo(d));
         }
         for d in 0..2 {
@@ -3366,7 +3370,7 @@ impl State {
         let start = self.telemetry.decks[other].position;
         a.fade = Some((live, start, other_mix));
         a.plain = self.player_mix();
-        if a.plain {
+        if a.plain && !a.dj_tempo {
             self.own_tempo(other);
         }
         self.auto = Some(a);
@@ -8899,7 +8903,17 @@ pub const LISTEN_LISTS: u8 = 3;
 
 impl Auto {
     fn new(listed: bool) -> Self {
-        Self { next: 0, fade: None, listed, now: false, bass: 0, held: false, quick: false, plain: false }
+        Self {
+            next: 0,
+            fade: None,
+            listed,
+            now: false,
+            bass: 0,
+            held: false,
+            quick: false,
+            plain: false,
+            dj_tempo: false,
+        }
     }
 }
 
@@ -8965,11 +8979,16 @@ impl State {
         if !deck || self.view == View::Lib || !self.auto.is_some_and(|a| a.plain) {
             return;
         }
-        // Between mixes the line goes on, mixed as Automix does: the player would take back each frame the
-        // tempo or sync the DJ just set.
+        // Between mixes the line goes on with the player's own short crossfades; only the tempo and sync the DJ
+        // sets are left alone, which the player would otherwise take back each frame. Turning the line over to
+        // Automix here made the next mix Automix's long one, the incoming song bent to the other's tempo.
         if let Some(a) = self.auto.as_mut().filter(|a| a.fade.is_none()) {
-            a.plain = false;
-            crate::log::note("a hand on the decks: the player leaves tempo and sync to the DJ, Automix mixes on");
+            if !a.dj_tempo {
+                a.dj_tempo = true;
+                crate::log::note(
+                    "a hand on the decks: the player leaves tempo and sync to the DJ, its mixes stay its own",
+                );
+            }
             return;
         }
         if let Some((from, ..)) = self.auto.take().and_then(|a| a.fade) {
@@ -11525,6 +11544,10 @@ mod tests {
         assert!(s.telemetry.decks[1].sync_lock, "the sync the DJ pressed holds");
         assert_eq!((s.decks[1].rate, s.glide[1]), (0.2, None), "the tempo the DJ set holds");
         assert!(s.auto.is_some(), "the line goes on");
+        assert!(s.player_mix(), "the next mix is still the player's short crossfade, not Automix's");
+        let (_, mix) = s.mix_plan(1).unwrap();
+        let rate = f64::from(s.decks[1].loaded.as_ref().unwrap().rate);
+        assert!(mix <= PLAYER_FADE * rate + 1.0, "the player's mix length holds: {mix}");
     }
 
     #[test]

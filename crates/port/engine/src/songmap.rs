@@ -520,8 +520,14 @@ fn tempo(onset: &[f32], fs: f64) -> Option<(f64, f64)> {
     let best = (lo..=hi).max_by(|&a, &b| ac(a).total_cmp(&ac(b)))?;
     // Refine between frames: the peak's neighbours give its fraction.
     let (a, b, c) = (ac(best - 1), ac(best), ac(best + 1));
-    let frac = 0.5 * f64::from(a - c) / f64::from((a - 2.0 * b + c).min(-1e-9));
+    // Only a peak that bends down has a fraction; a flat or upturned one divided by almost nothing sent the
+    // tempo negative or infinite, and the folding below then never ended (the map's thread spun for good).
+    let bend = f64::from(a - 2.0 * b + c);
+    let frac = if bend < 0.0 { (0.5 * f64::from(a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
     let mut bpm = 60.0 * fs / (best as f64 + frac);
+    if !bpm.is_finite() || bpm <= 0.0 {
+        return None;
+    }
     while bpm < 85.0 {
         bpm *= 2.0;
     }
@@ -1291,6 +1297,29 @@ pub mod tests {
             part(8, true, true, 2, Some(69)),
             part(8, true, false, 0, None),
         ]
+    }
+
+    #[test]
+    fn the_tempo_finder_ends_on_onsets_whose_peak_does_not_bend_down() {
+        // A rising ramp repeats best at the shortest lag, its neighbours bending up: the old fraction there was
+        // huge, the tempo negative, and the folding into 85-175 bpm never ended.
+        let fs = f64::from(RATE) / HOP as f64;
+        let shapes: Vec<Vec<f32>> = vec![
+            (0..4000).map(|i| i as f32).collect(),
+            (0..4000).map(|i| (4000 - i) as f32).collect(),
+            (0..4000).map(|i| ((i * i) % 7919) as f32).collect(),
+            vec![0.0; 4000],
+        ];
+        for (n, x) in shapes.into_iter().enumerate() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(super::tempo(&x, fs));
+            });
+            let got = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("shape {n} spun"));
+            if let Some((bpm, _)) = got {
+                assert!((85.0..=175.0).contains(&bpm), "shape {n}: {bpm}");
+            }
+        }
     }
 
     #[test]
