@@ -186,8 +186,13 @@ fn top_hz() -> f32 {
     });
     let top = read.as_deref().unwrap_or(&[]).iter().copied().filter(|r| r.is_finite() && *r > 0.0).reduce(f32::max);
     match (top, read) {
-        (Some(hz), Ok(rates)) => {
-            crate::log::note(&format!("the display's modes offer {rates:?} Hz: the app's surface wants {hz} Hz"));
+        (Some(hz), Ok(mut rates)) => {
+            // Each rate is offered once per screen size: said once, as whole hertz.
+            rates.sort_by(|a, b| b.total_cmp(a));
+            rates.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+            let rates: Vec<String> = rates.iter().map(|r| format!("{r:.0}")).collect();
+            let rates = rates.join(", ");
+            crate::log::note(&format!("the display's modes offer {rates} Hz: the app's surface wants {hz:.0} Hz"));
             hz
         }
         (None, Ok(_)) => {
