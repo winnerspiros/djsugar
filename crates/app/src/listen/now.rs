@@ -1377,7 +1377,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     };
     if ground {
         for &(layer, a) in &layers {
-            p.video_ground(layer, [win.x, win.y, win.w, win.h], fade(rgb(0x6a6a6a), (a * k * 255.0) as u32));
+            p.video_ground(layer, [win.x, win.y, win.w, win.h], 0.0, fade(rgb(0x6a6a6a), (a * k * 255.0) as u32));
         }
     }
     // The words over it cross-fade the picture to a softened one of itself, still moving under them.
@@ -1599,12 +1599,28 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
 }
 
 /// The song's music video over `r`, cut to fill it, the last song's fading out beneath; false while there is none
-/// sure to show, and the visualizer stands in.
+/// sure to show, and the visualizer stands in. A standing picture (a canvas) in a wider box is shown whole on a
+/// blurred ground of itself, as cutting it to fill would leave only a band of its middle.
 fn film(p: &mut Painter, s: &State, r: Rect, radius: f32) -> bool {
     let Some(v) = s.videos.as_ref() else { return false };
+    let layers = v.layers(p);
+    film_layers(p, &layers, r, radius)
+}
+
+fn film_layers(p: &mut Painter, layers: &[(usize, f32)], r: Rect, radius: f32) -> bool {
     let mut drawn = false;
-    for (layer, k) in v.layers(p) {
-        drawn |= p.video(layer, r.x, r.y, r.w, r.h, radius, fade(WHITE, (k * 255.0) as u32));
+    for &(layer, k) in layers {
+        let (fit, ground) = match p.video_size(layer) {
+            Some((w, h)) if h > w && r.w > r.h * 0.8 => fitted((w as f32, h as f32), r),
+            _ => (r, false),
+        };
+        if ground {
+            p.video_ground(layer, [r.x, r.y, r.w, r.h], radius, fade(rgb(0x6a6a6a), (k * 255.0) as u32));
+            let feather = -(fit.w.min(fit.h) * 0.06).min(24.0);
+            drawn |= p.video(layer, fit.x, fit.y, fit.w, fit.h, feather, fade(WHITE, (k * 255.0) as u32));
+        } else {
+            drawn |= p.video(layer, r.x, r.y, r.w, r.h, radius, fade(WHITE, (k * 255.0) as u32));
+        }
     }
     drawn
 }
@@ -1612,6 +1628,60 @@ fn film(p: &mut Painter, s: &State, r: Rect, radius: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Painter, Rect, State, fitted, rgb};
+
+    /// Pictures of a standing canvas (720x1280, colour bands down it) in the small picture and over the whole
+    /// screen, upright and lying, and in a desktop window: written to /tmp/canvas-pics.
+    #[test]
+    #[ignore = "writes pictures to look at"]
+    fn pictures_of_a_canvas() {
+        let (fw, fh) = (720u32, 1280u32);
+        let luma = (0..fw * fh).map(|i| (40 + (i / fw) * 180 / fh + (i % fw) * 30 / fw) as u8).collect();
+        let chroma =
+            (0..fw * fh / 2).map(|i| if i % 2 == 0 { (60 + (i / fw) * 120 / fh) as u8 } else { 170 }).collect();
+        let frame = || sugar_ui::VideoFrame {
+            width: fw,
+            height: fh,
+            luma: Vec::clone(&luma),
+            luma_stride: fw,
+            chroma: Vec::clone(&chroma),
+            chroma_stride: fw,
+            fresh: true,
+            ..Default::default()
+        };
+        std::fs::create_dir_all("/tmp/canvas-pics").unwrap();
+        for (name, w, h, scale) in
+            [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.6), ("desktop", 1600.0, 1000.0, 1.0)]
+        {
+            let (pw, ph) = (w / scale, h / scale);
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
+            p.videos = [Some(frame()), None];
+            p.begin(scale);
+            p.rect(0.0, 0.0, pw, ph, 0.0, rgb(0x202024));
+            // The small picture: a wide box on the page, as the player shows it.
+            let small = Rect::new(16.0, 40.0, (pw * 0.5 - 24.0).min(420.0), (pw * 0.5 - 24.0).min(420.0) * 0.5625);
+            assert!(super::film_layers(&mut p, &[(0, 1.0)], small, 18.0));
+            // Over the whole screen, below the small one: as `screen` lays it.
+            let win = Rect::new(0.0, small.y + small.h + 20.0, pw, ph - small.y - small.h - 20.0);
+            let (fit, ground) = fitted((fw as f32, fh as f32), win);
+            assert_eq!(ground, name != "upright", "a standing picture in a wide window stands on its ground");
+            if ground {
+                p.video_ground(0, [win.x, win.y, win.w, win.h], 0.0, rgb(0x6a6a6a));
+            }
+            p.video(0, fit.x, fit.y, fit.w, fit.h, -24.0, rgb(0xffffff));
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            r.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+                std::fs::write(format!("/tmp/canvas-pics/{name}.ppm"), out).unwrap();
+            });
+        }
+    }
 
     fn on(frame: (f32, f32), w: f32, h: f32) -> (Rect, bool) {
         fitted(frame, Rect::new(0.0, 0.0, w, h))

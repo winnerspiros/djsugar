@@ -1364,53 +1364,63 @@ impl Hub {
             let track =
                 Hit { title: ask.title.clone(), artist: ask.artist.clone(), seconds: ask.secs, ..Hit::default() };
             let key = hunt::key(&track, own);
-            let id = match known(own).or_else(|| hunt::kept(&key)) {
-                Some(video) => {
-                    let shown = video.as_deref().unwrap_or("none, its pictures");
-                    crate::log::note(&format!("video {own}: shown as decided earlier: {shown}"));
-                    video?
-                }
-                None if own.is_empty() => {
-                    let found = hunt::hunt(&tube, &track, own);
-                    if found.sure {
-                        hunt::keep(&key, found.id.as_deref());
+            // No real music video for the song: Spotify's canvas of it is looked for, else its pictures show.
+            let decided = (|| {
+                let id = match known(own).or_else(|| hunt::kept(&key)) {
+                    Some(video) => {
+                        let shown = video.as_deref().unwrap_or("none, its pictures");
+                        crate::log::note(&format!("video {own}: shown as decided earlier: {shown}"));
+                        video?
                     }
-                    found.id?
-                }
-                None => {
-                    // The hunt starts beside the check of the song's own: a still then waits for no search.
-                    let hunting = std::thread::spawn({
-                        let (tube, track, own) = (tube.clone(), track.clone(), own.to_owned());
-                        move || hunt::hunt(&tube, &track, &own)
-                    });
-                    match tube.moves(own).0 {
-                        Ok(false) => {
-                            crate::log::note(&format!(
-                                "video {own}: the song's own has only a still to show; the hunt beside it decides"
-                            ));
-                            let found = hunting.join().ok()?;
-                            if found.sure {
-                                keep(own, found.id.as_deref());
-                                hunt::keep(&key, found.id.as_deref());
+                    None if own.is_empty() => {
+                        let found = hunt::hunt(&tube, &track, own);
+                        if found.sure {
+                            hunt::keep(&key, found.id.as_deref());
+                        }
+                        found.id?
+                    }
+                    None => {
+                        // The hunt starts beside the check of the song's own: a still then waits for no search.
+                        let hunting = std::thread::spawn({
+                            let (tube, track, own) = (tube.clone(), track.clone(), own.to_owned());
+                            move || hunt::hunt(&tube, &track, &own)
+                        });
+                        match tube.moves(own).0 {
+                            Ok(false) => {
+                                crate::log::note(&format!(
+                                    "video {own}: the song's own has only a still to show; the hunt beside it decides"
+                                ));
+                                let found = hunting.join().ok()?;
+                                if found.sure {
+                                    keep(own, found.id.as_deref());
+                                    hunt::keep(&key, found.id.as_deref());
+                                }
+                                found.id?
                             }
-                            found.id?
-                        }
-                        Ok(true) => {
-                            crate::log::note(&format!(
-                                "video {own}: the song's own moves and is shown; the hunt beside it goes unused"
-                            ));
-                            keep(own, Some(own));
-                            hunt::keep(&key, Some(own));
-                            own.to_owned()
-                        }
-                        Err(e) => {
-                            crate::log::note(&format!(
-                                "video {own}: whether it moves is not known: {e}; shown as it is"
-                            ));
-                            own.to_owned()
+                            Ok(true) => {
+                                crate::log::note(&format!(
+                                    "video {own}: the song's own moves and is shown; the hunt beside it goes unused"
+                                ));
+                                keep(own, Some(own));
+                                hunt::keep(&key, Some(own));
+                                own.to_owned()
+                            }
+                            Err(e) => {
+                                crate::log::note(&format!(
+                                    "video {own}: whether it moves is not known: {e}; shown as it is"
+                                ));
+                                own.to_owned()
+                            }
                         }
                     }
-                }
+                };
+                Some(id)
+            })();
+            use crate::video::canvas::{self, Shown};
+            let id = match canvas::choose(decided, ask.off.load(std::sync::atomic::Ordering::Relaxed)) {
+                Shown::Video(id) => id,
+                Shown::Canvas => return canvas::fetch(ask),
+                Shown::Still => return None,
             };
             let other = id != own;
             // Skipped past while it was looked for: nothing is asked of YouTube's player for it.
@@ -1527,6 +1537,7 @@ impl Hub {
                 other,
                 onsets: onsets.flatten(),
                 stream: Some(stream),
+                canvas: false,
             })
         })
     }

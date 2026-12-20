@@ -1,0 +1,195 @@
+//! Spotify's Canvas, the few seconds of looping video it shows with a song, as the music video of a song that
+//! has no real one: looked up by name and length on the account signed in, kept on disk once fetched, and shown
+//! looped as it is, never matched to the song's beats.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use sugar_net::Hit;
+
+use super::{Ask, Got};
+
+/// Canvases kept on disk, the newest first, before the oldest are deleted: each is a few hundred kB.
+const KEEP: usize = 60;
+
+/// What a song is shown with: a real music video always comes first, a canvas only where there is none.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    Video(String),
+    Canvas,
+    Still,
+}
+
+/// What to show for a song whose hunt `decided` on a video or none: none asks for its canvas, unless the song
+/// was left meanwhile.
+pub fn choose(decided: Option<String>, off: bool) -> Shown {
+    match decided {
+        Some(id) => Shown::Video(id),
+        None if off => Shown::Still,
+        None => Shown::Canvas,
+    }
+}
+
+/// The Spotify track that is the song among those `found`: a track, not a list, that runs as long and carries
+/// its name, as the song's sound is matched.
+pub fn track<'a>(found: &'a [Hit], song: &Hit) -> Option<&'a Hit> {
+    let tracks: Vec<Hit> = found.iter().filter(|h| !h.id.starts_with(crate::spotify::LIST)).cloned().collect();
+    let id = crate::spotify::closest(&tracks, song)?.id.clone();
+    found.iter().find(|h| h.id == id)
+}
+
+/// Where canvases are kept between launches, by their track's id.
+fn dir() -> Option<PathBuf> {
+    crate::store::dir().map(|d| d.join("canvas"))
+}
+
+fn file(dir: &Path, track: &str) -> PathBuf {
+    let id: String = track.chars().filter(char::is_ascii_alphanumeric).collect();
+    dir.join(format!("{id}.mp4"))
+}
+
+/// Deletes the canvases beyond the newest [`KEEP`].
+fn trim(dir: &Path) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut all: Vec<_> = read
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter(|(_, p)| p.extension().is_some_and(|x| x == "mp4"))
+        .collect();
+    all.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, p) in all.into_iter().skip(KEEP) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// The canvases looked for this launch, by song: none where it has none, so it is not asked twice.
+fn looked() -> &'static Mutex<HashMap<String, Option<PathBuf>>> {
+    static LOOKED: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
+    LOOKED.get_or_init(Mutex::default)
+}
+
+/// The song's canvas as a video to show looped, when Spotify has one for it; each step says what it found.
+pub fn fetch(ask: &Ask) -> Option<Got> {
+    let name = format!("{} - {}", ask.artist, ask.title);
+    let at = std::time::Instant::now();
+    let said = |what: &str| crate::log::note(&format!("canvas for {name}: {what}"));
+    let memo = || looked().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = match memo().get(&name).cloned() {
+        Some(had) => {
+            said(if had.is_some() { "found earlier this launch" } else { "none, as found earlier this launch" });
+            had?
+        }
+        None => {
+            let file = look(ask, &said)?;
+            memo().insert(name.clone(), file.clone());
+            file?
+        }
+    };
+    let secs = super::length(&file).filter(|s| *s > 0.5);
+    let Some(secs) = secs else {
+        said(&format!("refused, {} is no video that plays", file.display()));
+        let _ = std::fs::remove_file(&file);
+        memo().remove(&name);
+        return None;
+    };
+    said(&format!("shown looped every {secs:.1} s, muted, after {} ms", at.elapsed().as_millis()));
+    let id = file.file_stem().map(|s| format!("canvas {}", s.to_string_lossy())).unwrap_or_default();
+    Some(Got { file, id, secs: Some(secs), canvas: true, ..Got::default() })
+}
+
+/// Looks the song up and fetches its canvas: Some(None) when it surely has none, None when that is not known
+/// (no account, the network), so it is asked again with the next song's turn.
+fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
+    let Some(account) = crate::spotify::account() else {
+        said("refused, no Spotify account is signed in");
+        return None;
+    };
+    let Some(dir) = dir() else {
+        said("refused, no folder to keep it in");
+        return None;
+    };
+    let at = std::time::Instant::now();
+    let words = format!("{} {}", ask.artist, ask.title);
+    let found = match crate::spotify::list(account, &crate::spotify::search(&words), None) {
+        Ok(p) => p.hits,
+        Err(e) => {
+            said(&format!("refused, Spotify's search failed: {e}"));
+            return None;
+        }
+    };
+    let song = Hit { artist: ask.artist.clone(), title: ask.title.clone(), seconds: ask.secs, ..Hit::default() };
+    let Some(hit) = track(&found, &song) else {
+        said(&format!("none, no track of {} found runs {} s under that name", found.len(), ask.secs));
+        return Some(None);
+    };
+    let to = file(&dir, &hit.id);
+    if to.exists() {
+        said(&format!("found as track {}, kept from an earlier launch", hit.id));
+        return Some(Some(to));
+    }
+    let url = match djsugar_spotify::canvas(account, &hit.id) {
+        Ok(Some(url)) => url,
+        Ok(None) => {
+            said(&format!("none, track {} has no canvas ({} ms)", hit.id, at.elapsed().as_millis()));
+            return Some(None);
+        }
+        Err(e) => {
+            said(&format!("refused, Spotify did not say for track {}: {e}", hit.id));
+            return None;
+        }
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let part = to.with_extension("part");
+    let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
+    let got = sugar_net::http::download(&url, &[], &part, None, 1, &going)
+        .map_err(|e| e.to_string())
+        .and_then(|n| std::fs::rename(&part, &to).map(|()| n).map_err(|e| e.to_string()));
+    match got {
+        Ok(n) => {
+            said(&format!("found for track {}, {} kB fetched in {} ms", hit.id, n / 1000, at.elapsed().as_millis()));
+            trim(&dir);
+            Some(Some(to))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            said(&format!("refused, its video was not fetched: {e}"));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(id: &str, artist: &str, title: &str, seconds: u32) -> Hit {
+        Hit { id: id.into(), artist: artist.into(), title: title.into(), seconds, ..Hit::default() }
+    }
+
+    #[test]
+    fn a_real_video_comes_before_a_canvas_and_a_canvas_before_a_still() {
+        assert_eq!(choose(Some("mv".into()), false), Shown::Video("mv".into()));
+        assert_eq!(choose(Some("mv".into()), true), Shown::Video("mv".into()));
+        assert_eq!(choose(None, false), Shown::Canvas);
+        assert_eq!(choose(None, true), Shown::Still, "a song left meanwhile asks for nothing more");
+    }
+
+    #[test]
+    fn the_track_runs_as_long_and_carries_the_name() {
+        let found = [
+            hit("playlist:p1", "Lia", "Sun", 0),
+            hit("t1", "Lia", "Sun (Live)", 201),
+            hit("t2", "Lia", "Sun", 330),
+            hit("t3", "Lia", "Sun", 202),
+        ];
+        let song = hit("", "Lia", "Sun", 200);
+        assert_eq!(track(&found, &song).map(|h| h.id.as_str()), Some("t3"));
+        assert_eq!(track(&found[..3], &song), None, "no take of the same length");
+    }
+
+    #[test]
+    fn a_kept_canvas_is_named_by_its_track_alone() {
+        assert_eq!(file(Path::new("/c"), "4uLU6h/../x"), PathBuf::from("/c/4uLU6hx.mp4"));
+    }
+}

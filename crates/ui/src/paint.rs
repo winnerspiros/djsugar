@@ -471,9 +471,9 @@ impl Painter {
     }
 
     /// Draws the frame of video `layer` blown up to fill the rectangle as a soft ground, its texels spread wide
-    /// and darkened toward the edges, for a sharp picture of the same frame to lie on.
-    pub fn video_ground(&mut self, layer: usize, [x, y, w, h]: [f32; 4], tint: u32) -> bool {
-        self.video_as(layer, [x, y, w, h], 0.0, tint, (true, false))
+    /// and darkened toward the edges, for a sharp picture of the same frame to lie on; its corners `radius` round.
+    pub fn video_ground(&mut self, layer: usize, [x, y, w, h]: [f32; 4], radius: f32, tint: u32) -> bool {
+        self.video_as(layer, [x, y, w, h], radius.max(0.0), tint, (true, false))
     }
 
     /// Draws the frame of video `layer` cut to fill the rectangle as [`Self::video`] does, but softened to a haze
@@ -804,7 +804,7 @@ mod tests {
         p.videos[1] = Some(VideoFrame { width: 1280, height: 534, ..Default::default() });
         assert_eq!(p.video_size(1), Some((1280, 534)));
         assert!(p.video(1, 10.0, 20.0, 300.0, 300.0, 12.0, 0xffff_ffff));
-        assert!(p.video_ground(1, [0.0, 0.0, 1080.0, 2316.0], 0xff40_4040));
+        assert!(p.video_ground(1, [0.0, 0.0, 1080.0, 2316.0], 0.0, 0xff40_4040));
         assert!(!p.video(0, 0.0, 0.0, 10.0, 10.0, 0.0, 0xffff_ffff), "no frame, nothing drawn");
         assert!(!p.video_waiting(), "a frame the GPU holds asks for no drawing");
         p.videos[1].as_mut().unwrap().fresh = true;
