@@ -4253,7 +4253,7 @@ mod notice_tests {
     }
 
     #[test]
-    fn the_upright_player_has_a_door_to_prepare_beside_the_decks_and_prepare_one_back() {
+    fn the_upright_player_has_a_door_to_the_decks_and_none_to_prepare() {
         for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (320.0, 640.0)] {
             let mut s = State::new(None, |_| None, None, 48_000);
             s.view = View::Lib;
@@ -4261,16 +4261,8 @@ mod notice_tests {
             p.begin(2.6);
             paint(&mut p, &mut s, w, h);
             let decks = s.rect_of(Target::View(View::Dj)).expect("a door to the decks");
-            let prepare = s.rect_of(Target::View(View::Prepare)).expect("a door to Prepare");
-            assert_eq!((prepare.w, prepare.h, prepare.y), (decks.w, decks.h, decks.y), "{w}: the same control");
-            for r in [decks, prepare] {
-                assert!(r.w >= 24.0 && r.x >= 0.0 && r.x + r.w <= w && r.y >= 0.0, "{w}: whole on the screen, {r:?}");
-            }
-            assert!(prepare.x + prepare.w <= decks.x || decks.x + decks.w <= prepare.x, "{w}: side by side");
-            s.view = View::Prepare;
-            paint(&mut p, &mut s, w, h);
-            let back = s.rect_of(Target::View(View::Lib)).expect("a way back to the player");
-            assert!(back.w >= 24.0 && back.x + back.w <= w, "{w}: the way back is whole, {back:?}");
+            assert!(decks.w >= 24.0 && decks.x >= 0.0 && decks.x + decks.w <= w, "{w}: whole on the screen, {decks:?}");
+            assert!(s.rect_of(Target::View(View::Prepare)).is_none(), "{w}: Prepare is only a tab at the top");
         }
     }
 

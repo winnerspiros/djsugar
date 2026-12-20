@@ -243,10 +243,6 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         round(p, s, decks, 24.0, 0x20, key(K_PRESS, 45), Target::View(crate::state::View::Dj));
         mark(p, Mark::Wave, decks, 9.5, TEXT);
         cx -= 56.0;
-        let prepare = (cx, y + 30.0);
-        round(p, s, prepare, 24.0, 0x20, key(K_PRESS, 47), Target::View(crate::state::View::Prepare));
-        mark(p, Mark::Blocks, prepare, 9.5, TEXT);
-        cx -= 56.0;
     }
     // On the narrowest phones the title keeps its room: search is in the bar at the foot as well.
     let title = x + p.text_width(Style::new(34.0, Weight::Bold, TEXT), "Listen") + 8.0;

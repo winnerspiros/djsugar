@@ -1775,6 +1775,20 @@ mod tests {
     }
 
     #[test]
+    fn prepare_is_reached_only_from_the_tabs_at_the_top() {
+        use crate::state::Target;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        for _ in 0..3 {
+            p.begin(2.6);
+            crate::sugar::paint(&mut p, &mut s, 1080.0 / 2.6, 2316.0 / 2.6);
+        }
+        let ways = s.hits.iter().filter(|h| h.target == Target::View(crate::state::View::Prepare)).count();
+        assert!(ways <= 1, "only the tabs lead to Prepare, found {ways} ways");
+    }
+
+    #[test]
     #[ignore = "draws on a GPU and writes pictures"]
     fn pictures_of_the_open_player_head() {
         let mut s = State::new(None, |_| None, None, 48_000);
