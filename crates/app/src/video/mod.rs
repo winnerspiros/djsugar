@@ -343,7 +343,16 @@ impl Videos {
     fn collect(&mut self, painter: &mut Painter) {
         let mut came = Vec::new();
         for k in &mut self.kept {
-            if let Some(got) = k.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let answer = match k.coming.as_ref().map(Receiver::try_recv) {
+                Some(Ok(got)) => Some(got),
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    // Its fetch died without a word: counted as none, so it is asked again, not waited on for ever.
+                    crate::log::note(&format!("video for {}: its fetch ended without an answer", k.key));
+                    Some(None)
+                }
+                _ => None,
+            };
+            if let Some(got) = answer {
                 k.coming = None;
                 if got.is_none() {
                     // None found: decided at once, so the song shows its pictures; asked again later, a few times.
@@ -627,7 +636,15 @@ impl Videos {
         match self.kept.iter().find(|k| k.key == now.key).and_then(Kept::ready) {
             Some((got, _)) => {
                 let (file, lap) = (got.file.clone(), got.secs.filter(|_| got.canvas));
-                crate::log::note(&format!("video for {}: shown from {}", now.key, file.display()));
+                match lap {
+                    Some(secs) => crate::log::note(&format!(
+                        "canvas for {} - {}: shown, looped every {secs:.1} s, muted, from {}",
+                        now.artist,
+                        now.title,
+                        file.display()
+                    )),
+                    None => crate::log::note(&format!("video for {}: shown from {}", now.key, file.display())),
+                }
                 self.front = 1 - self.front;
                 self.framed[self.front] = false;
                 self.opened[self.front] = Instant::now();
@@ -1911,6 +1928,50 @@ mod tests {
         // No onsets of either side are needed: it is ready as soon as the song is wanted.
         videos.match_up(&songs, |_| None, |_| None);
         assert_eq!(videos.kept[0].map, Some(Some(Map::same())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The hunt finds none and the fetch dies before its canvas is had: the song is asked again, and the canvas
+    /// that comes then is what the deck shows.
+    #[test]
+    fn a_canvas_had_after_the_hunt_found_none_is_shown() {
+        let root = std::env::temp_dir().join(format!("djsugar-video-later-{}", std::process::id()));
+        let asks = Arc::new(Mutex::new(0));
+        let fetch: Fetch = {
+            let asks = asks.clone();
+            Arc::new(move |_: &Ask| {
+                let n = {
+                    let mut n = asks.lock().expect("asks");
+                    *n += 1;
+                    *n
+                };
+                let canvas = Got { id: "canvas t3".into(), secs: Some(6.0), canvas: true, ..Got::default() };
+                // The first ask's thread ends with no answer at all, as a fetch that fails on the phone does.
+                if n == 1 { std::panic::resume_unwind(Box::new("gone")) } else { Some(canvas) }
+            })
+        };
+        let key = root.join("ig-1.m4a").to_string_lossy().into_owned();
+        let songs = vec![Song { key: key.clone(), id: None, artist: "A".into(), title: "B".into(), secs: 200 }];
+        let mut painter = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        let mut videos = Videos::new(root.join("cache"), fetch);
+        let mut run = |videos: &mut Videos| {
+            for _ in 0..200 {
+                videos.step(&mut painter, &songs, |_| Some((0.0, true, 200.0)), |_| None);
+                if !videos.kept[0].busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        run(&mut videos);
+        assert!(!videos.kept[0].busy(), "a fetch that died is not waited on for ever");
+        assert!(videos.kept[0].again.is_some(), "it is asked again later");
+        videos.kept[0].again = Some(Instant::now());
+        run(&mut videos);
+        videos.step(&mut painter, &songs, |_| Some((0.0, true, 200.0)), |_| None);
+        assert_eq!(*asks.lock().expect("asks"), 2);
+        assert_eq!(videos.shown[videos.front].as_deref(), Some(key.as_str()), "the deck's video is the canvas");
+        videos.clear();
         let _ = std::fs::remove_dir_all(&root);
     }
 
