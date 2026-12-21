@@ -2219,7 +2219,7 @@ impl Engine {
         });
         let fx = EffectRack::new(registry, sample_rate);
         let (samplers, sampler_input) = Samplers::new(registry, sample_rate);
-        let kits = crate::kits::shared(sample_rate);
+        let kits = crate::kits::coming(sample_rate);
         let mut groove_hit_rx = Vec::with_capacity(NUM_DECKS);
         let grooves = (0..NUM_DECKS)
             .map(|d| {
@@ -4743,6 +4743,8 @@ mod tests {
     fn setup() -> (Arc<ControlRegistry>, Box<Engine>, EngineInput) {
         let reg = ControlRegistry::new();
         let (engine, input) = Engine::new(&reg, SR);
+        // The kits come on a thread of their own; the grooves tested here play from the first buffer.
+        crate::kits::coming(SR).wait();
         let engine = Box::new(engine);
         // The tests measure levels at unity, not at the DJ's starting levels.
         for (key, value) in [("gain", 1.0), ("headGain", 1.0), ("headMix", 0.0)] {

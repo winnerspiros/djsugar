@@ -3,7 +3,7 @@
 //! cowbell two square waves through a band-pass. Nothing is sampled from another machine. Kits are named by their character, never after a manufacturer's model. Every kit has the same nine sounds first, in [`ROLES`] order, so row N of a groove plays the same kind of sound in any kit; some kits add sounds of their own after them, for a row to switch to.
 
 use std::f32::consts::TAU;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mi_plaits_dsp::drums::{
     analog_bass_drum::AnalogBassDrum, analog_snare_drum::AnalogSnareDrum, hihat,
@@ -108,14 +108,52 @@ pub fn build(rate: f64) -> Vec<Kit> {
     })
 }
 
-/// The kits at `rate`, made once: a new engine at the same rate (the output changing) takes them as they are.
-pub fn shared(rate: f64) -> Arc<[Kit]> {
-    static MADE: std::sync::Mutex<Option<(u64, Arc<[Kit]>)>> = std::sync::Mutex::new(None);
-    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match made.as_ref() {
-        Some((r, kits)) if *r == rate.to_bits() => kits.clone(),
-        _ => made.insert((rate.to_bits(), build(rate).into())).1.clone(),
+/// The kits at one rate, made on a thread of their own: an engine starts without waiting for them (their making was
+/// half of an engine's start). The sound reads them without waiting; a groove asked to play before they are in plays
+/// nothing until then.
+pub struct Coming {
+    rate: f64,
+    kits: OnceLock<Arc<[Kit]>>,
+}
+
+impl Coming {
+    /// Kits already made, at `rate`.
+    pub fn ready(kits: Arc<[Kit]>, rate: f64) -> Arc<Self> {
+        Arc::new(Self { rate, kits: OnceLock::from(kits) })
     }
+
+    /// The kits if they are in, else none; never waits, so the sound may ask.
+    pub fn all(&self) -> &[Kit] {
+        self.kits.get().map_or(&[], |k| k)
+    }
+
+    /// The kits, made here if their thread has not begun them, waited for if it has.
+    pub fn wait(&self) -> Arc<[Kit]> {
+        self.kits.get_or_init(|| build(self.rate).into()).clone()
+    }
+}
+
+/// The kits at `rate`, begun once on their own thread: a new engine at the same rate (the output changing) takes them
+/// as they are.
+pub fn coming(rate: f64) -> Arc<Coming> {
+    static MADE: Mutex<Option<(u64, Arc<Coming>)>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((r, kits)) = made.as_ref() {
+        if *r == rate.to_bits() {
+            return kits.clone();
+        }
+    }
+    let kits = Arc::new(Coming { rate, kits: OnceLock::new() });
+    let making = kits.clone();
+    if std::thread::Builder::new().name("kits".into()).spawn(move || making.wait()).is_err() {
+        kits.wait();
+    }
+    made.insert((rate.to_bits(), kits)).1.clone()
+}
+
+/// The kits at `rate`, waited for.
+pub fn shared(rate: f64) -> Arc<[Kit]> {
+    coming(rate).wait()
 }
 
 /// The pitch a drum rings at once its attack has passed, in Hz (30-250),
@@ -543,6 +581,18 @@ fn chord(sr: f32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    /// Asked for, the kits are begun and handed back at once, not made first: an engine's start waited on them.
+    #[test]
+    fn kits_are_made_while_the_engine_starts() {
+        let rate = 47_123.0;
+        let kits = super::coming(rate);
+        // Making them takes milliseconds; the answer came before.
+        assert_eq!(kits.all().len(), 0);
+        let made = kits.wait();
+        assert_eq!(made.len(), super::KITS.len());
+        assert_eq!(kits.all().len(), super::KITS.len());
+    }
+
     #[test]
     fn every_kick_keeps_its_pitch_at_every_rate() {
         fn plain(sound: &[f32], sr: f32) -> f32 {

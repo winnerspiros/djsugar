@@ -9,7 +9,7 @@ use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 use crate::groove_dice::{self, Dice, Habits, Move, Track};
 use crate::groove_fills;
 use crate::groove_pads::{self, mode, PadSurface};
-use crate::kits::{self, Kit};
+use crate::kits;
 use crate::patterns::{self, Level};
 use crate::sampler::Sample;
 use crate::NUM_DECKS;
@@ -484,7 +484,7 @@ const MAX_HITS: usize = 64;
 pub struct GrooveBox {
     pub c: GrooveControls,
     pub clock: Clock,
-    kits: Arc<[Kit]>,
+    kits: Arc<kits::Coming>,
     /// Each row's sound now and the one fading out after a choke.
     voices: [[Voice; 2]; ROWS],
     /// The groove playing and the one waiting for the bar.
@@ -519,7 +519,7 @@ pub struct GrooveBox {
 }
 
 impl GrooveBox {
-    pub fn new(reg: &ControlRegistry, deck: usize, kits: Arc<[Kit]>, rate: f64) -> Self {
+    pub fn new(reg: &ControlRegistry, deck: usize, kits: Arc<kits::Coming>, rate: f64) -> Self {
         let c = GrooveControls::new(reg, deck);
         let pads = PadSurface::new(reg, deck);
         Self {
@@ -772,7 +772,7 @@ impl GrooveBox {
         }
         self.c.groove_playing.set(self.playing as f64);
         self.show_pads(chosen);
-        let kit = (self.c.kit.get().round() as usize).min(self.kits.len().saturating_sub(1));
+        let kit = (self.c.kit.get().round() as usize).min(self.kits.all().len().saturating_sub(1));
         for row in 0..ROWS {
             if self.c.preview[row].get_bool() {
                 self.c.preview[row].set(0.0);
@@ -904,7 +904,7 @@ impl GrooveBox {
         let row = self.pads.row();
         let position = self.c.position.get();
         let playhead = (self.clock.running && self.playing == chosen && position >= 0.0).then_some(position as usize);
-        let kit = (self.c.kit.get().round() as usize).min(self.kits.len().saturating_sub(1));
+        let kit = (self.c.kit.get().round() as usize).min(self.kits.all().len().saturating_sub(1));
         let colors = groove_pads::colors(&groove_pads::View {
             mode: self.pads.mode(),
             row,
@@ -924,7 +924,7 @@ impl GrooveBox {
     /// `velocity` scales the row's level (a soft step 0.5, an accented one
     /// 1.25, a pad 0.25-1).
     fn trigger(&mut self, kit: usize, row: usize, velocity: f32) {
-        let Some(kit) = self.kits.get(kit) else {
+        let Some(kit) = self.kits.all().get(kit) else {
             return;
         };
         let sound = (self.c.sound[row].get().round() as usize).min(kit.sounds.len() - 1);
@@ -1134,7 +1134,7 @@ mod tests {
 
     fn groove_box() -> (Arc<ControlRegistry>, GrooveBox) {
         let reg = Arc::new(ControlRegistry::default());
-        let kits: Arc<[Kit]> = kits::build(RATE).into();
+        let kits = kits::Coming::ready(kits::build(RATE).into(), RATE);
         let g = GrooveBox::new(&reg, 0, kits, RATE);
         (reg, g)
     }
@@ -1458,7 +1458,7 @@ mod tests {
         g.c.kick_key.set(1.0);
         g.key = Some(0);
         g.trigger(0, 0, 1.0);
-        let hz = g.kits[0].sounds[0].pitch as f64;
+        let hz = g.kits.all()[0].sounds[0].pitch as f64;
         let midi = 69.0 + 12.0 * (hz / 440.0).log2();
         let heard = midi + 12.0 * g.voices[0][0].rate.log2();
         assert!((heard - heard.round()).abs() < 0.5);
