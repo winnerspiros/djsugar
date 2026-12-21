@@ -8483,7 +8483,7 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
         audio.decoded() / audio.sample_rate.max(1) as usize,
         since(asked),
         g.ready() / 1000,
-        g.total / 1000
+        if g.total == sugar_net::growing::UNKNOWN { "?".to_owned() } else { (g.total / 1000).to_string() }
     ));
     let len = audio.len();
     let first = Loaded {

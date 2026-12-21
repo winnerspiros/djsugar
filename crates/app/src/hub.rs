@@ -488,8 +488,14 @@ impl Clients {
         }
     }
 
+    /// YouTube Music's songs by some words, as a catalogue's track is matched with.
+    fn songs(self: &Arc<Self>) -> crate::spotify::Songs {
+        let me = self.clone();
+        Arc::new(move |words: &str| me.ytmusic.songs(words))
+    }
+
     fn fetch_from(
-        &self,
+        self: &Arc<Self>,
         sv: Service,
         hit: &Hit,
         dir: &std::path::Path,
@@ -538,38 +544,19 @@ impl Clients {
                 };
                 match own {
                     Some(file) => Ok(file),
-                    None => crate::spotify::matched(
-                        &self.youtube,
-                        hit,
-                        dir,
-                        sv.name(),
-                        &|words| self.ytmusic.songs(words),
-                        progress,
-                    ),
+                    None => crate::spotify::matched(&self.youtube, hit, dir, sv.name(), &self.songs(), progress),
                 }
             }
             // Signed in, TIDAL's own sound: the whole track its subscription streams, kept on disk;
             // a track it would not stream to the account is the match, as signed out.
             Service::Tidal if self.tidal.signed_in() => match self.tidal.fetch(id, dir, progress) {
                 Ok(file) => Ok(file),
-                Err(_) => crate::spotify::matched(
-                    &self.youtube,
-                    hit,
-                    dir,
-                    sv.name(),
-                    &|words| self.ytmusic.songs(words),
-                    progress,
-                ),
+                Err(_) => crate::spotify::matched(&self.youtube, hit, dir, sv.name(), &self.songs(), progress),
             },
             // These name the track; the sound is its match on YouTube.
-            Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => crate::spotify::matched(
-                &self.youtube,
-                hit,
-                dir,
-                sv.name(),
-                &|words| self.ytmusic.songs(words),
-                progress,
-            ),
+            Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport => {
+                crate::spotify::matched(&self.youtube, hit, dir, sv.name(), &self.songs(), progress)
+            }
         }
     }
 }
@@ -1782,12 +1769,8 @@ impl Hub {
                 let secs = f64::from(wanted.seconds);
                 std::thread::spawn(move || {
                     use std::sync::atomic::Ordering::Acquire;
-                    // A track a catalogue names comes as its match's video, by whose name its file is written.
-                    let pick = dir.join(format!("{}-{id}.pick.txt", sv.name().to_ascii_lowercase().replace(' ', "")));
-                    let matched =
-                        || std::fs::read_to_string(&pick).ok().and_then(|v| sugar_net::growing::named(&dir, v.trim()));
                     while !fetched.load(Acquire) && !stop.load(Acquire) {
-                        if let Some(g) = sugar_net::growing::named(&dir, &own_stem(sv, &id)).or_else(matched)
+                        if let Some(g) = under_way(&dir, sv, &id)
                             && g.ready() >= FRONT.min(g.total)
                         {
                             crate::log::note(&format!(
@@ -2421,6 +2404,13 @@ fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path)
     )));
 }
 
+/// The download under way of a track's sound: its own file, or for a track a catalogue names, the file of its
+/// match, written under the match's name (the video's id), as [`crate::spotify::matched`] remembers it.
+fn under_way(dir: &std::path::Path, sv: Service, id: &str) -> Option<Arc<sugar_net::growing::Growing>> {
+    sugar_net::growing::named(dir, &own_stem(sv, id))
+        .or_else(|| crate::spotify::matched_stem(dir, sv.name(), id).and_then(|v| sugar_net::growing::named(dir, &v)))
+}
+
 /// The name, without its ending, under which a source writes a track's file while it downloads.
 fn own_stem(sv: Service, id: &str) -> String {
     let before = match sv {
@@ -2492,6 +2482,22 @@ fn every_page(
 
 #[cfg(test)]
 mod tests {
+    /// A catalogue's track plays from the front of its match's download, found by the match the matcher keeps.
+    #[test]
+    fn a_catalogue_track_plays_from_the_front_of_its_match() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("djsugar-match-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sv, id, video) = (super::Service::AppleMusic, "6845236404", "_JSr8AZD4HE");
+        assert!(super::under_way(&dir, sv, id).is_none(), "nothing under way yet");
+        std::fs::write(dir.join(format!("applemusic-{id}.judged.txt")), video).unwrap();
+        let g = sugar_net::growing::Growing::new(dir.join("v.part"), dir.join(format!("{video}.m4a")), 100, 100);
+        let _guard = sugar_net::growing::start(Arc::new(g));
+        let found = super::under_way(&dir, sv, id).map(|g| g.to.clone());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(dir.join(format!("{video}.m4a"))));
+    }
+
     #[test]
     fn another_source_is_asked_again_in_latin_when_the_native_name_finds_nothing_right() {
         let hit = |id: &str, title: &str, artist: &str| Hit {

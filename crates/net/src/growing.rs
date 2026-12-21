@@ -9,6 +9,9 @@ const RUNNING: u8 = 0;
 const DONE: u8 = 1;
 /// This try stopped short: whether another follows is the song's to say.
 const DROPPED: u8 = 2;
+/// The length of a file whose length is not known until it is all in, such as a stream of pieces joined: its
+/// reader takes the end of what came for the end of the file once the download is done.
+pub const UNKNOWN: u64 = u64::MAX;
 
 /// How a file being read while it comes stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,14 +189,15 @@ fn song(to: &Path) -> Option<Arc<Song>> {
 static UNDER_WAY: Mutex<Vec<Arc<Growing>>> = Mutex::new(Vec::new());
 
 /// Says a download is under way until the guard goes.
-pub(crate) fn start(g: Arc<Growing>) -> Guard {
+pub fn start(g: Arc<Growing>) -> Guard {
     let mut all = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
     all.retain(|o| o.to != g.to);
     all.push(g.clone());
     Guard(g)
 }
 
-pub(crate) struct Guard(pub Arc<Growing>);
+#[derive(Debug)]
+pub struct Guard(pub Arc<Growing>);
 
 impl Drop for Guard {
     fn drop(&mut self) {

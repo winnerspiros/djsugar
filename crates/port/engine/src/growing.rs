@@ -105,8 +105,10 @@ impl MediaSource for GrowingFile {
     fn is_seekable(&self) -> bool {
         true
     }
+    /// None for a file whose length is not known while it comes (`u64::MAX`): a reader that knows a length
+    /// samples the file at its quarters, which waits for the bytes there.
     fn byte_len(&self) -> Option<u64> {
-        Some(self.size)
+        (self.size != u64::MAX).then_some(self.size)
     }
 }
 

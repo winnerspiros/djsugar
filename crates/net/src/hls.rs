@@ -318,6 +318,8 @@ impl Sound {
 }
 
 /// Downloads the sound of the stream at `manifest` to `stem` with the ending its kind takes; returns the file.
+/// Pieces are written front first as each next one is in; sound alone (written out as AAC) is told as a download
+/// under way from its first piece, so a deck plays it while the rest comes.
 pub fn fetch(manifest: &str, headers: &[(&str, &str)], stem: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
     let text = |url: &str| get(url, headers).map(|b| String::from_utf8_lossy(&b).into_owned());
     let first = text(manifest)?;
@@ -332,9 +334,10 @@ pub fn fetch(manifest: &str, headers: &[(&str, &str)], stem: &Path, progress: cr
         return Err(Error::Parse("an empty playlist"));
     }
     let start = start.map(|link| get(&link, headers)).transpose()?;
-    let got: Vec<Mutex<Vec<u8>>> = links.iter().map(|_| Mutex::default()).collect();
+    let got: Vec<Mutex<Option<Vec<u8>>>> = links.iter().map(|_| Mutex::default()).collect();
     let (next, done, bytes) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
     let failed: Mutex<Option<Error>> = Mutex::default();
+    let joined = Mutex::new(Joiner::default());
     std::thread::scope(|s| {
         for _ in 0..WORKERS.min(links.len()) {
             s.spawn(|| {
@@ -356,64 +359,99 @@ pub fn fetch(manifest: &str, headers: &[(&str, &str)], stem: &Path, progress: cr
                             other => break other,
                         }
                     };
-                    match piece {
-                        Ok(b) => {
-                            bytes.fetch_add(b.len() as u64, Relaxed);
-                            done.fetch_add(1, Relaxed);
-                            if let Ok(mut slot) = got[i].lock() {
-                                *slot = b;
-                            }
+                    let piece = piece.and_then(|b| {
+                        bytes.fetch_add(b.len() as u64, Relaxed);
+                        done.fetch_add(1, Relaxed);
+                        if let Ok(mut slot) = got[i].lock() {
+                            *slot = Some(b);
                         }
-                        Err(e) => {
-                            if let Ok(mut f) = failed.lock() {
-                                f.get_or_insert(e);
-                            }
-                            return;
+                        let mut j = joined.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        j.write(&got, start.as_deref(), stem).map_err(net)
+                    });
+                    if let Err(e) = piece {
+                        if let Ok(mut f) = failed.lock() {
+                            f.get_or_insert(e);
                         }
+                        return;
                     }
                 }
             });
         }
     });
+    let j = joined.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((file, to, part)) = j.file else {
+        return Err(failed.into_inner().ok().flatten().unwrap_or(Error::Parse("no sound in the stream")));
+    };
+    drop(file);
     if let Some(e) = failed.into_inner().ok().flatten() {
+        let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    let mut got = got.into_iter().map(|m| m.into_inner().unwrap_or_default()).peekable();
-    let packets = start.is_none() && got.peek().and_then(|p| p.first()) == Some(&0x47);
-    let to = stem.with_extension(if packets { "aac" } else { "m4a" });
-    let part = to.with_extension("part");
-    // Written piece by piece, each let go once it is: the stream is never held twice over.
-    let written = (|| -> std::io::Result<usize> {
+    if j.count == 0 || j.next < links.len() {
+        let _ = std::fs::remove_file(&part);
+        return Err(Error::Parse("no sound in the stream"));
+    }
+    std::fs::rename(&part, &to).map_err(net)?;
+    if let Some(g) = &j.growing {
+        g.0.finished(true);
+    }
+    Ok(to)
+}
+
+/// The file a stream's pieces are joined into, written front first: each piece once all before it are.
+#[derive(Default)]
+struct Joiner {
+    /// The piece to write next.
+    next: usize,
+    /// The file being written, where it goes once whole, and where it is while not.
+    file: Option<(std::fs::File, PathBuf, PathBuf)>,
+    packets: bool,
+    sound: Sound,
+    audio: Vec<u8>,
+    count: u64,
+    /// The download as others see it while it comes, for a stream of sound alone.
+    growing: Option<crate::growing::Guard>,
+}
+
+impl Joiner {
+    /// Writes every piece in `got` that is next in line, each let go once it is: the stream is never held twice.
+    fn write(&mut self, got: &[Mutex<Option<Vec<u8>>>], start: Option<&[u8]>, stem: &Path) -> std::io::Result<()> {
         use std::io::Write;
-        let mut file = std::fs::File::create(&part)?;
-        let (mut count, mut sound, mut audio) = (0, Sound::default(), Vec::new());
-        if let Some(s) = &start {
-            file.write_all(s)?;
-            count += s.len();
-        }
-        for piece in got {
-            let piece: &[u8] = if packets {
-                audio.clear();
-                sound.take(&piece, &mut audio);
-                &audio
+        while let Some(piece) = got.get(self.next).and_then(|m| m.lock().ok()?.take()) {
+            if self.file.is_none() {
+                self.packets = start.is_none() && piece.first() == Some(&0x47);
+                let to = stem.with_extension(if self.packets { "aac" } else { "m4a" });
+                let part = to.with_extension("part");
+                let mut file = std::fs::File::create(&part)?;
+                if let Some(s) = start {
+                    file.write_all(s)?;
+                    self.count += s.len() as u64;
+                }
+                // Plain AAC frames read from their front; a fragmented MP4 is read once whole.
+                if self.packets {
+                    let unknown = crate::growing::UNKNOWN;
+                    let g = crate::growing::Growing::new(part.clone(), to.clone(), unknown, unknown);
+                    self.growing = Some(crate::growing::start(std::sync::Arc::new(g)));
+                }
+                self.file = Some((file, to, part));
+            }
+            let piece: &[u8] = if self.packets {
+                self.audio.clear();
+                self.sound.take(&piece, &mut self.audio);
+                &self.audio
             } else {
                 &piece
             };
-            file.write_all(piece)?;
-            count += piece.len();
+            if let Some((file, ..)) = &mut self.file {
+                file.write_all(piece)?;
+            }
+            self.count += piece.len() as u64;
+            if let Some(g) = &self.growing {
+                g.0.wrote(0, piece.len() as u64);
+            }
+            self.next += 1;
         }
-        Ok(count)
-    })();
-    match written {
-        Ok(0) => {
-            let _ = std::fs::remove_file(&part);
-            Err(Error::Parse("no sound in the stream"))
-        }
-        Ok(_) => std::fs::rename(&part, &to).map(|()| to).map_err(net),
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(net(e))
-        }
+        Ok(())
     }
 }
 
@@ -558,6 +596,80 @@ mod tests {
         let gone = vec!["https://rr1---sn-hls-gone.example.com/seg.ts"];
         let none = reached(gone, |_, _| Err::<u8, _>(Error::Unreachable));
         assert!(matches!(none, Err(Error::Unreachable)), "{none:?}");
+    }
+
+    /// A stream of sound alone is told as a download under way once its first piece is in, its front written,
+    /// while a later piece is still held back by the server: a deck can play it before the rest comes.
+    #[test]
+    fn a_stream_of_pieces_plays_from_its_first_piece() {
+        use std::io::{BufRead, Read, Write};
+        let programs = [0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0x00, 0, 0, 0, 0];
+        let streams = [
+            0, 2, 0xb0, 23, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x1b, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1, 1, 0xf0, 0, 0, 0,
+            0, 0,
+        ];
+        let piece = move |b: u8| {
+            let mut ts = packet(0, true, &programs);
+            ts.extend(packet(0x1000, true, &streams));
+            ts.extend(packet(0x101, true, &[0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 5, 1, 2, 3, 4, 5, 0xff, 0xf1, b, b]));
+            ts
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(Mutex::new(held));
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (held, piece) = (held.clone(), piece);
+                std::thread::spawn(move || {
+                    let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+                    let mut conn = conn;
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                        while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.ends_with("\r\n\r\n") {}
+                        let body = match path.as_str() {
+                            "/list.m3u8" => b"#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n".to_vec(),
+                            "/a.ts" => piece(1),
+                            _ => {
+                                // The last piece comes only once the test has looked at the front.
+                                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                                piece(2)
+                            }
+                        };
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                        let _ = conn.write_all(head.as_bytes()).and_then(|()| conn.write_all(&body));
+                        line.clear();
+                    }
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("djsugar-hls-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = dir.join("song");
+        let link = format!("http://127.0.0.1:{port}/list.m3u8");
+        let fetching = std::thread::spawn({
+            let stem = stem.clone();
+            move || fetch(&link, &[], &stem, &|_, _| true)
+        });
+        let at = std::time::Instant::now();
+        let mut front = None;
+        while front.is_none() && at.elapsed() < Duration::from_secs(3) {
+            front = crate::growing::named(&dir, "song").filter(|g| g.ready() >= 4).map(|g| g.ready());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = release.send(());
+        let whole = fetching.join().unwrap().expect("fetched");
+        let mut bytes = Vec::new();
+        std::fs::File::open(&whole).unwrap().read_to_end(&mut bytes).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(front, Some(4), "the first piece's sound was not told before the last piece came");
+        assert_eq!(whole.extension().and_then(|e| e.to_str()), Some("aac"));
+        assert_eq!(bytes, [0xff, 0xf1, 1, 1, 0xff, 0xf1, 2, 2]);
     }
 
     /// `DJSUGAR_HLS=<a playlist link> cargo test -p sugar-net -- reads_a_real_stream --ignored --nocapture`
