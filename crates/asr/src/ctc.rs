@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 /// 16 kHz: the rate every model here hears.
-pub const RATE: f64 = crate::features::RATE as f64;
+pub const RATE: f64 = 16_000.0;
 
 /// One way of running the network: over `window()` samples at a time, giving `frames * classes` log-chances,
 /// frame by frame. A window shorter than `window()` (the sound's end) is padded with silence by the caller.
@@ -302,7 +302,7 @@ impl Aligner {
         emissions(&ways, &scaled, self.hop)
     }
 
-    /// Places `words` (as [`crate::aligner::words`] splits text) in 16 kHz mono `sound` of a song at `level`.
+    /// Places `words` (the lyrics' written words) in 16 kHz mono `sound` of a song at `level`.
     pub fn align(&self, sound: &[f32], words: &[String], level: (f32, f32)) -> Result<Vec<Option<(f64, f64)>>, String> {
         if words.is_empty() || sound.is_empty() {
             return Ok(vec![None; words.len()]);

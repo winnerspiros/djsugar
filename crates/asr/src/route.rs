@@ -1,6 +1,5 @@
-//! Which aligner places a song's words, from the script and letters its lyrics are written in: a CTC model
-//! ([`crate::ctc`]) for every script it can spell, else Qwen3-ForcedAligner for the eleven languages it learned
-//! ([`crate::aligner::LANGUAGES`]).
+//! Whether DJ Sugar's own CTC aligner ([`crate::ctc`]) places a song's words, from the scripts its lyrics are
+//! written in: it does for every script it can spell, Whisper follows the rest.
 
 /// The writing systems told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,46 +53,9 @@ pub fn main_script(text: &str) -> Option<Script> {
     counts.into_iter().max_by_key(|&(_, n)| n).map(|(s, _)| s)
 }
 
-/// Letters only languages Qwen3-ForcedAligner didn't learn write: Ukrainian, Belarusian, Serbian and Macedonian
-/// Cyrillic; Polish, Czech, Slovak, Turkish, Romanian, Hungarian, the Nordic and Baltic languages, Croatian,
-/// Vietnamese and Icelandic in Latin.
-const ELSEWHERE: &str = "іїєґўђјљњћџѓќѕ\
-ąęłńśźżćěřůčšžťďňľĺŕğışțőűåøæāēīūķļņėįųđþðơư";
-
-/// What only one of the learned languages writes, and which.
-const MARKS: [(&str, &str); 6] = [
-    ("äöüß", "German"),
-    ("ñ¿¡", "Spanish"),
-    ("çœëêîûÿâ", "French"),
-    ("ãõ", "Portuguese"),
-    ("ìòù", "Italian"),
-    ("嘅咗冇唔佢啲嘢哋喺乜嚟噉", "Cantonese"),
-];
-
-/// The language of `text` among [`crate::aligner::LANGUAGES`], from its scripts and letters; None when it reads
-/// as another language. Plain Latin letters read as English: nothing tells, and the aligner hears them so.
-pub fn language(text: &str) -> Option<&'static str> {
-    let lower = text.to_lowercase();
-    let has = |set: &str| lower.chars().any(|c| set.contains(c));
-    match main_script(text)? {
-        Script::Kana => Some("Japanese"),
-        Script::Han if lower.chars().any(|c| script(c) == Some(Script::Kana)) => Some("Japanese"),
-        Script::Han if has(MARKS[5].0) => Some("Cantonese"),
-        Script::Han => Some("Chinese"),
-        Script::Hangul => Some("Korean"),
-        Script::Cyrillic if has(ELSEWHERE) => None,
-        Script::Cyrillic => Some("Russian"),
-        Script::Latin if has(ELSEWHERE) || lower.chars().any(|c| matches!(u32::from(c), 0x1EA0..=0x1EF9)) => None,
-        Script::Latin => Some(MARKS[..5].iter().find(|(m, _)| has(m)).map_or("English", |&(_, l)| l)),
-        _ => None,
-    }
-}
-
 /// Where a song's words go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// Qwen3-ForcedAligner, told this language.
-    Qwen(&'static str),
     /// The CTC aligner, the words spelled by [`crate::roman::spell`].
     Ctc,
     /// Neither: the words are left to Whisper.
@@ -101,34 +63,15 @@ pub enum Route {
 }
 
 /// Where `text`'s words go: to the CTC aligner when `ctc` (its model is at hand) and nine letters in ten can be
-/// spelled. Without it, as before there was one: Qwen's languages, and text mostly in scripts Qwen reads (Greek
-/// given romanized), still go to Qwen, other scripts to neither.
+/// spelled, else to Whisper.
 pub fn route(text: &str, ctc: bool) -> Route {
     let han = crate::roman::Han::of(text);
     let letters = text.chars().filter(|c| script(*c).is_some()).count();
     let spelled =
         text.chars().filter(|c| script(*c).is_some() && !crate::roman::spell_as(&c.to_string(), han).is_empty());
-    // Every language Qwen learned too: lines within 0.3 s on songs' vocals, CTC against Qwen on the NPU, Russian
-    // 61/56%, Korean 56/44, Chinese 66/2, Cantonese 32/0, Italian 48/40, Portuguese 53/48, Japanese 56/5.
-    if ctc && letters > 0 && spelled.count() * 10 >= letters * 9 {
-        return Route::Ctc;
-    }
-    if let Some(l) = language(text) {
-        return Route::Qwen(l);
-    }
-    if qwen_reads(text) { Route::Qwen("") } else { Route::Neither }
-}
-
-/// Whether Qwen3-ForcedAligner can be given `text` at all: nine letters in ten in scripts it learned or Greek.
-fn qwen_reads(text: &str) -> bool {
-    let (mut letters, mut known) = (0usize, 0usize);
-    for s in text.chars().filter_map(script) {
-        letters += 1;
-        if matches!(s, Script::Latin | Script::Cyrillic | Script::Greek | Script::Han | Script::Kana | Script::Hangul) {
-            known += 1;
-        }
-    }
-    letters > 0 && known * 10 >= letters * 9
+    // Every language Qwen3-ForcedAligner learned too: lines within 0.3 s on songs' vocals, CTC against Qwen on the
+    // NPU, Russian 61/56%, Korean 56/44, Chinese 66/2, Cantonese 32/0, Italian 48/40, Portuguese 53/48, Japanese 56/5.
+    if ctc && letters > 0 && spelled.count() * 10 >= letters * 9 { Route::Ctc } else { Route::Neither }
 }
 
 #[cfg(test)]
@@ -136,52 +79,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tells_the_learned_languages() {
-        assert_eq!(language("I will always love you"), Some("English"));
-        assert_eq!(language("Über den Wolken muss die Freiheit"), Some("German"));
-        assert_eq!(language("Señor, ¿dónde estás?"), Some("Spanish"));
-        assert_eq!(language("Ça plane pour moi"), Some("French"));
-        assert_eq!(language("Não há mão"), Some("Portuguese"));
-        assert_eq!(language("Più bella cosa non c'è, però"), Some("Italian"));
-        assert_eq!(language("Группа крови на рукаве"), Some("Russian"));
-        assert_eq!(language("月亮代表我的心"), Some("Chinese"));
-        assert_eq!(language("我唔想佢走"), Some("Cantonese"));
-        assert_eq!(language("上を向いて歩こう"), Some("Japanese"));
-        assert_eq!(language("사랑해요"), Some("Korean"));
-    }
-
-    #[test]
-    fn other_languages_are_none() {
-        for t in [
-            "Σ' αγαπώ",
-            "გაუმარჯოს",
-            "Ой у лузі червона калина",
-            "Dziś prawdziwych cyganów już nie ma",
-            "Kiş güneşi",
-            "Tiếng Việt",
-            "שלום",
-            "حبيبي",
-            "Հայաստան",
-            "สวัสดี",
-        ] {
-            assert_eq!(language(t), None, "{t}");
-        }
-    }
-
-    #[test]
     fn routes_to_ctc_only_when_its_model_is_at_hand() {
-        assert_eq!(route("Hello there", false), Route::Qwen("English"));
-        assert_eq!(route("Группа крови", false), Route::Qwen("Russian"));
-        assert_eq!(route("사랑해요", false), Route::Qwen("Korean"));
-        assert_eq!(route("月亮代表我的心", false), Route::Qwen("Chinese"));
         assert_eq!(route("საქართველო", true), Route::Ctc);
         assert_eq!(route("Σ' αγαπώ", true), Route::Ctc);
         assert_eq!(route("Dziś prawdziwych", true), Route::Ctc);
-        // Without it, what Qwen was given before it still is, and the rest goes to Whisper.
-        assert_eq!(route("Σ' αγαπώ", false), Route::Qwen(""));
-        assert_eq!(route("Dziś prawdziwych", false), Route::Qwen(""));
-        assert_eq!(route("Ой у лузі червона калина", false), Route::Qwen(""));
-        assert_eq!(route("საქართველო", false), Route::Neither);
+        // Without it everything goes to Whisper.
+        assert_eq!(route("Hello there", false), Route::Neither);
+        assert_eq!(route("月亮代表我的心", false), Route::Neither);
         // Scripts nothing here spells go to Whisper even with it.
         assert_eq!(route("สวัสดี", true), Route::Neither);
         assert_eq!(route("...", true), Route::Neither);
@@ -206,9 +110,6 @@ mod tests {
         ] {
             assert_eq!(route(t, true), Route::Ctc, "{t}");
         }
-        // Without it the languages Qwen learned still go to Qwen.
-        assert_eq!(route("上を向いて歩こう", false), Route::Qwen("Japanese"));
-        assert_eq!(route("我唔想佢走", false), Route::Qwen("Cantonese"));
     }
 
     #[test]

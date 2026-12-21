@@ -43,10 +43,10 @@ fn going() -> bool {
 /// Where [`time_words`] reports its [`Stage`].
 pub type Report = std::sync::Arc<dyn Fn(Stage) + Send + Sync>;
 
-/// Times each word of `lines` from the track at `path` (its vocal stem if any): DJ Sugar's own CTC aligner or
-/// Qwen3-ForcedAligner on an NPU, whichever [`crate::aligner::route`] picks, else Whisper ([`Ear::follow`]), lines shown as timed ([`Stage::Timed`]).
+/// Times each word of `lines` from the track at `path` (its vocal stem if any): DJ Sugar's own CTC aligner where
+/// [`crate::aligner::route`] picks it, else Whisper ([`Ear::follow`]), lines shown as timed ([`Stage::Timed`]).
 pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Line>, String> {
-    if crate::aligner::on_npu() || crate::aligner::ctc_ready() {
+    if crate::aligner::ctc_ready() {
         match by_aligner(path, lines, &report) {
             Ok(Some(timed)) => return Ok(timed),
             Ok(None) => {}
@@ -127,11 +127,6 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
         return Ok(None);
     }
     STOP.store(false, Relaxed);
-    if matches!(route, crate::aligner::Route::Qwen(_))
-        && crate::aligner::MODELS.iter().any(|(name, _)| crate::separation::model(name).is_none())
-    {
-        report(Stage::Downloading);
-    }
     // The aligner is heavy work like Whisper: it waits its turn behind the song's beats.
     let Some(_turn) = crate::background::turn_while(crate::background::Work::Words, going) else {
         return Err("stopped".into());
@@ -541,10 +536,7 @@ fn written(lines: &[Line]) -> Vec<(usize, String, String)> {
 
 /// Has the model on hand, downloading it if it isn't yet.
 pub fn fetch() -> Result<(), String> {
-    MODELS.iter().try_for_each(|(name, _)| crate::separation::model_or_fetch(name, &MODELS).map(drop))?;
-    crate::aligner::MODELS
-        .iter()
-        .try_for_each(|(n, _)| crate::separation::model_or_fetch(n, &crate::aligner::MODELS).map(drop))
+    MODELS.iter().try_for_each(|(name, _)| crate::separation::model_or_fetch(name, &MODELS).map(drop))
 }
 
 fn listen<T>(path: &Path, report: Report, work: impl FnOnce(&Ear, &[f32]) -> Result<T, String>) -> Result<T, String> {

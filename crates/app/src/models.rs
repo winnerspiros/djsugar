@@ -18,23 +18,28 @@ pub fn ready(stems: bool, lyrics: bool) {
     });
 }
 
-/// Removes models the app no longer runs (SCNet, the Qwen3-ASR recognizers, the full-precision Whisper encoder and
-/// the decoder that kept what it had read): gigabytes otherwise left behind.
+/// Removes models the app no longer runs ([`retired`]): gigabytes otherwise left behind.
 fn forget_retired() {
     let Some(dir) = djsugar_engine::separation::models_dir() else { return };
     let Ok(read) = std::fs::read_dir(&dir) else { return };
     for e in read.flatten() {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("scnet")
-            || name.starts_with("stems.")
-            || name.starts_with("qwen3-asr")
-            || name == "whisper-base-decoder.onnx"
-            || name == "whisper-base-encoder.onnx"
-        {
+        if retired(&e.file_name().to_string_lossy()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// Whether a file among the models is one the app no longer runs: SCNet, the Qwen3-ASR recognizers,
+/// Qwen3-ForcedAligner (737 MB for the CPU, with the mark kept while it loaded), the full-precision Whisper encoder
+/// and the decoder that kept what it had read.
+fn retired(name: &str) -> bool {
+    name.starts_with("scnet")
+        || name.starts_with("stems.")
+        || name.starts_with("qwen3-asr")
+        || name.starts_with("qwen3-forced-aligner")
+        || name == "aligner.loading"
+        || name == "whisper-base-decoder.onnx"
+        || name == "whisper-base-encoder.onnx"
 }
 
 /// The model being downloaded, what it is for, and its bytes so far of all: shown as a bar while it comes.
@@ -290,6 +295,19 @@ mod tests {
         move |n| Some(listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(2)?.to_owned())
     }
 
+    /// Qwen3-ForcedAligner's model for the CPU, fetched by earlier versions, goes with the other retired models;
+    /// the models the app runs stay.
+    #[test]
+    fn qwens_aligner_for_the_cpu_is_retired() {
+        assert!(super::retired("qwen3-forced-aligner-0.6b.bin"));
+        assert!(super::retired("qwen3-forced-aligner-0.6b.part"));
+        assert!(super::retired("aligner.loading"));
+        assert!(super::retired("qwen3-asr-0.6b.bin"));
+        assert!(!super::retired("whisper-base-encoder-int8.onnx"));
+        assert!(!super::retired("spleeter-2stems.onnx"));
+        assert!(!super::retired("npu-v75"));
+    }
+
     #[test]
     fn snapdragons_get_their_npus_parts_and_other_chips_the_gpus() {
         assert_eq!(super::parts("SM8550"), "v73");
@@ -342,7 +360,11 @@ mod tests {
         assert_eq!(names, ["libQnnHtp.so", "htdemucs.onnx", "ctc.bin", "ctc.json"]);
         assert_eq!((first, small), (1, 2));
         let no_qwen = |n: &str| {
-            if super::qwen(&n) { None } else { listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok() }
+            if super::qwen(&n) {
+                None
+            } else {
+                listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok()
+            }
         };
         assert_eq!(super::on_hand(listed, no_qwen, sums(listed)), [true, true, true]);
     }

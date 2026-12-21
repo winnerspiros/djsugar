@@ -1,33 +1,15 @@
 [package]
 name = "djsugar-asr"
-description = "Places sung words: Qwen3-ForcedAligner on int8 CPU kernels or the NPU"
+description = "Places sung words: DJ Sugar's own CTC aligner on the NPU, the GPU or the CPU"
 version.workspace = true
 edition = "2024"
 license.workspace = true
 publish = false
 
 [dependencies]
-# Matrix products: int8 kernels picked at run time for the CPU (NEON
-# dot/i8mm, AVX2, AVX-512 VNNI). Already in the tree through rten.
-rten-gemm = "0.24"
-rten-tensor = "0.24"
-rayon = "1"
-realfft = "3.5"
-half = "2"
 serde_json = "1"
-# Products on the GPU, through the same wgpu as the screen.
-wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 # The networks on an NPU, a GPU or the CPU, whichever this device runs them best on.
 djsugar-infer = { path = "../infer" }
-
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-wgpu = { version = "31", default-features = false, features = ["vulkan"] }
-
-[target.'cfg(windows)'.dependencies]
-wgpu = { version = "31", default-features = false, features = ["dx12", "vulkan"] }
-
-[target.'cfg(target_vendor = "apple")'.dependencies]
-wgpu = { version = "31", default-features = false, features = ["metal"] }
 
 [lints]
 workspace = true

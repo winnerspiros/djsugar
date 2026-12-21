@@ -906,8 +906,6 @@ pub fn want(deck: usize, path: &std::path::Path) {
 /// made out. Words are never written down by ear: that took a second, larger model and minutes of every core.
 pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn() -> Lyrics) -> Option<Lyrics> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    // Waiting its turn counts: the aligner stays loaded through a run of songs played from the notification.
-    let _need = djsugar_engine::aligner::need();
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     if called_off(path) || !WANTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p == path) {
         return None;
@@ -1004,7 +1002,6 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
     }
     let words: String = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
     let by = match djsugar_engine::aligner::route(&words) {
-        djsugar_engine::aligner::Route::Qwen(_) => "Qwen3-ForcedAligner on the NPU",
         djsugar_engine::aligner::Route::Ctc => "DJ Sugar's own aligner",
         djsugar_engine::aligner::Route::Neither => "Whisper",
     };

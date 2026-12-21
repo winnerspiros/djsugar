@@ -289,10 +289,9 @@ struct Slow {
     /// Page faults the thread took since the callback before: major ones waited on storage or compressed memory.
     major_faults: u64,
     minor_faults: u64,
-    /// Decks given other audio in it, a bit each; things let go of on the audio thread; heavy jobs running.
+    /// Decks given other audio in it, a bit each; things let go of on the audio thread.
     swapped: u8,
     freed: u8,
-    heavy: u32,
     /// The core it ended on, one up; 0 where unknown.
     core: u64,
 }
@@ -311,7 +310,7 @@ impl SlowRecord {
         if slow.took_us <= self.slots[0].load(Ordering::Relaxed) {
             return;
         }
-        let flags = u64::from(slow.swapped) | u64::from(slow.freed) << 8 | u64::from(slow.heavy) << 16;
+        let flags = u64::from(slow.swapped) | u64::from(slow.freed) << 8;
         let values = [
             slow.took_us,
             slow.burst_us,
@@ -358,7 +357,6 @@ impl SlowRecord {
             minor_faults: v[7],
             swapped: v[8] as u8,
             freed: (v[8] >> 8) as u8,
-            heavy: (v[8] >> 16) as u32,
             core: v[9],
         })
     }
@@ -387,9 +385,6 @@ impl Slow {
         }
         if self.freed > 0 {
             s += &format!(", {} songs let go of on the audio thread", self.freed);
-        }
-        if self.heavy > 0 {
-            s += ", a model loading";
         }
         if let Some(core) = self.core.checked_sub(1) {
             s += &format!(", on core {core}");
@@ -648,7 +643,6 @@ impl Meter {
                 minor_faults: faults.1.saturating_sub(self.faults.1),
                 swapped: split.swapped,
                 freed: split.freed,
-                heavy: HEAVY.load(Ordering::Relaxed),
                 core: core() as u64,
             });
         }
@@ -2099,28 +2093,10 @@ pub fn output_delay() -> f64 {
     f64::from(OUTPUT_DELAY.load(Ordering::Relaxed)) / 1e6
 }
 
-/// How many heavy jobs are running that stall the whole phone now and then, as a model loading onto its NPU.
-static HEAVY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Held while such a job runs: Android's shared output queues all it can hold meanwhile, so a stall of a tenth
-/// of a second is not heard, and goes back to its short queue after. Elsewhere it does nothing.
-pub struct Heavy(());
-
-/// Seconds the queue stays deep after the last heavy job: the stalls trail the job itself.
+/// Seconds Android's shared output stays queued deep after the first song has settled: the phone's stalls trail
+/// the loading that caused them.
 #[cfg(target_os = "android")]
-const HEAVY_TAIL: f64 = 2.0;
-
-/// See [`Heavy`].
-pub fn heavy() -> Heavy {
-    HEAVY.fetch_add(1, Ordering::Relaxed);
-    Heavy(())
-}
-
-impl Drop for Heavy {
-    fn drop(&mut self) {
-        HEAVY.fetch_sub(1, Ordering::Relaxed);
-    }
-}
+const DEEP_TAIL: f64 = 2.0;
 
 /// Whether Android's outputs open on the phone's own path, its sound effects on; elsewhere it does nothing.
 pub fn set_phone_effects(on: bool) {
@@ -2704,7 +2680,7 @@ mod shared {
         let mut xruns = 0;
         let mut calls = 0u32;
         // The queue's length as the stream's dry runs have set it, whether it is at its deepest for now, and the
-        // frames it stays so after the heavy job ends.
+        // frames it stays so after the first song has settled.
         let (mut short, mut deep, mut linger) = (None::<i32>, false, 0i64);
         let told = health.clone();
         super::OUTPUT_DELAY.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -2744,12 +2720,11 @@ mod shared {
                         }
                     }
                 }
-                // A heavy job running, the queue is as deep as it goes; short again a while after it, as the phone
-                // still stalls for a moment once the job is done.
-                let heavy = super::HEAVY.load(std::sync::atomic::Ordering::Relaxed) > 0
-                    || !crate::background::first_song_settled();
+                // Until the first song has settled the queue is as deep as it goes; short again a while after, as the
+                // phone still stalls for a moment once the loading is done.
+                let heavy = !crate::background::first_song_settled();
                 if heavy {
-                    linger = (super::HEAVY_TAIL * rate) as i64;
+                    linger = (super::DEEP_TAIL * rate) as i64;
                 } else if deep {
                     linger -= i64::from(frames);
                 }

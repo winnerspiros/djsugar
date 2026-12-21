@@ -1,5 +1,5 @@
 //! Words of any script in a to z and the apostrophe, as a CTC aligner trained on romanized speech reads them:
-//! Greek as [`crate::aligner::romanize`] says it; Cyrillic, Georgian, Armenian, Hebrew, Arabic, Hangul and kana letter
+//! Greek as modern Greek says it; Cyrillic, Georgian, Armenian, Hebrew, Arabic, Hangul and kana letter
 //! by letter, kanji by one reading each, hanzi by pinyin; Latin without accents. Indian scripts and Thai are left out.
 
 /// How a song's Han characters are read: as Japanese kanji, or as Chinese in Mandarin pinyin.
@@ -10,13 +10,12 @@ pub enum Han {
 }
 
 impl Han {
-    /// The reading for a song whose words are `text`: Chinese where [`crate::route::language`] reads Chinese or
-    /// Cantonese (Cantonese too: on 11 Cantopop songs pinyin placed lines as well as jyutping), else Japanese.
+    /// The reading for a song whose words are `text`: Chinese where most letters are Han and none kana (Cantonese
+    /// too: on 11 Cantopop songs pinyin placed lines as well as jyutping), else Japanese.
     pub fn of(text: &str) -> Self {
-        match crate::route::language(text) {
-            Some("Chinese" | "Cantonese") => Han::Chinese,
-            _ => Han::Japanese,
-        }
+        use crate::route::{Script, main_script, script};
+        let kana = text.chars().any(|c| script(c) == Some(Script::Kana));
+        if main_script(text) == Some(Script::Han) && !kana { Han::Chinese } else { Han::Japanese }
     }
 }
 
@@ -27,10 +26,10 @@ pub fn spell(word: &str) -> String {
 
 /// `word` in lower-case Latin letters, as said, its Han characters read as `han` says.
 pub fn spell_as(word: &str, han: Han) -> String {
-    let greek: String;
-    let word = if word.chars().any(crate::aligner::greek) {
-        greek = crate::aligner::romanize(&word.chars().map(greek_base).collect::<String>());
-        &greek
+    let said: String;
+    let word = if word.chars().any(greek) {
+        said = romanize(&word.chars().map(greek_base).collect::<String>());
+        &said
     } else {
         word
     };
@@ -52,6 +51,94 @@ pub fn spell_as(word: &str, han: Han) -> String {
         letter(c, &mut out);
     }
     out
+}
+
+/// A word in Greek letters as Latin ones, the way modern Greek says it: digraphs as their one sound, accents off.
+/// Other words come back as they are.
+fn romanize(word: &str) -> String {
+    let plain: Vec<char> = word.chars().map(unaccented).collect();
+    if !plain.iter().any(|&c| greek(c)) {
+        return word.to_owned();
+    }
+    let at = |i: usize| plain.get(i).copied().unwrap_or(' ');
+    let mut out = String::with_capacity(word.len() * 2);
+    let mut i = 0;
+    while i < plain.len() {
+        let (c, next, first) = (plain[i], at(i + 1), i == 0);
+        let pair = match (c, next) {
+            ('ο', 'υ') => Some("u"),
+            ('α', 'ι') => Some("e"),
+            ('ε' | 'ο' | 'υ', 'ι') => Some("i"),
+            ('μ', 'π') => Some(if first { "b" } else { "mb" }),
+            ('ν', 'τ') => Some(if first { "d" } else { "nd" }),
+            ('γ', 'κ') => Some(if first { "g" } else { "ng" }),
+            ('γ', 'γ') => Some("ng"),
+            ('τ', 'σ' | 'ς') => Some("ts"),
+            ('τ', 'ζ') => Some("dz"),
+            ('α', 'υ') if voiceless(at(i + 2)) => Some("af"),
+            ('ε', 'υ') if voiceless(at(i + 2)) => Some("ef"),
+            ('α', 'υ') => Some("av"),
+            ('ε', 'υ') => Some("ev"),
+            _ => None,
+        };
+        if let Some(p) = pair {
+            out.push_str(p);
+            i += 2;
+            continue;
+        }
+        let soft = matches!(next, 'ε' | 'ι' | 'η' | 'υ');
+        match c {
+            'α' => out.push('a'),
+            'β' => out.push('v'),
+            'γ' if soft => out.push('y'),
+            'γ' => out.push_str("gh"),
+            'δ' => out.push('d'),
+            'ε' => out.push('e'),
+            'ζ' => out.push('z'),
+            'η' | 'ι' | 'υ' => out.push('i'),
+            'θ' => out.push_str("th"),
+            'κ' => out.push('k'),
+            'λ' => out.push('l'),
+            'μ' => out.push('m'),
+            'ν' => out.push('n'),
+            'ξ' => out.push('x'),
+            'ο' | 'ω' => out.push('o'),
+            'π' => out.push('p'),
+            'ρ' => out.push('r'),
+            'σ' | 'ς' => out.push('s'),
+            'τ' => out.push('t'),
+            'φ' => out.push('f'),
+            'χ' => out.push('h'),
+            'ψ' => out.push_str("ps"),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether `c` is a Greek letter.
+fn greek(c: char) -> bool {
+    matches!(u32::from(c), 0x370..=0x3FF | 0x1F00..=0x1FFF)
+}
+
+/// Whether αυ or ευ before `c` sounds af or ef.
+fn voiceless(c: char) -> bool {
+    matches!(c, 'θ' | 'κ' | 'ξ' | 'π' | 'σ' | 'ς' | 'τ' | 'φ' | 'χ' | 'ψ' | ' ')
+}
+
+/// A Greek letter in lower case without its accent or diaeresis.
+fn unaccented(c: char) -> char {
+    match c.to_lowercase().next().unwrap_or(c) {
+        'ά' | 'ᾶ' | 'ὰ' | 'ἀ' | 'ἁ' => 'α',
+        'έ' | 'ὲ' | 'ἐ' | 'ἑ' => 'ε',
+        'ή' | 'ῆ' | 'ὴ' | 'ἠ' | 'ἡ' => 'η',
+        'ί' | 'ϊ' | 'ΐ' | 'ῖ' | 'ὶ' | 'ἰ' | 'ἱ' => 'ι',
+        'ό' | 'ὸ' | 'ὀ' | 'ὁ' => 'ο',
+        'ύ' | 'ϋ' | 'ΰ' | 'ῦ' | 'ὺ' | 'ὐ' | 'ὑ' => 'υ',
+        'ώ' | 'ῶ' | 'ὼ' | 'ὠ' | 'ὡ' => 'ω',
+        c => greek_base(c),
+    }
 }
 
 /// Hiragana ぁ (U+3041) to ゖ (U+3096) by Hepburn. The small ya, yu, yo and vowels join the kana before them and the
@@ -416,6 +503,31 @@ pub fn greek_base(c: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn han_is_read_as_chinese_unless_kana_or_another_script_leads() {
+        assert_eq!(Han::of("月亮代表我的心"), Han::Chinese);
+        assert_eq!(Han::of("我唔想佢走"), Han::Chinese);
+        assert_eq!(Han::of("上を向いて歩こう"), Han::Japanese);
+        assert_eq!(Han::of("キラキラ星"), Han::Japanese);
+        assert_eq!(Han::of("사랑 愛"), Han::Japanese);
+    }
+
+    #[test]
+    fn greek_is_written_as_it_is_said() {
+        assert_eq!(romanize("Παγκόσμια"), "pangosmia");
+        assert_eq!(romanize("ψεύτη"), "psefti");
+        assert_eq!(romanize("μπαίνω"), "beno");
+        assert_eq!(romanize("ντουλάπα"), "dulapa");
+        assert_eq!(romanize("αυγή"), "avyi");
+        assert_eq!(romanize("Hello"), "Hello");
+    }
+
+    #[test]
+    fn reads_polytonic_greek_as_modern() {
+        assert_eq!(romanize("ὥρα"), "ora");
+        assert_eq!(romanize("ᾄδω"), "ado");
+    }
 
     fn letters(ranges: &[std::ops::RangeInclusive<u32>]) -> Vec<char> {
         ranges.iter().cloned().flatten().filter_map(char::from_u32).filter(|c| c.is_alphabetic()).collect()
