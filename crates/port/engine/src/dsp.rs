@@ -397,6 +397,11 @@ pub fn set_air(on: bool) {
     AIR.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether decks clear up what they play, and so play the songs' added layers (see [`crate::restore`]).
+pub fn air_on() -> bool {
+    AIR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A stereo biquad's bandpass, its peak at 0 dB.
 fn bandpass(sample_rate: f64, freq: f64, q: f64) -> Biquad {
     let (cos, alpha) = Biquad::prewarp(sample_rate, freq, q);
@@ -532,6 +537,8 @@ pub struct Enhancer {
     weigh: [Bank<2>; 2],
     /// The band under the cut (high and low pass), then the high pass its rectified overtones go through.
     made: [Biquad; 4],
+    /// How much of the made top a song's added layer stands in for, 0 to 1.
+    made_cover: f32,
     top_hz: f32,
     top_gain: f32,
     sums: [f32; SUMS],
@@ -604,6 +611,7 @@ impl Enhancer {
             probed: [0.0; 5],
             weigh: [Bank::new([ears(sample_rate); 2]), Bank::new([Biquad::highpass(sample_rate, 38.0, 0.5); 2])],
             made: [Biquad::FLAT; 4],
+            made_cover: 0.0,
             top_hz: 0.0,
             top_gain: 0.0,
             sums: [0.0; SUMS],
@@ -632,6 +640,12 @@ impl Enhancer {
         self.heard = 0.0;
         self.report = None;
         self.reported = false;
+    }
+
+    /// Fades the made top out by `layer`, how far a song's added layer plays in its place, so the two never stack.
+    #[inline]
+    pub fn cover_made(&mut self, layer: f32) {
+        self.made_cover = layer.clamp(0.0, 1.0);
     }
 
     /// The one line about the song, once, a few seconds in.
@@ -707,7 +721,8 @@ impl Enhancer {
             let t = self.made[2].process([b[0].abs(), b[1].abs()]);
             let t = self.made[3].process(t);
             s[MADE] += t[0] * t[0];
-            y = [y[0] + t[0] * self.top_gain, y[1] + t[1] * self.top_gain];
+            let g = self.top_gain * (1.0 - self.made_cover);
+            y = [y[0] + t[0] * g, y[1] + t[1] * g];
         }
         let lift = self.width * side_top;
         y = [y[0] + lift, y[1] - lift];

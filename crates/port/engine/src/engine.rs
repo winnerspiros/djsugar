@@ -409,6 +409,8 @@ struct Deck {
     /// How far the crossfade from the stems made on load to high-quality
     /// ones has got (0 to 1), at the end of the last buffer.
     stem_upgrade: f32,
+    /// How far the song's added layer has faded in (see [`crate::restore::cover_step`]).
+    layer_cover: f32,
     /// The stems reported in `stem_count` and the stem colours (by address).
     stems_shown: usize,
     /// The effect the stems with their quick effect on are sent into.
@@ -1610,6 +1612,59 @@ impl Frames for StemMix<'_> {
     }
 }
 
+/// A deck's source with the song's added layer on it (see [`crate::restore::Layer`]), at a gain gliding from
+/// `from` to `to` over the `span` frames read after [`Frames::begin`], as [`StemMix`]'s gains do.
+pub(crate) struct Layered<'a, F> {
+    inner: F,
+    layer: Option<&'a crate::restore::Layer>,
+    from: f32,
+    to: f32,
+    span: f64,
+    start: std::cell::Cell<f64>,
+}
+
+/// `inner` with `audio`'s added layer at `gain`, gliding over `span` frames; just `inner` while it is silent.
+fn layered<F: Frames>(inner: F, audio: &Audio, gain: (f32, f32), span: f64) -> Layered<'_, F> {
+    let layer = audio.layer().map(|l| &**l).filter(|_| gain != (0.0, 0.0));
+    Layered { inner, layer, from: gain.0, to: gain.1, span: span.max(1.0), start: std::cell::Cell::new(0.0) }
+}
+
+impl<F> Layered<'_, F> {
+    #[inline]
+    fn add(&self, s: [f32; 2], i: usize) -> [f32; 2] {
+        let Some(layer) = self.layer else { return s };
+        let t = ((i as f64 - self.start.get()).abs() / self.span).min(1.0) as f32;
+        let g = self.from + (self.to - self.from) * t;
+        let a = layer.frame(i);
+        [s[0] + a[0] * g, s[1] + a[1] * g]
+    }
+}
+
+impl<F: Frames> Frames for Layered<'_, F> {
+    #[inline]
+    fn frame(&self, i: usize) -> [f32; 2] {
+        self.add(self.inner.frame(i), i)
+    }
+
+    fn frame_at(&self, k: isize) -> [f32; 2] {
+        let s = self.inner.frame_at(k);
+        usize::try_from(k).map_or(s, |i| self.add(s, i))
+    }
+
+    fn begin(&self, start: f64) {
+        self.start.set(start);
+        self.inner.begin(start);
+    }
+
+    #[inline]
+    fn span(&self, first: isize, n: usize) -> Option<&[[f32; 2]]> {
+        match self.layer {
+            Some(_) => None,
+            None => self.inner.span(first, n),
+        }
+    }
+}
+
 /// How long a jump in the play position fades over: long enough to hide the
 /// step in the waveform, short enough not to be heard as a fade.
 pub(crate) const DECLICK_SECONDS: f64 = 0.006;
@@ -2206,6 +2261,7 @@ impl Engine {
             declick: None,
             stem_gains: [1.0; MAX_STEMS],
             stem_upgrade: 0.0,
+            layer_cover: 0.0,
             stems_shown: 0,
             stem_fx: StemFx::new(sample_rate),
             stem_send: [0.0; MAX_STEMS],
@@ -3641,6 +3697,9 @@ impl Engine {
         }
 
         struct Plan {
+            /// The added layer's fade at the start and end of the buffer, and its gain.
+            layer: (f32, f32),
+            layer_gain: f32,
             moving: bool,
             /// Speed at the start and end of the buffer.
             velocity: (f64, f64),
@@ -3780,6 +3839,13 @@ impl Engine {
                 None => (0.0, 0.0),
             };
             d.stem_upgrade = upgrade.1;
+            // The song's added layer plays where its piece is there, fading in as one arrives under the playhead.
+            let covered = crate::dsp::air_on()
+                && d.audio.as_ref().and_then(|a| a.layer()).is_some_and(|l| l.ready_at(d.pos.max(0.0) as usize));
+            let layer = (d.layer_cover, crate::restore::cover_step(d.layer_cover, covered, frames, self.sample_rate));
+            d.layer_cover = layer.1;
+            let layer_gain = crate::restore::layer_gain();
+            let lg = (layer.0 * layer_gain, layer.1 * layer_gain);
             d.stem_fx.prepare(d.c.stem_fx.get(), beat);
             let capture = d.stem_fx.capture_seconds(beat);
             let mut send_to = [0.0f32; MAX_STEMS];
@@ -3822,10 +3888,11 @@ impl Engine {
                                 (Some(s), Some((from, to))) => {
                                     let span = speed * ratio * frames as f64;
                                     let mix = StemMix::blending(s, audio, from, to, upgrade, span);
+                                    let mix = layered(mix, audio, lg, span);
                                     d.shifter.warm(&mix, d.pos, speed, ratio, transpose, loop_frames, frames)
                                 }
                                 _ => d.shifter.warm(
-                                    &joined(audio, &joins[i]),
+                                    &layered(joined(audio, &joins[i]), audio, lg, speed * ratio * frames as f64),
                                     d.pos,
                                     speed,
                                     ratio,
@@ -3850,10 +3917,11 @@ impl Engine {
                         (Some(s), Some((from, to))) => {
                             let span = speed * ratio * frames as f64;
                             let mix = StemMix::blending(s, audio, from, to, upgrade, span);
+                            let mix = layered(mix, audio, lg, span);
                             d.shifter.render(&mix, d.pos, speed, ratio, transpose, loop_frames, out);
                         }
                         _ => d.shifter.render(
-                            &joined(audio, &joins[i]),
+                            &layered(joined(audio, &joins[i]), audio, lg, speed * ratio * frames as f64),
                             d.pos,
                             speed,
                             ratio,
@@ -3901,9 +3969,18 @@ impl Engine {
                         (Some(s), Some((from, to))) => {
                             let span = d.shifter.last_step() * n as f64;
                             let mix = StemMix::blending(s, audio, from, to, upgrade, span);
+                            let mix = layered(mix, audio, lg, span);
                             d.shifter.render_on(&mix, d.pos, loop_frames, out);
                         }
-                        _ => d.shifter.render_on(&joined(audio, &joins[i]), d.pos, loop_frames, out),
+                        _ => {
+                            let span = d.shifter.last_step() * n as f64;
+                            d.shifter.render_on(
+                                &layered(joined(audio, &joins[i]), audio, lg, span),
+                                d.pos,
+                                loop_frames,
+                                out,
+                            )
+                        }
                     }
                     d.shifter.stop();
                     d.stem_shifter.stop();
@@ -3928,6 +4005,8 @@ impl Engine {
                 _ => {}
             }
             Plan {
+                layer,
+                layer_gain,
                 stems: stem_gains,
                 stem_upgrade: upgrade,
                 stem_send,
@@ -4123,20 +4202,22 @@ impl Engine {
                     let v = v0 + (v1 - v0) * r as f64;
                     // Played forwards at about its own speed, it is read finely; scratched or sped, as a record.
                     let fine = (0.5..=1.02).contains(&(v * p.ratio));
+                    let g = lerp(p.layer) * p.layer_gain;
                     let source = |pos: f64| match (p.stems, audio.stems()) {
                         (Some((from, to)), Some(stems)) => {
                             let gains = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * r);
                             let (u0, u1) = p.stem_upgrade;
                             let w = u0 + (u1 - u0) * r;
                             let mix = StemMix::blending(stems, audio, gains, gains, (w, w), 1.0);
+                            let mix = layered(mix, audio, (g, g), 1.0);
                             if fine {
                                 read_fine(&mix, pos)
                             } else {
                                 read(&mix, pos)
                             }
                         }
-                        _ if fine => read_fine(&joined(audio, &joins[i]), pos),
-                        _ => read(&joined(audio, &joins[i]), pos),
+                        _ if fine => read_fine(&layered(joined(audio, &joins[i]), audio, (g, g), 1.0), pos),
+                        _ => read(&layered(joined(audio, &joins[i]), audio, (g, g), 1.0), pos),
                     };
                     s = if p.shifted { d.shifted[f] } else { source(d.pos) };
                     if let (Some((from, to)), Some(stems)) = (p.stem_send, audio.stems()) {
@@ -4262,6 +4343,8 @@ impl Engine {
                 // Bypass fades at the effects' fixed rate, not over the
                 // buffer, so a short buffer doesn't click.
                 let q = fade(p.quick.0, p.quick.1, (f + 1) as f32 * quick_step);
+                // The filters' own made top gives way where the song's added layer plays.
+                d.air.cover_made(lerp(p.layer));
                 s = d.eq.process(d.air.process(s), gains);
                 let filtered = d.filter.process(s);
                 for c in 0..2 {
@@ -9199,5 +9282,88 @@ mod tests {
             get(&s, "loaded_chain_preset").set(2.0);
             assert_eq!(get(&format!("[Channel{d}]"), "stem_fx").get(), 2.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+    use crate::restore::Layer;
+
+    /// A song and a layer of known frames, filled by way of the kept form so no model is needed.
+    fn song_and_layer(n: usize) -> (Arc<Audio>, Vec<[f32; 2]>) {
+        let song: Vec<[f32; 2]> =
+            (0..n).map(|i| [(i as f32 * 0.01).sin() * 0.5, (i as f32 * 0.013).cos() * 0.5]).collect();
+        let added: Vec<[f32; 2]> =
+            (0..n).map(|i| [(i as f32 * 0.7).sin() * 0.1, (i as f32 * 0.9).sin() * 0.1]).collect();
+        let audio = Arc::new(Audio::from_frames(48_000, song));
+        let (hop, fade) = (4_096usize, 512usize);
+        let empty = Layer::new("test", 48_000, n, hop, fade);
+        let mut bytes = Vec::from(&b"DJSLAY01"[..]);
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(b"test");
+        for v in [48_000u64, n as u64, hop as u64, fade as u64] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        // Every piece holds the layer's own frames at full scale over its whole stretch, so the cross-fades
+        // between pieces give back the same frames.
+        let scale = 0.1f32 / f32::from(i16::MAX);
+        for k in 0..empty.pieces() {
+            bytes.extend_from_slice(&scale.to_le_bytes());
+            for j in 0..hop + fade {
+                let i = (k * hop + j) as isize - (fade / 2) as isize;
+                let f = usize::try_from(i).ok().and_then(|i| added.get(i)).copied().unwrap_or([0.0; 2]);
+                for v in f {
+                    bytes.extend_from_slice(&((v / scale).round() as i16).to_le_bytes());
+                }
+            }
+        }
+        let layer = Layer::decode(&bytes).expect("a layer");
+        let exact: Vec<[f32; 2]> = (0..n).map(|i| layer.frame(i)).collect();
+        assert!(audio.set_layer(Arc::new(layer)));
+        (audio, exact)
+    }
+
+    #[test]
+    fn the_layer_is_read_exactly_where_the_song_is_at_any_speed() {
+        let n = 40_000;
+        let (audio, added) = song_and_layer(n);
+        let summed = Audio::from_frames(
+            48_000,
+            (0..n)
+                .map(|i| {
+                    let (s, a) = (audio.frame(i), added[i]);
+                    [s[0] + a[0], s[1] + a[1]]
+                })
+                .collect(),
+        );
+        let joins: Joins = (None, None);
+        let with = layered(joined(&audio, &joins), &audio, (1.0, 1.0), 1.0);
+        // Sped up, slowed, played backwards and scratched past the start, read finely and as a record.
+        for step in [1.07, 0.93, -1.0, 2.5, -0.37] {
+            let mut pos = if step > 0.0 { 3.3 } else { n as f64 - 9.7 };
+            for _ in 0..5_000 {
+                for (a, b) in [(read(&with, pos), read(&summed, pos)), (read_fine(&with, pos), read_fine(&summed, pos))]
+                {
+                    assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6, "at {pos}: {a:?} against {b:?}");
+                }
+                pos += step;
+            }
+        }
+    }
+
+    #[test]
+    fn the_layer_glides_in_over_the_frames_read_and_is_left_out_at_no_gain() {
+        let (audio, added) = song_and_layer(20_000);
+        let joins: Joins = (None, None);
+        let with = layered(joined(&audio, &joins), &audio, (0.0, 1.0), 1_000.0);
+        with.begin(5_000.0);
+        let at = |i: usize| with.frame(i)[0] - audio.frame(i)[0];
+        assert!(at(5_000).abs() < 1e-7);
+        assert!((at(5_500) - 0.5 * added[5_500][0]).abs() < 1e-6);
+        assert!((at(6_200) - added[6_200][0]).abs() < 1e-6);
+        let off = layered(joined(&audio, &joins), &audio, (0.0, 0.0), 1.0);
+        assert!(off.layer.is_none(), "a silent layer leaves the reads of whole spans as they were");
+        assert_eq!(off.frame(7_000), audio.frame(7_000));
     }
 }
