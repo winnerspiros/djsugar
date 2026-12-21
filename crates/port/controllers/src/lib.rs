@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "android")]
 mod ble;
+#[cfg(any(target_os = "android", test))]
+mod ble_rules;
 mod stream;
 #[cfg(test)]
 mod sweep;
