@@ -95,6 +95,29 @@ fn cpu() -> Result<Arc<Cpu>, String> {
 /// why not (the chunk then runs on the CPU).
 trait Chunks: Send + Sync {
     fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String>;
+    /// The chip it runs on, as the log names it.
+    fn chip(&self) -> &'static str;
+    /// Whether its answers were checked against the CPU's: until then each chunk is run on both and compared.
+    fn proven(&self) -> bool;
+    fn prove(&self);
+    /// Gives it up for good on this phone (until the app or the system changes), letting its memory go at once.
+    fn give_up(&self, why: &str);
+}
+
+/// Least agreement, in dB of the CPU's logits over the difference, of a chip's first chunk with the CPU's: a right
+/// export agrees beyond 100 dB in full floats, half floats lose some; another network's logits came within 3-4 dB.
+const LEAST_SNR: f32 = 12.0;
+
+/// How far a chip's logits are from the CPU's for one chunk: Ok(dB) where they agree, else why it is given up.
+fn compared(cpu: &[f32], got: &[f32]) -> Result<f32, String> {
+    let signal: f64 = cpu.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+    let noise: f64 = cpu.iter().zip(got).map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2)).sum();
+    let db = (10.0 * (signal / noise.max(1e-30)).log10()) as f32;
+    if cpu.len() == got.len() && got.iter().all(|x| x.is_finite()) && db >= LEAST_SNR {
+        Ok(db)
+    } else {
+        Err(format!("logits {db:.0} dB from the CPU's, where {LEAST_SNR:.0} dB is the least"))
+    }
 }
 
 /// One of the models as the crate runs it: on the CPU, or the beat model's full chunks on `npu` until it fails one.
@@ -114,8 +137,12 @@ impl Model for Net<'_> {
         }
         if let (Some(npu), [(_, mel)]) = (self.npu, inputs) {
             if mel.shape == [1, CHUNK, MELS] {
-                match npu.run(&mel.data) {
-                    Ok((beat, downbeat)) if nonsense(&beat, &downbeat).is_none() => {
+                let got = npu.run(&mel.data).and_then(|(b, d)| match nonsense(&b, &d) {
+                    Some(why) => Err(why.to_owned()),
+                    None => Ok((b, d)),
+                });
+                match got {
+                    Ok((beat, downbeat)) if npu.proven() => {
                         self.on_npu += 1;
                         let logits = |data| Tensor { shape: vec![1, CHUNK], data };
                         return Ok(HashMap::from([
@@ -123,19 +150,47 @@ impl Model for Net<'_> {
                             ("downbeat".to_owned(), logits(downbeat)),
                         ]));
                     }
-                    got => {
-                        let why = match got {
-                            Ok((beat, downbeat)) => nonsense(&beat, &downbeat).unwrap_or_default().to_owned(),
-                            Err(why) => why,
-                        };
-                        crate::note(&format!("beats: the NPU failed a chunk, the CPU does the rest: {why}"));
-                        self.npu = None;
+                    Ok((beat, downbeat)) => {
+                        // Its first chunk is checked against the CPU's, which the track keeps either way.
+                        self.on_cpu += 1;
+                        let cpu = self.cpu.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)?;
+                        let of = |n: &str| cpu.get(n).map_or(&[][..], |t| &t.data[..]);
+                        let theirs = [of("beat"), of("downbeat")].concat();
+                        match compared(&theirs, &[beat, downbeat].concat()) {
+                            Ok(db) => {
+                                let chip = npu.chip();
+                                crate::note(&format!(
+                                    "beats: {chip} gives the CPU's logits within {db:.0} dB, so it \
+                                     takes the chunks from now on"
+                                ));
+                                npu.prove();
+                            }
+                            Err(why) => self.give_up(npu, &why, true),
+                        }
+                        return Ok(cpu);
                     }
+                    // Wrong numbers are the chip's own doing; a chunk it would not run may run another time.
+                    Err(why) => self.give_up(npu, &why, why == NOT_NUMBERS),
                 }
             }
         }
         self.on_cpu += 1;
         self.cpu.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)
+    }
+}
+
+impl Net<'_> {
+    /// Hands the rest of the track to the CPU; `for_good` where the chip's answers were wrong, remembered so.
+    fn give_up(&mut self, npu: &dyn Chunks, why: &str, for_good: bool) {
+        let (chip, after) = (npu.chip(), "; it is not loaded again until the app or the system changes");
+        crate::note(&format!(
+            "beats: {chip} failed a chunk, the CPU does the rest of this track: {why}{}",
+            if for_good { after } else { "" }
+        ));
+        if for_good {
+            npu.give_up(why);
+        }
+        self.npu = None;
     }
 }
 
@@ -201,15 +256,15 @@ pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>,
         found => found?,
     };
     let (secs, ms, waited) = (audio.duration(), began.elapsed().as_millis(), (began - asked).as_millis());
-    let mel = found.mel_ms;
+    let (mel, chip) = (found.mel_ms, npu.as_deref().map_or("the CPU", |n| n.chip()));
     crate::note(&match (found.on_npu, found.on_cpu) {
         (0, _) => format!(
             "beats: {secs:.0} s of track found by Beat This! in {ms} ms (mel {mel} ms), after {waited} ms waiting for \
              its turn"
         ),
-        (_, 0) => format!("beats: {secs:.0} s of track found by Beat This! on the NPU in {ms} ms (mel {mel} ms)"),
+        (_, 0) => format!("beats: {secs:.0} s of track found by Beat This! on {chip} in {ms} ms (mel {mel} ms)"),
         (n, c) => format!(
-            "beats: {secs:.0} s of track found by Beat This! on the NPU in {ms} ms (mel {mel} ms), {c} of its {} \
+            "beats: {secs:.0} s of track found by Beat This! on {chip} in {ms} ms (mel {mel} ms), {c} of its {} \
              chunks on the CPU",
             n + c
         ),
@@ -243,18 +298,24 @@ pub fn set_npu(dir: std::path::PathBuf) {
 /// is no part for this phone, or where both refused it or it failed a chunk (the CPU then does every track).
 #[cfg(target_os = "android")]
 fn npu() -> Option<Arc<dyn Chunks>> {
-    use crate::separation::{routes, Route};
+    use crate::separation::{gpu_held, routes, Route};
     enum State {
         Loading,
         Ready(Arc<Part>),
         Refused,
+        /// The GPU's compile was put off: asked again with the next track.
+        Waiting,
     }
     static STATE: Mutex<Option<State>> = Mutex::new(None);
     let lock = || STATE.lock().unwrap_or_else(PoisonError::into_inner);
     {
         let mut state = lock();
         match &*state {
-            Some(State::Ready(p)) if p.failed.load(Ordering::Relaxed) => *state = Some(State::Refused),
+            Some(State::Ready(p)) if p.failed.load(Ordering::Relaxed) => {
+                // Let go here too: tracks under way drop their own hold when they end.
+                *state = Some(State::Refused);
+                return None;
+            }
             Some(State::Ready(p)) => return Some(p.clone()),
             Some(_) => return None,
             None => {}
@@ -275,6 +336,33 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     let (mut state, mut ready) = (State::Refused, None);
     for route in routes(dir.join(GPU_PART).is_file(), dir.join(PART).is_file()) {
         let chip = route.name();
+        let file = match route {
+            Route::Gpu => GPU_PART,
+            Route::Npu => PART,
+        };
+        if let Some(why) = djsugar_infer::litert::given_up(&dir, file) {
+            crate::note(&format!(
+                "beats: {chip} is passed over for Beat This!: {why} (remembered from an earlier start)"
+            ));
+            continue;
+        }
+        if route == Route::Gpu {
+            let compiled = djsugar_infer::litert::compiled(&dir, GPU_PART);
+            if let Some(why) = gpu_held(compiled, crate::background::playing(), false, crate::background::charging()) {
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if !SAID.swap(true, Ordering::Relaxed) {
+                    crate::note(&format!("beats: Beat This! waits for the GPU: {why}"));
+                }
+                // Asked again with a later track, when nothing may play.
+                state = State::Waiting;
+                continue;
+            }
+            if !compiled {
+                crate::note(
+                    "beats: compiling Beat This! for the GPU while nothing plays, once for this app and system",
+                );
+            }
+        }
         crate::note(&format!("beats: loading Beat This! onto {chip}, the CPU finds the beats meanwhile"));
         let began = Instant::now();
         let opened = match route {
@@ -289,7 +377,8 @@ fn npu() -> Option<Arc<dyn Chunks>> {
         match opened {
             Ok(core) => {
                 crate::note(&format!("beats: Beat This! on {chip}, loaded in {} ms", began.elapsed().as_millis()));
-                let part = Arc::new(Part { core, failed: AtomicBool::new(false) });
+                let (core, failed, proven) = (Mutex::new(Some(core)), AtomicBool::new(false), AtomicBool::new(false));
+                let part = Arc::new(Part { core, route, dir: dir.clone(), failed, proven });
                 (state, ready) = (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>));
                 break;
             }
@@ -299,16 +388,19 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     if ready.is_none() {
         crate::note("beats: the CPU finds the beats");
     }
-    *lock() = Some(state);
+    *lock() = if let State::Waiting = state { None } else { Some(state) };
     ready
 }
+
+/// What half floats gone wrong give: the one answer that is never the input's doing.
+const NOT_NUMBERS: &str = "logits that are not numbers";
 
 /// Why logits the NPU gave for one chunk cannot be beats, if they cannot: the track then goes on on the CPU.
 fn nonsense(beat: &[f32], downbeat: &[f32]) -> Option<&'static str> {
     if beat.len() != CHUNK || downbeat.len() != CHUNK {
         Some("logits of the wrong length")
     } else if !beat.iter().chain(downbeat).all(|x| x.is_finite()) {
-        Some("logits that are not numbers")
+        Some(NOT_NUMBERS)
     } else if beat.iter().all(|&x| x == beat[0]) {
         Some("logits all the same, as from a part that ran on nothing")
     } else {
@@ -334,9 +426,13 @@ enum Core {
 
 #[cfg(target_os = "android")]
 struct Part {
-    core: Core,
+    /// None once given up: its memory (1.4 GB held on the GPU) goes then, not when the last track ends.
+    core: Mutex<Option<Core>>,
+    route: crate::separation::Route,
+    dir: std::path::PathBuf,
     /// Set once a chunk failed: later tracks go to the CPU.
     failed: AtomicBool,
+    proven: AtomicBool,
 }
 
 #[cfg(target_os = "android")]
@@ -346,9 +442,11 @@ impl Chunks for Part {
         crate::background::pause_while_away("beats");
         // One input, so by position. The GPU's export gives beat, downbeat in that order. The NPU's outputs come
         // renamed output_<k>, k in the source's order, but the part lists them in another order.
-        let (got, order) = match &self.core {
-            Core::Gpu(g) => (g.run_all(&[(&[1, CHUNK, MELS], mel)]), Ok(Some([0, 1]))),
-            Core::Npu(p) => (p.run_all(&[(&[1, CHUNK, MELS], mel)]), p.output_names().map(|n| source_order(&n))),
+        let core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
+        let (got, order) = match &*core {
+            Some(Core::Gpu(g)) => (g.run_all(&[(&[1, CHUNK, MELS], mel)]), Ok(Some([0, 1]))),
+            Some(Core::Npu(p)) => (p.run_all(&[(&[1, CHUNK, MELS], mel)]), p.output_names().map(|n| source_order(&n))),
+            None => (Err("given up".to_owned()), Ok(None)),
         };
         match (got, order) {
             (Ok(mut outs), Ok(Some([b, d]))) if outs.len() == 2 && b < 2 && d < 2 => {
@@ -358,6 +456,28 @@ impl Chunks for Part {
                 self.failed.store(true, Ordering::Relaxed);
                 Err(got.err().or(order.err()).unwrap_or_else(|| "not two outputs named output_<k>".into()))
             }
+        }
+    }
+
+    fn chip(&self) -> &'static str {
+        self.route.name()
+    }
+
+    fn proven(&self) -> bool {
+        self.proven.load(Ordering::Relaxed)
+    }
+
+    fn prove(&self) {
+        self.proven.store(true, Ordering::Relaxed);
+    }
+
+    fn give_up(&self, why: &str) {
+        use crate::separation::Route;
+        self.failed.store(true, Ordering::Relaxed);
+        let file = if self.route == Route::Gpu { GPU_PART } else { PART };
+        djsugar_infer::litert::give_up(&self.dir, file, &format!("it gave {why}"));
+        if self.core.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
+            crate::note(&format!("beats: Beat This! let go of {}, and the memory it held there", self.chip()));
         }
     }
 }
@@ -480,6 +600,10 @@ mod tests {
         beat: Mutex<Rten>,
         calls: std::sync::atomic::AtomicUsize,
         fail: bool,
+        /// Scales its logits: far from 1, its answers are wrong as half floats gone bad are.
+        scale: f32,
+        proven: AtomicBool,
+        given_up: Mutex<Vec<String>>,
     }
 
     impl Chunks for Stub {
@@ -490,12 +614,29 @@ mod tests {
             }
             let t = Tensor { shape: vec![1, CHUNK, MELS], data: mel.to_vec() };
             let mut out = self.beat.lock().unwrap().run(&[("spectrogram", &t)]).map_err(|e| e.to_string())?;
-            let mut take = |n: &str| out.remove(n).map(|t| t.data).ok_or("no output");
+            let mut take =
+                |n: &str| out.remove(n).map(|t| t.data.iter().map(|x| x * self.scale).collect()).ok_or("none");
             Ok((take("beat")?, take("downbeat")?))
+        }
+
+        fn chip(&self) -> &'static str {
+            "the GPU"
+        }
+
+        fn proven(&self) -> bool {
+            self.proven.load(Ordering::Relaxed)
+        }
+
+        fn prove(&self) {
+            self.proven.store(true, Ordering::Relaxed);
+        }
+
+        fn give_up(&self, why: &str) {
+            self.given_up.lock().unwrap().push(why.to_owned());
         }
     }
 
-    fn models() -> Option<(Arc<Cpu>, impl Fn(bool) -> Stub)> {
+    fn models() -> Option<(Arc<Cpu>, impl Fn(bool, f32) -> Stub)> {
         if std::env::var_os("DJSUGAR_MODELS").is_none()
             || MODELS.iter().any(|(n, _)| crate::separation::model(n).is_none())
         {
@@ -503,8 +644,14 @@ mod tests {
             return None;
         }
         let small = crate::separation::model(SMALL)?;
-        let stub =
-            move |fail| Stub { beat: Mutex::new(RtenRuntime.load_model(&small).unwrap()), calls: 0.into(), fail };
+        let stub = move |fail, scale| Stub {
+            beat: Mutex::new(RtenRuntime.load_model(&small).unwrap()),
+            calls: 0.into(),
+            fail,
+            scale,
+            proven: false.into(),
+            given_up: Mutex::default(),
+        };
         Some((cpu().unwrap(), stub))
     }
 
@@ -536,16 +683,36 @@ mod tests {
         let audio = synth::render_with(124.0, 0.3, 70.0, 7);
         let want = run(&cpu, None, &audio, &|| false).unwrap();
         assert_eq!((want.on_npu, want.on_cpu), (0, 3));
-        let npu = stub(false);
+        let npu = stub(false, 1.0);
         let got = run(&cpu, Some(&npu), &audio, &|| false).unwrap();
-        assert_eq!((got.on_npu, got.on_cpu), (3, 0));
+        assert_eq!((got.on_npu, got.on_cpu), (2, 1), "its first chunk is checked on the CPU");
+        assert!(npu.proven());
         assert_eq!((&got.beats, &got.downbeats), (&want.beats, &want.downbeats));
         assert!(want.beats.len() > 100, "{}", want.beats.len());
-        let refused = stub(true);
+        let refused = stub(true, 1.0);
         let got = run(&cpu, Some(&refused), &audio, &|| false).unwrap();
         assert_eq!(refused.calls.load(Ordering::Relaxed), 1);
         assert_eq!((got.on_npu, got.on_cpu), (0, 3));
         assert_eq!(got.beats, want.beats);
+        assert!(refused.given_up.lock().unwrap().is_empty(), "a chunk not run is not held against the chip");
+        let wrong = stub(false, -3.0);
+        let got = run(&cpu, Some(&wrong), &audio, &|| false).unwrap();
+        assert_eq!((wrong.calls.load(Ordering::Relaxed), got.on_npu, got.on_cpu), (1, 0, 3));
+        assert_eq!(got.beats, want.beats, "the wrong chip's answers are never used");
+        assert!(wrong.given_up.lock().unwrap()[0].contains("dB from the CPU's"));
+    }
+
+    /// A chip's chunk is given up where it is not numbers or far from the CPU's, and kept where it is near.
+    #[test]
+    fn a_chips_first_chunk_is_judged_against_the_cpus() {
+        let cpu: Vec<f32> = (0..2 * CHUNK).map(|i| ((i % 25) as f32 - 12.0) * 0.5).collect();
+        let near: Vec<f32> = cpu.iter().map(|x| x * 1.001 + 0.001).collect();
+        assert!(compared(&cpu, &near).is_ok_and(|db| db > 40.0));
+        let half: Vec<f32> = cpu.iter().map(|x| x * 0.5).collect();
+        assert!(compared(&cpu, &half).is_err(), "6 dB is not the CPU's answer");
+        let nan = vec![f32::NAN; 2 * CHUNK];
+        assert!(compared(&cpu, &nan).is_err());
+        assert!(compared(&cpu, &cpu[1..]).is_err());
     }
 
     /// A track let go costs at most the chunk under way, on either path.
@@ -553,7 +720,7 @@ mod tests {
     fn stops_within_a_chunk() {
         let Some((cpu, stub)) = models() else { return };
         let audio = synth::render_with(124.0, 0.3, 100.0, 7);
-        let npu = stub(false);
+        let npu = stub(false, 1.0);
         let stop = || npu.calls.load(Ordering::Relaxed) >= 1;
         assert_eq!(run(&cpu, Some(&npu), &audio, &stop).err().as_deref(), Some(STOPPED));
         assert_eq!(npu.calls.load(Ordering::Relaxed), 1);

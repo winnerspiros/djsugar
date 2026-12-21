@@ -100,6 +100,42 @@ impl Refusal {
     }
 }
 
+/// The refusal of `file` in `dir` under `cache`, where both are there.
+fn refusal_in(cache: &Path, dir: &Path, file: &str) -> Option<Refusal> {
+    let size = std::fs::metadata(dir.join(file)).ok()?.len();
+    std::fs::create_dir_all(cache).ok()?;
+    Some(Refusal::new(cache, &token(file, size), dir))
+}
+
+/// Gives the model `file` in `dir` up on this phone as a refusal is, the GPU's or the NPU's part alike: a route whose
+/// answers were wrong (not numbers, or far from the CPU's) is not loaded again until the app, system or LiteRT change.
+pub fn give_up(dir: &Path, file: &str, why: &str) {
+    if let Some(r) = CACHE.get().and_then(|c| refusal_in(c, dir, file)) {
+        r.set(why);
+    }
+}
+
+/// Why the model `file` in `dir` was refused or given up on this phone, if it was with this app, system and LiteRT.
+pub fn given_up(dir: &Path, file: &str) -> Option<String> {
+    CACHE.get().and_then(|c| refusal_in(c, dir, file)).and_then(|r| r.get())
+}
+
+/// Whether `file`'s GPU programs are compiled and kept under `cache`, so that loading it reads them back in a moment
+/// instead of compiling them for seconds (minutes for HTDemucs) on the GPU the screen is drawn with.
+fn compiled_in(cache: &Path, dir: &Path, file: &str) -> bool {
+    let Ok(size) = std::fs::metadata(dir.join(file)).map(|m| m.len()) else { return false };
+    let kept = format!("{}_", token(file, size));
+    std::fs::read_dir(cache).into_iter().flatten().flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.starts_with(&kept) && name.ends_with(".bin") && e.metadata().is_ok_and(|m| m.len() > 0)
+    })
+}
+
+/// Whether the model `file` in `dir` loads onto the GPU without compiling: its programs are kept from an earlier load.
+pub fn compiled(dir: &Path, file: &str) -> bool {
+    CACHE.get().is_some_and(|c| compiled_in(c, dir, file))
+}
+
 /// Err unless a tensor of `dims` takes an input of `shape`.
 fn same_shape(shape: &[usize], dims: &[c_int]) -> Result<(), String> {
     let fits = shape.len() == dims.len() && shape.iter().zip(dims).all(|(&s, &d)| usize::try_from(d) == Ok(s));
@@ -271,7 +307,7 @@ impl Gpu {
         let size = std::fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?.len();
         let name = token(file, size);
         let dir_cache = CACHE.get().filter(|d| std::fs::create_dir_all(d).is_ok());
-        let refusal = dir_cache.map(|d| Refusal::new(d, &name, dir));
+        let refusal = dir_cache.and_then(|d| refusal_in(d, dir, file));
         if let Some(why) = refusal.as_ref().and_then(Refusal::get) {
             return Err(format!("{why} (remembered from an earlier start)"));
         }
@@ -512,6 +548,27 @@ mod tests {
         Refusal::new(&cache, &name, &dir).set("m.tflite: the GPU would not take it");
         let e = Gpu::open(&dir, "m.tflite").unwrap_err();
         assert_eq!(e, "m.tflite: the GPU would not take it (remembered from an earlier start)");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_model_given_up_for_wrong_answers_is_refused_and_its_kept_programs_are_found() {
+        let dir = std::env::temp_dir().join(format!("djsugar-given-up-{}", std::process::id()));
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.tflite"), b"model").unwrap();
+        assert!(!compiled_in(&cache, &dir, "b.tflite"), "no programs before the first load");
+        refusal_in(&cache, &dir, "b.tflite").unwrap().set("the GPU gave logits that are not numbers");
+        let again = refusal_in(&cache, &dir, "b.tflite").unwrap().get();
+        assert_eq!(again.as_deref(), Some("the GPU gave logits that are not numbers"));
+        std::fs::write(cache.join(format!("{}_123.bin", token("b.tflite", 5))), b"").unwrap();
+        assert!(!compiled_in(&cache, &dir, "b.tflite"), "an empty file is a compile cut short");
+        std::fs::write(cache.join(format!("{}_123.bin", token("b.tflite", 5))), b"programs").unwrap();
+        assert!(compiled_in(&cache, &dir, "b.tflite"));
+        std::fs::write(dir.join("b.tflite"), b"another export").unwrap();
+        assert!(!compiled_in(&cache, &dir, "b.tflite"), "another export compiles again");
+        assert_eq!(refusal_in(&cache, &dir, "b.tflite").unwrap().get(), None, "and is tried again");
+        assert!(refusal_in(&cache, &dir, "missing.tflite").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

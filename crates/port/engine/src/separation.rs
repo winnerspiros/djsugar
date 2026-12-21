@@ -148,12 +148,27 @@ pub const GPU_PART: &str = "htdemucs.tflite";
 /// HTDemucs compiled for the NPU.
 pub const NPU_PART: &str = "htdemucs.onnx";
 
-/// Where a model is tried, in turn, given which of its parts are on hand: the GPU first, as it ran HTDemucs whole
-/// three times as fast as the CPU on every phone measured (941 ms a piece on the Snapdragon 8 Gen 2's), then the NPU.
-/// The CPU takes the tracks where neither does (Spleeter for stems).
+/// Where a model is tried, in turn: the NPU part first, its answers proven on the phone, then the GPU (whose Beat
+/// This! gave logits that were not numbers on a Snapdragon 8 Gen 2). The CPU takes the tracks where neither does.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn routes(gpu: bool, npu: bool) -> Vec<Route> {
-    [(Route::Gpu, gpu), (Route::Npu, npu)].into_iter().filter_map(|(r, on)| on.then_some(r)).collect()
+    [(Route::Npu, npu), (Route::Gpu, gpu)].into_iter().filter_map(|(r, on)| on.then_some(r)).collect()
+}
+
+/// Why a model may not be loaded onto the GPU now, if it may not. Compiling its programs keeps the GPU the screen is
+/// drawn with busy (frames of 100-560 ms for 12 s), so it never starts while a song plays; HTDemucs's takes minutes,
+/// so only on a charger too. Programs kept from an earlier load are read back in a moment, any time.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn gpu_held(compiled: bool, playing: bool, minutes: bool, charging: bool) -> Option<&'static str> {
+    if compiled {
+        None
+    } else if playing {
+        Some("its programs are not compiled yet, which would stall the screen while a song plays")
+    } else if minutes && !charging {
+        Some("compiling its programs takes minutes, so it waits for a charger with nothing playing")
+    } else {
+        None
+    }
 }
 
 /// A chip a model can run on, besides the CPU.
@@ -208,6 +223,8 @@ fn demucs() -> Option<Arc<Demucs>> {
         Loading,
         Ready(Arc<Demucs>),
         Refused,
+        /// The GPU's compile was put off: asked again with the next stems job.
+        Waiting,
     }
     static NET: Mutex<Option<State>> = Mutex::new(None);
     static USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -231,6 +248,23 @@ fn demucs() -> Option<Arc<Demucs>> {
     let dir = NPU.get()?.clone();
     let mut state = State::Refused;
     for route in routes(dir.join(GPU_PART).is_file(), dir.join(NPU_PART).is_file()) {
+        let file = if route == Route::Gpu { GPU_PART } else { NPU_PART };
+        if let Some(why) = djsugar_infer::litert::given_up(&dir, file) {
+            crate::note(&format!("stems: {} is passed over for HTDemucs: {why} (remembered)", route.name()));
+            continue;
+        }
+        if route == Route::Gpu {
+            let compiled = djsugar_infer::litert::compiled(&dir, GPU_PART);
+            let (playing, charging) = (crate::background::playing(), crate::background::charging());
+            if let Some(why) = gpu_held(compiled, playing, true, charging) {
+                crate::note(&format!("stems: HTDemucs waits for the GPU, Spleeter makes the stems: {why}"));
+                state = State::Waiting;
+                continue;
+            }
+            if !compiled {
+                crate::note("stems: getting HTDemucs ready on the GPU, once for this app and system (some minutes)");
+            }
+        }
         crate::note(&format!("stems: loading HTDemucs onto {}", route.name()));
         let began = std::time::Instant::now();
         let opened = match route {
@@ -253,7 +287,7 @@ fn demucs() -> Option<Arc<Demucs>> {
         }
     }
     let ready = if let State::Ready(n) = &state { Some(n.clone()) } else { None };
-    *lock() = Some(state);
+    *lock() = if let State::Waiting = state { None } else { Some(state) };
     if ready.is_some() {
         used();
         // Looks every few seconds while loaded, and is gone with the model: nothing wakes once it is let go.
@@ -282,6 +316,28 @@ enum Core {
     Npu(djsugar_asr::npu::Part),
 }
 
+/// The mix length the GPU's HTDemucs was exported for (7.8 s at 44.1 kHz): a piece's first frames of each channel.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const GPU_MIX: usize = 343_980;
+
+/// The first `len` of each channel of an `n`-frame stereo mix laid channel after channel.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn gpu_mix(mix: &[f32], n: usize, len: usize) -> Vec<f32> {
+    mix.chunks(n).flat_map(|c| &c[..len]).copied().collect()
+}
+
+/// Rows of `len` waveform frames each made `n` long, the missing end silent.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn pad_wave(wave: Vec<f32>, len: usize, n: usize) -> Vec<f32> {
+    wave.chunks(len).flat_map(|c| c.iter().copied().chain(std::iter::repeat_n(0.0, n - len))).collect()
+}
+
+/// Whether any output of a piece is not a number: half floats gone wrong, never stems.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn not_numbers(outs: &[Vec<f32>]) -> bool {
+    !outs.iter().flatten().all(|x| x.is_finite())
+}
+
 #[cfg(target_os = "android")]
 impl Core {
     /// The spectrum's masks and the waveform branch's stems for a piece of `n` frames, `steps` STFT columns.
@@ -289,7 +345,11 @@ impl Core {
         let (mix_shape, mag_shape) = ([1, 2, n], [1, 4, htdemucs::BINS, steps]);
         match self {
             // In the export's order: mix, mag in; spec, wave out.
-            Core::Gpu(g) => g.run_all(&[(&mix_shape, mix), (&mag_shape, spectrum)]),
+            Core::Gpu(g) => {
+                let outs = g.run_all(&[(&[1, 2, GPU_MIX], &gpu_mix(mix, n, GPU_MIX)), (&mag_shape, spectrum)])?;
+                let [spec, wave] = <[Vec<f32>; 2]>::try_from(outs).map_err(|o| format!("{} outputs", o.len()))?;
+                Ok(vec![spec, pad_wave(wave, GPU_MIX, n)])
+            }
             Core::Npu(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
         }
     }
@@ -320,6 +380,19 @@ impl htdemucs::Network for Demucs {
             let away = crate::background::times_away();
             let got = self.core.run(mix, spectrum, n, steps);
             match got {
+                Ok(outs) if outs.len() == 2 && not_numbers(&outs) => {
+                    let why = "stems that are not numbers";
+                    crate::note(&format!(
+                        "stems: {chip} failed a piece ({why}); Spleeter goes on and it is not loaded \
+                         again until the app or the system changes"
+                    ));
+                    let file = if self.route == Route::Gpu { GPU_PART } else { NPU_PART };
+                    if let Some(dir) = NPU.get() {
+                        djsugar_infer::litert::give_up(dir, file, &format!("it gave {why}"));
+                    }
+                    self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
                 Ok(mut outs) if outs.len() == 2 => {
                     if tries > 0 {
                         crate::note(&format!("stems: {chip} took the piece on its second try"));
@@ -885,12 +958,32 @@ mod demucs_at_tests {
     }
 
     #[test]
-    fn htdemucs_goes_to_the_gpu_before_the_npu_and_only_where_its_part_is() {
+    fn htdemucs_goes_to_the_npu_before_the_gpu_and_only_where_its_part_is() {
         use super::{routes, Route};
-        assert_eq!(routes(true, true), [Route::Gpu, Route::Npu]);
+        assert_eq!(routes(true, true), [Route::Npu, Route::Gpu], "the proven NPU part first");
         assert_eq!(routes(false, true), [Route::Npu]);
         assert_eq!(routes(true, false), [Route::Gpu]);
         assert!(routes(false, false).is_empty(), "Spleeter, on the CPU, then");
+    }
+
+    #[test]
+    fn the_gpu_compiles_only_while_nothing_plays_and_htdemucs_only_on_a_charger() {
+        use super::gpu_held;
+        assert!(gpu_held(false, true, false, true).is_some(), "never while a song plays");
+        assert!(gpu_held(false, false, false, false).is_none());
+        assert!(gpu_held(false, false, true, false).is_some(), "minutes of compile wait for a charger");
+        assert!(gpu_held(false, false, true, true).is_none());
+        assert!(gpu_held(true, true, true, false).is_none(), "kept programs load at once, any time");
+    }
+
+    #[test]
+    fn stems_not_numbers_are_refused_and_the_gpu_takes_its_own_mix_length() {
+        use super::{gpu_mix, not_numbers};
+        assert!(not_numbers(&[vec![0.5; 8], vec![1.0, f32::INFINITY]]));
+        assert!(!not_numbers(&[vec![0.5; 8], vec![-1.0; 3]]));
+        let mix: Vec<f32> = (0..2 * 6).map(|i| i as f32).collect();
+        assert_eq!(gpu_mix(&mix, 6, 4), [0.0, 1.0, 2.0, 3.0, 6.0, 7.0, 8.0, 9.0], "each channel's start");
+        assert_eq!(super::pad_wave(vec![1.0, 2.0, 3.0, 4.0], 2, 3), [1.0, 2.0, 0.0, 3.0, 4.0, 0.0]);
     }
 
     use super::*;
