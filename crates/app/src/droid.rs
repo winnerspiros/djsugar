@@ -251,6 +251,8 @@ struct Beat {
     /// Whether the refresh last asked for was the next one, and how many longer steps came in a row.
     single: bool,
     longer: u8,
+    /// When the refresh after `seen` was first asked for, in ns.
+    asked: i64,
 }
 
 impl Beat {
@@ -267,6 +269,9 @@ impl Beat {
         let n = crate::state::Pace::spacing(touched, gap, self.period);
         self.single = n <= 1;
         let now = beat::now();
+        if self.asked <= self.seen {
+            self.asked = now;
+        }
         let asked = beat::due();
         if asked != 0 && now - asked > Self::DEAF {
             self.on = false;
@@ -301,9 +306,11 @@ impl Beat {
             crate::log::note("the screen's refreshes call the app back: frames are begun on them");
         }
         let step = at - self.seen;
-        // Refreshes closer than thought are taken at once; farther apart, only when several in a row say so.
+        // Refreshes closer than thought are taken at once; farther apart, only when several in a row say so, each
+        // asked for before the refresh it stepped over.
+        let single = self.single && crate::state::Pace::asked_in_time(self.seen, self.asked, self.period);
         if self.seen != 0
-            && let Some(period) = crate::state::Pace::period_after(self.period, step, self.single, &mut self.longer)
+            && let Some(period) = crate::state::Pace::period_after(self.period, step, single, &mut self.longer)
         {
             let way = if period > self.period { "slower" } else { "faster" };
             self.period = period;
@@ -704,6 +711,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             odd: false,
             single: true,
             longer: 0,
+            asked: 0,
         },
     };
     crate::stage("waiting for window");
