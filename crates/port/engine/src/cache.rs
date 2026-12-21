@@ -124,15 +124,17 @@ fn carry_entry(from: &Path, to: &Path) -> Vec<String> {
             said.push(format!("{what} carried over"));
         }
     };
-    // Tempo, grid, key, loudness and the waveform are all in seconds, as is the song map: a decode at another
-    // rate of the same song lines up with them.
-    take("analysis", Some(from.to_owned()), Some(to.to_owned()));
+    // The song map and the overview are coarse and in seconds: they hold for another decode of the same song.
     take("song map", Some(from.with_extension("map")), Some(to.with_extension("map")));
     take("overview", overview_file(from), overview_file(to));
     // Stems are sound: those of the AAC hold its cut top at 44.1 kHz, the very thing the opus replaces.
     let stems = |e: &Path| Some(e.parent()?.parent()?.join("stems").join(e.file_name()?));
     if stems(from).filter(|d| d.is_dir()).is_some_and(|d| fs::remove_dir_all(d).is_ok()) {
         said.push("stems made again from the opus, those of the AAC dropped".into());
+    }
+    // The beat grid is not carried: an AAC decode may begin some tens of ms off the opus, too far for a grid.
+    if fs::remove_file(from).is_ok() {
+        said.push("beats and key worked out again on the opus".into());
     }
     said
 }
@@ -521,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn an_opus_in_place_of_its_aac_keeps_what_holds_in_seconds_and_makes_stems_again() {
+    fn an_opus_in_place_of_its_aac_keeps_its_map_and_overview_and_makes_grid_and_stems_again() {
         let root = std::env::temp_dir().join(format!("djsugar-carry-{}", std::process::id()));
         let (from, to) = (root.join("analysis/aaaa"), root.join("analysis/bbbb"));
         fs::create_dir_all(root.join("analysis")).unwrap();
@@ -533,11 +535,13 @@ mod tests {
         fs::write(root.join("stems/aaaa/drums.flac"), b"d").unwrap();
         let said = carry_entry(&from, &to);
         let read = |p: PathBuf| fs::read(p).unwrap_or_default();
-        let got = (read(to.clone()), read(to.with_extension("map")), read(root.join("overviews/bbbb")));
+        let got = (read(to.with_extension("map")), read(root.join("overviews/bbbb")));
         let stems_gone = !root.join("stems/aaaa").exists() && !root.join("stems/bbbb").exists();
+        let grid_gone = !from.exists() && !to.exists();
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(got, (b"grid".to_vec(), b"map".to_vec(), b"ov".to_vec()));
+        assert_eq!(got, (b"map".to_vec(), b"ov".to_vec()));
         assert!(stems_gone);
+        assert!(grid_gone, "a grid found on the AAC is not trusted on the opus");
         assert_eq!(said.len(), 4, "{said:?}");
     }
 }

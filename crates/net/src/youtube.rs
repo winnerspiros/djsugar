@@ -1476,6 +1476,8 @@ impl YouTube {
                 // Refused part way, the same file is carried on from another link: this one with a fresh token,
                 // then another client's of the same format and length; the bytes in are compared first.
                 let relink = || -> Vec<(String, String)> {
+                    // Carried on or not, this client's files were refused part way: it is asked later next time.
+                    note_files_refused(ua);
                     let mut out = Vec::new();
                     if tokens.is_some()
                         && let Ok(t) = self.mint(video)
