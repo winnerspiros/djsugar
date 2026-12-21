@@ -23,9 +23,14 @@ pub trait Restorer: Send + Sync {
     fn marker(&self) -> &str;
     /// Frames of stereo audio at [`MODEL_RATE`] in every piece it restores.
     fn piece_frames(&self) -> usize;
-    /// Restores one piece of `piece_frames` frames into `out`, of the same length.
-    fn restore(&self, input: &[[f32; 2]], out: &mut [[f32; 2]]) -> Result<(), String>;
+    /// Restores one piece of `piece_frames` frames into `out`, of the same length, for a song whose band ends at
+    /// `cut_hz` (see [`Band::cut`]).
+    fn restore(&self, input: &[[f32; 2]], cut_hz: f32, out: &mut [[f32; 2]]) -> Result<(), String>;
 }
+
+pub mod net;
+#[cfg(test)]
+mod probes;
 
 static RESTORER: Mutex<Option<Arc<dyn Restorer>>> = Mutex::new(None);
 
@@ -77,6 +82,8 @@ pub const GATE_FRAMES: usize = 5;
 pub const GATE_FROM_DB: f32 = 10.0;
 /// ... and this much further for all of it to be.
 pub const GATE_SPAN_DB: f32 = 10.0;
+/// Nothing under this is ever added: the song's own lows and mids pass as they are, whatever the model says.
+pub const PASS_HZ: f32 = 6_000.0;
 const QUIET: f32 = 1e-12;
 /// The first frame starts this far before the piece, so its first samples lie under as many frames as any.
 const LEAD: usize = GATE_FFT - GATE_HOP;
@@ -143,6 +150,7 @@ impl Gate {
         let frames = (input.len() + LEAD) / GATE_HOP + 1;
         let band = ((GATE_BAND_HZ * GATE_FFT as f32 / MODEL_RATE as f32).round() as usize).max(1);
         let bands = bins.div_ceil(band);
+        let pass = (PASS_HZ * GATE_FFT as f32 / MODEL_RATE as f32).ceil() as usize;
         for c in 0..2 {
             let t0 = Instant::now();
             self.input.resize(frames * bins, Complex32::default());
@@ -154,7 +162,7 @@ impl Gate {
             self.analyse(restored, c, &mut spectra);
             self.restored = spectra;
             let t1 = Instant::now();
-            self.gate(frames, bins, band, bands);
+            self.gate(frames, bins, band, bands, pass);
             let t2 = Instant::now();
             self.synthesise(c, out);
             self.spent.stft += t1 - t0;
@@ -177,7 +185,7 @@ impl Gate {
     }
 
     /// Leaves in `self.restored` what is added per bin, and in `self.live` which frames add anything.
-    fn gate(&mut self, frames: usize, bins: usize, band: usize, bands: usize) {
+    fn gate(&mut self, frames: usize, bins: usize, band: usize, bands: usize, pass: usize) {
         self.power.clear();
         for t in 0..frames {
             let (x, r) = (&self.input[t * bins..(t + 1) * bins], &self.restored[t * bins..(t + 1) * bins]);
@@ -202,8 +210,8 @@ impl Gate {
                 let lambda = ((d - GATE_FROM_DB) / GATE_SPAN_DB).clamp(0.0, 1.0);
                 let k = t * bins + b * band..t * bins + ((b + 1) * band).min(bins);
                 let (xs, rs) = (&self.input[k.clone()], &mut self.restored[k]);
-                // NaN from a broken model counts as nothing to add.
-                if lambda.is_nan() || lambda <= 0.0 {
+                // NaN from a broken model counts as nothing to add; nor is anything under the pass frequency.
+                if lambda.is_nan() || lambda <= 0.0 || (b + 1) * band <= pass {
                     rs.fill(Complex32::default());
                     continue;
                 }
@@ -222,6 +230,7 @@ impl Gate {
                 }
             }
             let row = &mut self.restored[t * bins..(t + 1) * bins];
+            row[..pass.min(bins)].fill(Complex32::default());
             row[0].im = 0.0;
             row[bins - 1].im = 0.0;
             self.live.push(live);
@@ -260,52 +269,134 @@ impl Gate {
     }
 }
 
-/// Above this a song's top counts as whole: the filters' own probes stop at 20 kHz.
-pub const WHOLE_TOP_HZ: f32 = 19_000.0;
-/// A cut is a drop of at least this much from the half kHz under it to the kHz over it.
-pub const WALL_DB: f32 = 24.0;
+/// From this top up a song counts as whole: the network keeps all of it, as it was trained to.
+pub const WHOLE_TOP_HZ: f32 = net::FULL_TOP_HZ;
+/// The band measure the training masks were made with (sound_common.py `spectral_top`).
 const LOOK_FFT: usize = 4096;
-const LOOKS: usize = 48;
-const LOOK_BAND_HZ: f32 = 250.0;
+const LOOK_HOP: usize = 2048;
+const MOST_LOOKS: usize = 3000;
+const LOOK_BAND_HZ: f64 = 100.0;
+/// The top is the highest band within this much of the 2-6 kHz level ...
+const TOP_DB: f64 = 70.0;
+/// ... and a shelf a drop of at least this much above 9 kHz ...
+pub const SHELF_DB: f64 = 25.0;
+/// ... with every band over it this far under that level, so codec noise fill above a cut does not hide it.
+const OVER_SHELF_DB: f64 = 45.0;
 
-/// Where the decoded song's top ends, in Hz (its Nyquist frequency when whole), from a quick look at its spectrum
-/// in a few dozen places. None when it is too short or silent to tell.
-pub fn top_end(audio: &Audio) -> Option<f32> {
-    let n = audio.decoded();
-    let rate = audio.sample_rate as f32;
-    if n < LOOK_FFT || rate <= 0.0 {
+/// What the long-term spectrum says of where a song's band ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    /// The highest 100 Hz band within [`TOP_DB`] of the song's middle.
+    pub top_hz: f32,
+    /// The steepest codec low-pass shelf, if there is one.
+    pub shelf_hz: Option<f32>,
+}
+
+impl Band {
+    /// Where the network is told the band ends, by the trainer's rule: the lowest of the shelf, the top and just
+    /// under the file's own Nyquist frequency.
+    pub fn cut(&self, rate: f32) -> f32 {
+        self.shelf_hz.unwrap_or(f32::MAX).min(self.top_hz).min(0.48 * rate)
+    }
+}
+
+/// The band of a mono signal of `n` samples at `rate` read through `x`, as the trainer measured it; None when too
+/// short or silent to tell.
+pub fn band(x: impl Fn(usize) -> f64, n: usize, rate: f32) -> Option<Band> {
+    if n < LOOK_FFT * 8 || rate <= 0.0 {
         return None;
     }
-    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(LOOK_FFT);
-    let mut frame = vec![0.0f32; LOOK_FFT];
+    let all = (n - LOOK_FFT) / LOOK_HOP;
+    let starts: Vec<usize> = if all > MOST_LOOKS {
+        let step = (all - 1) as f64 / (MOST_LOOKS - 1) as f64;
+        (0..MOST_LOOKS).map(|j| if j + 1 == MOST_LOOKS { all - 1 } else { (j as f64 * step) as usize }).collect()
+    } else {
+        (0..all).collect()
+    };
+    let window: Vec<f64> =
+        (0..LOOK_FFT).map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (LOOK_FFT - 1) as f64).cos()).collect();
+    let windowed = |start: usize, frame: &mut [f64]| {
+        for (i, (v, w)) in frame.iter_mut().zip(&window).enumerate() {
+            *v = x(start + i) * w;
+        }
+    };
+    // Only the louder half of the looks count: energies first, the spectra of the loud ones after.
+    let mut frame = vec![0.0f64; LOOK_FFT];
+    let energies: Vec<f64> = starts
+        .iter()
+        .map(|&k| {
+            windowed(k * LOOK_HOP, &mut frame);
+            frame.iter().map(|v| v * v).sum::<f64>() / LOOK_FFT as f64
+        })
+        .collect();
+    let mut sorted = energies.clone();
+    sorted.sort_by(f64::total_cmp);
+    let middle = median(&sorted);
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(LOOK_FFT);
     let mut spectrum = fft.make_output_vec();
     let mut power = vec![0.0f64; spectrum.len()];
-    for j in 0..LOOKS {
-        let start = (n - LOOK_FFT) * (2 * j + 1) / (2 * LOOKS);
-        for (i, v) in frame.iter_mut().enumerate() {
-            let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / LOOK_FFT as f32).cos();
-            let f = audio.frame(start + i);
-            *v = 0.5 * (f[0] + f[1]) * w;
-        }
+    let mut loud = 0usize;
+    for (&k, _) in starts.iter().zip(&energies).filter(|(_, e)| **e >= middle) {
+        windowed(k * LOOK_HOP, &mut frame);
         let _ = fft.process(&mut frame, &mut spectrum);
         for (p, s) in power.iter_mut().zip(&spectrum) {
-            *p += f64::from(s.norm_sqr());
+            *p += s.norm_sqr();
         }
+        loud += 1;
     }
-    let per = ((LOOK_BAND_HZ * LOOK_FFT as f32 / rate).round() as usize).max(1);
-    let bands: Vec<f64> = power.chunks(per).map(|c| c.iter().sum::<f64>() / c.len() as f64).collect();
-    if bands.iter().all(|&p| p < 1e-12) {
+    power.iter_mut().for_each(|p| *p = *p / loud.max(1) as f64 + 1e-20);
+    // Bin frequencies made as numpy's rfftfreq makes them, so a bin on a band's edge falls on the same side.
+    let per_bin = 1.0 / (LOOK_FFT as f64 * (1.0 / f64::from(rate)));
+    let edges: Vec<f64> = (0..).map(|j| j as f64 * LOOK_BAND_HZ).take_while(|&e| e < f64::from(rate) / 2.0).collect();
+    let db: Vec<f64> = edges
+        .iter()
+        .map(|&a| {
+            let inside: Vec<f64> = (0..power.len())
+                .filter(|&k| (a..a + LOOK_BAND_HZ).contains(&(k as f64 * per_bin)))
+                .map(|k| power[k])
+                .collect();
+            let mean = if inside.is_empty() { 1e-20 } else { inside.iter().sum::<f64>() / inside.len() as f64 };
+            10.0 * mean.log10()
+        })
+        .collect();
+    if power.iter().all(|&p| p < 1e-18) {
         return None;
     }
-    let db = |range: std::ops::Range<usize>| {
-        let len = range.len().max(1) as f64;
-        10.0 * (bands[range].iter().sum::<f64>() / len + 1e-30).log10()
+    let mut middle_db: Vec<f64> =
+        edges.iter().zip(&db).filter(|(e, _)| (2000.0..6000.0).contains(*e)).map(|(_, d)| *d).collect();
+    middle_db.sort_by(f64::total_cmp);
+    let reference = median(&middle_db);
+    let top = db.iter().rposition(|&d| d > reference - TOP_DB).map_or(0.0, |i| edges[i] + LOOK_BAND_HZ);
+    let mean = |r: std::ops::Range<usize>| db[r.clone()].iter().sum::<f64>() / r.len() as f64;
+    let (mut best, mut shelf) = (0.0, None);
+    for i in (9000.0 / LOOK_BAND_HZ) as usize..edges.len().saturating_sub(7) {
+        let drop = mean(i - 6..i - 1) - mean(i + 1..i + 6);
+        if drop > best && db[i + 1..].iter().all(|&d| d < reference - OVER_SHELF_DB) {
+            (best, shelf) = (drop, Some(edges[i] as f32));
+        }
+    }
+    Some(Band { top_hz: top as f32, shelf_hz: shelf.filter(|_| best >= SHELF_DB) })
+}
+
+/// The median of sorted values, halfway between the middle two of an even count.
+fn median(sorted: &[f64]) -> f64 {
+    match sorted.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => sorted[n / 2],
+        n => (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0,
+    }
+}
+
+/// Where the decoded song's band ends for the network, in Hz, by the rule the training masks were made with.
+/// None when it is too short or silent to tell.
+pub fn top_end(audio: &Audio) -> Option<f32> {
+    let rate = audio.sample_rate as f32;
+    let mono = |i: usize| {
+        let f = audio.frame(i);
+        // The trainer took the mean of the two channels in single precision.
+        f64::from((f[0] + f[1]) / 2.0)
     };
-    let first = (4_000.0 / LOOK_BAND_HZ) as usize;
-    (first..bands.len().saturating_sub(5))
-        .find(|&b| db(b - 2..b) - db(b + 1..b + 5) >= f64::from(WALL_DB))
-        .map(|b| (b * per) as f32 * rate / LOOK_FFT as f32)
-        .or(Some(rate / 2.0))
+    band(mono, audio.decoded(), rate).map(|b| b.cut(rate))
 }
 
 /// One piece of a layer, kept as 16-bit samples under one scale.
@@ -559,6 +650,8 @@ pub enum Stop {
 pub struct Worker<'a> {
     audio: &'a Audio,
     restorer: &'a dyn Restorer,
+    /// Where the song's band ends, as the model is told.
+    cut_hz: f32,
     pub shape: Shape,
     gate: Gate,
     input: Vec<[f32; 2]>,
@@ -568,12 +661,13 @@ pub struct Worker<'a> {
 }
 
 impl<'a> Worker<'a> {
-    pub fn new(audio: &'a Audio, restorer: &'a dyn Restorer) -> Result<Self, String> {
+    pub fn new(audio: &'a Audio, restorer: &'a dyn Restorer, cut_hz: f32) -> Result<Self, String> {
         let shape = Shape::new(restorer.piece_frames(), audio.sample_rate)?;
         let n = shape.piece;
         Ok(Worker {
             audio,
             restorer,
+            cut_hz,
             shape,
             gate: Gate::new(),
             input: vec![[0.0; 2]; n],
@@ -611,7 +705,7 @@ impl<'a> Worker<'a> {
             }
         }
         let t1 = Instant::now();
-        self.restorer.restore(&self.input, &mut self.restored)?;
+        self.restorer.restore(&self.input, self.cut_hz, &mut self.restored)?;
         if self.restored.iter().flatten().any(|v| !v.is_finite()) {
             return Err("it gave samples that are not numbers".into());
         }
@@ -699,7 +793,7 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
         }
         Some(hz) => hz,
     };
-    let mut worker = match Worker::new(audio, restorer) {
+    let mut worker = match Worker::new(audio, restorer, top) {
         Ok(w) => w,
         Err(e) => return say(&format!("refused: {e}")),
     };

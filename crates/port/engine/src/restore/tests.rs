@@ -17,7 +17,7 @@ impl<F: Fn(&[[f32; 2]], &mut [[f32; 2]]) + Send + Sync> Restorer for Fake<F> {
         self.piece
     }
 
-    fn restore(&self, input: &[[f32; 2]], out: &mut [[f32; 2]]) -> Result<(), String> {
+    fn restore(&self, input: &[[f32; 2]], _cut_hz: f32, out: &mut [[f32; 2]]) -> Result<(), String> {
         (self.f)(input, out);
         Ok(())
     }
@@ -88,7 +88,7 @@ fn cut_song(rate: u32, n: usize, hz: f32) -> Arc<Audio> {
 }
 
 fn restored(audio: &Audio, restorer: &dyn Restorer) -> Layer {
-    let mut worker = Worker::new(audio, restorer).unwrap();
+    let mut worker = Worker::new(audio, restorer, 16_000.0).unwrap();
     let layer = worker.layer();
     worker.fill(&layer, || 0, || Some(()), |_| {}).unwrap();
     assert!(layer.is_complete());
@@ -163,7 +163,7 @@ fn pieces_join_without_a_seam() {
 fn the_playhead_piece_comes_first_and_a_song_that_left_stops() {
     let audio = cut_song(MODEL_RATE, 6 * 49_152, 12_000.0);
     let model = Fake { piece: PIECE, f: mirror(0.5) };
-    let mut worker = Worker::new(&audio, &model).unwrap();
+    let mut worker = Worker::new(&audio, &model, 16_000.0).unwrap();
     let layer = worker.layer();
     let at = 3 * worker.shape.hop + 10;
     let mut turns = 0;
@@ -268,7 +268,7 @@ fn restore_cost() {
     for (rate, piece) in [(MODEL_RATE, 131_072), (44_100, 131_072), (MODEL_RATE, 65_536)] {
         let audio = cut_song(rate, 1_200_000, 16_000.0);
         let model = Fake { piece, f: mirror(0.5) };
-        let mut worker = Worker::new(&audio, &model).unwrap();
+        let mut worker = Worker::new(&audio, &model, 16_000.0).unwrap();
         let layer = worker.layer();
         let started = Instant::now();
         worker.fill(&layer, || 0, || Some(()), |_| {}).unwrap();
@@ -288,4 +288,39 @@ fn restore_cost() {
             audio.duration() / all.as_secs_f64()
         );
     }
+}
+
+/// The plain top is fooled by a codec's noise fill above its cut (an mp3 cut at 16 kHz, then opus); the shelf is not.
+#[test]
+fn a_cut_under_noise_fill_is_found_at_its_shelf() {
+    let n = 200_000;
+    let rate = MODEL_RATE;
+    let fill = |seed| {
+        let x = noise(n, seed);
+        let (hi, lo) = (low_passed(&x, rate, 19_000.0), low_passed(&x, rate, 16_000.0));
+        // The fill 60 dB under the music up to 19 kHz, over a floor 100 dB under it as a decoder leaves.
+        let floor = noise(n, seed + 10);
+        hi.iter().zip(&lo).zip(&floor).map(|((h, l), f)| (h - l) * 0.001 + f * 1e-5).collect::<Vec<f32>>()
+    };
+    let l: Vec<f32> = low_passed(&noise(n, 1), rate, 16_000.0).iter().zip(fill(3)).map(|(a, b)| a + b).collect();
+    let r: Vec<f32> = low_passed(&noise(n, 2), rate, 16_000.0).iter().zip(fill(4)).map(|(a, b)| a + b).collect();
+    let song = stereo(&l, &r);
+    let band = band(|i| f64::from((song[i][0] + song[i][1]) / 2.0), n, rate as f32).unwrap();
+    assert!(band.top_hz >= 18_900.0, "the top reads {} with the fill", band.top_hz);
+    let cut = top_end(&Audio::from_frames(rate, song)).unwrap();
+    assert!((15_500.0..16_300.0).contains(&cut), "cut found at {cut}");
+}
+
+/// Under the pass frequency nothing is added, whatever the model makes there.
+#[test]
+fn nothing_under_the_pass_frequency_is_touched() {
+    let n = PIECE;
+    let song = stereo(&low_passed(&noise(n, 1), MODEL_RATE, 4_000.0), &low_passed(&noise(n, 2), MODEL_RATE, 4_000.0));
+    let louder: Vec<[f32; 2]> = song.iter().map(|f| [f[0] * 10.0, f[1] * 10.0]).collect();
+    let mut added = vec![[0.0; 2]; n];
+    Gate::new().added(&song, &louder, &mut added);
+    // The piece's ends are thrown away by the worker; the middle is what plays.
+    let (a, s) = (channel(&added[n / 4..3 * n / 4], 0), channel(&song[n / 4..3 * n / 4], 0));
+    let (a, s) = (power(&a, MODEL_RATE, 100.0, 3_900.0), power(&s, MODEL_RATE, 100.0, 3_900.0));
+    assert!(a < s * 1e-8, "added {:.1} dB against the song under 4 kHz", 10.0 * (a / s).log10());
 }
