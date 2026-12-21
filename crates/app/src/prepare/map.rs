@@ -223,12 +223,13 @@ fn work() {
                 q = p.wake.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let map = match songmap::kept(&path) {
+        let file = on_disk(path.clone());
+        let map = match songmap::kept(&file) {
             Some(m) => {
                 read += 1;
                 Some(m)
             }
-            None if songmap::refused(&path) => {
+            None if songmap::refused(&file) => {
                 lock(&p.tried).insert(path.clone());
                 refused += 1;
                 None

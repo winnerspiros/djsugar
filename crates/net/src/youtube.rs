@@ -737,9 +737,7 @@ impl YouTube {
         } else {
             None
         };
-        // An account not yet known to be unpaid asks with the adverts: it may be offered a paid stream.
-        let paid = signed && slot(c, signed).is_none_or(|s| !(1..HIGH_KBIT).contains(&learned().best[s]));
-        let mut body = player_body(video, sts, c.ad_free && !paid);
+        let mut body = player_body(video, sts, asks_ad_free(c, signed));
         if c.name == "WEB_EMBEDDED_PLAYER" {
             // The page a site sets the player in carries a mark the player sends back.
             let page = agent()
@@ -1191,7 +1189,7 @@ impl YouTube {
                         "youtube {video}: {} from {}{}",
                         fullest(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told),
                         who(c, signed),
-                        if c.ad_free { ", asked with no advert ahead" } else { ", with no advert ahead" }
+                        if asks_ad_free(c, signed) { ", asked with no advert ahead" } else { ", with no advert ahead" }
                     ));
                 }
                 match take(formats, c.agent) {
@@ -1211,8 +1209,9 @@ impl YouTube {
             return r;
         }
         let lesser = lesser.map(|(f, c, signed, _)| (f, c, signed));
-        // A held opus link that opened is taken before any lesser answer.
-        let ordered = if opened { [held, lesser, thin] } else { [lesser, held, thin] };
+        // A held opus link that opened, or whose advert is over, is taken before any lesser answer.
+        let open = opened || held.as_ref().is_some_and(|(f, ..)| has_opus(f)) && !has_opus_held(&held);
+        let ordered = if open { [held, lesser, thin] } else { [lesser, held, thin] };
         for (f, c, signed) in ordered.into_iter().flatten() {
             match take(f, c.agent) {
                 Ok(t) => return Ok(won(c, signed, song, t)),
@@ -1445,10 +1444,15 @@ impl YouTube {
         }
         if aac && !upgrade {
             crate::note(&format!(
-                "youtube {video}: came as AAC at 44.1 kHz; its opus is fetched now for the next play"
+                "youtube {video}: came as AAC at 44.1 kHz; its opus is fetched in {} ms for the next play",
+                UPGRADE_AFTER.as_millis()
             ));
             let (me, video, dir) = (Self { early: true, ..self.clone() }, video.to_owned(), dir.to_path_buf());
-            std::thread::spawn(move || me.better(&video, &dir));
+            // After the deck has opened the AAC file: the fetch moves it aside while it lasts.
+            std::thread::spawn(move || {
+                std::thread::sleep(UPGRADE_AFTER);
+                me.better(&video, &dir);
+            });
         }
         match &out {
             Ok(to) => crate::note(&format!(
@@ -1793,6 +1797,13 @@ fn won<T>(c: &Client, signed: bool, song: bool, t: T) -> T {
         FAILS[i].store(0, std::sync::atomic::Ordering::Relaxed);
     }
     t
+}
+
+/// Whether `c` is asked with no advert ahead: never as an account not yet known to be unpaid, which asks with
+/// the adverts so that it keeps a paid account's fuller streams.
+fn asks_ad_free(c: &Client, signed: bool) -> bool {
+    let paid = signed && slot(c, signed).is_none_or(|s| !(1..HIGH_KBIT).contains(&learned().best[s]));
+    c.ad_free && !paid
 }
 
 /// A player ask for `video`; `ad_free` says the adverts play elsewhere, so the answer comes with none ahead.
