@@ -322,11 +322,12 @@ impl Aligner {
 
 /// DJ Sugar's own aligner (fe128b_kac1: xlsr6fe128b fine-tuned further on sung Georgian; XLS-R's first six layers,
 /// 85.5M weights, 28 romanized letters): its files (`ctc.onnx` + `ctc.bin` for an NPU, `ctc.tflite` for LiteRT's GPU,
-/// `ctc.rten` for the CPU, `ctc.json` its letters), the 10 s it reads at once, its 20 ms frames, and windows 7 s apart.
+/// `ctc.rten` for the CPU, `ctc.json` its letters), the 10 s it reads at once, its 20 ms frames, and windows 9 s apart.
 pub const NAME: &str = "ctc";
 pub const WINDOW: usize = 160_000;
 pub const STRIDE: usize = 320;
-pub const HOP: usize = 112_000;
+/// Each window keeps its middle frames, 25 to 475 of 499: as well timed as 7 s apart, a fifth fewer windows a song.
+pub const HOP: usize = 144_000;
 
 /// Log-chances, whatever the network gave: raw scores or log-chances already, which this leaves as they are.
 pub fn log_softmax(row: &mut [f32]) {
@@ -565,6 +566,20 @@ mod tests {
         assert_eq!(heard, (0..10).map(|f| (2 * f) as f32).collect::<Vec<_>>());
         assert_eq!(place, [0.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 3.0]);
         assert!(emissions(&[&fake], &sound, 3, &|| true).is_err(), "a hop between frames");
+    }
+
+    #[test]
+    fn the_shipped_windows_are_9_s_apart_and_each_keeps_frames_25_to_475() {
+        // 499 frames a window: the first keeps 0..475, the middle ones 25..475 and the last 25..499.
+        let fake = Fake::echo(WINDOW, STRIDE, 499);
+        let sound: Vec<f32> = (0..3 * HOP + WINDOW).map(|i| (i / STRIDE) as f32).collect();
+        let e = emissions(&[&fake], &sound, HOP, &|| true).unwrap();
+        let place: Vec<f32> = e.rows.chunks(2).map(|f| f[1]).collect();
+        let hop = HOP / STRIDE;
+        assert_eq!(hop, 450);
+        assert_eq!(place.len(), 475 + 2 * hop + 474);
+        assert_eq!((place[0], place[474], place[475], place[475 + hop - 1]), (0.0, 474.0, 25.0, 474.0));
+        assert_eq!(place[place.len() - 1], 498.0);
     }
 
     #[test]
