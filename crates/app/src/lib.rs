@@ -704,6 +704,11 @@ impl Ui {
         self.state.wheel(x / self.scale, y / self.scale, dy);
     }
 
+    /// The keys held as the wheel next turns.
+    pub fn wheel_mods(&mut self, m: Mods) {
+        self.state.wheel_mods = m;
+    }
+
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
         self.state.pinch(x / self.scale, y / self.scale, by);
     }
@@ -981,7 +986,7 @@ pub mod native {
                     self.mods = Mods { shift: m.shift_key(), ctrl: m.control_key() || m.super_key(), alt: m.alt_key() };
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    self.ui.state.wheel_mods = self.mods;
+                    self.ui.wheel_mods(self.mods);
                     self.ui.state.wheel_pixels = matches!(delta, MouseScrollDelta::PixelDelta(_));
                     let dy = match delta {
                         MouseScrollDelta::LineDelta(x, y) => (if y == 0.0 { x } else { y }) * 44.0,

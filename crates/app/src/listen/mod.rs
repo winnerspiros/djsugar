@@ -66,6 +66,9 @@ const K_HISTORY: u32 = 16;
 const K_FILM: u32 = 17;
 /// How long the full-screen video's controls stay after a touch.
 pub const FILM_AWAKE: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long full screen waits for a video that stopped showing (a sharper one taking over, the song changing)
+/// before it gives the page back.
+const FILM_GONE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The lists that move under a finger: the home page, what plays next, and what the search found.
 pub const SCROLL_HOME: usize = 0;
@@ -99,6 +102,10 @@ pub struct Player {
     /// last moved, so the speed is the same at any rate the screen reports it.
     pull_speed: f32,
     pull_last: Option<Instant>,
+    /// Since when no video has shown while full screen was asked for: a moment's gap does not end it.
+    film_lost: Option<Instant>,
+    /// When the mouse last pressed on the music video, to tell a double click.
+    pub film_click: Option<Instant>,
     /// Which song's words the log was told the width of, by where they are held and how many lines.
     pub words_told: (usize, usize),
     /// Where the floating player last drew the cover, and its title as left, baseline, width and size.
@@ -255,6 +262,8 @@ impl Default for Player {
             film_pull: 0.0,
             pull_speed: 0.0,
             pull_last: None,
+            film_lost: None,
+            film_click: None,
             words_told: (0, 0),
             mini_at: (Rect::default(), Rect::default()),
             carried: (false, false),
@@ -759,10 +768,20 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     }
     // Upright, only from the song's own page: the library's pages are never covered by surprise.
     let video = s.listen_video && (side || s.listen.open) && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty());
-    let showing = video && s.listen_film;
+    // Full screen is held while it is asked for and a video is there to show: not by how far its picture has
+    // grown, which dips under the whole window as it settles back from a pull, nor by a frame or two with no
+    // picture, so neither Back nor the next pull ever finds it half left.
+    let now = crate::clock::now();
+    if video || !s.listen_film {
+        s.listen.film_lost = None;
+    } else if s.listen.film_lost.is_none() {
+        s.listen.film_lost = Some(now);
+    }
+    let lost = s.listen.film_lost.is_some_and(|t| now.saturating_duration_since(t) >= FILM_GONE);
+    let showing = s.listen_film && (video || (s.listen.film_whole && !lost));
     s.listen.film_spot = None;
     // Under two fingers the video goes where they pull it, kept short of the whole window until they let go.
-    let film = match s.listen.pinch.filter(|g| g.video && video) {
+    let film = match s.listen.pinch.filter(|g| g.video && (video || showing)) {
         Some(g) => {
             let f = g.follow().min(0.998);
             s.listen.springs.set(key(K_FILM, 0), f);
@@ -779,10 +798,10 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     // Full screen takes the window from its top, over any bar above the player.
     let window = Rect::new(r.x, 0.0, r.w, r.y + r.h);
     let whole = film >= 0.999;
-    // Under a pull, full screen is kept as far as the video's lines go: a pull given back asks for nothing new.
-    let kept = whole || (s.listen.film_whole && s.listen.film_pull > 0.0);
+    // Pulled or settling, full screen keeps its video's lines: a pull given back asks for nothing new.
+    let kept = showing;
     // A window resized while in full screen asks for its new lines; only a change of them is acted on.
-    if whole
+    if kept
         && s.listen.film_whole
         && let Some(v) = s.videos.as_mut()
     {
@@ -793,16 +812,14 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         // Full screen wants the screen's own lines (its short side, so a lying phone too); the small picture less.
         let lines = (window.w.min(window.h) * p.scale()).round() as u32;
         if let Some(v) = s.videos.as_mut() {
-            if whole { v.want(lines, "full screen") } else { v.want(crate::video::SHARP, "the small picture") }
+            if kept { v.want(lines, "full screen") } else { v.want(crate::video::SHARP, "the small picture") }
         }
-        crate::log::note(&if whole {
+        crate::log::note(&if kept {
             let size = s.videos.as_ref().and_then(|v| v.layers(p).last().and_then(|l| p.video_size(l.0)));
             let (w, h) = size.unwrap_or_default();
             let fit =
                 if now::fitted((w as f32, h as f32), window).1 { "fitted on its blurred ground" } else { "filling it" };
             format!("the music video covers the screen, {w}x{h} on {:.0}x{:.0}, {fit}", window.w, window.h)
-        } else if s.listen.pinch.is_some_and(|g| g.video) {
-            "the music video leaves full screen under two fingers".into()
         } else if s.listen_film {
             "the music video leaves full screen: no video shows for this song, it comes back with the next".into()
         } else {

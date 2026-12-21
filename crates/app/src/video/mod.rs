@@ -1744,6 +1744,22 @@ mod droid {
 }
 
 #[cfg(test)]
+impl Videos {
+    /// A video had, matched and showing for the song kept under `key`, its picture with `painter`: as the screen
+    /// sees it once one plays, fetched from nowhere and decoded by no one.
+    pub fn showing(painter: &mut Painter, key: &str) -> Self {
+        let mut v = Self::new(std::env::temp_dir().join("djsugar-no-videos"), Arc::new(|_| None));
+        let got = Got { file: PathBuf::from("/none.mp4"), ..Got::default() };
+        let map = Some(Some(Map::same()));
+        v.kept.push(Kept { key: key.into(), got: Some(got), own: true, sharp: u32::MAX, map, ..Kept::default() });
+        v.shown[0] = Some(key.into());
+        v.framed[0] = true;
+        painter.videos[0] = Some(VideoFrame { width: 1280, height: 720, ..VideoFrame::default() });
+        v
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
