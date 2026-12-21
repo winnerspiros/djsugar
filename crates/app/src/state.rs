@@ -4296,6 +4296,11 @@ impl State {
     /// A right click: what holding there would open.
     pub fn context(&mut self, x: f32, y: f32) {
         let target = self.hit(x, y);
+        // The song's page or the music video holding the screen opens no menu: there a right click goes Back.
+        if matches!(target, Some(Target::ListenSheet | Target::ListenFilmWake)) {
+            self.dismiss();
+            return;
+        }
         let now = crate::clock::now();
         let at = now.checked_sub(std::time::Duration::from_millis(LONG_PRESS_MS as u64)).unwrap_or(now);
         self.drags.push(Drag { id: CONTEXT, target, start: (x, y), last: (x, y), moved: false, at });
@@ -6329,6 +6334,26 @@ impl State {
         if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
             self.listen.film_woke = Some(std::time::Instant::now());
         }
+        // A double click on the music video gives it the whole screen, or gives it back, as a spread or a pinch.
+        if id == u64::MAX && self.view == View::Lib && self.listen.film_spot.is_some_and(|r| r.hit(x, y)) {
+            let now = crate::clock::now();
+            let twice = self.listen.film_click.is_some_and(|t| now.saturating_duration_since(t) < DOUBLE_TAP);
+            self.listen.film_click = (!twice).then_some(now);
+            if twice {
+                self.listen_film = !self.listen_film;
+                self.listen.film_woke = Some(std::time::Instant::now());
+                crate::log::note(if self.listen_film {
+                    "full screen of the music video entered by a double click"
+                } else {
+                    "full screen of the music video left by a double click"
+                });
+                if let Some(d) = self.drags.last_mut() {
+                    d.moved = true;
+                    d.target = None;
+                }
+                return;
+            }
+        }
         if self.listen_pinch_starts() || self.wave_pinch_starts(id) {
             return;
         }
@@ -7862,6 +7887,9 @@ impl State {
             self.interop_scroll(-dy);
             return;
         }
+        if self.wheel_mods.ctrl && self.listen_zoom(x, y, dy) {
+            return;
+        }
         let now = std::time::Instant::now();
         let (x, y) = match self.wheel_last {
             Some((lx, ly, at)) if (now - at).as_secs_f64() < WHEEL_LATCH => (lx, ly),
@@ -7946,7 +7974,7 @@ impl State {
 
     /// A trackpad's pinch over a waveform zooms it as Ctrl and the wheel do, by the magnification it reports.
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
-        if self.prepare_pinch(x, None, by) {
+        if self.prepare_pinch(x, None, by) || self.listen_zoom(x, y, by) {
             return;
         }
         if self.prefs.is_some() || !matches!(self.hit(x, y), Some(Target::WaveDeck(_) | Target::Overview(_))) {
@@ -10671,6 +10699,26 @@ impl State {
         self.listen.queue_pull = 0.0;
         self.listen.row_swipe = None;
         self.listen.held = None;
+        true
+    }
+
+    /// Ctrl and the wheel, or a trackpad's pinch, over the music video: zoomed in (`by` above nought) it takes the
+    /// whole screen, zoomed out it gives it back, as two fingers spread or pinched do. Says whether it was over it.
+    fn listen_zoom(&mut self, x: f32, y: f32, by: f32) -> bool {
+        let over = self.listen.film_whole || self.listen.film_spot.is_some_and(|r| r.hit(x, y));
+        if self.view != View::Lib || !over || by == 0.0 {
+            return false;
+        }
+        let whole = by > 0.0;
+        if whole != self.listen_film {
+            self.listen_film = whole;
+            self.listen.film_woke = Some(std::time::Instant::now());
+            crate::log::note(if whole {
+                "full screen of the music video entered by zooming in"
+            } else {
+                "full screen of the music video left by zooming out"
+            });
+        }
         true
     }
 

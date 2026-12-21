@@ -1398,6 +1398,11 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
             p.video_soft(layer, [at.x, at.y, at.w, at.h], if ground { feather } else { 0.0 }, softened(pal, a * open));
         }
     }
+    // Held full screen, it takes every touch even while it settles back from a pull short of the whole window: a
+    // finger then catches it again rather than the page showing under it.
+    if s.listen.film_whole {
+        crate::sugar::hit(s, win, Target::ListenFilmWake);
+    }
     // The words and the controls come once the page under it is gone, so that nothing is drawn twice.
     let Some(d) = live.filter(|_| k >= 0.999) else { return };
     let pad = (win.w * 0.06).clamp(16.0, 30.0);
@@ -1410,8 +1415,6 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
         let wide = (w + WORDS_PAD * 2.0).min(win.x + win.w - left);
         sung(p, s, Rect::new(left, win.y + 96.0, wide, (win.h - 96.0 - 200.0).max(0.0)), d, pal, open, 1.0);
     }
-    // A touch anywhere on it wakes the controls, or sends them away.
-    crate::sugar::hit(s, win, Target::ListenFilmWake);
     let on = s.telemetry.decks[d].playing;
     let held = s.pressed(Target::Overview(d));
     let awake = !on || held || s.listen.film_woke.is_some_and(|t| t.elapsed() < super::FILM_AWAKE);
@@ -1959,5 +1962,167 @@ mod tests {
             let name = if confirm { "confirm" } else { "offer" };
             picture(&format!("instagram-{name}-{shape}"), size, set, |_, _| {});
         }
+    }
+
+    /// Frame intervals of 60, 120, 144 and 240 Hz screens, and an uneven one, in milliseconds.
+    const RATES: [&[f32]; 5] = [&[16.7], &[8.3], &[6.9], &[4.2], &[4.2, 16.7, 8.3, 11.0, 6.9]];
+    /// The pointer of a mouse, as the app is given it on Android and on a computer.
+    const MOUSE: u64 = u64::MAX;
+
+    /// The player lying as on the S23 Ultra, a song with words playing and its music video showing, drawn a while.
+    fn lying_with_video() -> (State, Painter) {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Lib;
+        sung(&mut s);
+        s.put_at(0, 14.0 * 48_000.0);
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        (s.listen_vis, s.listen_video) = (true, true);
+        let key = s.video_songs()[0].key.clone();
+        s.videos = Some(crate::video::Videos::showing(&mut p, &key));
+        draw(&mut s, &mut p, &[16.7], 60);
+        (s, p)
+    }
+
+    /// `n` frames of the lying screen, the time between them taken in turn from `ms`.
+    fn draw(s: &mut State, p: &mut Painter, ms: &[f32], n: usize) {
+        for k in 0..n {
+            crate::clock::pass(std::time::Duration::from_secs_f32(ms[k % ms.len()] / 1000.0));
+            s.tick();
+            p.begin(2.6);
+            crate::sugar::paint(p, s, LYING.0 / 2.6, LYING.1 / 2.6);
+        }
+    }
+
+    /// Pointer `id` down in the middle of the screen, pulled `dy` down in `moves` even moves with a frame drawn
+    /// between each, `ms` apart in turn, and let go.
+    fn pull(s: &mut State, p: &mut Painter, id: u64, dy: f32, moves: usize, ms: &[f32]) {
+        let (x, y) = (LYING.0 / 2.6 * 0.5, LYING.1 / 2.6 * 0.3);
+        s.pointer_down(id, x, y);
+        for k in 1..=moves {
+            draw(s, p, &ms[k % ms.len()..=k % ms.len()], 1);
+            s.pointer_move(id, x, y + dy * k as f32 / moves as f32);
+        }
+        s.pointer_up(id, y + dy);
+    }
+
+    fn touched(s: &State, t: crate::state::Target) -> bool {
+        s.hits.iter().any(|h| h.target == t)
+    }
+
+    #[test]
+    fn the_lying_full_screen_video_stays_whole_as_a_short_pull_settles_back() {
+        use crate::state::Target;
+        for ms in RATES {
+            let (mut s, mut p) = lying_with_video();
+            s.listen_film = true;
+            draw(&mut s, &mut p, ms, 60);
+            assert!(s.listen.film_whole, "{ms:?}");
+            // 40 points over a third of a second: not far or fast enough to leave.
+            pull(&mut s, &mut p, 1, 40.0, 20, &[16.7]);
+            for n in 0..60 {
+                draw(&mut s, &mut p, ms, 1);
+                assert!(s.listen_film && s.listen.film_whole, "full screen held as it settles, frame {n}, {ms:?}");
+                assert!(touched(&s, Target::ListenFilmWake), "a finger catches it again, frame {n}, {ms:?}");
+            }
+            // Back while it settles leaves it, and only it.
+            let (mut s, mut p) = lying_with_video();
+            s.listen_film = true;
+            draw(&mut s, &mut p, ms, 60);
+            pull(&mut s, &mut p, 1, 40.0, 20, &[16.7]);
+            draw(&mut s, &mut p, ms, 2);
+            assert!(s.dismiss(), "{ms:?}");
+            assert!(!s.listen_film, "Back leaves the video, {ms:?}");
+        }
+    }
+
+    #[test]
+    fn back_a_pull_and_the_mouse_leave_full_lyrics_over_the_lying_video() {
+        for ms in RATES {
+            let moves = (800.0 / ms[0]) as usize;
+            let per = [800.0 / moves as f32];
+            for id in [1, MOUSE] {
+                let (mut s, mut p) = lying_with_video();
+                (s.listen_film, s.listen_words) = (true, true);
+                draw(&mut s, &mut p, ms, 60);
+                assert!(s.listen.film_whole);
+                // 200 points at 250 a second, the screen following the finger all the way.
+                let (x, y) = (LYING.0 / 2.6 * 0.5, LYING.1 / 2.6 * 0.3);
+                s.pointer_down(id, x, y);
+                for k in 1..=moves {
+                    draw(&mut s, &mut p, &per, 1);
+                    s.pointer_move(id, x, y + 200.0 * k as f32 / moves as f32);
+                    assert!(s.listen.film_whole, "held under the finger, move {k}, pointer {id}, {ms:?}");
+                }
+                assert!((s.listen.film_pull - 200.0).abs() < 0.5, "it went with the finger, {ms:?}");
+                s.pointer_up(id, y + 200.0);
+                assert!(!s.listen_film, "pulled out, pointer {id}, {ms:?}");
+                draw(&mut s, &mut p, ms, 120);
+                assert!(!s.listen.film_whole, "{ms:?}");
+            }
+            let (mut s, mut p) = lying_with_video();
+            (s.listen_film, s.listen_words) = (true, true);
+            draw(&mut s, &mut p, ms, 60);
+            assert!(s.dismiss() && !s.listen_film, "Back, {ms:?}");
+        }
+    }
+
+    #[test]
+    fn back_a_pull_and_the_mouse_leave_the_lying_player_given_the_screen_with_its_words() {
+        for ms in RATES {
+            let moves = (800.0 / ms[0]) as usize;
+            let per = [800.0 / moves as f32];
+            let given = || {
+                let (mut s, mut p) = lying_with_video();
+                (s.listen_full, s.listen_words) = (true, true);
+                draw(&mut s, &mut p, ms, 60);
+                (s, p)
+            };
+            let (mut s, _) = given();
+            assert!(s.dismiss() && !s.listen_full, "Back, {ms:?}");
+            for id in [1, MOUSE] {
+                let (mut s, mut p) = given();
+                pull(&mut s, &mut p, id, 200.0, moves, &per);
+                assert!(!s.listen_full, "pulled, pointer {id}, {ms:?}");
+            }
+            // A right click there has no menu to open: it goes Back.
+            let (mut s, _) = given();
+            s.context(LYING.0 / 2.6 * 0.5, LYING.1 / 2.6 * 0.3);
+            assert!(!s.listen_full, "a right click, {ms:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_and_the_wheel_a_trackpad_pinch_and_a_double_click_zoom_the_lying_video() {
+        let (mut s, mut p) = lying_with_video();
+        let spot = s.listen.film_spot.expect("the video shows on the lying player");
+        let (x, y) = (spot.x + spot.w * 0.5, spot.y + spot.h * 0.5);
+        s.wheel_mods.ctrl = true;
+        s.wheel(x, y, 44.0);
+        assert!(s.listen_film, "Ctrl and the wheel up zoom it in");
+        draw(&mut s, &mut p, &[16.7], 60);
+        assert!(s.listen.film_whole);
+        s.wheel(x, y, -44.0);
+        assert!(!s.listen_film, "and down out");
+        s.wheel_mods.ctrl = false;
+        draw(&mut s, &mut p, &[16.7], 60);
+        s.pinch(x, y, 0.3);
+        assert!(s.listen_film, "a trackpad spread");
+        draw(&mut s, &mut p, &[16.7], 60);
+        s.pinch(x, y, -0.3);
+        assert!(!s.listen_film, "a trackpad pinch");
+        draw(&mut s, &mut p, &[16.7], 60);
+        let click = |s: &mut State| {
+            s.pointer_down(MOUSE, x, y);
+            s.pointer_up(MOUSE, y);
+            crate::clock::pass(std::time::Duration::from_millis(120));
+        };
+        click(&mut s);
+        click(&mut s);
+        assert!(s.listen_film, "a double click zooms in");
+        draw(&mut s, &mut p, &[16.7], 60);
+        crate::clock::pass(std::time::Duration::from_millis(500));
+        click(&mut s);
+        click(&mut s);
+        assert!(!s.listen_film, "and out");
     }
 }
