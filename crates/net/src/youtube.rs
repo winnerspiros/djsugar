@@ -1184,10 +1184,10 @@ impl YouTube {
     /// As [`Self::fetch`]; `upgrade` fetches a kept file of lesser quality again instead of handing it back.
     fn fetch_as(&self, video: &str, dir: &Path, progress: crate::Progress<'_>, upgrade: bool) -> Result<PathBuf> {
         // A file kept from before the best stream was always taken is fetched again; it stays should that fail.
-        let kept = ["m4a", "webm", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file());
+        let kept = ["webm", "m4a", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file());
         let mark = dir.join(format!("{video}.best"));
         if let Some(f) = &kept
-            && mark.is_file()
+            && settled(f, &mark)
         {
             return Ok(f.clone());
         }
@@ -1217,7 +1217,8 @@ impl YouTube {
         std::fs::create_dir_all(dir).map_err(net)?;
         let _loading = (!upgrade).then(Loading::new);
         let began = std::time::Instant::now();
-        if let Some(to) = self.by_kept_link(video, dir, progress, began) {
+        // A link kept ahead may be AAC: an upgrade takes opus alone, so it asks the players instead.
+        if let Some(to) = self.by_kept_link(video, dir, progress, began, upgrade) {
             if let Some(m) = &moved {
                 let _ = std::fs::remove_file(m);
             }
@@ -1241,6 +1242,11 @@ impl YouTube {
                 formats.sort_by_key(|f| !f.pieces);
             }
             for f in formats {
+                // An upgrade is for opus at 48 kHz alone: YouTube's AAC, and its stream of pieces (AAC too), are
+                // what the kept file already is, so they are passed over rather than kept as "the best".
+                if upgrade && f.height == 0 && (f.pieces || f.m4a) {
+                    continue;
+                }
                 let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
                 let url = with_token(&f, tokens.as_ref(), ua);
                 // Held for an advert, a file's link is tried each second meanwhile: it is often answered sooner.
@@ -1338,6 +1344,10 @@ impl YouTube {
             }
             (Err(e), Some(f), Some(m)) if std::fs::rename(m, f).is_ok() && !matches!(e, Error::Stopped) => {
                 crate::note(&format!("youtube {video}: {e}; kept the earlier file"));
+                if upgrade {
+                    // No opus offered now: asked again only once the mark has aged.
+                    let _ = std::fs::write(&mark, b"");
+                }
                 return Ok(f.clone());
             }
             _ => {}
@@ -1363,7 +1373,7 @@ impl YouTube {
     /// Fetches a song kept from before the best stream was taken again at the best quality, as when it is lined up
     /// next: one at a time, never while a song is being got, and the kept file stays should it fail.
     pub fn better(&self, video: &str, dir: &Path) {
-        let kept = ["m4a", "webm", "aac"].iter().any(|ext| dir.join(format!("{video}.{ext}")).is_file());
+        let kept = ["webm", "m4a", "aac"].iter().any(|ext| dir.join(format!("{video}.{ext}")).is_file());
         if !kept || !valid_id(video) {
             return;
         }
@@ -1372,7 +1382,8 @@ impl YouTube {
         while LOADS.load(std::sync::atomic::Ordering::Acquire) > 0 {
             std::thread::sleep(Duration::from_millis(250));
         }
-        if dir.join(format!("{video}.best")).is_file() {
+        let kept = ["webm", "m4a", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file());
+        if kept.is_some_and(|f| settled(&f, &dir.join(format!("{video}.best")))) {
             return;
         }
         let waited = waited.elapsed().as_millis();
@@ -1541,12 +1552,22 @@ impl YouTube {
 
     /// Mints tokens for one download; a fresh visitor ID from the mint is kept.
     /// Gets a video again by the link that worked for it before, while that holds: nobody is asked.
-    fn by_kept_link(&self, video: &str, dir: &Path, progress: crate::Progress<'_>, began: Instant) -> Option<PathBuf> {
+    fn by_kept_link(
+        &self,
+        video: &str,
+        dir: &Path,
+        progress: crate::Progress<'_>,
+        began: Instant,
+        opus_only: bool,
+    ) -> Option<PathBuf> {
         let link = {
             let mut links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             links.retain(|_, l| l.until > Instant::now());
             links.get(video).filter(|l| l.ready.is_none_or(|at| at <= Instant::now())).cloned()?
         };
+        if opus_only && link.ext != "webm" {
+            return None;
+        }
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
         let others = elsewhere(&link.url);
         let links: Vec<&str> = std::iter::once(link.url.as_str()).chain(others.iter().map(String::as_str)).collect();
@@ -1606,6 +1627,18 @@ fn link_ahead(formats: &[Format], tokens: Option<&PoTokens>, ua: &'static str) -
     }
     let url = with_token(f, tokens, ua);
     Some(Link { until: expires(&url)?, ext: f.ext(), size: f.size, ready: f.ready, ua, url })
+}
+
+/// How long a kept AAC file marked best is left before opus is asked for again: YouTube often lists opus for a
+/// video later, and once to a client it did not before.
+const AAC_RETRY: Duration = Duration::from_secs(6 * 3600);
+
+/// Whether the kept file `f` is done with: opus at 48 kHz marked best, or AAC marked best within [`AAC_RETRY`].
+/// A mark alone once ended every upgrade, so AAC kept by a stream of pieces stayed AAC for good.
+fn settled(f: &Path, mark: &Path) -> bool {
+    let Ok(m) = std::fs::metadata(mark) else { return false };
+    f.extension().is_some_and(|e| e == "webm")
+        || m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < AAC_RETRY)
 }
 
 /// What a kept file holds, by how it is packed: YouTube's AAC is at 44.1 kHz, its opus at 48 kHz.
@@ -2552,6 +2585,23 @@ mod tests {
         assert_eq!(parse_search(&v, 60).iter().map(|h| h.seconds).collect::<Vec<_>>(), [245]);
         assert!(searched(&v) && searched(&json!({"estimatedResults": "0", "contents": {}})));
         assert!(!searched(&json!({"responseContext": {"visitorData": "x"}})));
+    }
+
+    #[test]
+    fn a_kept_aac_file_is_asked_again_for_opus_once_its_mark_ages() {
+        let dir = std::env::temp_dir().join(format!("yt-settled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (aac, webm, mark) = (dir.join("v.aac"), dir.join("v.webm"), dir.join("v.best"));
+        std::fs::write(&aac, b"a").unwrap();
+        std::fs::write(&webm, b"o").unwrap();
+        assert!(!settled(&aac, &mark), "no mark: fetched again");
+        std::fs::write(&mark, b"").unwrap();
+        assert!(settled(&webm, &mark) && settled(&aac, &mark));
+        let old = std::time::SystemTime::now() - AAC_RETRY - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&mark).unwrap().set_modified(old).unwrap();
+        assert!(settled(&webm, &mark), "opus stays best");
+        assert!(!settled(&aac, &mark), "AAC is asked again for opus");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

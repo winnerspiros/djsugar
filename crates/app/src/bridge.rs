@@ -513,6 +513,14 @@ impl Bridge {
     /// Loads the file on a deck with its sound as already decoded, which the engine plays and analyses.
     pub fn load(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>) {
         self.rate[d] = f64::from(audio.sample_rate.max(1));
+        // The song's own rate against the output's: opus is 48 kHz end to end only where the output runs at 48 kHz.
+        let out = self.rate();
+        crate::log::note(&format!(
+            "deck {}: the song at {} Hz, the output at {out} Hz{}",
+            d + 1,
+            audio.sample_rate,
+            if out == audio.sample_rate { ", played as it is" } else { ", resampled on the deck" }
+        ));
         let mut track = scan::read_track(d, path);
         track.audio = Some(audio);
         let loads = self.get(&deck_group(d), "loads");
