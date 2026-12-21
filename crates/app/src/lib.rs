@@ -1734,6 +1734,11 @@ pub(crate) fn spare_font(c: char) -> Option<&'static [u8]> {
     use std::collections::HashMap;
     type Known = HashMap<u32, Option<&'static [u8]>>;
     static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    // Marks that show nothing (direction isolates and marks, joiners, the byte order mark) are in no font worth a
+    // look: going through every system font for one froze the screen 117 ms.
+    if matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}') {
+        return None;
+    }
     let script = SCRIPTS.iter().position(|(_, ranges, _)| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c)));
     let key = u32::from(c) >> 7;
     let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
