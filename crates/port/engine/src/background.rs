@@ -850,6 +850,16 @@ impl Turns {
 
 static TURNS: Turns = Turns { state: Mutex::new((None, [0; KINDS])), freed: Condvar::new() };
 
+/// The kind of work waiting for the turn that ranks with or before `work`, if any: what a long job of that kind
+/// holding the turn keeps waiting.
+pub fn waiting_before(work: Work) -> Option<Work> {
+    let state = TURNS.state.lock().unwrap_or_else(PoisonError::into_inner);
+    [Work::Beats, Work::Words, Work::Stems, Work::Maps]
+        .into_iter()
+        .take(work as usize + 1)
+        .find(|w| state.1[*w as usize] > 0)
+}
+
 thread_local! {
     /// Whether this thread holds the turn: work it calls that asks for one again goes on under it.
     static HOLDS: Cell<bool> = const { Cell::new(false) };

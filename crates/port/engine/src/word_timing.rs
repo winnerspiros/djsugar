@@ -2,7 +2,7 @@
 //! checks timed lyrics against the singing ([`check_words`]), mending or refusing them. Whisper base (MIT), downloaded.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use crate::lyrics::{Line, Word};
 use crate::whisper::Ear;
@@ -37,7 +37,48 @@ pub fn stop() {
 }
 
 fn going() -> bool {
-    !STOP.load(Relaxed)
+    if STOP.load(Relaxed) {
+        return false;
+    }
+    let Some(to) = CHECKING.load(Relaxed).then(giving_way).flatten() else { return true };
+    *GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(to);
+    false
+}
+
+/// What the check under way gave way to, once it has.
+static GAVE_WAY: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// Set while timed lyrics are held against the singing ([`check_words`]): Whisper then takes minutes of the
+/// cores for words that are shown already, so it gives way to anything else that wants them.
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// How many songs' untimed lyrics wait to be timed ([`wanted`]).
+static WANTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Untimed lyrics waiting to be timed while it is held: a check under way gives way to them.
+pub struct Wanted(());
+
+impl Drop for Wanted {
+    fn drop(&mut self) {
+        WANTED.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Notes that a song's untimed lyrics wait to be timed, until the [`Wanted`] is dropped.
+pub fn wanted() -> Wanted {
+    WANTED.fetch_add(1, Relaxed);
+    Wanted(())
+}
+
+/// What a check under way gives way to: untimed lyrics waiting, or a song's beats or words waiting for the turn.
+fn giving_way() -> Option<&'static str> {
+    if WANTED.load(Relaxed) > 0 {
+        return Some("untimed lyrics");
+    }
+    match crate::background::waiting_before(crate::background::Work::Words)? {
+        crate::background::Work::Beats => Some("a song's beats"),
+        _ => Some("another song's words"),
+    }
 }
 
 /// Where [`time_words`] reports its [`Stage`].
@@ -272,14 +313,24 @@ pub fn retimed(lines: &[Line], speed: f64, offset: f64) -> Vec<Line> {
 /// lines shifted by the parts known not to be the song, taken when that alone puts them right.
 pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: Report) -> Result<Checked, String> {
     let told = report.clone();
-    listen(path, report, |ear, samples| {
+    let began = std::time::Instant::now();
+    let checked = listen(path, report, |ear, samples| {
+        // Under the turn: waiting for it, the check would give way to itself.
+        *GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        CHECKING.store(true, Relaxed);
         // Lines put right as they stand have their words only spread along them: those are then listened for.
         Ok(match lines_checked(path, lines, moved, ear, samples, &told)? {
             Checked::Right => by_word(ear, samples, lines)?.map_or(Checked::Right, Checked::Placed),
             Checked::Mended(set) => Checked::Mended(by_word(ear, samples, &set)?.unwrap_or(set)),
             other => other,
         })
-    })
+    });
+    CHECKING.store(false, Relaxed);
+    // Given way, what was heard is not taken for a check: the lyrics are checked again when the track next loads.
+    match GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        Some(to) => Err(format!("the check gave way to {to} after {:.0} s", began.elapsed().as_secs_f64())),
+        None => checked,
+    }
 }
 
 /// How far from where its line says it starts a line's first word may be heard and the hearing be believed.
@@ -739,6 +790,29 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_check_gives_way_to_untimed_lyrics_and_to_work_waiting_for_its_turn() {
+        use crate::background::{turn_while, Work};
+        let _turn = turn_while(Work::Words, || true).unwrap();
+        let gave_way = || GAVE_WAY.lock().unwrap().take();
+        CHECKING.store(true, Relaxed);
+        assert!(going(), "nothing waits");
+        let untimed = wanted();
+        assert!(!going());
+        assert_eq!(gave_way(), Some("untimed lyrics"));
+        drop(untimed);
+        assert!(going());
+        let left = std::sync::Arc::new(AtomicBool::new(false));
+        let leaves = left.clone();
+        let other = std::thread::spawn(move || turn_while(Work::Words, || !leaves.load(Relaxed)).is_none());
+        let waited =
+            (0..500).take_while(|_| going()).map(|_| std::thread::sleep(std::time::Duration::from_millis(10))).count();
+        assert!(waited < 500, "the check went on while another song waited for its turn");
+        assert_eq!(gave_way(), Some("another song's words"));
+        left.store(true, Relaxed);
+        assert!(other.join().unwrap());
+        CHECKING.store(false, Relaxed);
+    }
     #[test]
     fn fits_past_one_place_heard_at_a_chorus_elsewhere() {
         let places = [(30.0, 29.82), (59.0, 82.6), (91.0, 90.77), (131.0, 130.61)];

@@ -908,7 +908,16 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // Waiting its turn counts: the aligner stays loaded through a run of songs played from the notification.
     let _need = djsugar_engine::aligner::need();
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    // Untimed words are timed first: a check of another song's timed ones under way gives way to them.
+    let _wanted = (!lyrics.lines.is_empty() && lyrics.untimed()).then(djsugar_engine::word_timing::wanted);
+    let _turn = match TURN.try_lock() {
+        Ok(turn) => turn,
+        Err(_) => {
+            let ahead = HEARD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            crate::log::note(&format!("lyrics: {:?} waits to be listened to, behind {ahead:?}", path.file_name()));
+            TURN.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    };
     if called_off(path) || !WANTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p == path) {
         return None;
     }
@@ -987,10 +996,21 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<O
     Ok(Some(mended.map(Lyrics::of)))
 }
 
+/// What times `words`.
+fn by(words: &str) -> &'static str {
+    match djsugar_engine::aligner::route(words) {
+        djsugar_engine::aligner::Route::Qwen(_) => "Qwen3-ForcedAligner on the NPU",
+        djsugar_engine::aligner::Route::Ctc => "DJ Sugar's own aligner",
+        djsugar_engine::aligner::Route::Neither => "Whisper",
+    }
+}
+
 /// Times a file's untimed lyrics and keeps them beside it as an `.lrc`: each word where it is heard sung, or, when
 /// the words can't be made out, the lines spread over the sung stretches.
 pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Lyrics, String> {
     let began = std::time::Instant::now();
+    let words: String = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
+    crate::log::note(&format!("lyrics: timing {} untimed lines by {}", lyrics.lines.len(), by(&words)));
     match djsugar_engine::word_timing::time_words(path, &lyrics.lines, report(said)) {
         Ok(lines) => lyrics = Lyrics::of(lines),
         Err(why) if called_off(path) => return Err(why),
@@ -1002,13 +1022,7 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
             }
         }
     }
-    let words: String = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
-    let by = match djsugar_engine::aligner::route(&words) {
-        djsugar_engine::aligner::Route::Qwen(_) => "Qwen3-ForcedAligner on the NPU",
-        djsugar_engine::aligner::Route::Ctc => "DJ Sugar's own aligner",
-        djsugar_engine::aligner::Route::Neither => "Whisper",
-    };
-    crate::log::note(&format!("lyrics timed by {by} in {:.0} s", began.elapsed().as_secs_f64()));
+    crate::log::note(&format!("lyrics timed by {} in {:.0} s", by(&words), began.elapsed().as_secs_f64()));
     let _ = std::fs::write(path.with_extension("lrc"), format!("{CHECKED}\n{}", lrc::to_lrc(&lyrics.lines)));
     Ok(lyrics)
 }
