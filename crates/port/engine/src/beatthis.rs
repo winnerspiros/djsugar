@@ -288,9 +288,16 @@ pub fn set_npu(dir: std::path::PathBuf) {
         djsugar_infer::litert::set_cache(cache.join("gpu"));
     }
     if NPU.set(dir).is_ok() {
-        // Loaded off every track once the first song plays steadily: the tracks meanwhile run on the CPU.
+        // In the DJ view it loads at once while nothing plays, so a song loaded by hand finds it ready. The player
+        // page has its beats only for song maps, after a song has played: there it loads once the first song
+        // plays steadily, and costs the opening nothing.
         std::thread::spawn(|| {
-            crate::background::wait_for_first_song("beats: loading Beat This! onto the NPU");
+            std::thread::sleep(crate::background::PAGE_KNOWN);
+            if crate::background::player() || crate::background::playing() {
+                crate::background::wait_for_first_song("beats: loading Beat This! onto the NPU");
+            } else {
+                crate::note("beats: loading Beat This! onto the NPU now, the DJ view up and nothing playing");
+            }
             npu()
         });
     }

@@ -329,6 +329,9 @@ pub fn wait_for_first_song(what: &str) {
     crate::note(&format!("{what} waited for the first song to settle: {} ms", ms(began)));
 }
 
+/// How long after launch the page shown (player or DJ view) is surely known.
+pub const PAGE_KNOWN: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Since when each deck has played without a stop.
 static PLAYING_SINCE: Mutex<[Option<std::time::Instant>; 8]> = Mutex::new([None; 8]);
 /// Whether the player page is up: one deck sounds, the others hold the songs lined up after it.

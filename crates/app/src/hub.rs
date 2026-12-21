@@ -389,6 +389,8 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Option<PathBuf> {
+        // A reupload names the song's own artist in its title, not the uploader: the song is looked for as that.
+        let hit = &crate::pick::as_named(hit);
         let words = format!("{} {}", hit.artist, crate::pick::core_by(&hit.artist, &hit.title));
         let words = words.trim();
         let began = std::time::Instant::now();

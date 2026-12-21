@@ -128,6 +128,21 @@ pub(crate) fn core_by<'a>(artist: &str, title: &'a str) -> &'a str {
     core(title)
 }
 
+/// The track as its title names it where an uploader put "Artist - Title" there under its own name: SoundCloud
+/// reuploads, channels. Left as it is where the title starts with the uploader or has no dash.
+pub(crate) fn as_named(hit: &Hit) -> Hit {
+    let t = hit.title.trim();
+    let split = [" - ", " \u{2013} ", " \u{2014} "].iter().find_map(|d| t.split_once(d));
+    match split {
+        Some((who, what))
+            if !who.trim().is_empty() && !what.trim().is_empty() && !joined(who).contains(&joined(&hit.artist)) =>
+        {
+            Hit { artist: who.trim().to_owned(), title: what.trim().to_owned(), ..hit.clone() }
+        }
+        _ => hit.clone(),
+    }
+}
+
 /// The title without what a catalogue adds in brackets or after a dash: a featured artist, a remaster.
 pub(crate) fn core(title: &str) -> &str {
     let cut = title.find(['(', '[']).unwrap_or(title.len());
@@ -407,6 +422,17 @@ pub(crate) fn change(frames: &[Vec<f32>]) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reupload_is_looked_for_by_the_artist_its_title_names() {
+        let h = Hit { title: "Ioulia Kallimani \u{2013} 7/7".into(), artist: "LocoLatino".into(), ..Hit::default() };
+        let n = super::as_named(&h);
+        assert_eq!((n.artist.as_str(), n.title.as_str()), ("Ioulia Kallimani", "7/7"));
+        let own = Hit { title: "LocoLatino - Song".into(), artist: "LocoLatino".into(), ..Hit::default() };
+        assert_eq!(super::as_named(&own).artist, "LocoLatino");
+        let plain = Hit { title: "7/7".into(), artist: "Ioulia Kallimani".into(), ..Hit::default() };
+        assert_eq!(super::as_named(&plain).title, "7/7");
+    }
+
     use super::*;
 
     #[test]
