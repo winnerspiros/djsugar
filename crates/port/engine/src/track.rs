@@ -176,6 +176,8 @@ pub struct Audio {
     /// The track split into stems, when it has them; set once they start
     /// decoding, possibly while the track is already playing.
     stems: OnceLock<Arc<Stems>>,
+    /// What the model adds to better its sound, filled in while it may already be playing.
+    layer: OnceLock<Arc<crate::restore::Layer>>,
     /// How loud the track is, once analysed; auto gain levels it.
     loudness: OnceLock<Loudness>,
 }
@@ -210,6 +212,7 @@ impl Audio {
             decoded: AtomicUsize::new(0),
             complete: AtomicBool::new(false),
             stems: OnceLock::new(),
+            layer: OnceLock::new(),
             loudness: OnceLock::new(),
         });
         let writer = AudioWriter { audio: audio.clone(), buf: Vec::with_capacity(FIRST), chunk: 0 };
@@ -259,6 +262,16 @@ impl Audio {
     /// The track's stems, if it has them.
     pub fn stems(&self) -> Option<&Arc<Stems>> {
         self.stems.get()
+    }
+
+    /// What the model adds to the track's sound, if it has begun on it.
+    pub fn layer(&self) -> Option<&Arc<crate::restore::Layer>> {
+        self.layer.get()
+    }
+
+    /// Gives the audio its added layer, which must be at its rate and length. False if it already has one.
+    pub fn set_layer(&self, layer: Arc<crate::restore::Layer>) -> bool {
+        layer.sample_rate() == self.sample_rate && layer.len() == self.len() && self.layer.set(layer).is_ok()
     }
 
     /// How loud the track is, once it has been analysed.

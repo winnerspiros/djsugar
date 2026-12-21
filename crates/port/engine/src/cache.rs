@@ -260,7 +260,7 @@ fn store_overview(file: &Path, o: &[OverviewSlice]) {
 /// Writes `data` aside and renames it over `file`, so a reader never sees half of it. Where
 /// the rename fails because the file is in use (Windows, or a scanner holding it) and what's
 /// there already passes `valid`, another writer stored the same thing first and that stands.
-fn replace(file: &Path, data: &[u8], valid: impl Fn(&[u8]) -> bool) -> std::io::Result<()> {
+pub(crate) fn replace(file: &Path, data: &[u8], valid: impl Fn(&[u8]) -> bool) -> std::io::Result<()> {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = file.with_extension(format!("tmp{}-{n}", std::process::id()));
