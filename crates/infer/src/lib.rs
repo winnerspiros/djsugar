@@ -1,17 +1,31 @@
-//! Fixed-shape models on the best this device has: a Snapdragon NPU (QNN), another Android phone's GPU (LiteRT),
-//! Apple's Neural Engine (Core ML) or the CPU (rten). Backends are tried in the platform's order, each on the file
-//! made for it; the first that opens and passes the caller's check is kept and remembered for the device.
+//! Fixed-shape models on the best this device has: a Snapdragon NPU (QNN), another phone's GPU (LiteRT), Apple's
+//! Neural Engine (Core ML), a desktop's NVIDIA GPU (ONNX Runtime) or the CPU (rten), in the platform's order, each on
+//! its own file; the first that opens and passes the caller's check is kept and remembered for the device.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "coreml")]
 pub mod coreml;
 #[cfg(unix)]
 pub mod litert;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod ortgpu;
 #[cfg(target_os = "android")]
 pub mod qnn;
 pub mod rten;
+
+/// The CPU's time for `<name>.rten` in `dir`, if there, on one input: what the accelerators' probes compare with.
+#[cfg(test)]
+fn rten_baseline(dir: &Path, name: &str, shape: &[usize], input: &[f32]) -> Option<(Vec<f32>, f64)> {
+    let spec = Spec { name: name.into(), inputs: vec![shape.to_vec()] };
+    let session = Backend::open(&rten::Rten, &spec, dir).ok()?;
+    let first = session.run(&[(shape, input)]).ok()?.concat();
+    let began = std::time::Instant::now();
+    for _ in 0..3 {
+        session.run(&[(shape, input)]).ok()?;
+    }
+    Some((first, began.elapsed().as_secs_f64() * 1000.0 / 3.0))
+}
 
 /// A backend, as remembered and as named in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,18 +36,21 @@ pub enum Kind {
     LiteRtGpu,
     /// Core ML: the Neural Engine where there is one, else the GPU and CPU.
     CoreMl,
+    /// ONNX Runtime on a desktop's NVIDIA GPU (TensorRT, CUDA); OpenVINO and DirectML wait to be measured.
+    OrtGpu,
     /// The pure-Rust CPU runtime: runs everywhere, so it is always last.
     Rten,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Qnn, Kind::LiteRtGpu, Kind::CoreMl, Kind::Rten];
+    pub const ALL: [Kind; 5] = [Kind::Qnn, Kind::LiteRtGpu, Kind::CoreMl, Kind::OrtGpu, Kind::Rten];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Qnn => "qnn",
             Kind::LiteRtGpu => "litert-gpu",
             Kind::CoreMl => "coreml",
+            Kind::OrtGpu => "ort-gpu",
             Kind::Rten => "rten",
         }
     }
@@ -48,7 +65,8 @@ impl Kind {
         let ext = match self {
             Kind::Qnn => "onnx",
             Kind::LiteRtGpu => "tflite",
-            Kind::CoreMl => "mlpackage",
+            Kind::CoreMl => "mlmodelc",
+            Kind::OrtGpu => "gpu.onnx",
             Kind::Rten => "rten",
         };
         format!("{name}.{ext}")
@@ -84,7 +102,7 @@ impl Os {
         match self {
             Os::Android => &[Kind::Qnn, Kind::LiteRtGpu, Kind::Rten],
             Os::Apple => &[Kind::CoreMl, Kind::Rten],
-            Os::Other => &[Kind::Rten],
+            Os::Other => &[Kind::OrtGpu, Kind::Rten],
         }
     }
 }
@@ -123,8 +141,10 @@ fn backend(kind: Kind) -> Option<Box<dyn Backend>> {
         Kind::Qnn => Some(Box::new(qnn::Qnn)),
         #[cfg(unix)]
         Kind::LiteRtGpu => Some(Box::new(litert::LiteRtGpu)),
-        #[cfg(feature = "coreml")]
+        #[cfg(target_vendor = "apple")]
         Kind::CoreMl => Some(Box::new(coreml::CoreMl)),
+        #[cfg(any(windows, target_os = "linux"))]
+        Kind::OrtGpu => Some(Box::new(ortgpu::OrtGpu)),
         Kind::Rten => Some(Box::new(rten::Rten)),
         #[allow(unreachable_patterns)]
         _ => None,
@@ -265,6 +285,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("djsugar-infer-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn desktops_try_their_gpu_and_apples_core_ml_before_the_cpu() {
+        assert_eq!(Os::Other.order(), [Kind::OrtGpu, Kind::Rten]);
+        assert_eq!(Os::Apple.order(), [Kind::CoreMl, Kind::Rten]);
+        assert_eq!(Kind::OrtGpu.file("ctc"), "ctc.gpu.onnx");
+        assert_eq!(Kind::CoreMl.file("ctc"), "ctc.mlmodelc");
+        assert_eq!(Kind::parse("ort-gpu"), Some(Kind::OrtGpu));
+        let built: Vec<Kind> = backends().iter().map(|b| b.kind()).collect();
+        if cfg!(any(windows, target_os = "linux")) {
+            assert_eq!(built, [Kind::OrtGpu, Kind::Rten]);
+        }
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(built, [Kind::CoreMl, Kind::Rten]);
+        }
     }
 
     #[test]
