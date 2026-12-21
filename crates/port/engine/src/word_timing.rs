@@ -332,6 +332,14 @@ pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: 
             CHECKING.store(true, Relaxed);
             // Lines put right as they stand have their words only spread along them: those are then listened for.
             Ok(match lines_checked(path, lines, moved, ear, samples, &told)? {
+                // Lines found right need only their words placed, a listen as long as the song: worth it on a cool
+                // phone only. Warm, the words stay spread along their lines, which shows them well enough.
+                Checked::Right if crate::background::heat() > 0 => {
+                    crate::note(
+                        "lyrics: the lines are right; their words stay spread, the phone too warm to listen for them",
+                    );
+                    Checked::Right
+                }
                 Checked::Right => by_word(ear, samples, lines)?.map_or(Checked::Right, Checked::Placed),
                 Checked::Mended(set) => Checked::Mended(by_word(ear, samples, &set)?.unwrap_or(set)),
                 other => other,

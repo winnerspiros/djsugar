@@ -54,6 +54,10 @@ const REST: Duration = Duration::from_secs(60);
 
 static OUT: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
 static RESTING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// The least time between two asks begun: lrclib counts asks a second, and a burst of a song's spellings ran into
+/// its limit and a minute's rest for every song after.
+const GAP: Duration = Duration::from_millis(300);
+static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// Answers lately had, by address: a song's lyrics are looked for in rounds, and the last asks the same searches
 /// again with no length to go by. Kept, they are not asked twice; the oldest go past [`REMEMBERED`].
@@ -100,6 +104,13 @@ fn ask(url: &str) -> Result<Value> {
             return Err(Error::Status(429));
         }
         *n += 1;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(wait) = last.map(|t| GAP.saturating_sub(t.elapsed())) {
+            std::thread::sleep(wait);
+        }
+        *last = Some(std::time::Instant::now());
     }
     let got = read(
         agent()

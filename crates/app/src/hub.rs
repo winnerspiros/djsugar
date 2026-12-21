@@ -895,6 +895,7 @@ impl Hub {
             rx,
         };
         hub.ask_channels();
+        hub.better_kept();
         hub
     }
 
@@ -1666,6 +1667,35 @@ impl Hub {
         });
     }
 
+    /// Songs kept as YouTube's AAC from before the opus was always taken get their opus in the background, a few
+    /// each launch and one at a time behind any load, so a song loaded by hand is opus from its first play and is
+    /// not worked out twice when its opus comes mid-song.
+    fn better_kept(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let (c, dir) = (self.clients.clone(), self.cache.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(BETTER_KEPT_AFTER);
+            let Ok(entries) = std::fs::read_dir(&dir) else { return };
+            let ids: Vec<String> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "m4a" || e == "aac"))
+                .filter(|p| !p.with_extension("webm").is_file() && !p.with_extension("best").is_file())
+                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .take(BETTER_KEPT)
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            crate::log::note(&format!("{} kept AAC songs get their opus in the background", ids.len()));
+            for id in ids {
+                // Never while a deck waits on a load: `better` itself stands behind every load.
+                sugar_net::youtube::ahead(|| c.youtube.better(&id, &dir));
+            }
+        });
+    }
+
     /// Where a track got for a list goes instead of a deck: Automix's list, or the Sidelist.
     pub const TO_MIX: usize = 100;
     pub const TO_SIDE: usize = 101;
@@ -2201,6 +2231,9 @@ const OWN: [Service; 11] = [
 ];
 /// How long a fetched sound waits for its picture and marked parts before it is handed on without them.
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long after launch kept AAC songs start getting their opus, and how many each launch.
+const BETTER_KEPT_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
+const BETTER_KEPT: usize = 20;
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.
 const AHEAD: usize = 2;
 const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
