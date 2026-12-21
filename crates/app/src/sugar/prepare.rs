@@ -396,7 +396,8 @@ impl Prepare {
             return;
         }
         self.fit_at = key;
-        let traits = |path: &str| self.pool.iter().find(|p| p.song.path == path).map(|p| &p.traits);
+        // By the pool's index: a search through the pool for each row grew as the rows times the pool.
+        let traits = |path: &str| self.pooled.get(path).map(|&k| &self.pool[k].traits);
         let base: Option<&Traits> = from.as_deref().and_then(traits);
         self.fit = self
             .rows
@@ -2254,6 +2255,24 @@ mod tests {
             frame(&mut s, &mut p, w, h);
             assert!(!s.prepare.moving(), "{w}x{h} at rest");
         }
+    }
+
+    #[test]
+    #[ignore = "a measure: prints the time to fit 5000 mapped rows to a picked song"]
+    fn fitting_the_rows_to_a_picked_song() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = state(5000, size.0, size.1);
+        s.prepare_press(Prep::Row(0));
+        frame(&mut s, &mut p, size.0, size.1);
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            s.prepare.rev += 1;
+            let t = std::time::Instant::now();
+            frame(&mut s, &mut p, size.0, size.1);
+            best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(s.prepare.fit.iter().filter(|f| f.is_some()).count() > 1000, "rows fitted");
+        println!("MEASURE fitting 5000 rows to a picked song: {best:.2} ms");
     }
 
     #[test]
