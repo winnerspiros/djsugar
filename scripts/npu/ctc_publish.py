@@ -17,6 +17,8 @@ import tempfile
 
 INT8, EXPORT = sys.argv[1:3]
 LISTS = ["v69", "v73", "v75", "v79", "v81", "v85", "gpu"]
+if os.environ.get("ONLY"):  # one list at a time, as ctc_hub.py builds one generation at a time
+    LISTS = [v for v in LISTS if v == os.environ["ONLY"]]
 OWN = ("ctc.json", "ctc.rten", "ctc.onnx", "ctc.bin")
 
 

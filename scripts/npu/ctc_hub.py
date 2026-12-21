@@ -62,9 +62,12 @@ for d, c in jobs:
     outs = list(got.values())[0]
     agree = np.mean([np.mean(o.reshape(w.shape).argmax(-1) == w.argmax(-1)) for o, w in zip(outs, wants)])
     worst = max(float(np.max(np.abs(o.reshape(w.shape) - w))) for o, w in zip(outs, wants))
+    cos = min(float(np.dot(o.ravel(), w.ravel()) / (np.linalg.norm(o) * np.linalg.norm(w)))
+              for o, w in zip(outs, wants))
     prof = p.download_profile()
     ms = prof["execution_summary"]["estimated_inference_time"] / 1000
-    print(f"{d.name} {hexagon}: {ms:.1f} ms a window, frames agree {agree:.4f}, worst {worst:.3f}", flush=True)
+    print(f"{d.name} {hexagon}: {ms:.1f} ms a window, frames agree {agree:.4f}, worst {worst:.3f}, cosine {cos:.6f}",
+          flush=True)
     if agree >= 0.98:
         keep(target, "ctc", hexagon)
         print(f"{hexagon}: kept", flush=True)

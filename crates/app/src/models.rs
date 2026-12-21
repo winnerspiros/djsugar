@@ -93,16 +93,31 @@ fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize, usize) {
     (lines, first, small, own)
 }
 
-/// Which of the kept list's stages can run now from the parts already on the phone, before any network: Beat
-/// This!, stems, DJ Sugar's own aligner, Qwen's, each once every part it needs is whole (its size as listed).
+/// Whether a listed part on the phone is the one the line names: its size, and the hash it was checked against when
+/// it came (kept beside it as `<name>.sha256`). The size alone cannot tell a model's new weights from its old: DJ
+/// Sugar's own aligner retrained is the very same 113885321 bytes for the CPU.
 #[cfg(any(target_os = "android", test))]
-fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>) -> [bool; 4] {
-    let (lines, first, small, own) = fetch_order(listed);
-    let whole = |l: &&str| match l.split(' ').collect::<Vec<_>>()[..] {
-        [name, ..] if name.starts_with("scnet") || name.starts_with("stems.") => true,
-        [name, listed, _] => size(name).is_some_and(|got| listed.parse() == Ok(got)),
+fn current(line: &str, size: impl Fn(&str) -> Option<u64>, hash: impl Fn(&str) -> Option<String>) -> bool {
+    match line.split(' ').collect::<Vec<_>>()[..] {
+        [name, listed, want] => {
+            size(name).is_some_and(|got| listed.parse() == Ok(got)) && hash(name).is_some_and(|got| got == want)
+        }
         _ => true,
-    };
+    }
+}
+
+/// Where the hash a part was checked against is kept.
+#[cfg(target_os = "android")]
+fn stamp(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{name}.sha256"))
+}
+
+/// Which of the kept list's stages can run now from the parts already on the phone, before any network: Beat
+/// This!, stems, DJ Sugar's own aligner, Qwen's, each once every part it needs is whole and the one listed.
+#[cfg(any(target_os = "android", test))]
+fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>, hash: impl Fn(&str) -> Option<String>) -> [bool; 4] {
+    let (lines, first, small, own) = fetch_order(listed);
+    let whole = |l: &&str| l.starts_with("scnet") || l.starts_with("stems.") || current(l, &size, &hash);
     let upto = |n: usize| !lines.is_empty() && lines[..n].iter().all(whole);
     [first > 0 && upto(first), upto(small), own > small && upto(own), upto(lines.len())]
 }
@@ -121,8 +136,18 @@ pub fn npu() {
             let list = dir.join("list.txt");
             // The parts kept from an earlier run go to work at once, before and without the network.
             let size = |name: &str| std::fs::metadata(dir.join(name)).ok().map(|m| m.len());
+            let hash = |name: &str| std::fs::read_to_string(stamp(&dir, name)).ok();
             if let Ok(kept) = std::fs::read_to_string(&list) {
-                let [beats, stems, own, all] = on_hand(&kept, size);
+                // Parts fetched before their hashes were kept beside them were checked against the kept list's.
+                for line in kept.lines() {
+                    if let [name, listed, h] = line.split(' ').collect::<Vec<_>>()[..]
+                        && hash(name).is_none()
+                        && size(name).is_some_and(|got| listed.parse() == Ok(got))
+                    {
+                        let _ = std::fs::write(stamp(&dir, name), h);
+                    }
+                }
+                let [beats, stems, own, all] = on_hand(&kept, size, hash);
                 if beats {
                     djsugar_engine::beatthis::set_npu(dir.clone());
                 }
@@ -162,14 +187,16 @@ pub fn npu() {
                 if k == own && own > small {
                     djsugar_engine::aligner::set_ctc(dir.clone());
                 }
-                let [name, size, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
+                let [name, _, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
                 // Parts of models the app no longer runs stay listed in the release; they are not fetched.
                 if name.starts_with("scnet") || name.starts_with("stems.") {
                     let _ = std::fs::remove_file(dir.join(name));
                     continue;
                 }
                 let to = dir.join(name);
-                if std::fs::metadata(&to).is_ok_and(|m| m.len().to_string() == size) {
+                let have = |n: &str| std::fs::metadata(dir.join(n)).ok().map(|m| m.len());
+                let had = |n: &str| std::fs::read_to_string(stamp(&dir, n)).ok();
+                if current(line, have, had) {
                     continue;
                 }
                 let part = to.with_extension("part");
@@ -186,6 +213,7 @@ pub fn npu() {
                     return Err(format!("{name} came damaged"));
                 }
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+                std::fs::write(stamp(&dir, name), hash).map_err(|e| e.to_string())?;
                 crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
             }
             djsugar_engine::beatthis::set_npu(dir.clone());
@@ -223,6 +251,11 @@ pub fn install() {
 
 #[cfg(test)]
 mod tests {
+    /// The hashes the parts on the phone were checked against: those of the list itself.
+    fn sums(listed: &str) -> impl Fn(&str) -> Option<String> + '_ {
+        move |n| Some(listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(2)?.to_owned())
+    }
+
     #[test]
     fn snapdragons_get_their_npus_parts_and_other_chips_the_gpus() {
         assert_eq!(super::parts("SM8550"), "v73");
@@ -254,14 +287,14 @@ mod tests {
     fn kept_parts_work_without_the_network() {
         let listed = "libQnnHtp.so 3 c\nbeatthis.bin 2 d\nhtdemucs.onnx 5 b\naudio.onnx 9 a\ntext.onnx 9 f\n";
         let all = |n: &str| listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
-        assert_eq!(super::on_hand(listed, all), [true, true, false, true]);
+        assert_eq!(super::on_hand(listed, all, sums(listed)), [true, true, false, true]);
         let no_text = |n: &str| if n == "text.onnx" { Some(4) } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_text), [true, true, false, false]);
+        assert_eq!(super::on_hand(listed, no_text, sums(listed)), [true, true, false, false]);
         let no_stems = |n: &str| if n == "htdemucs.onnx" { None } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_stems), [true, false, false, false]);
+        assert_eq!(super::on_hand(listed, no_stems, sums(listed)), [true, false, false, false]);
         let cut = |n: &str| if n == "beatthis.bin" { Some(1) } else { all(n) };
-        assert_eq!(super::on_hand(listed, cut), [false, false, false, false]);
-        assert_eq!(super::on_hand("", all), [false, false, false, false]);
+        assert_eq!(super::on_hand(listed, cut, sums(listed)), [false, false, false, false]);
+        assert_eq!(super::on_hand("", all, sums("")), [false, false, false, false]);
     }
 
     /// DJ Sugar's own aligner's parts come after stems and before Qwen's gigabyte, and it runs once they are in,
@@ -279,12 +312,28 @@ mod tests {
         assert_eq!((first, small, own), (1, 2, 5));
         let all = |n: &str| listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
         let no_qwen = |n: &str| if n == "text.onnx" { None } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_qwen), [true, true, true, false]);
+        assert_eq!(super::on_hand(listed, no_qwen, sums(listed)), [true, true, true, false]);
         let no_ctc = |n: &str| if n == "ctc.rten" { None } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_ctc), [true, true, false, false]);
+        assert_eq!(super::on_hand(listed, no_ctc, sums(listed)), [true, true, false, false]);
         // A list for phones without an NPU: the GPU's parts and the aligner's CPU part.
         let gpu = "htdemucs.tflite 5 b\nctc.json 2 h\nctc.rten 6 i\n";
         let size = |n: &str| gpu.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
-        assert_eq!(super::on_hand(gpu, size), [false, true, true, true]);
+        assert_eq!(super::on_hand(gpu, size, sums(gpu)), [false, true, true, true]);
+    }
+
+    /// A model retrained to the very same size (DJ Sugar's own aligner: 113885321 bytes of int8 weights before and
+    /// after) is fetched again when its list names a new hash, and is not taken as on hand meanwhile.
+    #[test]
+    fn a_part_of_the_same_size_with_a_new_hash_is_fetched_again() {
+        let was = "libQnnHtp.so 3 c\nhtdemucs.onnx 5 b\nctc.json 2 h\nctc.rten 6 old\n";
+        let now = "libQnnHtp.so 3 c\nhtdemucs.onnx 5 b\nctc.json 2 h\nctc.rten 6 new\n";
+        let size = |n: &str| was.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
+        assert!(super::current("ctc.rten 6 old", size, sums(was)));
+        assert!(!super::current("ctc.rten 6 new", size, sums(was)));
+        assert!(super::current("ctc.json 2 h", size, sums(was)));
+        assert_eq!(super::on_hand(now, size, sums(was)), [true, true, false, false]);
+        assert_eq!(super::on_hand(now, size, sums(now)), [true, true, true, true]);
+        // A part with no hash kept for it is not taken on its size alone.
+        assert!(!super::current("ctc.rten 6 old", size, |_: &str| None));
     }
 }
