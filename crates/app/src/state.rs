@@ -772,6 +772,9 @@ impl Default for Station {
 }
 
 pub const LONG_PRESS_MS: u128 = 450;
+/// How long a finger holds a song's row still to pick it up and carry it to a deck: well short of a long
+/// press, so the song is in hand as soon as the finger rests, and a row let go before a long press is a tap.
+pub const CARRY_MS: u128 = 200;
 /// The gap a list pulled down at its top must open, in pixels, for letting go to refresh it. The list resists:
 /// the gap is half the finger's travel.
 pub const PULL: f32 = 60.0;
@@ -4933,8 +4936,7 @@ impl State {
         if self.carry.is_none()
             && self.track_menu.is_none()
             && self.listen.menu.is_none()
-            && let Some(g) =
-                self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
+            && let Some(g) = self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= CARRY_MS)
         {
             let what = match g.target {
                 Some(Target::Library) if g.start.1 > self.library.y + 30.0 => {
@@ -7639,8 +7641,11 @@ impl State {
             && by == id
         {
             self.carry = None;
-            self.put_down(what, d.moved, if d.moved { d.last } else { d.start });
-            return;
+            // Picked up and let go where it was before a long press: a tap on the row, not its menu.
+            if d.moved || crate::clock::elapsed(d.at).as_millis() >= LONG_PRESS_MS {
+                self.put_down(what, d.moved, if d.moved { d.last } else { d.start });
+                return;
+            }
         }
         if std::mem::take(&mut self.pull) * 0.5 >= PULL {
             self.refresh = Some(std::time::Instant::now());
@@ -13215,6 +13220,53 @@ pub(crate) mod tests {
         assert!(faders.iter().all(|f| f.h >= 60.0 && f.y + f.h < 1080.0), "{faders:?}");
         assert!(s.rect_of(Target::Layer(0)).is_none(), "none is behind another");
         assert!(s.rect_of(Target::Library).is_some_and(|r| r.h >= 60.0), "the library keeps some room");
+    }
+
+    /// A library with one song's row at the top, and deck 1's jog wheel to its right.
+    fn row_and_deck() -> super::State {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Dj;
+        s.entries.push(crate::library::file(std::path::PathBuf::from("/music/new.mp3"), "New", "Someone", "Deezer"));
+        let last = s.entries.len() as u32 - 1;
+        (s.library, s.row_h, s.shown) = (Rect::new(0.0, 0.0, 400.0, 600.0), 40.0, vec![last]);
+        let list = s.library;
+        crate::sugar::hit(&mut s, list, Target::Library);
+        crate::sugar::hit(&mut s, Rect::new(600.0, 0.0, 300.0, 300.0), Target::Jog(0));
+        s
+    }
+
+    #[test]
+    fn a_song_held_a_moment_is_carried_to_a_deck_and_loads_there_on_letting_go() {
+        use super::*;
+        let mut s = row_and_deck();
+        s.pointer_down(1, 100.0, 50.0);
+        crate::clock::pass(std::time::Duration::from_millis(CARRY_MS as u64));
+        s.tick();
+        assert!(s.carry.is_some(), "the song is in hand once the finger rests a fifth of a second");
+        for k in 1..=6 {
+            s.pointer_move(1, 100.0 + 650.0 * k as f32 / 6.0, 50.0 + 100.0 * k as f32 / 6.0);
+        }
+        s.pointer_up(1, 150.0);
+        assert!(s.carry.is_none());
+        assert!(s.decks[0].loading, "let go on the deck, the song loads there at once");
+    }
+
+    #[test]
+    fn a_song_picked_up_and_let_go_unmoved_before_a_long_press_opens_no_menu() {
+        use super::*;
+        let mut s = row_and_deck();
+        s.pointer_down(1, 100.0, 50.0);
+        crate::clock::pass(std::time::Duration::from_millis(CARRY_MS as u64));
+        s.tick();
+        assert!(s.carry.is_some());
+        s.pointer_up(1, 50.0);
+        assert!(s.carry.is_none() && s.track_menu.is_none(), "a short hold is a tap");
+        s.pointer_down(1, 100.0, 50.0);
+        crate::clock::pass(std::time::Duration::from_millis(LONG_PRESS_MS as u64));
+        s.tick();
+        s.pointer_up(1, 50.0);
+        assert!(s.track_menu.is_some(), "a long press still opens the song's menu");
     }
 
     #[test]

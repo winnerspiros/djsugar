@@ -85,7 +85,6 @@ public class Stage extends NativeActivity {
             }
             boolean same = ahead || e.toString().equals(words);
             if (!same) e.replace(0, e.length(), words);
-            BaseInputConnection.removeComposingSpans(e);
             int a = ahead ? Selection.getSelectionStart(e) : units(e, from);
             int b = ahead ? Selection.getSelectionEnd(e) : units(e, to);
             if (!ahead) Selection.setSelection(e, a, b);
@@ -94,13 +93,20 @@ public class Stage extends NativeActivity {
             // The field may have lost its focus to the screen under it: what is typed then goes nowhere.
             boolean lost = !field.isFocused();
             if (lost) field.requestFocus();
+            // The word the keyboard is still forming is let go only where the keyboard is started afresh and
+            // forgets it too. Let go under a keyboard that goes on forming it, its next letter is put beside
+            // the word instead of over it, so letters come twice, and its delete, the word sent one shorter,
+            // takes nothing away.
+            boolean restart = open || !same || lost;
+            if (restart) BaseInputConnection.removeComposingSpans(e);
             if (open) {
                 k.restartInput(field);
                 if (!k.showSoftInput(field, 0)) field.post(() -> keyboard().showSoftInput(field, 0));
-            } else if (!same || lost) {
+            } else if (restart) {
                 k.restartInput(field);
             } else {
-                k.updateSelection(field, Math.min(a, b), Math.max(a, b), -1, -1);
+                k.updateSelection(field, Math.min(a, b), Math.max(a, b),
+                        BaseInputConnection.getComposingSpanStart(e), BaseInputConnection.getComposingSpanEnd(e));
             }
         });
     }
