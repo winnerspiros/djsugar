@@ -25,10 +25,13 @@ pub struct Client {
     pub os_version: &'static str,
     /// Its links come scrambled and need the player script to unlock.
     pub js: bool,
+    /// YouTube answers it with no advert ahead when its ask says it plays them elsewhere (`adPlaybackContext`),
+    /// so its links open at once. Never asked so for a paid account: that would lose its fuller streams.
+    pub ad_free: bool,
 }
 
 const fn client(name: &'static str, version: &'static str, id: &'static str, agent: &'static str) -> Client {
-    Client { name, version, id, agent, make: "", model: "", sdk: 0, os: "", os_version: "", js: false }
+    Client { name, version, id, agent, make: "", model: "", sdk: 0, os: "", os_version: "", js: false, ad_free: false }
 }
 
 const VR: Client = Client {
@@ -63,11 +66,17 @@ struct Learned {
     adverts: [u8; SLOTS],
     /// The best full sound each offered when last asked, in kbit/s; 0 where never asked.
     best: [u32; SLOTS],
+    /// When each last had a file refused part way, in seconds since 1970; 0 where never.
+    refused: [u64; SLOTS],
 }
 
 impl Learned {
     fn read(text: &str) -> Self {
         let mut out = Self::default();
+        // Kept for another list of clients, its places name other clients: it is learnt anew.
+        if !text.lines().any(|l| l.trim() == format!("slots {SLOTS}")) {
+            return out;
+        }
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let key = words.next().unwrap_or("");
@@ -76,6 +85,10 @@ impl Learned {
                 "won" => out.won = nums.first().map(|&n| n as usize).filter(|&n| n < SLOTS),
                 "adverts" => nums.iter().take(SLOTS).enumerate().for_each(|(i, &n)| out.adverts[i] = n.min(9) as u8),
                 "best" => nums.iter().take(SLOTS).enumerate().for_each(|(i, &n)| out.best[i] = n),
+                "refused" => {
+                    let longs = line.split_whitespace().skip(1).filter_map(|w| w.parse::<u64>().ok());
+                    longs.take(SLOTS).enumerate().for_each(|(i, n)| out.refused[i] = n);
+                }
                 _ => {}
             }
         }
@@ -84,11 +97,13 @@ impl Learned {
 
     fn text(&self) -> String {
         let join = |v: &mut dyn Iterator<Item = u32>| v.map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
+        let refused: Vec<String> = self.refused.iter().map(u64::to_string).collect();
         format!(
-            "won {}\nadverts {}\nbest {}\n",
+            "slots {SLOTS}\nwon {}\nadverts {}\nbest {}\nrefused {}\n",
             self.won.map_or_else(|| "-".to_owned(), |w| w.to_string()),
             join(&mut self.adverts.iter().map(|&n| u32::from(n))),
-            join(&mut self.best.iter().copied())
+            join(&mut self.best.iter().copied()),
+            refused.join(" ")
         )
     }
 }
@@ -124,16 +139,33 @@ fn learn(change: impl FnOnce(&mut Learned)) {
     }
 }
 
-/// Who to ask for a song, as places in the count: a signed in client that offers the account's paid stream, then
-/// the one that last gave a song, then those not failing nor showing adverts lately, those given up on last.
-fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<usize> {
+/// Who to ask for a song: an account's paid stream, then those asked with no advert ahead, then the one that last
+/// gave a song, then the rest; those refused part way within [`REFUSED_FOR`] and the headset (refused now) late.
+fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now: u64) -> Vec<usize> {
     let mut slots = order(l.won.unwrap_or(0), fails, signed, resting);
     let n = PLAYER_CLIENTS.len();
+    let paid = (n..SLOTS).any(|s| l.best[s] >= HIGH_KBIT);
     slots.sort_by_key(|&s| {
         let ok = fails[s] < GIVE_UP;
-        (!(ok && s >= n && l.best[s] >= HIGH_KBIT), !(ok && l.won == Some(s)), fails[s] >= GIVE_UP, l.adverts[s] > 0)
+        let (c, signed) = at(s);
+        let refused = l.refused[s] > 0 && now.saturating_sub(l.refused[s]) < REFUSED_FOR.as_secs();
+        (
+            !(ok && s >= n && l.best[s] >= HIGH_KBIT),
+            fails[s] >= GIVE_UP,
+            refused || c.name == VR.name,
+            !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
+            !(ok && l.won == Some(s)),
+            l.adverts[s] > 0,
+        )
     });
     slots
+}
+
+/// How long a client whose files were refused part way is asked after the others.
+const REFUSED_FOR: Duration = Duration::from_secs(3 * 24 * 3600);
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// How many are asked at once for a song: one where a client has given songs before, as the others are asked only
@@ -160,6 +192,11 @@ const SLOTS: usize = PLAYER_CLIENTS.len() + SIGNED_CLIENTS.len();
 const HEDGE: Duration = Duration::from_millis(700);
 /// How long a song's answer holding only a lesser stream waits for another client's better one.
 const LESSER_WAIT: Duration = Duration::from_millis(800);
+/// How long a lesser answer waits on an opus link held for an advert: such links opened 2.5 to 5.2 s after their
+/// answer in the owner's logs, while a stream of pieces took a median 8.2 s to come whole.
+const HELD_BUDGET: Duration = Duration::from_millis(3000);
+/// How often a link held for an advert is tried meanwhile: YouTube often opens it seconds before the advert ends.
+const HELD_POLL: Duration = Duration::from_millis(250);
 /// How often each client failed this session since it last gave a file.
 static FAILS: [std::sync::atomic::AtomicU8; SLOTS] = [const { std::sync::atomic::AtomicU8::new(0) }; SLOTS];
 /// Failures after which a client is asked only once the others failed too.
@@ -231,10 +268,14 @@ pub fn note_files_refused(agent: &str) {
     if !agent.is_empty() && !all.iter().any(|a| a == agent) {
         all.push(agent.to_owned());
     }
+    drop(all);
+    // Remembered between runs too: such a client is asked after the others for a few days.
+    let now = unix_now();
+    learn(|l| (0..SLOTS).filter(|&s| !agent.is_empty() && at(s).0.agent == agent).for_each(|s| l.refused[s] = now));
 }
 
 /// Who to ask for audio, in order.
-pub const PLAYER_CLIENTS: [Client; 8] = [
+pub const PLAYER_CLIENTS: [Client; 10] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
         make: "Samsung",
@@ -289,7 +330,21 @@ pub const PLAYER_CLIENTS: [Client; 8] = [
         ..client("ANDROID", "21.26.364", "3", "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip")
     },
     PLAYSTATION,
+    MOBILE,
+    MUSIC,
 ];
+
+/// YouTube's site on a tablet: with the music page, the client asked without an advert ahead.
+const MOBILE: Client = Client {
+    js: true,
+    ad_free: true,
+    ..client(
+        "MWEB",
+        "2.20260708.05.00",
+        "2",
+        "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)",
+    )
+};
 
 /// Who to ask as a signed in account, in order: the television, whose files need no token, the browser that is
 /// given a stream of pieces, and YouTube Music's own page, the one that lists a paid account's 256 kbit/s streams.
@@ -310,6 +365,7 @@ pub const SIGNED_CLIENTS: [Client; 3] = [
 /// YouTube Music's page: the client a paid account is handed its fullest streams by.
 const MUSIC: Client = Client {
     js: true,
+    ad_free: true,
     ..client(
         "WEB_REMIX",
         "1.20260708.01.00",
@@ -681,15 +737,9 @@ impl YouTube {
         } else {
             None
         };
-        let mut body = json!({
-            "videoId": video,
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-            "playbackContext": { "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" } },
-        });
-        if let Some(sts) = sts {
-            body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"] = sts.into();
-        }
+        // An account not yet known to be unpaid asks with the adverts: it may be offered a paid stream.
+        let paid = signed && slot(c, signed).is_none_or(|s| !(1..HIGH_KBIT).contains(&learned().best[s]));
+        let mut body = player_body(video, sts, c.ad_free && !paid);
         if c.name == "WEB_EMBEDDED_PLAYER" {
             // The page a site sets the player in carries a mark the player sends back.
             let page = agent()
@@ -746,7 +796,11 @@ impl YouTube {
         self.pace();
         body["context"] = self.context(c);
         // YouTube Music's page asks of its own site, and an account's cookies are signed for it.
-        let site = if c.name == MUSIC.name { "https://music.youtube.com" } else { "https://www.youtube.com" };
+        let site = match c.name {
+            "WEB_REMIX" => "https://music.youtube.com",
+            "MWEB" => "https://m.youtube.com",
+            _ => "https://www.youtube.com",
+        };
         let mut req = agent()
             .post(format!("{site}/youtubei/v1/{endpoint}"))
             .config()
@@ -938,7 +992,7 @@ impl YouTube {
         let song = !self.behind;
         let known = if song { learned() } else { Learned::default() };
         let mut slots = if song {
-            song_order(&known, &fails, !cookies.is_empty(), self.resting())
+            song_order(&known, &fails, !cookies.is_empty(), self.resting(), unix_now())
         } else {
             picture_order(WON.load(std::sync::atomic::Ordering::Relaxed), &fails, !cookies.is_empty(), self.resting())
         };
@@ -953,6 +1007,8 @@ impl YouTube {
         let mut thin: Option<(Vec<Format>, &'static Client, bool)> = None;
         // A song's answer of a lesser stream than another client may give waits a moment for that one.
         let mut lesser: Option<(Vec<Format>, &'static Client, bool, Instant)> = None;
+        // The held link opened before its advert ended: it is taken before any lesser answer.
+        let mut opened = false;
         let cookies = cookies.as_str();
         // Each client is asked on a thread of its own that nobody waits for: once one's file has come, the
         // answers still on their way are let fall.
@@ -980,7 +1036,8 @@ impl YouTube {
             // are heard in the order they answer, so a slow one holds nobody up.
             let (mut sent, mut back) = (first, 0);
             (0..sent).for_each(&ask);
-            while back < sent {
+            // With every answer in, an opus link held for an advert is still waited for, polled meanwhile.
+            while back < sent || (song && has_opus_held(&held) && !opened) {
                 let ready = held.as_ref().map(|(f, ..)| f.first().and_then(|f| f.ready));
                 let answer = match ready {
                     // A song's first client is given a moment alone before the next is asked: most often it
@@ -1022,11 +1079,22 @@ impl YouTube {
                     }
                     None => rx.recv().ok(),
                     Some(at) => {
-                        let left = at.map(|at| at.saturating_duration_since(Instant::now()));
-                        let left = left.unwrap_or_default().saturating_sub(Duration::from_millis(500));
-                        match rx.recv_timeout(left.min(Duration::from_secs(1))) {
+                        let left = at.map(|at| at.saturating_duration_since(Instant::now())).unwrap_or_default();
+                        // A lesser answer waits for the held opus only so long: then it is taken after all.
+                        if let Some((f, c, signed, since)) = &lesser
+                            && since.elapsed() >= HELD_BUDGET
+                        {
+                            crate::note(&format!(
+                                "youtube {video}: the link held for its advert did not open in {} ms; taking {} from {}",
+                                since.elapsed().as_millis(),
+                                f.first().map(told).unwrap_or_else(|| "its stream of pieces".into()),
+                                who(c, *signed)
+                            ));
+                            break;
+                        }
+                        match rx.recv_timeout(left.min(HELD_POLL)) {
                             Ok(answer) => Some(answer),
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if left > Duration::from_secs(1) => {
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {
                                 // Waiting on the others, the held link is tried: answered, it is held no more.
                                 if let Some((f, c, _)) = &mut held
                                     && f.first().is_some_and(|f| !f.pieces)
@@ -1040,6 +1108,7 @@ impl YouTube {
                                         left.as_millis()
                                     ));
                                     f.iter_mut().for_each(|f| f.ready = None);
+                                    opened = true;
                                     break;
                                 }
                                 continue;
@@ -1101,18 +1170,29 @@ impl YouTube {
                     sent += on(sent, held.is_some());
                     continue;
                 }
-                if song && lesser.is_none() && !good(&formats) && (sent < fresh || back < sent) {
+                // Pieces are the last resort, as are the files of a client whose files were refused part way.
+                let lesser_here = !good(&formats) || files_refused(c.agent);
+                if song && lesser.is_none() && lesser_here && (sent < fresh || back < sent || held.is_some()) {
+                    let what = fullest(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told);
+                    let wait = if held.is_some() { HELD_BUDGET } else { LESSER_WAIT };
                     crate::note(&format!(
-                        "youtube {video} as {}: only {} here; another client is given {} ms to offer better",
+                        "youtube {video} as {}: only {what} here; another client is given {} ms to offer opus",
                         who(c, signed),
-                        formats.first().map(told).unwrap_or_default(),
-                        LESSER_WAIT.as_millis()
+                        wait.as_millis()
                     ));
                     lesser = Some((formats, c, signed, Instant::now()));
                     if back == sent {
                         sent += on(sent, held.is_some());
                     }
                     continue;
+                }
+                if song {
+                    crate::note(&format!(
+                        "youtube {video}: {} from {}{}",
+                        fullest(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told),
+                        who(c, signed),
+                        if c.ad_free { ", asked with no advert ahead" } else { ", with no advert ahead" }
+                    ));
                 }
                 match take(formats, c.agent) {
                     Ok(t) => return Some(Ok(won(c, signed, song, t))),
@@ -1131,7 +1211,9 @@ impl YouTube {
             return r;
         }
         let lesser = lesser.map(|(f, c, signed, _)| (f, c, signed));
-        for (f, c, signed) in [lesser, held, thin].into_iter().flatten() {
+        // A held opus link that opened is taken before any lesser answer.
+        let ordered = if opened { [held, lesser, thin] } else { [lesser, held, thin] };
+        for (f, c, signed) in ordered.into_iter().flatten() {
             match take(f, c.agent) {
                 Ok(t) => return Ok(won(c, signed, song, t)),
                 Err(Error::Stopped) => return Err(Error::Stopped),
@@ -1249,7 +1331,7 @@ impl YouTube {
                 }
                 let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
                 let url = with_token(&f, tokens.as_ref(), ua);
-                // Held for an advert, a file's link is tried each second meanwhile: it is often answered sooner.
+                // Held for an advert, a file's link is tried every quarter second meanwhile: it often opens sooner.
                 let mut tried = Instant::now();
                 while let Some(left) = f.ready.map(|at| at.saturating_duration_since(Instant::now()))
                     && !left.is_zero()
@@ -1265,14 +1347,18 @@ impl YouTube {
                             ));
                             break;
                         }
-                        tried = Instant::now() + Duration::from_secs(1);
+                        tried = Instant::now() + HELD_POLL;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
                 if f.height > 0 || (refused_files && !f.pieces) {
                     continue;
                 }
                 if f.pieces {
+                    crate::note(&format!(
+                        "youtube {video}: taking its stream of pieces, AAC at 44.1 kHz, since {}",
+                        if refused_files { "its files were refused" } else { "no opus file was had" }
+                    ));
                     match crate::hls::fetch(&f.url, headers, &dir.join(video), progress) {
                         Ok(to) => {
                             crate::note("youtube: fetched as a stream of pieces");
@@ -1700,6 +1786,33 @@ fn won<T>(c: &Client, signed: bool, song: bool, t: T) -> T {
     t
 }
 
+/// A player ask for `video`; `ad_free` says the adverts play elsewhere, so the answer comes with none ahead.
+fn player_body(video: &str, sts: Option<u32>, ad_free: bool) -> Value {
+    let mut body = json!({
+        "videoId": video,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "playbackContext": { "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" } },
+    });
+    if let Some(sts) = sts {
+        body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"] = sts.into();
+    }
+    if ad_free {
+        body["playbackContext"]["adPlaybackContext"] = json!({ "pyv": true });
+    }
+    body
+}
+
+/// Whether the link held for an advert is an opus file's, its advert not over yet.
+fn has_opus_held(held: &Option<(Vec<Format>, &'static Client, bool)>) -> bool {
+    held.as_ref().is_some_and(|(f, ..)| has_opus(f) && f.iter().any(|f| f.ready.is_some_and(|r| r > Instant::now())))
+}
+
+/// Whether a client's list holds an opus file, YouTube's 48 kHz sound.
+fn has_opus(f: &[Format]) -> bool {
+    f.iter().any(|f| f.height == 0 && !f.pieces && !f.low && f.codec == "opus")
+}
+
 /// How the log names a stream: `opus at 147 kbit/s, 48000 Hz`.
 fn told(f: &Format) -> String {
     format!("{} at {} kbit/s, {} Hz", if f.codec.is_empty() { f.ext() } else { &f.codec }, f.bitrate / 1000, f.hz)
@@ -1711,10 +1824,10 @@ fn fullest(f: &[Format]) -> Option<&Format> {
 }
 
 /// Whether a client's list holds sound as good as YouTube gives: opus, or a paid account's fuller stream. AAC at
-/// 128 kbit/s and 44.1 kHz alone is not, while another client may list opus at 48 kHz.
+/// 128 kbit/s and 44.1 kHz alone is not, nor a stream of pieces (AAC too), while another may list opus at 48 kHz.
 fn good(f: &[Format]) -> bool {
-    let sound = || f.iter().filter(|f| f.height == 0 && !f.pieces && !f.low);
-    sound().next().is_none() || sound().any(|f| f.codec == "opus" || f.bitrate >= u64::from(HIGH_KBIT) * 1000)
+    let mut sound = f.iter().filter(|f| f.height == 0 && !f.pieces && !f.low);
+    sound.any(|f| f.codec == "opus" || f.bitrate >= u64::from(HIGH_KBIT) * 1000)
 }
 
 /// Notes what a client offered for a song, and once a session, what an account is offered at best.
@@ -2661,7 +2774,7 @@ mod tests {
         for f in &mut fails[2..5] {
             *f = 2;
         }
-        assert_eq!(order(0, &fails, true, false)[..4], [5, 6, 7, n]);
+        assert_eq!(order(0, &fails, true, false)[..4], [5, 6, 7, 8]);
         // Resting from a flag, only the account asks; a signed in client that won goes first.
         assert_eq!(order(n + 1, &[0; SLOTS], true, true), [n + 1, n, n + 2]);
         assert_eq!(at(n), (&SIGNED_CLIENTS[0], true));
@@ -2671,18 +2784,21 @@ mod tests {
     #[test]
     fn the_client_that_gives_songs_is_asked_first_and_alone() {
         let n = PLAYER_CLIENTS.len();
-        let fails = [0; SLOTS];
+        // The clients asked with no advert ahead come first (see below): here they keep failing.
+        let mut fails = [0; SLOTS];
+        fails[slot(&MOBILE, false).unwrap()] = GIVE_UP;
+        fails[slot(&MUSIC, false).unwrap()] = GIVE_UP;
         // As in the owner's log: the Samsung answers with an advert six times, VISIONOS gives every song.
         let mut l = Learned::default();
-        let mut slots = song_order(&l, &fails, false, false);
+        let mut slots = song_order(&l, &fails, false, false, 0);
         assert_eq!(slots[0], 0, "nothing known yet: the first in its own order");
         assert_eq!(first_asks(&l, &mut slots, n), 3, "and three asked at once");
         l.adverts[0] = 1;
-        assert_eq!(song_order(&l, &fails, false, false)[..2], [1, 2], "an advert puts it after the others");
+        assert_eq!(song_order(&l, &fails, false, false, 0)[..2], [1, 2], "an advert puts it after the others");
         l.won = Some(1);
-        let mut slots = song_order(&l, &fails, false, false);
+        let mut slots = song_order(&l, &fails, false, false, 0);
         assert_eq!(slots[0], 1);
-        assert_eq!(slots[n - 1], 0, "the advert client is the last one asked");
+        assert_eq!(slots[n - 4], 0, "the advert client is asked after all but the headset and those given up on");
         assert_eq!(first_asks(&l, &mut slots, n), 1, "one ask where one has given songs before");
         // Kept between runs, as a few words beside the songs.
         assert_eq!(Learned::read(&l.text()), l);
@@ -2691,26 +2807,27 @@ mod tests {
 
     #[test]
     fn an_accounts_paid_stream_is_asked_for_first() {
-        let n = PLAYER_CLIENTS.len();
         let music = slot(&MUSIC, true).unwrap();
         assert_eq!(at(music), (&MUSIC, true));
-        let fails = [0; SLOTS];
+        let mut fails = [0; SLOTS];
+        fails[slot(&MOBILE, false).unwrap()] = GIVE_UP;
+        fails[slot(&MUSIC, false).unwrap()] = GIVE_UP;
         let mut l = Learned { won: Some(1), ..Learned::default() };
-        // Signed in and never asked: YouTube Music's page joins the first ask, once, to learn what is offered.
-        let mut slots = song_order(&l, &fails, true, false);
+        // Signed in and never asked: YouTube Music's page joins the first ask, once, with the adverts, to learn
+        // what the account is offered (asked with none, a paid account is offered no more than anybody).
+        let mut slots = song_order(&l, &fails, true, false, 0);
         let first = first_asks(&l, &mut slots, SLOTS);
         assert_eq!((first, &slots[..2]), (2, &[1, music][..]));
-        // Offered no more than anybody: asked after the others from then on.
+        // Offered no more than anybody: asked first, with no advert ahead, as anybody may be.
         l.best[music] = 160;
-        let mut slots = song_order(&l, &fails, true, false);
-        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (1, 1));
-        assert!(slots.iter().position(|&s| s == music).unwrap() >= n);
+        let mut slots = song_order(&l, &fails, true, false, 0);
+        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (3, music));
         // Offered 256 kbit/s: asked first, and alone.
         l.best[music] = 256;
-        let mut slots = song_order(&l, &fails, true, false);
+        let mut slots = song_order(&l, &fails, true, false, 0);
         assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (1, music));
         // Signed out, it is never asked.
-        assert!(!song_order(&l, &fails, false, false).contains(&music));
+        assert!(!song_order(&l, &fails, false, false, 0).contains(&music));
     }
 
     #[test]
@@ -2733,6 +2850,61 @@ mod tests {
         // AAC alone at 128 kbit/s is a lesser answer, worth a moment's wait for another client's opus.
         assert!(!good(&f[3..]));
         assert!(good(&f[2..]));
+    }
+
+    #[test]
+    fn the_clients_asked_with_no_advert_ahead_say_so_unless_the_account_is_paid() {
+        let plain = player_body("abcdefghijk", Some(20_000), false);
+        assert!(plain["playbackContext"].get("adPlaybackContext").is_none());
+        assert_eq!(plain["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"], 20_000);
+        let free = player_body("abcdefghijk", None, true);
+        assert_eq!(free["playbackContext"]["adPlaybackContext"], json!({ "pyv": true }));
+        assert_eq!(free["videoId"], "abcdefghijk");
+        let named: Vec<&str> = PLAYER_CLIENTS.iter().filter(|c| c.ad_free).map(|c| c.name).collect();
+        assert_eq!(named, ["MWEB", "WEB_REMIX"]);
+    }
+
+    #[test]
+    fn opus_with_no_advert_is_asked_first_and_refused_files_and_the_headset_last() {
+        let n = PLAYER_CLIENTS.len();
+        let fails = [0; SLOTS];
+        let (mobile, music) = (slot(&MOBILE, false).unwrap(), slot(&MUSIC, false).unwrap());
+        let vr = slot(&VR, false).unwrap();
+        let mut l = Learned { won: Some(1), ..Learned::default() };
+        let slots = song_order(&l, &fails, false, false, 1_000_000);
+        assert_eq!(slots[..3], [mobile, music, 1], "the clients with no advert, then the one that gave songs");
+        assert_eq!(slots[n - 1], vr, "the headset, whose files are refused, last");
+        // A client whose files were refused part way two days ago is asked after the others; a week on, again.
+        l.refused[mobile] = 1_000_000 - 2 * 24 * 3600;
+        let slots = song_order(&l, &fails, false, false, 1_000_000);
+        assert_eq!(slots[0], music);
+        assert!(slots.iter().position(|&s| s == mobile).unwrap() >= n - 2);
+        assert_eq!(song_order(&l, &fails, false, false, 1_000_000 + 7 * 24 * 3600)[0], mobile);
+        // A paid account's music page comes first and asks with the adverts, to keep its fuller streams.
+        let signed_music = slot(&MUSIC, true).unwrap();
+        l.best[signed_music] = 256;
+        assert_eq!(song_order(&l, &fails, true, false, 1_000_000)[0], signed_music);
+        // Kept between runs with the refusals; kept for another list of clients, it is learnt anew.
+        assert_eq!(Learned::read(&l.text()), l);
+        assert_eq!(Learned::read(&l.text().replace(&format!("slots {SLOTS}"), "slots 11")), Learned::default());
+    }
+
+    #[test]
+    fn a_stream_of_pieces_is_a_lesser_answer_and_a_held_opus_link_is_waited_for() {
+        let v = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {
+            "hlsManifestUrl": "https://m/api/manifest/hls_variant/x.m3u8",
+            "adaptiveFormats": [{"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "u251",
+                "bitrate": 139_000, "audioSampleRate": "48000"}]}});
+        let all = player_formats(&v).unwrap();
+        let pieces: Vec<Format> = all.iter().filter(|f| f.pieces).cloned().collect();
+        assert!(!pieces.is_empty() && !good(&pieces), "pieces alone are AAC at 44.1 kHz: wait for opus");
+        assert!(good(&all) && has_opus(&all));
+        let mut opus: Vec<Format> = all.into_iter().filter(|f| !f.pieces).collect();
+        opus[0].ready = Some(Instant::now() + Duration::from_secs(5));
+        assert!(has_opus_held(&Some((opus.clone(), &MOBILE, false))));
+        opus[0].ready = Some(Instant::now() - Duration::from_millis(1));
+        assert!(!has_opus_held(&Some((opus, &MOBILE, false))), "its advert over, it is taken, not waited for");
+        assert!(!has_opus_held(&None));
     }
 
     #[test]
