@@ -1438,8 +1438,17 @@ impl YouTube {
             }
             _ => {}
         }
-        if out.is_ok() {
+        // AAC on a first play is left unmarked and opus is fetched for it at once, after this load, for the next.
+        let aac = out.as_ref().is_ok_and(|f| f.extension().is_some_and(|e| e != "webm"));
+        if out.is_ok() && !(aac && !upgrade) {
             let _ = std::fs::write(&mark, b"");
+        }
+        if aac && !upgrade {
+            crate::note(&format!(
+                "youtube {video}: came as AAC at 44.1 kHz; its opus is fetched now for the next play"
+            ));
+            let (me, video, dir) = (Self { early: true, ..self.clone() }, video.to_owned(), dir.to_path_buf());
+            std::thread::spawn(move || me.better(&video, &dir));
         }
         match &out {
             Ok(to) => crate::note(&format!(
