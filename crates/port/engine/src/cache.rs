@@ -139,6 +139,19 @@ fn carry_entry(from: &Path, to: &Path) -> Vec<String> {
     said
 }
 
+/// `path`, or the file that took its place: a song that came as AAC has its opus fetched beside it, and the AAC is
+/// let go while words for it wait their turn. The same name with another of the kept sound files' endings.
+pub fn replaced(path: &Path) -> std::path::PathBuf {
+    if path.exists() {
+        return path.to_owned();
+    }
+    ["webm", "opus", "m4a", "aac", "mp4"]
+        .iter()
+        .map(|e| path.with_extension(e))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// Where the stems separated from `path` are kept.
 pub(crate) fn stems_dir(path: &Path) -> Option<PathBuf> {
     let analysis = entry(path)?;

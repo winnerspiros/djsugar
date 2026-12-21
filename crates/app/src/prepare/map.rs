@@ -252,7 +252,8 @@ fn work() {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 pace.between(false, || true);
-                let file = on_disk(path.clone());
+                // A song's AAC let go for its opus while it waited is mapped from the opus.
+                let file = djsugar_engine::cache::replaced(&on_disk(path.clone()));
                 // Song by song, after any work for a song heard: one heavy job at a time on a phone.
                 let _turn = djsugar_engine::background::turn(djsugar_engine::background::Work::Maps);
                 let t = std::time::Instant::now();

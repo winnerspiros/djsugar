@@ -647,7 +647,10 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let keep_going = || {
         // The NPU refuses work while the app is in the background: the pieces wait for it to come back.
         crate::background::pause_while_away("stems");
-        if !pace.borrow_mut().between(!crate::background::player(), &keep_going) {
+        // In the DJ view the owner waits on them: no rests, and the turn is kept but for a song's beats.
+        let urgent = !crate::background::player();
+        pace.borrow_mut().set_urgent(urgent);
+        if !pace.borrow_mut().between(urgent, &keep_going) {
             return false;
         }
         let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
@@ -661,8 +664,12 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         if !keep_going() {
             return false;
         }
-        drop(turn.take());
-        turn.replace(take());
+        if !urgent
+            || crate::background::waiting_before(crate::background::Work::Stems) == Some(crate::background::Work::Beats)
+        {
+            drop(turn.take());
+            turn.replace(take());
+        }
         keep_going()
     };
     let rate = audio.sample_rate;

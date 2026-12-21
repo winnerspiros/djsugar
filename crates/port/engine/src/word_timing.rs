@@ -765,7 +765,7 @@ static HEARD_SOUND: std::sync::Mutex<Option<(std::path::PathBuf, std::sync::Arc<
 /// The track's vocals, mono, at the rate the model listens at.
 fn vocals(path: &Path) -> Result<std::sync::Arc<Vec<f32>>, String> {
     use crate::stems::StemSource;
-    let path = &replaced(path);
+    let path = &crate::cache::replaced(path);
     let stem = match crate::stems::find(path) {
         Some(StemSource::Files(files)) if files.len() == 4 => Some(files[3].clone()),
         _ => None,
@@ -788,19 +788,6 @@ fn vocals(path: &Path) -> Result<std::sync::Arc<Vec<f32>>, String> {
         std::sync::Arc::new(djsugar_separation::resample(&heard, audio.sample_rate, crate::whisper::RATE as u32)?);
     *HEARD_SOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((source, sound.clone()));
     Ok(sound)
-}
-
-/// `path`, or the file that took its place: a song that came as AAC has its opus fetched beside it, and the AAC is
-/// let go while words for it wait their turn. The same name with another of the kept sound files' endings.
-fn replaced(path: &Path) -> std::path::PathBuf {
-    if path.exists() {
-        return path.to_owned();
-    }
-    ["webm", "opus", "m4a", "mp4"]
-        .iter()
-        .map(|e| path.with_extension(e))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| path.to_owned())
 }
 
 fn plain(word: &str) -> String {
@@ -910,9 +897,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (aac, opus) = (dir.join("v.m4a"), dir.join("v.webm"));
         std::fs::write(&opus, b"x").unwrap();
-        assert_eq!(replaced(&aac), opus);
-        assert_eq!(replaced(&opus), opus);
-        assert_eq!(replaced(&dir.join("gone.m4a")), dir.join("gone.m4a"));
+        assert_eq!(crate::cache::replaced(&aac), opus);
+        assert_eq!(crate::cache::replaced(&opus), opus);
+        assert_eq!(crate::cache::replaced(&dir.join("gone.m4a")), dir.join("gone.m4a"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

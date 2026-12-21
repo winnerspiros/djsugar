@@ -499,12 +499,29 @@ pub struct Pace {
     /// Whether its threads keep to the small cores, once known; `moved` whether the last piece changed it.
     small: Option<bool>,
     moved: bool,
+    /// Whether the owner waits on it now: it then takes no rest until the phone is severely hot.
+    urgent: bool,
 }
 
 impl Pace {
     pub fn new(what: &'static str) -> Self {
         let zero = std::time::Duration::ZERO;
-        Pace { what, last: std::time::Instant::now(), rested: zero, held: zero, pieces: 0, small: None, moved: false }
+        Pace {
+            what,
+            last: std::time::Instant::now(),
+            rested: zero,
+            held: zero,
+            pieces: 0,
+            small: None,
+            moved: false,
+            urgent: false,
+        }
+    }
+
+    /// Marks the work as one the owner waits on (stems with the DJ view up): no rest between pieces below
+    /// [`SEVERE`] heat, where a rest only makes the owner wait longer.
+    pub fn set_urgent(&mut self, urgent: bool) {
+        self.urgent = urgent;
     }
 
     /// How long since the last piece began.
@@ -561,6 +578,9 @@ impl Pace {
         let rest = loop {
             if !wanted() {
                 return false;
+            }
+            if self.urgent && level < SEVERE {
+                break std::time::Duration::ZERO;
             }
             if let Some(rest) = rest_for(took, level, waited_for) {
                 break rest.min(REST_MOST);
@@ -814,22 +834,39 @@ const KINDS: usize = 6;
 /// Who has the cores and who waits for them.
 #[derive(Default)]
 struct Turns {
-    /// The kind holding the turn, if any, and how many of each kind wait.
-    state: Mutex<(Option<Work>, [u32; KINDS])>,
+    /// The kinds holding the turn (a bit each; two only when a song's beats and a deck's stems share it), and how
+    /// many of each kind wait.
+    state: Mutex<(u32, [u32; KINDS])>,
     freed: Condvar,
 }
 
 impl Turns {
     /// Waits for the turn while `wanted`; false (and no turn) once it is not, so work for a song left never starts.
     /// Tells `note` once, as it is taken, how long it waited and behind what.
-    fn take_noting(&self, work: Work, wanted: impl Fn() -> bool, mut note: impl FnMut(&str)) -> bool {
+    #[cfg(test)]
+    fn take_noting(&self, work: Work, wanted: impl Fn() -> bool, note: impl FnMut(&str)) -> bool {
+        self.take_paired(work, || false, wanted, note)
+    }
+
+    /// [`Self::take_noting`], where while `pair` holds a song's beats and a deck's stems share the turn: one on the
+    /// NPU leaves it free between its requests, so each goes on while the other's are answered.
+    fn take_paired(
+        &self,
+        work: Work,
+        pair: impl Fn() -> bool,
+        wanted: impl Fn() -> bool,
+        mut note: impl FnMut(&str),
+    ) -> bool {
         let rank = work as usize;
+        let duo = (1 << Work::Beats as u32) | (1 << Work::Stems as u32);
+        let me = 1u32 << rank;
+        let joins = |held: u32| held & me == 0 && duo & me != 0 && (held | me) & !duo == 0 && pair();
         let asked = std::time::Instant::now();
         let mut behind = None;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.1[rank] += 1;
-        while state.0.is_some() || state.1[..rank].iter().any(|&n| n > 0) {
-            behind = behind.or(state.0);
+        while !(state.0 == 0 && !state.1[..rank].iter().any(|&n| n > 0) || state.0 != 0 && joins(state.0)) {
+            behind = behind.or(holder(state.0));
             if !wanted() {
                 state.1[rank] -= 1;
                 drop(state);
@@ -845,8 +882,12 @@ impl Turns {
             self.freed.notify_all();
             return false;
         }
-        state.0 = Some(work);
+        let shared = holder(state.0);
+        state.0 |= me;
         drop(state);
+        if let Some(other) = shared {
+            note(&format!("heavy work: {} goes on beside {}, sharing the cores", work.name(), other.name()));
+        }
         if let Some(other) = behind {
             let (what, ms, other) = (work.name(), ms(asked), other.name());
             note(&format!("heavy work: {what} starts after {ms} ms waiting for its turn, behind {other}"));
@@ -854,13 +895,33 @@ impl Turns {
         true
     }
 
-    fn give(&self) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).0 = None;
+    /// Lets go of every kind holding the turn.
+    #[cfg(test)]
+    fn give_all(&self) {
+        self.state.lock().unwrap().0 = 0;
+        self.freed.notify_all();
+    }
+
+    fn give(&self, work: Work) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0 &= !(1u32 << work as u32);
         self.freed.notify_all();
     }
 }
 
-static TURNS: Turns = Turns { state: Mutex::new((None, [0; KINDS])), freed: Condvar::new() };
+/// One kind among those holding the turn in `held`, if any.
+fn holder(held: u32) -> Option<Work> {
+    ALL.into_iter().find(|w| held & (1 << *w as u32) != 0)
+}
+
+const ALL: [Work; KINDS] = [Work::Beats, Work::Stems, Work::Words, Work::Sound, Work::Maps, Work::SoundAhead];
+
+/// Whether a song's beats and a deck's stems share the turn now: in the DJ view, where the owner waits on both,
+/// below severe heat.
+fn together() -> bool {
+    !player() && heat() < SEVERE
+}
+
+static TURNS: Turns = Turns { state: Mutex::new((0, [0; KINDS])), freed: Condvar::new() };
 
 /// The kind of work waiting for the turn that ranks with or before `work`, if any: what a long job of that kind
 /// holding the turn keeps waiting.
@@ -878,13 +939,13 @@ thread_local! {
 }
 
 /// A turn at the cores, given back when dropped (unless it was taken under one this thread already held).
-pub struct Turn(bool);
+pub struct Turn(bool, Work);
 
 impl Drop for Turn {
     fn drop(&mut self) {
         if self.0 {
             HOLDS.with(|h| h.set(false));
-            TURNS.give();
+            TURNS.give(self.1);
         }
     }
 }
@@ -900,16 +961,16 @@ pub fn turn(work: Work) -> Option<Turn> {
 /// deck never takes its turn. A thread already holding a turn goes on under it.
 pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>> {
     if HOLDS.with(Cell::get) {
-        return Some(Some(Turn(false)));
+        return Some(Some(Turn(false, work)));
     }
     if work != Work::Words && !cfg!(target_os = "android") {
         return wanted().then_some(None);
     }
-    if !TURNS.take_noting(work, wanted, crate::note) {
+    if !TURNS.take_paired(work, together, wanted, crate::note) {
         return None;
     }
     HOLDS.with(|h| h.set(true));
-    Some(Some(Turn(true)))
+    Some(Some(Turn(true, work)))
 }
 
 #[cfg(test)]
@@ -984,6 +1045,36 @@ mod tests {
         assert!(!settled(true, None), "just loaded");
         assert!(!settled(true, Some(s(2))), "played two seconds");
         assert!(settled(true, Some(s(5))), "played long enough");
+    }
+
+    #[test]
+    fn beats_and_stems_share_the_turn_only_while_paired() {
+        let turns = Turns::default();
+        let mut said = Vec::new();
+        assert!(turns.take_paired(Work::Stems, || true, || true, |_| ()));
+        assert!(turns.take_paired(Work::Beats, || true, || true, |l| said.push(l.to_owned())), "joins the stems");
+        assert!(said[0].contains("beside"));
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let once = || asked.fetch_add(1, Ordering::Relaxed) < 1;
+        assert!(!turns.take_paired(Work::Words, || true, once, |_| ()), "words never join");
+        turns.give(Work::Beats);
+        turns.give(Work::Stems);
+        assert!(turns.take_paired(Work::Beats, || false, || true, |_| ()));
+        asked.store(0, Ordering::Relaxed);
+        let once = || asked.fetch_add(1, Ordering::Relaxed) < 1;
+        assert!(!turns.take_paired(Work::Stems, || false, once, |_| ()), "not paired: one at a time");
+    }
+
+    #[test]
+    fn work_the_owner_waits_on_rests_only_when_severely_hot() {
+        let mut pace = Pace::new("stems");
+        pace.set_urgent(true);
+        let piece = std::time::Duration::from_millis(100);
+        let mut slept = std::time::Duration::ZERO;
+        assert!(pace.step(piece, true, || 2, || true, |d| slept += d, |_| ()));
+        assert!(slept.is_zero(), "warm: no rest");
+        assert!(pace.step(piece, true, || SEVERE, || true, |d| slept += d, |_| ()));
+        assert!(!slept.is_zero(), "severe: rests");
     }
 
     #[test]
@@ -1091,7 +1182,7 @@ mod tests {
         let queued = std::thread::spawn(move || {
             if theirs.take_noting(Work::Beats, || !gone.load(Ordering::Relaxed), |_| ()) {
                 did.store(true, Ordering::Relaxed);
-                theirs.give();
+                theirs.give_all();
             }
         });
         while turns.state.lock().unwrap().1[Work::Beats as usize] == 0 {
@@ -1103,7 +1194,7 @@ mod tests {
         assert!(began.elapsed() < std::time::Duration::from_secs(1), "dropped out within a poll");
         assert!(!ran.load(Ordering::Relaxed));
         assert_eq!(turns.state.lock().unwrap().1, [0; KINDS], "no longer counted as waiting");
-        turns.give();
+        turns.give_all();
         assert!(turns.take_noting(Work::Stems, || true, |_| ()), "the next one goes");
     }
 
@@ -1136,7 +1227,7 @@ mod tests {
                 let thread = std::thread::spawn(move || {
                     theirs.take_noting(work, || true, |_| ());
                     order.lock().unwrap().push(work);
-                    theirs.give();
+                    theirs.give_all();
                 });
                 while turns.state.lock().unwrap().1[work as usize] == 0 {
                     std::thread::yield_now();
@@ -1145,7 +1236,7 @@ mod tests {
             })
             .collect();
         assert!(order.lock().unwrap().is_empty(), "one at a time");
-        turns.give();
+        turns.give_all();
         waiting.into_iter().for_each(|t| t.join().unwrap());
         assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Stems, Work::Words, Work::Maps]);
     }
@@ -1156,7 +1247,7 @@ mod tests {
         let mut said = Vec::new();
         assert!(turns.take_noting(Work::Beats, || true, |l| said.push(l.to_owned())));
         assert!(said.is_empty(), "nothing was ahead");
-        turns.give();
+        turns.give_all();
         turns.take_noting(Work::Stems, || true, |_| ());
         let asked = std::sync::atomic::AtomicU32::new(0);
         // Given up once asked twice: it waited behind the stems and never started.
@@ -1173,7 +1264,7 @@ mod tests {
         while done.state.lock().unwrap().1[Work::Maps as usize] == 0 {
             std::thread::yield_now();
         }
-        done.give();
+        done.give_all();
         let said = waiter.join().unwrap();
         assert_eq!(said.len(), 1);
         assert!(said[0].starts_with("heavy work: song maps starts after "), "{}", said[0]);
