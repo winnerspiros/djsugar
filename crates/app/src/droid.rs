@@ -825,7 +825,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             if closing || crate::android::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
                 // Nothing keeps playing after Quit, or after the app is swiped away: the audio, the models' and
                 // the download threads end with the process, and the notification with them.
-                std::process::exit(0);
+                crate::end::now(0);
             }
             return;
         }

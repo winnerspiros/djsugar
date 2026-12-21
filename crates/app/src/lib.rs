@@ -1162,6 +1162,8 @@ mod potoken;
 mod current;
 #[cfg(target_os = "android")]
 mod droid;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod end;
 #[cfg(any(target_os = "android", test))]
 mod pointer;
 
