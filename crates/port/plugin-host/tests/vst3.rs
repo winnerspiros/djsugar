@@ -28,7 +28,9 @@ fn bundle() -> PathBuf {
             .success();
         assert!(ok, "the test plugin builds");
         let (built, inner) = if cfg!(windows) {
-            ("djsugar_test_vst3.dll", "Contents/x86_64-win/DJSugarTestGain.vst3".to_string())
+            // The folder VST3 names for the processor: the helper looks in this one only.
+            let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
+            ("djsugar_test_vst3.dll", format!("Contents/{arch}-win/DJSugarTestGain.vst3"))
         } else if cfg!(target_os = "macos") {
             ("libdjsugar_test_vst3.dylib", "Contents/MacOS/DJSugarTestGain".to_string())
         } else {
