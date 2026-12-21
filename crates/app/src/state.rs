@@ -11070,6 +11070,14 @@ impl Pace {
         }
     }
 
+    /// Whether the refresh after the one begun at `seen` was asked for (at `asked`, ns) before it came: only then
+    /// does a longer step say the screen slowed. A frame longer than a refresh asks after it, and its callback
+    /// comes a refresh late on any screen: four in a row read a 60 Hz screen as 30 Hz.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
+    pub fn asked_in_time(seen: i64, asked: i64, period_ns: i64) -> bool {
+        asked - seen < period_ns - period_ns / 8
+    }
+
     /// The refreshes between frames: a change waits at most 16 ms (a finger down makes the gap 0). A frame for each
     /// change between the gap's frames made a list move now one refresh, now two, and shake.
     #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "frames are begun on refreshes on the phone"))]
@@ -11131,6 +11139,35 @@ pub(crate) mod tests {
         let said: Vec<_> = (0..4).map(|_| Pace::period_after(fast, slow, true, &mut longer)).collect();
         assert_eq!(said, [None, None, None, Some(slow)], "the screen dropped to 60 Hz");
         assert_eq!(Pace::period_after(slow, fast, false, &mut longer), Some(fast), "a faster screen is seen at once");
+    }
+
+    #[test]
+    fn frames_slower_than_a_refresh_do_not_make_the_screen_slower() {
+        // The owner's 60 Hz phone: four frames of 20 ms in a row each asked for the next refresh after it had
+        // passed, the callbacks came 33 ms apart, and the screen was read as 30 Hz 173 times in one log.
+        let (period, frame) = (16_666_666, 20_000_000);
+        let (mut longer, mut seen, mut said) = (0, 0, Vec::new());
+        for _ in 0..8 {
+            let asked = seen + frame;
+            let at = seen + 2 * period;
+            let single = Pace::asked_in_time(seen, asked, period);
+            said.push(Pace::period_after(period, at - seen, single, &mut longer));
+            seen = at;
+        }
+        assert!(said.iter().all(Option::is_none), "{said:?}");
+        // Asked at once, and still a refresh skipped each time: the screen did slow.
+        let (mut longer, mut seen, mut said) = (0, 0, Vec::new());
+        for _ in 0..4 {
+            let at = seen + 2 * period;
+            said.push(Pace::period_after(
+                period,
+                at - seen,
+                Pace::asked_in_time(seen, seen + 1_000_000, period),
+                &mut longer,
+            ));
+            seen = at;
+        }
+        assert_eq!(said.last(), Some(&Some(33_333_333)));
     }
 
     #[test]

@@ -145,6 +145,24 @@ const FRAME_TARGET: std::time::Duration = std::time::Duration::from_millis(2);
 /// A frame taking this long is noted on its own: it is seen as the screen stopping.
 const SLOW_FRAME: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// A wait this long for a picture to draw on is told with what the app holds: the system's look at the memory
+/// of the app on top, a minute apart, walks every page of it under the lock a picture's taking may wait for,
+/// and the log's stalls came in pairs exactly 60 s apart.
+const STALLED_PICTURE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What the app holds in memory, from `/proc/self/status`: all of it, its own and the files' shares, and the
+/// page tables a walk over it reads.
+fn held_memory(status: &str) -> Option<String> {
+    let kb = |key: &str| {
+        status.lines().find_map(|l| {
+            l.strip_prefix(key)?.strip_prefix(':')?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok()
+        })
+    };
+    let (rss, anon, file) = (kb("VmRSS")?, kb("RssAnon")?, kb("RssFile")?);
+    let tables = kb("VmPTE").map_or(String::new(), |t| format!(" in {t} kB of page tables"));
+    Some(format!("{} MB ({} MB its own, {} MB of files){tables}", rss / 1024, anon / 1024, file / 1024))
+}
+
 /// The mini player's window, in points.
 const MINI: (f32, f32) = (400.0, 150.0);
 
@@ -369,6 +387,11 @@ impl Ui {
                 spent.drawn[3].as_millis(),
                 spent.drawn[4].as_millis()
             ));
+            if spent.acquired >= STALLED_PICTURE
+                && let Some(held) = std::fs::read_to_string("/proc/self/status").ok().as_deref().and_then(held_memory)
+            {
+                log::note(&format!("the picture came after {} ms, the app holding {held}", spent.acquired.as_millis()));
+            }
         }
         // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
         // phone let the clock sink to its slowest while a deck played, and each frame took three times as long.
@@ -1803,6 +1826,20 @@ mod spare_tests {
             }
             assert_eq!(super::spare_font(c).map(<[u8]>::len), super::spare_font(c).map(<[u8]>::len));
         }
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    #[test]
+    fn a_stalled_picture_is_told_with_what_the_app_holds() {
+        let status = "Name:\tandroid_main\nVmPTE:\t   18432 kB\nVmRSS:\t 2621440 kB\nRssAnon:\t 2097152 kB\n\
+                      RssFile:\t  524288 kB\nThreads:\t97\n";
+        assert_eq!(
+            super::held_memory(status).as_deref(),
+            Some("2560 MB (2048 MB its own, 512 MB of files) in 18432 kB of page tables")
+        );
+        assert_eq!(super::held_memory("Name:\tx\n"), None, "a kernel that says none of it is told nothing");
     }
 }
 
