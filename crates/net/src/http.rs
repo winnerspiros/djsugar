@@ -65,6 +65,56 @@ pub fn length(url: &str, headers: &[(&str, &str)]) -> Result<Option<u64>> {
     Ok(total.or_else(|| resp.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok())))
 }
 
+/// Asks for the file's first [`SMALLEST`] bytes: its whole length, and the answer whose body brings them.
+fn opening(url: &str, headers: &[(&str, &str)]) -> Result<(Option<u64>, ureq::http::Response<ureq::Body>)> {
+    let mut req = agent().get(url).header("Range", &format!("bytes=0-{}", SMALLEST - 1));
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let timed = req.config().timeout_recv_response(Some(ANSWER)).timeout_recv_body(Some(SENDING)).build();
+    let resp = timed.call().map_err(net)?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(Error::Status(status));
+    }
+    Ok((whole_length(status, resp.headers()), resp))
+}
+
+/// The whole file's length from a ranged answer's headers: Content-Range names it; a server that ignored the
+/// range sends the whole file, whose Content-Length it is.
+fn whole_length(status: u16, headers: &ureq::http::HeaderMap) -> Option<u64> {
+    let ranged = headers.get("content-range").and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse().ok());
+    let whole = || headers.get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
+    if status == 206 { ranged } else { ranged.or_else(whole) }
+}
+
+/// Writes the first bytes' answer into `part` from its start, up to byte `end`; where the piece goes on from. A
+/// break in it is no failure: the rest is asked again from there.
+fn kept_first(
+    mut resp: ureq::http::Response<ureq::Body>,
+    part: &Path,
+    end: u64,
+    buf: &mut [u8],
+    wrote: &mut dyn FnMut(u64) -> bool,
+) -> Result<u64> {
+    let mut out = std::fs::OpenOptions::new().write(true).open(part).map_err(net)?;
+    let mut body = resp.body_mut().with_config().limit(u64::MAX).reader();
+    let mut at = 0u64;
+    while at <= end {
+        let want = buf.len().min((end + 1 - at) as usize);
+        let Ok(n) = body.read(&mut buf[..want]) else { break };
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(net)?;
+        at += n as u64;
+        if !wrote(n as u64) {
+            return Err(Error::Stopped);
+        }
+    }
+    Ok(at)
+}
+
 /// Whether the file at `url` is handed out yet: one byte of it asked for, with little time to answer.
 pub fn opens(url: &str, headers: &[(&str, &str)]) -> bool {
     let mut req = agent().get(url).header("Range", "bytes=0-0");
@@ -265,10 +315,16 @@ pub fn download_any(
     let url = urls[0];
     let server = AtomicUsize::new(0);
     let part = to.with_extension(format!("{}.part", to.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    let total = match size {
-        Some(n) => n,
-        None => length(url, headers)?.ok_or(Error::Parse("the server gave no length"))?,
+    // Unknown, the length comes with the file's first bytes, which are kept: a probe of one byte cost the start a
+    // whole round trip more before any of the file was asked.
+    let (total, first) = match size {
+        Some(n) => (n, None),
+        None => {
+            let (total, first) = opening(url, headers)?;
+            (total.ok_or(Error::Parse("the server gave no length"))?, Some(first))
+        }
     };
+    let first = std::sync::Mutex::new(first);
     if total == 0 {
         return Err(Error::Parse("empty stream"));
     }
@@ -417,7 +473,19 @@ pub fn download_any(
                         if i >= pieces {
                             return Ok(());
                         }
-                        fetch(i * piece, ((i + 1) * piece).min(total) - 1, &mut buf)?;
+                        let (mut from, end) = (i * piece, ((i + 1) * piece).min(total) - 1);
+                        // The first piece begins with the bytes that came with the length; the rest of it is asked.
+                        let had = if i == 0 { first.lock().ok().and_then(|mut f| f.take()) } else { None };
+                        if let Some(resp) = had {
+                            from = kept_first(resp, &part, end, &mut buf, &mut |n| {
+                                growing.0.wrote(0, n);
+                                progress(done.fetch_add(n, Relaxed) + n, total)
+                            })?;
+                            if from > end {
+                                continue;
+                            }
+                        }
+                        fetch(from, end, &mut buf)?;
                     }
                 })
             })
@@ -516,11 +584,21 @@ mod tests {
 
     /// Serves `data` by range, but never more than `cut` bytes per reply.
     fn serve(data: Vec<u8>, cut: usize) -> String {
+        serve_told(data, cut).0
+    }
+
+    /// The ranges a test server was asked for, in the order they came.
+    type Told = Arc<std::sync::Mutex<Vec<(usize, usize)>>>;
+
+    /// [`serve`], and the ranges asked.
+    fn serve_told(data: Vec<u8>, cut: usize) -> (String, Told) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = asked.clone();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         std::thread::spawn(move || {
             for c in l.incoming().flatten() {
-                let data = data.clone();
+                let (data, told) = (data.clone(), told.clone());
                 std::thread::spawn(move || {
                     let mut r = BufReader::new(c.try_clone().unwrap());
                     let mut range = (0, data.len() - 1);
@@ -534,6 +612,7 @@ mod tests {
                         line.clear();
                     }
                     let (a, b) = range;
+                    told.lock().unwrap().push(range);
                     let head = format!(
                         "HTTP/1.1 206 Partial\r\nContent-Range: bytes {a}-{b}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         data.len(),
@@ -545,7 +624,25 @@ mod tests {
                 });
             }
         });
-        format!("http://{addr}/a")
+        (format!("http://{addr}/a"), asked)
+    }
+
+    #[test]
+    fn a_file_of_unknown_length_starts_with_its_first_bytes_asked_once() {
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let (url, asked) = serve_told(data.clone(), 3_000_000);
+        let dir = std::env::temp_dir().join(format!("dl1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("a.bin");
+        let n = download(&url, &[], &to, None, 4, &|_, _| true);
+        assert!(n.is_ok(), "{n:?}");
+        assert_eq!(std::fs::read(&to).unwrap(), data);
+        let asked = asked.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        // The length came with the bytes the song starts with: no byte is asked twice, the front no more than once.
+        assert_eq!(asked.iter().filter(|r| r.0 == 0).count(), 1, "{asked:?}");
+        let sum: usize = asked.iter().map(|r| r.1 + 1 - r.0).sum();
+        assert_eq!(sum, data.len(), "{asked:?}");
     }
 
     #[test]

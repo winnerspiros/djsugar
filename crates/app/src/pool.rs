@@ -85,6 +85,16 @@ pub fn run(kind: &'static str, job: impl FnOnce() + Send + 'static) -> bool {
     POOL.get_or_init(|| Pool::new(WORKERS, BOUND)).run(kind, job)
 }
 
+/// How many of a search's asks run at once: every source of one search together, and the artists and albums.
+pub const SEARCHERS: usize = crate::listen::online::SOURCES.len() + 2;
+
+/// Runs one of a search's asks on threads of their own: on the shared four, the ten sources of one search went in
+/// three rounds, each as slow as its slowest, behind the pictures and the asks of the words typed before.
+pub fn search(kind: &'static str, job: impl FnOnce() + Send + 'static) -> bool {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    POOL.get_or_init(|| Pool::new(SEARCHERS, BOUND)).run(kind, job)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

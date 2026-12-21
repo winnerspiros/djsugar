@@ -113,28 +113,41 @@ impl Audiomack {
     }
 
     fn get(&self, url: &str, with: &[(&str, &str)]) -> Result<Value> {
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let once = format!("{:x}{:x}", now.as_nanos(), COUNT.fetch_add(1, Ordering::Relaxed));
+        self.get_by(url, with, &|asked| {
+            let ask = agent()
+                .get(asked)
+                .header("User-Agent", AGENT)
+                .header("Origin", "https://audiomack.com")
+                .header("Referer", "https://audiomack.com/");
+            read(ask.config().timeout_global(Some(TIMEOUT)).build().call())
+        })
+    }
+
+    /// Asks signed with the account's session, and once more signed out when Audiomack turns the session down:
+    /// a lapsed session refused every track's sound that the site gives anyone, and each song fell to its match.
+    fn get_by(&self, url: &str, with: &[(&str, &str)], send: &dyn Fn(&str) -> Result<(u16, String)>) -> Result<Value> {
         let (token, secret) = self.pass();
-        let mut with = with.to_vec();
-        if !token.is_empty() {
-            with.push(("oauth_token", &token));
-        }
-        let words = signed(url, &with, &once, now.as_secs(), &secret);
-        // The words and their signature go in the address, as the site's player sends them, signed in or not.
-        let asked = format!("{url}?{words}");
-        let ask = agent()
-            .get(&asked)
-            .header("User-Agent", AGENT)
-            .header("Origin", "https://audiomack.com")
-            .header("Referer", "https://audiomack.com/");
-        let sent = ask.config().timeout_global(Some(TIMEOUT)).build().call();
-        match read(sent)? {
-            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
+        let ask = |token: &str, secret: &str| {
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let once = format!("{:x}{:x}", now.as_nanos(), COUNT.fetch_add(1, Ordering::Relaxed));
+            let mut with = with.to_vec();
+            if !token.is_empty() {
+                with.push(("oauth_token", token));
+            }
+            let words = signed(url, &with, &once, now.as_secs(), secret);
+            // The words and their signature go in the address, as the site's player sends them, signed in or not.
+            send(&format!("{url}?{words}"))
+        };
+        let json = |body: &str| serde_json::from_str(body).map_err(|_| Error::Parse("not JSON"));
+        match ask(&token, &secret)? {
+            (200..=299, body) => json(&body),
             (s @ (401 | 403), body) if !token.is_empty() => {
                 let said: String = body.chars().take(160).collect();
-                Err(Error::Refused(format!("{s}: Audiomack turned the account's session down: {said}")))
+                match ask("", "")? {
+                    (200..=299, body) => json(&body),
+                    _ => Err(Error::Refused(format!("{s}: Audiomack turned the account's session down: {said}"))),
+                }
             }
             (s, _) => Err(Error::Status(s)),
         }
@@ -229,6 +242,24 @@ fn next(page: usize, rows: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_turned_down_is_asked_again_signed_out() {
+        let am = Audiomack::default();
+        am.restore("otoken=dead; osecret=s");
+        assert!(am.signed_in());
+        let send = |asked: &str| {
+            Ok(if asked.contains("oauth_token=") {
+                (403, r#"{"errorcode":1005,"message":"Not authorized"}"#.to_owned())
+            } else {
+                (200, r#"{"signedUrl":"https://x"}"#.to_owned())
+            })
+        };
+        let v = am.get_by(&format!("{API}/music/play/1"), &[], &send).unwrap();
+        assert_eq!(v["signedUrl"], "https://x");
+        let refused = |_: &str| Ok((403, String::from("no")));
+        assert!(matches!(am.get_by(&format!("{API}/music/play/1"), &[], &refused), Err(Error::Refused(_))));
+    }
 
     #[test]
     fn a_short_page_in_the_middle_goes_on_and_an_empty_one_ends() {

@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use sugar_net::Hit;
@@ -51,6 +53,8 @@ enum Got {
     /// A page's songs and the rest, by the page's key.
     Page(String, Option<ArtistPage>),
     Picture(String, Option<Art>),
+    /// An ask of words searched for before the last: let go unasked, as nobody waits for it.
+    Stale,
     /// The lists kept by the last launch, read on a thread at start, and how long that took in ms.
     Kept(Vec<(String, Vec<Hit>)>, u128),
 }
@@ -286,6 +290,25 @@ impl Found {
     }
 }
 
+/// The ask of the `n`th source's page from `at` for `words`, made as search `now`: by the time a thread takes it
+/// up the words may have been typed on, and then it is let go without asking the net.
+fn page_ask(
+    search: Search,
+    words: String,
+    n: usize,
+    at: Option<String>,
+    asked: Arc<AtomicU64>,
+    now: u64,
+) -> impl FnOnce() -> Got + Send + 'static {
+    move || {
+        if asked.load(Ordering::Relaxed) != now {
+            return Got::Stale;
+        }
+        let page = search(SOURCES[n], &words, at.as_deref()).ok();
+        Got::Songs(words, n, page)
+    }
+}
+
 /// Puts the items from where `order` starts in the order its places name.
 fn reorder<T: Clone>(v: &mut Vec<T>, order: &[usize]) {
     let Some(&from) = order.iter().min() else { return };
@@ -354,6 +377,8 @@ pub struct Online {
     pub above: usize,
     tx: Sender<Got>,
     rx: Receiver<Got>,
+    /// Which search is the last, counted up by each: an ask of an earlier one is let go untaken.
+    asked: Arc<AtomicU64>,
     /// The pictures had, by address; nothing for one still on its way or not to be had.
     /// Each picture, none while on its way, and the frame it was last asked for.
     art: HashMap<String, (Option<Art>, u64)>,
@@ -565,6 +590,7 @@ impl Default for Online {
             follows,
             file,
             waiting: 0,
+            asked: Arc::default(),
             ask_net: !cfg!(test),
             kept: Vec::new(),
             kept_read: cfg!(test),
@@ -619,6 +645,15 @@ impl Online {
         self.waiting += 1;
         let tx = self.tx.clone();
         if !crate::pool::run("online", move || drop(tx.send(what()))) {
+            self.waiting -= 1;
+        }
+    }
+
+    /// Asks on the search's own threads, so every source of a search is asked at once.
+    fn ask_now(&mut self, what: impl FnOnce() -> Got + Send + 'static) {
+        self.waiting += 1;
+        let tx = self.tx.clone();
+        if !crate::pool::search("search", move || drop(tx.send(what()))) {
             self.waiting -= 1;
         }
     }
@@ -678,6 +713,7 @@ impl Online {
                 Got::Albums(words, albums) if words == self.found.words => self.found.albums = albums,
                 Got::Artists(..) | Got::Albums(..) | Got::Songs(..) => {}
                 Got::Kept(read, ms) => self.took_kept(read, ms),
+                Got::Stale => {}
                 Got::Rows(key, rows, first) => {
                     // Not an answer: the list's last word is still to come.
                     self.waiting += 1;
@@ -837,7 +873,11 @@ impl Online {
             ..Found::default()
         };
         self.search = Some(search);
-        self.ask(move || {
+        let (asked, now) = (self.asked.clone(), self.asked.fetch_add(1, Ordering::Relaxed) + 1);
+        self.ask_now(move || {
+            if asked.load(Ordering::Relaxed) != now {
+                return Got::Stale;
+            }
             let artists = catalog::artists(&words).unwrap_or_default();
             Got::Artists(words, artists)
         });
@@ -848,7 +888,7 @@ impl Online {
     pub fn albums(&mut self) {
         let words = self.found.words.clone();
         if !words.is_empty() {
-            self.ask(move || {
+            self.ask_now(move || {
                 let albums = catalog::albums(&words).unwrap_or_default();
                 Got::Albums(words, albums)
             });
@@ -919,13 +959,11 @@ impl Online {
             .enumerate()
             .filter_map(|(n, (at, asking))| Some((n, at.clone().filter(|_| !asking)?)))
             .collect();
+        let now = self.asked.load(Ordering::Relaxed);
         for (n, at) in asks {
             self.found.asking[n] = true;
-            let (search, words) = (search.clone(), self.found.words.clone());
-            self.ask(move || {
-                let page = search(SOURCES[n], &words, at.as_deref()).ok();
-                Got::Songs(words, n, page)
-            });
+            let ask = page_ask(search.clone(), self.found.words.clone(), n, at, self.asked.clone(), now);
+            self.ask_now(ask);
         }
     }
 
@@ -1783,5 +1821,62 @@ mod tests {
         let mut g = Found { words: "aphex twin".into(), asking: vec![true; SOURCES.len()], ..Found::default() };
         g.merge(at(Service::Panik), Service::Panik, page(Vec::new()));
         assert!(g.songs.is_empty() && g.silent().all(|s| s != Service::Panik));
+    }
+
+    /// Every source of one search is asked at once: each fake source answers only once all ten are being asked.
+    #[test]
+    fn every_source_of_a_search_is_asked_at_once() {
+        use std::sync::{Condvar, Mutex};
+        let met = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let them = met.clone();
+        let search: Search = Arc::new(move |_, _, _| {
+            let (count, cv) = &*them;
+            let mut c = count.lock().unwrap();
+            *c += 1;
+            cv.notify_all();
+            let (c, waited) =
+                cv.wait_timeout_while(c, std::time::Duration::from_secs(3), |c| *c < SOURCES.len()).unwrap();
+            drop(c);
+            if waited.timed_out() {
+                return Err(sugar_net::Error::Parse("asked in turns"));
+            }
+            Ok(crate::hub::Page {
+                hits: vec![Hit { id: "x".into(), title: "x".into(), ..Default::default() }],
+                more: None,
+            })
+        });
+        let found = Found {
+            words: "x".into(),
+            next: vec![Some(None); SOURCES.len()],
+            asking: vec![false; SOURCES.len()],
+            ..Found::default()
+        };
+        let mut o = Online { found, search: Some(search), ..Online::default() };
+        o.more();
+        let mut pages = 0;
+        while pages < SOURCES.len() {
+            if let Got::Songs(_, n, page) = o.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                assert!(page.is_some(), "{:?} waited its turn behind the others", SOURCES[n]);
+                pages += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn an_ask_of_words_typed_on_from_is_let_go_unasked() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let c = calls.clone();
+        let search: Search = Arc::new(move |_, _, _| {
+            c.fetch_add(1, Ordering::Relaxed);
+            Ok(crate::hub::Page::default())
+        });
+        let asked = Arc::new(AtomicU64::new(1));
+        let old = page_ask(search.clone(), "maro".into(), 0, None, asked.clone(), 1);
+        let new = page_ask(search, "marouli".into(), 0, None, asked.clone(), 2);
+        asked.store(2, Ordering::Relaxed);
+        assert!(matches!(old(), Got::Stale));
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "nobody waits for it: the net is not asked");
+        assert!(matches!(new(), Got::Songs(w, 0, Some(_)) if w == "marouli"));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }
