@@ -70,13 +70,15 @@ pub fn wanted() -> Wanted {
     Wanted(())
 }
 
-/// What a check under way gives way to: untimed lyrics waiting, or a song's beats or words waiting for the turn.
+/// What a check under way gives way to: untimed lyrics waiting, or a song's beats, stems or words waiting for the
+/// turn.
 fn giving_way() -> Option<&'static str> {
     if WANTED.load(Relaxed) > 0 {
         return Some("untimed lyrics");
     }
     match crate::background::waiting_before(crate::background::Work::Words)? {
         crate::background::Work::Beats => Some("a song's beats"),
+        crate::background::Work::Stems => Some("a deck's stems"),
         _ => Some("another song's words"),
     }
 }

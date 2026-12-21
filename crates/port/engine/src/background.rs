@@ -775,12 +775,13 @@ fn ask_heat() -> u8 {
 }
 
 /// The work that takes cores for long, in the order it is let on when several wait: a song's beats are wanted
-/// before it is mixed in, its words while it is sung, its stems only if they are asked for.
+/// before it is mixed in; its stems next, as they are only made once the DJ view is up and the DJ waits on them;
+/// then its words, whose timing check can run for minutes and gives way to both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Work {
     Beats,
-    Words,
     Stems,
+    Words,
     /// Song maps of the library, for songs not playing: last, after every kind of work for a song heard.
     Maps,
 }
@@ -854,7 +855,7 @@ static TURNS: Turns = Turns { state: Mutex::new((None, [0; KINDS])), freed: Cond
 /// holding the turn keeps waiting.
 pub fn waiting_before(work: Work) -> Option<Work> {
     let state = TURNS.state.lock().unwrap_or_else(PoisonError::into_inner);
-    [Work::Beats, Work::Words, Work::Stems, Work::Maps]
+    [Work::Beats, Work::Stems, Work::Words, Work::Maps]
         .into_iter()
         .take(work as usize + 1)
         .find(|w| state.1[*w as usize] > 0)
@@ -1113,7 +1114,7 @@ mod tests {
     }
 
     #[test]
-    fn the_beats_go_before_the_words_the_stems_and_the_song_maps() {
+    fn the_beats_go_before_the_stems_the_words_and_the_song_maps() {
         let turns = std::sync::Arc::new(Turns::default());
         let order = std::sync::Arc::new(Mutex::new(Vec::new()));
         turns.take_noting(Work::Words, || true, |_| ());
@@ -1135,7 +1136,7 @@ mod tests {
         assert!(order.lock().unwrap().is_empty(), "one at a time");
         turns.give();
         waiting.into_iter().for_each(|t| t.join().unwrap());
-        assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Words, Work::Stems, Work::Maps]);
+        assert_eq!(*order.lock().unwrap(), [Work::Beats, Work::Stems, Work::Words, Work::Maps]);
     }
 
     #[test]
