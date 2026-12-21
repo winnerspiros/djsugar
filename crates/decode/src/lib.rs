@@ -9,6 +9,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Duration, TimeBase};
 
 mod fold;
 pub use fold::Fold;
@@ -85,7 +86,13 @@ fn headers(path: &Path) -> Option<(u32, Option<u64>)> {
     let format =
         symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
     let track = format.default_track(TrackType::Audio)?;
-    Some((track.codec_params.as_ref()?.audio()?.sample_rate?, track.num_frames))
+    let rate = track.codec_params.as_ref()?.audio()?.sample_rate?;
+    // WebM states only the whole file's duration, not the track's.
+    let info = format.media_info();
+    let timed = |base: Option<TimeBase>, d: Option<Duration>| base?.calc_duration(d?).map(|t| t.as_secs_f64());
+    let secs = timed(track.time_base, track.duration).or_else(|| timed(info.time_base, info.duration));
+    let said = secs.filter(|&s| s > 0.0).map(|s| (s * f64::from(rate)).round() as u64);
+    Some((rate, track.num_frames.filter(|&n| n > 0).or(said)))
 }
 
 /// How long a file runs, from its headers. None when they do not say.
@@ -402,6 +409,14 @@ mod tests {
         let [l, r] = t.frames[0];
         assert!(l > 0.1 && (l - r).abs() < 1e-6, "{l} {r}");
         assert_eq!(t.frames[1], [0.0, 0.0]);
+    }
+
+    /// WebM gives its length only for the whole file: read without it, a downloaded song's length check had nothing.
+    #[test]
+    fn a_webm_length_is_read_from_its_headers() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../port/engine/src/opus.webm");
+        let secs = seconds(&path).unwrap();
+        assert!((secs - 2.0).abs() < 0.02, "{secs} s");
     }
 
     #[test]

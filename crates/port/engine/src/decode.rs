@@ -8,9 +8,10 @@ use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDe
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Duration, TimeBase};
 
 use crate::track::{Audio, AudioWriter};
 use symphonia::core::codecs::registry::CodecRegistry;
@@ -46,6 +47,18 @@ pub const EXTENSIONS: &[&str] =
 fn room(path: &Path, sample_rate: u32) -> usize {
     let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
     (bytes / 2000).saturating_mul(u64::from(sample_rate.max(48_000))) as usize
+}
+
+/// The frames `track` holds at `rate`, as the headers say: its own count, else its stated duration, else the whole
+/// file's. WebM states only the last, so without it every WebM was decoded whole before it played.
+pub fn said_frames(format: &dyn FormatReader, track: &Track, rate: u32) -> Option<u64> {
+    let info = format.media_info();
+    let timed = |base: Option<TimeBase>, d: Option<Duration>| base?.calc_duration(d?).map(|t| t.as_secs_f64());
+    let secs = || timed(track.time_base, track.duration).or_else(|| timed(info.time_base, info.duration));
+    track.num_frames.filter(|&n| n > 0).or_else(|| {
+        let s = secs().filter(|&s| s > 0.0 && rate > 0)?;
+        Some((s * f64::from(rate)).round() as u64)
+    })
 }
 
 /// Decodes `path` to stereo frames. Mono is duplicated to both sides; channels
@@ -126,12 +139,12 @@ impl Decoder {
         let track =
             format.default_track(TrackType::Audio).ok_or_else(|| format!("{}: no audio track", path.display()))?;
         let track_id = track.id;
-        let n_frames = track.num_frames;
         let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
             return Err(format!("{}: unknown codec", path.display()));
         };
         let decoder = make_decoder(&params).map_err(err)?;
         let sample_rate = params.sample_rate.unwrap_or(0);
+        let n_frames = said_frames(&*format, track, sample_rate);
         // Streamed files often give no length, or 0, or only their first part's.
         let n_frames = n_frames.filter(|&n| n > 0);
         let length_known = n_frames.is_some() && sample_rate > 0;
@@ -366,6 +379,19 @@ pub(crate) mod tests {
         let audio = decode(&path).unwrap();
         let secs = audio.len() as f64 / f64::from(audio.sample_rate);
         assert!((secs - 40.0).abs() < 0.5, "{secs} s");
+    }
+
+    /// WebM says its length only for the file as a whole; it must still play from its front, not be decoded whole.
+    #[test]
+    fn a_webm_says_its_length_before_decoding() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/opus.webm");
+        let d = Decoder::open(&path).unwrap();
+        assert!(d.length_known());
+        let secs = d.seconds().unwrap();
+        assert!((secs - 2.0).abs() < 0.02, "{secs} s");
+        let audio = d.run(|_| true).unwrap();
+        let decoded = audio.decoded() as f64 / f64::from(audio.sample_rate);
+        assert!((decoded - 2.0).abs() < 0.03, "{decoded} s decoded");
     }
 
     #[test]
