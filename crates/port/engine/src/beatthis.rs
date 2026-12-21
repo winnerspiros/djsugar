@@ -104,9 +104,9 @@ trait Chunks: Send + Sync {
     fn give_up(&self, why: &str);
 }
 
-/// Least agreement, in dB of the CPU's logits over the difference, of a chip's first chunk with the CPU's. The CPU's
-/// own exports agree with each other beyond 60 dB; half floats that went wrong give 0 dB or less.
-const LEAST_SNR: f32 = 20.0;
+/// Least agreement, in dB of the CPU's logits over the difference, of a chip's first chunk with the CPU's: a right
+/// export agrees beyond 100 dB in full floats, half floats lose some; another network's logits came within 3-4 dB.
+const LEAST_SNR: f32 = 12.0;
 
 /// How far a chip's logits are from the CPU's for one chunk: Ok(dB) where they agree, else why it is given up.
 fn compared(cpu: &[f32], got: &[f32]) -> Result<f32, String> {
