@@ -61,6 +61,20 @@ impl Maker {
     }
 }
 
+/// Puts the calling thread behind the screen's: on Linux and Android each thread has its own nice value.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(unsafe_code, reason = "a libc call, present in every libc")]
+fn behind() {
+    unsafe extern "C" {
+        fn setpriority(which: std::ffi::c_int, who: std::ffi::c_uint, prio: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: PRIO_PROCESS (0) and who 0 change only the calling thread's nice value; refused, it stays as it was.
+    let _ = unsafe { setpriority(0, 0, 10) };
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn behind() {}
+
 /// A pipeline the worker made: for which look, and how long it took.
 type Made = (Option<u32>, wgpu::RenderPipeline, std::time::Duration);
 
@@ -82,23 +96,33 @@ impl Scenes {
     pub(crate) fn new(maker: Maker) -> Self {
         let (ask, asked) = mpsc::channel::<u32>();
         let (send, made) = mpsc::channel();
-        std::thread::spawn(move || {
-            let send_kept = |look| {
+        let worker = std::thread::Builder::new().name("pictures".into()).spawn(move || {
+            let make = |look| {
                 let began = std::time::Instant::now();
                 let pipeline = maker.make("fs_scene", look);
-                let sent = send.send((look, pipeline, began.elapsed())).is_ok();
-                maker.kept.keep();
-                sent
+                send.send((look, pipeline, began.elapsed())).is_ok()
             };
-            if !send_kept(None) {
+            if !make(None) {
                 return;
             }
-            for look in asked {
-                if !send_kept(Some(look)) {
+            maker.kept.keep();
+            // Each look's own pipeline is made ahead, a compiler's work of 0.2 to 1.5 s each on a phone while a song
+            // loads: at the screen's priority it took half of the one fast core the screen's thread had (a Dimensity
+            // 6100+'s other one plays the sound), and frames took 100 to 600 ms. The pipeline for any look stands in.
+            behind();
+            let mut next = asked.recv().ok();
+            while let Some(look) = next {
+                if !make(Some(look)) {
                     return;
                 }
+                // What was compiled is written out once the looks asked for are made, not after each.
+                next = asked.try_recv().ok().or_else(|| {
+                    maker.kept.keep();
+                    asked.recv().ok()
+                });
             }
         });
+        drop(worker);
         Self { any: None, own: HashMap::new(), ask, made, own_looks: true, notes: Vec::new() }
     }
 
