@@ -197,6 +197,58 @@ const LESSER_WAIT: Duration = Duration::from_millis(800);
 const HELD_BUDGET: Duration = Duration::from_millis(3000);
 /// How often a link held for an advert is tried meanwhile: YouTube often opens it seconds before the advert ends.
 const HELD_POLL: Duration = Duration::from_millis(250);
+/// A held link is not tried while more of its advert than this is left: in the owner's log the earliest opened
+/// with 3294 ms to go, polled once a second then, so up to a second sooner; each try is a request counted.
+const HELD_PROBE_LEFT: Duration = Duration::from_millis(4300);
+
+/// Whether a held link with `left` of its advert to go is worth a try now.
+fn worth_probing(left: Duration) -> bool {
+    left <= HELD_PROBE_LEFT
+}
+
+/// Whether a lesser answer kept `since` stops waiting on a held opus link. A song got ahead of its turn
+/// (`patient`) waits out the whole advert: nothing plays it yet, and opus is what it is got for.
+fn gives_up_on_held(since: Duration, patient: bool) -> bool {
+    !patient && since >= HELD_BUDGET
+}
+
+/// Told when a kept song's file is replaced by a better one: the file it was, where that was moved, and the new.
+static REPLACED: std::sync::OnceLock<fn(&Path, &Path, &Path)> = std::sync::OnceLock::new();
+
+/// Where the news of a kept song's file replaced goes: the app carries over what was worked out for it.
+pub fn on_replaced(sink: fn(&Path, &Path, &Path)) {
+    let _ = REPLACED.set(sink);
+}
+
+/// Drops `moved`, the earlier file of a song kept at `was`, now that `to` replaced it.
+fn replaced(was: &Path, moved: &Path, to: &Path) {
+    if let Some(sink) = REPLACED.get() {
+        sink(was, moved, to);
+    }
+    let _ = std::fs::remove_file(moved);
+}
+
+/// Held by the one song got ahead of its turn at a time.
+static AHEAD_ONE: Mutex<()> = Mutex::new(());
+
+/// The client each recent song's sound came from, for the app's line about a song got ahead.
+static CAME_FROM: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Notes that `video`'s sound came from `c`.
+fn came_from(video: &str, c: &Client, signed: bool) {
+    let mut from = CAME_FROM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    from.retain(|(v, _)| v != video);
+    if from.len() >= 32 {
+        from.remove(0);
+    }
+    from.push((video.to_owned(), who(c, signed)));
+}
+
+/// Which client `video`'s sound last came from this session, if it is still known.
+pub fn source_of(video: &str) -> Option<String> {
+    let from = CAME_FROM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    from.iter().rev().find(|(v, _)| v == video).map(|(_, c)| c.clone())
+}
 /// How often each client failed this session since it last gave a file.
 static FAILS: [std::sync::atomic::AtomicU8; SLOTS] = [const { std::sync::atomic::AtomicU8::new(0) }; SLOTS];
 /// Failures after which a client is asked only once the others failed too.
@@ -423,6 +475,11 @@ struct Link {
     until: Instant,
     /// When the link starts to be answered, for one kept while its advert ahead still runs.
     ready: Option<Instant>,
+}
+
+/// The value of `key` in a link's query.
+fn param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    url.split_once('?')?.1.split('&').find_map(|p| p.strip_prefix(key)?.strip_prefix('='))
 }
 
 /// When a link runs out, by its `expire` parameter, a minute early; None where it does not say.
@@ -988,6 +1045,7 @@ impl YouTube {
         let fails = std::array::from_fn(|i| FAILS[i].load(std::sync::atomic::Ordering::Relaxed));
         // A song's clients are ordered by what the songs taught, a video's by which last gave a picture.
         let song = !self.behind;
+        let patient = song && self.early;
         let known = if song { learned() } else { Learned::default() };
         let mut slots = if song {
             song_order(&known, &fails, !cookies.is_empty(), self.resting(), unix_now())
@@ -1080,7 +1138,7 @@ impl YouTube {
                         let left = at.map(|at| at.saturating_duration_since(Instant::now())).unwrap_or_default();
                         // A lesser answer waits for the held opus only so long: then it is taken after all.
                         if let Some((f, c, signed, since)) = &lesser
-                            && since.elapsed() >= HELD_BUDGET
+                            && gives_up_on_held(since.elapsed(), patient)
                         {
                             crate::note(&format!(
                                 "youtube {video}: the link held for its advert did not open in {} ms; taking {} from {}",
@@ -1095,6 +1153,7 @@ impl YouTube {
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {
                                 // Waiting on the others, the held link is tried: answered, it is held no more.
                                 if let Some((f, c, _)) = &mut held
+                                    && worth_probing(left)
                                     && f.first().is_some_and(|f| !f.pieces)
                                     && crate::http::opens(
                                         &with_token(&f[0], tokens, c.agent),
@@ -1193,7 +1252,10 @@ impl YouTube {
                     ));
                 }
                 match take(formats, c.agent) {
-                    Ok(t) => return Some(Ok(won(c, signed, song, t))),
+                    Ok(t) => {
+                        came_from(video, c, signed);
+                        return Some(Ok(won(c, signed, song, t)));
+                    }
                     Err(Error::Stopped) => return Some(Err(Error::Stopped)),
                     Err(e) => {
                         failing(c, signed);
@@ -1214,7 +1276,10 @@ impl YouTube {
         let ordered = if open { [held, lesser, thin] } else { [lesser, held, thin] };
         for (f, c, signed) in ordered.into_iter().flatten() {
             match take(f, c.agent) {
-                Ok(t) => return Ok(won(c, signed, song, t)),
+                Ok(t) => {
+                    came_from(video, c, signed);
+                    return Ok(won(c, signed, song, t));
+                }
                 Err(Error::Stopped) => return Err(Error::Stopped),
                 Err(e) => {
                     crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
@@ -1257,6 +1322,19 @@ impl YouTube {
     pub fn fetch(&self, video: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
         let _ = LEARNED_AT.set(dir.join("youtube-clients.txt"));
         if AHEAD.with(std::cell::Cell::get) {
+            // One song ahead at a time, and none while a deck's song is still coming: that one is heard first.
+            let waited = Instant::now();
+            let _one = AHEAD_ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while LOADS.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                if !progress(0, 1) {
+                    return Err(Error::Stopped);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let ms = waited.elapsed().as_millis();
+            if ms >= 100 {
+                crate::note(&format!("youtube {video}: got ahead after waiting {ms} ms for a song still coming"));
+            }
             return Self { early: true, ..self.clone() }.fetch_as(video, dir, progress, false);
         }
         self.fetch_as(video, dir, progress, false)
@@ -1300,8 +1378,8 @@ impl YouTube {
         let began = std::time::Instant::now();
         // A link kept ahead may be AAC: an upgrade takes opus alone, so it asks the players instead.
         if let Some(to) = self.by_kept_link(video, dir, progress, began, upgrade) {
-            if let Some(m) = &moved {
-                let _ = std::fs::remove_file(m);
+            if let (Some(f), Some(m)) = (&kept, &moved) {
+                replaced(f, m, &to);
             }
             let _ = std::fs::write(&mark, b"");
             return Ok(to);
@@ -1338,7 +1416,7 @@ impl YouTube {
                     if !progress(0, 1) {
                         return Err(Error::Stopped);
                     }
-                    if !f.pieces && !refused_files && tried <= Instant::now() {
+                    if !f.pieces && !refused_files && tried <= Instant::now() && worth_probing(left) {
                         if crate::http::opens(&url, headers) {
                             crate::note(&format!(
                                 "youtube: the link opened {} ms before its advert ends",
@@ -1395,7 +1473,36 @@ impl YouTube {
                 crate::note(&format!("youtube {video}: first bytes at {} ms", began.elapsed().as_millis()));
                 let links: Vec<&str> = order.iter().map(|&i| links[i]).collect();
                 let asked = Instant::now();
-                match download_any(&links, headers, &to, f.size, CHUNKS, progress) {
+                // Refused part way, the same file is carried on from another link: this one with a fresh token,
+                // then another client's of the same format and length; the bytes in are compared first.
+                let relink = || -> Vec<(String, String)> {
+                    // Carried on or not, this client's files were refused part way: it is asked later next time.
+                    note_files_refused(ua);
+                    let mut out = Vec::new();
+                    if tokens.is_some()
+                        && let Ok(t) = self.mint(video)
+                        && let fresh = with_token(&f, Some(&t), ua)
+                        && fresh != url
+                    {
+                        out.push((fresh, ua.to_owned()));
+                    }
+                    let itag = param(&url, "itag").map(str::to_owned);
+                    let other = self.each_source(video, tokens.as_ref(), |formats, theirs| {
+                        let same = |g: &&Format| {
+                            !g.pieces
+                                && g.ready.is_none()
+                                && g.size == f.size
+                                && param(&g.url, "itag") == itag.as_deref()
+                        };
+                        match formats.iter().find(same) {
+                            Some(g) if theirs != ua => Ok((with_token(g, tokens.as_ref(), theirs), theirs.to_owned())),
+                            _ => Err(Error::Refused("not the same file here".into())),
+                        }
+                    });
+                    out.extend(other.ok());
+                    out
+                };
+                match crate::http::download_carrying(&links, headers, &to, f.size, CHUNKS, progress, Some(&relink)) {
                     Ok(n) => {
                         let took = asked.elapsed().as_millis().max(1);
                         crate::note(&format!("youtube: {n} bytes in {took} ms, {} kB/s", u128::from(n) / took));
@@ -1424,9 +1531,7 @@ impl YouTube {
             Err(last)
         });
         match (&out, &kept, &moved) {
-            (Ok(_), _, Some(m)) => {
-                let _ = std::fs::remove_file(m);
-            }
+            (Ok(to), Some(f), Some(m)) => replaced(f, m, to),
             (Err(e), Some(f), Some(m)) if std::fs::rename(m, f).is_ok() && !matches!(e, Error::Stopped) => {
                 crate::note(&format!("youtube {video}: {e}; kept the earlier file"));
                 if upgrade {
@@ -3416,5 +3521,21 @@ mod mix_tests {
                 "voteCount": {"simpleText": "2K"}, "pinnedCommentBadge": {}}}}}]});
         assert_eq!(top_comments(&old), vec![list.to_string(), "nice".to_string()]);
         assert_eq!(likes("1,234"), 1234);
+    }
+
+    #[test]
+    fn a_song_got_ahead_waits_out_the_advert_and_a_held_link_is_not_tried_early() {
+        assert!(gives_up_on_held(HELD_BUDGET, false));
+        assert!(!gives_up_on_held(HELD_BUDGET - Duration::from_millis(1), false));
+        assert!(!gives_up_on_held(Duration::from_secs(60), true));
+        assert!(!worth_probing(Duration::from_millis(5000)));
+        assert!(worth_probing(Duration::from_millis(4300)));
+        assert!(worth_probing(Duration::from_millis(3294)));
+        let (c, signed) = at(0);
+        came_from("came_from__", c, signed);
+        assert_eq!(source_of("came_from__"), Some(who(c, signed)));
+        assert_eq!(source_of("never_asked"), None);
+        assert_eq!(param("https://r.googlevideo.com/videoplayback?a=1&itag=251&n=2", "itag"), Some("251"));
+        assert_eq!(param("https://r.googlevideo.com/videoplayback?xitag=1", "itag"), None);
     }
 }

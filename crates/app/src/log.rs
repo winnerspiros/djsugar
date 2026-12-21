@@ -119,6 +119,7 @@ pub fn hook() {
     START.get_or_init(Instant::now);
     sugar_net::notes_to(note);
     djsugar_engine::notes_to(note);
+    sugar_net::youtube::on_replaced(crate::hub::carry_kept);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let frames = std::backtrace::Backtrace::force_capture();
