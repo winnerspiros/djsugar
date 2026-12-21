@@ -165,11 +165,12 @@ impl Model for Net<'_> {
                                 ));
                                 npu.prove();
                             }
-                            Err(why) => self.give_up(npu, &why),
+                            Err(why) => self.give_up(npu, &why, true),
                         }
                         return Ok(cpu);
                     }
-                    Err(why) => self.give_up(npu, &why),
+                    // Wrong numbers are the chip's own doing; a chunk it would not run may run another time.
+                    Err(why) => self.give_up(npu, &why, why == NOT_NUMBERS),
                 }
             }
         }
@@ -179,13 +180,16 @@ impl Model for Net<'_> {
 }
 
 impl Net<'_> {
-    fn give_up(&mut self, npu: &dyn Chunks, why: &str) {
-        let chip = npu.chip();
+    /// Hands the rest of the track to the CPU; `for_good` where the chip's answers were wrong, remembered so.
+    fn give_up(&mut self, npu: &dyn Chunks, why: &str, for_good: bool) {
+        let (chip, after) = (npu.chip(), "; it is not loaded again until the app or the system changes");
         crate::note(&format!(
-            "beats: {chip} failed a chunk, the CPU does the rest: {why}; it is not loaded again until the app or the \
-             system changes"
+            "beats: {chip} failed a chunk, the CPU does the rest of this track: {why}{}",
+            if for_good { after } else { "" }
         ));
-        npu.give_up(why);
+        if for_good {
+            npu.give_up(why);
+        }
         self.npu = None;
     }
 }
@@ -388,12 +392,15 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     ready
 }
 
+/// What half floats gone wrong give: the one answer that is never the input's doing.
+const NOT_NUMBERS: &str = "logits that are not numbers";
+
 /// Why logits the NPU gave for one chunk cannot be beats, if they cannot: the track then goes on on the CPU.
 fn nonsense(beat: &[f32], downbeat: &[f32]) -> Option<&'static str> {
     if beat.len() != CHUNK || downbeat.len() != CHUNK {
         Some("logits of the wrong length")
     } else if !beat.iter().chain(downbeat).all(|x| x.is_finite()) {
-        Some("logits that are not numbers")
+        Some(NOT_NUMBERS)
     } else if beat.iter().all(|&x| x == beat[0]) {
         Some("logits all the same, as from a part that ran on nothing")
     } else {
@@ -687,7 +694,7 @@ mod tests {
         assert_eq!(refused.calls.load(Ordering::Relaxed), 1);
         assert_eq!((got.on_npu, got.on_cpu), (0, 3));
         assert_eq!(got.beats, want.beats);
-        assert_eq!(refused.given_up.lock().unwrap().as_slice(), ["refused"]);
+        assert!(refused.given_up.lock().unwrap().is_empty(), "a chunk not run is not held against the chip");
         let wrong = stub(false, -3.0);
         let got = run(&cpu, Some(&wrong), &audio, &|| false).unwrap();
         assert_eq!((wrong.calls.load(Ordering::Relaxed), got.on_npu, got.on_cpu), (1, 0, 3));
