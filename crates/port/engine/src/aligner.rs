@@ -114,7 +114,10 @@ fn by_ctc(
     let sung = Sung::of(samples, levels, level_rate);
     told(5);
     let at = std::time::Instant::now();
-    let e = al.emissions(&sung.sound, djsugar_asr::ctc::level(samples))?;
+    let e = match al.emissions(&sung.sound, djsugar_asr::ctc::level(samples), going) {
+        Err(_) if !going() => return Ok(None),
+        e => e?,
+    };
     crate::note(&format!(
         "aligner: {} s of singing scored by the CTC model in {} ms",
         sung.sound.len() / RATE as usize,

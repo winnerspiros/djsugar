@@ -110,8 +110,13 @@ impl Vocab {
 
 /// Runs `emitters` over `sound` in windows `hop` samples apart, each by the first that doesn't refuse it. A frame
 /// comes from the window that heard most around it (the seam is mid-overlap: an edge frame hears one side only).
-/// Frames that only heard the silence padding the last window are dropped.
-pub fn emissions(emitters: &[&dyn Emitter], sound: &[f32], hop: usize) -> Result<Emissions, String> {
+/// Frames that only heard the silence padding the last window are dropped. Stops with an Err once `going` says.
+pub fn emissions(
+    emitters: &[&dyn Emitter],
+    sound: &[f32],
+    hop: usize,
+    going: &dyn Fn() -> bool,
+) -> Result<Emissions, String> {
     let first = emitters.first().ok_or("no way to run the model")?;
     let (window, classes, stride) = (first.window(), first.classes(), first.stride());
     if window == 0
@@ -130,6 +135,9 @@ pub fn emissions(emitters: &[&dyn Emitter], sound: &[f32], hop: usize) -> Result
     let mut padded = vec![0.0; window];
     let mut start = 0;
     loop {
+        if !going() {
+            return Err("stopped".into());
+        }
         let piece = &sound[start.min(sound.len())..sound.len().min(start + window)];
         let input = if piece.len() == window {
             piece
@@ -294,12 +302,13 @@ impl std::fmt::Debug for Aligner {
 }
 
 impl Aligner {
-    /// The log-chances of 16 kHz mono `sound`, scaled by its song's `level` ([`level`]) first.
-    pub fn emissions(&self, sound: &[f32], level: (f32, f32)) -> Result<Emissions, String> {
+    /// The log-chances of 16 kHz mono `sound`, scaled by its song's `level` ([`level`]) first; `going` as for
+    /// [`emissions`].
+    pub fn emissions(&self, sound: &[f32], level: (f32, f32), going: &dyn Fn() -> bool) -> Result<Emissions, String> {
         let (mean, spread) = level;
         let scaled: Vec<f32> = sound.iter().map(|&x| (x - mean) / (spread + 1e-5)).collect();
         let ways: Vec<&dyn Emitter> = self.emitters.iter().map(|e| e.as_ref()).collect();
-        emissions(&ways, &scaled, self.hop)
+        emissions(&ways, &scaled, self.hop, going)
     }
 
     /// Places `words` (the lyrics' written words) in 16 kHz mono `sound` of a song at `level`.
@@ -307,7 +316,7 @@ impl Aligner {
         if words.is_empty() || sound.is_empty() {
             return Ok(vec![None; words.len()]);
         }
-        place(&self.emissions(sound, level)?, &self.vocab, words)
+        place(&self.emissions(sound, level, &|| true)?, &self.vocab, words)
     }
 }
 
@@ -525,13 +534,23 @@ mod tests {
         // 20 samples: three windows, the last half padding; frames 0,1 | 2,3 | 4 (5 is padding).
         let mut sound = vec![0.0; 20];
         sound[8..12].fill(1.0);
-        let e = emissions(&[&npu, &cpu], &sound, 8).unwrap();
+        let e = emissions(&[&npu, &cpu], &sound, 8, &|| true).unwrap();
         assert_eq!(e.frames(), 5);
         assert!((e.step - 4.0 / RATE).abs() < 1e-12);
         assert_eq!(trellis(&e, &[1], 0).unwrap(), vec![Span { start: 2, end: 3 }]);
         let n = |f: &Fake| f.runs.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!((n(&npu), n(&cpu)), (3, 3));
-        assert!(emissions(&[&npu], &sound, 8).unwrap_err().contains("NPU: refused"));
+        assert!(emissions(&[&npu], &sound, 8, &|| true).unwrap_err().contains("NPU: refused"));
+    }
+
+    #[test]
+    fn scoring_stops_at_the_next_window_once_told_to() {
+        // A long song's windows: told to stop after the first, no second one is run.
+        let cpu = Fake::new(false);
+        let runs = || cpu.runs.load(std::sync::atomic::Ordering::Relaxed);
+        let sound = vec![0.0; 8 * 100];
+        assert!(emissions(&[&cpu], &sound, 8, &|| runs() < 1).is_err());
+        assert_eq!(runs(), 1);
     }
 
     #[test]
@@ -540,19 +559,19 @@ mod tests {
         // first its start and the last its end. Every frame of the sound comes once, in order.
         let fake = Fake::echo(8, 2, 4);
         let sound: Vec<f32> = (0..20).map(|i| i as f32).collect();
-        let e = emissions(&[&fake], &sound, 4).unwrap();
+        let e = emissions(&[&fake], &sound, 4, &|| true).unwrap();
         let heard: Vec<f32> = e.rows.chunks(2).map(|f| f[0]).collect();
         let place: Vec<f32> = e.rows.chunks(2).map(|f| f[1]).collect();
         assert_eq!(heard, (0..10).map(|f| (2 * f) as f32).collect::<Vec<_>>());
         assert_eq!(place, [0.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 3.0]);
-        assert!(emissions(&[&fake], &sound, 3).is_err(), "a hop between frames");
+        assert!(emissions(&[&fake], &sound, 3, &|| true).is_err(), "a hop between frames");
     }
 
     #[test]
     fn a_frame_lasts_the_models_stride_not_the_window_over_its_frames() {
         // As wav2vec2: 160000 samples give 499 frames of 320, not 500. Here 8 samples give 3 frames of 2.
         let fake = Fake::echo(8, 2, 3);
-        let e = emissions(&[&fake], &[0.0; 8], 6).unwrap();
+        let e = emissions(&[&fake], &[0.0; 8], 6, &|| true).unwrap();
         assert!((e.step - 2.0 / RATE).abs() < 1e-12, "{}", e.step);
     }
 
@@ -563,7 +582,7 @@ mod tests {
         assert!((mean - 2.0).abs() < 1e-6 && (spread - 1.0).abs() < 1e-6);
         let al = Aligner { vocab: Vocab::new(&["-", "a"]), emitters: vec![Box::new(Fake::echo(4, 2, 2))], hop: 4 };
         // A piece of the song that is all 3s: scaled by the song, it reads 1 everywhere, not 0 as its own would.
-        let e = al.emissions(&[3.0; 8], (mean, spread)).unwrap();
+        let e = al.emissions(&[3.0; 8], (mean, spread), &|| true).unwrap();
         assert!(e.rows.chunks(2).all(|f| (f[0] - 1.0).abs() < 1e-3), "{:?}", e.rows);
     }
 

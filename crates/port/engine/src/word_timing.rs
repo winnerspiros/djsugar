@@ -303,29 +303,134 @@ pub fn retimed(lines: &[Line], speed: f64, offset: f64) -> Vec<Line> {
         .collect()
 }
 
-/// Holds timed lyrics against the track at `path`: they can drift, or be off by what a video adds to the song.
-/// Words are then set where they are heard; None when they were right, or aren't what is sung. `moved` is the
-/// lines shifted by the parts known not to be the song, taken when that alone puts them right.
+/// Holds timed lyrics against the track at `path` (they can drift, or be off by what a video adds), setting words
+/// where they are heard. `moved` is the lines shifted by the parts known not to be the song. DJ Sugar's own aligner
+/// tells first, in seconds on the NPU; Whisper listens only where it can't tell.
 pub fn check_words(path: &Path, lines: &[Line], moved: Option<&[Line]>, report: Report) -> Result<Checked, String> {
-    let told = report.clone();
     let began = std::time::Instant::now();
-    let checked = listen(path, report, |ear, samples| {
-        // Under the turn: waiting for it, the check would give way to itself.
-        *GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        CHECKING.store(true, Relaxed);
-        // Lines put right as they stand have their words only spread along them: those are then listened for.
-        Ok(match lines_checked(path, lines, moved, ear, samples, &told)? {
-            Checked::Right => by_word(ear, samples, lines)?.map_or(Checked::Right, Checked::Placed),
-            Checked::Mended(set) => Checked::Mended(by_word(ear, samples, &set)?.unwrap_or(set)),
-            other => other,
+    STOP.store(false, Relaxed);
+    let checked = (|| {
+        if crate::aligner::ctc_ready() {
+            match by_aligner_check(path, lines, &report) {
+                Ok(Some(checked)) => return Ok(checked),
+                Ok(None) => {}
+                Err(e) => crate::note(&format!("lyrics check: the aligner failed ({e})")),
+            }
+            // Out of the turn the check waits for its own again, and must not give way to itself.
+            CHECKING.store(false, Relaxed);
+            if !going() || GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
+                return Err("stopped".to_string());
+            }
+            crate::note("lyrics check: the aligner can't tell; Whisper listens");
+        }
+        let told = report.clone();
+        listen(path, report, |ear, samples| {
+            // Under the turn: waiting for it, the check would give way to itself.
+            *GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            CHECKING.store(true, Relaxed);
+            // Lines put right as they stand have their words only spread along them: those are then listened for.
+            Ok(match lines_checked(path, lines, moved, ear, samples, &told)? {
+                Checked::Right => by_word(ear, samples, lines)?.map_or(Checked::Right, Checked::Placed),
+                Checked::Mended(set) => Checked::Mended(by_word(ear, samples, &set)?.unwrap_or(set)),
+                other => other,
+            })
         })
-    });
+    })();
     CHECKING.store(false, Relaxed);
     // Given way, what was heard is not taken for a check: the lyrics are checked again when the track next loads.
     match GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         Some(to) => Err(format!("the check gave way to {to} after {:.0} s", began.elapsed().as_secs_f64())),
         None => checked,
     }
+}
+
+/// [`check_words`] by the CTC aligner: where it hears each line start is held against the lyrics ([`agreed`]).
+/// None where it can't be used or can't tell: it lays any words somewhere, so another song's are told by not
+/// landing where their lines say, and Whisper then listens.
+fn by_aligner_check(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Checked>, String> {
+    let written = spoken(lines);
+    let words: Vec<String> = written.iter().map(|w| w.1.clone()).collect();
+    if words.is_empty() || crate::aligner::route(&words.concat()) == crate::aligner::Route::Neither {
+        return Ok(None);
+    }
+    let Some(_turn) = crate::background::turn_while(crate::background::Work::Words, going) else {
+        return Err("stopped".into());
+    };
+    *GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    CHECKING.store(true, Relaxed);
+    let began = std::time::Instant::now();
+    report(Stage::Listening(0));
+    let samples = vocals(path)?;
+    let levels = crate::vocals::cached(path);
+    let told = |p| report(Stage::Listening(p));
+    let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going, &told)?
+    else {
+        return Ok(None);
+    };
+    let checked = agreed(lines, &lay(lines, &written, times));
+    let said = match &checked {
+        Some(Checked::Right) => "right",
+        Some(Checked::Placed(_)) => "right, words placed",
+        Some(Checked::Mended(_)) => "moved as a whole",
+        _ => "not where its lines say",
+    };
+    crate::note(&format!("lyrics check: the aligner heard them {said} in {} ms", began.elapsed().as_millis()));
+    report(Stage::Listening(100));
+    Ok(checked)
+}
+
+/// How far, in seconds, the aligner may hear a line start from where the lyrics start it, all moved alike, and
+/// the two agree; and the share of lines that must.
+const AGREE: f64 = 0.5;
+const AGREEING: f64 = 0.8;
+
+/// What the aligner's `heard` lines (the same lines, each word where it laid it) say of `lines` as timed: right
+/// when most lines start where it heard them, moved as a whole when they do once all are moved alike, else None.
+fn agreed(lines: &[Line], heard: &[Line]) -> Option<Checked> {
+    let pairs: Vec<(f64, f64)> =
+        lines.iter().zip(heard).filter_map(|(l, h)| Some((l.start?, h.words.first()?.start))).collect();
+    if pairs.len() < SAMPLE * 3 {
+        return None;
+    }
+    let mut by: Vec<f64> = pairs.iter().map(|(said, at)| at - said).collect();
+    by.sort_by(f64::total_cmp);
+    let shift = (by[by.len() / 2] + by[(by.len() - 1) / 2]) / 2.0;
+    let agree = by.iter().filter(|d| (*d - shift).abs() <= AGREE).count();
+    if (agree as f64) < AGREEING * pairs.len() as f64 || shift.abs() > REACH {
+        return None;
+    }
+    let worded = lines.iter().any(|l| !l.words.is_empty());
+    if shift.abs() < HEARD_FINELY {
+        return Some(if worded { Checked::Right } else { Checked::Placed(placed(lines, heard)) });
+    }
+    let set = retimed(lines, 1.0, shift);
+    Some(Checked::Mended(if worded { set } else { placed(&set, heard) }))
+}
+
+/// `lines`, timed by line only, with each word where the aligner `heard` it: as [`by_word`] does with Whisper.
+fn placed(lines: &[Line], heard: &[Line]) -> Vec<Line> {
+    let mut out = lines.to_vec();
+    for (i, h) in heard.iter().enumerate() {
+        let (Some(start), Some(first)) = (lines[i].start, h.words.first()) else { continue };
+        let until = lines[i + 1..].iter().find_map(|l| l.start).unwrap_or(f64::INFINITY);
+        if (first.start - start).abs() > OWN_LINE || h.words.last().is_some_and(|w| w.start >= until) {
+            continue;
+        }
+        let mut at = if (first.start - start).abs() < HEARD_FINELY { start } else { first.start };
+        out[i].start = Some(at);
+        out[i].words = h
+            .words
+            .iter()
+            .enumerate()
+            .map(|(w, word)| {
+                if w > 0 {
+                    at = word.start.max(at + 0.04);
+                }
+                Word { start: at, text: word.text.clone() }
+            })
+            .collect();
+    }
+    out
 }
 
 /// How far from where its line says it starts a line's first word may be heard and the hearing be believed.
@@ -481,7 +586,8 @@ fn measured(ear: &Ear, samples: &[f32], worded: &[Line], early: bool) -> Result<
             .iter()
             .flat_map(|&i| worded[i].words.iter().map(|w| (w.text.as_str(), w.start)))
             .collect();
-        let found = ear.place(samples, &known, &|_| true)?;
+        // Each window asks whether to go on: a check gives way within one of them.
+        let found = ear.place(samples, &known, &|_| going())?;
         let (mut word, mut off, mut said, mut heard) = (0, Vec::new(), Vec::new(), Vec::new());
         for &i in &sung[from..from + SAMPLE] {
             off.push((found[word] - known[word].1).abs());
@@ -805,6 +911,62 @@ mod tests {
         assert!(other.join().unwrap());
         CHECKING.store(false, Relaxed);
     }
+    /// A song whose word `k` of `words` is sung at `at(k)`, as the CTC aligner's frames (letters a to j), and
+    /// `lines` (one word each, timed by `said`) laid on it by the aligner, as [`by_aligner_check`] lays them.
+    fn heard_by_ctc(words: &[&str], at: impl Fn(usize) -> f64, lines: &[Line]) -> Vec<Line> {
+        let letters = ["<blank>", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let vocab = djsugar_asr::ctc::Vocab::new(&letters);
+        let step = 0.02;
+        let frames = ((at(words.len() - 1) + 10.0) / step) as usize;
+        let mut rows = vec![-20.0f32; frames * letters.len()];
+        for t in 0..frames {
+            rows[t * letters.len()] = 0.0;
+        }
+        for (k, w) in words.iter().enumerate() {
+            let f = (at(k) / step) as usize;
+            for (i, c) in w.chars().enumerate() {
+                let class = letters.iter().position(|l| l.starts_with(c)).unwrap();
+                rows[(f + i * 3) * letters.len()] = -20.0;
+                rows[(f + i * 3) * letters.len() + class] = 0.0;
+            }
+        }
+        let e = djsugar_asr::ctc::Emissions { classes: letters.len(), rows, step };
+        let written = spoken(lines);
+        let plain: Vec<String> = written.iter().map(|w| w.1.clone()).collect();
+        lay(lines, &written, djsugar_asr::ctc::place(&e, &vocab, &plain).unwrap())
+    }
+
+    #[test]
+    fn the_aligner_passes_lyrics_sung_where_they_say_and_never_another_songs() {
+        let song = ["bad", "cab", "dace", "bead", "ace", "dab"];
+        let words: Vec<&str> = (0..30).map(|k| song[k % song.len()]).collect();
+        let at = |k: usize| 5.0 + k as f64 * 4.0 + f64::from((k * k * 7 % 11) as u32) * 0.3;
+        let timed = |text: &[&str], when: &dyn Fn(usize) -> f64| -> Vec<Line> {
+            (0..text.len()).map(|k| Line { start: Some(when(k)), text: text[k].into(), ..Line::default() }).collect()
+        };
+        // Its own lines, as timed: right, each word placed where it is sung.
+        let own = timed(&words, &at);
+        match agreed(&own, &heard_by_ctc(&words, at, &own)) {
+            Some(Checked::Placed(set)) => assert!(set.iter().zip(&own).all(|(s, o)| s.start == o.start)),
+            other => panic!("{other:?}"),
+        }
+        // Its own lines 1.4 s early everywhere: moved as a whole.
+        let early = timed(&words, &|k| at(k) - 1.4);
+        match agreed(&early, &heard_by_ctc(&words, at, &early)) {
+            Some(Checked::Mended(set)) => {
+                assert!(set.iter().zip(&own).all(|(s, o)| (s.start.unwrap() - o.start.unwrap()).abs() < 0.1))
+            }
+            other => panic!("{other:?}"),
+        }
+        // Another song's lines, timed for it: never passed (Whisper then listens, and puts them aside).
+        let other: Vec<&str> = (0..30).map(|k| ["fig", "hij", "jig", "fiji"][k % 4]).collect();
+        let theirs = timed(&other, &|k| 3.0 + k as f64 * 3.7 + f64::from((k * 5 % 7) as u32) * 0.5);
+        assert_eq!(agreed(&theirs, &heard_by_ctc(&words, at, &theirs)), None);
+        // This song's words but timed for another: not passed either.
+        let elsewhere = timed(&words, &|k| 3.0 + k as f64 * 3.7 + f64::from((k * 5 % 7) as u32) * 0.5);
+        assert_eq!(agreed(&elsewhere, &heard_by_ctc(&words, at, &elsewhere)), None);
+    }
+
     #[test]
     fn fits_past_one_place_heard_at_a_chorus_elsewhere() {
         let places = [(30.0, 29.82), (59.0, 82.6), (91.0, 90.77), (131.0, 130.61)];
