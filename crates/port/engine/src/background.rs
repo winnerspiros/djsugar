@@ -275,6 +275,11 @@ pub fn set_playing(decks: u8) {
     }
 }
 
+/// Whether `deck` is playing.
+pub fn deck_playing(deck: usize) -> bool {
+    deck < 8 && PLAYING_DECKS.load(Ordering::Relaxed) >> deck & 1 == 1
+}
+
 /// When music last began without a stop since, in nanoseconds after [`BASE`]; 0 while none plays.
 static MUSIC_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Whether a first song has played [`FIRST_SETTLE`] without a stop; it stays so.
@@ -781,8 +786,12 @@ pub enum Work {
     Beats,
     Words,
     Stems,
+    /// A playing song's sound restored by the model (see [`crate::restore`]).
+    Sound,
     /// Song maps of the library, for songs not playing: last, after every kind of work for a song heard.
     Maps,
+    /// The sound of a song only lined up: after everything else.
+    SoundAhead,
 }
 
 impl Work {
@@ -791,13 +800,15 @@ impl Work {
             Work::Beats => "beats",
             Work::Words => "words",
             Work::Stems => "stems",
+            Work::Sound => "better sound",
             Work::Maps => "song maps",
+            Work::SoundAhead => "better sound ahead",
         }
     }
 }
 
 /// How many kinds of [`Work`] there are.
-const KINDS: usize = 4;
+const KINDS: usize = 6;
 
 /// Who has the cores and who waits for them.
 #[derive(Default)]
@@ -854,7 +865,7 @@ static TURNS: Turns = Turns { state: Mutex::new((None, [0; KINDS])), freed: Cond
 /// holding the turn keeps waiting.
 pub fn waiting_before(work: Work) -> Option<Work> {
     let state = TURNS.state.lock().unwrap_or_else(PoisonError::into_inner);
-    [Work::Beats, Work::Words, Work::Stems, Work::Maps]
+    [Work::Beats, Work::Words, Work::Stems, Work::Sound, Work::Maps, Work::SoundAhead]
         .into_iter()
         .take(work as usize + 1)
         .find(|w| state.1[*w as usize] > 0)

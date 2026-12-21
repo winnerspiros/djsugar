@@ -450,6 +450,43 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
     }
 }
 
+/// Restores the song's sound in the background once a model is set up (see [`crate::restore::restore_song`]), a
+/// piece at a time from `from` outward, stopping if the deck loads another.
+fn restore_on_load(
+    shared: &Arc<Shared>,
+    deck: usize,
+    generation: u64,
+    audio: Arc<Audio>,
+    kept: Option<std::path::PathBuf>,
+    from: usize,
+) {
+    use crate::background::Work;
+    let Some(model) = crate::restore::restorer() else {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| crate::note("better sound: no restoring model is set up yet, the filters alone serve"));
+        return;
+    };
+    if !crate::dsp::air_on() {
+        crate::note(&format!("better sound on deck {}: put off, better sound is switched off", deck + 1));
+        return;
+    }
+    let shared = shared.clone();
+    let spawned = std::thread::Builder::new().name(format!("sound-deck-{}", deck + 1)).spawn(move || {
+        crate::background::lower_priority();
+        let latest = || shared.is_latest(deck, generation);
+        let near = || from;
+        let song = crate::restore::Song { deck, audio: &audio, kept: kept.as_deref(), near: &near };
+        crate::restore::restore_song(&song, &*model, || {
+            // The playing song's sound goes before song maps; a song only lined up waits behind everything.
+            let work = if crate::background::deck_playing(deck) { Work::Sound } else { Work::SoundAhead };
+            crate::background::turn_while(work, latest)
+        });
+    });
+    if let Err(e) = spawned {
+        crate::note(&format!("could not start restoring the sound: {e}"));
+    }
+}
+
 /// Decodes the stems from `source` and gives them to `audio` once they are
 /// all decoded, so a deck switches to them with nothing missing (taking
 /// over from stems separated on load). Stops if `keep_going` turns false.
@@ -794,6 +831,8 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
             separate_on_load(shared, deck, generation, audio.clone(), from);
         }
+        let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
+        restore_on_load(shared, deck, generation, audio.clone(), path.and_then(crate::restore::kept_file), from);
         let analyser = match analysing {
             Some(a) => Some(a.join().map_err(|_| "the analysis stopped short".to_string())?),
             None => None,
