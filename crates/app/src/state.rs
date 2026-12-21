@@ -1556,6 +1556,8 @@ pub struct State {
     /// A deck Listen loads to play: it starts, or is mixed into, once a load asked for after this one has ended
     /// there, be it of the very song the deck held.
     pub listen_start: Option<(usize, u64, std::time::Instant)>,
+    /// A test loop's timed run, on a test phone.
+    pub trial: Option<crate::trial::Trial>,
     /// The songs Listen has played, oldest first, for going back.
     listen_played: Vec<String>,
     /// The song playing shows its words in place of its cover.
@@ -1978,6 +1980,7 @@ impl State {
             auto: None,
             listen_tab: 0,
             listen_start: None,
+            trial: None,
             listen_played: Vec::new(),
             listen_words: false,
             film_lines: false,
@@ -2428,6 +2431,7 @@ impl State {
         laps.lap("the view and pausing");
         self.media_tick();
         laps.lap("the phone's media controls");
+        self.trial_tick();
         if self.view != View::Lib && self.find.due(std::time::Instant::now(), &self.query) {
             self.find_ask();
         }
@@ -9218,6 +9222,52 @@ impl State {
         a.plain = !self.settings.on(crate::settings::Opt::ListenMix);
         self.auto = Some(a);
         crate::log::note("Automix starts: a song was queued in the player");
+    }
+
+    /// Takes a test loop's run its next step.
+    fn trial_tick(&mut self) {
+        use crate::trial::Step;
+        let Some(mut trial) = self.trial.take() else { return };
+        let now = std::time::Instant::now();
+        let found = self.entries.iter().position(|e| matches!(e.source, Source::File(_)));
+        let decks = &self.telemetry.decks;
+        match trial.step(now, found, self.entries.len(), |d| decks[d].playing && decks[d].position > 0.0) {
+            Step::Wait => {}
+            Step::Play(i, file) => {
+                let kind = if file { "found on the phone" } else { "built in" };
+                crate::log::note(&format!("test loop: plays \"{}\", {kind}", self.entries[i].title));
+                self.view = View::Lib;
+                self.listen_play(i);
+                trial.asked(self.listen_deck_asked(), now);
+            }
+            Step::Heard(after) => {
+                crate::log::note(&format!("test loop: the song is heard {} ms after it was asked for", after.as_millis()));
+            }
+            Step::Search => {
+                let n = self.entries.len();
+                let mut ms = [0.0; 2];
+                for (q, m) in ["e", "zzqx"].into_iter().zip(&mut ms) {
+                    let t = std::time::Instant::now();
+                    self.search(q.into());
+                    *m = t.elapsed().as_secs_f64() * 1e3;
+                }
+                self.search(String::new());
+                crate::log::note(&format!(
+                    "test loop: a search over {n} songs takes {:.2} ms with hits, {:.2} ms with none",
+                    ms[0], ms[1]
+                ));
+            }
+            Step::ShowDj => {
+                crate::log::note("test loop: the decks are shown");
+                self.view = View::Dj;
+            }
+        }
+        self.trial = Some(trial);
+    }
+
+    /// The deck the last song asked for goes to.
+    fn listen_deck_asked(&self) -> usize {
+        self.listen_start.map_or(0, |s| s.0)
     }
 
     /// Plays the library's song `index`: loaded on the free deck, then crossfaded into.

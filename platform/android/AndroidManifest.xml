@@ -62,6 +62,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Firebase Test Lab's game loop: a timed run of the app with no one at it (Stage.endLoop). -->
+            <intent-filter>
+                <action android:name="com.google.intent.action.TEST_LOOP" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/javascript" />
+            </intent-filter>
             <!-- The Spotify login page ends on this link, which brings the app back to the front. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

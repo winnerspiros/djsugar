@@ -1,0 +1,125 @@
+//! A timed run on a test phone with no one at it (Firebase Test Lab's game loop): the activity, started for the loop,
+//! leaves a mark in the app's folder; the app then keeps its log, plays the first song found on the phone, and notes
+//! how long that took to be heard and what a search costs. The activity ends the run and hands the log back.
+
+use std::time::{Duration, Instant};
+
+/// The mark's name, beside the log.
+#[cfg(target_os = "android")]
+const MARK: &str = "loop";
+
+/// How long the library is given to find a song put on the phone before a built-in one is played.
+const FIND_FOR: Duration = Duration::from_secs(25);
+/// The run waits this long after the app starts before asking for a song: the launch's own work settles first.
+const SETTLE: Duration = Duration::from_secs(6);
+/// After the song is heard, the DJ view is shown this much later, so both views' frames are counted.
+const DJ_AFTER: Duration = Duration::from_secs(60);
+
+/// Whether this launch is a test loop's.
+pub fn marked() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::app().and_then(|a| a.external_data_path()).is_some_and(|d| d.join(MARK).is_file())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::env::var_os("DJSUGAR_LOOP").is_some()
+    }
+}
+
+/// What the run has done so far.
+#[derive(Debug)]
+pub struct Trial {
+    began: Instant,
+    /// The deck and when the song was asked of it.
+    asked: Option<(usize, Instant)>,
+    heard: Option<Instant>,
+    searched: bool,
+    shown_dj: bool,
+}
+
+/// The next thing the run does, worked out from where it stands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Wait,
+    /// Plays the library's song at this index; `found` is whether it was a file on the phone.
+    Play(usize, bool),
+    /// The song is heard: this long after it was asked for.
+    Heard(Duration),
+    Search,
+    ShowDj,
+}
+
+impl Trial {
+    pub fn new(now: Instant) -> Self {
+        Self { began: now, asked: None, heard: None, searched: false, shown_dj: false }
+    }
+
+    /// The step due at `now`, given the index of the first song on the phone (if any), the number of songs, and
+    /// whether the asked deck is sounding.
+    pub fn step(&mut self, now: Instant, found: Option<usize>, songs: usize, sounding: impl Fn(usize) -> bool) -> Step {
+        let since = now.saturating_duration_since(self.began);
+        let Some((deck, at)) = self.asked else {
+            if since < SETTLE {
+                return Step::Wait;
+            }
+            return match found {
+                Some(i) => Step::Play(i, true),
+                None if since >= FIND_FOR && songs > 0 => Step::Play(0, false),
+                None => Step::Wait,
+            };
+        };
+        let Some(heard) = self.heard else {
+            if sounding(deck) {
+                self.heard = Some(now);
+                return Step::Heard(now.saturating_duration_since(at));
+            }
+            return Step::Wait;
+        };
+        if !self.searched {
+            self.searched = true;
+            return Step::Search;
+        }
+        if !self.shown_dj && now.saturating_duration_since(heard) >= DJ_AFTER {
+            self.shown_dj = true;
+            return Step::ShowDj;
+        }
+        Step::Wait
+    }
+
+    /// Notes that a song was asked of `deck` at `now`.
+    pub fn asked(&mut self, deck: usize, now: Instant) {
+        self.asked = Some((deck, now));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plays_the_song_found_then_times_it_then_searches_then_shows_the_decks() {
+        let t0 = Instant::now();
+        let mut t = Trial::new(t0);
+        assert_eq!(t.step(t0 + Duration::from_secs(1), Some(3), 10, |_| false), Step::Wait);
+        assert_eq!(t.step(t0 + SETTLE, Some(3), 10, |_| false), Step::Play(3, true));
+        t.asked(1, t0 + SETTLE);
+        assert_eq!(t.step(t0 + SETTLE + Duration::from_secs(1), Some(3), 10, |_| false), Step::Wait);
+        let heard = t0 + SETTLE + Duration::from_millis(1500);
+        assert_eq!(t.step(heard, Some(3), 10, |d| d == 1), Step::Heard(Duration::from_millis(1500)));
+        assert_eq!(t.step(heard, Some(3), 10, |_| true), Step::Search);
+        assert_eq!(t.step(heard + Duration::from_secs(1), Some(3), 10, |_| true), Step::Wait);
+        assert_eq!(t.step(heard + DJ_AFTER, Some(3), 10, |_| true), Step::ShowDj);
+        assert_eq!(t.step(heard + DJ_AFTER * 2, Some(3), 10, |_| true), Step::Wait);
+    }
+
+    #[test]
+    fn plays_a_built_in_song_when_none_is_found_in_time() {
+        let t0 = Instant::now();
+        let mut t = Trial::new(t0);
+        assert_eq!(t.step(t0 + SETTLE, None, 4, |_| false), Step::Wait);
+        assert_eq!(t.step(t0 + FIND_FOR, None, 4, |_| false), Step::Play(0, false));
+        let mut empty = Trial::new(t0);
+        assert_eq!(empty.step(t0 + FIND_FOR, None, 0, |_| false), Step::Wait);
+    }
+}

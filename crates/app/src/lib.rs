@@ -88,6 +88,7 @@ mod sugardeck;
 mod theme;
 mod tilt;
 mod tour;
+mod trial;
 mod video;
 
 use sugar_ui::{Fonts, Painter};
@@ -184,7 +185,12 @@ impl Ui {
         let told = android::told_to_log();
         #[cfg(not(target_os = "android"))]
         let told = false;
-        log::set(state.settings.on(settings::Opt::Log) || told);
+        let trial = trial::marked();
+        log::set(state.settings.on(settings::Opt::Log) || told || trial);
+        if trial {
+            log::note("a test loop's run: the first song found is played and timed");
+            state.trial = Some(trial::Trial::new(std::time::Instant::now()));
+        }
         models::ready(state.settings.on(settings::Opt::Stems), state.settings.on(settings::Opt::LyricsByEar));
         #[cfg(target_os = "android")]
         if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
@@ -516,11 +522,16 @@ impl Ui {
             );
             log::note(&format!(
                 "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
-                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{kept}{callbacks}{}",
+                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{kept}{callbacks}{}{}",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis(),
-                log::power()
+                log::power(),
+                std::fs::read_to_string("/proc/self/status")
+                    .ok()
+                    .as_deref()
+                    .and_then(held_memory)
+                    .map_or_else(String::new, |held| format!("; holding {held}"))
             ));
             self.frames = (now, 0);
             self.slowest = std::time::Duration::ZERO;
