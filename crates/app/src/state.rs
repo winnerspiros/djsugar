@@ -75,6 +75,8 @@ const TAP: f32 = 8.0;
 const LOOKING: &str = "Looking for new tracks";
 /// The longest a refresh waits on the music folders.
 const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+/// A tap on the online song already coming, within this, is the same ask: it is not fetched again.
+const ASKED_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// Seconds of track one turn of a platter is: a record at 33 1/3.
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
@@ -1556,6 +1558,8 @@ pub struct State {
     /// A deck Listen loads to play: it starts, or is mixed into, once a load asked for after this one has ended
     /// there, be it of the very song the deck held.
     pub listen_start: Option<(usize, u64, std::time::Instant)>,
+    /// The online song last asked for by a tap, and when: the same asked again before it sounds is one fetch.
+    pub listen_asked: Option<(String, std::time::Instant)>,
     /// A test loop's timed run, on a test phone.
     pub trial: Option<crate::trial::Trial>,
     /// The songs Listen has played, oldest first, for going back.
@@ -1980,6 +1984,7 @@ impl State {
             auto: None,
             listen_tab: 0,
             listen_start: None,
+            listen_asked: None,
             trial: None,
             listen_played: Vec::new(),
             listen_words: false,
@@ -9333,8 +9338,22 @@ impl State {
     }
 
     /// Gets the `n`th song the player's search found online and plays it once it is here, songs like it after.
+    /// Asked again within [`ASKED_AGAIN`] while it has not sounded yet, it is not fetched a second time.
     fn listen_online(&mut self, shelf: u8, n: usize) {
         let Some(hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
+        if let Some((id, at)) = &self.listen_asked
+            && *id == hit.id
+            && self.listen_start.is_some()
+            && at.elapsed() < ASKED_AGAIN
+        {
+            crate::log::note(&format!(
+                "\"{}\" was asked for again {} ms later while it is still coming; the one fetch goes on",
+                hit.title,
+                at.elapsed().as_millis()
+            ));
+            return;
+        }
+        self.listen_asked = Some((hit.id.clone(), std::time::Instant::now()));
         let from = self.listen.online.from(shelf, n);
         if shelf == crate::listen::browse::PAGE && self.listen.online.page().is_some_and(|p| p.playlists) {
             let at = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
@@ -14211,6 +14230,18 @@ pub(crate) mod tests {
         assert_eq!(s.listen.up_next.len(), 1, "the songs asked for by hand stay after a tap on a list row");
         assert_eq!(line_ids(&mut s, 9), ["3", "4", "5"], "the list goes on down from the row tapped");
         assert!(s.listen.online.line.is_none(), "with no repeat the list ends and songs like the last follow");
+    }
+
+    #[test]
+    fn the_same_row_asked_again_before_it_sounds_is_one_fetch() {
+        let mut s = opened_list(3);
+        s.listen_online(crate::listen::browse::PAGE, 1);
+        let first = s.listen_start;
+        assert!(first.is_some());
+        s.listen_online(crate::listen::browse::PAGE, 1);
+        assert_eq!(s.listen_start, first, "no second fetch began");
+        s.listen_online(crate::listen::browse::PAGE, 2);
+        assert_ne!(s.listen_start, first, "another row is fetched");
     }
 
     #[test]
