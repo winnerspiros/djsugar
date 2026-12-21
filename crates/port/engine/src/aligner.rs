@@ -202,7 +202,7 @@ pub const CTC_PARTS: &str = "ctc.";
 static CTC: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// Runs the CTC aligner with the parts in `dir` (its letters, a part for the CPU, one for the NPU where the
-/// phone has one).
+/// phone has one, one for LiteRT's GPU delegate): the NPU's first, then the GPU's, then the CPU's.
 pub fn set_ctc(dir: std::path::PathBuf) {
     let _ = CTC.set(dir);
 }

@@ -157,6 +157,11 @@ impl Picks {
         self.lines().into_iter().find(|(m, _)| m == model).map(|(_, k)| k)
     }
 
+    /// When the picks were last written.
+    fn written(&self) -> Option<std::time::SystemTime> {
+        std::fs::metadata(&self.path).and_then(|m| m.modified()).ok()
+    }
+
     pub fn set(&self, model: &str, kind: Kind) -> Result<(), String> {
         let mut lines = self.lines();
         lines.retain(|(m, _)| m != model);
@@ -175,9 +180,9 @@ pub struct Opened {
     pub refused: Vec<(Kind, String)>,
 }
 
-/// `spec` from `dir` on the first of `backends` that opens it and whose session `check` passes (a run of one
-/// piece compared with the CPU's, where the caller has the CPU's), trying the remembered pick first. The backend
-/// kept is remembered; Err with every refusal where none would.
+/// `spec` from `dir` on the first of `backends` whose session opens and passes `check`, the remembered pick first
+/// unless a backend ahead of it got its file after the pick (a GPU part published after the phone settled on the
+/// CPU). The backend kept is remembered; Err with every refusal where none would.
 pub fn open(
     spec: &Spec,
     dir: &Path,
@@ -185,7 +190,13 @@ pub fn open(
     picks: Option<&Picks>,
     check: &dyn Fn(&dyn Session) -> Result<(), String>,
 ) -> Result<Opened, String> {
-    let remembered = picks.and_then(|p| p.get(&spec.name));
+    let newer = |kind: Kind| {
+        let file = std::fs::metadata(dir.join(kind.file(&spec.name))).and_then(|m| m.modified()).ok();
+        matches!((file, picks.and_then(Picks::written)), (Some(file), Some(picked)) if file > picked)
+    };
+    let remembered = picks
+        .and_then(|p| p.get(&spec.name))
+        .filter(|&kept| !backends.iter().map(|b| b.kind()).take_while(|&k| k != kept).any(newer));
     let mut order: Vec<&dyn Backend> = backends.iter().map(AsRef::as_ref).collect();
     order.sort_by_key(|b| Some(b.kind()) != remembered);
     let mut refused = Vec::new();
@@ -316,6 +327,28 @@ mod tests {
         assert_eq!(picks.get("text"), Some(Kind::Qnn));
         // Another device's picks are not used.
         assert_eq!(Picks::new(dir.join("picks"), "tablet").get("text"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_faster_backends_file_that_came_after_the_pick_is_tried_before_it() {
+        static TRIED: Mutex<Vec<Kind>> = Mutex::new(Vec::new());
+        let dir = scratch("newer");
+        let picks = Picks::new(dir.join("picks"), "phone");
+        picks.set("audio", Kind::Rten).unwrap();
+        let all = fakes(&TRIED, &[(Kind::Qnn, false), (Kind::LiteRtGpu, true), (Kind::Rten, true)]);
+        // The NPU's file was there before the pick: it alone does not undo it.
+        let qnn = std::fs::File::create(dir.join("audio.onnx")).unwrap();
+        qnn.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        assert_eq!(open(&spec(), &dir, &all, Some(&picks), &|_| Ok(())).unwrap().session.kind(), Kind::Rten);
+        assert_eq!(*TRIED.lock().unwrap(), [Kind::Rten]);
+        // The GPU's file came later: the GPU is tried, kept and remembered.
+        let gpu = std::fs::File::create(dir.join("audio.tflite")).unwrap();
+        gpu.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+        TRIED.lock().unwrap().clear();
+        assert_eq!(open(&spec(), &dir, &all, Some(&picks), &|_| Ok(())).unwrap().session.kind(), Kind::LiteRtGpu);
+        assert_eq!(*TRIED.lock().unwrap(), [Kind::Qnn, Kind::LiteRtGpu]);
+        assert_eq!(picks.get("audio"), Some(Kind::LiteRtGpu));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

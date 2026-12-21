@@ -262,7 +262,7 @@ pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Optio
         .collect())
 }
 
-/// A CTC aligner: its alphabet and its ways of running, the first preferred (an NPU, then the CPU), and how far
+/// A CTC aligner: its alphabet and its ways of running, the first preferred (an NPU, a GPU, then the CPU), and how far
 /// apart its windows are.
 pub struct Aligner {
     pub vocab: Vocab,
@@ -295,8 +295,8 @@ impl Aligner {
     }
 }
 
-/// DJ Sugar's own aligner (xlsr6fe128b: XLS-R's first six layers, 85.5M weights, over 28 romanized letters): the
-/// files it goes by (`ctc.onnx` + `ctc.bin` compiled for an NPU, `ctc.rten` for the CPU, `ctc.json` its letters),
+/// DJ Sugar's own aligner (xlsr6fe128b: XLS-R's first six layers, 85.5M weights, 28 romanized letters): its files
+/// (`ctc.onnx` + `ctc.bin` for an NPU, `ctc.tflite` for LiteRT's GPU, `ctc.rten` for the CPU, `ctc.json` its letters),
 /// the 10 s it reads at once, its 20 ms frames, and windows 7 s apart.
 pub const NAME: &str = "ctc";
 pub const WINDOW: usize = 160_000;
