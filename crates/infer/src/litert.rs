@@ -72,6 +72,34 @@ fn token(name: &str, size: u64) -> String {
     format!("{name}-{size}").chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
 }
 
+/// A GPU's refusal of one export of a model, kept beside its compiled programs so that later starts do not spend
+/// 0.1-0.8 s finding it out again. It holds while the app, the system (its kernel, so its GPU driver) and LiteRT's GPU
+/// library are the ones that refused; the cache folder is the device's own, never restored onto another.
+struct Refusal {
+    path: PathBuf,
+    by: String,
+}
+
+impl Refusal {
+    fn new(cache: &Path, token: &str, dir: &Path) -> Refusal {
+        let system = std::fs::read_to_string("/proc/version").unwrap_or_default();
+        let lib = std::fs::metadata(dir.join(LIBS[1])).map_or(0, |m| m.len());
+        let by = format!("{} {} {lib}", env!("CARGO_PKG_VERSION"), system.trim()).replace('\n', " ");
+        Refusal { path: cache.join(format!("{token}.refused")), by }
+    }
+
+    /// Why the GPU refused the model the last time, if it did with this system and LiteRT.
+    fn get(&self) -> Option<String> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        let (by, why) = text.split_once('\n')?;
+        (by == self.by).then(|| why.to_owned())
+    }
+
+    fn set(&self, why: &str) {
+        let _ = std::fs::write(&self.path, format!("{}\n{why}", self.by));
+    }
+}
+
 /// Err unless a tensor of `dims` takes an input of `shape`.
 fn same_shape(shape: &[usize], dims: &[c_int]) -> Result<(), String> {
     let fits = shape.len() == dims.len() && shape.iter().zip(dims).all(|(&s, &d)| usize::try_from(d) == Ok(s));
@@ -241,10 +269,27 @@ impl Gpu {
     pub fn open(dir: &Path, file: &str) -> Result<Gpu, String> {
         let path = dir.join(file);
         let size = std::fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?.len();
+        let name = token(file, size);
+        let dir_cache = CACHE.get().filter(|d| std::fs::create_dir_all(d).is_ok());
+        let refusal = dir_cache.map(|d| Refusal::new(d, &name, dir));
+        if let Some(why) = refusal.as_ref().and_then(Refusal::get) {
+            return Err(format!("{why} (remembered from an earlier start)"));
+        }
+        let opened = Gpu::open_on(&path, file, &name, dir_cache.map(PathBuf::as_path), dir);
+        // Only the GPU's own refusal is kept: a library missing is told at once, and may come with the next download.
+        if let (Err(why), Some(r)) = (&opened, &refusal)
+            && Api::get(dir).is_ok()
+        {
+            r.set(why);
+        }
+        opened
+    }
+
+    /// `path` on the GPU, its programs kept under `name` in `cache`.
+    fn open_on(path: &Path, file: &str, name: &str, cache: Option<&Path>, dir: &Path) -> Result<Gpu, String> {
         let api = Api::get(dir)?;
         let c_path = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-        let token = CString::new(token(file, size)).map_err(|e| e.to_string())?;
-        let cache = CACHE.get().filter(|d| std::fs::create_dir_all(d).is_ok());
+        let token = CString::new(name).map_err(|e| e.to_string())?;
         let cache = cache.and_then(|d| CString::new(d.to_string_lossy().as_bytes()).ok());
         let mut held = Held {
             api,
@@ -421,5 +466,52 @@ mod tests {
         let e = LiteRtGpu.open(&spec, &dir).unwrap_err();
         assert!(e.contains(LIBS[0]), "{e}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_app_may_open_the_systems_opencl_which_android_hides_from_apps_not_naming_it() {
+        // Unnamed, LiteRT's dlopen of libOpenCL.so fails and it reports the last OpenCL symbol it then looked for in
+        // vain (clEnqueueReleaseEGLObjectsKHR), as on a Galaxy S23 Ultra.
+        let manifest = include_str!("../../../platform/android/AndroidManifest.xml");
+        for lib in ["libOpenCL.so", "libOpenCL-pixel.so", "libOpenCL-car.so"] {
+            let named = format!("<uses-native-library android:name=\"{lib}\" android:required=\"false\" />");
+            assert!(manifest.contains(&named), "{lib} is not named");
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_remembered_for_that_export_until_litert_changes() {
+        let dir = std::env::temp_dir().join(format!("djsugar-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Refusal::new(&dir, "beatthis-9", &dir);
+        assert_eq!(r.get(), None);
+        r.set("beatthis.tflite: the GPU would not take it");
+        assert_eq!(
+            Refusal::new(&dir, "beatthis-9", &dir).get().as_deref(),
+            Some("beatthis.tflite: the GPU would not take it")
+        );
+        assert_eq!(Refusal::new(&dir, "beatthis-10", &dir).get(), None, "another export is tried");
+        std::fs::write(dir.join(LIBS[1]), b"newer").unwrap();
+        assert_eq!(Refusal::new(&dir, "beatthis-9", &dir).get(), None, "another LiteRT is tried");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_remembered_refusal_answers_without_loading_litert_and_a_missing_litert_is_not_remembered() {
+        let dir = std::env::temp_dir().join(format!("djsugar-refused-{}", std::process::id()));
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.tflite"), b"model").unwrap();
+        let name = token("m.tflite", 5);
+        // No LiteRT here: told, not remembered.
+        assert!(Gpu::open(&dir, "m.tflite").is_err());
+        let _ = CACHE.set(cache.clone());
+        assert!(Gpu::open(&dir, "m.tflite").is_err());
+        assert!(cache.is_dir(), "the programs' folder is made before LiteRT is asked");
+        assert!(!cache.join(format!("{name}.refused")).exists());
+        Refusal::new(&cache, &name, &dir).set("m.tflite: the GPU would not take it");
+        let e = Gpu::open(&dir, "m.tflite").unwrap_err();
+        assert_eq!(e, "m.tflite: the GPU would not take it (remembered from an earlier start)");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
