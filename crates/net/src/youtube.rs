@@ -2475,8 +2475,11 @@ mod tests {
         held.ready = Some(Instant::now() + Duration::from_secs(60));
         yt.links.lock().unwrap().insert("held_______".into(), held);
         let dir = std::env::temp_dir().join(format!("link-ahead-{}", std::process::id()));
-        assert!(yt.by_kept_link("held_______", &dir, &|_, _| true, Instant::now()).is_none());
+        assert!(yt.by_kept_link("held_______", &dir, &|_, _| true, Instant::now(), false).is_none());
         assert!(yt.resolved("held_______"), "kept for when its advert is over");
+        // An upgrade to opus passes over a kept AAC link, asking nothing, and leaves it for the next plain fetch.
+        assert!(yt.by_kept_link("abcdefghijk", &dir, &|_, _| true, Instant::now(), true).is_none());
+        assert!(yt.resolved("abcdefghijk"), "the AAC link stays kept");
     }
 
     #[test]
