@@ -34,6 +34,11 @@ public class Stage extends NativeActivity {
     /** Firebase Test Lab's game loop: the app plays and times a song, and the log is handed back after this long. */
     private static final String LOOP = "com.google.intent.action.TEST_LOOP";
     private static final long LOOP_MS = 240_000;
+    /** The loop's scenarios: 1 plays a song; 2 also has the system make the activity anew 3 s in, as a phone may on
+     * a change it does not hand over; 3 runs 540 s, for models whose parts were put on the phone beforehand. */
+    private static final int RECREATE = 2, LONG = 3;
+    /** The activity on screen now, which ends the loop: one made anew takes over from the first. */
+    private static Stage current;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -50,7 +55,13 @@ public class Stage extends NativeActivity {
             }
         }
         super.onCreate(saved);
-        if (loop) new android.os.Handler(getMainLooper()).postDelayed(() -> endLoop(asked, dir), LOOP_MS);
+        current = this;
+        int scenario = asked == null ? 1 : asked.getIntExtra("scenario", 1);
+        if (loop && saved == null) {
+            android.os.Handler h = new android.os.Handler(getMainLooper());
+            h.postDelayed(() -> current.endLoop(asked, dir), scenario == LONG ? 540_000 : LOOP_MS);
+            if (scenario == RECREATE) h.postDelayed(() -> current.recreate(), 3_000);
+        }
         fastest();
         field = new Field(this);
         addContentView(field, new ViewGroup.LayoutParams(1, 1));

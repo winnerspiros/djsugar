@@ -9241,7 +9241,10 @@ impl State {
                 trial.asked(self.listen_deck_asked(), now);
             }
             Step::Heard(after) => {
-                crate::log::note(&format!("test loop: the song is heard {} ms after it was asked for", after.as_millis()));
+                crate::log::note(&format!(
+                    "test loop: the song is heard {} ms after it was asked for",
+                    after.as_millis()
+                ));
             }
             Step::Search => {
                 let n = self.entries.len();

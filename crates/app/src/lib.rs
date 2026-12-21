@@ -135,6 +135,9 @@ pub struct Ui {
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
+    /// The longest the screen's thread went without looking for input since the last note: a long gap between frames
+    /// while nothing moves is the screen at rest, this is the app not answering.
+    busiest: std::time::Duration,
     /// Tells the scheduler each frame's work and when it is due, so the clock is not let sink below what the frames
     /// need: left to judge the UI thread light, the phone ran it at its slowest speed and frames came late.
     hint: djsugar_engine::hint::Hint,
@@ -225,6 +228,7 @@ impl Ui {
             view_shown: None,
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
+            busiest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
         }
     }
@@ -521,11 +525,12 @@ impl Ui {
                 if locked.is_empty() { "none".into() } else { locked.join(", ") }
             );
             log::note(&format!(
-                "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
+                "{} frames in {:.1} s (longest gap {} ms, the screen's thread busy at most {} ms at once), {playing} decks playing, audio {usage}% of its time, \
                  {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{kept}{callbacks}{}{}",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis(),
+                self.busiest.as_millis(),
                 log::power(),
                 std::fs::read_to_string("/proc/self/status")
                     .ok()
@@ -535,7 +540,13 @@ impl Ui {
             ));
             self.frames = (now, 0);
             self.slowest = std::time::Duration::ZERO;
+            self.busiest = std::time::Duration::ZERO;
         }
+    }
+
+    /// Notes how long the screen's thread just went without looking for input (see `busiest`).
+    pub fn busy(&mut self, d: std::time::Duration) {
+        self.busiest = self.busiest.max(d);
     }
 
     /// The deck shown on each side.

@@ -150,6 +150,8 @@ struct Shell {
     told: (String, usize, usize),
     /// When the last frame was begun.
     last: std::time::Instant,
+    /// When the loop last came back from looking for input.
+    looked: std::time::Instant,
     beat: Beat,
 }
 
@@ -701,6 +703,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
+        looked: std::time::Instant::now(),
         beat: Beat {
             on: true,
             drawn: 0,
@@ -738,6 +741,8 @@ pub fn run(app: AndroidApp, read: Reader) {
         let (mut quit, mut closing) = (false, false);
         // A still screen wakes to a shake for the bubbles; within an undrawn wait at most.
         shell.dirty |= crate::tilt::stirred();
+        // What the thread did since it last looked for input: a frame, a tick, the events handled last time.
+        shell.ui.busy(shell.looked.elapsed());
         app.poll_events(wait, |event| {
             let PollEvent::Main(event) = event else { return };
             match event {
@@ -779,6 +784,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
+        shell.looked = std::time::Instant::now();
         shell.say_fit();
         // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway. It
         // does not wait for a refresh asked for: asked that late, one comes a refresh later every few pictures.
