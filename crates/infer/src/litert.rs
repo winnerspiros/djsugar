@@ -43,6 +43,10 @@ const MIN_LATENCY: i32 = 2;
 const AUTO: i32 = 0;
 /// `TFLITE_GPU_EXPERIMENTAL_FLAGS_ENABLE_SERIALIZATION`: keep the compiled programs under the token.
 const SERIALIZE: i64 = 1 << 3;
+/// `TFLITE_GPU_EXPERIMENTAL_FLAGS_CL_ONLY`: OpenCL or nothing. LiteRT's OpenGL fallback takes only batch 1, so refuses
+/// Beat This!, HTDemucs and the CTC aligner, after compiling on the GPU the screen is drawn with (0.8 s frame on a
+/// Dimensity 6100+).
+const CL_ONLY: i64 = 1 << 1;
 /// `kTfLiteFloat32`.
 const FLOAT32: c_int = 1;
 
@@ -53,6 +57,7 @@ fn options(mut o: GpuOptions, cache: Option<&CStr>, token: &CStr) -> GpuOptions 
     o.inference_preference = SUSTAINED_SPEED;
     (o.inference_priority1, o.inference_priority2, o.inference_priority3) = (MIN_LATENCY, AUTO, AUTO);
     o.max_delegated_partitions = 1;
+    o.experimental_flags |= CL_ONLY;
     if let Some(dir) = cache {
         o.experimental_flags |= SERIALIZE;
         o.serialization_dir = dir.as_ptr();
@@ -372,12 +377,19 @@ mod tests {
         let o = options(defaults(), Some(dir), token);
         assert_eq!(o.is_precision_loss_allowed, 1);
         assert_eq!((o.inference_priority1, o.inference_preference), (MIN_LATENCY, SUSTAINED_SPEED));
-        assert_eq!(o.experimental_flags, 1 | SERIALIZE);
+        assert_eq!(o.experimental_flags, 1 | CL_ONLY | SERIALIZE);
         assert_eq!(unsafe { CStr::from_ptr(o.serialization_dir) }, dir);
         assert_eq!(unsafe { CStr::from_ptr(o.model_token) }, token);
         assert_eq!(o.rest, [7; 32]);
         let o = options(defaults(), None, token);
-        assert_eq!((o.experimental_flags, o.serialization_dir), (1, std::ptr::null()));
+        assert_eq!((o.experimental_flags, o.serialization_dir), (1 | CL_ONLY, std::ptr::null()));
+    }
+
+    #[test]
+    fn the_gpu_never_falls_back_to_opengl_which_refuses_the_models_batches() {
+        let o = options(defaults(), None, c"beatthis_tflite-14493600");
+        assert_eq!(o.experimental_flags & CL_ONLY, CL_ONLY);
+        assert_eq!(o.experimental_flags & (1 << 2), 0, "not OpenGL only either");
     }
 
     #[test]
