@@ -499,7 +499,10 @@ pub fn download_carrying(
                     return Err(Error::Status(status));
                 }
                 // A server ignoring the range sends the whole file from byte 0.
-                if status == 200 && *at > 0 && !in_link {
+                // A range in the link is answered 200; one ignored shows in a length that is not the range's.
+                let length = resp.headers().get("Content-Length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+                let ignored = if in_link { length.is_some_and(|n| n != end + 1 - *at) } else { *at > 0 };
+                if status == 200 && ignored {
                     return Err(Error::Parse("the server ignored the range"));
                 }
                 let mut body = resp.body_mut().with_config().limit(u64::MAX).reader();
