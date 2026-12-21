@@ -44,6 +44,12 @@ static REFRESHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// Whether the owner is to be asked to confirm the account: 0 not, 1 to be asked, 2 asked or signed in since.
 static CONFIRM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// Whether Instagram has suspended or disabled the account this launch: nothing is asked of it until signed in
+/// anew, so callers can pass it over without asking and logging the same refusal for every song.
+pub fn account_suspended() -> bool {
+    SUSPENDED.load(Ordering::Relaxed)
+}
+
 /// Whether Instagram refused the account even after its session was refreshed, and the owner has not yet been
 /// asked to confirm it on Instagram's page.
 pub fn wants_confirming() -> bool {

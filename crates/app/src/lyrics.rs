@@ -304,7 +304,7 @@ fn instagram(artist: &str, title: &str, seconds: f64) -> Option<String> {
     let kept = std::fs::read_to_string(INSTAGRAM.get()?).ok()?;
     let account = sugar_net::instagram::Account::default();
     account.restore(&kept);
-    if !account.signed_in() || seconds <= 0.0 {
+    if !instagram_worth_asking(account.signed_in(), sugar_net::instagram::account_suspended(), seconds) {
         return None;
     }
     account
@@ -312,6 +312,12 @@ fn instagram(artist: &str, title: &str, seconds: f64) -> Option<String> {
         .inspect_err(|e| crate::log::note(&format!("lyrics instagram \"{artist}\" \"{title}\": {e}")))
         .ok()
         .flatten()
+}
+
+/// Whether Instagram is asked for a song's timed lines: only signed in, for a song of known length, and not once
+/// Instagram has suspended the account this launch, which only refused every song again and logged it twice.
+fn instagram_worth_asking(signed_in: bool, suspended: bool, seconds: f64) -> bool {
+    signed_in && !suspended && seconds > 0.0
 }
 
 /// The YouTube video a downloaded file is of, from its name.
@@ -1003,6 +1009,14 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn instagram_is_not_asked_once_it_has_suspended_the_account() {
+        assert!(super::instagram_worth_asking(true, false, 200.0));
+        assert!(!super::instagram_worth_asking(true, true, 200.0), "a suspended account refuses every song");
+        assert!(!super::instagram_worth_asking(false, false, 200.0));
+        assert!(!super::instagram_worth_asking(true, false, 0.0));
+    }
+
     #[test]
     fn untimed_words_that_read_more_like_a_song_take_over_credits_kept_before() {
         let crew = "Production Company - Filmorium Pictures\nDirector - Zio Kol\n1 A.D. - Luka Kobidze\n\

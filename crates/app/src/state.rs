@@ -7073,6 +7073,7 @@ impl State {
                 }
             }
             Target::HubLoad(hit, _) if self.view == View::Lib => {
+                self.listen_new_station();
                 let d = self.listen_deck();
                 self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
                 self.mix_held[d] = None;
@@ -9189,6 +9190,31 @@ impl State {
         self.crossfade(if from == 0 { 1.0 } else { -1.0 });
     }
 
+    /// A song found by the player's search and tapped starts a station of its own: the songs lined up after the
+    /// song before are let go, so the queue is filled again with songs like the new one as soon as they come. Kept
+    /// on, the old line went on to its songs and the new song's were never taken, the line being far from low.
+    fn listen_new_station(&mut self) {
+        self.listen.online.line = None;
+        self.listen.station.clear();
+        self.listen.station_from = None;
+        self.listen.radio = true;
+        (self.listen.failed_in_row, self.listen.retry_at) = (0, None);
+        crate::log::note("the player's line is let go: a song picked by itself starts one of its own");
+    }
+
+    /// Puts Automix on for the player when a song is queued with one playing and Automix off, so the queued song
+    /// is mixed into when the one playing ends: the owner wants a queue in the player to play on by itself.
+    fn listen_auto_on(&mut self, live: usize) {
+        if self.view != View::Lib || self.auto.is_some() {
+            return;
+        }
+        let mut a = Auto::new(false);
+        a.next = self.listen_index(live).map_or(0, |i| self.listen_from(i as usize));
+        a.plain = !self.settings.on(crate::settings::Opt::ListenMix);
+        self.auto = Some(a);
+        crate::log::note("Automix starts: a song was queued in the player");
+    }
+
     /// Plays the library's song `index`: loaded on the free deck, then crossfaded into.
     pub fn listen_play(&mut self, index: usize) {
         if index >= self.entries.len() {
@@ -9536,6 +9562,7 @@ impl State {
             return self.listen_up(up, None);
         };
         self.listen.up_next.push(up);
+        self.listen_auto_on(live);
         let other = 1 - live;
         if self.listen.up_next.len() == 1 && !self.telemetry.decks[other].playing && self.listen_start.is_none() {
             let up = self.listen.up_next.remove(0);
@@ -13905,6 +13932,35 @@ pub(crate) mod tests {
         s.listen_prev(true);
         let next = readied_after(&mut s, line[3]);
         assert_eq!(next, Some(s.entries[line[4]].title.to_string()));
+    }
+
+    #[test]
+    fn a_song_tapped_in_the_players_search_lets_the_old_line_go_for_songs_like_it() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.listen.radio = true;
+        s.listen.station = (0..40)
+            .map(|i| sugar_net::Hit { id: format!("{i}"), title: format!("old {i}"), ..Default::default() })
+            .collect();
+        s.listen.station_from = Some("Singer\nSong 0".into());
+        s.press(Target::HubLoad(0, 0), 0.0, 0.0);
+        assert!(s.listen.station.is_empty(), "the songs like the song before are not the new song's queue");
+        assert_eq!(s.listen.station_from, None, "the queue is filled again from the new song");
+        assert!(s.listen.radio);
+    }
+
+    #[test]
+    fn a_song_queued_in_the_player_with_automix_off_starts_automix() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        assert!(s.auto.is_none());
+        s.listen_enqueue(Target::ListenSong(line[3] as _));
+        assert!(s.auto.is_some(), "a queue in the player plays on by itself");
     }
 
     #[test]
