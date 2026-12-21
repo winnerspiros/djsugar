@@ -99,7 +99,12 @@ impl Vocab {
 
     /// The classes of a word's letters, in [`crate::roman::spell`]'s spelling; letters not in the alphabet skipped.
     pub fn encode(&self, word: &str) -> Vec<u32> {
-        crate::roman::spell(word).chars().filter_map(|c| self.ids.get(&c).copied()).collect()
+        self.encode_as(word, crate::roman::Han::Japanese)
+    }
+
+    /// [`Vocab::encode`] with the word's Han characters read as `han` says.
+    pub fn encode_as(&self, word: &str, han: crate::roman::Han) -> Vec<u32> {
+        crate::roman::spell_as(word, han).chars().filter_map(|c| self.ids.get(&c).copied()).collect()
     }
 }
 
@@ -253,9 +258,10 @@ pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, S
 }
 
 /// Each word's (start, end) in seconds from its letters' spans in `e`; None for a word with no letter the model
-/// knows. The words' letters are laid one after another, as one CTC path.
+/// knows. The words' letters are laid one after another, as one CTC path; Han read as the song's language says.
 pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Option<(f64, f64)>>, String> {
-    let spelled: Vec<Vec<u32>> = words.iter().map(|w| vocab.encode(w)).collect();
+    let han = crate::roman::Han::of(&words.concat());
+    let spelled: Vec<Vec<u32>> = words.iter().map(|w| vocab.encode_as(w, han)).collect();
     let all: Vec<u32> = spelled.iter().flatten().copied().collect();
     let spans = trellis(e, &all, vocab.blank)?;
     let mut at = 0;
@@ -440,6 +446,17 @@ mod tests {
         assert!(near(got[0], (0.02, 0.08)), "{got:?}");
         assert_eq!(got[1], None);
         assert!(near(got[2], (0.12, 0.14)), "{got:?}");
+    }
+
+    #[test]
+    fn chinese_words_are_placed_by_their_pinyin() {
+        let v = Vocab::new(&["<blank>", "w", "o", "a", "i"]);
+        // "wo" at frames 1..3, "ai" at 4..6.
+        let e = sure(5, &[0, 1, 2, 0, 3, 4, 0]);
+        let words: Vec<String> = ["我", "爱"].map(String::from).to_vec();
+        let got = place(&e, &v, &words).unwrap();
+        let starts: Vec<Option<f64>> = got.iter().map(|t| t.map(|t| (t.0 * 50.0).round())).collect();
+        assert_eq!(starts, [Some(1.0), Some(4.0)], "{got:?}");
     }
 
     #[test]

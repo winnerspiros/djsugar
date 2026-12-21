@@ -1,9 +1,32 @@
 //! Words of any script in a to z and the apostrophe, as a CTC aligner trained on romanized speech reads them:
 //! Greek as [`crate::aligner::romanize`] says it; Cyrillic, Georgian, Armenian, Hebrew, Arabic, Hangul and kana letter
-//! by letter, kanji by one reading each; Latin without accents. Indian scripts and Thai are left out.
+//! by letter, kanji by one reading each, hanzi by pinyin; Latin without accents. Indian scripts and Thai are left out.
 
-/// `word` in lower-case Latin letters, as said.
+/// How a song's Han characters are read: as Japanese kanji, or as Chinese in Mandarin pinyin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Han {
+    Japanese,
+    Chinese,
+}
+
+impl Han {
+    /// The reading for a song whose words are `text`: Chinese where [`crate::route::language`] reads Chinese or
+    /// Cantonese (Cantonese too: on 11 Cantopop songs pinyin placed lines as well as jyutping), else Japanese.
+    pub fn of(text: &str) -> Self {
+        match crate::route::language(text) {
+            Some("Chinese" | "Cantonese") => Han::Chinese,
+            _ => Han::Japanese,
+        }
+    }
+}
+
+/// `word` in lower-case Latin letters, as said, its Han characters read as Japanese kanji.
 pub fn spell(word: &str) -> String {
+    spell_as(word, Han::Japanese)
+}
+
+/// `word` in lower-case Latin letters, as said, its Han characters read as `han` says.
+pub fn spell_as(word: &str, han: Han) -> String {
     let greek: String;
     let word = if word.chars().any(crate::aligner::greek) {
         greek = crate::aligner::romanize(&word.chars().map(greek_base).collect::<String>());
@@ -12,6 +35,15 @@ pub fn spell(word: &str) -> String {
         word
     };
     let mut out = String::with_capacity(word.len());
+    if han == Han::Chinese {
+        for c in word.chars() {
+            match pinyin(c) {
+                Some(p) => out.push_str(p),
+                None => letter(c, &mut out),
+            }
+        }
+        return out;
+    }
     if word.chars().any(|c| kanji(c) || hiragana(c).is_some()) {
         japanese(word, &mut out);
         return out;
@@ -52,6 +84,24 @@ fn readings(c: char) -> Option<(&'static str, &'static str)> {
             .collect()
     });
     table.get(&c).copied()
+}
+
+/// Unihan's first Mandarin reading of each hanzi without its tone (Unicode License v3), the same table the catalogue
+/// search spells names by: `hanzi.bin` holds each character's index into `SYLLABLES`, from 1.
+#[allow(dead_code)]
+#[path = "../../net/src/han.rs"]
+mod han;
+static HANZI: &[u8] = include_bytes!("../../net/src/hanzi.bin");
+
+/// A hanzi's Mandarin syllable without its tone; None for one without a reading or not a hanzi.
+fn pinyin(c: char) -> Option<&'static str> {
+    let n = match u32::from(c) {
+        n @ 0x3400..=0x4DBF => n - 0x3400,
+        n @ 0x4E00..=0x9FFF => n - 0x4E00 + 0x19C0,
+        _ => return None,
+    } as usize;
+    let i = u16::from_le_bytes([*HANZI.get(2 * n)?, *HANZI.get(2 * n + 1)?]) as usize;
+    han::SYLLABLES.get(i.checked_sub(1)?).copied()
 }
 
 /// Whether `c` is a kanji (or 々, which repeats the one before).
@@ -437,6 +487,28 @@ mod tests {
         assert_eq!(spell("一つ"), "hitotsu");
         assert_eq!(spell("人々"), "jinjin");
         assert_eq!(spell("ティッシュ"), "tisshu");
+    }
+
+    #[test]
+    fn spells_chinese_in_pinyin() {
+        assert_eq!(spell_as("月亮代表我的心", Han::Chinese), "yueliangdaibiaowodexin");
+        assert_eq!(spell_as("我爱你,", Han::Chinese), "woaini");
+        assert_eq!(spell_as("佢哋喺度", Han::Chinese), "qudiexidu");
+        assert_eq!(spell_as("OK吗", Han::Chinese), "okma");
+        // Every hanzi of the main block has a reading but ten old two-syllable unit signs (兙, 兡, 瓧...).
+        let unread: Vec<char> =
+            ('\u{4E00}'..='\u{9FA5}').filter(|c| !plain(&spell_as(&c.to_string(), Han::Chinese))).collect();
+        assert_eq!(unread.len(), 10, "{unread:?}");
+    }
+
+    #[test]
+    fn a_songs_han_reading_follows_its_language() {
+        assert_eq!(Han::of("月亮代表我的心"), Han::Chinese);
+        assert_eq!(Han::of("我唔想佢走"), Han::Chinese);
+        assert_eq!(Han::of("上を向いて歩こう"), Han::Japanese);
+        assert_eq!(Han::of("Hello"), Han::Japanese);
+        // A Japanese song keeps its kanji readings.
+        assert_eq!(spell_as("高い", Han::of("高い空")), "takai");
     }
 
     #[test]
