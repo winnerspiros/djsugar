@@ -182,7 +182,8 @@ pub fn fetch(
         let (d, id) = (dir.to_path_buf(), hit.id.clone());
         move || djsugar_spotify::lyrics(&d, &id).ok().flatten()
     });
-    let sound = matched(youtube, hit, cache, "spotify", &|_| Vec::new(), progress)?;
+    let none: Songs = std::sync::Arc::new(|_: &str| Vec::new());
+    let sound = matched(youtube, hit, cache, "spotify", &none, progress)?;
     let lrc = sound.with_extension("lrc");
     // The words may take longer than the sound; the deck does not wait for them.
     if !lrc.exists() {
@@ -202,13 +203,21 @@ fn judged_name(service: &str, id: &str) -> String {
     format!("{}-{id}.judged.txt", service.to_ascii_lowercase().replace(' ', ""))
 }
 
+/// The name, without its ending, of the file a catalogue's track is fetched into once its match is remembered in
+/// `cache`: the video's id, or the label's own file. None while no match is remembered.
+pub(crate) fn matched_stem(cache: &Path, service: &str, id: &str) -> Option<String> {
+    let video = std::fs::read_to_string(cache.join(judged_name(service, id))).ok()?;
+    let video = video.trim();
+    Some(video.strip_prefix(LABEL).map_or_else(|| video.to_owned(), |id| format!("panik-{id}")))
+}
+
 /// The sound of a track a catalogue names: its match on YouTube, looked for once and remembered under `service`.
 pub fn matched(
     youtube: &YouTube,
     hit: &Hit,
     cache: &Path,
     service: &str,
-    other: &(dyn Fn(&str) -> Vec<Hit> + Sync),
+    other: &Songs,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
     // Matches remembered before the one judge are under another name, and are left behind.
@@ -222,7 +231,18 @@ pub fn matched(
             // A catalogue may spell a name as YouTube does not: nothing found that runs as long, YouTube Music
             // is asked, then the title alone; only then is a video of another length taken, by its name.
             let both = format!("{} {}", hit.artist, hit.title);
+            // Both are asked at once; a find none could beat is taken from whichever answers first.
+            let (first, songs) = {
+                let (yt, words, other) = (youtube.clone(), both.clone(), other.clone());
+                let videos = move || yt.search(&words, None).map(|p| p.hits);
+                let words = both.clone();
+                asked_at_once(videos, move || other(&words), hit)
+            };
             let mut failed = Error::Refused("Nothing found".into());
+            let first = first.unwrap_or_else(|e| {
+                failed = e;
+                Vec::new()
+            });
             let mut ask = |words: &str| match youtube.search(words, None) {
                 Ok(found) => found.hits,
                 Err(e) => {
@@ -230,11 +250,6 @@ pub fn matched(
                     Vec::new()
                 }
             };
-            // Both are asked at once: the match takes as long as the slower of them, not as both.
-            let (first, songs) = std::thread::scope(|scope| {
-                let songs = scope.spawn(|| other(&both));
-                (ask(&both), songs.join().unwrap_or_default())
-            });
             let alone;
             let mut picks = judged(crate::pick::ranked(&songs, &first, hit), hit);
             let spelled;
@@ -277,6 +292,40 @@ pub fn matched(
         Some(id) => sugar_net::panik::Panik.fetch(id, cache, progress),
         None => youtube.fetch(&video, cache, progress),
     }
+}
+
+/// YouTube Music's songs by some words, asked on a thread of its own.
+pub(crate) type Songs = std::sync::Arc<dyn Fn(&str) -> Vec<Hit> + Send + Sync>;
+
+/// YouTube's videos and YouTube Music's songs for a track, asked at once. A find the judge takes with the best
+/// score there is ([`crate::pick::BEST`]) is taken from whichever answers first, without waiting for the other: the
+/// other could only tie it. Otherwise both are waited for, and the match takes as long as the slower of them.
+fn asked_at_once(
+    videos: impl FnOnce() -> Result<Vec<Hit>> + Send + 'static,
+    songs: impl FnOnce() -> Vec<Hit> + Send + 'static,
+    track: &Hit,
+) -> (Result<Vec<Hit>>, Vec<Hit>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let to = tx.clone();
+    std::thread::spawn(move || {
+        let _ = to.send((Some(videos()), None));
+    });
+    std::thread::spawn(move || {
+        let _ = tx.send((None, Some(songs())));
+    });
+    let (mut v, mut s): (Option<Result<Vec<Hit>>>, Option<Vec<Hit>>) = (None, None);
+    while v.is_none() || s.is_none() {
+        let Ok((videos, songs)) = rx.recv() else { break };
+        v = videos.or(v);
+        s = songs.or(s);
+        let none = Vec::new();
+        let found = v.as_ref().and_then(|r| r.as_ref().ok()).unwrap_or(&none);
+        let picks = judged(crate::pick::ranked(s.as_deref().unwrap_or_default(), found, track), track);
+        if picks.first().is_some_and(|p| p.score >= crate::pick::BEST) {
+            break;
+        }
+    }
+    (v.unwrap_or_else(|| Ok(Vec::new())), s.unwrap_or_default())
 }
 
 /// What a remembered match starts with when it is the label's own file rather than a video.
@@ -502,6 +551,33 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = tx.send(vec![Hit { id: "902".into(), ..track.clone() }]);
         assert_eq!(from_label(&upload, &track, &rx, long_ago).as_deref(), Some("panik:902"));
+    }
+
+    #[test]
+    fn a_sure_find_from_the_first_search_to_answer_does_not_wait_for_the_other() {
+        fn hit(id: &str, title: &str, artist: &str) -> Hit {
+            Hit { id: id.into(), title: title.into(), artist: artist.into(), seconds: 200, ..Default::default() }
+        }
+        let track = hit("t", "Pao", "Marina Satti");
+        let slow = || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            Ok(vec![hit("v", "Marina Satti - Pao", "Some Fan")])
+        };
+        let at = std::time::Instant::now();
+        let (videos, songs) = asked_at_once(slow, || vec![hit("s", "Pao", "Marina Satti")], &track);
+        assert!(at.elapsed() < std::time::Duration::from_secs(1), "waited {:?} for the slower search", at.elapsed());
+        assert_eq!(songs.first().map(|h| h.id.as_str()), Some("s"));
+        assert!(videos.is_ok_and(|v| v.is_empty()));
+        // A find short of the best waits for the other search, which may have better.
+        let (videos, _) = asked_at_once(
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                Ok(vec![hit("v", "Pao", "Marina Satti - Topic")])
+            },
+            || vec![hit("s", "Marina Satti - Pao (Live)", "Marina Satti")],
+            &track,
+        );
+        assert_eq!(videos.unwrap().first().map(|h| h.id.as_str()), Some("v"));
     }
 
     #[test]

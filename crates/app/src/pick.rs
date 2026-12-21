@@ -289,6 +289,9 @@ pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
     Ok(sure - 5 * extra(h, track).min(6) as i32)
 }
 
+/// The most [`score`] gives: by the artist's own channel, a song or topic upload, the very name and length.
+pub(crate) const BEST: i32 = 40 + 15 + 40 + 30;
+
 /// How likely a find is the track: None where it surely is not. `song` says YouTube Music took it for a song,
 /// its studio sound.
 pub(crate) fn score(h: &Hit, track: &Hit, song: bool) -> Option<i32> {
