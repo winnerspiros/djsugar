@@ -1884,6 +1884,25 @@ mod stand_tests {
 }
 
 #[cfg(test)]
+mod keyboard_tests {
+    /// The word the phone's keyboard is forming is let go in the app's field only where the keyboard is started
+    /// afresh: let go under a keyboard that goes on forming it, letters came twice and delete took nothing away.
+    #[test]
+    fn the_word_being_formed_is_let_go_only_with_the_keyboard_started_afresh() {
+        let stage = include_str!("../../../platform/android/java/app/djsugar/Stage.java");
+        let lets_go: Vec<&str> = stage.lines().filter(|l| l.contains("removeComposingSpans")).map(str::trim).collect();
+        assert!(!lets_go.is_empty(), "Stage.java no longer lets the word go at all");
+        for line in &lets_go {
+            assert!(line.starts_with("if (restart)"), "let go with the keyboard told nothing: {line}");
+        }
+        assert!(stage.contains("boolean restart = open || !same || lost;"), "every restart lets the word go");
+        let told = stage.split("k.updateSelection(").nth(1).expect("the keyboard is told the caret");
+        let told = &told[..told.find(';').unwrap_or(told.len())];
+        assert!(told.contains("getComposingSpanStart"), "the keyboard is told where its word still is: {told}");
+    }
+}
+
+#[cfg(test)]
 mod build_tests {
     /// The library starts on every 64-bit Arm phone: on Armv8.0 cores (Cortex-A53/A73, as in the Snapdragon 680)
     /// an instruction of a later version, such as `ldapr` of `rcpc`, stopped the app as it opened.
