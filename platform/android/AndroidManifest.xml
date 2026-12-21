@@ -28,6 +28,10 @@
         android:extractNativeLibs="true">
         <!-- The Snapdragon NPU's driver, which the NPU runtime the app downloads talks through; absent elsewhere. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <!-- The GPU's OpenCL, which LiteRT's GPU delegate runs on; hidden from apps that do not name it. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
         <meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true" />
         <meta-data android:name="com.samsung.android.keepalive.density" android:value="true" />
         <!-- Web views live in their own process, which the system ends whenever Google Play services restart. -->
