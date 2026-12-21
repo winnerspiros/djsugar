@@ -178,6 +178,7 @@ pub fn set_npu(dir: PathBuf) {
     // The NPU side finds its half of QNN here.
     std::env::set_var("ADSP_LIBRARY_PATH", &dir);
     // The GPU's compiled programs: the first load compiles them, for seconds; later loads read them back.
+    #[cfg(target_os = "android")]
     if let Some(cache) = crate::cache::cache_dir() {
         djsugar_infer::litert::set_cache(cache.join("gpu"));
     }
