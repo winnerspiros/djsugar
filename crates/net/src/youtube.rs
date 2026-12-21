@@ -175,6 +175,17 @@ fn order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<us
     slots
 }
 
+/// Who to ask for a video's picture: as [`order`], without the clients YouTube tells to reload the page, which
+/// answer so for every video and would only take a place in the race the picture's first frame waits on.
+fn picture_order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<usize> {
+    order(won, fails, signed, resting).into_iter().filter(|&s| !reloads(at(s).0)).collect()
+}
+
+/// Whether YouTube answers this client that the page needs to be reloaded, as it does the Cobalt television.
+fn reloads(c: &Client) -> bool {
+    c.name == "TVHTML5" && c.version.starts_with("7.")
+}
+
 /// Who is asked next once an answer was no use, as places in the order: three more of the `all`, `sent` being
 /// asked already. With a link `held` for an advert only the first `fresh`, those not given up on, are asked.
 fn asked_on(sent: usize, fresh: usize, all: usize, held: bool) -> std::ops::Range<usize> {
@@ -388,12 +399,17 @@ pub fn ahead<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// How long an ask waits after `sent` from `now`: it counts only the asks served before or with its own kind, so a
-/// song a deck waits for never waits on those of songs got ahead or of videos.
+/// How long an ask waits after `sent` from `now`: a song's waits on no later kind's ask; a picture's clients race at
+/// once, spaced only behind a song's ask still to go out. None goes past the burst in a [`WINDOW`].
 fn wait_for(sent: &VecDeque<(Instant, Ask)>, mine: Ask, now: Instant, jitter: Duration) -> Duration {
     let mut counted: Vec<Instant> = sent.iter().filter(|(_, ask)| *ask <= mine).map(|(t, _)| *t).collect();
     counted.sort();
-    let after_last = counted.last().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now));
+    let after_last = if mine == Ask::Picture {
+        let pending = sent.iter().filter(|(t, ask)| *ask < Ask::Picture && *t > now).map(|(t, _)| *t).max();
+        pending.map_or(Duration::ZERO, |t| (t + jitter).saturating_duration_since(now))
+    } else {
+        counted.last().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now))
+    };
     let after_burst = match counted.len().checked_sub(BURST) {
         Some(i) => (counted[i] + WINDOW).saturating_duration_since(now),
         None => Duration::ZERO,
@@ -924,7 +940,7 @@ impl YouTube {
         let mut slots = if song {
             song_order(&known, &fails, !cookies.is_empty(), self.resting())
         } else {
-            order(WON.load(std::sync::atomic::Ordering::Relaxed), &fails, !cookies.is_empty(), self.resting())
+            picture_order(WON.load(std::sync::atomic::Ordering::Relaxed), &fails, !cookies.is_empty(), self.resting())
         };
         // Those given up on come last in the order: with a link held for an advert they are not asked at all.
         let fresh = slots.iter().filter(|&&s| fails[s] < GIVE_UP).count();
@@ -1254,6 +1270,8 @@ impl YouTube {
                     match crate::hls::fetch(&f.url, headers, &dir.join(video), progress) {
                         Ok(to) => {
                             crate::note("youtube: fetched as a stream of pieces");
+                            // Its playlist offers the picture too: the song's video is read from it, nobody asked.
+                            self.keep_list(video, &f.url, ua);
                             return Ok(to);
                         }
                         Err(Error::Stopped) => return Err(Error::Stopped),
@@ -1425,9 +1443,7 @@ impl YouTube {
                         p.links.len(),
                         p.offered()
                     ));
-                    let until = list_expires(&list.url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
-                    let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until, ready: None };
-                    self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.into(), link);
+                    self.keep_list(video, &list.url, ua);
                     return Ok(Picture::Pieces(p));
                 }
                 Err(e) => {
@@ -1471,6 +1487,13 @@ impl YouTube {
             }
         }
         Err(last)
+    }
+
+    /// Keeps the playlist of pieces a client handed out for `video`, sound or picture, until it runs out.
+    fn keep_list(&self, video: &str, url: &str, ua: &'static str) {
+        let until = list_expires(url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
+        let link = Link { url: url.to_owned(), ua, ext: "m3u8", size: None, until, ready: None };
+        self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.into(), link);
     }
 
     /// A video's sound from the playlist its picture was handed out by, while that is kept: nobody is asked,
@@ -2340,12 +2363,50 @@ mod tests {
         // Videos' asks lined up for seconds ahead: a song's waits only for the songs' asks before it.
         let mut sent: VecDeque<(Instant, Ask)> = (1..=8).map(|i| (now + gap * i, Ask::Picture)).collect();
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
-        assert_eq!(wait_for(&sent, Ask::Picture, now, gap), gap * 9);
+        // The clients of a picture's race go out together, not one after another.
+        assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
         sent.push_back((now, Ask::Wanted));
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
         // A full window of songs' asks holds a song's back, as before.
         let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Wanted)).collect();
         assert_eq!(wait_for(&full, Ask::Wanted, now, Duration::ZERO), WINDOW);
+    }
+
+    #[test]
+    fn a_videos_ask_waits_on_no_song_ask_already_gone_out() {
+        // As in the owner's log: songs' asks went out just before, none waits; the picture's three clients were
+        // held back 1.1 to 3 s one after another.
+        let now = Instant::now();
+        let gap = Duration::from_millis(400);
+        let mut sent: VecDeque<(Instant, Ask)> =
+            (1..=4).map(|i| (now - gap * i, Ask::Wanted)).chain((1..=2).map(|i| (now - gap * i, Ask::Ahead))).collect();
+        for _ in 0..3 {
+            assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
+            sent.push_back((now, Ask::Picture));
+        }
+        // Songs' asks still go out spaced, and a full window holds back a picture's ask too.
+        sent.push_back((now, Ask::Wanted));
+        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
+        let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Picture)).collect();
+        assert_eq!(wait_for(&full, Ask::Picture, now, Duration::ZERO), WINDOW);
+    }
+
+    #[test]
+    fn a_videos_picture_is_not_asked_of_a_client_told_to_reload() {
+        let fails = [0; SLOTS];
+        let asked: Vec<&Client> = picture_order(0, &fails, true, false).into_iter().map(|s| at(s).0).collect();
+        assert!(asked.iter().all(|c| !(c.name == "TVHTML5" && c.version.starts_with("7."))), "{asked:?}");
+        assert!(asked.iter().any(|c| c.name == "TVHTML5"), "the Samsung still asked");
+        assert!(order(0, &fails, true, false).iter().any(|&s| reloads(at(s).0)), "songs still may ask it");
+    }
+
+    #[test]
+    fn a_songs_playlist_of_pieces_is_kept_for_its_video() {
+        let yt = YouTube::default();
+        let picture = yt.behind();
+        yt.keep_list("abcdefghijk", "https://m/api/manifest/hls_variant/expire/99999999999/x.m3u8", "ua");
+        let kept = picture.masters.lock().unwrap().get("abcdefghijk").map(|l| l.url.clone());
+        assert_eq!(kept.as_deref(), Some("https://m/api/manifest/hls_variant/expire/99999999999/x.m3u8"));
     }
 
     #[test]
@@ -2393,6 +2454,7 @@ mod tests {
         let sent: VecDeque<(Instant, Ask)> = (1..=3).map(|i| (now + gap * i, Ask::Ahead)).collect();
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
         assert_eq!(wait_for(&sent, Ask::Ahead, now, gap), gap * 4);
+        // A song's ask still waiting for its turn goes before a picture's.
         assert_eq!(wait_for(&sent, Ask::Picture, now, gap), gap * 4);
         assert!(ahead(|| AHEAD.with(std::cell::Cell::get)));
         assert!(!AHEAD.with(std::cell::Cell::get));
