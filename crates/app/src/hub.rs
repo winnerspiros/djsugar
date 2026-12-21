@@ -1638,7 +1638,7 @@ impl Hub {
             let video = Self::video_fetch(c.clone());
             // Every song's sound first: a video looked for takes seconds no song should wait.
             let mut got = had;
-            for h in todo {
+            for (place, h) in todo.into_iter().enumerate() {
                 // A deck already getting this song gets it for both: a second ask only slows the first.
                 if sugar_net::growing::under_way(&dir, &h.id) {
                     continue;
@@ -1646,7 +1646,8 @@ impl Hub {
                 let began = std::time::Instant::now();
                 match sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true)) {
                     Ok(file) => {
-                        crate::log::note(&format!("got {} ahead in {} ms", h.id, began.elapsed().as_millis()));
+                        crate::log::note(&got_ahead_line(&h.id, &file, place, began.elapsed().as_millis()));
+                        got_ahead(&h.id, std::time::Instant::now());
                         let (c, track, dir) = (c.clone(), h.clone(), dir.clone());
                         std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &track, &dir)));
                         got.push((h, file));
@@ -1836,7 +1837,12 @@ impl Hub {
             let took = began.elapsed().as_millis();
             match &r {
                 Ok(_) if early => crate::log::note(&format!("got all of {id} in {took} ms, playing since its front")),
-                Ok(_) => crate::log::note(&format!("got {id} in {took} ms (time to sound)")),
+                Ok(_) => {
+                    crate::log::note(&format!("got {id} in {took} ms (time to sound)"));
+                    if let Some(line) = from_ahead_line(&id, std::time::Instant::now()) {
+                        crate::log::note(&line);
+                    }
+                }
                 Err(e) => crate::log::note(&format!("no {id} after {took} ms: {e}")),
             }
             if early {
@@ -2218,10 +2224,49 @@ fn to_resolve<'a>(sv: Service, hits: &'a [Hit], dir: &std::path::Path) -> Vec<&'
     hits.iter().take(RESOLVE).filter(song).collect()
 }
 
-/// The sound of the track `id` kept in `dir` already.
+/// The sound of the track `id` kept in `dir` already: its opus before its AAC, should both be there.
 fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
     let named = |ext: &&str| dir.join(format!("{id}.{ext}"));
-    ["m4a", "webm", "aac", "mp3", "opus", "ogg", "flac"].iter().map(named).find(|f| f.is_file())
+    ["webm", "m4a", "aac", "mp3", "opus", "ogg", "flac"].iter().map(named).find(|f| f.is_file())
+}
+
+/// Songs got ahead of their turn this session, and when, for the line when one starts.
+static GOT_AHEAD: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+fn got_ahead(id: &str, at: std::time::Instant) {
+    let mut got = GOT_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    got.retain(|(g, _)| g != id);
+    if got.len() >= 32 {
+        got.remove(0);
+    }
+    got.push((id.to_owned(), at));
+}
+
+/// What a file's sound is, by its name.
+fn kind_of(file: &std::path::Path) -> &'static str {
+    match file.extension().and_then(|e| e.to_str()) {
+        Some("webm" | "opus") => "opus at 48 kHz",
+        Some("m4a" | "aac") => "AAC at 44.1 kHz",
+        _ => "another kind",
+    }
+}
+
+/// The line for a song got ahead: what, from which client, how long it took and where it stands in the line.
+fn got_ahead_line(id: &str, file: &std::path::Path, place: usize, ms: u128) -> String {
+    let from = sugar_net::youtube::source_of(id).unwrap_or_else(|| "a source not named here".into());
+    format!(
+        "got {id} ahead in {ms} ms, {}, from {from}, number {} in line after the one playing",
+        kind_of(file),
+        place + 1
+    )
+}
+
+/// The line when a song got ahead starts, at `now`; None for one not got ahead this session.
+fn from_ahead_line(id: &str, now: std::time::Instant) -> Option<String> {
+    let mut got = GOT_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let i = got.iter().position(|(g, _)| g == id)?;
+    let (_, at) = got.remove(i);
+    Some(format!("{id} starts from a file got ahead {} s before its turn", now.duration_since(at).as_secs()))
 }
 
 /// What a video hunt asks: YouTube's search, behind the songs' own asks, and a video's three small frames.
@@ -2857,5 +2902,24 @@ mod spelled {
         let hit = |id: &str| Hit { id: id.into(), ..Default::default() };
         let ids = |hits: Vec<Hit>| hits.into_iter().map(|h| h.id).collect::<Vec<_>>();
         assert_eq!(ids(merged(vec![hit("a"), hit("b")], vec![hit("b"), hit("c")])), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_song_got_ahead_plays_its_opus_and_says_so_once_when_it_starts() {
+        let dir = std::env::temp_dir().join(format!("kept-opus-first-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("song_______.m4a"), b"a").unwrap();
+        std::fs::write(dir.join("song_______.webm"), b"o").unwrap();
+        let got = super::kept(&dir, "song_______");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got.unwrap().extension().unwrap(), "webm");
+        let at = std::time::Instant::now();
+        super::got_ahead("ahead_one__", at);
+        let line = super::from_ahead_line("ahead_one__", at + std::time::Duration::from_secs(95)).unwrap();
+        assert_eq!(line, "ahead_one__ starts from a file got ahead 95 s before its turn");
+        assert!(super::from_ahead_line("ahead_one__", at).is_none());
+        let line = super::got_ahead_line("ahead_two__", std::path::Path::new("x/ahead_two__.webm"), 1, 900);
+        assert!(line.starts_with("got ahead_two__ ahead in 900 ms, opus at 48 kHz, from "), "{line}");
+        assert!(line.ends_with("number 2 in line after the one playing"), "{line}");
     }
 }
