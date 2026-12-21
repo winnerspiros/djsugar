@@ -237,12 +237,14 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
 /// asked between pieces of work, so a track that left its deck costs at most one more chunk.
 pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>, Vec<f64>), String> {
     let asked = Instant::now();
-    let npu = npu();
     // One heavy job at a time on a phone, on the NPU or not: they all warm the same chip.
     let Some(_turn) = crate::background::turn_while(crate::background::Work::Beats, || !stop()) else {
         crate::note("beats: dropped while waiting for their turn, the track was let go");
         return Err(STOPPED.into());
     };
+    // Asked once the turn is had, so a part loaded while the track waited is used; one still loading is waited
+    // for, as the NPU does a track in seconds where the CPU takes minutes.
+    let npu = npu_awaited(stop);
     let began = Instant::now();
     let cpu = cpu()?;
     if crate::background::is_low() {
@@ -297,16 +299,57 @@ pub fn set_npu(dir: std::path::PathBuf) {
 /// The beat model on this phone's GPU or NPU, once its part is on hand and loaded; None while it loads, where there
 /// is no part for this phone, or where both refused it or it failed a chunk (the CPU then does every track).
 #[cfg(target_os = "android")]
+enum State {
+    Loading,
+    Ready(Arc<Part>),
+    Refused,
+    /// The GPU's compile was put off: asked again with the next track.
+    Waiting,
+}
+
+#[cfg(target_os = "android")]
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// How long a track waits for the beat part still to load before the CPU takes it.
+#[cfg(target_os = "android")]
+const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`npu`], waited for while its part is on hand but not yet loaded (the first song settling, or the load under
+/// way), at most [`LOAD_WAIT`] and only while `stop` is false.
+#[cfg(target_os = "android")]
+fn npu_awaited(stop: &dyn Fn() -> bool) -> Option<Arc<dyn Chunks>> {
+    let began = Instant::now();
+    let mut said = false;
+    loop {
+        if let Some(part) = npu() {
+            if said {
+                crate::note(&format!("beats: waited {} ms for Beat This! to load", began.elapsed().as_millis()));
+            }
+            return Some(part);
+        }
+        let coming = NPU.get().is_some_and(|d| d.join(PART).is_file() || d.join(GPU_PART).is_file())
+            && matches!(&*STATE.lock().unwrap_or_else(PoisonError::into_inner), None | Some(State::Loading));
+        if !coming || stop() || began.elapsed() >= LOAD_WAIT {
+            return None;
+        }
+        if !said {
+            crate::note(
+                "beats: Beat This! is still loading; the track waits for it rather than take minutes on the CPU",
+            );
+            said = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn npu_awaited(_stop: &dyn Fn() -> bool) -> Option<Arc<dyn Chunks>> {
+    npu()
+}
+
+#[cfg(target_os = "android")]
 fn npu() -> Option<Arc<dyn Chunks>> {
     use crate::separation::{gpu_held, routes, Route};
-    enum State {
-        Loading,
-        Ready(Arc<Part>),
-        Refused,
-        /// The GPU's compile was put off: asked again with the next track.
-        Waiting,
-    }
-    static STATE: Mutex<Option<State>> = Mutex::new(None);
     let lock = || STATE.lock().unwrap_or_else(PoisonError::into_inner);
     {
         let mut state = lock();
