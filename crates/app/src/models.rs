@@ -134,6 +134,9 @@ pub fn npu() {
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join(format!("npu-{v}"));
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let list = dir.join("list.txt");
+            if crate::trial::marked() {
+                take_pushed(v, &dir);
+            }
             // The parts kept from an earlier run go to work at once, before and without the network.
             let size = |name: &str| std::fs::metadata(dir.join(name)).ok().map(|m| m.len());
             let hash = |name: &str| std::fs::read_to_string(stamp(&dir, name)).ok();
@@ -230,6 +233,31 @@ pub fn npu() {
             Err(why) => crate::log::note(&format!("the NPU: {why}")),
         }
     });
+}
+
+/// A test loop's parts put on the phone beforehand, in `npu-<v>` beside the log (the network on a test phone is too
+/// slow to bring them within a run), are copied in once, so the NPU runs from the start.
+#[cfg(target_os = "android")]
+fn take_pushed(v: &str, to: &std::path::Path) {
+    let Some(from) = crate::android::app().and_then(|a| a.external_data_path()).map(|d| d.join(format!("npu-{v}")))
+    else {
+        return;
+    };
+    let Ok(read) = std::fs::read_dir(&from) else { return };
+    let began = std::time::Instant::now();
+    let mut n = 0;
+    for e in read.flatten() {
+        let into = to.join(e.file_name());
+        let same = |m: std::fs::Metadata| std::fs::metadata(&into).is_ok_and(|h| h.len() == m.len());
+        if e.metadata().is_ok_and(same) {
+            continue;
+        }
+        match std::fs::copy(e.path(), &into) {
+            Ok(_) => n += 1,
+            Err(why) => crate::log::note(&format!("the NPU: a pushed part could not be copied: {why}")),
+        }
+    }
+    crate::log::note(&format!("the NPU: {n} pushed parts copied in {} ms", began.elapsed().as_millis()));
 }
 
 pub fn install() {

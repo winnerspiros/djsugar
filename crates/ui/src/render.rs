@@ -1212,6 +1212,38 @@ mod tests {
         }
     }
 
+    /// The nice values of this process's threads named `name`, from /proc.
+    #[cfg(target_os = "linux")]
+    fn nice_of(name: &str) -> Vec<i64> {
+        let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return Vec::new() };
+        tasks
+            .flatten()
+            .filter_map(|t| {
+                let comm = std::fs::read_to_string(t.path().join("comm")).ok()?;
+                if comm.trim() != name {
+                    return None;
+                }
+                let stat = std::fs::read_to_string(t.path().join("stat")).ok()?;
+                // The fields after the name in parentheses; the nice value is the 19th field of the whole line.
+                stat.rsplit_once(") ")?.1.split(' ').nth(16)?.parse().ok()
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn looks_are_made_ahead_behind_the_screens_thread() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(320, 256) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        looks(&mut p);
+        r.render(&mut p, 0);
+        r.scenes.settle();
+        // Other tests' renderers may have threads of the name too, not yet past the pipeline for any look.
+        let nice = nice_of("pictures");
+        assert!(nice.contains(&10), "the looks' pipelines are made at the screen's priority: {nice:?}");
+    }
+
     #[test]
     fn each_look_drawn_by_its_own_pipeline_looks_the_same() {
         // A machine with no GPU, not even one in software, has nothing to compare.

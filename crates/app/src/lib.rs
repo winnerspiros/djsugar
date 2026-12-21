@@ -88,6 +88,7 @@ mod sugardeck;
 mod theme;
 mod tilt;
 mod tour;
+mod trial;
 mod video;
 
 use sugar_ui::{Fonts, Painter};
@@ -134,6 +135,9 @@ pub struct Ui {
     /// When the last frame was drawn, and the longest gap between two since the last note.
     last_frame: std::time::Instant,
     slowest: std::time::Duration,
+    /// The longest the screen's thread went without looking for input since the last note: a long gap between frames
+    /// while nothing moves is the screen at rest, this is the app not answering.
+    busiest: std::time::Duration,
     /// Tells the scheduler each frame's work and when it is due, so the clock is not let sink below what the frames
     /// need: left to judge the UI thread light, the phone ran it at its slowest speed and frames came late.
     hint: djsugar_engine::hint::Hint,
@@ -184,7 +188,12 @@ impl Ui {
         let told = android::told_to_log();
         #[cfg(not(target_os = "android"))]
         let told = false;
-        log::set(state.settings.on(settings::Opt::Log) || told);
+        let trial = trial::marked();
+        log::set(state.settings.on(settings::Opt::Log) || told || trial);
+        if trial {
+            log::note("a test loop's run: the first song found is played and timed");
+            state.trial = Some(trial::Trial::new(std::time::Instant::now()));
+        }
         models::ready(state.settings.on(settings::Opt::Stems), state.settings.on(settings::Opt::LyricsByEar));
         #[cfg(target_os = "android")]
         if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
@@ -219,6 +228,7 @@ impl Ui {
             view_shown: None,
             last_frame: std::time::Instant::now(),
             slowest: std::time::Duration::ZERO,
+            busiest: std::time::Duration::ZERO,
             hint: djsugar_engine::hint::Hint::default(),
         }
     }
@@ -515,16 +525,28 @@ impl Ui {
                 if locked.is_empty() { "none".into() } else { locked.join(", ") }
             );
             log::note(&format!(
-                "{} frames in {:.1} s (longest gap {} ms), {playing} decks playing, audio {usage}% of its time, \
-                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{kept}{callbacks}{}",
+                "{} frames in {:.1} s (longest gap {} ms, the screen's thread busy at most {} ms at once), {playing} decks playing, audio {usage}% of its time, \
+                 {dropouts} dropouts, {device} told by the system (near misses: {slow} slow, {late} late); {laid}{kept}{callbacks}{}{}",
                 self.frames.1,
                 since.as_secs_f32(),
                 self.slowest.as_millis(),
-                log::power()
+                self.busiest.as_millis(),
+                log::power(),
+                std::fs::read_to_string("/proc/self/status")
+                    .ok()
+                    .as_deref()
+                    .and_then(held_memory)
+                    .map_or_else(String::new, |held| format!("; holding {held}"))
             ));
             self.frames = (now, 0);
             self.slowest = std::time::Duration::ZERO;
+            self.busiest = std::time::Duration::ZERO;
         }
+    }
+
+    /// Notes how long the screen's thread just went without looking for input (see `busiest`).
+    pub fn busy(&mut self, d: std::time::Duration) {
+        self.busiest = self.busiest.max(d);
     }
 
     /// The deck shown on each side.
@@ -1136,19 +1158,24 @@ pub mod native {
 #[cfg(target_os = "android")]
 mod potoken;
 
+#[cfg(any(target_os = "android", test))]
+mod current;
 #[cfg(target_os = "android")]
 mod droid;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod end;
 #[cfg(any(target_os = "android", test))]
 mod pointer;
 
 #[cfg(target_os = "android")]
 pub(crate) mod android {
     use std::io::Read;
-    use std::sync::OnceLock;
 
     use android_activity::AndroidApp;
 
-    static APP: OnceLock<AndroidApp> = OnceLock::new();
+    /// The activity now running: the system may destroy it and make another in the same process, which then runs
+    /// `android_main` again.
+    static APP: crate::current::Latest<AndroidApp> = crate::current::Latest::new();
 
     fn read(name: &str) -> Option<Vec<u8>> {
         let path = std::ffi::CString::new(format!("samples/{name}")).ok()?;
@@ -1224,13 +1251,13 @@ pub(crate) mod android {
     /// Asks, where the phone wants it asked, that what plays may be shown among its notifications.
     pub(crate) fn notices() {
         if let Some(app) = APP.get() {
-            let _ = permit(app, &["android.permission.POST_NOTIFICATIONS"]);
+            let _ = permit(&app, &["android.permission.POST_NOTIFICATIONS"]);
         }
     }
 
     /// Whether the microphone may be used; when not, the user is asked.
     pub(crate) fn mic() -> bool {
-        APP.get().is_some_and(|app| permit(app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
+        APP.get().is_some_and(|app| permit(&app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
     }
 
     /// Keeps the screen on while `on` (a deck plays), lets it sleep again after.
@@ -1484,7 +1511,7 @@ pub(crate) mod android {
         Some(String::from_utf8_lossy(&buf[..len]).into_owned())
     }
 
-    pub fn app() -> Option<&'static AndroidApp> {
+    pub fn app() -> Option<AndroidApp> {
         APP.get()
     }
 
@@ -1493,7 +1520,7 @@ pub(crate) mod android {
     fn android_main(app: AndroidApp) {
         crate::stage("start");
         std::panic::set_hook(Box::new(|info| crate::diag(&format!("panicked: {info}"))));
-        let _ = APP.set(app.clone());
+        APP.set(app.clone());
         if let Some(dir) = app.internal_data_path() {
             djsugar_engine::cache::set_dir(dir.join("cache"));
             crate::store::set_dir(dir);

@@ -60,7 +60,7 @@ pub fn set(on: bool) {
         let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
         note(&format!("log on: DJ Sugar {} on {os} {arch}", env!("CARGO_PKG_VERSION")));
         #[cfg(target_os = "android")]
-        if let Some(how) = crate::android::app().and_then(crate::android::last_exit) {
+        if let Some(how) = crate::android::app().as_ref().and_then(crate::android::last_exit) {
             note(&format!("the last run ended: {how}"));
         }
         let drawn = DRAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -125,8 +125,13 @@ pub fn hook() {
         note(&panic_words(std::thread::current().name(), info, &frames));
         before(info);
     }));
+    // Once a process: an activity made anew runs this again, and the second time the handlers took themselves for
+    // those before them, so a crash called its own handler over and over.
     #[cfg(target_os = "android")]
-    fatal::catch();
+    {
+        static CAUGHT: std::sync::Once = std::sync::Once::new();
+        CAUGHT.call_once(fatal::catch);
+    }
 }
 
 /// A line in the log when native code (the NPU's or the sound's libraries) brings the app down, which the panic

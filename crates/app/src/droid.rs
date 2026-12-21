@@ -75,6 +75,13 @@ mod beat {
         ok
     }
 
+    /// Forgets the refreshes of an activity before this one: a callback it asked for went with its thread and never
+    /// comes, and its last refresh is no time to space this one's frames from.
+    pub fn forget() {
+        DUE.store(0, Ordering::Release);
+        AT.store(0, Ordering::Release);
+    }
+
     /// When the callback asked for is due, in ns; 0 when none is waited for.
     pub fn due() -> i64 {
         DUE.load(Ordering::Acquire)
@@ -150,6 +157,8 @@ struct Shell {
     told: (String, usize, usize),
     /// When the last frame was begun.
     last: std::time::Instant,
+    /// When the loop last came back from looking for input.
+    looked: std::time::Instant,
     beat: Beat,
 }
 
@@ -675,6 +684,7 @@ impl Shell {
 }
 
 pub fn run(app: AndroidApp, read: Reader) {
+    beat::forget();
     let early = std::thread::Builder::new().name("gpu".into()).spawn(|| sugar_ui::Early::new().ok()).ok();
     let ui = Ui::new(read);
     crate::stage("painter ready");
@@ -701,6 +711,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
+        looked: std::time::Instant::now(),
         beat: Beat {
             on: true,
             drawn: 0,
@@ -738,6 +749,8 @@ pub fn run(app: AndroidApp, read: Reader) {
         let (mut quit, mut closing) = (false, false);
         // A still screen wakes to a shake for the bubbles; within an undrawn wait at most.
         shell.dirty |= crate::tilt::stirred();
+        // What the thread did since it last looked for input: a frame, a tick, the events handled last time.
+        shell.ui.busy(shell.looked.elapsed());
         app.poll_events(wait, |event| {
             let PollEvent::Main(event) = event else { return };
             match event {
@@ -779,6 +792,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
+        shell.looked = std::time::Instant::now();
         shell.say_fit();
         // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway. It
         // does not wait for a refresh asked for: asked that late, one comes a refresh later every few pictures.
@@ -811,7 +825,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             if closing || crate::android::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
                 // Nothing keeps playing after Quit, or after the app is swiped away: the audio, the models' and
                 // the download threads end with the process, and the notification with them.
-                std::process::exit(0);
+                crate::end::now(0);
             }
             return;
         }

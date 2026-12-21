@@ -31,12 +31,57 @@ public class Stage extends NativeActivity {
     /** Whether the app has a field being typed in. Read and set on the UI thread. */
     private boolean wanted;
 
+    /** Firebase Test Lab's game loop: the app plays and times a song, and the log is handed back after this long. */
+    private static final String LOOP = "com.google.intent.action.TEST_LOOP";
+    private static final long LOOP_MS = 240_000;
+    /** The loop's scenarios: 1 plays a song; 2 also has the system make the activity anew 3 s in, as a phone may on
+     * a change it does not hand over; 3 runs 540 s, for models whose parts were put on the phone beforehand. */
+    private static final int RECREATE = 2, LONG = 3;
+    /** The activity on screen now, which ends the loop: one made anew takes over from the first. */
+    private static Stage current;
+
     @Override
     protected void onCreate(Bundle saved) {
+        // Marked before the app starts, which reads the mark once.
+        android.content.Intent asked = getIntent();
+        boolean loop = asked != null && LOOP.equals(asked.getAction());
+        java.io.File dir = getExternalFilesDir(null);
+        java.io.File mark = dir == null ? null : new java.io.File(dir, "loop");
+        if (mark != null) {
+            try {
+                if (loop) mark.createNewFile(); else mark.delete();
+            } catch (java.io.IOException e) {
+                android.util.Log.w("djsugar", "the test loop's mark could not be made", e);
+            }
+        }
         super.onCreate(saved);
+        current = this;
+        int scenario = asked == null ? 1 : asked.getIntExtra("scenario", 1);
+        if (loop && saved == null) {
+            android.os.Handler h = new android.os.Handler(getMainLooper());
+            h.postDelayed(() -> current.endLoop(asked, dir), scenario == LONG ? 540_000 : LOOP_MS);
+            if (scenario == RECREATE) h.postDelayed(() -> current.recreate(), 3_000);
+        }
         fastest();
         field = new Field(this);
         addContentView(field, new ViewGroup.LayoutParams(1, 1));
+    }
+
+    /** Ends a test loop: the log is written where the loop asked for its results, and the app closes. */
+    private void endLoop(android.content.Intent asked, java.io.File dir) {
+        android.net.Uri out = asked.getData();
+        if (out != null && dir != null) {
+            try (java.io.InputStream in = new java.io.FileInputStream(new java.io.File(dir, "djsugar.log"));
+                 android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(out, "w");
+                 java.io.OutputStream to = new java.io.FileOutputStream(fd.getFileDescriptor())) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) to.write(buf, 0, n);
+            } catch (Exception e) {
+                android.util.Log.w("djsugar", "the test loop's log could not be handed back", e);
+            }
+        }
+        new java.io.File(dir, "loop").delete();
+        finishAndRemoveTask();
     }
 
     /** A new resolution, another screen or a desk's monitor: the quickest refresh is asked of what is there now. */
