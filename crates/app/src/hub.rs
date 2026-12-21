@@ -1895,6 +1895,52 @@ impl Hub {
         }
     }
 
+    /// Gets the top rows of a catalogue's results ready to play before one is tapped: each one's match on YouTube
+    /// (remembered) and its file's link (kept while it lasts), one after another and behind any song a deck waits
+    /// for. A tap then starts on the file at once. Nothing is downloaded; a new search stops it.
+    fn resolve_ahead(&self) {
+        use std::sync::atomic::Ordering;
+        let sv = self.service;
+        if sv == Service::Tidal && self.clients.tidal.signed_in() {
+            return;
+        }
+        let todo: Vec<Hit> = to_resolve(sv, &self.hits, &self.cache).into_iter().cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        let (c, dir, now) = (self.clients.clone(), self.cache.clone(), self.round.clone());
+        let round = now.load(Ordering::Acquire);
+        std::thread::spawn(move || {
+            c.youtube.sign(&c.ytmusic.cookies());
+            for h in todo {
+                if now.load(Ordering::Acquire) != round {
+                    return;
+                }
+                let began = std::time::Instant::now();
+                let video = match crate::spotify::match_of(&c.youtube, &h, &dir, sv.name(), &c.songs()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        crate::log::note(&format!("{} {}: no match got ahead: {e}", sv.name(), h.id));
+                        continue;
+                    }
+                };
+                let Some(v) = crate::spotify::on_youtube(&video) else { continue };
+                if kept(&dir, v).is_some() || sugar_net::growing::under_way(&dir, v) {
+                    continue;
+                }
+                match sugar_net::youtube::ahead(|| c.youtube.resolve(v)) {
+                    Ok(()) => crate::log::note(&format!(
+                        "{} {}: ready before a tap, matched and its link got in {} ms",
+                        sv.name(),
+                        h.id,
+                        began.elapsed().as_millis()
+                    )),
+                    Err(e) => crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id)),
+                }
+            }
+        });
+    }
+
     /// Switches service; the query stays and is searched there.
     pub fn switch(&mut self, sv: Service) {
         if sv == self.service {
@@ -1963,6 +2009,9 @@ impl Hub {
                     }
                     self.more = p.more;
                     self.prefetch();
+                    if !append {
+                        self.resolve_ahead();
+                    }
                 }
                 Reply::Progress(id, f) => {
                     if let Some(x) = self.fetching.iter_mut().find(|x| x.0 == id) {
@@ -2154,6 +2203,19 @@ fn ahead<'a>(next: &'a [Hit], done: &std::collections::HashSet<String>, dir: &st
         .filter(|h| !done.contains(&h.id) && !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none())
         .take(AHEAD)
         .collect()
+}
+
+/// How many of the top rows of a catalogue's results are got ready to play before a tap.
+const RESOLVE: usize = 3;
+
+/// The rows of a catalogue's results to get ready before a tap: of the top few, those not kept already. Only
+/// catalogues whose sound is a match on YouTube; lists are not songs.
+fn to_resolve<'a>(sv: Service, hits: &'a [Hit], dir: &std::path::Path) -> Vec<&'a Hit> {
+    if !matches!(sv, Service::Deezer | Service::AppleMusic | Service::Tidal | Service::Beatport) {
+        return Vec::new();
+    }
+    let song = |h: &&Hit| !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none();
+    hits.iter().take(RESOLVE).filter(song).collect()
 }
 
 /// The sound of the track `id` kept in `dir` already.
@@ -2662,6 +2724,23 @@ mod tests {
         done.insert("c".to_owned());
         done.insert("d".to_owned());
         assert!(super::ahead(&next, &done, &dir).is_empty());
+    }
+
+    #[test]
+    fn a_catalogues_top_rows_are_got_ready_before_a_tap() {
+        let hit = |id: &str| sugar_net::Hit { id: id.into(), ..sugar_net::Hit::default() };
+        let dir = std::env::temp_dir().join(format!("resolve-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.m4a"), b"x").unwrap();
+        let hits = [hit("a"), hit("b"), hit("c"), hit("d"), hit("e")];
+        let ids = |v: Vec<&sugar_net::Hit>| v.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+        // Only the top rows, those kept already passed over: a search never sets off more than a few asks.
+        assert_eq!(ids(super::to_resolve(super::Service::Deezer, &hits, &dir)), ["a", "c"]);
+        assert_eq!(ids(super::to_resolve(super::Service::AppleMusic, &hits, &dir)), ["a", "c"]);
+        // A service with its own sound has nothing to match.
+        assert!(super::to_resolve(super::Service::YouTube, &hits, &dir).is_empty());
+        assert!(super::to_resolve(super::Service::SoundCloud, &hits, &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
