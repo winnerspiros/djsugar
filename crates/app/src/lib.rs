@@ -1158,6 +1158,8 @@ pub mod native {
 #[cfg(target_os = "android")]
 mod potoken;
 
+#[cfg(any(target_os = "android", test))]
+mod current;
 #[cfg(target_os = "android")]
 mod droid;
 #[cfg(any(target_os = "android", test))]
@@ -1166,11 +1168,12 @@ mod pointer;
 #[cfg(target_os = "android")]
 pub(crate) mod android {
     use std::io::Read;
-    use std::sync::OnceLock;
 
     use android_activity::AndroidApp;
 
-    static APP: OnceLock<AndroidApp> = OnceLock::new();
+    /// The activity now running: the system may destroy it and make another in the same process, which then runs
+    /// `android_main` again.
+    static APP: crate::current::Latest<AndroidApp> = crate::current::Latest::new();
 
     fn read(name: &str) -> Option<Vec<u8>> {
         let path = std::ffi::CString::new(format!("samples/{name}")).ok()?;
@@ -1246,13 +1249,13 @@ pub(crate) mod android {
     /// Asks, where the phone wants it asked, that what plays may be shown among its notifications.
     pub(crate) fn notices() {
         if let Some(app) = APP.get() {
-            let _ = permit(app, &["android.permission.POST_NOTIFICATIONS"]);
+            let _ = permit(&app, &["android.permission.POST_NOTIFICATIONS"]);
         }
     }
 
     /// Whether the microphone may be used; when not, the user is asked.
     pub(crate) fn mic() -> bool {
-        APP.get().is_some_and(|app| permit(app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
+        APP.get().is_some_and(|app| permit(&app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
     }
 
     /// Keeps the screen on while `on` (a deck plays), lets it sleep again after.
@@ -1506,7 +1509,7 @@ pub(crate) mod android {
         Some(String::from_utf8_lossy(&buf[..len]).into_owned())
     }
 
-    pub fn app() -> Option<&'static AndroidApp> {
+    pub fn app() -> Option<AndroidApp> {
         APP.get()
     }
 
@@ -1515,7 +1518,7 @@ pub(crate) mod android {
     fn android_main(app: AndroidApp) {
         crate::stage("start");
         std::panic::set_hook(Box::new(|info| crate::diag(&format!("panicked: {info}"))));
-        let _ = APP.set(app.clone());
+        APP.set(app.clone());
         if let Some(dir) = app.internal_data_path() {
             djsugar_engine::cache::set_dir(dir.join("cache"));
             crate::store::set_dir(dir);

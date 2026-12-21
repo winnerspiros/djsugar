@@ -75,6 +75,13 @@ mod beat {
         ok
     }
 
+    /// Forgets the refreshes of an activity before this one: a callback it asked for went with its thread and never
+    /// comes, and its last refresh is no time to space this one's frames from.
+    pub fn forget() {
+        DUE.store(0, Ordering::Release);
+        AT.store(0, Ordering::Release);
+    }
+
     /// When the callback asked for is due, in ns; 0 when none is waited for.
     pub fn due() -> i64 {
         DUE.load(Ordering::Acquire)
@@ -677,6 +684,7 @@ impl Shell {
 }
 
 pub fn run(app: AndroidApp, read: Reader) {
+    beat::forget();
     let early = std::thread::Builder::new().name("gpu".into()).spawn(|| sugar_ui::Early::new().ok()).ok();
     let ui = Ui::new(read);
     crate::stage("painter ready");
