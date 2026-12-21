@@ -220,6 +220,15 @@ pub fn matched(
     other: &Songs,
     progress: sugar_net::Progress<'_>,
 ) -> Result<PathBuf> {
+    let video = match_of(youtube, hit, cache, service, other)?;
+    match video.strip_prefix(LABEL) {
+        Some(id) => sugar_net::panik::Panik.fetch(id, cache, progress),
+        None => youtube.fetch(&video, cache, progress),
+    }
+}
+
+/// The video (or the label's own file, after [`LABEL`]) that is `hit`'s match, remembered in `cache` once judged.
+pub fn match_of(youtube: &YouTube, hit: &Hit, cache: &Path, service: &str, other: &Songs) -> Result<String> {
     // Matches remembered before the one judge are under another name, and are left behind.
     let known = cache.join(judged_name(service, &hit.id));
     let video = match std::fs::read_to_string(&known) {
@@ -288,10 +297,12 @@ pub fn matched(
             best
         }
     };
-    match video.strip_prefix(LABEL) {
-        Some(id) => sugar_net::panik::Panik.fetch(id, cache, progress),
-        None => youtube.fetch(&video, cache, progress),
-    }
+    Ok(video)
+}
+
+/// The YouTube video of a remembered match, none for the label's own file.
+pub fn on_youtube(video: &str) -> Option<&str> {
+    (!video.starts_with(LABEL)).then_some(video)
 }
 
 /// YouTube Music's songs by some words, asked on a thread of its own.

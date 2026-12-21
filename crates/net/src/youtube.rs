@@ -354,6 +354,8 @@ struct Link {
     ext: &'static str,
     size: Option<u64>,
     until: Instant,
+    /// When the link starts to be answered, for one kept while its advert ahead still runs.
+    ready: Option<Instant>,
 }
 
 /// When a link runs out, by its `expire` parameter, a minute early; None where it does not say.
@@ -1289,7 +1291,8 @@ impl YouTube {
                         let took = asked.elapsed().as_millis().max(1);
                         crate::note(&format!("youtube: {n} bytes in {took} ms, {} kB/s", u128::from(n) / took));
                         if let Some(until) = expires(links[0]) {
-                            let link = Link { url: links[0].to_owned(), ua, ext: f.ext(), size: f.size, until };
+                            let link =
+                                Link { url: links[0].to_owned(), ua, ext: f.ext(), size: f.size, until, ready: None };
                             self.links
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1423,7 +1426,7 @@ impl YouTube {
                         p.offered()
                     ));
                     let until = list_expires(&list.url).unwrap_or_else(|| Instant::now() + LIST_KEPT);
-                    let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until };
+                    let link = Link { url: list.url.clone(), ua, ext: "m3u8", size: None, until, ready: None };
                     self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.into(), link);
                     return Ok(Picture::Pieces(p));
                 }
@@ -1519,7 +1522,7 @@ impl YouTube {
         let link = {
             let mut links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             links.retain(|_, l| l.until > Instant::now());
-            links.get(video).cloned()?
+            links.get(video).filter(|l| l.ready.is_none_or(|at| at <= Instant::now())).cloned()?
         };
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
         let others = elsewhere(&link.url);
@@ -1537,6 +1540,29 @@ impl YouTube {
         None
     }
 
+    /// Asks for a video's file link before it is wanted and keeps it while it lasts, so a later [`Self::fetch`]
+    /// starts on the file at once: no token to mint, no player to ask, its advert already waited out. Nothing is
+    /// downloaded. Done already, it asks nothing.
+    pub fn resolve(&self, video: &str) -> Result<()> {
+        if self.resolved(video) {
+            return Ok(());
+        }
+        let began = Instant::now();
+        let tokens = self.mint(video).ok();
+        let link =
+            self.each_source(video, tokens.as_ref(), |formats, ua| Ok(link_ahead(&formats, tokens.as_ref(), ua)))?;
+        let link = link.ok_or_else(|| Error::Refused("no file link to keep".into()))?;
+        crate::note(&format!("youtube {video}: its link got ahead in {} ms", began.elapsed().as_millis()));
+        self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
+        Ok(())
+    }
+
+    /// Whether a link to the video's file is kept and still lasts.
+    pub fn resolved(&self, video: &str) -> bool {
+        let links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        links.get(video).is_some_and(|l| l.until > Instant::now())
+    }
+
     fn mint(&self, video: &str) -> std::result::Result<PoTokens, String> {
         let source = PO_TOKEN_SOURCE.get().ok_or("no token source")?;
         let t = source(video, &self.visitor())?;
@@ -1545,6 +1571,18 @@ impl YouTube {
         }
         Ok(t)
     }
+}
+
+/// The link [`YouTube::fetch`] would try first in a client's answer, to keep for later: the first sound file, with
+/// the streaming token on. None where that is a stream of pieces, the client's files were refused, or the link
+/// does not say when it runs out.
+fn link_ahead(formats: &[Format], tokens: Option<&PoTokens>, ua: &'static str) -> Option<Link> {
+    let f = formats.iter().find(|f| f.height == 0)?;
+    if f.pieces || ua.is_empty() || files_refused(ua) {
+        return None;
+    }
+    let url = with_token(f, tokens, ua);
+    Some(Link { until: expires(&url)?, ext: f.ext(), size: f.size, ready: f.ready, ua, url })
 }
 
 /// What a kept file holds, by how it is packed: YouTube's AAC is at 44.1 kHz, its opus at 48 kHz.
@@ -2308,6 +2346,43 @@ mod tests {
         // A full window of songs' asks holds a song's back, as before.
         let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Wanted)).collect();
         assert_eq!(wait_for(&full, Ask::Wanted, now, Duration::ZERO), WINDOW);
+    }
+
+    #[test]
+    fn a_link_got_ahead_is_kept_for_the_tap_and_waits_out_its_advert() {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+        let file = |url: &str, pieces: bool, height: u32| Format {
+            url: format!("{url}?expire={at}"),
+            sig: None,
+            m4a: true,
+            bitrate: 128_000,
+            hz: 44_100,
+            codec: "mp4a.40.2".into(),
+            low: false,
+            size: Some(3_000_000),
+            pieces,
+            ready: None,
+            height,
+        };
+        let tokens = PoTokens { player: "p".into(), streaming: "s".into(), visitor: "v".into() };
+        // The first sound file, past a video stream, with the streaming token on.
+        let got = link_ahead(&[file("https://v/1", false, 720), file("https://a/1", false, 0)], Some(&tokens), "ua");
+        let got = got.unwrap();
+        assert_eq!(got.url, format!("https://a/1?expire={at}&pot=s"));
+        assert_eq!((got.ext, got.size), ("m4a", Some(3_000_000)));
+        // A stream of pieces is fetched otherwise: nothing kept.
+        assert!(link_ahead(&[file("https://a/2", true, 0)], None, "ua").is_none());
+        let yt = YouTube::default();
+        assert!(!yt.resolved("abcdefghijk"));
+        yt.links.lock().unwrap().insert("abcdefghijk".into(), got);
+        assert!(yt.resolved("abcdefghijk"));
+        // Kept with its advert still running, the link is not tried before it would be answered.
+        let mut held = link_ahead(&[file("https://a/3", false, 0)], None, "ua").unwrap();
+        held.ready = Some(Instant::now() + Duration::from_secs(60));
+        yt.links.lock().unwrap().insert("held_______".into(), held);
+        let dir = std::env::temp_dir().join(format!("link-ahead-{}", std::process::id()));
+        assert!(yt.by_kept_link("held_______", &dir, &|_, _| true, Instant::now()).is_none());
+        assert!(yt.resolved("held_______"), "kept for when its advert is over");
     }
 
     #[test]
