@@ -49,6 +49,8 @@ public final class Gear {
     private static ScanCallback callback;
     private static BluetoothLeScanner scanner;
     private static volatile boolean scanning;
+    /** The code the last scan failed with, as `ScanCallback.onScanFailed` gives it; 0 when none failed. */
+    private static volatile int failure;
     private static boolean askedOnce;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
@@ -102,6 +104,7 @@ public final class Gear {
 
                 @Override
                 public void onScanFailed(int code) {
+                    failure = code;
                     scanning = false;
                 }
             };
@@ -109,6 +112,7 @@ public final class Gear {
             filters.add(new ScanFilter.Builder().setServiceUuid(ParcelUuid.fromString(MIDI)).build());
             ScanSettings settings =
                     new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+            failure = 0;
             scanner.startScan(filters, settings, callback);
             scanning = true;
             main.postDelayed(Gear::stop, Math.max(1000, ms));
@@ -140,6 +144,11 @@ public final class Gear {
         } catch (SecurityException | IllegalStateException e) {
             // Bluetooth went off meanwhile: nothing left to stop.
         }
+    }
+
+    /** The code the last scan failed with; 0 when none did. */
+    public static int failure() {
+        return failure;
     }
 
     public static boolean scanning() {
