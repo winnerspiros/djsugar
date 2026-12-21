@@ -90,8 +90,15 @@ pub struct Player {
     pub open: bool,
     /// What plays next is open.
     pub queue: bool,
-    /// How far a finger has pulled the open page down.
+    /// How far a finger has pulled the song's page down: open over the pages upright, or given the screen on
+    /// its side.
     pub pull: f32,
+    /// How far a finger has pulled the full-screen video down.
+    pub film_pull: f32,
+    /// How fast the finger pulling either went, in points a second, down being more than nothing; and when it
+    /// last moved, so the speed is the same at any rate the screen reports it.
+    pull_speed: f32,
+    pull_last: Option<Instant>,
     /// Which song's words the log was told the width of, by where they are held and how many lines.
     pub words_told: (usize, usize),
     /// Where the floating player last drew the cover, and its title as left, baseline, width and size.
@@ -245,6 +252,9 @@ impl Default for Player {
             open: false,
             queue: false,
             pull: 0.0,
+            film_pull: 0.0,
+            pull_speed: 0.0,
+            pull_last: None,
             words_told: (0, 0),
             mini_at: (Rect::default(), Rect::default()),
             carried: (false, false),
@@ -562,9 +572,10 @@ impl Player {
         self.suggested.0 = (usize::MAX, 0, 0, 0);
     }
 
-    /// The fingers are off: lists keep their speed, and the open page falls shut if pulled far enough. Returns
-    /// which way the cover was slid far enough for another song: -1 for the next, 1 for the one before.
-    pub fn release(&mut self) -> i8 {
+    /// The fingers are off: lists keep their speed, and the song's page (`full` on its side) or the full-screen
+    /// video (`film`) is left if pulled far or fast enough. Returns which way the cover was slid far enough for
+    /// another song: -1 for the next, 1 for the one before.
+    pub fn release(&mut self, full: &mut bool, film: &mut bool) -> i8 {
         for l in &mut self.scroll {
             l.release();
         }
@@ -581,16 +592,54 @@ impl Player {
         if pulled > 0.0 && (way > 1.5 || (way > -1.5 && pulled > self.queue_tall * 0.5)) {
             self.queue = false;
         }
-        // The page goes on from where the finger left it, down to the floating player or back up, with no jump.
-        let pulled = std::mem::take(&mut self.pull);
+        // What was pulled goes on from where the finger left it, at its speed, out or back, with no jump.
+        let (pulled, film_pulled) = (std::mem::take(&mut self.pull), std::mem::take(&mut self.film_pull));
+        let speed = std::mem::take(&mut self.pull_speed);
+        self.pull_last = None;
         if pulled > 0.0 {
-            self.springs.set(key(K_SHEET, 0), (1.0 - pulled / self.bounds.h.max(1.0)).clamp(0.0, 1.0));
+            let side = self.side();
+            let k = if side { key(K_SHEET, 7) } else { key(K_SHEET, 0) };
+            if self.let_go(k, pulled, self.bounds.h, speed) {
+                if side {
+                    *full = false;
+                } else {
+                    self.open = false;
+                    self.queue = false;
+                }
+            }
         }
-        if pulled > 110.0 {
-            self.open = false;
-            self.queue = false;
+        if film_pulled > 0.0 && self.let_go(key(K_FILM, 0), film_pulled, self.bounds.y + self.bounds.h, speed) {
+            *film = false;
         }
         along
+    }
+
+    /// Lies on its side: the song playing beside the pages rather than over them.
+    pub fn side(&self) -> bool {
+        self.bounds.w > self.bounds.h * 1.05
+    }
+
+    /// A finger pulling the song's page, or the full-screen video if `film`, went `dy` down: the pull follows
+    /// it, never above where it began, and its speed is eased in by the time between moves.
+    pub fn pull_by(&mut self, film: bool, dy: f32) {
+        let now = crate::clock::now();
+        let dt = self.pull_last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        let pull = if film { &mut self.film_pull } else { &mut self.pull };
+        let was = *pull;
+        *pull = (was + dy).max(0.0);
+        if dt > 0.0 {
+            let v = (*pull - was) / dt;
+            self.pull_speed += (v - self.pull_speed) * (1.0 - (-dt / PULL_EASE).exp());
+        }
+    }
+
+    /// A pull of `pulled` over `extent` let go at `speed`: spring `k`, 1 with nothing pulled, carries on from
+    /// where and as fast as the finger left it. True when it was pulled far enough, or flung down, to close;
+    /// flung back up it stays.
+    fn let_go(&mut self, k: u64, pulled: f32, extent: f32, speed: f32) -> bool {
+        let extent = extent.max(1.0);
+        self.springs.throw(k, (1.0 - pulled / extent).clamp(0.0, 1.0), -speed / extent);
+        speed > -FLING && (pulled > PULL_CLOSES || speed > FLING)
     }
 
     /// A finger on the cover went `d`: along it slides the cover, down it pulls the page.
@@ -676,6 +725,14 @@ impl Covers {
     }
 }
 
+/// How far the song's page or full screen is pulled down to close as it is let go, in points.
+const PULL_CLOSES: f32 = 110.0;
+/// How fast a pull let go must be going, in points a second, to close however short it was, or, going up,
+/// to stay however long.
+const FLING: f32 = 700.0;
+/// Over how many seconds a pull's speed follows the finger's.
+const PULL_EASE: f32 = 0.025;
+
 /// The player in `r`, under the app's own bar.
 pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     s.listen.springs.begin();
@@ -695,8 +752,8 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let live = s.listen_live();
     let pal = palette(s, live);
     // The videos move on before anything is drawn, so that full screen knows whether one shows.
-    let sheet = s.listen.springs.unit(key(K_SHEET, 0), if s.listen.open { 1.0 } else { 0.0 }, GLIDE);
-    let side = r.w > r.h * 1.05;
+    let sheet = s.listen.springs.unit(key(K_SHEET, 0), if s.listen.open { 1.0 } else { 0.0 }, GLIDE).min(1.0);
+    let side = s.listen.side();
     if s.listen_video && (side || sheet > 0.001) {
         now::step_videos(p, s);
     }
@@ -711,11 +768,19 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
             s.listen.springs.set(key(K_FILM, 0), f);
             f
         }
-        None => s.listen.springs.unit(key(K_FILM, 0), if showing { 1.0 } else { 0.0 }, GLIDE),
+        // Pulled down, full screen follows the finger, giving the page back as it goes.
+        None if s.listen.film_pull > 0.0 && showing => {
+            let f = (1.0 - s.listen.film_pull / (r.y + r.h).max(1.0)).clamp(0.0, 0.998);
+            s.listen.springs.set(key(K_FILM, 0), f);
+            f
+        }
+        None => s.listen.springs.unit(key(K_FILM, 0), if showing { 1.0 } else { 0.0 }, GLIDE).min(1.0),
     };
     // Full screen takes the window from its top, over any bar above the player.
     let window = Rect::new(r.x, 0.0, r.w, r.y + r.h);
     let whole = film >= 0.999;
+    // Under a pull, full screen is kept as far as the video's lines go: a pull given back asks for nothing new.
+    let kept = whole || (s.listen.film_whole && s.listen.film_pull > 0.0);
     // A window resized while in full screen asks for its new lines; only a change of them is acted on.
     if whole
         && s.listen.film_whole
@@ -723,8 +788,8 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     {
         v.want((window.w.min(window.h) * p.scale()).round() as u32, "full screen");
     }
-    if whole != s.listen.film_whole {
-        s.listen.film_whole = whole;
+    if kept != s.listen.film_whole {
+        s.listen.film_whole = kept;
         // Full screen wants the screen's own lines (its short side, so a lying phone too); the small picture less.
         let lines = (window.w.min(window.h) * p.scale()).round() as u32;
         if let Some(v) = s.videos.as_mut() {
@@ -764,8 +829,10 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     s.listen.liquid.lean = crate::tilt::lean(shown(s));
     s.listen.liquid.shake = crate::tilt::jolt();
     let lively = live.is_some_and(|d| s.telemetry.decks[d].playing);
-    let side = r.w > r.h * 1.05;
+    let side = s.listen.side();
+    // Pulled down, the player on its side gives the pages back as far as the finger has gone.
     let full = s.listen.springs.unit(key(K_SHEET, 7), if s.listen_full { 1.0 } else { 0.0 }, SETTLE);
+    let full = (full - if side { s.listen.pull / r.h.max(1.0) } else { 0.0 }).clamp(0.0, 1.0);
     // The pages, and the bubbles behind them, are drawn only while some of them shows.
     // Held and pulled down, the song's page shows the pages it leaves: they are drawn as soon as it moves.
     let under = if side { full < 0.999 } else { sheet < 0.999 || s.listen.pull > 0.5 };
@@ -2730,6 +2797,124 @@ mod tests {
                 seen[n * step % len] = true;
             }
             assert!(seen.iter().all(|&b| b), "{len} by {step}");
+        }
+    }
+
+    /// Frame intervals of 60, 120, 144 and 240 Hz screens, and an uneven one, in milliseconds.
+    const RATES: [&[f32]; 5] = [&[16.7], &[8.3], &[6.9], &[4.2], &[4.2, 16.7, 8.3, 11.0, 6.9]];
+
+    /// The player on its side given the screen, or upright with its page open.
+    fn lying(side: bool) -> State {
+        let mut s = player();
+        s.listen.bounds = if side { Rect::new(0.0, 0.0, 900.0, 400.0) } else { Rect::new(0.0, 0.0, 400.0, 900.0) };
+        s.listen_full = side;
+        s.listen.open = !side;
+        s
+    }
+
+    /// A finger down on `t`, pulled `dy` down in `moves` even moves, the time between them taken in turn from
+    /// `ms`, and let go.
+    fn pull(s: &mut State, t: Target, dy: f32, moves: usize, ms: &[f32]) {
+        s.hits.clear();
+        crate::sugar::hit(s, Rect::new(0.0, 0.0, 2000.0, 2000.0), t);
+        s.pointer_down(1, 300.0, 100.0);
+        for k in 1..=moves {
+            crate::clock::pass(Duration::from_secs_f32(ms[k % ms.len()] / 1000.0));
+            s.pointer_move(1, 300.0, 100.0 + dy * k as f32 / moves as f32);
+        }
+        s.pointer_up(1, 100.0 + dy);
+    }
+
+    #[test]
+    fn back_gives_back_the_screen_on_its_side_as_it_closes_the_page_upright() {
+        for side in [true, false] {
+            let mut s = lying(side);
+            assert!(s.dismiss(), "side {side}");
+            assert!(!s.listen_full && !s.listen.open, "side {side}");
+            assert!(!s.dismiss(), "nothing more is open, side {side}");
+        }
+    }
+
+    #[test]
+    fn a_long_slow_pull_down_leaves_full_screen_at_any_rate() {
+        for ms in RATES {
+            // 200 points at 250 a second: well past the mark, too slow to be a fling.
+            let moves = (800.0 / ms[0]) as usize;
+            let per = 800.0 / moves as f32;
+            let mut s = lying(true);
+            pull(&mut s, Target::ListenSheet, 200.0, moves, &[per]);
+            assert!(!s.listen_full, "the lyrics on its side, {ms:?}");
+            let mut s = lying(false);
+            pull(&mut s, Target::ListenSheet, 200.0, moves, &[per]);
+            assert!(!s.listen.open, "the page upright, {ms:?}");
+            let mut s = lying(false);
+            (s.listen_film, s.listen.film_whole) = (true, true);
+            pull(&mut s, Target::ListenFilmWake, 200.0, moves, &[per]);
+            assert!(!s.listen_film && s.listen.open, "the video leaves full screen and only it, {ms:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_pull_snaps_back_and_a_quick_one_leaves_at_any_rate() {
+        for ms in RATES {
+            let mut s = lying(true);
+            pull(&mut s, Target::ListenSheet, 60.0, 40, &[20.0]);
+            assert!(s.listen_full, "60 points over most of a second stays, {ms:?}");
+            let mut s = lying(false);
+            (s.listen_film, s.listen.film_whole) = (true, true);
+            pull(&mut s, Target::ListenFilmWake, 60.0, 40, &[20.0]);
+            assert!(s.listen_film, "the video stays, {ms:?}");
+            // The same 60 points in a twentieth of a second is a fling down.
+            let moves = (1..).find(|&n| (1..=n).map(|k| ms[k % ms.len()]).sum::<f32>() >= 50.0).unwrap();
+            pull(&mut s, Target::ListenFilmWake, 60.0, moves, ms);
+            assert!(!s.listen_film, "flung, {ms:?}");
+            let mut s = lying(true);
+            pull(&mut s, Target::ListenSheet, 60.0, moves, ms);
+            assert!(!s.listen_full, "flung, {ms:?}");
+        }
+        // Pulled far, then flung back up before letting go: it stays.
+        let mut s = lying(true);
+        s.hits.clear();
+        crate::sugar::hit(&mut s, Rect::new(0.0, 0.0, 2000.0, 2000.0), Target::ListenSheet);
+        s.pointer_down(1, 300.0, 100.0);
+        for k in 1..=30 {
+            crate::clock::pass(Duration::from_millis(20));
+            s.pointer_move(1, 300.0, 100.0 + k as f32 * 8.0);
+        }
+        for k in 1..=4 {
+            crate::clock::pass(Duration::from_millis(8));
+            s.pointer_move(1, 300.0, 340.0 - k as f32 * 15.0);
+        }
+        s.pointer_up(1, 280.0);
+        assert!(s.listen_full, "flung back up");
+    }
+
+    #[test]
+    fn full_screen_let_go_moves_by_the_clock_not_the_frames() {
+        // Let go a third of the way out going down, it is where it would be in steps of a millisecond at every
+        // frame of any screen, and at rest out of full screen within half a second.
+        let fine: &[f32] = &[1.0];
+        let mut curve: Vec<f32> = Vec::new();
+        for ms in std::iter::once(fine).chain(RATES) {
+            let mut s = lying(true);
+            pull(&mut s, Target::ListenSheet, 133.0, 20, &[20.0]);
+            assert!(!s.listen_full);
+            let (mut t, mut i) = (0.0f32, 0);
+            while t < 0.5 {
+                let dt = ms[i % ms.len()] / 1000.0;
+                s.listen.springs.step = Some(dt);
+                s.listen.springs.begin();
+                let k = s.listen.springs.unit(key(K_SHEET, 7), 0.0, SETTLE);
+                t += dt;
+                i += 1;
+                if ms == fine {
+                    curve.push(k);
+                } else {
+                    let want = curve[((t * 1000.0).round() as usize).clamp(1, curve.len()) - 1];
+                    assert!((k - want).abs() < 0.02, "{ms:?} at {t}: {k} against {want}");
+                }
+            }
+            assert!(!s.listen.springs.moving() && curve[0] < 2.0 / 3.0, "at rest, {ms:?}");
         }
     }
 }

@@ -109,9 +109,14 @@ impl Springs {
 
     /// Puts the spring `key` at `at` from here, to go on from there to wherever it is next asked to go.
     pub fn set(&mut self, key: u64, at: f32) {
+        self.throw(key, at, 0.0);
+    }
+
+    /// Puts the spring `key` at `at` moving at `vel` a second, as a finger let go of it: it carries on from there.
+    pub fn throw(&mut self, key: u64, at: f32, vel: f32) {
         let frame = self.frame;
-        let k = self.kept.entry(key).or_insert(Kept { spring: Spring { at, vel: 0.0 }, seen: frame, live: true });
-        k.spring = Spring { at, vel: 0.0 };
+        let k = self.kept.entry(key).or_insert(Kept { spring: Spring { at, vel }, seen: frame, live: true });
+        k.spring = Spring { at, vel };
         k.seen = frame;
     }
 

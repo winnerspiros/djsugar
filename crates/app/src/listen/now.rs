@@ -82,12 +82,16 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         let (top, foot) = (super::page_colour(r, r.y, pal), super::page_colour(r, r.y + r.h, pal));
         p.seam(r.x + r.w - reach, r.y, reach, r.h, top, foot);
     }
-    if sheet {
+    // The song's page over the pages, or given the screen on its side, is pulled down by its ground to give
+    // them back.
+    if sheet || s.listen_full {
         touch(
             s,
             Rect::new(r.x, r.y.max(s.listen.bounds.y), r.w, s.listen.bounds.h - (r.y - s.listen.bounds.y)),
             Target::ListenSheet,
         );
+    }
+    if sheet {
         s.listen.carried = (false, false);
     }
     let compact = r.h < 560.0;

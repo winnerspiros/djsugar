@@ -4275,7 +4275,7 @@ impl State {
                 crate::log::note("full screen of the music video left by Back");
                 return true;
             }
-            if std::mem::take(&mut self.listen.queue) || std::mem::take(&mut self.listen.open) {
+            if std::mem::take(&mut self.listen.queue) || std::mem::take(self.song_page()) {
                 return true;
             }
             if self.listen.online.page().is_none() {
@@ -7730,7 +7730,7 @@ impl State {
             self.listen_refresh(n);
         }
         if self.drags.is_empty() {
-            match self.listen.release() {
+            match self.listen.release(&mut self.listen_full, &mut self.listen_film) {
                 -1 => self.listen_next(),
                 1 => self.listen_prev(true),
                 _ => {}
@@ -8296,7 +8296,8 @@ impl State {
                 self.decks[d].gain = v;
                 self.send_gain(d);
             }
-            Target::ListenSheet => self.listen.pull = (self.listen.pull + delta.1).max(0.0),
+            Target::ListenSheet => self.listen.pull_by(false, delta.1),
+            Target::ListenFilmWake if self.listen.film_whole => self.listen.pull_by(true, delta.1),
             Target::ListenQueued(_) | Target::ListenSong(_) | Target::ListenStation(_)
                 if self.listen.queue && self.listen.held.is_none() && self.listen_row_swipe(t, (x, y)) => {}
             Target::ListenQueued(_) | Target::ListenLined(_) => {
@@ -10503,6 +10504,12 @@ impl State {
         }
     }
 
+    /// Whether the song playing has the screen: its page open over the pages upright, or widened over them on
+    /// its side. Back and a pull down give it back alike.
+    fn song_page(&mut self) -> &mut bool {
+        if self.listen.side() { &mut self.listen_full } else { &mut self.listen.open }
+    }
+
     /// Goes back from the artist's or album's page shown, to where the one under it was left.
     fn listen_back(&mut self) {
         let at = self.listen.online.back().unwrap_or_default();
@@ -10660,6 +10667,7 @@ impl State {
         // The cover's slide, the page's pull and a row's swipe all go back as if never begun.
         self.listen.across = None;
         self.listen.pull = 0.0;
+        self.listen.film_pull = 0.0;
         self.listen.queue_pull = 0.0;
         self.listen.row_swipe = None;
         self.listen.held = None;
