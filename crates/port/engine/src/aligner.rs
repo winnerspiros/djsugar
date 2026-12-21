@@ -190,11 +190,6 @@ impl Walk {
     }
 }
 
-/// The CTC aligner's pieces: the whole song's frames are scored once, so a piece only lays words along them, which
-/// takes memory by frames times letters; pieces of a minute keep that to megabytes.
-const CTC_SPAN: f64 = 60.0;
-const CTC_CROWDED: f64 = 15.0;
-
 /// How the names of DJ Sugar's own aligner's parts begin, in the NPU lists.
 pub const CTC_PARTS: &str = "ctc.";
 
@@ -251,16 +246,22 @@ fn by_ctc(
         sung.sound.len() / RATE as usize,
         at.elapsed().as_millis()
     ));
-    let frame = djsugar_asr::ctc::STRIDE;
-    // A piece starts on the frame `from` falls in: its times are moved by what lies between.
-    let place = |from: usize, to: usize, words: &[String]| {
-        let early = (from % frame) as f64 / RATE;
-        let got = djsugar_asr::ctc::place(&e.slice(from / frame, to.div_ceil(frame)), &al.vocab, words)?;
-        Ok(Some(got.into_iter().map(|t| t.map(|(s, e)| (s - early, e - early))).collect()))
-    };
-    let walk = Walk { span: CTC_SPAN, crowded: CTC_CROWDED, most: usize::MAX };
-    let Some(out) = walk.through(sung.sound.len(), words, going, told, &place)? else { return Ok(None) };
+    if !going() {
+        return Ok(None);
+    }
+    let out = lay_ctc(&e, &al.vocab, words)?;
     Ok(Some(out.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect()))
+}
+
+/// `words`' times in seconds along the CTC aligner's frames `e` of the whole sung sound, laid in one path. In pieces
+/// (as Qwen is walked) each was given more words than it held, and a CTC path must lay every letter it is given: the
+/// words were squeezed into a piece instead of crowding its end, and drifted further with each.
+fn lay_ctc(
+    e: &djsugar_asr::ctc::Emissions,
+    vocab: &djsugar_asr::ctc::Vocab,
+    words: &[String],
+) -> Result<Times, String> {
+    djsugar_asr::ctc::place(e, vocab, words)
 }
 
 /// Memory the phone must have free beyond the model's file before it is loaded: its weights take about the file's
@@ -617,6 +618,39 @@ mod tests {
         levels[60..70].fill(200);
         assert_eq!(sung(1000, 100.0, Some(&levels), 10.0), [(60, 340), (560, 740)]);
         assert_eq!(sung(1000, 100.0, None, 10.0), [(0, 1000)]);
+    }
+
+    #[test]
+    fn the_ctc_aligner_keeps_each_word_where_it_is_sung_through_a_long_song() {
+        // 150 s of frames, a word "ab" sung every 1.5 s: each must start where it is heard, not squeezed into the
+        // first minute with the words given to it past those sung there.
+        let letters = ["<blank>", "a", "b"];
+        let vocab = djsugar_asr::ctc::Vocab::new(&letters);
+        let step = djsugar_asr::ctc::STRIDE as f64 / RATE;
+        let frames = (150.0 / step) as usize;
+        let mut rows = vec![-20.0f32; frames * 3];
+        let mut starts = Vec::new();
+        for t in 0..frames {
+            rows[t * 3] = 0.0;
+        }
+        for k in 0..100 {
+            let f = (k as f64 * 1.5 / step) as usize;
+            starts.push(f as f64 * step);
+            for (i, c) in [1usize, 2].into_iter().enumerate() {
+                rows[(f + i) * 3] = -20.0;
+                rows[(f + i) * 3 + c] = 0.0;
+            }
+        }
+        let e = djsugar_asr::ctc::Emissions { classes: 3, rows, step };
+        let words = vec!["ab".to_string(); 100];
+        let got = lay_ctc(&e, &vocab, &words).unwrap();
+        let off: Vec<(usize, f64)> = got
+            .iter()
+            .zip(&starts)
+            .enumerate()
+            .filter_map(|(k, (t, s))| t.map(|t| (k, t.0 - s)).filter(|(_, d)| d.abs() > 0.05))
+            .collect();
+        assert!(off.is_empty(), "words placed off where they are sung: {off:?}");
     }
 
     #[test]

@@ -170,6 +170,10 @@ pub fn level(song: &[f32]) -> (f32, f32) {
     (mean as f32, var.sqrt() as f32)
 }
 
+/// The most memory a path through a song may take, in bytes: [`trellis`] keeps two bits a frame and state (a
+/// state a letter and a blank between each two), so a 6-minute song of 4000 letters takes 36 MB.
+pub const PATH_MEMORY: usize = 256 << 20;
+
 /// Where one letter was: frames `start..end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -178,7 +182,8 @@ pub struct Span {
 }
 
 /// The most likely CTC path of `tokens` (none of them the blank) through `e`: each token's frames. Err when there
-/// are fewer frames than the path needs (a frame a token, and one more between two the same).
+/// are fewer frames than the path needs (a frame a token, and one more between two the same), or the path would
+/// take more than [`PATH_MEMORY`] to find.
 pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, String> {
     let n = tokens.len();
     if n == 0 {
@@ -194,13 +199,17 @@ pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, S
     }
     // States: blank, t0, blank, t1, ..., t(n-1), blank.
     let states = 2 * n + 1;
+    if frames * states / 4 > PATH_MEMORY {
+        return Err(format!("{frames} frames of {n} letters take too much memory"));
+    }
     let label = |s: usize| if s % 2 == 0 { blank } else { tokens[s / 2] };
     // A state may be reached by skipping the blank before it when its letter differs from the one two back.
     let skip: Vec<bool> = (0..states).map(|s| s % 2 == 1 && s >= 3 && label(s) != label(s - 2)).collect();
     let mut score = vec![f32::NEG_INFINITY; states];
     let mut next = score.clone();
-    // How each state was reached at each frame: 0 stayed, 1 from the state before, 2 skipped a blank.
-    let mut came = vec![0u8; frames * states];
+    // How each state was reached at each frame: 0 stayed, 1 from the state before, 2 skipped a blank; two bits
+    // each, four to a byte, so a whole song's path fits in tens of megabytes.
+    let mut came = vec![0u8; (frames * states).div_ceil(4)];
     score[0] = e.at(0, blank);
     score[1] = e.at(0, tokens[0]);
     for t in 1..frames {
@@ -208,7 +217,6 @@ pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, S
         let low = (2 * n + 1).saturating_sub(2 * (frames - t));
         let high = (2 * t + 1).min(states - 1);
         next.fill(f32::NEG_INFINITY);
-        let row = &mut came[t * states..][..states];
         for s in low..=high {
             let (mut best, mut how) = (score[s], 0u8);
             if s >= 1 && score[s - 1] > best {
@@ -219,7 +227,8 @@ pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, S
             }
             if best > f32::NEG_INFINITY {
                 next[s] = best + e.at(t, label(s));
-                row[s] = how;
+                let at = t * states + s;
+                came[at / 4] |= how << (at % 4 * 2);
             }
         }
         std::mem::swap(&mut score, &mut next);
@@ -236,7 +245,8 @@ pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, S
             sp.end = sp.end.max(t + 1);
         }
         if t > 0 {
-            s -= came[t * states + s] as usize;
+            let at = t * states + s;
+            s -= ((came[at / 4] >> (at % 4 * 2)) & 3) as usize;
         }
     }
     Ok(spans)

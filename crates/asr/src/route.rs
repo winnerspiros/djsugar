@@ -88,10 +88,10 @@ pub fn language(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Qwen3-ForcedAligner's languages the CTC aligner places better, as measured: on JamendoLyrics' vocals (English,
-/// Spanish, French, German) 94.8% of words start within 0.3 s with the CTC aligner against 73% with Qwen in the
-/// pieces it runs in. Its others stay with Qwen until measured.
-pub const CTC_BETTER: [&str; 4] = ["English", "Spanish", "French", "German"];
+/// Qwen3-ForcedAligner's languages the CTC aligner places better, as measured within 0.3 s: JamendoLyrics' words
+/// (English, Spanish, French, German) 94.8% against Qwen's 73%; 42 Japanese songs' lines 56% against 44% with Qwen
+/// cut at the right lines (5% in the NPU's 30 s pieces). Its others stay with Qwen until measured.
+pub const CTC_BETTER: [&str; 5] = ["English", "Spanish", "French", "German", "Japanese"];
 
 /// Where a song's words go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +195,11 @@ mod tests {
         assert_eq!(route("Señor, ¿dónde estás?", true), Route::Ctc);
         assert_eq!(route("Ça plane pour moi", true), Route::Ctc);
         assert_eq!(route("Più bella cosa", true), Route::Qwen("Italian"));
+        assert_eq!(route("上を向いて歩こう 涙がこぼれないように", true), Route::Ctc);
+        assert_eq!(route("キラキラ星", true), Route::Ctc);
+        // Without it Japanese still goes to Qwen, and Chinese stays with it.
+        assert_eq!(route("上を向いて歩こう", false), Route::Qwen("Japanese"));
+        assert_eq!(route("月亮代表我的心", true), Route::Qwen("Chinese"));
     }
 
     #[test]

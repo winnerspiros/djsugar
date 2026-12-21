@@ -1,6 +1,6 @@
 //! Words of any script in a to z and the apostrophe, as a CTC aligner trained on romanized speech reads them:
-//! Greek as [`crate::aligner::romanize`] says it; Cyrillic, Georgian, Armenian, Hebrew, Arabic and Hangul letter by
-//! letter; Latin without accents. Han, kana, Indian scripts and Thai are left out, so such words aren't placed.
+//! Greek as [`crate::aligner::romanize`] says it; Cyrillic, Georgian, Armenian, Hebrew, Arabic, Hangul and kana letter
+//! by letter, kanji by one reading each; Latin without accents. Indian scripts and Thai are left out.
 
 /// `word` in lower-case Latin letters, as said.
 pub fn spell(word: &str) -> String {
@@ -12,10 +12,183 @@ pub fn spell(word: &str) -> String {
         word
     };
     let mut out = String::with_capacity(word.len());
+    if word.chars().any(|c| kanji(c) || hiragana(c).is_some()) {
+        japanese(word, &mut out);
+        return out;
+    }
     for c in word.chars() {
         letter(c, &mut out);
     }
     out
+}
+
+/// Hiragana ぁ (U+3041) to ゖ (U+3096) by Hepburn. The small ya, yu, yo and vowels join the kana before them and the
+/// small tsu doubles the next consonant ([`kana`]).
+const KANA: [&str; 86] = [
+    "a", "a", "i", "i", "u", "u", "e", "e", "o", "o", "ka", "ga", "ki", "gi", "ku", "gu", "ke", "ge", "ko", "go", "sa",
+    "za", "shi", "ji", "su", "zu", "se", "ze", "so", "zo", "ta", "da", "chi", "ji", "", "tsu", "zu", "te", "de", "to",
+    "do", "na", "ni", "nu", "ne", "no", "ha", "ba", "pa", "hi", "bi", "pi", "fu", "bu", "pu", "he", "be", "pe", "ho",
+    "bo", "po", "ma", "mi", "mu", "me", "mo", "ya", "ya", "yu", "yu", "yo", "yo", "ra", "ri", "ru", "re", "ro", "wa",
+    "wa", "i", "e", "o", "n", "vu", "ka", "ke",
+];
+
+/// Kanji of the jōyō and jinmeiyō lists, a line each: the kanji, its first on reading and its first kun reading
+/// ("-" for none), from Unicode's Unihan database (kJapaneseOn, kJapaneseKun; Unicode License v3).
+const KANJI: &str = include_str!("kanji.txt");
+
+/// A kanji's (on, kun) readings, empty where it has none; None for one not listed.
+fn readings(c: char) -> Option<(&'static str, &'static str)> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<char, (&'static str, &'static str)>> =
+        std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let none = |r: &'static str| if r == "-" { "" } else { r };
+        KANJI
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.split(' ');
+                let k = parts.next()?.chars().next()?;
+                Some((k, (none(parts.next()?), none(parts.next()?))))
+            })
+            .collect()
+    });
+    table.get(&c).copied()
+}
+
+/// Whether `c` is a kanji (or 々, which repeats the one before).
+fn kanji(c: char) -> bool {
+    matches!(u32::from(c), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF) || c == '々'
+}
+
+/// `c` as hiragana, katakana given as the same sound's hiragana; None for anything else.
+fn hiragana(c: char) -> Option<char> {
+    match u32::from(c) {
+        0x3041..=0x3096 => Some(c),
+        0x30A1..=0x30F6 => char::from_u32(u32::from(c) - 0x60),
+        _ => None,
+    }
+}
+
+/// Kana `s` by Hepburn onto `out`: the long mark ー repeats the vowel before, other letters go as [`letter`] says.
+fn kana(s: &[char], out: &mut String) {
+    let mut double = false;
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        i += 1;
+        if c == 'ー' {
+            if let Some(v) = out.chars().rev().find(|v| "aeiou".contains(*v)) {
+                out.push(v);
+            }
+            continue;
+        }
+        let Some(h) = hiragana(c) else {
+            letter(c, out);
+            continue;
+        };
+        if h == 'っ' {
+            double = true;
+            continue;
+        }
+        let mut r = KANA[(u32::from(h) - 0x3041) as usize].to_string();
+        match s.get(i).copied().and_then(hiragana) {
+            // kya, sha, cho: a small ya, yu or yo after an i-kana.
+            Some(n @ ('ゃ' | 'ゅ' | 'ょ')) if r.len() >= 2 && r.ends_with('i') => {
+                r.pop();
+                if !matches!(r.as_str(), "sh" | "ch" | "j") {
+                    r.push('y');
+                }
+                r.push(KANA[(u32::from(n) - 0x3041) as usize].chars().last().unwrap_or('a'));
+                i += 1;
+            }
+            // fa, ti, she, wi: a small vowel after a kana it changes.
+            Some(n @ ('ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ'))
+                if matches!(r.as_str(), "fu" | "vu" | "te" | "de" | "u" | "tsu" | "shi" | "ji" | "chi") =>
+            {
+                if r == "u" {
+                    r = "w".into();
+                } else {
+                    r.pop();
+                }
+                r.push_str(KANA[(u32::from(n) - 0x3041) as usize]);
+                i += 1;
+            }
+            _ => {}
+        }
+        if double && r.chars().next().is_some_and(|f| !"aeioun".contains(f)) {
+            let first = if r.starts_with("ch") { 't' } else { r.chars().next().unwrap_or('t') };
+            r.insert(0, first);
+        }
+        double = false;
+        out.push_str(&r);
+    }
+}
+
+/// A kun reading `reading` before its okurigana, `after` spelled: without the end the okurigana repeats (taka-i), else
+/// without a verb's last mora (aru-kou).
+fn stem<'a>(reading: &'a str, after: &str) -> &'a str {
+    for n in (1..reading.len().min(after.len() + 1)).rev() {
+        if reading.is_char_boundary(reading.len() - n) && after.starts_with(&reading[reading.len() - n..]) {
+            return &reading[..reading.len() - n];
+        }
+    }
+    for m in ["tsu", "ku", "gu", "su", "nu", "bu", "mu", "ru", "u"] {
+        if reading.len() > m.len() && reading.ends_with(m) {
+            return &reading[..reading.len() - m.len()];
+        }
+    }
+    reading
+}
+
+/// A Japanese word onto `out`: kana by Hepburn; each kanji by one reading, its kun reading when it stands alone
+/// (before its okurigana: [`stem`]), else its on reading as in a compound. A word ending in the particle は or へ
+/// says it wa or e. Kanji not listed are left out.
+fn japanese(word: &str, out: &mut String) {
+    let chars: Vec<char> = word.chars().collect();
+    let from = out.len();
+    let mut i = 0;
+    let mut prev = None;
+    while i < chars.len() {
+        let mut j = i;
+        if kanji(chars[i]) {
+            while j < chars.len() && kanji(chars[j]) {
+                j += 1;
+            }
+            let mut oku_end = j;
+            while oku_end < chars.len() && matches!(u32::from(chars[oku_end]), 0x3041..=0x309F) {
+                oku_end += 1;
+            }
+            let mut after = String::new();
+            kana(&chars[j..oku_end], &mut after);
+            let alone = j - i == 1;
+            for &k in &chars[i..j] {
+                let k = if k == '々' { prev.unwrap_or(k) } else { k };
+                let (on, kun) = readings(k).unwrap_or(("", ""));
+                let r = if alone && !kun.is_empty() {
+                    if after.is_empty() { kun } else { stem(kun, &after) }
+                } else if on.is_empty() {
+                    kun
+                } else {
+                    on
+                };
+                out.push_str(r);
+                prev = Some(k);
+            }
+        } else {
+            while j < chars.len() && !kanji(chars[j]) {
+                j += 1;
+            }
+            kana(&chars[i..j], out);
+        }
+        i = j;
+    }
+    let letters: Vec<char> = chars.iter().copied().filter(|c| c.is_alphanumeric()).collect();
+    if letters.len() > 1 && out.len() >= from + 2 {
+        match letters.last() {
+            Some('は') if out.ends_with("ha") => out.replace_range(out.len() - 2.., "wa"),
+            Some('へ') if out.ends_with("he") => out.replace_range(out.len() - 2.., "e"),
+            _ => {}
+        }
+    }
 }
 
 /// Latin letters U+00C0 to U+017F without their marks; '.' for those spelled otherwise.
@@ -249,6 +422,34 @@ mod tests {
         assert_eq!(spell("Straße"), "strasse");
         assert_eq!(spell("Tiếng Việt"), "tiengviet");
         assert_eq!(spell("don’t"), "don't");
-        assert_eq!(spell("愛"), "");
+        assert_eq!(spell("สวัสดี"), "");
+    }
+
+    #[test]
+    fn spells_japanese_as_sung() {
+        assert_eq!(spell("上を向いて歩こう"), "ueomuitearukou");
+        assert_eq!(spell("涙がこぼれないように"), "namidagakoborenaiyouni");
+        assert_eq!(spell("キラキラ星"), "kirakirahoshi");
+        assert_eq!(spell("ちょっと待って"), "chottomatte");
+        assert_eq!(spell("高い"), "takai");
+        assert_eq!(spell("ラーメン"), "raamen");
+        assert_eq!(spell("君は"), "kimiwa");
+        assert_eq!(spell("一つ"), "hitotsu");
+        assert_eq!(spell("人々"), "jinjin");
+        assert_eq!(spell("ティッシュ"), "tisshu");
+    }
+
+    #[test]
+    fn spells_every_kana_and_listed_kanji() {
+        for c in
+            letters(&[0x3042..=0x3093, 0x30A2..=0x30F3]).into_iter().filter(|c| !"っッゃゅょャュョゎヮ".contains(*c))
+        {
+            let s = spell(&c.to_string());
+            assert!(plain(&s), "{c} (U+{:04X}) spelled {s:?}", u32::from(c));
+        }
+        for line in KANJI.lines() {
+            let k = line.chars().next().unwrap();
+            assert!(plain(&spell(&k.to_string())), "{line}");
+        }
     }
 }
