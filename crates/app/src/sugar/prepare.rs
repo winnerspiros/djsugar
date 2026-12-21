@@ -345,8 +345,9 @@ impl Prepare {
         }
         if self.worked_rev != self.rev {
             self.worked_rev = self.rev;
-            let path = |i: usize| s.entries[i].path().map(|x| x.to_string_lossy().into_owned());
-            let done = self.rows.iter().filter(|&&i| path(i).is_some_and(|x| self.pooled.contains_key(&x))).count();
+            // Borrowed: counted again at every song mapped, a copy of each row's path was a frame's 20000 allocations.
+            let path = |i: usize| s.entries[i].path().map(|x| x.to_string_lossy());
+            let done = self.rows.iter().filter(|&&i| path(i).is_some_and(|x| self.pooled.contains_key(&*x))).count();
             self.mapped = (done, self.rows.len());
             self.work(s);
         }
