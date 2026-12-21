@@ -765,6 +765,12 @@ pub fn find_named(
 ) -> (Lyrics, Option<(String, String)>) {
     let lrc = path.with_extension("lrc");
     let kept = std::fs::read_to_string(&lrc).ok();
+    // Credits once taken for a song (a video's crew list, even after being timed by ear) are dropped, so the song's
+    // own words are looked for again: a timed `.lrc` is otherwise kept for good.
+    let kept = kept.filter(|t| !sugar_net::said::credits(t)).or_else(|| {
+        let _ = std::fs::remove_file(&lrc);
+        None
+    });
     // Words this app wrote down by ear give way to a person's, once those are found with times.
     let ours = kept.as_deref().is_some_and(lrc::is_auto);
     if !online || (timed(kept.as_deref()) && !ours) {
@@ -1028,6 +1034,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn credits_kept_timed_are_dropped_and_asked_for_again() {
+        let dir = std::env::temp_dir().join(format!("djsugar-nana-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("j4JBXFaRDas.m4a");
+        let lrc = song.with_extension("lrc");
+        let crew = "[re:DJ Sugar asked the video v2]\n[00:05.00]კომპანია - Filmorium Pictures\n\
+                    [00:09.00]ლაინ-პროდიუსერი - ვაჟა ჩიხრაძე\n[00:13.00]გრიმი - ქრისტინა პეტროსიანი\n\
+                    [00:17.00]მსახიობები - მარიამ ერაძე; ნუკრი არჩვაძე";
+        std::fs::write(&lrc, crew).unwrap();
+        let shown = find(&song, "Mgzavrebi", "Nana", 190.0, false);
+        assert!(shown.lines.is_empty(), "credits are not shown as lyrics");
+        assert!(!lrc.exists(), "credits are not kept, so the song is asked for again");
+        let real = "[00:05.00]nana nana my love\n[00:09.00]where did you go\n[00:13.00]the night is long";
+        std::fs::write(&lrc, real).unwrap();
+        assert_eq!(find(&song, "Mgzavrebi", "Nana", 190.0, false).lines.len(), 3, "a song kept stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn plain_sites_are_asked_few_at_once_and_a_slow_one_is_waited_for_fairly() {

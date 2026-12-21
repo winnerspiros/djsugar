@@ -126,6 +126,42 @@ const ROLES: [&str; 24] = [
     "lyrics by",
 ];
 
+/// Whether a line names a job then who did it, in any script: "Line Producer - Vazha Chikhradze", "ლაინ-პროდიუსერი -
+/// ვაჟა ჩიხრაძე", "Actors - Mariam Eradze; Nukri Archvadze". A few words before the dash, and after it only names: words
+/// starting with a capital where the job starts with one, as no role list knows every language.
+fn labelled(line: &str) -> bool {
+    let line = line.trim().trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
+    let Some((job, who)) = line.split_once(" - ").or_else(|| line.split_once(" \u{2013} ")) else { return false };
+    let named =
+        who.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty());
+    // Georgian is written all in small letters, job and names alike: there capitals tell nothing.
+    let cased = job.chars().find(|c| c.is_alphabetic()).is_some_and(char::is_uppercase);
+    (1..=4).contains(&job.split_whitespace().count())
+        && who.split_whitespace().next().is_some()
+        && named.clone().count() > 0
+        && (!cased || named.into_iter().all(|w| w.chars().next().is_some_and(|c| !c.is_lowercase())))
+}
+
+/// Whether `text` (plain or LRC) is mostly credits rather than a song: most of its lines name a job, or a job and
+/// who did it. Words kept from before are held to this, so credits once taken for a song are dropped.
+pub fn credits(text: &str) -> bool {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| {
+            let mut l = l.trim();
+            while l.starts_with('[')
+                && let Some(end) = l.find(']')
+            {
+                l = l[end + 1..].trim_start();
+            }
+            l
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let credit = lines.iter().filter(|l| labelled(l) || !sung(l) && l.chars().count() <= LONGEST).count();
+    lines.len() >= 3 && credit * 2 > lines.len()
+}
+
 /// Whether a line could be sung: short, and nothing of a link, a tag or a credit about it.
 fn sung(line: &str) -> bool {
     let low = line.to_lowercase();
@@ -166,6 +202,10 @@ pub fn verses(text: &str) -> Option<String> {
     if lines.len() < VERSES || lines.iter().filter(|l| listed(l)).count() * 2 > lines.len() {
         return None;
     }
+    // A list of a crew in a script the roles above don't know: most lines a job, a dash and names.
+    if lines.iter().filter(|l| labelled(stamped(l).map_or(l, |(_, w)| w))).count() * 2 > lines.len() {
+        return None;
+    }
     let times: Vec<(u32, &str)> = lines.iter().filter_map(|l| stamped(l)).filter(|(_, w)| !w.is_empty()).collect();
     if times.len() >= TIMED && times.len() * 2 >= lines.len() {
         let lrc = times.iter().map(|(at, words)| format!("[{:02}:{:02}.00]{words}", at / 60, at % 60));
@@ -189,6 +229,7 @@ pub fn likeness(words: &str) -> i32 {
     }
     let named = |l: &&&str| {
         l.starts_with("- ")
+            || labelled(l)
             || l.rsplit_once(" - ").is_some_and(|(_, who)| {
                 let names: Vec<&str> = who.split_whitespace().collect();
                 (1..=3).contains(&names.len()) && names.iter().all(|w| w.starts_with(char::is_uppercase))
@@ -257,6 +298,30 @@ mod tests {
                     Editor - Someone\nColorist - Someone\nMake-up - Someone\nStylist - Someone\nVFX - Someone";
         assert_eq!(verses(told), None);
         assert!(sung("Producing my dreams tonight"), "sung words stay sung");
+    }
+
+    #[test]
+    fn a_crew_listed_in_georgian_is_not_verses() {
+        // Under "MGZAVREBI - Nana" (j4JBXFaRDas): the crew in English, then again in Georgian, which no role names.
+        let told = "Production Company - Filmorium Pictures\nDirector/DoP/Producer - Zio Kol (Zviad Tsikolia)\n\
+                    1 A.D. - Luka Kobidze\nLine Producer - Vazha Chikhradze\n1 Camera Assistant - Giorgi Phsitidze\n\
+                    Focus Puller - Giorgi Pataridze\nCostumer - Irina Frau Laitadze\nGaffer - Giorgi Chophliani\n\n\
+                    Actors - Mariam Eradze; Nukri Archvadze; Manana Nanitashvili\n\n\
+                    კომპანია - Filmorium Pictures\nრეჟისორი/ოპერატორი/პროდიუსერი - ზვიად ციკოლია\n\
+                    რეჟისორის ასისტენტი - ლუკა კობიძე\nლაინ-პროდიუსერი - ვაჟა ჩიხრაძე\n\
+                    პირველი კამერა ასისტენტი - გიორგი ფსიტიძე\nმეორე კამერა ასისტენტი - დავით ხონელიძე\n\
+                    ფოკუს-პულერი - გიორგი პატარიძე\nმხატვარი - მარია სიჩანინი\nკოსტუმერი - ირინა ფრაუ ლაითაძე\n\
+                    გრიმი - ქრისტინა პეტროსიანი\nგამნათებელი - გიორგი ჩოფლიანი\n\n\
+                    მსახიობები - მარიამ ერაძე; ნუკრი არჩვაძე; მანანა ნანიტაშვილი\n\n\n\
+                    Follow us:\nhttps://www.facebook.com/BandMgzavrebi\nhttp://mgzavrebi.com";
+        assert_eq!(verses(told), None);
+        assert!(credits(told));
+        let timed = "[00:05.00]კომპანია - Filmorium Pictures\n[00:09.00]ლაინ-პროდიუსერი - ვაჟა ჩიხრაძე\n\
+                     [00:13.00]გრიმი - ქრისტინა პეტროსიანი\n[00:17.00]მსახიობები - მარიამ ერაძე; ნუკრი არჩვაძე";
+        assert!(credits(timed), "credits once timed by ear are credits still");
+        let song = "[00:05.00]ნანა, ნანა\n[00:09.00]სად წახვედი - ნანა\n[00:13.00]ღამე გრძელია\n[00:17.00]ნანა, ნანა";
+        assert!(!credits(song));
+        assert!(!credits("Nana nana my love\nwhere did you go\nthe night is long\nand so am I"));
     }
 
     #[test]
