@@ -304,6 +304,64 @@ pub fn download_any(
     workers: u64,
     progress: crate::Progress<'_>,
 ) -> Result<u64> {
+    download_carrying(urls, headers, to, size, workers, progress, None)
+}
+
+/// Links to the same file from elsewhere, each with the user agent it is asked with, asked for when the one in
+/// use is refused part way.
+pub type Relink<'a> = &'a (dyn Fn() -> Vec<(String, String)> + Sync);
+
+/// `headers` with the user agent `ua` in place of theirs, where one is given.
+fn with_agent<'a>(headers: &[(&'a str, &'a str)], ua: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
+    let Some(ua) = ua.filter(|u| !u.is_empty()) else { return headers.to_vec() };
+    let mut out: Vec<(&str, &str)> =
+        headers.iter().copied().filter(|(k, _)| !k.eq_ignore_ascii_case("User-Agent")).collect();
+    out.push(("User-Agent", ua));
+    out
+}
+
+/// The first `n` bytes of a file, for comparing with another link's: None while they are not all in yet.
+fn front_of(part: &Path, n: usize) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(part).ok()?;
+    let mut buf = vec![0; n];
+    f.read_exact(&mut buf).ok()?;
+    buf.iter().any(|&b| b != 0).then_some(buf)
+}
+
+/// Whether `url` holds the very file of `total` bytes whose `front` is in: same length and same first bytes.
+fn same_file(url: &str, headers: &[(&str, &str)], total: u64, front: &[u8]) -> bool {
+    let end = front.len() as u64 - 1;
+    let mut req = if url.contains("googlevideo.com/") {
+        agent().get(ranged(url, 0, end))
+    } else {
+        agent().get(url).header("Range", &format!("bytes=0-{end}"))
+    };
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let Ok(mut resp) = req.config().timeout_global(Some(ANSWER + SENDING)).build().call() else { return false };
+    let length = resp
+        .headers()
+        .get("Content-Range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit_once('/').and_then(|(_, n)| n.parse::<u64>().ok()));
+    let mut got = Vec::new();
+    let read = resp.body_mut().with_config().limit(front.len() as u64).reader().read_to_end(&mut got);
+    // A link with the range in its query answers 200 with no Content-Range: its length is told by the client.
+    read.is_ok() && got == front && length.is_none_or(|n| n == total)
+}
+
+/// [`download_any`] that, when its links are refused part way, asks `relink` for another link to the same file
+/// and carries on at the bytes still missing, into the same part file, so a deck playing its front goes on.
+pub fn download_carrying(
+    urls: &[&str],
+    headers: &[(&str, &str)],
+    to: &Path,
+    size: Option<u64>,
+    workers: u64,
+    progress: crate::Progress<'_>,
+    relink: Option<Relink<'_>>,
+) -> Result<u64> {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
     if urls.is_empty() {
         return Err(Error::Parse("no link"));
@@ -361,6 +419,37 @@ pub fn download_any(
     // A host that holds each connection to a set speed is faster over more of them: a small file is cut
     // finer, to keep every thread busy.
     let pieces = total.div_ceil(piece);
+    // The link carried on with after a refusal part way, once one is had; asked for once a download.
+    let fresh: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    let relinked = std::sync::atomic::AtomicBool::new(false);
+    let carry_on = |failed: &str, status: u16| -> bool {
+        let mut got = fresh.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((u, _)) = got.as_ref() {
+            return u != failed;
+        }
+        let Some(relink) = relink.filter(|_| !relinked.swap(true, Relaxed)) else { return false };
+        let had = done.load(Relaxed);
+        let Some(front) = front_of(&part, 1024).filter(|_| had > 0) else {
+            crate::note(&format!("HTTP {status} before the front was in: the download is not carried on"));
+            return false;
+        };
+        crate::note(&format!("HTTP {status} with {had} of {total} bytes in: asking for another link to carry on"));
+        let asked = Instant::now();
+        for (n, (link, ua)) in relink().into_iter().enumerate() {
+            if same_file(&link, &with_agent(headers, Some(&ua)), total, &front) {
+                crate::note(&format!(
+                    "carrying on with link {} after {} ms: same length and the same first 1024 bytes",
+                    n + 1,
+                    asked.elapsed().as_millis()
+                ));
+                *got = Some((link, ua));
+                return true;
+            }
+            crate::note(&format!("link {} is not the same file (length or first bytes differ)", n + 1));
+        }
+        crate::note(&format!("no other link to the same file in {} ms", asked.elapsed().as_millis()));
+        false
+    };
     let fetch = |from: u64, end: u64, buf: &mut [u8]| -> Result<()> {
         let mut at = from;
         let mut tries = 0;
@@ -373,10 +462,19 @@ pub fn download_any(
                 return Err(Error::Unreachable);
             }
             let asked = server.load(Relaxed);
-            let url = urls[asked.min(urls.len() - 1)];
+            let carried = fresh.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let url = carried.as_ref().map_or(urls[asked.min(urls.len() - 1)], |(u, _)| u.as_str());
+            let headers = with_agent(headers, carried.as_ref().map(|(_, ua)| ua.as_str()));
             let reaching = if asked + 1 < urls.len() { REACHING } else { REACHING_LAST };
-            let mut req = agent().get(url).header("Range", &format!("bytes={at}-{end}"));
-            for (k, v) in headers {
+            // YouTube's file servers are asked by a range in the link, as its own players do: header ranges
+            // are refused part way to some clients.
+            let in_link = url.contains("googlevideo.com/");
+            let mut req = if in_link {
+                agent().get(ranged(url, at, end))
+            } else {
+                agent().get(url).header("Range", &format!("bytes={at}-{end}"))
+            };
+            for (k, v) in &headers {
                 req = req.header(*k, *v);
             }
             let before = at;
@@ -401,7 +499,7 @@ pub fn download_any(
                     return Err(Error::Status(status));
                 }
                 // A server ignoring the range sends the whole file from byte 0.
-                if status == 200 && *at > 0 {
+                if status == 200 && *at > 0 && !in_link {
                     return Err(Error::Parse("the server ignored the range"));
                 }
                 let mut body = resp.body_mut().with_config().limit(u64::MAX).reader();
@@ -429,6 +527,7 @@ pub fn download_any(
             };
             match run(&mut at) {
                 _ if at > end => return Ok(()),
+                Err(Error::Status(s @ (403 | 410))) if carry_on(url, s) => {}
                 Err(Error::Status(s)) if s < 500 => return Err(Error::Status(s)),
                 Err(Error::Stopped) => return Err(Error::Stopped),
                 // Said once, by the thread that moves all of them on.
@@ -625,6 +724,79 @@ mod tests {
             }
         });
         (format!("http://{addr}/a"), asked)
+    }
+
+    /// A server holding `data` that refuses (403) every range starting at `from` or later, as a link YouTube
+    /// takes back part way; and the ranges it was asked.
+    fn serve_refusing(data: Vec<u8>, from: usize) -> (String, Told) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = asked.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let (data, told) = (data.clone(), told.clone());
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(c.try_clone().unwrap());
+                    let mut range = (0, data.len() - 1);
+                    let mut line = String::new();
+                    while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                        if let Some(v) = line.to_lowercase().strip_prefix("range: bytes=") {
+                            let (a, b) = v.trim().split_once('-').unwrap();
+                            range = (a.parse().unwrap(), b.parse().unwrap_or(data.len() - 1).min(data.len() - 1));
+                        }
+                        line.clear();
+                    }
+                    let (a, b) = range;
+                    told.lock().unwrap().push(range);
+                    let mut c = c;
+                    if a >= from {
+                        let _ =
+                            c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                    let head = format!(
+                        "HTTP/1.1 206 Partial\r\nContent-Range: bytes {a}-{b}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len(),
+                        b + 1 - a
+                    );
+                    let _ = c.write_all(head.as_bytes());
+                    let _ = c.write_all(&data[a..=b]);
+                });
+            }
+        });
+        (format!("http://{addr}/a"), asked)
+    }
+
+    #[test]
+    fn a_file_refused_part_way_is_carried_on_from_another_link_of_the_same_file() {
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 11 % 251) as u8 + 1).collect();
+        let (dying, _) = serve_refusing(data.clone(), 1_000_000);
+        let (whole, asked) = serve_told(data.clone(), data.len());
+        let mut other = data.clone();
+        other[10] ^= 1;
+        let different = serve(other, data.len());
+        let dir = std::env::temp_dir().join(format!("dl-carry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("a.webm");
+        let size = Some(data.len() as u64);
+        // As before: the refusal ends the download.
+        let before = download(&dying, &[], &to, size, 1, &|_, _| true);
+        // A link to another file is not carried on with; one to the same file is, from the bytes missing.
+        let wrong = || vec![(different.clone(), "ua".to_owned())];
+        let refused = download_carrying(&[&dying], &[], &to, size, 1, &|_, _| true, Some(&wrong));
+        let right = || vec![(different.clone(), "ua".to_owned()), (whole.clone(), "ua".to_owned())];
+        let got = download_carrying(&[&dying], &[], &to, size, 1, &|_, _| true, Some(&right));
+        let file = std::fs::read(&to).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(before, Err(Error::Status(403))), "{before:?}");
+        assert!(matches!(refused, Err(Error::Status(403))), "{refused:?}");
+        assert_eq!(got.ok(), Some(data.len() as u64));
+        assert!(file == data);
+        // The second link gave the overlap checked and the rest, never the front again.
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.first(), Some(&(0, 1023)), "{asked:?}");
+        assert!(asked[1..].iter().all(|r| r.0 >= 1_000_000), "{asked:?}");
     }
 
     #[test]

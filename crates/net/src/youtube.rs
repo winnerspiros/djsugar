@@ -477,6 +477,11 @@ struct Link {
     ready: Option<Instant>,
 }
 
+/// The value of `key` in a link's query.
+fn param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    url.split_once('?')?.1.split('&').find_map(|p| p.strip_prefix(key)?.strip_prefix('='))
+}
+
 /// When a link runs out, by its `expire` parameter, a minute early; None where it does not say.
 fn expires(url: &str) -> Option<Instant> {
     let query = url.split_once('?')?.1;
@@ -1468,7 +1473,34 @@ impl YouTube {
                 crate::note(&format!("youtube {video}: first bytes at {} ms", began.elapsed().as_millis()));
                 let links: Vec<&str> = order.iter().map(|&i| links[i]).collect();
                 let asked = Instant::now();
-                match download_any(&links, headers, &to, f.size, CHUNKS, progress) {
+                // Refused part way, the same file is carried on from another link: this one with a fresh token,
+                // then another client's of the same format and length; the bytes in are compared first.
+                let relink = || -> Vec<(String, String)> {
+                    let mut out = Vec::new();
+                    if tokens.is_some()
+                        && let Ok(t) = self.mint(video)
+                        && let fresh = with_token(&f, Some(&t), ua)
+                        && fresh != url
+                    {
+                        out.push((fresh, ua.to_owned()));
+                    }
+                    let itag = param(&url, "itag").map(str::to_owned);
+                    let other = self.each_source(video, tokens.as_ref(), |formats, theirs| {
+                        let same = |g: &&Format| {
+                            !g.pieces
+                                && g.ready.is_none()
+                                && g.size == f.size
+                                && param(&g.url, "itag") == itag.as_deref()
+                        };
+                        match formats.iter().find(same) {
+                            Some(g) if theirs != ua => Ok((with_token(g, tokens.as_ref(), theirs), theirs.to_owned())),
+                            _ => Err(Error::Refused("not the same file here".into())),
+                        }
+                    });
+                    out.extend(other.ok());
+                    out
+                };
+                match crate::http::download_carrying(&links, headers, &to, f.size, CHUNKS, progress, Some(&relink)) {
                     Ok(n) => {
                         let took = asked.elapsed().as_millis().max(1);
                         crate::note(&format!("youtube: {n} bytes in {took} ms, {} kB/s", u128::from(n) / took));
@@ -3501,5 +3533,7 @@ mod mix_tests {
         came_from("came_from__", c, signed);
         assert_eq!(source_of("came_from__"), Some(who(c, signed)));
         assert_eq!(source_of("never_asked"), None);
+        assert_eq!(param("https://r.googlevideo.com/videoplayback?a=1&itag=251&n=2", "itag"), Some("251"));
+        assert_eq!(param("https://r.googlevideo.com/videoplayback?xitag=1", "itag"), None);
     }
 }
