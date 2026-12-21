@@ -212,6 +212,22 @@ fn gives_up_on_held(since: Duration, patient: bool) -> bool {
     !patient && since >= HELD_BUDGET
 }
 
+/// Told when a kept song's file is replaced by a better one: the file it was, where that was moved, and the new.
+static REPLACED: std::sync::OnceLock<fn(&Path, &Path, &Path)> = std::sync::OnceLock::new();
+
+/// Where the news of a kept song's file replaced goes: the app carries over what was worked out for it.
+pub fn on_replaced(sink: fn(&Path, &Path, &Path)) {
+    let _ = REPLACED.set(sink);
+}
+
+/// Drops `moved`, the earlier file of a song kept at `was`, now that `to` replaced it.
+fn replaced(was: &Path, moved: &Path, to: &Path) {
+    if let Some(sink) = REPLACED.get() {
+        sink(was, moved, to);
+    }
+    let _ = std::fs::remove_file(moved);
+}
+
 /// Held by the one song got ahead of its turn at a time.
 static AHEAD_ONE: Mutex<()> = Mutex::new(());
 
@@ -1357,8 +1373,8 @@ impl YouTube {
         let began = std::time::Instant::now();
         // A link kept ahead may be AAC: an upgrade takes opus alone, so it asks the players instead.
         if let Some(to) = self.by_kept_link(video, dir, progress, began, upgrade) {
-            if let Some(m) = &moved {
-                let _ = std::fs::remove_file(m);
+            if let (Some(f), Some(m)) = (&kept, &moved) {
+                replaced(f, m, &to);
             }
             let _ = std::fs::write(&mark, b"");
             return Ok(to);
@@ -1481,9 +1497,7 @@ impl YouTube {
             Err(last)
         });
         match (&out, &kept, &moved) {
-            (Ok(_), _, Some(m)) => {
-                let _ = std::fs::remove_file(m);
-            }
+            (Ok(to), Some(f), Some(m)) => replaced(f, m, to),
             (Err(e), Some(f), Some(m)) if std::fs::rename(m, f).is_ok() && !matches!(e, Error::Stopped) => {
                 crate::note(&format!("youtube {video}: {e}; kept the earlier file"));
                 if upgrade {

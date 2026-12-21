@@ -2230,6 +2230,20 @@ fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
     ["webm", "m4a", "aac", "mp3", "opus", "ogg", "flac"].iter().map(named).find(|f| f.is_file())
 }
 
+/// What was worked out for a song whose kept file `was` (moved to `moved`) gave way to `to`, its opus most often,
+/// is carried over so it is not worked out again; said in one line.
+pub fn carry_kept(was: &std::path::Path, moved: &std::path::Path, to: &std::path::Path) {
+    let said = djsugar_engine::cache::carry(was, moved, to);
+    let what = if said.is_empty() { "nothing worked out for it yet to carry".to_owned() } else { said.join(", ") };
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::log::note(&format!(
+        "{} now comes from {} in place of {}: {what}; its top is measured again from the new file",
+        crate::video::id_of(to).unwrap_or_default(),
+        name(to),
+        name(was)
+    ));
+}
+
 /// Songs got ahead of their turn this session, and when, for the line when one starts.
 static GOT_AHEAD: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
 
