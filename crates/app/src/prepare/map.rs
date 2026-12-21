@@ -251,29 +251,30 @@ fn work() {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 pace.between(false, || true);
+                let file = on_disk(path.clone());
                 // Song by song, after any work for a song heard: one heavy job at a time on a phone.
                 let _turn = djsugar_engine::background::turn(djsugar_engine::background::Work::Maps);
                 let t = std::time::Instant::now();
                 // A map begun stops only when hot (heat 3): stopped, it is lost until the next launch.
-                match songmap::map_file(&path, || djsugar_engine::background::heat() < 3) {
+                match songmap::map_file(&file, || djsugar_engine::background::heat() < 3) {
                     Ok(m) => {
                         let grid = djsugar_engine::cache::load(&path).is_some_and(|a| a.bpm > 0.0);
                         crate::log::note(&format!(
                             "song map of {} made in {} ms for a {:.0} s song, its beats {}, on the CPU",
-                            path.display(),
+                            file.display(),
                             t.elapsed().as_millis(),
                             m.duration,
                             if grid { "from the kept Beat This! grid" } else { "found by the map's own tempo finder" }
                         ));
-                        songmap::keep(&path, &m);
+                        songmap::keep(&file, &m);
                         made += 1;
                         ms += t.elapsed().as_millis();
                         Some(m)
                     }
                     Err(e) => {
-                        crate::log::note(&format!("song map of {} not made: {e}", path.display()));
+                        crate::log::note(&format!("song map of {} not made: {e}", file.display()));
                         if e == songmap::REFUSED {
-                            songmap::refuse(&path);
+                            songmap::refuse(&file);
                             refused += 1;
                         }
                         lock(&p.tried).insert(path.clone());
@@ -304,6 +305,15 @@ pub fn is_first(path: &Path) -> bool {
 #[cfg(test)]
 pub fn put(path: &Path, map: SongMap) {
     lock(&pass().maps).insert(path.to_path_buf(), Arc::new(map));
+}
+
+/// The file a song's map is made of: a streamed song is named for its opus file before it comes, and may have
+/// come as AAC instead, kept beside it under the same name.
+fn on_disk(path: std::path::PathBuf) -> std::path::PathBuf {
+    if path.is_file() {
+        return path;
+    }
+    ["webm", "m4a", "aac"].iter().map(|e| path.with_extension(e)).find(|p| p.is_file()).unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -372,5 +382,18 @@ mod tests {
         let listed = [&a, &b, &c, &c, &bad];
         let fresh = unseen(listed.iter().map(|x| x.as_path()), &known, &queue, &tried);
         assert_eq!(fresh, vec![c], "only the song no pass has seen, once");
+    }
+
+    #[test]
+    fn a_streamed_song_named_for_its_opus_is_mapped_from_the_aac_that_came() {
+        let dir = std::env::temp_dir().join(format!("djsugar-map-on-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let webm = dir.join("abcdefghijk.webm");
+        assert_eq!(super::on_disk(webm.clone()), webm, "nothing there: asked as it is");
+        std::fs::write(dir.join("abcdefghijk.m4a"), b"x").unwrap();
+        assert_eq!(super::on_disk(webm.clone()), dir.join("abcdefghijk.m4a"));
+        std::fs::write(&webm, b"x").unwrap();
+        assert_eq!(super::on_disk(webm.clone()), webm, "the opus once it is here");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
