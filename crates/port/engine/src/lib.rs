@@ -66,6 +66,7 @@ pub mod plugins;
 pub mod preview;
 pub mod process;
 pub mod recorder;
+pub mod restore;
 #[cfg(test)]
 mod rt_guard;
 pub mod sampler;
