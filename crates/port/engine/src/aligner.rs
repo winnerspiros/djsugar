@@ -63,8 +63,8 @@ fn sung(len: usize, rate: f64, levels: Option<&[u8]>, level_rate: f64) -> Vec<(u
 pub type Times = Vec<Option<(f64, f64)>>;
 
 /// The aligner `text`'s words go to here: DJ Sugar's own CTC aligner where its parts are on hand
-/// ([`ctc_ready`]) and it places the language best, Qwen3-ForcedAligner where its NPU parts are and it learned
-/// the language, else none (Whisper follows the words).
+/// ([`ctc_ready`]) and it can spell the words, Qwen3-ForcedAligner where its NPU parts are and it learned the
+/// language, else none (Whisper follows the words).
 pub fn route(text: &str) -> Route {
     usable(djsugar_asr::route::route(text, ctc_ready()), on_npu())
 }

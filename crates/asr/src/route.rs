@@ -1,5 +1,6 @@
-//! Which aligner places a song's words, from the script and letters its lyrics are written in: Qwen3-ForcedAligner
-//! for the eleven languages it learned ([`crate::aligner::LANGUAGES`]), a CTC model ([`crate::ctc`]) for the rest.
+//! Which aligner places a song's words, from the script and letters its lyrics are written in: a CTC model
+//! ([`crate::ctc`]) for every script it can spell, else Qwen3-ForcedAligner for the eleven languages it learned
+//! ([`crate::aligner::LANGUAGES`]).
 
 /// The writing systems told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,11 +89,6 @@ pub fn language(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Qwen3-ForcedAligner's languages the CTC aligner places better, as measured within 0.3 s: JamendoLyrics' words
-/// (English, Spanish, French, German) 94.8% against Qwen's 73%; 42 Japanese songs' lines 56% against 44% with Qwen
-/// cut at the right lines (5% in the NPU's 30 s pieces). Its others stay with Qwen until measured.
-pub const CTC_BETTER: [&str; 5] = ["English", "Spanish", "French", "German", "Japanese"];
-
 /// Where a song's words go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -104,18 +100,21 @@ pub enum Route {
     Neither,
 }
 
-/// Where `text`'s words go: to the CTC aligner when `ctc` (its model is at hand), nine letters in ten can be
-/// spelled, and the language is not one Qwen3-ForcedAligner places better; else to Qwen in a language it learned. Without it, as before there was one: text mostly in
-/// scripts Qwen reads (Greek given romanized) still goes to Qwen, other scripts to neither.
+/// Where `text`'s words go: to the CTC aligner when `ctc` (its model is at hand) and nine letters in ten can be
+/// spelled. Without it, as before there was one: Qwen's languages, and text mostly in scripts Qwen reads (Greek
+/// given romanized), still go to Qwen, other scripts to neither.
 pub fn route(text: &str, ctc: bool) -> Route {
+    let han = crate::roman::Han::of(text);
     let letters = text.chars().filter(|c| script(*c).is_some()).count();
-    let spelled = text.chars().filter(|c| script(*c).is_some() && !crate::roman::spell(&c.to_string()).is_empty());
-    let ctc = ctc && letters > 0 && spelled.count() * 10 >= letters * 9;
-    if let Some(l) = language(text) {
-        return if ctc && CTC_BETTER.contains(&l) { Route::Ctc } else { Route::Qwen(l) };
-    }
-    if ctc {
+    let spelled =
+        text.chars().filter(|c| script(*c).is_some() && !crate::roman::spell_as(&c.to_string(), han).is_empty());
+    // Every language Qwen learned too: lines within 0.3 s on songs' vocals, CTC against Qwen on the NPU, Russian
+    // 61/56%, Korean 56/44, Chinese 66/2, Cantonese 32/0, Italian 48/40, Portuguese 53/48, Japanese 56/5.
+    if ctc && letters > 0 && spelled.count() * 10 >= letters * 9 {
         return Route::Ctc;
+    }
+    if let Some(l) = language(text) {
+        return Route::Qwen(l);
     }
     if qwen_reads(text) { Route::Qwen("") } else { Route::Neither }
 }
@@ -172,9 +171,9 @@ mod tests {
     #[test]
     fn routes_to_ctc_only_when_its_model_is_at_hand() {
         assert_eq!(route("Hello there", false), Route::Qwen("English"));
-        assert_eq!(route("Группа крови", true), Route::Qwen("Russian"));
-        assert_eq!(route("사랑해요", true), Route::Qwen("Korean"));
-        assert_eq!(route("月亮代表我的心", true), Route::Qwen("Chinese"));
+        assert_eq!(route("Группа крови", false), Route::Qwen("Russian"));
+        assert_eq!(route("사랑해요", false), Route::Qwen("Korean"));
+        assert_eq!(route("月亮代表我的心", false), Route::Qwen("Chinese"));
         assert_eq!(route("საქართველო", true), Route::Ctc);
         assert_eq!(route("Σ' αγαπώ", true), Route::Ctc);
         assert_eq!(route("Dziś prawdziwych", true), Route::Ctc);
@@ -189,17 +188,27 @@ mod tests {
     }
 
     #[test]
-    fn the_languages_the_ctc_aligner_places_better_go_to_it() {
-        assert_eq!(route("Hello there", true), Route::Ctc);
-        assert_eq!(route("Über den Wolken", true), Route::Ctc);
-        assert_eq!(route("Señor, ¿dónde estás?", true), Route::Ctc);
-        assert_eq!(route("Ça plane pour moi", true), Route::Ctc);
-        assert_eq!(route("Più bella cosa", true), Route::Qwen("Italian"));
-        assert_eq!(route("上を向いて歩こう 涙がこぼれないように", true), Route::Ctc);
-        assert_eq!(route("キラキラ星", true), Route::Ctc);
-        // Without it Japanese still goes to Qwen, and Chinese stays with it.
+    fn every_language_goes_to_the_ctc_aligner_when_it_is_at_hand() {
+        for t in [
+            "Hello there",
+            "Über den Wolken",
+            "Señor, ¿dónde estás?",
+            "Ça plane pour moi",
+            "Più bella cosa",
+            "Não há mão",
+            "Группа крови на рукаве",
+            "사랑해요",
+            "月亮代表我的心",
+            "我爱你 你爱我",
+            "我唔想佢走",
+            "上を向いて歩こう 涙がこぼれないように",
+            "キラキラ星",
+        ] {
+            assert_eq!(route(t, true), Route::Ctc, "{t}");
+        }
+        // Without it the languages Qwen learned still go to Qwen.
         assert_eq!(route("上を向いて歩こう", false), Route::Qwen("Japanese"));
-        assert_eq!(route("月亮代表我的心", true), Route::Qwen("Chinese"));
+        assert_eq!(route("我唔想佢走", false), Route::Qwen("Cantonese"));
     }
 
     #[test]

@@ -75,36 +75,39 @@ fn soc() -> String {
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
 }
 
-/// The NPU list's lines in the order they are fetched, with how many come before Beat This! can run (the runtime and
-/// its part, a few megabytes, first: beat finding is the busiest CPU work), before stems can (all but the aligners),
-/// and before DJ Sugar's own aligner can (its parts, a few hundred megabytes, ahead of Qwen's gigabyte and more).
+/// The NPU list's lines in the order they are fetched, with how many come before Beat This! can run (its runtime and
+/// part first: beat finding is the busiest CPU work) and before stems can (all but DJ Sugar's own aligner's, last).
+/// Qwen's audio and text parts are left out: the CTC aligner places all of Qwen's languages at least as well.
 #[cfg(any(target_os = "android", test))]
-fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize, usize) {
-    let aligner = |l: &&str| l.starts_with("audio") || l.starts_with("text");
+fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize) {
     let ctc = |l: &&str| l.starts_with(djsugar_engine::aligner::CTC_PARTS);
-    let mut lines: Vec<&str> = listed.lines().filter(|l| !aligner(l) && !ctc(l)).collect();
+    let mut lines: Vec<&str> = listed.lines().filter(|l| !qwen(l) && !ctc(l)).collect();
     let beats = |l: &&str| l.starts_with("lib") || l.starts_with("beatthis");
     lines.sort_by_key(|l| !beats(l));
     let first = lines.iter().filter(|l| beats(l)).count();
     let small = lines.len();
     lines.extend(listed.lines().filter(ctc));
-    let own = lines.len();
-    lines.extend(listed.lines().filter(aligner));
-    (lines, first, small, own)
+    (lines, first, small)
+}
+
+/// Whether a listed line is one of Qwen3-ForcedAligner's NPU parts, which the app no longer fetches.
+#[cfg(any(target_os = "android", test))]
+fn qwen(line: &&str) -> bool {
+    line.starts_with("audio") || line.starts_with("text")
 }
 
 /// Which of the kept list's stages can run now from the parts already on the phone, before any network: Beat
-/// This!, stems, DJ Sugar's own aligner, Qwen's, each once every part it needs is whole (its size as listed).
+/// This!, stems, DJ Sugar's own aligner, each once every part it needs is whole (its size as listed).
 #[cfg(any(target_os = "android", test))]
-fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>) -> [bool; 4] {
-    let (lines, first, small, own) = fetch_order(listed);
+fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>) -> [bool; 3] {
+    let (lines, first, small) = fetch_order(listed);
     let whole = |l: &&str| match l.split(' ').collect::<Vec<_>>()[..] {
         [name, ..] if name.starts_with("scnet") || name.starts_with("stems.") => true,
         [name, listed, _] => size(name).is_some_and(|got| listed.parse() == Ok(got)),
         _ => true,
     };
     let upto = |n: usize| !lines.is_empty() && lines[..n].iter().all(whole);
-    [first > 0 && upto(first), upto(small), own > small && upto(own), upto(lines.len())]
+    [first > 0 && upto(first), upto(small), lines.len() > small && upto(lines.len())]
 }
 
 /// Has the aligner's NPU parts and their runtime for this phone on hand, quietly, and hands them to the engine.
@@ -122,7 +125,7 @@ pub fn npu() {
             // The parts kept from an earlier run go to work at once, before and without the network.
             let size = |name: &str| std::fs::metadata(dir.join(name)).ok().map(|m| m.len());
             if let Ok(kept) = std::fs::read_to_string(&list) {
-                let [beats, stems, own, all] = on_hand(&kept, size);
+                let [beats, stems, own] = on_hand(&kept, size);
                 if beats {
                     djsugar_engine::beatthis::set_npu(dir.clone());
                 }
@@ -132,12 +135,8 @@ pub fn npu() {
                 if own {
                     djsugar_engine::aligner::set_ctc(dir.clone());
                 }
-                if all {
-                    djsugar_engine::aligner::set_npu(dir.clone());
-                }
                 crate::log::note(&format!(
-                    "the NPU: parts on hand before the network: beats {beats}, stems {stems}, own aligner {own}, \
-                     aligner {all}"
+                    "the NPU: parts on hand before the network: beats {beats}, stems {stems}, own aligner {own}"
                 ));
             }
             let fresh = list.with_extension("part");
@@ -147,20 +146,23 @@ pub fn npu() {
                 return Err(format!("network: {e}; the parts on hand stay in use"));
             }
             std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
-            // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's gigabyte, and run as
+            // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's hundreds, and run as
             // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
-            let (lines, first, small, own) = fetch_order(&listed);
-            let lines_in_all = lines.len();
+            let (lines, first, small) = fetch_order(&listed);
+            let own = lines.len() > small;
+            // Qwen's parts, a gigabyte and more, are gone from a phone that got them before.
+            for line in listed.lines().filter(qwen) {
+                if let Some(name) = line.split(' ').next() {
+                    let _ = std::fs::remove_file(dir.join(name));
+                }
+            }
             for (k, line) in lines.into_iter().enumerate() {
                 if k == first {
                     djsugar_engine::beatthis::set_npu(dir.clone());
                 }
                 if k == small {
                     djsugar_engine::separation::set_npu(dir.clone());
-                }
-                if k == own && own > small {
-                    djsugar_engine::aligner::set_ctc(dir.clone());
                 }
                 let [name, size, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
                 // Parts of models the app no longer runs stay listed in the release; they are not fetched.
@@ -189,16 +191,13 @@ pub fn npu() {
                 crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
             }
             djsugar_engine::beatthis::set_npu(dir.clone());
-            if own == lines_in_all && own > small {
+            if own {
                 djsugar_engine::aligner::set_ctc(dir.clone());
             }
             Ok(dir)
         })();
         match got {
-            Ok(dir) => {
-                crate::log::note("the NPU parts are on hand");
-                djsugar_engine::aligner::set_npu(dir);
-            }
+            Ok(_) => crate::log::note("the NPU parts are on hand"),
             Err(why) => crate::log::note(&format!("the NPU: {why}")),
         }
     });
@@ -236,15 +235,11 @@ mod tests {
     /// and the engine told of the folder once they are in.
     #[test]
     fn beat_part_comes_first() {
-        let listed =
-            "audio.onnx 9 a\nhtdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nbeatthis.bin 2 d\nbeatthis.onnx 1 e\ntext.onnx 9 f\n";
-        let (lines, first, small, own) = super::fetch_order(listed);
+        let listed = "htdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nbeatthis.bin 2 d\nbeatthis.onnx 1 e\nctc.bin 7 g\n";
+        let (lines, first, small) = super::fetch_order(listed);
         let names: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["libQnnHtp.so", "beatthis.bin", "beatthis.onnx", "htdemucs.onnx", "audio.onnx", "text.onnx"]
-        );
-        assert_eq!((first, small, own), (3, 4, 4));
+        assert_eq!(names, ["libQnnHtp.so", "beatthis.bin", "beatthis.onnx", "htdemucs.onnx", "ctc.bin"]);
+        assert_eq!((first, small), (3, 4));
         assert!(names[..first].contains(&djsugar_engine::beatthis::PART));
     }
 
@@ -252,39 +247,39 @@ mod tests {
     /// download) or missing holds back only the stages that need it.
     #[test]
     fn kept_parts_work_without_the_network() {
-        let listed = "libQnnHtp.so 3 c\nbeatthis.bin 2 d\nhtdemucs.onnx 5 b\naudio.onnx 9 a\ntext.onnx 9 f\n";
+        let listed = "libQnnHtp.so 3 c\nbeatthis.bin 2 d\nhtdemucs.onnx 5 b\nctc.json 2 h\nctc.rten 6 i\n";
         let all = |n: &str| listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
-        assert_eq!(super::on_hand(listed, all), [true, true, false, true]);
-        let no_text = |n: &str| if n == "text.onnx" { Some(4) } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_text), [true, true, false, false]);
+        assert_eq!(super::on_hand(listed, all), [true, true, true]);
+        let no_ctc = |n: &str| if n == "ctc.rten" { Some(4) } else { all(n) };
+        assert_eq!(super::on_hand(listed, no_ctc), [true, true, false]);
         let no_stems = |n: &str| if n == "htdemucs.onnx" { None } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_stems), [true, false, false, false]);
+        assert_eq!(super::on_hand(listed, no_stems), [true, false, false]);
         let cut = |n: &str| if n == "beatthis.bin" { Some(1) } else { all(n) };
-        assert_eq!(super::on_hand(listed, cut), [false, false, false, false]);
-        assert_eq!(super::on_hand("", all), [false, false, false, false]);
-    }
-
-    /// DJ Sugar's own aligner's parts come after stems and before Qwen's gigabyte, and it runs once they are in,
-    /// whether Qwen's are or not.
-    #[test]
-    fn the_own_aligner_comes_before_qwens() {
-        let listed = "audio.onnx 9 a\nctc.bin 7 g\nhtdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nctc.json 2 h\nctc.rten 6 i\n\
-                      text.onnx 9 f\n";
-        let (lines, first, small, own) = super::fetch_order(listed);
-        let names: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["libQnnHtp.so", "htdemucs.onnx", "ctc.bin", "ctc.json", "ctc.rten", "audio.onnx", "text.onnx"]
-        );
-        assert_eq!((first, small, own), (1, 2, 5));
-        let all = |n: &str| listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
-        let no_qwen = |n: &str| if n == "text.onnx" { None } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_qwen), [true, true, true, false]);
-        let no_ctc = |n: &str| if n == "ctc.rten" { None } else { all(n) };
-        assert_eq!(super::on_hand(listed, no_ctc), [true, true, false, false]);
+        assert_eq!(super::on_hand(listed, cut), [false, false, false]);
+        assert_eq!(super::on_hand("", all), [false, false, false]);
         // A list for phones without an NPU: the GPU's parts and the aligner's CPU part.
         let gpu = "htdemucs.tflite 5 b\nctc.json 2 h\nctc.rten 6 i\n";
         let size = |n: &str| gpu.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
-        assert_eq!(super::on_hand(gpu, size), [false, true, true, true]);
+        assert_eq!(super::on_hand(gpu, size), [false, true, true]);
+    }
+
+    /// Qwen3-ForcedAligner's NPU parts, a gigabyte and more, are never fetched, and nothing waits for them: the CTC
+    /// aligner runs once its own parts are in.
+    #[test]
+    fn qwens_parts_are_not_fetched() {
+        let listed = "audio.onnx 9 a\nctc.bin 7 g\nhtdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nctc.json 2 h\naudio.bin 8 j\n\
+                      text.onnx 9 f\ntext.bin 9 k\n";
+        let (lines, first, small) = super::fetch_order(listed);
+        let names: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(names, ["libQnnHtp.so", "htdemucs.onnx", "ctc.bin", "ctc.json"]);
+        assert_eq!((first, small), (1, 2));
+        let no_qwen = |n: &str| {
+            if super::qwen(&n) {
+                None
+            } else {
+                listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok()
+            }
+        };
+        assert_eq!(super::on_hand(listed, no_qwen), [true, true, true]);
     }
 }
