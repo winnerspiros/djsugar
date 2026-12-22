@@ -52,10 +52,13 @@ impl Drop for Held {
     }
 }
 
+/// What a trim may let go of, and how: true if it was held.
+type Kept = (&'static str, fn() -> bool);
+
 /// Lets go of what is made again on demand when the system runs short of memory: models no work uses now and the
 /// last song read for its words. A user holding one keeps it until done; playing songs and their stems stay.
 pub fn trim(level: i32) {
-    let kept: [(&str, fn() -> bool); 4] = [
+    let kept: [Kept; 4] = [
         ("Spleeter", crate::separation::let_go),
         ("the CTC aligner", crate::aligner::let_go),
         ("Whisper", crate::whisper::let_go),
