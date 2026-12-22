@@ -522,7 +522,7 @@ impl Pace {
     }
 
     /// Marks the work as one the owner waits on (stems with the DJ view up): no rest between pieces below
-    /// [`SEVERE`] heat, where a rest only makes the owner wait longer.
+    /// `SEVERE` heat, where a rest only makes the owner wait longer.
     pub fn set_urgent(&mut self, urgent: bool) {
         self.urgent = urgent;
     }

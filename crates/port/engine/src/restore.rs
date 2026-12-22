@@ -286,7 +286,7 @@ const OVER_SHELF_DB: f64 = 45.0;
 /// What the long-term spectrum says of where a song's band ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Band {
-    /// The highest 100 Hz band within [`TOP_DB`] of the song's middle.
+    /// The highest 100 Hz band within `TOP_DB` of the song's middle.
     pub top_hz: f32,
     /// The steepest codec low-pass shelf, if there is one.
     pub shelf_hz: Option<f32>,
