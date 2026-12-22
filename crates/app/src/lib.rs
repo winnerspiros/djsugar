@@ -131,6 +131,8 @@ pub struct Ui {
     frames_kept: [u32; 5],
     /// What the GPU holds by kind, in megabytes, as of the last frame drawn.
     gpu_held: [(&'static str, u64); 5],
+    /// Megabytes the GPU's allocator uses and has reserved, read for the log's note.
+    gpu_pool: Option<(u64, u64)>,
     what_changed: Option<sugar_ui::Change>,
     /// The view the last frame showed, to tell once what the first frame of a new one cost.
     view_shown: Option<crate::state::View>,
@@ -230,6 +232,7 @@ impl Ui {
             gpu_work: Default::default(),
             frames_kept: [0; 5],
             gpu_held: [("", 0); 5],
+            gpu_pool: None,
             what_changed: None,
             view_shown: None,
             last_frame: std::time::Instant::now(),
@@ -311,6 +314,9 @@ impl Ui {
     pub fn render(&mut self, renderer: &mut sugar_ui::Renderer<'_>) {
         if self.pixels.0 == 0 || self.pixels.1 == 0 {
             return;
+        }
+        if log::on() && self.frames.0.elapsed().as_secs() >= 10 {
+            self.gpu_pool = renderer.gpu_pool();
         }
         self.count_frame();
         let began = std::time::Instant::now();
@@ -546,9 +552,12 @@ impl Ui {
                         let models = djsugar_engine::held::models();
                         let malloc = djsugar_engine::held::allocator().map_or_else(String::new, |m| format!("; {m}"));
                         let gpu: Vec<String> = self.gpu_held.iter().map(|(k, mb)| format!("{k} {mb}")).collect();
+                        let pool = self.gpu_pool.map_or_else(String::new, |(used, kept)| {
+                            format!("; the GPU's allocator uses {used} of the {kept} MB it holds")
+                        });
                         format!(
                             "; holding {held}; in songs {songs} MB, stems {stems} MB, restorer {restorer} MB; models: \
-                             {models}{malloc}; GPU MB: {}",
+                             {models}{malloc}; GPU MB: {}{pool}",
                             gpu.join(", ")
                         )
                     }

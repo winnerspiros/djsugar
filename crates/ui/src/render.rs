@@ -460,6 +460,13 @@ impl<'w> Renderer<'w> {
         [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
 
+    /// Megabytes the GPU's memory allocator has handed out and has reserved from the driver, when it can tell:
+    /// what the named counts miss, such as blocks kept after their textures went. Walks every allocation.
+    pub fn gpu_pool(&self) -> Option<(u64, u64)> {
+        let r = self.device.generate_allocator_report()?;
+        Some((r.total_allocated_bytes >> 20, r.total_reserved_bytes >> 20))
+    }
+
     pub fn size(&self) -> (u32, u32) {
         match &self.target {
             Target::Surface { config, .. } => (config.width, config.height),
