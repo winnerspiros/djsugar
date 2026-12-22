@@ -81,11 +81,7 @@ struct Refusal {
 }
 
 impl Refusal {
-    fn new(cache: &Path, token: &str, dir: &Path) -> Refusal {
-        Refusal::of(cache, token, dir, "refused")
-    }
-
-    /// The same mark under another `kind` of file: what holds for that app, system and LiteRT alone.
+    /// The mark of `kind` (`refused`, `proven`) for `token`: it holds for that app, system and LiteRT alone.
     fn of(cache: &Path, token: &str, dir: &Path, kind: &str) -> Refusal {
         let system = std::fs::read_to_string("/proc/version").unwrap_or_default();
         let lib = std::fs::metadata(dir.join(LIBS[1])).map_or(0, |m| m.len());
@@ -542,16 +538,16 @@ mod tests {
     fn a_refusal_is_remembered_for_that_export_until_litert_changes() {
         let dir = std::env::temp_dir().join(format!("djsugar-refusal-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let r = Refusal::new(&dir, "beatthis-9", &dir);
+        let r = Refusal::of(&dir, "beatthis-9", &dir, "refused");
         assert_eq!(r.get(), None);
         r.set("beatthis.tflite: the GPU would not take it");
         assert_eq!(
-            Refusal::new(&dir, "beatthis-9", &dir).get().as_deref(),
+            Refusal::of(&dir, "beatthis-9", &dir, "refused").get().as_deref(),
             Some("beatthis.tflite: the GPU would not take it")
         );
-        assert_eq!(Refusal::new(&dir, "beatthis-10", &dir).get(), None, "another export is tried");
+        assert_eq!(Refusal::of(&dir, "beatthis-10", &dir, "refused").get(), None, "another export is tried");
         std::fs::write(dir.join(LIBS[1]), b"newer").unwrap();
-        assert_eq!(Refusal::new(&dir, "beatthis-9", &dir).get(), None, "another LiteRT is tried");
+        assert_eq!(Refusal::of(&dir, "beatthis-9", &dir, "refused").get(), None, "another LiteRT is tried");
         let proof = Refusal::of(&dir, "beatthis-9", &dir, "proven");
         assert_eq!(proof.get(), None, "a refusal proves nothing");
         proof.set("its answers are the CPU's");
@@ -572,7 +568,7 @@ mod tests {
         assert!(Gpu::open(&dir, "m.tflite").is_err());
         assert!(cache.is_dir(), "the programs' folder is made before LiteRT is asked");
         assert!(!cache.join(format!("{name}.refused")).exists());
-        Refusal::new(&cache, &name, &dir).set("m.tflite: the GPU would not take it");
+        Refusal::of(&cache, &name, &dir, "refused").set("m.tflite: the GPU would not take it");
         let e = Gpu::open(&dir, "m.tflite").unwrap_err();
         assert_eq!(e, "m.tflite: the GPU would not take it (remembered from an earlier start)");
         std::fs::remove_dir_all(dir).unwrap();
