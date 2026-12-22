@@ -959,13 +959,14 @@ impl Instances {
             self.buffer = instance_buffer(device, data.len().next_power_of_two());
             self.sent.clear();
         }
-        let (from, to) = changed(&self.sent, data);
-        if from < to {
-            queue.write_buffer(&self.buffer, from as u64, &data[from..to]);
+        let mut written = 0;
+        for run in changed(&self.sent, data) {
+            written += run.len() as u64;
+            queue.write_buffer(&self.buffer, run.start as u64, &data[run]);
         }
         self.sent.clear();
         self.sent.extend_from_slice(data);
-        (data.len() as u64, (to - from) as u64)
+        (data.len() as u64, written)
     }
 
     pub(crate) fn slice<S: std::ops::RangeBounds<wgpu::BufferAddress>>(&self, bounds: S) -> wgpu::BufferSlice<'_> {
@@ -973,37 +974,36 @@ impl Instances {
     }
 }
 
-/// The bytes of `now` that differ from `was`, widened to whole words as a copy into a buffer wants them.
-fn changed(was: &[u8], now: &[u8]) -> (usize, usize) {
+/// The runs of `now` that differ from `was`, widened to whole words as a copy into a buffer wants them. Runs
+/// closer than a few blocks are sent as one: a write costs more than the bytes between them.
+fn changed(was: &[u8], now: &[u8]) -> Vec<std::ops::Range<usize>> {
     const STEP: usize = 64;
+    const GAP: usize = 4 * STEP;
     let common = was.len().min(now.len());
-    let (a, b) = (&was[..common], &now[..common]);
-    let mut first = common;
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    fn join(runs: &mut Vec<std::ops::Range<usize>>, r: std::ops::Range<usize>) {
+        match runs.last_mut() {
+            Some(last) if r.start - last.end < GAP => last.end = r.end,
+            _ => runs.push(r),
+        }
+    }
     let mut at = 0;
     while at < common {
         let end = (at + STEP).min(common);
-        if a[at..end] != b[at..end] {
-            first = (at..end).find(|&i| a[i] != b[i]).unwrap_or(at);
-            break;
+        if was[at..end] != now[at..end] {
+            let first = (at..end).find(|&i| was[i] != now[i]).unwrap_or(at);
+            let last = (at..end).rev().find(|&i| was[i] != now[i]).map_or(end, |i| i + 1);
+            join(&mut runs, first..last);
         }
         at = end;
     }
-    if first == common && now.len() <= common {
-        return (0, 0);
+    if now.len() > common {
+        join(&mut runs, common..now.len());
     }
-    let mut last = now.len();
-    if now.len() <= common {
-        let mut end = common;
-        while end > first {
-            let start = end.saturating_sub(STEP).max(first);
-            if a[start..end] != b[start..end] {
-                last = (start..end).rev().find(|&i| a[i] != b[i]).map_or(end, |i| i + 1);
-                break;
-            }
-            end = start;
-        }
+    for r in &mut runs {
+        *r = r.start / 4 * 4..(r.end.div_ceil(4) * 4).min(now.len());
     }
-    (first / 4 * 4, (last.div_ceil(4) * 4).min(now.len()))
+    runs
 }
 
 fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
@@ -1154,16 +1154,21 @@ mod tests {
     #[test]
     fn only_the_words_that_changed_are_sent_again() {
         let was: Vec<u8> = (0..200u8).collect();
-        assert_eq!(changed(&was, &was), (0, 0), "nothing changed, nothing sent");
+        assert_eq!(changed(&was, &was), [], "nothing changed, nothing sent");
         let mut now = was.clone();
         now[130] ^= 1;
-        assert_eq!(changed(&was, &now), (128, 132));
+        assert_eq!(changed(&was, &now), [128..132]);
         now[5] ^= 1;
-        assert_eq!(changed(&was, &now), (4, 132));
-        assert_eq!(changed(&was, &was[..100]), (0, 0), "fewer shapes: those left are there already");
+        assert_eq!(changed(&was, &now), [4..132], "near changes go as one");
+        assert_eq!(changed(&was, &was[..100]), [], "fewer shapes: those left are there already");
         let longer: Vec<u8> = (0..208u8).collect();
-        assert_eq!(changed(&was, &longer), (200, 208), "more shapes: the new ones alone");
-        assert_eq!(changed(&[], &longer), (0, 208));
+        assert_eq!(changed(&was, &longer), [200..208], "more shapes: the new ones alone");
+        assert_eq!(changed(&[], &longer), [0..208]);
+        let far: Vec<u8> = (0..4000).map(|n| n as u8).collect();
+        let mut moved = far.clone();
+        moved[10] ^= 1;
+        moved[3000] ^= 1;
+        assert_eq!(changed(&far, &moved), [8..12, 3000..3004], "a change at each end sends two words, not the page");
     }
 
     /// Two hundred sizes, each drawn with a pane of glass: what the GPU holds after them is what it held after the
