@@ -424,6 +424,8 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_track_let_go_for_its_opus_is_read_from_the_opus() {
         let dir = std::env::temp_dir().join(format!("djs-replaced-{}", std::process::id()));
@@ -514,9 +516,6 @@ mod tests {
         let elsewhere = timed(&words, &|k| 3.0 + k as f64 * 3.7 + f64::from((k * 5 % 7) as u32) * 0.5);
         assert_eq!(agreed(&elsewhere, &heard_by_ctc(&words, at, &elsewhere)), None);
     }
-
-    #[test]
-    use super::*;
 
     fn line(text: &str) -> Line {
         Line { text: text.into(), ..Line::default() }
