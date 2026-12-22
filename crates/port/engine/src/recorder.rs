@@ -469,10 +469,10 @@ pub struct FlacFile(Box<dyn Sink>);
 impl FlacFile {
     /// `bits` is 16 or 24.
     pub fn create(path: &Path, rate: u32, bits: u16) -> io::Result<Self> {
-        Ok(FlacFile(Box::new(FlacSink::create(path, rate, bits)?)))
+        Ok(FlacFile(Box::new(FlacSink::create(path, rate, bits, None)?)))
     }
 
-    /// Interleaved stereo, -1..1, rounded to the file's bits.
+    /// Interleaved stereo, -1..1, rounded to the file's bits undithered: the caller dithers as it chooses.
     pub fn write(&mut self, samples: &[f32]) -> io::Result<()> {
         self.0.write(samples)
     }
@@ -486,14 +486,14 @@ fn open_sink(path: &Path, s: &RecordSettings, rate: f64) -> io::Result<Box<dyn S
     let bits = if s.bits <= 16 { 16 } else { 24 };
     Ok(match s.format {
         RecordFormat::Wav => Box::new(WavSink::create(path, rate as u32, bits)?),
-        RecordFormat::Flac => Box::new(FlacSink::create(path, rate as u32, bits)?),
+        RecordFormat::Flac => Box::new(FlacSink::create(path, rate as u32, bits, Some(Dither::new()))?),
     })
 }
 
 /// `s` rounded to `bits`, dithered at 16 (24 bits keep more than the mix's own noise anyway).
-fn to_int(s: f32, bits: u16, dither: &mut Dither) -> i32 {
+fn to_int(s: f32, bits: u16, dither: Option<&mut Dither>) -> i32 {
     let full = ((1i32 << (bits - 1)) - 1) as f32;
-    let d = if bits <= 16 { dither.offset() } else { 0.0 };
+    let d = dither.filter(|_| bits <= 16).map_or(0.0, Dither::offset);
     (s.clamp(-1.0, 1.0) * full + d).round().clamp(-full - 1.0, full) as i32
 }
 
@@ -528,7 +528,7 @@ impl Sink for WavSink {
     fn write(&mut self, samples: &[f32]) -> io::Result<()> {
         let bytes = self.bits as usize / 8;
         for &s in samples {
-            self.out.write_all(&to_int(s, self.bits, &mut self.dither).to_le_bytes()[..bytes])?;
+            self.out.write_all(&to_int(s, self.bits, Some(&mut self.dither)).to_le_bytes()[..bytes])?;
         }
         self.data_bytes += (samples.len() * bytes) as u64;
         Ok(())
@@ -559,7 +559,8 @@ const FLAC_BLOCK: usize = 4096;
 struct FlacSink {
     out: BufWriter<File>,
     bits: u16,
-    dither: Dither,
+    /// None where the caller has dithered already.
+    dither: Option<Dither>,
     rate: u32,
     config: flacenc::error::Verified<flacenc::config::Encoder>,
     info: flacenc::component::StreamInfo,
@@ -570,7 +571,7 @@ struct FlacSink {
 }
 
 impl FlacSink {
-    fn create(path: &Path, rate: u32, bits: u16) -> io::Result<Self> {
+    fn create(path: &Path, rate: u32, bits: u16, dither: Option<Dither>) -> io::Result<Self> {
         use flacenc::error::Verify;
         let bad = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
         let mut config = flacenc::config::Encoder::default();
@@ -583,7 +584,7 @@ impl FlacSink {
         let mut sink = Self {
             out: BufWriter::new(File::create(path)?),
             bits,
-            dither: Dither::new(),
+            dither,
             rate,
             config,
             info,
@@ -640,7 +641,7 @@ impl FlacSink {
 impl Sink for FlacSink {
     fn write(&mut self, samples: &[f32]) -> io::Result<()> {
         for &s in samples {
-            self.pending.push(to_int(s, self.bits, &mut self.dither));
+            self.pending.push(to_int(s, self.bits, self.dither.as_mut()));
             if self.pending.len() == FLAC_BLOCK * 2 {
                 let block = std::mem::take(&mut self.pending);
                 self.encode(&block)?;
