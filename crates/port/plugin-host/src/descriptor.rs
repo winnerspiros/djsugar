@@ -76,8 +76,8 @@ mod tests {
 
     #[test]
     fn sub_categories_become_features() {
-        assert!(features("Fx|Delay").contains(&"audio-effect".to_string()));
-        assert!(features("Instrument|Synth").contains(&"instrument".to_string()));
+        assert!(features("Fx|Delay").iter().any(|i| i == "audio-effect"));
+        assert!(features("Instrument|Synth").iter().any(|i| i == "instrument"));
     }
 
     #[test]

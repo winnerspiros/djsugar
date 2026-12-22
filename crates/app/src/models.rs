@@ -143,6 +143,7 @@ fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>, hash: impl Fn(&str)
 }
 
 /// Better sound's own restoring model's CPU part, as the list names it.
+#[cfg(any(target_os = "android", test))]
 const RESTORER: &str = "restorer.rten";
 
 #[cfg(any(target_os = "android", test))]
