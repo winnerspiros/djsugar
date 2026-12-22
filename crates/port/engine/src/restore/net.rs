@@ -218,6 +218,7 @@ pub fn open(dir: &Path) -> Result<Net, String> {
         None => true,
     });
     let opened = djsugar_infer::open(&spec_of(), dir, &backends, None, &|_| Ok(()))?;
+    djsugar_infer::qnn::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
     for (kind, why) in &opened.refused {
         crate::note(&format!("better sound: the restoring model did not open on {kind}: {why}"));
     }

@@ -40,38 +40,29 @@ impl Part {
             (ort::ep::qnn::PerformanceMode::Burst, "burst")
         };
         let began = std::time::Instant::now();
-        // Leanest first: every part shares one spill-fill buffer and its contexts' resources (they never run on the
-        // NPU at the same moment), and tensors live in memory the NPU reads directly. Older phones' NPU drivers lack
-        // that memory's calls, so shared buffers alone come next, and the plain setup last: no part leaves the NPU.
-        let open = |shared: bool, direct: bool| -> Result<Session, String> {
+        // Tensors in memory the NPU reads directly first, then copied ones, as older drivers lack that memory's calls.
+        // No EP context sharing: it is for contexts compiled together, and each part here was compiled on its own.
+        let open = |direct: bool| -> Result<Session, String> {
             use ort::ep::ArbitrarilyConfigurableExecutionProvider;
             let mut qnn = ort::ep::qnn::QNN::default()
                 .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
                 .with_performance_mode(mode);
-            if shared {
-                qnn = qnn.with_arbitrary_config("enable_htp_spill_fill_buffer", "1");
-            }
             if direct {
                 qnn = qnn.with_arbitrary_config("enable_htp_shared_memory_allocator", "1");
             }
-            let mut b = Session::builder(env).map_err(|e| e.to_string())?;
-            if shared {
-                b = b.with_config_entry("ep.share_ep_contexts", "1").map_err(|e| e.to_string())?;
-            }
-            b.with_execution_providers([qnn.build().error_on_failure()])
+            Session::builder(env)
+                .map_err(|e| e.to_string())?
+                .with_execution_providers([qnn.build().error_on_failure()])
                 .map_err(|e| e.to_string())?
                 .commit_from_file(dir.join(name))
                 .map_err(|e| e.to_string())
         };
-        let (session, how) = match open(true, true) {
-            Ok(s) => (s, "shared buffers, tensors in the NPU's memory".to_owned()),
-            Err(direct) => match open(true, false) {
-                Ok(s) => (s, format!("shared buffers, tensors copied: {direct}")),
-                Err(shared) => (
-                    open(false, false).map_err(|e| format!("{e} (shared buffers first: {shared})"))?,
-                    format!("plain buffers, as shared ones were refused: {shared}"),
-                ),
-            },
+        let (session, how) = match open(true) {
+            Ok(s) => (s, "tensors in the NPU's memory".to_owned()),
+            Err(direct) => (
+                open(false).map_err(|e| format!("{e} (direct memory first: {direct})"))?,
+                format!("tensors copied: {direct}"),
+            ),
         };
         let mb = std::fs::metadata(dir.join(name).with_extension("bin")).map_or(0, |m| m.len() >> 20);
         let line = format!(
