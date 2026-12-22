@@ -142,6 +142,33 @@ fn on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>, hash: impl Fn(&str)
     [first > 0 && upto(first), upto(small), lines.len() > small && upto(lines.len())]
 }
 
+/// Better sound's own restoring model's CPU part, as the list names it.
+const RESTORER: &str = "restorer.rten";
+
+#[cfg(any(target_os = "android", test))]
+fn restorer_listed(listed: &str) -> bool {
+    listed.lines().any(|l| l.starts_with(RESTORER))
+}
+
+/// Whether the list has the restoring model and it is whole on the phone.
+#[cfg(any(target_os = "android", test))]
+fn restorer_on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>, hash: impl Fn(&str) -> Option<String>) -> bool {
+    listed.lines().find(|l| l.starts_with(RESTORER)).is_some_and(|l| current(l, size, hash))
+}
+
+/// Hands Better sound the restoring model in `dir`, once.
+#[cfg(target_os = "android")]
+fn set_restorer(dir: &std::path::Path) {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| match djsugar_engine::restore::net::open(dir) {
+        Ok(net) => {
+            crate::log::note(&format!("better sound: the restoring model opened on {}", net.chip()));
+            djsugar_engine::restore::set_restorer(Some(std::sync::Arc::new(net)));
+        }
+        Err(why) => crate::log::note(&format!("better sound: the restoring model did not open: {why}")),
+    });
+}
+
 /// Has the aligner's NPU parts and their runtime for this phone on hand, quietly, and hands them to the engine.
 /// Each file comes once, checked against the list's hash; a phone without a supported NPU gets the GPU's parts.
 #[cfg(target_os = "android")]
@@ -180,6 +207,9 @@ pub fn npu() {
                 }
                 if own {
                     djsugar_engine::aligner::set_ctc(dir.clone());
+                }
+                if restorer_on_hand(&kept, size, hash) {
+                    set_restorer(&dir);
                 }
                 crate::log::note(&format!(
                     "the NPU: parts on hand before the network: beats {beats}, stems {stems}, own aligner {own}"
@@ -236,6 +266,9 @@ pub fn npu() {
             djsugar_engine::beatthis::set_npu(dir.clone());
             if own {
                 djsugar_engine::aligner::set_ctc(dir.clone());
+            }
+            if restorer_listed(&listed) {
+                set_restorer(&dir);
             }
             Ok(dir)
         })();
@@ -297,6 +330,16 @@ mod tests {
 
     /// Qwen3-ForcedAligner's model for the CPU, fetched by earlier versions, goes with the other retired models;
     /// the models the app runs stay.
+    #[test]
+    fn the_restorer_is_found_in_the_list_and_on_hand_only_when_whole() {
+        let listed = "libQnnHtp.so 4 aa\nrestorer.rten 28032973 bb\n";
+        assert!(super::restorer_listed(listed));
+        assert!(!super::restorer_listed("libQnnHtp.so 4 aa\n"));
+        let size = |n: &str| (n == "restorer.rten").then_some(28032973);
+        assert!(super::restorer_on_hand(listed, size, sums(listed)));
+        assert!(!super::restorer_on_hand(listed, |_| Some(1), sums(listed)));
+    }
+
     #[test]
     fn qwens_aligner_for_the_cpu_is_retired() {
         assert!(super::retired("qwen3-forced-aligner-0.6b.bin"));
