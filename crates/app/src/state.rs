@@ -2360,14 +2360,6 @@ impl State {
         }
     }
 
-    /// Opens the sound's device while the screen's thread only waits for its window, so the first frames after it
-    /// do not wait on the device instead. Hidden all along, it rests again after `REST`.
-    #[cfg(target_os = "android")]
-    pub fn wake_early(&mut self) {
-        crate::log::note("the sound wakes while the window is awaited");
-        self.rest(false);
-    }
-
     /// Hidden and with nothing playing or asked of it for [`REST`], the app lets the sound's device go: held open,
     /// it keeps the phone awake for silence. A window, a recording or anything asked of the sound wakes it.
     fn rest_tick(&mut self) {
