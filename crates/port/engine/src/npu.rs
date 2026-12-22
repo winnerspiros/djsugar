@@ -59,6 +59,22 @@ fn start_reaping() {
     });
 }
 
+/// The NPU loads' lines since last asked; none off a phone.
+pub(crate) fn take_loads() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    return djsugar_infer::qnn::take_loads();
+    #[cfg(not(target_os = "android"))]
+    Vec::new()
+}
+
+/// Why the NPU was given up for this run, if it was; never off a phone.
+pub(crate) fn given_up() -> Option<String> {
+    #[cfg(target_os = "android")]
+    return djsugar_infer::qnn::given_up();
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
 /// Whether a load's error says the NPU is full, not that it restarted (recovered from in `djsugar_infer::qnn`).
 #[cfg(target_os = "android")]
 pub(crate) fn full(e: &str) -> bool {
