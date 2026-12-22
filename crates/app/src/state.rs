@@ -11125,8 +11125,14 @@ impl Pace {
     pub fn gap(self) -> (std::time::Duration, &'static str) {
         let ms = std::time::Duration::from_millis;
         if !self.lib {
-            let gap = if self.touch || self.playing { ms(0) } else { ms(100) };
-            return (gap, if self.touch { "touch" } else { "nothing moving" });
+            // A playing deck's waveform scrolls at the screen's full rate for smoothness; a phone the system calls
+            // warm gets sixty frames a second (battery saver caps the screen itself there).
+            return match (self.touch, self.playing) {
+                (true, _) => (ms(0), "touch"),
+                (_, true) if self.heat >= djsugar_engine::background::HOT => (ms(16), "the waveform, warm"),
+                (_, true) => (ms(0), "the waveform"),
+                _ => (ms(100), "nothing moving"),
+            };
         }
         // Soft movement wants sixty frames a second on a cool phone; a hot one is slowed by its own heat, and every
         // frame drawn heats it more, so it gets forty, then thirty.
@@ -11360,6 +11366,11 @@ pub(crate) mod tests {
         // Only the bar creeping: twenty a second; nothing at all: ten.
         assert_eq!(Pace { lib: true, playing: true, ..Pace::default() }.gap(), (ms(50), "the song's bar"));
         assert_eq!(Pace { lib: true, ..Pace::default() }.gap(), (ms(100), "nothing moving"));
+        // The DJ view's waveform scrolls at every refresh, sixty a second once the phone is warm.
+        let deck = Pace { playing: true, ..Pace::default() };
+        assert_eq!(deck.gap(), (ms(0), "the waveform"));
+        assert_eq!(Pace { heat: 2, ..deck }.gap(), (ms(16), "the waveform, warm"));
+        assert_eq!(Pace { heat: 4, touch: true, ..deck }.gap(), (ms(0), "touch"));
         // Bubbles adrift with nothing playing move as smoothly as with a song, and slow with the phone's heat.
         assert_eq!(Pace { lib: true, ambient: true, ..Pace::default() }.gap().0, ms(16));
         assert_eq!(Pace { lib: true, ambient: true, heat: 3, ..Pace::default() }.gap().0, ms(33));
