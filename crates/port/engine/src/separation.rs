@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use djsugar_separation::{htdemucs, spleeter};
 
-use crate::stems::{default_info, to_i16, Quality, StemFrame, Stems, CHUNK, MAX_STEMS};
+use crate::stems::{default_info, to_i16, Quality, StemFrame, Stems, CHUNK};
 use crate::track::Audio;
 
 /// The Spleeter weights (`scripts/models/convert_spleeter.py`).
@@ -793,6 +793,7 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stems::MAX_STEMS;
 
     /// Needs the Spleeter weights: `DJSUGAR_MODELS=<folder with
     /// spleeter-4stems.safetensors> cargo test -p djsugar-engine -- --ignored spleeter_on`.
