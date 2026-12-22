@@ -100,6 +100,8 @@ static FONT: &[u8] = include_bytes!("../../../res/fonts/Inter.ttf");
 
 #[derive(Debug)]
 pub struct Ui {
+    /// Whether a frame was handed to the screen and [`Ui::start`] ran.
+    started: bool,
     painter: Painter,
     state: State,
     size: (f32, f32),
@@ -198,19 +200,9 @@ impl Ui {
             log::note("a test loop's run: the first song found is played and timed");
             state.trial = Some(trial::Trial::new(std::time::Instant::now()));
         }
-        models::ready();
-        #[cfg(any(target_os = "android", windows, target_os = "linux"))]
-        if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
-            #[cfg(target_os = "android")]
-            models::npu();
-            #[cfg(any(windows, target_os = "linux"))]
-            models::desktop();
-        }
-        state.scan();
-        // The YouTube player script takes seconds to load; have it ready before the first download.
-        std::thread::spawn(|| sugar_net::cipher::load().ok());
         stage("state ready");
         Self {
+            started: false,
             painter: Painter::new(Fonts::new(FONT).with_spare(spare_font)),
             state,
             size: (1.0, 1.0),
@@ -308,6 +300,23 @@ impl Ui {
         self.state.tick();
     }
 
+    /// What the first frame needs none of: model files, the library walk and the YouTube player script, started
+    /// once it is shown so their threads do not compete with it for the cores.
+    fn start(&mut self) {
+        let state = &mut self.state;
+        models::ready();
+        #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+        if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
+            #[cfg(target_os = "android")]
+            models::npu();
+            #[cfg(any(windows, target_os = "linux"))]
+            models::desktop();
+        }
+        state.scan();
+        // The YouTube player script takes seconds to load; have it ready before the first download.
+        std::thread::spawn(|| sugar_net::cipher::load().ok());
+    }
+
     pub fn render(&mut self, renderer: &mut sugar_ui::Renderer<'_>) {
         if self.pixels.0 == 0 || self.pixels.1 == 0 {
             return;
@@ -336,6 +345,10 @@ impl Ui {
         });
         let ground = self.painter.ground();
         let spent = renderer.render(&mut self.painter, ground);
+        if !self.started {
+            self.started = true;
+            self.start();
+        }
         self.state.fresh = false;
         if let Some(w) = renderer.what_changed() {
             self.what_changed = Some(w);
