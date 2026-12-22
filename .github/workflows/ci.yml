@@ -424,6 +424,8 @@ jobs:
             echo "Attempt $attempt: no Mac for$missing, running again."
             gh run rerun "$run" --failed -R "$REPO"
           done
+          # The iPhone build rides on the Mac job: no Mac means neither was made.
+          case " $missing " in *" macos "*) missing="$missing ios" ;; esac
           echo "missing=${missing# }" >> "$GITHUB_OUTPUT"
           if [ -n "$missing" ]; then
             echo "::warning::GitHub gave no Mac after four attempts; not built from ${SHA::7}:$missing"

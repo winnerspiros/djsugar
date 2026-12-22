@@ -2,7 +2,8 @@ name: Apple
 
 # The Mac and iPhone builds, apart from CI: GitHub often hands out no Mac at all, and a job it never starts
 # ends cancelled, which turns its whole run red whatever continue-on-error says. CI's `apple` job waits for
-# this run, runs again what never got a Mac, and fails only on what the code did here.
+# this run, runs again what never got a Mac, and fails only on what the code did here. One job asks for one
+# Mac: the iPhone and Intel checks ride on the Mac build rather than waiting for a second machine.
 on:
   push:
     branches: [rust]
@@ -29,11 +30,12 @@ env:
 jobs:
   macos:
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@beta
         with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-darwin
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
@@ -45,25 +47,14 @@ jobs:
         with:
           name: djsugar-macos
           path: dist
-
-  ios:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-darwin
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
       # The simulator and Intel Macs, checked from the same Mac: no installer is made for either.
       - run: cargo clippy --target aarch64-apple-ios-sim -p djsugar --locked -- -D clippy::all
       - run: cargo clippy --target x86_64-apple-darwin -p djsugar --locked -- -D clippy::all
       - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
       - name: App archive
-        run: bash platform/package.sh ios dist
+        run: bash platform/package.sh ios ios-dist
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-ios
-          path: dist
+          path: ios-dist
