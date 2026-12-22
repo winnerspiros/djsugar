@@ -1160,22 +1160,25 @@ mod tests {
 
     #[test]
     fn only_the_words_that_changed_are_sent_again() {
+        let spans = |was: &[u8], now: &[u8]| -> Vec<(usize, usize)> {
+            changed(was, now).into_iter().map(|r| (r.start, r.end)).collect()
+        };
         let was: Vec<u8> = (0..200u8).collect();
-        assert_eq!(changed(&was, &was), [], "nothing changed, nothing sent");
+        assert_eq!(spans(&was, &was), [], "nothing changed, nothing sent");
         let mut now = was.clone();
         now[130] ^= 1;
-        assert_eq!(changed(&was, &now), [128..132]);
+        assert_eq!(spans(&was, &now), [(128, 132)]);
         now[5] ^= 1;
-        assert_eq!(changed(&was, &now), [4..132], "near changes go as one");
-        assert_eq!(changed(&was, &was[..100]), [], "fewer shapes: those left are there already");
+        assert_eq!(spans(&was, &now), [(4, 132)], "near changes go as one");
+        assert_eq!(spans(&was, &was[..100]), [], "fewer shapes: those left are there already");
         let longer: Vec<u8> = (0..208u8).collect();
-        assert_eq!(changed(&was, &longer), [200..208], "more shapes: the new ones alone");
-        assert_eq!(changed(&[], &longer), [0..208]);
+        assert_eq!(spans(&was, &longer), [(200, 208)], "more shapes: the new ones alone");
+        assert_eq!(spans(&[], &longer), [(0, 208)]);
         let far: Vec<u8> = (0..4000).map(|n| n as u8).collect();
         let mut moved = far.clone();
         moved[10] ^= 1;
         moved[3000] ^= 1;
-        assert_eq!(changed(&far, &moved), [8..12, 3000..3004], "a change at each end sends two words, not the page");
+        assert_eq!(spans(&far, &moved), [(8, 12), (3000, 3004)], "a change at each end sends two words, not the page");
     }
 
     /// Two hundred sizes, each drawn with a pane of glass: what the GPU holds after them is what it held after the
