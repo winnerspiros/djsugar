@@ -532,11 +532,13 @@ impl Ui {
                 self.slowest.as_millis(),
                 self.busiest.as_millis(),
                 log::power(),
-                std::fs::read_to_string("/proc/self/status")
-                    .ok()
-                    .as_deref()
-                    .and_then(held_memory)
-                    .map_or_else(String::new, |held| format!("; holding {held}"))
+                std::fs::read_to_string("/proc/self/status").ok().as_deref().and_then(held_memory).map_or_else(
+                    String::new,
+                    |held| {
+                        let [songs, stems, restorer] = djsugar_engine::held::megabytes();
+                        format!("; holding {held}; in songs {songs} MB, stems {stems} MB, restorer {restorer} MB")
+                    }
+                )
             ));
             self.frames = (now, 0);
             self.slowest = std::time::Duration::ZERO;

@@ -43,20 +43,17 @@ pub const VOCAL_RATE: f64 = crate::SAMPLE_RATE as f64 / HOP as f64;
 /// How much of a stereo track at 44.1 kHz is vocals, frame by frame ([`VOCAL_RATE`] a second): the vocal network's share of
 /// the mix's energy from 150 Hz to 8 kHz, 0 to 1. Only the vocal U-Net runs and no audio is rebuilt, so this costs about a
 /// quarter of a separation. `keep_going` is asked between windows; false stops early with what is done so far (the rest 0).
-pub fn vocal_levels(net: &impl OneStem, channels: [&[f32]; 2], mut keep_going: impl FnMut() -> bool) -> Vec<f32> {
-    let len = channels[0].len();
+/// The track is `len` frames, got a stretch at a time by `read(start, end)`.
+pub fn vocal_levels(
+    net: &impl OneStem,
+    len: usize,
+    read: impl Fn(usize, usize) -> [Vec<f32>; 2],
+    mut keep_going: impl FnMut() -> bool,
+) -> Vec<f32> {
     if len == 0 {
         return Vec::new();
     }
     let stft = Stft::new();
-    let padded: Vec<Vec<f32>> = channels
-        .iter()
-        .map(|c| {
-            let mut p = vec![0.0; FRAME];
-            p.extend_from_slice(c);
-            p
-        })
-        .collect();
     let frames = Stft::frames(len + FRAME);
     // The bins from 150 Hz to 8 kHz, where voices are.
     let hz = |f: f64| (f * FRAME as f64 / crate::SAMPLE_RATE as f64) as usize;
@@ -70,9 +67,9 @@ pub fn vocal_levels(net: &impl OneStem, channels: [&[f32]; 2], mut keep_going: i
         let f0 = w * T;
         let count = (frames - f0).min(T);
         let mut mags = vec![0.0f32; 2 * T * F];
-        for (c, p) in padded.iter().enumerate() {
+        for (c, p) in window(&read, len, f0, count).iter().enumerate() {
             for f in 0..count {
-                stft.frame(p, f0 + f, &mut row);
+                stft.frame(p, f, &mut row);
                 let dst = &mut mags[(c * T + f) * F..][..F];
                 for (d, z) in dst.iter_mut().zip(&row[..F]) {
                     *d = z.norm();
@@ -98,6 +95,22 @@ pub fn vocal_levels(net: &impl OneStem, channels: [&[f32]; 2], mut keep_going: i
     // track's sample k·HOP − FRAME/2: drop the frames before the track.
     out.drain(..(FRAME / 2 / HOP).min(out.len()));
     out
+}
+
+/// The stretch of the track the `count` STFT frames from frame `f0` cover, as Spleeter pads it: a frame of zeros
+/// before the track and zeros after it. Frame `f0 + f` is the stretch's frame `f`. Each window reads only its own
+/// stretch, so no copy of the whole track is made.
+fn window(read: impl Fn(usize, usize) -> [Vec<f32>; 2], len: usize, f0: usize, count: usize) -> [Vec<f32>; 2] {
+    let (first, end) = (f0 * HOP, (f0 + count - 1) * HOP + FRAME);
+    // The track's samples under it, which sit a frame later in the padded track.
+    let (s, e) = ((first.saturating_sub(FRAME)).min(len), (end - FRAME).min(len));
+    let got = read(s, e.max(s));
+    let at = s + FRAME - first;
+    got.map(|c| {
+        let mut out = vec![0.0; end - first];
+        out[at..at + c.len()].copy_from_slice(&c);
+        out
+    })
 }
 
 /// A tensor from the weights file as f32, with its shape.
@@ -128,7 +141,8 @@ pub fn separate(net: &impl Net, channels: [&[f32]; 2], from: usize, done: impl F
     let mut out: Stems = Vec::new();
     run(
         net,
-        channels,
+        len,
+        |s, e| channels.map(|c| c[s..e].to_vec()),
         from,
         len.max(1),
         0,
@@ -147,24 +161,28 @@ pub fn separate(net: &impl Net, channels: [&[f32]; 2], from: usize, done: impl F
 /// Separates like [`separate`], handing over each stretch of `chunk` samples as soon as it is final (every window that overlaps it is done), so the stems can play while the rest is separated,
 /// and keeping only the windows still needed in memory. `ready(k, stems)` gets chunk `k`, samples `k * chunk..`, as `[stem][channel][sample]`, preceded by up to `lead` samples before
 /// it (for filters to settle on; those may lack a window that isn't done yet); chunks come in no particular order. Stops early, returning false, when `ready` returns false.
+/// The track is `len` frames, got a window's stretch at a time by `read(start, end)`.
 pub fn separate_in_chunks(
     net: &impl Net,
-    channels: [&[f32]; 2],
+    len: usize,
+    read: impl Fn(usize, usize) -> [Vec<f32>; 2],
     from: usize,
     chunk: usize,
     lead: usize,
     ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
 ) -> bool {
-    run(net, channels, from, chunk, lead, ready, |_, _| {})
+    run(net, len, read, from, chunk, lead, ready, |_, _| {})
 }
 
 /// One window's stems, overlap-added from its own frames:
 /// `[stem][channel][sample]`, from padded sample `first frame x HOP`.
 type Local = Vec<[Vec<f32>; 2]>;
 
+#[allow(clippy::too_many_arguments)] // separate's and separate_in_chunks's together
 fn run(
     net: &impl Net,
-    channels: [&[f32]; 2],
+    len: usize,
+    read: impl Fn(usize, usize) -> [Vec<f32>; 2],
     from: usize,
     chunk: usize,
     lead: usize,
@@ -172,20 +190,11 @@ fn run(
     mut done: impl FnMut(usize, usize),
 ) -> bool {
     let stft = Stft::new();
-    let len = channels[0].len();
     if len == 0 {
         return true;
     }
     // Spleeter pads the front with a frame of zeros so the first samples
-    // are covered by as many frames as the rest.
-    let padded: Vec<Vec<f32>> = channels
-        .iter()
-        .map(|c| {
-            let mut p = vec![0.0; FRAME];
-            p.extend_from_slice(c);
-            p
-        })
-        .collect();
+    // are covered by as many frames as the rest (see `window`).
     let frames = Stft::frames(len + FRAME);
     let windows = frames.div_ceil(T).max(1);
     let first = ((from + FRAME) / HOP / T).min(windows - 1);
@@ -213,10 +222,10 @@ fn run(
         let count = (frames - f0).min(T);
         let mut specs = Vec::with_capacity(2);
         let mut mags = vec![0.0f32; 2 * T * F];
-        for (c, p) in padded.iter().enumerate() {
+        for (c, p) in window(&read, len, f0, count).iter().enumerate() {
             for f in 0..count {
                 let row = &mut spec[f * BINS..][..BINS];
-                stft.frame(p, f0 + f, row);
+                stft.frame(p, f, row);
                 let dst = &mut mags[(c * T + f) * F..][..F];
                 for (d, z) in dst.iter_mut().zip(&row[..F]) {
                     *d = z.norm();
@@ -303,7 +312,7 @@ mod tests {
     fn vocal_levels_follow_the_vocal_estimate() {
         let len = T * HOP * 2;
         let x: Vec<f32> = (0..len).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        let levels = vocal_levels(&Fake, [&x, &x], || true);
+        let levels = vocal_levels(&Fake, len, |s, e| [x[s..e].to_vec(), x[s..e].to_vec()], || true);
         assert_eq!(levels.len(), Stft::frames(len + FRAME) - FRAME / 2 / HOP);
         // Window 1's second half is all vocals, its first half none (two
         // frames in to stay clear of the padding).
@@ -320,6 +329,23 @@ mod tests {
         }
     }
 
+    /// Each window's stretch is the padded track's, sample for sample, though only the stretch is read.
+    #[test]
+    fn windows_read_what_the_padded_track_holds() {
+        let len = 3 * T * HOP + 12_345;
+        let x: Vec<f32> = (0..len).map(|i| (i as f32 * 0.013).sin()).collect();
+        let mut padded = vec![0.0; FRAME];
+        padded.extend_from_slice(&x);
+        let frames = Stft::frames(len + FRAME);
+        for f0 in (0..frames).step_by(T) {
+            let count = (frames - f0).min(T);
+            let [l, _] = window(|s, e| [x[s..e].to_vec(), Vec::new()], len, f0, count);
+            for (j, v) in l.iter().enumerate() {
+                assert_eq!(*v, padded.get(f0 * HOP + j).copied().unwrap_or(0.0), "window at {f0}, sample {j}");
+            }
+        }
+    }
+
     #[test]
     fn chunks_match_the_whole_separation() {
         let len = 3 * T * HOP + 12_345;
@@ -330,7 +356,8 @@ mod tests {
         let chunk = 100_000;
         let mut got = vec![false; len.div_ceil(chunk)];
         let lead = 1000;
-        let complete = separate_in_chunks(&Fake, input, 2 * T * HOP, chunk, lead, |k, parts| {
+        let read = |s: usize, e: usize| input.map(|c| c[s..e].to_vec());
+        let complete = separate_in_chunks(&Fake, len, read, 2 * T * HOP, chunk, lead, |k, parts| {
             assert!(!got[k], "chunk {k} twice");
             got[k] = true;
             for (s, [l, r]) in parts.iter().enumerate() {

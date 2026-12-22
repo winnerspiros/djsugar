@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use djsugar_separation::spleeter;
 
 use crate::decode::decode;
-use crate::separation::{channels, spleeter_net};
+use crate::separation::{spleeter_net, AtModel};
 use crate::track::Audio;
 
 /// Levels per second.
@@ -32,21 +32,19 @@ pub type Levels = Vec<u8>;
 /// `keep_going` turns false.
 fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>, String> {
     let net = spleeter_net()?;
-    let [l, r] = channels(audio);
-    let model_rate = djsugar_separation::SAMPLE_RATE;
-    let (l, r) = if audio.sample_rate == model_rate {
-        (l, r)
-    } else {
-        (
-            djsugar_separation::resample(&l, audio.sample_rate, model_rate)?,
-            djsugar_separation::resample(&r, audio.sample_rate, model_rate)?,
-        )
-    };
+    // Read a window at a time from the song's chunks, at the model's rate, rather than copied whole.
+    let read = |s: usize, e: usize| audio.channels(s, e - s);
+    let at = AtModel::new(&read, audio.decoded(), audio.sample_rate);
     let mut stopped = false;
-    let levels = spleeter::vocal_levels(&*net, [&l, &r], || {
+    let keep_going = || {
         stopped |= !keep_going();
         !stopped
-    });
+    };
+    let levels = if audio.sample_rate == djsugar_separation::SAMPLE_RATE {
+        spleeter::vocal_levels(&*net, audio.decoded(), read, keep_going)
+    } else {
+        spleeter::vocal_levels(&*net, at.len(), |s, e| at.read(s, e), keep_going)
+    };
     if stopped {
         return Err("stopped".into());
     }

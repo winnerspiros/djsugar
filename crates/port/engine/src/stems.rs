@@ -17,14 +17,7 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 /// Stems per track, as in NI's stem format.
-pub const MAX_STEMS: usize = 5;
-
-/// Stems in an NI STEM file or a separation kept in the cache.
-const FILE_STEMS: usize = 4;
-
-/// Where a drums stem splits into kick (below) and hi-hats (above, with the
-/// snares and claps).
-pub(crate) const KICK_SPLIT_HZ: f64 = 150.0;
+pub const MAX_STEMS: usize = 4;
 
 /// A stem's name and colour (0xRRGGBB).
 #[derive(Clone, Debug, PartialEq)]
@@ -33,24 +26,27 @@ pub struct StemInfo {
     pub color: u32,
 }
 
-/// The names and colours of separated stems (drums become
-/// Kick and HiHat, see `split_drums`); NI STEM files without their own
+/// The names and colours of separated stems; NI STEM files without their own
 /// take them too. In NI's order: drums, bass, other ("synth") and vocals.
 pub fn default_info() -> Vec<StemInfo> {
-    [("Drums", KICK_COLOR), ("Bass", 0xA21418), ("Instru", 0xA26018), ("Vocal", 0x09AD18)]
+    [("Drums", 0x2E4E75), ("Bass", 0xA21418), ("Instru", 0xA26018), ("Vocal", 0x09AD18)]
         .map(|(name, color)| StemInfo { name: name.into(), color })
         .to_vec()
 }
 
-const KICK_COLOR: u32 = 0x2E4E75;
-const HIHAT_COLOR: u32 = 0x0960B1;
-
 /// Frames per chunk, as in [`Audio`](crate::track::Audio).
 pub(crate) const CHUNK: usize = 1 << 16;
 
-/// One frame of all stems, 16-bit: half the memory of floats, and stems are
-/// five times a track's audio.
+/// One frame of all stems, 16-bit, as they are made. They are kept without the stem a separation leaves as the rest
+/// (see [`Stems::rest`]): three of these four, in half the memory of floats.
 pub(crate) type StemFrame = [[i16; 2]; MAX_STEMS];
+
+/// A chunk of stems as kept: each frame's, but the rest, one after another.
+type Kept = Box<[[i16; 2]]>;
+
+/// The stem separations make as what is left of the track once the others are taken out: Instru, in
+/// [`default_info`]'s order. HTDemucs makes it so outright and Spleeter's masks add up to one.
+const REST: usize = 2;
 
 /// How a track's stems were made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,41 +67,70 @@ pub struct Stems {
     /// Separated from the track rather than mastered with it, so they play
     /// as the original minus what is turned down (see [`Stems::mix`]).
     separated: bool,
-    chunks: Box<[OnceLock<Box<[StemFrame]>>]>,
+    /// The stem not kept, played as the original less the others: [`REST`] for separated stems, which add up to
+    /// the track. A quarter of their memory.
+    rest: Option<usize>,
+    /// Samples kept a frame: the stems but the rest.
+    stride: usize,
+    /// Each chunk's frames, `stride` stems after another, in the stems' order without the rest.
+    chunks: Box<[OnceLock<Kept>]>,
     decoded: AtomicUsize,
     complete: AtomicBool,
     /// Better stems that replace these once they are there.
     upgrade: OnceLock<Arc<Stems>>,
+    /// The chunks' bytes, in [`crate::held::STEMS`].
+    held: crate::held::Held,
 }
 
 impl Stems {
     fn new(info: Vec<StemInfo>, sample_rate: u32, expected_frames: usize) -> Self {
         Stems {
+            stride: info.len().min(MAX_STEMS),
             info,
             sample_rate,
             quality: Quality::High,
             separated: false,
+            rest: None,
             chunks: (0..expected_frames / CHUNK + 2).map(|_| OnceLock::new()).collect(),
             decoded: AtomicUsize::new(0),
             complete: AtomicBool::new(false),
             upgrade: OnceLock::new(),
+            held: crate::held::Held::new(&crate::held::STEMS),
         }
     }
 
     /// Separated stems of `frames` frames, filled in by [`Stems::fill`].
     pub(crate) fn separated(info: Vec<StemInfo>, sample_rate: u32, frames: usize, quality: Quality) -> Stems {
-        Stems { quality, separated: true, ..Stems::new(info, sample_rate, frames) }
+        let stems = Stems::new(info, sample_rate, frames);
+        let rest = (REST < stems.count()).then_some(REST);
+        Stems { quality, separated: true, rest, stride: stems.stride - usize::from(rest.is_some()), ..stems }
     }
 
     /// Fills chunk `k`, the frames from `k * CHUNK`; the last is complete
-    /// once every chunk is filled.
-    pub(crate) fn fill(&self, k: usize, frames: Box<[StemFrame]>) {
-        let n = frames.len();
-        if let Some(slot) = self.chunks.get(k) {
-            if slot.set(frames).is_ok() {
-                self.decoded.fetch_add(n, Ordering::AcqRel);
-            }
+    /// once every chunk is filled. False, keeping nothing, once the stems
+    /// of all tracks hold [`crate::held::STEMS_BUDGET`].
+    pub(crate) fn fill(&self, k: usize, frames: Box<[StemFrame]>) -> bool {
+        self.set(k, &frames)
+    }
+
+    /// Keeps `frames` as chunk `k`, without the rest; false when over the budget.
+    fn set(&self, k: usize, frames: &[StemFrame]) -> bool {
+        let bytes = frames.len() * self.stride * std::mem::size_of::<[i16; 2]>();
+        if !crate::held::has_room(&crate::held::STEMS, crate::held::STEMS_BUDGET, bytes) {
+            return false;
         }
+        let Some(slot) = self.chunks.get(k) else { return true };
+        let kept = frames
+            .iter()
+            .flat_map(|f| {
+                f.iter().take(self.count()).enumerate().filter(|&(s, _)| Some(s) != self.rest).map(|(_, x)| *x)
+            })
+            .collect();
+        if slot.set(kept).is_ok() {
+            self.held.add::<u8>(bytes);
+            self.decoded.fetch_add(frames.len(), Ordering::AcqRel);
+        }
+        true
     }
 
     /// Marks the stems as complete.
@@ -130,11 +155,10 @@ impl Stems {
     /// Stems that are already decoded: `frames[i][k]` is stem k's frame i.
     pub fn from_frames(info: Vec<StemInfo>, sample_rate: u32, frames: &[[[f32; 2]; MAX_STEMS]]) -> Arc<Stems> {
         let stems = Stems::new(info, sample_rate, frames.len());
-        for (slot, chunk) in stems.chunks.iter().zip(frames.chunks(CHUNK)) {
-            let chunk: Box<[StemFrame]> = chunk.iter().map(|f| f.map(|[l, r]| [to_i16(l), to_i16(r)])).collect();
-            let _ = slot.set(chunk);
+        for (k, chunk) in frames.chunks(CHUNK).enumerate() {
+            let chunk: Vec<StemFrame> = chunk.iter().map(|f| f.map(|[l, r]| [to_i16(l), to_i16(r)])).collect();
+            stems.set(k, &chunk);
         }
-        stems.decoded.store(frames.len(), Ordering::Release);
         stems.complete.store(true, Ordering::Release);
         Arc::new(stems)
     }
@@ -153,34 +177,26 @@ impl Stems {
 
     /// How much of the track is sung along it, `rate` a second, 0 to 255, from the vocal stem of complete
     /// high-quality stems: its share of all the stems, mapped as the vocal pass's (see [`crate::vocals::to_levels`]).
-    /// None for fast stems, stems without a vocal stem, or before they are complete.
-    pub fn vocal_levels(&self, rate: f64) -> Option<Vec<u8>> {
+    /// `original` is the track's frame, which the rest is made from. None for fast stems, stems without a vocal
+    /// stem, or before they are complete.
+    pub fn vocal_levels(&self, rate: f64, original: impl Fn(usize) -> [f32; 2]) -> Option<Vec<u8>> {
         let s = self.current();
         if s.quality != Quality::High || !s.is_complete() || rate <= 0.0 {
             return None;
         }
         let k = s.info.iter().take(s.count()).position(|i| i.name.to_ascii_lowercase().starts_with("vocal"))?;
         let window = ((f64::from(s.sample_rate) / rate).round() as usize).max(1);
-        let n = s.count();
         // Each window's vocal power and all the stems' power.
         let mut power: Vec<(f64, f64)> = Vec::new();
-        let mut at = 0usize;
-        for chunk in s.chunks.iter() {
-            let Some(frames) = chunk.get() else {
-                at += CHUNK;
-                continue;
-            };
-            for f in frames.iter() {
-                let w = at / window;
-                if power.len() <= w {
-                    power.resize(w + 1, (0.0, 0.0));
-                }
-                let p = |[l, r]: [i16; 2]| f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r);
-                power[w].0 += p(f[k]);
-                power[w].1 += f.iter().take(n).map(|&x| p(x)).sum::<f64>();
-                at += 1;
+        s.each_frame(original, |at, stems| {
+            let w = at / window;
+            if power.len() <= w {
+                power.resize(w + 1, (0.0, 0.0));
             }
-        }
+            let p = |[l, r]: [f32; 2]| f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r);
+            power[w].0 += p(stems[k]);
+            power[w].1 += stems.iter().map(|&x| p(x)).sum::<f64>();
+        });
         // The vocals' share of the mix, as the vocal pass finds it, so what
         // bleeds into the vocal stem of a track without a voice stays low
         // instead of being scaled up to the loudest moment.
@@ -191,39 +207,48 @@ impl Stems {
 
     /// Each stem's peak along the stems that play (see [`Stems::current`]), `rate`
     /// a second, as waveform slices hold levels: the square root of the peak relative
-    /// to the loudest stem's, scaled to 0..255. None until they are complete.
-    pub fn levels(&self, rate: f64) -> Option<Vec<[u8; MAX_STEMS]>> {
+    /// to the loudest stem's, scaled to 0..255. `original` is the track's frame, which
+    /// the rest is made from. None until they are complete.
+    pub fn levels(&self, rate: f64, original: impl Fn(usize) -> [f32; 2]) -> Option<Vec<[u8; MAX_STEMS]>> {
         let s = self.current();
         if !s.is_complete() || rate <= 0.0 {
             return None;
         }
         let window = ((f64::from(s.sample_rate) / rate).round() as usize).max(1);
-        let n = s.count();
-        let mut peaks: Vec<[u16; MAX_STEMS]> = Vec::new();
-        let mut at = 0usize;
-        for chunk in s.chunks.iter() {
-            let Some(frames) = chunk.get() else {
-                at += CHUNK;
-                continue;
-            };
-            for f in frames.iter() {
-                let w = at / window;
-                if peaks.len() <= w {
-                    peaks.resize(w + 1, [0; MAX_STEMS]);
-                }
-                for (k, [l, r]) in f.iter().enumerate().take(n) {
-                    let v = l.unsigned_abs().max(r.unsigned_abs());
-                    peaks[w][k] = peaks[w][k].max(v);
-                }
-                at += 1;
+        let mut peaks: Vec<[f32; MAX_STEMS]> = Vec::new();
+        s.each_frame(original, |at, stems| {
+            let w = at / window;
+            if peaks.len() <= w {
+                peaks.resize(w + 1, [0.0; MAX_STEMS]);
             }
-        }
-        let loudest = peaks.iter().flatten().copied().max().unwrap_or(0);
-        if loudest == 0 {
+            for (p, [l, r]) in peaks[w].iter_mut().zip(stems) {
+                *p = p.max(l.abs()).max(r.abs());
+            }
+        });
+        let loudest = peaks.iter().flatten().copied().fold(0.0, f32::max);
+        if loudest == 0.0 {
             return Some(Vec::new());
         }
-        let scale = |v: u16| ((f32::from(v) / f32::from(loudest)).sqrt() * 255.0).round() as u8;
+        let scale = |v: f32| ((v / loudest).sqrt() * 255.0).round() as u8;
         Some(peaks.into_iter().map(|p| p.map(scale)).collect())
+    }
+
+    /// Calls `each(i, stems)` with every frame's stems in order, as floats, the rest among them; frames not
+    /// there are skipped.
+    fn each_frame(&self, original: impl Fn(usize) -> [f32; 2], mut each: impl FnMut(usize, &[[f32; 2]])) {
+        let n = self.count();
+        let mut stems = [[0.0f32; 2]; MAX_STEMS];
+        for (c, chunk) in self.chunks.iter().enumerate() {
+            let Some(frames) = chunk.get() else { continue };
+            for (j, f) in frames.chunks_exact(self.stride).enumerate() {
+                let i = c * CHUNK + j;
+                let o = if self.rest.is_some() { original(i) } else { [0.0; 2] };
+                for (k, s) in stems.iter_mut().enumerate().take(n) {
+                    *s = self.stem(f, k, o);
+                }
+                each(i, &stems[..n]);
+            }
+        }
     }
 
     /// The mix of frame `i` with each stem scaled by its gain. Separated stems play as `original()
@@ -241,9 +266,26 @@ impl Stems {
         self.upgrade.get().filter(|u| u.decoded() > 0).map(|u| &**u)
     }
 
+    /// Frame `i`'s kept stems (see [`Stems::stride`]), if they are there.
     #[inline]
-    fn frame_at(&self, i: usize) -> Option<&StemFrame> {
-        self.chunks.get(i / CHUNK).and_then(OnceLock::get).and_then(|c| c.get(i % CHUNK))
+    fn frame_at(&self, i: usize) -> Option<&[[i16; 2]]> {
+        let at = i % CHUNK * self.stride;
+        self.chunks.get(i / CHUNK).and_then(OnceLock::get).and_then(|c| c.get(at..at + self.stride))
+    }
+
+    /// Stem `k` of `f`, one of these stems' frames, at full scale; the rest is `original` less the stems kept.
+    #[inline]
+    fn stem(&self, f: &[[i16; 2]], k: usize, original: [f32; 2]) -> [f32; 2] {
+        const ONE: f32 = 1.0 / 32_768.0;
+        let at = |x: &[i16; 2]| [f32::from(x[0]) * ONE, f32::from(x[1]) * ONE];
+        match self.rest {
+            Some(r) if r == k => f.iter().fold(original, |o, x| {
+                let x = at(x);
+                [o[0] - x[0], o[1] - x[1]]
+            }),
+            Some(r) if k > r => f.get(k - 1).map_or([0.0; 2], at),
+            _ => f.get(k).map_or([0.0; 2], at),
+        }
     }
 
     /// Whether these play as the original less what is turned down.
@@ -269,31 +311,31 @@ impl Stems {
             _ => (None, 0.0),
         };
         if self.separated {
-            let mut out = original();
+            let o = original();
             let a = self.frame_at(i);
-            let b = up.filter(|u| u.separated).and_then(|u| u.frame_at(i));
-            let (wa, wb) = ((1.0 - w) / 32_768.0, w / 32_768.0);
-            for k in 0..MAX_STEMS {
-                let cut = 1.0 - gains[k];
+            let b = up.filter(|u| u.separated).and_then(|u| Some((u, u.frame_at(i)?)));
+            let wa = if b.is_some() { 1.0 - w } else { 1.0 };
+            let mut out = o;
+            for (k, g) in gains.iter().enumerate().take(self.count()) {
+                let cut = 1.0 - g;
                 if cut == 0.0 {
                     continue;
                 }
                 let mut s = [0.0f32; 2];
                 if let Some(a) = a {
-                    s[0] += a[k][0] as f32 * if b.is_some() { wa } else { 1.0 / 32_768.0 };
-                    s[1] += a[k][1] as f32 * if b.is_some() { wa } else { 1.0 / 32_768.0 };
+                    let x = self.stem(a, k, o);
+                    s = [x[0] * wa, x[1] * wa];
                 }
-                if let Some(b) = b {
-                    let wb = if a.is_some() { wb } else { w / 32_768.0 };
-                    s[0] += b[k][0] as f32 * wb;
-                    s[1] += b[k][1] as f32 * wb;
+                if let Some((u, b)) = b {
+                    let x = u.stem(b, k, o);
+                    s = [s[0] + x[0] * w, s[1] + x[1] * w];
                 }
                 out[0] -= s[0] * cut;
                 out[1] -= s[1] * cut;
             }
             return out;
         }
-        let sum = |f: Option<&StemFrame>| {
+        let sum = |f: Option<&[[i16; 2]]>| {
             let mut out = [0.0; 2];
             if let Some(f) = f {
                 for (s, g) in f.iter().zip(gains) {
@@ -317,27 +359,38 @@ impl Stems {
     /// Frame `i` of only the stems with a weight, each scaled by it, with no original
     /// under them: what a deck sends into its stem effect (see `StemFx`). Blended into
     /// `up`'s by `w`, as [`Stems::mix_blend`]. Frames not separated yet are silence.
+    /// `original` is read only for the rest of separated stems.
     #[inline]
-    pub(crate) fn solo_blend(&self, up: Option<&Stems>, w: f32, i: usize, weights: &[f32; MAX_STEMS]) -> [f32; 2] {
-        let sum = |f: Option<&StemFrame>| {
+    pub(crate) fn solo_blend(
+        &self,
+        up: Option<&Stems>,
+        w: f32,
+        i: usize,
+        weights: &[f32; MAX_STEMS],
+        original: impl FnOnce() -> [f32; 2],
+    ) -> [f32; 2] {
+        let wanted = |s: &Stems| s.rest.is_some_and(|r| weights[r] != 0.0);
+        let o = if wanted(self) || up.is_some_and(wanted) { original() } else { [0.0; 2] };
+        let sum = |s: &Stems| {
             let mut out = [0.0; 2];
-            if let Some(f) = f {
-                for (s, g) in f.iter().zip(weights) {
+            if let Some(f) = s.frame_at(i) {
+                for (k, g) in weights.iter().enumerate().take(s.count()) {
                     if *g != 0.0 {
-                        out[0] += s[0] as f32 * g;
-                        out[1] += s[1] as f32 * g;
+                        let x = s.stem(f, k, o);
+                        out[0] += x[0] * g;
+                        out[1] += x[1] * g;
                     }
                 }
             }
-            [out[0] / 32_768.0, out[1] / 32_768.0]
+            out
         };
         match up.filter(|u| u.frame_at(i).is_some()) {
-            Some(u) if w >= 1.0 => sum(u.frame_at(i)),
+            Some(u) if w >= 1.0 => sum(u),
             Some(u) if w > 0.0 => {
-                let (a, b) = (sum(self.frame_at(i)), sum(u.frame_at(i)));
+                let (a, b) = (sum(self), sum(u));
                 [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w]
             }
-            _ => sum(self.frame_at(i)),
+            _ => sum(self),
         }
     }
 
@@ -477,28 +530,6 @@ fn separated_files(dir: &Path) -> Vec<PathBuf> {
 pub struct Decode {
     stems: Arc<Stems>,
     inputs: Vec<Input>,
-    /// Splits the first stem, drums, into kick and hi-hats (see
-    /// `split_drums`).
-    split: Option<crate::dsp::Lr4>,
-}
-
-/// Splits a drums frame into kick (through `low`) and hi-hats, the rest: the
-/// two add up to the drums exactly, so taking both out of a separated track
-/// takes out the drums and nothing else.
-pub(crate) fn split(low: &mut crate::dsp::Lr4, drums: [f32; 2]) -> ([f32; 2], [f32; 2]) {
-    let kick = low.process(drums);
-    (kick, [drums[0] - kick[0], drums[1] - kick[1]])
-}
-
-/// With the usual four stems, the drums stem (first) becomes a kick stem and
-/// a fifth, hi-hat stem takes the rest of the kit.
-pub(crate) fn split_drums(info: &mut Vec<StemInfo>) -> bool {
-    if info.len() != FILE_STEMS || !info[0].name.eq_ignore_ascii_case("drums") {
-        return false;
-    }
-    info[0].name = "Kick".into();
-    info.push(StemInfo { name: "HiHat".into(), color: HIHAT_COLOR });
-    true
 }
 
 impl Decode {
@@ -506,7 +537,7 @@ impl Decode {
         let (inputs, info) = match source {
             StemSource::NiStem(path) => {
                 let info = read_manifest(path).unwrap_or_else(default_info);
-                let inputs = (1..=FILE_STEMS).map(|i| Input::open(path, i)).collect::<Result<Vec<_>, _>>()?;
+                let inputs = (1..=MAX_STEMS).map(|i| Input::open(path, i)).collect::<Result<Vec<_>, _>>()?;
                 (inputs, info)
             }
             StemSource::Files(files) => {
@@ -521,10 +552,12 @@ impl Decode {
         let expected = inputs.iter().filter_map(|i| i.frames).max().unwrap_or(0) as usize;
         let mut info = info;
         info.truncate(inputs.len());
-        let split = split_drums(&mut info).then(|| crate::dsp::Lr4::lowpass(rate as f64, KICK_SPLIT_HZ));
-        let mut stems = Stems::new(info, rate, expected.max(CHUNK));
-        stems.separated = matches!(source, StemSource::Files(_));
-        Ok(Decode { stems: Arc::new(stems), inputs, split })
+        let expected = expected.max(CHUNK);
+        let stems = match source {
+            StemSource::Files(_) => Stems::separated(info, rate, expected, Quality::High),
+            StemSource::NiStem(_) => Stems::new(info, rate, expected),
+        };
+        Ok(Decode { stems: Arc::new(stems), inputs })
     }
 
     pub fn stems(&self) -> &Arc<Stems> {
@@ -537,17 +570,12 @@ impl Decode {
         let stems = self.stems.clone();
         let mut buf: Vec<StemFrame> = Vec::with_capacity(CHUNK);
         let mut chunk = 0;
+        // False once the stems are over their budget.
         let mut publish = |buf: &mut Vec<StemFrame>| {
-            if buf.is_empty() {
-                return;
-            }
-            let n = buf.len();
-            let frames = std::mem::replace(buf, Vec::with_capacity(CHUNK));
-            if let Some(slot) = stems.chunks.get(chunk) {
-                let _ = slot.set(frames.into_boxed_slice());
-                chunk += 1;
-                stems.decoded.fetch_add(n, Ordering::AcqRel);
-            }
+            let kept = buf.is_empty() || stems.set(chunk, buf);
+            chunk += 1;
+            buf.clear();
+            kept
         };
         loop {
             // Feed the stream that is furthest behind, so the queues stay short.
@@ -566,22 +594,20 @@ impl Decode {
                 for (k, i) in self.inputs.iter_mut().enumerate() {
                     frame[k] = i.queue.pop_front().unwrap_or_default();
                 }
-                if let Some(low) = &mut self.split {
-                    let drums = frame[0].map(|v| v as f32 / 32_768.0);
-                    let (kick, hats) = split(low, drums);
-                    frame[0] = kick.map(to_i16);
-                    frame[FILE_STEMS] = hats.map(to_i16);
-                }
                 buf.push(frame);
                 if buf.len() == CHUNK {
-                    publish(&mut buf);
+                    if !publish(&mut buf) {
+                        return Err("stems hold all the memory they may".into());
+                    }
                     if !keep_going() {
                         return Err("stem decoding cancelled".into());
                     }
                 }
             }
         }
-        publish(&mut buf);
+        if !publish(&mut buf) {
+            return Err("stems hold all the memory they may".into());
+        }
         self.stems.complete.store(true, Ordering::Release);
         Ok(self.stems)
     }
@@ -687,7 +713,7 @@ mod tests {
             })
             .collect();
         let stems = Stems::from_frames(default_info(), rate as u32, &frames);
-        let v = stems.vocal_levels(10.0).unwrap();
+        let v = stems.vocal_levels(10.0, |_| [0.0; 2]).unwrap();
         assert_eq!(v.len(), 30);
         assert_eq!((v[5], v[15], v[25]), (0, 255, 0));
     }
@@ -708,22 +734,22 @@ mod tests {
             })
             .collect();
         let stems = Stems::from_frames(default_info(), rate as u32, &frames);
-        let levels = stems.levels(10.0).unwrap();
+        let levels = stems.levels(10.0, |_| [0.0; 2]).unwrap();
         assert_eq!(levels.len(), 20);
-        assert_eq!(levels[0], [0, 255, 0, 0, 0]);
+        assert_eq!(levels[0], [0, 255, 0, 0]);
         // A quarter of the loudest: half, as a square root.
-        assert_eq!(levels[15], [0, 0, 0, 128, 0]);
+        assert_eq!(levels[15], [0, 0, 0, 128]);
     }
     use crate::decode::tests::write_wav;
 
     #[test]
     fn manifest_names_and_colours() {
         let json = br##"{"version":1,"mastering_dsp":{},"stems":[
-            {"name":"Kick","color":"#FF0000"},{"name":"Bass","color":"#00FF00"},
+            {"name":"Beat","color":"#FF0000"},{"name":"Bass","color":"#00FF00"},
             {"name":"","color":"bad"},{"name":"Vox","color":"#0000FF"}]}"##;
         let info = parse_manifest(json).unwrap();
         assert_eq!(info.len(), 4);
-        assert_eq!(info[0].name, "Kick");
+        assert_eq!(info[0].name, "Beat");
         assert_eq!(info[0].color, 0xFF0000);
         // Missing values take NI's defaults.
         assert_eq!(info[2].name, "Instru");
@@ -759,21 +785,18 @@ mod tests {
 
     #[test]
     fn upgrade_plays_where_it_is_made() {
-        let info = || {
-            let mut i = default_info();
-            split_drums(&mut i);
-            i
-        };
+        let info = default_info;
         let fast = Stems::separated(info(), 44_100, 3 * CHUNK, Quality::Fast);
-        (0..3).for_each(|k| fast.fill(k, vec![[[1000, 1000]; MAX_STEMS]; CHUNK].into_boxed_slice()));
+        (0..3).for_each(|k| assert!(fast.fill(k, vec![[[1000, 1000]; MAX_STEMS]; CHUNK].into_boxed_slice())));
         fast.finish();
         let up = Arc::new(Stems::separated(info(), 44_100, 3 * CHUNK, Quality::High));
         assert!(fast.set_upgrade(up.clone()));
         assert!(fast.ready_upgrade().is_none());
         up.fill(0, vec![[[2000, 2000]; MAX_STEMS]; CHUNK].into_boxed_slice());
-        let cut = |i| fast.mix(i, &[0.0; MAX_STEMS], || [0.0; 2])[0];
-        assert!((cut(10) + 5.0 * 2000.0 / 32_768.0).abs() < 1e-6, "made: the upgrade plays");
-        assert!((cut(CHUNK + 10) + 5.0 * 1000.0 / 32_768.0).abs() < 1e-6, "not yet: the first stems do");
+        // The drums cut from a silent original: what is left is minus its stem.
+        let cut = |i| fast.mix(i, &[0.0, 1.0, 1.0, 1.0], || [0.0; 2])[0];
+        assert!((cut(10) + 2000.0 / 32_768.0).abs() < 1e-6, "made: the upgrade plays");
+        assert!((cut(CHUNK + 10) + 1000.0 / 32_768.0).abs() < 1e-6, "not yet: the first stems do");
     }
 
     #[test]
@@ -793,32 +816,34 @@ mod tests {
             })
             .collect();
         let d = Decode::open(&StemSource::Files(files)).unwrap();
-        // The drums (first) split into kick and hi-hats.
-        assert_eq!(d.stems().count(), 5);
-        assert_eq!(d.stems().info[0].name, "Kick");
+        assert_eq!(d.stems().count(), 4);
+        assert_eq!(d.stems().info[0].name, "Drums");
         assert_eq!(d.stems().info[3].name, "Vocal");
-        assert_eq!(d.stems().info[4].name, "HiHat");
         let stems = d.run(|| true).unwrap();
         assert!(stems.is_complete());
         assert_eq!(stems.decoded(), 100_000);
         // Separated stems play as the original (here the sum of the
-        // stems) less what is turned down; once the split filters settle.
+        // stems) less what is turned down.
         let original = |i: usize| move || [if i < 50_000 { 1.0 } else { 0.6 }, 0.0];
-        let all = stems.mix(20_000, &[1.0; 5], original(20_000));
+        let all = stems.mix(20_000, &[1.0; 4], original(20_000));
         assert!((all[0] - 1.0).abs() < 1e-3);
-        // The drums are a constant level, so all kick and no hats.
-        let kick = stems.mix(20_000, &[1.0, 0.0, 0.0, 0.0, 0.0], original(20_000));
-        assert!((kick[0] - 0.1).abs() < 1e-3, "{kick:?}");
-        let hats = stems.mix(20_000, &[0.0, 0.0, 0.0, 0.0, 1.0], original(20_000));
-        assert!(hats[0].abs() < 1e-3, "{hats:?}");
+        let drums = stems.mix(20_000, &[1.0, 0.0, 0.0, 0.0], original(20_000));
+        assert!((drums[0] - 0.1).abs() < 1e-3, "{drums:?}");
         // Drums and vocals muted, bass at half.
-        let some = stems.mix(20_000, &[0.0, 0.5, 1.0, 0.0, 0.0], original(20_000));
+        let some = stems.mix(20_000, &[0.0, 0.5, 1.0, 0.0], original(20_000));
         assert!((some[0] - 0.4).abs() < 1e-3);
         // Past the end of the short stem it is silent.
-        let late = stems.mix(60_000, &[0.0, 0.0, 0.0, 1.0, 0.0], original(60_000));
+        let late = stems.mix(60_000, &[0.0, 0.0, 0.0, 1.0], original(60_000));
         assert!(late[0].abs() < 1e-3, "{late:?}");
         // Where there are no stems yet, the original plays.
-        assert_eq!(stems.mix(500_000, &[0.0; 5], || [0.7, 0.7]), [0.7, 0.7]);
+        assert_eq!(stems.mix(500_000, &[0.0; 4], || [0.7, 0.7]), [0.7, 0.7]);
+        // Instru isn't kept: it is the original less the others, alone as well as in the mix.
+        let bytes: usize = stems.chunks.iter().filter_map(OnceLock::get).map(|c| std::mem::size_of_val(&**c)).sum();
+        assert_eq!(bytes, 100_000 * 3 * 4);
+        let instru = stems.solo_blend(None, 0.0, 20_000, &[0.0, 0.0, 1.0, 0.0], original(20_000));
+        assert!((instru[0] - 0.3).abs() < 1e-3, "{instru:?}");
+        let levels = stems.levels(1.0, |i| original(i)()).unwrap();
+        assert_eq!(levels[0][2], 255, "Instru, made from the original, is the loudest");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

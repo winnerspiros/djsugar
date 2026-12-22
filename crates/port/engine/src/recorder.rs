@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 use serde_json::{json, Value};
 
+use crate::dsp::Dither;
 use crate::track::{Source, Track};
 use crate::{deck_group, LoadedTracks, NUM_DECKS};
 
@@ -489,14 +490,17 @@ fn open_sink(path: &Path, s: &RecordSettings, rate: f64) -> io::Result<Box<dyn S
     })
 }
 
-fn to_int(s: f32, bits: u16) -> i32 {
+/// `s` rounded to `bits`, dithered at 16 (24 bits keep more than the mix's own noise anyway).
+fn to_int(s: f32, bits: u16, dither: &mut Dither) -> i32 {
     let full = ((1i32 << (bits - 1)) - 1) as f32;
-    (s.clamp(-1.0, 1.0) * full).round() as i32
+    let d = if bits <= 16 { dither.offset() } else { 0.0 };
+    (s.clamp(-1.0, 1.0) * full + d).round().clamp(-full - 1.0, full) as i32
 }
 
 struct WavSink {
     out: BufWriter<File>,
     bits: u16,
+    dither: Dither,
     data_bytes: u64,
 }
 
@@ -516,7 +520,7 @@ impl WavSink {
         out.write_all(&bits.to_le_bytes())?;
         out.write_all(b"data")?;
         out.write_all(&0u32.to_le_bytes())?;
-        Ok(Self { out, bits, data_bytes: 0 })
+        Ok(Self { out, bits, dither: Dither::new(), data_bytes: 0 })
     }
 }
 
@@ -524,7 +528,7 @@ impl Sink for WavSink {
     fn write(&mut self, samples: &[f32]) -> io::Result<()> {
         let bytes = self.bits as usize / 8;
         for &s in samples {
-            self.out.write_all(&to_int(s, self.bits).to_le_bytes()[..bytes])?;
+            self.out.write_all(&to_int(s, self.bits, &mut self.dither).to_le_bytes()[..bytes])?;
         }
         self.data_bytes += (samples.len() * bytes) as u64;
         Ok(())
@@ -555,6 +559,7 @@ const FLAC_BLOCK: usize = 4096;
 struct FlacSink {
     out: BufWriter<File>,
     bits: u16,
+    dither: Dither,
     rate: u32,
     config: flacenc::error::Verified<flacenc::config::Encoder>,
     info: flacenc::component::StreamInfo,
@@ -578,6 +583,7 @@ impl FlacSink {
         let mut sink = Self {
             out: BufWriter::new(File::create(path)?),
             bits,
+            dither: Dither::new(),
             rate,
             config,
             info,
@@ -634,7 +640,7 @@ impl FlacSink {
 impl Sink for FlacSink {
     fn write(&mut self, samples: &[f32]) -> io::Result<()> {
         for &s in samples {
-            self.pending.push(to_int(s, self.bits));
+            self.pending.push(to_int(s, self.bits, &mut self.dither));
             if self.pending.len() == FLAC_BLOCK * 2 {
                 let block = std::mem::take(&mut self.pending);
                 self.encode(&block)?;

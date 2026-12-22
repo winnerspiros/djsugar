@@ -950,6 +950,36 @@ impl Sculpt {
     }
 }
 
+/// Triangular dither for a conversion to 16 bits: the sum of two uniform draws, a step of the output wide in all,
+/// added before rounding so fades and quiet tails turn into a little steady hiss instead of a distortion that
+/// follows the music.
+pub struct Dither(u32);
+
+impl Dither {
+    pub fn new() -> Self {
+        Self(0x9E37_79B9)
+    }
+
+    /// The next offset, in steps of the output: -1 to 1, peaking at 0.
+    #[inline]
+    pub fn offset(&mut self) -> f32 {
+        let mut draw = || {
+            // xorshift32.
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            (self.0 >> 8) as f32 / (1 << 24) as f32
+        };
+        draw() - draw()
+    }
+}
+
+impl Default for Dither {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Where [`soft_clip`] starts to bend: -1.5 dBFS.
 pub const SOFT_CLIP_KNEE: f32 = 0.841;
 /// What [`soft_clip`] never reaches: -0.1 dBFS.
@@ -1091,6 +1121,26 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dither_is_triangular_a_step_wide_and_lets_a_level_under_a_step_through() {
+        let mut d = super::Dither::new();
+        let n = 1_000_000;
+        let draws: Vec<f64> = (0..n).map(|_| f64::from(d.offset())).collect();
+        let mean = draws.iter().sum::<f64>() / n as f64;
+        let var = draws.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64;
+        assert!(mean.abs() < 2e-3, "mean {mean}");
+        // Two uniform draws a step wide: a variance of a sixth of a step squared.
+        assert!((var - 1.0 / 6.0).abs() < 2e-3, "variance {var}");
+        assert!(draws.iter().all(|v| v.abs() < 1.0));
+        let near = draws.iter().filter(|v| v.abs() < 0.5).count() as f64 / n as f64;
+        assert!((near - 0.75).abs() < 5e-3, "a triangle holds three quarters within half a step, this {near}");
+        // A quarter of a step rounds to nothing undithered and averages back to a quarter dithered.
+        let held = draws.iter().map(|v| (0.25 + v).round()).sum::<f64>() / n as f64;
+        assert!((held - 0.25).abs() < 5e-3, "{held}");
+        let lag = draws.windows(2).map(|w| w[0] * w[1]).sum::<f64>() / n as f64 / var;
+        assert!(lag.abs() < 5e-3, "successive draws correlate by {lag}");
+    }
+
     #[test]
     fn the_isolator_splits_to_the_bit_as_seven_plain_biquads_would() {
         use super::{Biquad, Isolator, Lr4, EQ_HIGH_HZ, EQ_LOW_HZ};

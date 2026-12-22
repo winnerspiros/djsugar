@@ -13,7 +13,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptio
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Duration, TimeBase};
 
-use crate::track::{Audio, AudioWriter};
+use crate::track::{Audio, AudioWriter, Depth};
 use symphonia::core::codecs::registry::CodecRegistry;
 
 /// The decoders: the defaults, with Opus for WebM and Ogg Opus files.
@@ -76,6 +76,8 @@ pub struct Decoder {
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     writer: AudioWriter,
+    /// How the decoded frames are kept: in 16 bits unless the file has more.
+    depth: Depth,
     /// Whether the file says how long it is; if not, the length is only an
     /// estimate and the audio shouldn't play until decoding is done.
     length_known: bool,
@@ -121,7 +123,8 @@ impl Decoder {
             return;
         }
         let frames = (seconds * f64::from(a.sample_rate)) as usize;
-        self.writer = Audio::writer_for(a.sample_rate, frames, room(&self.path, a.sample_rate).max(frames * 2)).1;
+        self.writer =
+            Audio::writer_for(a.sample_rate, frames, room(&self.path, a.sample_rate).max(frames * 2), self.depth).1;
         self.length_known = true;
     }
 
@@ -149,8 +152,9 @@ impl Decoder {
         let n_frames = n_frames.filter(|&n| n > 0);
         let length_known = n_frames.is_some() && sample_rate > 0;
         let expected = n_frames.map_or(600 * sample_rate.max(44_100) as usize, |n| n as usize);
-        let (_, writer) = Audio::writer_for(sample_rate, expected, room(path, sample_rate));
-        Ok(Decoder { path: path.to_owned(), format, decoder, track_id, writer, length_known })
+        let depth = Depth::of(params.bits_per_sample);
+        let (_, writer) = Audio::writer_for(sample_rate, expected, room(path, sample_rate), depth);
+        Ok(Decoder { path: path.to_owned(), format, decoder, track_id, writer, depth, length_known })
     }
 
     /// The audio being decoded; frames appear in it as [`Decoder::run`] goes.
@@ -251,7 +255,7 @@ impl Decoder {
                 }
                 // The headers didn't give the rate; start over with the real one.
                 let expected = self.writer.audio().len();
-                self.writer = Audio::writer_for(spec.rate(), expected, room(&path, spec.rate())).1;
+                self.writer = Audio::writer_for(spec.rate(), expected, room(&path, spec.rate()), self.depth).1;
                 self.length_known = false;
             }
             let channels = spec.channels().count().max(1);
@@ -296,6 +300,26 @@ pub(crate) mod tests {
         for s in samples {
             f.write_all(&s.to_le_bytes()).unwrap();
         }
+    }
+
+    /// A 16-bit file is kept in 16 bits and plays bit for bit as its samples are.
+    #[test]
+    fn sixteen_bit_files_are_kept_in_sixteen_bits_exactly() {
+        let dir = std::env::temp_dir().join(format!("djsugar-sixteen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.wav");
+        let samples: Vec<i16> = (0..2 * 100_000).map(|i| ((i * 7919) % 65_536) as i16).collect();
+        write_wav(&path, 44_100, 2, &samples);
+        let audio = decode(&path).unwrap();
+        assert_eq!(audio.len(), 100_000);
+        assert!(audio.span(0, 4).is_none(), "kept in 16 bits");
+        assert!((0..audio.len())
+            .all(|i| audio.frame(i) == [samples[2 * i], samples[2 * i + 1]].map(|s| f32::from(s) / 32_768.0)));
+        assert_eq!(
+            (Depth::of(Some(24)), Depth::of(Some(16)), Depth::of(None)),
+            (Depth::Float, Depth::Sixteen, Depth::Sixteen)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A download trickling in plays from its front: a second and a half decodes before a quarter is in, every frame

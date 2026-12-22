@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use djsugar_separation::resample::resample_channel;
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
+use crate::separation::Resampler;
 use crate::track::Audio;
 
 /// The rate every restorer works at.
@@ -433,6 +433,8 @@ pub struct Layer {
     pieces: Box<[OnceLock<Piece>]>,
     ready: AtomicUsize,
     rise: Box<[f32]>,
+    /// The pieces' bytes, in [`crate::held::RESTORER`].
+    held: crate::held::Held,
 }
 
 impl std::fmt::Debug for Layer {
@@ -455,6 +457,7 @@ impl Layer {
             ready: AtomicUsize::new(0),
             // Sine squared: the two sides of a cross-fade always add to one.
             rise: (0..fade).map(|t| ((t as f32 + 0.5) / fade as f32 * FRAC_PI_2).sin().powi(2)).collect(),
+            held: crate::held::Held::new(&crate::held::RESTORER),
         }
     }
 
@@ -491,8 +494,15 @@ impl Layer {
         self.hop + self.fade
     }
 
+    /// The bytes each piece holds.
+    fn piece_bytes(&self) -> usize {
+        self.piece_len() * std::mem::size_of::<[i16; 2]>()
+    }
+
     fn fill(&self, k: usize, piece: Piece) {
-        if piece.frames.len() == self.piece_len() && self.pieces.get(k).is_some_and(|slot| slot.set(piece).is_ok()) {
+        let n = piece.frames.len();
+        if n == self.piece_len() && self.pieces.get(k).is_some_and(|slot| slot.set(piece).is_ok()) {
+            self.held.add::<u8>(self.piece_bytes());
             self.ready.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -644,6 +654,8 @@ pub enum Stop {
     Left,
     /// The model failed on a piece.
     Refused(String),
+    /// The restorer holds [`crate::held::RESTORER_BUDGET`]: pieces further from the playhead are not made.
+    Full,
 }
 
 /// Restores a song's pieces into its layer.
@@ -657,14 +669,27 @@ pub struct Worker<'a> {
     input: Vec<[f32; 2]>,
     restored: Vec<[f32; 2]>,
     added: Vec<[f32; 2]>,
+    /// To and from the model's rate, with one channel at a time and the resampler's working room, kept from
+    /// piece to piece.
+    to_model: Resampler,
+    back: Resampler,
+    channel: Vec<f32>,
+    padded: Vec<f32>,
+    resampled: Vec<f32>,
+    /// A piece's frames back at the song's rate.
+    kept: Vec<[f32; 2]>,
     pub spent: Spent,
+    /// The buffers' bytes, in [`crate::held::RESTORER`], given back when the worker drops.
+    held: crate::held::Held,
+    /// Of them, those counted so far: they grow to their size over the first piece.
+    counted: usize,
 }
 
 impl<'a> Worker<'a> {
     pub fn new(audio: &'a Audio, restorer: &'a dyn Restorer, cut_hz: f32) -> Result<Self, String> {
         let shape = Shape::new(restorer.piece_frames(), audio.sample_rate)?;
         let n = shape.piece;
-        Ok(Worker {
+        let mut worker = Worker {
             audio,
             restorer,
             cut_hz,
@@ -673,8 +698,27 @@ impl<'a> Worker<'a> {
             input: vec![[0.0; 2]; n],
             restored: vec![[0.0; 2]; n],
             added: vec![[0.0; 2]; n],
+            to_model: Resampler::new(audio.sample_rate, MODEL_RATE),
+            back: Resampler::new(MODEL_RATE, audio.sample_rate),
+            channel: Vec::new(),
+            padded: Vec::new(),
+            resampled: Vec::new(),
+            kept: Vec::new(),
             spent: Spent::default(),
-        })
+            held: crate::held::Held::new(&crate::held::RESTORER),
+            counted: 0,
+        };
+        worker.count();
+        Ok(worker)
+    }
+
+    /// Counts what the buffers have grown by into [`crate::held::RESTORER`].
+    fn count(&mut self) {
+        let floats = self.channel.capacity() + self.padded.capacity() + self.resampled.capacity();
+        let frames = self.input.capacity() + self.restored.capacity() + self.added.capacity() + self.kept.capacity();
+        let bytes = floats * std::mem::size_of::<f32>() + frames * std::mem::size_of::<[f32; 2]>();
+        self.held.add::<u8>(bytes.saturating_sub(self.counted));
+        self.counted = self.counted.max(bytes);
     }
 
     /// An empty layer for the song, shaped for this worker's pieces.
@@ -684,7 +728,6 @@ impl<'a> Worker<'a> {
 
     fn piece(&mut self, k: usize) -> Result<Piece, String> {
         let s = self.shape;
-        let rate = self.audio.sample_rate;
         // The model's first frame is the song's frame `a`.
         let a = (k * s.hop) as isize - (s.fade / 2 + s.edge) as isize;
         let t0 = Instant::now();
@@ -697,10 +740,11 @@ impl<'a> Worker<'a> {
             let from = a - s.margin as isize;
             let skip = s.margin * s.new / s.orig;
             for c in 0..2 {
-                let ch: Vec<f32> = (0..len).map(|j| song(self.audio, from + j as isize)[c]).collect();
-                let up = resample_channel(&ch, rate, MODEL_RATE)?;
+                self.channel.clear();
+                self.channel.extend((0..len).map(|j| song(self.audio, from + j as isize)[c]));
+                self.to_model.run_into(&self.channel, &mut self.padded, &mut self.resampled);
                 for (j, f) in self.input.iter_mut().enumerate() {
-                    f[c] = up.get(skip + j).copied().unwrap_or(0.0);
+                    f[c] = self.resampled.get(skip + j).copied().unwrap_or(0.0);
                 }
             }
         }
@@ -716,12 +760,19 @@ impl<'a> Worker<'a> {
         let piece = if s.orig == s.new {
             Piece::new(&self.added[keep])
         } else {
-            let back: Vec<Vec<f32>> = (0..2)
-                .map(|c| resample_channel(&self.added.iter().map(|f| f[c]).collect::<Vec<_>>(), MODEL_RATE, rate))
-                .collect::<Result<_, _>>()?;
-            let at = |c: usize, q: usize| back[c].get(q).copied().unwrap_or(0.0);
-            Piece::new(&keep.map(|q| [at(0, q), at(1, q)]).collect::<Vec<_>>())
+            self.kept.clear();
+            self.kept.resize(keep.len(), [0.0; 2]);
+            for c in 0..2 {
+                self.channel.clear();
+                self.channel.extend(self.added.iter().map(|f| f[c]));
+                self.back.run_into(&self.channel, &mut self.padded, &mut self.resampled);
+                for (q, f) in keep.clone().zip(self.kept.iter_mut()) {
+                    f[c] = self.resampled.get(q).copied().unwrap_or(0.0);
+                }
+            }
+            Piece::new(&self.kept)
         };
+        self.count();
         let t4 = Instant::now();
         self.spent.resample += (t1 - t0) + (t4 - t3);
         self.spent.model += t2 - t1;
@@ -738,6 +789,9 @@ impl<'a> Worker<'a> {
         mut made: impl FnMut(usize),
     ) -> Result<(), Stop> {
         while let Some(k) = layer.next_missing(near() / layer.hop) {
+            if !crate::held::has_room(&crate::held::RESTORER, crate::held::RESTORER_BUDGET, layer.piece_bytes()) {
+                return Err(Stop::Full);
+            }
             let Some(_turn) = turn() else {
                 return Err(Stop::Left);
             };
@@ -776,7 +830,10 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
     if let Some(file) = song.kept {
         match std::fs::read(file).ok().as_deref().map(Layer::decode) {
             Some(Some(l)) if l.marker() == restorer.marker() && l.len() == audio.len() => {
-                if audio.set_layer(Arc::new(l)) {
+                // Read, it is counted: whether it fits is whether the total stays within the budget.
+                if !crate::held::has_room(&crate::held::RESTORER, crate::held::RESTORER_BUDGET, 0) {
+                    say("the layer kept for it is let go: the restorer holds all the memory it may");
+                } else if audio.set_layer(Arc::new(l)) {
                     say("the added layer was reused from the cache");
                 }
                 return;
@@ -828,6 +885,13 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
             ))
         }
         Err(Stop::Refused(e)) => return say(&format!("the model refused a piece ({e}); the filters alone serve")),
+        Err(Stop::Full) => {
+            return say(&format!(
+                "stopped after {} of {} pieces: the restorer holds all the memory it may",
+                layer.ready(),
+                layer.pieces()
+            ))
+        }
     }
     let (Some(file), Some(bytes)) = (song.kept, layer.encode()) else { return };
     let kept = file

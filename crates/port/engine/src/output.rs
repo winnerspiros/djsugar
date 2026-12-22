@@ -11,6 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
 use djsugar_control::{ControlHandle, ControlRegistry};
 
+use crate::dsp::Dither;
 use crate::engine::{Engine, MIX_CHANNELS};
 use crate::inputs::{InputFeed, AUXILIARIES, GROOVE_BOX, MICROPHONE, NUM_AUXILIARIES, NUM_INPUTS};
 
@@ -2184,6 +2185,8 @@ where
     // Scratch buffer, sized generously up front so the callback does not allocate.
     let channels = config.channels() as usize;
     let mut scratch = vec![0.0f32; 16_384 * channels];
+    // A 16-bit output is dithered on the way down; wider ones keep more than the mix's noise anyway.
+    let mut dither = (std::mem::size_of::<T>() == 2).then(Dither::new);
     device
         .build_output_stream::<T, _, _>(
             cpal::StreamConfig { buffer_size, ..config.config() },
@@ -2193,6 +2196,12 @@ where
                 }
                 let buf = &mut scratch[..data.len()];
                 fill(buf, info);
+                if let Some(d) = &mut dither {
+                    // Rounded here to a whole step: the conversion after truncates, which dither can't undo.
+                    for s in buf.iter_mut() {
+                        *s = (*s * 32_768.0 + d.offset()).round() / 32_768.0;
+                    }
+                }
                 for (d, s) in data.iter_mut().zip(buf.iter()) {
                     *d = T::from_sample(*s);
                 }

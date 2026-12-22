@@ -776,7 +776,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
                     // Asked before taking the chunks: once decoding is over they are all there.
                     let more = decoding_now.load(Ordering::Acquire);
                     for chunk in audio_there.decoded_chunks().skip(fed) {
-                        a.feed(chunk);
+                        a.feed(&chunk);
                         fed += 1;
                     }
                     if !more {
@@ -1101,7 +1101,7 @@ mod tests {
             let t = Instant::now();
             let mut a = Analyser::new(audio.sample_rate, audio.len());
             for c in audio.decoded_chunks() {
-                a.feed(c);
+                a.feed(&c);
             }
             let fed = ms(t);
             let t = Instant::now();

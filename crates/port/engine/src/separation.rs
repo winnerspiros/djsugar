@@ -7,10 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use djsugar_separation::{htdemucs, spleeter};
 
-use crate::dsp::Lr4;
-use crate::stems::{
-    default_info, split, split_drums, to_i16, Quality, StemFrame, Stems, CHUNK, KICK_SPLIT_HZ, MAX_STEMS,
-};
+use crate::stems::{default_info, to_i16, Quality, StemFrame, Stems, CHUNK, MAX_STEMS};
 use crate::track::Audio;
 
 /// The Spleeter weights (`scripts/models/convert_spleeter.py`).
@@ -115,9 +112,9 @@ pub fn trim_cache(keep: &[PathBuf]) -> usize {
     }
 }
 
-/// Samples of the drums before a chunk that the kick/hi-hat split runs
-/// over first, so its filters have settled where the chunk starts.
-const SPLIT_LEAD: usize = 8192;
+/// Samples before a chunk that the models separate with it and that are then
+/// dropped, so each chunk is separated with what leads into it.
+const CHUNK_LEAD: usize = 8192;
 
 /// Spleeter's stems ([`spleeter::STEMS`]: vocals, drums, bass, other) for
 /// each of ours (drums, bass, other, vocals).
@@ -431,28 +428,74 @@ fn demucs() -> Option<Arc<Demucs>> {
     None
 }
 
-/// HTDemucs on a track at `rate` (`native`, `len` frames) from our frame `from` on: `ready` has each of the track's
-/// chunks, with up to [`SPLIT_LEAD`] frames before it, back at `rate`. Only what a piece needs is brought to the
-/// model's rate, and back: resampling repeats every period, so each stretch is taken from whole periods, two to spare.
+/// Reads frames `start..end` of a track, left and right apart.
+type Read<'a> = &'a (dyn Fn(usize, usize) -> [Vec<f32>; 2] + Sync);
+
+/// A track at `rate`, `len` frames read by `native`, as the models' rate sees it. Resampling repeats every period, so
+/// each stretch is taken from whole periods of the track's, two to spare: the whole track resampled, to rounding,
+/// without ever holding it whole.
+pub(crate) struct AtModel<'a> {
+    native: Read<'a>,
+    len: usize,
+    /// `pn` of the track's frames are `pm` of the model's.
+    pn: usize,
+    pm: usize,
+    to_model: Resampler,
+}
+
+impl<'a> AtModel<'a> {
+    pub(crate) fn new(native: Read<'a>, len: usize, rate: u32) -> Self {
+        let model_rate = djsugar_separation::SAMPLE_RATE;
+        let g = gcd(rate, model_rate);
+        let (pn, pm) = ((rate / g) as usize, (model_rate / g) as usize);
+        AtModel { native, len, pn, pm, to_model: Resampler::new(rate, model_rate) }
+    }
+
+    /// Frames the track has at the model's rate.
+    pub(crate) fn len(&self) -> usize {
+        (self.len * self.pm).div_ceil(self.pn)
+    }
+
+    /// Frames `s..e` at the model's rate.
+    pub(crate) fn read(&self, s: usize, e: usize) -> [Vec<f32>; 2] {
+        let (pn, pm) = (self.pn, self.pm);
+        let p0 = (s / pm).saturating_sub(2);
+        let a1 = ((e.div_ceil(pm) + 2) * pn).min(self.len);
+        (self.native)(p0 * pn, a1.max(p0 * pn)).map(|x| {
+            let mut y = self.to_model.run(&x);
+            y.resize(e - p0 * pm, 0.0);
+            y.split_off(s - p0 * pm)
+        })
+    }
+}
+
+/// HTDemucs on a track at `rate` (`len` frames read by `native`) from our frame `from` on: `ready` has each of the
+/// track's chunks, with up to [`CHUNK_LEAD`] frames before it, back at `rate`. Only what a piece needs is brought to
+/// the model's rate, and back (see [`AtModel`]).
 fn demucs_at(
     net: &(impl htdemucs::Network + Sync),
-    native: [&[f32]; 2],
+    native: Read<'_>,
+    len: usize,
     rate: u32,
     from: usize,
     ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
 ) -> bool {
-    at_rate(native, rate, from, ready, |len, read, start, fine, back| {
+    at_rate(native, len, rate, from, ready, |len, read, start, fine, back| {
         htdemucs::separate_in_chunks(net, len, read, start, fine, 0, back)
     })
 }
 
 /// Spleeter on a track at another rate, chunk by chunk like [`demucs_at`] rather than all before any plays.
-fn spleeter_at(net: &impl spleeter::Net, native: [&[f32]; 2], rate: u32, from: usize, ready: Ready<'_>) -> bool {
-    let model_rate = djsugar_separation::SAMPLE_RATE;
-    let to_model = Resampler::new(rate, model_rate);
-    let (l, r) = (to_model.run(native[0]), to_model.run(native[1]));
-    at_rate(native, rate, from, ready, |len, _, start, fine, back| {
-        spleeter::separate_in_chunks(net, [&l[..len.min(l.len())], &r[..len.min(r.len())]], start, fine, 0, back)
+fn spleeter_at(
+    net: &impl spleeter::Net,
+    native: Read<'_>,
+    len: usize,
+    rate: u32,
+    from: usize,
+    ready: Ready<'_>,
+) -> bool {
+    at_rate(native, len, rate, from, ready, |len, read, start, fine, back| {
+        spleeter::separate_in_chunks(net, len, read, start, fine, 0, back)
     })
 }
 
@@ -461,7 +504,8 @@ type Ready<'a> = &'a mut dyn FnMut(usize, Vec<[&[f32]; 2]>) -> bool;
 /// Runs a model at its own rate over a track at `rate`, each chunk of ours brought back as soon as the
 /// model's slices under it are done. `model(len, read, start, slice, back)` separates `len` frames.
 fn at_rate(
-    native: [&[f32]; 2],
+    native: Read<'_>,
+    len: usize,
     rate: u32,
     from: usize,
     mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
@@ -469,16 +513,14 @@ fn at_rate(
 ) -> bool {
     // The model's stems come in slices this long, so a chunk of ours waits on no more pieces than it is under.
     const FINE: usize = 4096;
-    let model_rate = djsugar_separation::SAMPLE_RATE;
-    let g = gcd(rate, model_rate);
-    let (pn, pm) = ((rate / g) as usize, (model_rate / g) as usize);
-    let len = native[0].len();
-    let model_len = (len * pm).div_ceil(pn);
+    let at = AtModel::new(native, len, rate);
+    let (pn, pm) = (at.pn, at.pm);
+    let model_len = at.len();
     let chunks = len.div_ceil(CHUNK);
     // For each of our chunks: where it starts with its lead, where that is brought back from, and the model's span.
     let need: Vec<(usize, usize, usize, usize)> = (0..chunks)
         .map(|k| {
-            let s = k * CHUNK - (k * CHUNK).min(SPLIT_LEAD);
+            let s = k * CHUNK - (k * CHUNK).min(CHUNK_LEAD);
             let e = ((k + 1) * CHUNK).min(len);
             let a0 = (s / pn).saturating_sub(2) * pn;
             let m0 = a0 / pn * pm;
@@ -486,16 +528,8 @@ fn at_rate(
             (s, a0, m0, m1.max(m0 + 1))
         })
         .collect();
-    let (to_model, from_model) = (Resampler::new(rate, model_rate), Resampler::new(model_rate, rate));
-    let read = |s: usize, e: usize| -> [Vec<f32>; 2] {
-        let p0 = (s / pm).saturating_sub(2);
-        let a1 = ((e.div_ceil(pm) + 2) * pn).min(len);
-        native.map(|x| {
-            let mut y = to_model.run(&x[p0 * pn..a1]);
-            y.resize(e - p0 * pm, 0.0);
-            y.split_off(s - p0 * pm)
-        })
-    };
+    let from_model = Resampler::new(djsugar_separation::SAMPLE_RATE, rate);
+    let read = |s: usize, e: usize| at.read(s, e);
     let mut have: std::collections::HashMap<usize, Vec<[Vec<f32>; 2]>> = std::collections::HashMap::new();
     let mut sent = vec![false; chunks];
     let mut failed = false;
@@ -545,7 +579,7 @@ fn at_rate(
 /// Resamples as `djsugar_separation::resample` does, value for value, at a fraction of the cost: the filters are
 /// made once rather than on every call, and only their taps that are not zero are run (a tenth of them between
 /// 44.1 and 48 kHz). Around the stem model each of a track's slices is resampled there and back.
-struct Resampler {
+pub(crate) struct Resampler {
     orig: usize,
     new: usize,
     width: usize,
@@ -555,7 +589,7 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(from: u32, to: u32) -> Self {
+    pub(crate) fn new(from: u32, to: u32) -> Self {
         use std::f64::consts::PI;
         let g = gcd(from, to);
         let (orig, new) = ((from / g) as usize, (to / g) as usize);
@@ -586,16 +620,26 @@ impl Resampler {
         Self { orig, new, width, kernel_len, rows }
     }
 
-    fn run(&self, samples: &[f32]) -> Vec<f32> {
+    pub(crate) fn run(&self, samples: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.run_into(samples, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// As [`Resampler::run`], into `out`, with `padded` to work in: both keep their memory for the next call.
+    pub(crate) fn run_into(&self, samples: &[f32], padded: &mut Vec<f32>, out: &mut Vec<f32>) {
+        out.clear();
         if self.orig == self.new || samples.is_empty() {
-            return samples.to_vec();
+            out.extend_from_slice(samples);
+            return;
         }
         let length = samples.len();
-        let mut padded = vec![0.0f32; self.width + length + self.width + self.orig];
+        padded.clear();
+        padded.resize(self.width + length + self.width + self.orig, 0.0);
         padded[self.width..self.width + length].copy_from_slice(samples);
         let strides = (padded.len() - self.kernel_len) / self.orig + 1;
         let target = ((self.new as f64 * length as f64) / self.orig as f64).ceil() as usize;
-        let mut out = Vec::with_capacity(target);
+        out.reserve(target);
         'all: for s in 0..strides {
             for (first, taps) in &self.rows {
                 if out.len() == target {
@@ -606,7 +650,6 @@ impl Resampler {
                 out.push(input.iter().zip(taps).fold(0.0f32, |sum, (x, k)| sum + x * k));
             }
         }
-        out
     }
 }
 
@@ -616,16 +659,6 @@ fn gcd(a: u32, b: u32) -> u32 {
     } else {
         gcd(b, a % b)
     }
-}
-
-pub(crate) fn channels(audio: &Audio) -> [Vec<f32>; 2] {
-    let mut l = Vec::with_capacity(audio.len());
-    let mut r = Vec::with_capacity(audio.len());
-    for f in audio.decoded_chunks().flatten() {
-        l.push(f[0]);
-        r.push(f[1]);
-    }
-    [l, r]
 }
 
 /// Separates the decoded `audio` with Spleeter and gives it the stems, which play at once: the stretch
@@ -673,45 +706,32 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         keep_going()
     };
     let rate = audio.sample_rate;
-    let mut info = default_info();
-    split_drums(&mut info);
-    let stems = Arc::new(Stems::separated(info, rate, audio.len(), Quality::Fast));
+    let stems = Arc::new(Stems::separated(default_info(), rate, audio.len(), Quality::Fast));
     if !audio.set_stems(stems.clone()) {
         return Ok(());
     }
-    let [l, r] = channels(audio);
+    // The models read the song a stretch at a time from its chunks, never as a copy of the whole.
+    let len = audio.decoded();
+    let read = |s: usize, e: usize| audio.channels(s, e - s);
     let model_rate = djsugar_separation::SAMPLE_RATE;
-    // Our stems, with the drums split, for `n` frames from `lead` on.
-    #[allow(clippy::needless_range_loop)] // frame by frame across the stems
+    // Our stems for `n` frames from `lead` on.
     let frames = |parts: &[[&[f32]; 2]], lead: usize| -> Box<[StemFrame]> {
-        let mut low = Lr4::lowpass(rate as f64, KICK_SPLIT_HZ);
         let n = parts[0][0].len();
-        let mut out = Vec::with_capacity(n - lead);
-        for i in 0..n {
-            let at = |s: usize| [parts[FROM_SPLEETER[s]][0][i], parts[FROM_SPLEETER[s]][1][i]];
-            let drums = at(0);
-            let (k, h) = split(&mut low, drums);
-            if i < lead {
-                continue;
-            }
-            let mut f: StemFrame = [[0; 2]; MAX_STEMS];
-            f[0] = k.map(to_i16);
-            for s in 1..4 {
-                f[s] = at(s).map(to_i16);
-            }
-            f[4] = h.map(to_i16);
-            out.push(f);
-        }
-        out.into_boxed_slice()
+        (lead..n)
+            .map(|i| {
+                std::array::from_fn(|s| [parts[FROM_SPLEETER[s]][0][i], parts[FROM_SPLEETER[s]][1][i]].map(to_i16))
+            })
+            .collect()
     };
     let began = std::time::Instant::now();
     // When the first chunk (where the track plays) was had: how long a stem knob waits after a load.
     let first = std::cell::Cell::new(None);
+    // False once the stems are over their budget: the rest of the song plays as it is.
     let fill = |k: usize, f: Box<[StemFrame]>| {
         if first.get().is_none() {
             first.set(Some(began.elapsed()));
         }
-        stems.fill(k, f);
+        stems.fill(k, f)
     };
     let took = |by: &str| {
         crate::note(&format!(
@@ -724,11 +744,9 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     if rate == model_rate {
         // On the NPU HTDemucs takes its pieces in a few milliseconds each, leaving the cores to the rest.
         if let Some(net) = npu.clone() {
-            let read = |s: usize, e: usize| [l[s..e].to_vec(), r[s..e].to_vec()];
-            let complete = htdemucs::separate_in_chunks(&*net, l.len(), read, from, CHUNK, SPLIT_LEAD, |k, parts| {
-                let lead = (k * CHUNK).min(SPLIT_LEAD);
-                fill(k, frames(&parts, lead));
-                keep_going()
+            let complete = htdemucs::separate_in_chunks(&*net, len, read, from, CHUNK, CHUNK_LEAD, |k, parts| {
+                let lead = (k * CHUNK).min(CHUNK_LEAD);
+                fill(k, frames(&parts, lead)) && keep_going()
             });
             if complete {
                 stems.finish();
@@ -738,10 +756,9 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
                 return Ok(());
             }
         }
-        let complete = spleeter::separate_in_chunks(&*net, [&l, &r], from, CHUNK, SPLIT_LEAD, |k, parts| {
-            let lead = (k * CHUNK).min(SPLIT_LEAD);
-            fill(k, frames(&parts, lead));
-            keep_going()
+        let complete = spleeter::separate_in_chunks(&*net, len, read, from, CHUNK, CHUNK_LEAD, |k, parts| {
+            let lead = (k * CHUNK).min(CHUNK_LEAD);
+            fill(k, frames(&parts, lead)) && keep_going()
         });
         if complete {
             stems.finish();
@@ -751,9 +768,8 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     }
     // Another rate. HTDemucs where it is, each chunk of ours brought back as soon as the pieces under it are done.
     if let Some(net) = npu.clone() {
-        let complete = demucs_at(&*net, [&l, &r], rate, from, |k, parts| {
-            fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
-            keep_going()
+        let complete = demucs_at(&*net, &read, len, rate, from, |k, parts| {
+            fill(k, frames(&parts, (k * CHUNK).min(CHUNK_LEAD))) && keep_going()
         });
         if complete {
             stems.finish();
@@ -763,9 +779,8 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
             return Ok(());
         }
     }
-    let complete = spleeter_at(&*net, [&l, &r], rate, from, &mut |k, parts| {
-        fill(k, frames(&parts, (k * CHUNK).min(SPLIT_LEAD)));
-        keep_going()
+    let complete = spleeter_at(&*net, &read, len, rate, from, &mut |k, parts| {
+        fill(k, frames(&parts, (k * CHUNK).min(CHUNK_LEAD))) && keep_going()
     });
     if !complete {
         return Ok(());
@@ -785,27 +800,26 @@ mod tests {
     #[ignore]
     fn spleeter_on_load_fills_the_stems_from_the_cue() {
         let audio = crate::synth::render_with(124.0, 0.25, 60.0, 5);
-        let audio =
-            Audio::from_frames(djsugar_separation::SAMPLE_RATE, audio.decoded_chunks().flatten().copied().collect());
+        let audio = Audio::from_frames(djsugar_separation::SAMPLE_RATE, audio.decoded_chunks().flatten().collect());
         let t = std::time::Instant::now();
         separate_fast(&audio, 30 * 44_100, || true).unwrap();
         println!("60 s separated in {:.2} s", t.elapsed().as_secs_f64());
         let stems = audio.stems().unwrap();
         assert!(stems.is_complete());
-        assert_eq!(stems.count(), 5);
+        assert_eq!(stems.count(), 4);
         assert_eq!(stems.quality, Quality::Fast);
         // The stems add up to the track.
         let i = 20 * 44_100;
         let (orig, all) = (audio.frame(i), stems.mix(i, &[0.0; MAX_STEMS], || [0.0; 2]));
         assert!((orig[0] + all[0]).abs() < 2e-3, "{orig:?} {all:?}");
-        // The synth's drums are mostly kick and hats: muting both takes out most of it.
+        // Muting the synth's drums takes out some of it.
         let rms = |g: [f32; MAX_STEMS]| {
             let e: f32 = (0..44_100 * 10).map(|k| stems.mix(i + k, &g, || audio.frame(i + k))[0].powi(2)).sum();
             e.sqrt()
         };
         let full = rms([1.0; MAX_STEMS]);
-        let no_drums = rms([0.0, 1.0, 1.0, 1.0, 0.0]);
-        println!("full {full:.1}, without kick and hats {no_drums:.1}");
+        let no_drums = rms([0.0, 1.0, 1.0, 1.0]);
+        println!("full {full:.1}, without drums {no_drums:.1}");
         assert!(no_drums < full);
     }
 
@@ -821,8 +835,8 @@ mod tests {
         println!("{} bytes whole, {} packed", whole.len(), std::fs::metadata(&small).unwrap().len());
         let small = crate::packed::read(&small).unwrap();
         let audio = crate::decode::decode(Path::new(&track)).unwrap();
-        let [l, r] = channels(&audio);
-        let n = l.len().min(30 * 44_100);
+        let n = audio.decoded().min(30 * 44_100);
+        let [l, r] = audio.channels(0, n);
         let split = |bytes: &[u8]| {
             spleeter::separate(&spleeter::cpu::Net::load(bytes).unwrap(), [&l[..n], &r[..n]], 0, |_, _| {})
         };
@@ -864,7 +878,8 @@ mod tests {
         let t = std::time::Instant::now();
         let mut kept = 0usize;
         let complete = at_rate(
-            [&native[0], &native[1]],
+            &|s, e| [native[0][s..e].to_vec(), native[1][s..e].to_vec()],
+            native[0].len(),
             rate as u32,
             0,
             |_, parts| {
@@ -912,12 +927,13 @@ mod tests {
         let mut got = vec![Vec::new(); 2];
         let mut order = Vec::new();
         let complete = at_rate(
-            [&native[0], &native[1]],
+            &|s, e| [native[0][s..e].to_vec(), native[1][s..e].to_vec()],
+            native[0].len(),
             rate as u32,
             0,
             |k, parts| {
                 order.push(k);
-                let lead = (k * CHUNK).min(SPLIT_LEAD);
+                let lead = (k * CHUNK).min(CHUNK_LEAD);
                 for c in 0..2 {
                     got[c].extend_from_slice(&parts[0][c][lead..]);
                 }
@@ -1024,12 +1040,19 @@ mod demucs_at_tests {
         want.resize(len, 0.0);
         let mut got = vec![0.0f32; len];
         let mut seen = 0;
-        let done = demucs_at(&Vocals, [&native, &native], rate, 3 * CHUNK + 999, |k, parts| {
-            let lead = (k * CHUNK).min(SPLIT_LEAD);
-            got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
-            seen += 1;
-            true
-        });
+        let done = demucs_at(
+            &Vocals,
+            &|s, e| [native[s..e].to_vec(), native[s..e].to_vec()],
+            len,
+            rate,
+            3 * CHUNK + 999,
+            |k, parts| {
+                let lead = (k * CHUNK).min(CHUNK_LEAD);
+                got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
+                seen += 1;
+                true
+            },
+        );
         assert!(done);
         assert_eq!(seen, len.div_ceil(CHUNK));
         let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
@@ -1058,12 +1081,19 @@ mod demucs_at_tests {
         want.resize(len, 0.0);
         let mut got = vec![0.0f32; len];
         let mut seen = 0;
-        let done = spleeter_at(&AllVocals, [&native, &native], rate, 3 * CHUNK + 999, &mut |k, parts| {
-            let lead = (k * CHUNK).min(SPLIT_LEAD);
-            got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
-            seen += 1;
-            true
-        });
+        let done = spleeter_at(
+            &AllVocals,
+            &|s, e| [native[s..e].to_vec(), native[s..e].to_vec()],
+            len,
+            rate,
+            3 * CHUNK + 999,
+            &mut |k, parts| {
+                let lead = (k * CHUNK).min(CHUNK_LEAD);
+                got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
+                seen += 1;
+                true
+            },
+        );
         assert!(done);
         assert_eq!(seen, len.div_ceil(CHUNK));
         let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);

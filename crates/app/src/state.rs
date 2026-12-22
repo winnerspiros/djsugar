@@ -8552,7 +8552,7 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
     while !g.to.is_file() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().copied().collect();
+    let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().collect();
     let t = Track::new(audio.sample_rate, frames);
     let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false, None);
     let _ = tx.send((Job::Analysed(d, n), Some(l)));
@@ -8668,7 +8668,7 @@ fn from_front(
         crate::log::note(&format!("{} stopped decoding: {why}", entry.title));
         return Ok(());
     }
-    let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().copied().collect();
+    let frames: Box<[[f32; 2]]> = audio.decoded_chunks().flatten().collect();
     let t = Track::new(audio.sample_rate, frames);
     let title = entry.title.clone();
     let l = analyse(&t, entry, true, &Job::Deck(d, n), ears, tx, false, None);

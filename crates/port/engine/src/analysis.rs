@@ -167,7 +167,7 @@ pub fn tag_tempo(bpm_hint: Option<f64>) -> Option<f64> {
 pub fn analyse(audio: &Audio, hint: impl Into<TempoHint>) -> Analysis {
     let mut a = Analyser::new(audio.sample_rate, audio.len());
     for chunk in audio.decoded_chunks() {
-        a.feed(chunk);
+        a.feed(&chunk);
     }
     a.finish(audio, hint)
 }
@@ -180,7 +180,7 @@ pub fn detect_key(audio: &Audio, detector: Detector) -> Option<Key> {
         let mut eq = Isolator::new(sr);
         let mut key = KeyDetector::new(sr);
         for f in audio.decoded_chunks().flatten() {
-            let [lo, mid, _] = eq.split(*f);
+            let [lo, mid, _] = eq.split(f);
             key.push((lo[0] + lo[1] + mid[0] + mid[1]) * 0.5);
         }
         key.key()
@@ -799,7 +799,7 @@ mod tests {
     fn analysing_piece_by_piece_matches_all_at_once() {
         let audio = synth::render_with(128.0, 0.05, 30.0, 5);
         let whole = analyse(&audio, None);
-        let frames: Vec<[f32; 2]> = audio.decoded_chunks().flatten().copied().collect();
+        let frames: Vec<[f32; 2]> = audio.decoded_chunks().flatten().collect();
         // Overestimate the length, as a decoder's estimate may.
         let mut a = Analyser::new(audio.sample_rate, audio.len() + 5_000);
         let partial = {
@@ -831,7 +831,7 @@ mod tests {
         // 64 beats at 120 BPM (32 s), then 60 s at 126 BPM.
         let first = synth::render_with(120.0, 0.0, 32.0, 4);
         let second = synth::render_with(126.0, 0.0, 60.0, 4);
-        let frames: Vec<[f32; 2]> = first.decoded_chunks().chain(second.decoded_chunks()).flatten().copied().collect();
+        let frames: Vec<[f32; 2]> = first.decoded_chunks().chain(second.decoded_chunks()).flatten().collect();
         let audio = Audio::from_frames(first.sample_rate, frames);
         let a = analyse(&audio, None);
         assert!(a.grid.is_dynamic(), "{:?}", a.grid);

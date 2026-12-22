@@ -392,6 +392,10 @@ struct Deck {
     shifter: KeyShifter,
     /// This buffer's audio from the shifter, when it is in use.
     shifted: Vec<[f32; 2]>,
+    /// The frames mixed for the sinc reader at the play position, at a jump's declick and for the stem send.
+    mixed: Premix,
+    declick_mixed: Premix,
+    send_mixed: Premix,
     /// Low-pass state that softens fast waveform scrubbing.
     scrub_tone: [f32; 2],
     /// A scratched record through the cartridge: quiet when slow, silent when held.
@@ -1593,7 +1597,7 @@ impl Frames for StemMix<'_> {
         let gains = std::array::from_fn(|k| self.from[k] + (self.to[k] - self.from[k]) * t);
         let w = self.up_from + (self.up_to - self.up_from) * t;
         if self.solo {
-            return self.stems.solo_blend(self.up, w, i, &gains);
+            return self.stems.solo_blend(self.up, w, i, &gains, || self.audio.frame(i));
         }
         self.stems.mix_blend(self.up, w, i, &gains, || self.audio.frame(i))
     }
@@ -1782,15 +1786,23 @@ pub(crate) fn read<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
     y
 }
 
-/// Taps and phases of the reader for a track at another rate than the output's.
+/// Taps and phases of the sinc reader.
 const FINE_TAPS: usize = 72;
 const FINE_PHASES: usize = 512;
 
-/// The reader's table: for each phase between two frames (and the one past the last, the same as the first
-/// a frame on), a sinc under a Kaiser window, summing to one.
-fn fine_table() -> &'static [[f32; FINE_TAPS]] {
-    static TABLE: std::sync::OnceLock<Vec<[f32; FINE_TAPS]>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
+/// The steps (source frames per output frame) the sinc reader has a table for. A step reads with the first at
+/// or above it, whose low-pass sits at the track's Nyquist over that step: read faster than its rate, a track's top
+/// octave would otherwise fold back down as false highs.
+const SINC_BANDS: [f64; 6] = [1.0, 1.06, 1.12, 1.25, 1.5, 2.0];
+/// The slowest step read through the sinc reader; slower, and faster than the last band, a deck is being
+/// scratched or wound, and is read as a record.
+const SINC_SLOWEST: f64 = 0.5;
+
+/// The sinc reader's tables, one a band: for each phase between two frames (and the one past the last, the same
+/// as the first a frame on), a sinc under a Kaiser window, summing to one.
+fn sinc_tables() -> &'static [Vec<[f32; FINE_TAPS]>] {
+    static TABLES: std::sync::OnceLock<Vec<Vec<[f32; FINE_TAPS]>>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
         // The zeroth modified Bessel function, by its series.
         let bessel = |x: f64| {
             let (mut sum, mut term) = (1.0, 1.0);
@@ -1804,61 +1816,149 @@ fn fine_table() -> &'static [[f32; FINE_TAPS]] {
         // 48 kHz casts its image at 24.1 kHz, as far above the track's top as the tone is below it.
         const BETA: f64 = 10.5;
         let half = FINE_TAPS as f64 / 2.0;
-        (0..=FINE_PHASES)
-            .map(|n| {
-                let t = n as f64 / FINE_PHASES as f64;
-                let mut taps = [0f64; FINE_TAPS];
-                for (k, tap) in taps.iter_mut().enumerate() {
-                    let x = k as f64 - (half - 1.0) - t;
-                    let wave = if x.abs() < 1e-9 {
-                        1.0
-                    } else {
-                        (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
-                    };
-                    let edge = (1.0 - (x / half).powi(2)).max(0.0).sqrt();
-                    *tap = wave * bessel(BETA * edge) / bessel(BETA);
-                }
-                let sum: f64 = taps.iter().sum();
-                taps.map(|v| (v / sum) as f32)
-            })
-            .collect()
+        let table = |band: f64| -> Vec<[f32; FINE_TAPS]> {
+            let cut = 1.0 / band;
+            (0..=FINE_PHASES)
+                .map(|n| {
+                    let t = n as f64 / FINE_PHASES as f64;
+                    let mut taps = [0f64; FINE_TAPS];
+                    for (k, tap) in taps.iter_mut().enumerate() {
+                        let x = k as f64 - (half - 1.0) - t;
+                        let wave = if x.abs() < 1e-9 {
+                            1.0
+                        } else {
+                            (std::f64::consts::PI * cut * x).sin() / (std::f64::consts::PI * cut * x)
+                        };
+                        let edge = (1.0 - (x / half).powi(2)).max(0.0).sqrt();
+                        *tap = wave * bessel(BETA * edge) / bessel(BETA);
+                    }
+                    let sum: f64 = taps.iter().sum();
+                    taps.map(|v| (v / sum) as f32)
+                })
+                .collect()
+        };
+        SINC_BANDS.iter().map(|&band| table(band)).collect()
     })
 }
 
-/// Reads a stereo frame at a fractional position as [`read`] does, by 72 frames about it instead of four:
-/// a track at another rate than the output's keeps its highs and gains no false ones. On a frame exactly, it
-/// is that frame.
-#[inline]
-pub(crate) fn read_fine<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
-    let i = pos.floor() as isize;
-    let t = pos - i as f64;
-    if t == 0.0 {
-        return audio.frame_at(i);
+/// Builds the sinc reader's tables, so the audio thread never does.
+pub(crate) fn warm_sinc() {
+    sinc_tables();
+}
+
+/// Reads a stereo frame at a fractional position as [`read`] does, by 72 frames about it instead of four, with one
+/// band's table: a track at another rate than the output's, or sped up, keeps its highs and gains no false ones.
+/// On a frame exactly, it is that frame.
+#[derive(Clone, Copy)]
+pub(crate) struct Sinc(&'static [[f32; FINE_TAPS]]);
+
+impl Sinc {
+    /// The reader for `step` source frames per output frame, or none outside [`SINC_SLOWEST`] to the last band.
+    pub(crate) fn at(step: f64) -> Option<Self> {
+        if step < SINC_SLOWEST {
+            return None;
+        }
+        let band = SINC_BANDS.iter().position(|&b| step <= b)?;
+        Some(Self(&sinc_tables()[band]))
     }
-    let table = fine_table();
-    let at = t * FINE_PHASES as f64;
-    let n = at as usize;
-    let w = (at - n as f64) as f32;
-    let (a, b) = (&table[n], &table[n + 1]);
-    let first = i - (FINE_TAPS as isize / 2 - 1);
-    let mut y = [0.0f32; 2];
-    // Read as one slice where it can be: 72 lookups of a chunk each, two decks, every frame, were most of the
-    // decks' time on the phone's slow cores.
-    if let Some(x) = audio.span(first, FINE_TAPS) {
-        for ((x, a), b) in x.iter().zip(a).zip(b) {
-            let h = a + (b - a) * w;
+
+    /// The frame `pos` falls after, the first of the frames read, and the phase's two rows and the weight between.
+    #[inline]
+    fn place(self, pos: f64) -> (isize, isize, &'static [f32; FINE_TAPS], &'static [f32; FINE_TAPS], f32) {
+        let i = pos.floor() as isize;
+        let at = (pos - i as f64) * FINE_PHASES as f64;
+        let n = at as usize;
+        (i, i - (FINE_TAPS as isize / 2 - 1), &self.0[n], &self.0[n + 1], (at - n as f64) as f32)
+    }
+
+    /// Every tap read from `audio` itself: what [`Self::read_mixed`] is checked against.
+    #[cfg(test)]
+    pub(crate) fn read<F: Frames + ?Sized>(self, audio: &F, pos: f64) -> [f32; 2] {
+        let (i, first, a, b, w) = self.place(pos);
+        if pos == i as f64 {
+            return audio.frame_at(i);
+        }
+        if let Some(x) = audio.span(first, FINE_TAPS) {
+            return taps(x, a, b, w);
+        }
+        let mut y = [0.0f32; 2];
+        for k in 0..FINE_TAPS {
+            let x = audio.frame_at(first + k as isize);
+            let h = a[k] + (b[k] - a[k]) * w;
             y[0] += x[0] * h;
             y[1] += x[1] * h;
         }
-        return y;
+        y
     }
-    for k in 0..FINE_TAPS {
-        let x = audio.frame_at(first + k as isize);
-        let h = a[k] + (b[k] - a[k]) * w;
+
+    /// The frame at `pos`. Frames are read as one slice where they are one (72 lookups of a chunk each, two decks,
+    /// every frame, were most of the decks' time on the phone's slow cores); where not (stems, the restorer's
+    /// layer, a gapless join) each is mixed once into `mixed` rather than once for each of the 72 reads taking it.
+    pub(crate) fn read_mixed<F: Frames + ?Sized>(self, audio: &F, mixed: &mut Premix, pos: f64) -> [f32; 2] {
+        let (i, first, a, b, w) = self.place(pos);
+        if pos == i as f64 {
+            return audio.frame_at(i);
+        }
+        match audio.span(first, FINE_TAPS) {
+            Some(x) => taps(x, a, b, w),
+            None => taps(mixed.frames(audio, first, FINE_TAPS), a, b, w),
+        }
+    }
+}
+
+/// The sinc's taps between rows `a` and `b` at `w` over `x`.
+#[inline]
+fn taps(x: &[[f32; 2]], a: &[f32; FINE_TAPS], b: &[f32; FINE_TAPS], w: f32) -> [f32; 2] {
+    let mut y = [0.0f32; 2];
+    for ((x, a), b) in x.iter().zip(a).zip(b) {
+        let h = a + (b - a) * w;
         y[0] += x[0] * h;
         y[1] += x[1] * h;
     }
     y
+}
+
+/// Frames a [`Premix`] holds.
+const PREMIX_FRAMES: usize = 1024;
+
+/// A run of a source's frames, each mixed once, for [`Sinc::read_mixed`]. Reads that move on reuse what they
+/// overlap; a read anywhere else starts the run afresh.
+pub(crate) struct Premix {
+    buf: Box<[[f32; 2]]>,
+    first: isize,
+    len: usize,
+}
+
+impl Premix {
+    pub(crate) fn new() -> Self {
+        // Written frame by frame, not handed out zeroed: zeroed memory may be pages the system maps only on first
+        // touch, and that touch would land in an audio callback.
+        let buf = (0..PREMIX_FRAMES).map(|_| std::hint::black_box([0.0; 2])).collect();
+        Self { buf, first: 0, len: 0 }
+    }
+
+    /// Forgets the frames mixed: the source or its gains have changed.
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Frames `first..first + n` of `audio`, mixing only those not held yet.
+    fn frames<F: Frames + ?Sized>(&mut self, audio: &F, first: isize, n: usize) -> &[[f32; 2]] {
+        let end = self.first + self.len as isize;
+        if self.len == 0 || first < self.first || first > end {
+            (self.first, self.len) = (first, 0);
+        } else if (first - self.first) as usize + n > self.buf.len() {
+            let skip = (first - self.first) as usize;
+            self.buf.copy_within(skip..self.len, 0);
+            (self.first, self.len) = (first, self.len - skip);
+        }
+        let from = (first - self.first) as usize;
+        while self.len < from + n {
+            self.buf[self.len] = audio.frame_at(self.first + self.len as isize);
+            self.len += 1;
+        }
+        &self.buf[from..from + n]
+    }
 }
 
 /// The master limiter's ceiling: -0.5 dBFS, a little room for the peaks
@@ -2179,7 +2279,7 @@ impl Engine {
     pub fn new(registry: &ControlRegistry, sample_rate: f64) -> (Self, EngineInput) {
         let master = create_global_controls(registry);
         // Made here, not on the audio thread's first read.
-        fine_table();
+        warm_sinc();
         // The rate the engine runs at, as [App],samplerate.
         registry.indicator("[App]", "samplerate", 384_000.0).set(sample_rate);
         let decks = (0..NUM_DECKS)
@@ -2254,6 +2354,9 @@ impl Engine {
                 file_key: None,
                 shifter: KeyShifter::new(sample_rate),
                 shifted: vec![[0.0; 2]; 4096],
+                mixed: Premix::new(),
+                declick_mixed: Premix::new(),
+                send_mixed: Premix::new(),
                 scrub_tone: [0.0; 2],
                 needle: Default::default(),
                 needle_mix: 0.0,
@@ -4182,6 +4285,18 @@ impl Engine {
                 && !groove_on[i]
                 && !looper_on[i]
         });
+        // Played forwards at about its own speed (or a track's rate apart), a deck is read through the sinc band for
+        // the fastest step of the buffer; scratched or wound, as a record.
+        let sinc: [Option<Sinc>; NUM_DECKS] = std::array::from_fn(|i| {
+            let ((v0, v1), ratio) = (plans[i].velocity, plans[i].ratio);
+            Sinc::at(v0.max(v1) * ratio).filter(|_| v0.min(v1) * ratio >= SINC_SLOWEST)
+        });
+        // Frames mixed at last buffer's gains are mixed again.
+        for d in &mut self.decks {
+            d.mixed.clear();
+            d.declick_mixed.clear();
+            d.send_mixed.clear();
+        }
         for f in 0..frames {
             let r = (f + 1) as f32 / frames as f32;
             let lerp = |(a, b): (f32, f32)| a + (b - a) * r;
@@ -4202,26 +4317,29 @@ impl Engine {
                     let (v0, v1) = p.velocity;
                     // Ramp the speed across the buffer so scratching does not zip.
                     let v = v0 + (v1 - v0) * r as f64;
-                    // Played forwards at about its own speed, it is read finely; scratched or sped, as a record.
-                    let fine = (0.5..=1.02).contains(&(v * p.ratio));
                     let g = lerp(p.layer) * p.layer_gain;
-                    let source = |pos: f64| match (p.stems, audio.stems()) {
+                    let fine = sinc[i];
+                    let source = |mixed: &mut Premix, pos: f64| match (p.stems, audio.stems()) {
                         (Some((from, to)), Some(stems)) => {
                             let gains = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * r);
                             let (u0, u1) = p.stem_upgrade;
                             let w = u0 + (u1 - u0) * r;
                             let mix = StemMix::blending(stems, audio, gains, gains, (w, w), 1.0);
                             let mix = layered(mix, audio, (g, g), 1.0);
-                            if fine {
-                                read_fine(&mix, pos)
-                            } else {
-                                read(&mix, pos)
+                            match fine {
+                                Some(sinc) => sinc.read_mixed(&mix, mixed, pos),
+                                None => read(&mix, pos),
                             }
                         }
-                        _ if fine => read_fine(&layered(joined(audio, &joins[i]), audio, (g, g), 1.0), pos),
-                        _ => read(&layered(joined(audio, &joins[i]), audio, (g, g), 1.0), pos),
+                        _ => {
+                            let track = layered(joined(audio, &joins[i]), audio, (g, g), 1.0);
+                            match fine {
+                                Some(sinc) => sinc.read_mixed(&track, mixed, pos),
+                                None => read(&track, pos),
+                            }
+                        }
                     };
-                    s = if p.shifted { d.shifted[f] } else { source(d.pos) };
+                    s = if p.shifted { d.shifted[f] } else { source(&mut d.mixed, d.pos) };
                     if let (Some((from, to)), Some(stems)) = (p.stem_send, audio.stems()) {
                         send = if p.shifted {
                             d.stem_shifted[f]
@@ -4230,16 +4348,15 @@ impl Engine {
                             let (u0, u1) = p.stem_upgrade;
                             let u = u0 + (u1 - u0) * r;
                             let solo = StemMix::solo(stems, audio, w, w, (u, u), 1.0);
-                            if fine {
-                                read_fine(&solo, d.pos)
-                            } else {
-                                read(&solo, d.pos)
+                            match fine {
+                                Some(sinc) => sinc.read_mixed(&solo, &mut d.send_mixed, d.pos),
+                                None => read(&solo, d.pos),
                             }
                         };
                     }
                     match p.shift_fade {
                         Some(ShiftFade::In(n)) if f < n => {
-                            s = crossfade(source(d.pos), s, (f + 1) as f32 / n as f32);
+                            s = crossfade(source(&mut d.mixed, d.pos), s, (f + 1) as f32 / n as f32);
                         }
                         // `shifted` holds what the stretcher would have played on.
                         Some(ShiftFade::Out(n)) if f < n => {
@@ -4249,7 +4366,7 @@ impl Engine {
                     }
                     let step = v * p.ratio;
                     if let Some(dc) = &mut d.declick {
-                        s = dc.mix(s, source(dc.pos));
+                        s = dc.mix(s, source(&mut d.declick_mixed, dc.pos));
                         dc.pos += step;
                         if dc.left == 0 {
                             d.declick = None;
@@ -4772,6 +4889,11 @@ impl DryChain {
 mod tests {
     use super::*;
 
+    /// The sinc reader at a step of one.
+    fn read_fine<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
+        Sinc::at(1.0).unwrap().read(audio, pos)
+    }
+
     #[test]
     fn a_fader_cut_lands_in_a_millisecond_and_a_move_takes_the_buffer() {
         let (frames, rate) = (1024, 48_000.0);
@@ -4991,7 +5113,7 @@ mod tests {
         let frames: Vec<_> = (0..n)
             .map(|i| {
                 let v = (std::f64::consts::TAU * 220.0 * i as f64 / SR).sin() as f32 * 0.5;
-                [[v, v], [0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]]
+                [[v, v], [0.0; 2], [0.0; 2], [0.0; 2]]
             })
             .collect();
         let stems = crate::stems::Stems::from_frames(crate::stems::default_info(), SR as u32, &frames);
@@ -5033,9 +5155,12 @@ mod tests {
         let n = (SR * 4.0) as usize;
         let tone = |hz: f64, i: usize| (std::f64::consts::TAU * hz * i as f64 / SR).sin() as f32 * 0.3;
         let audio = Audio::from_frames(SR as u32, (0..n).map(|i| [tone(220.0, i) + tone(330.0, i); 2]).collect());
-        let mut info = crate::stems::default_info();
-        crate::stems::split_drums(&mut info);
-        let stems = Arc::new(crate::stems::Stems::separated(info, SR as u32, n, crate::stems::Quality::Fast));
+        let stems = Arc::new(crate::stems::Stems::separated(
+            crate::stems::default_info(),
+            SR as u32,
+            n,
+            crate::stems::Quality::Fast,
+        ));
         // Only the first 0.9 s is separated (of the 1.5 s rendered).
         let frames = (0..(SR * 0.9) as usize)
             .map(|i| {
@@ -5072,7 +5197,7 @@ mod tests {
         let frames: Vec<_> = (0..n)
             .map(|i| {
                 let v = (std::f64::consts::TAU * 440.0 * i as f64 / SR).sin() as f32 * 0.3;
-                [[0.0; 2], [0.0; 2], [0.0; 2], [v, v], [0.0; 2]]
+                [[0.0; 2], [0.0; 2], [0.0; 2], [v, v]]
             })
             .collect();
         let stems = crate::stems::Stems::from_frames(crate::stems::default_info(), SR as u32, &frames);
@@ -5495,7 +5620,7 @@ mod tests {
         let pad_slot = || c("[EffectRack1_EffectUnit6_Effect1]", "enabled");
         // Acapella (only the vocals, stem 4), a level turned down and a
         // Pad FX left on.
-        for s in [1, 2, 3, 5] {
+        for s in [1, 2, 3] {
             stem(s, "mute").set_bool(true);
         }
         stem(4, "volume").set(0.3);
@@ -5504,7 +5629,7 @@ mod tests {
 
         load(&mut input, 0, short_track(124.0, 4.0));
         run(&mut engine, 0.02);
-        for s in 1..=5 {
+        for s in 1..=4 {
             assert!(!stem(s, "mute").get_bool(), "stem {s} plays");
         }
         assert_eq!(stem(4, "volume").get(), 1.0);
@@ -5754,7 +5879,7 @@ mod tests {
         let frames: Vec<_> = (0..n)
             .map(|i| {
                 let v = (std::f64::consts::TAU * 220.0 * i as f64 / SR).sin() as f32 * 0.3;
-                [[v, v]; 5]
+                [[v, v]; 4]
             })
             .collect();
         let audio = Audio::from_frames(SR as u32, frames.iter().map(|f| f[0]).collect());
@@ -6984,6 +7109,44 @@ mod tests {
         eprintln!("{said}worst level {:.3} dB, worst rest {:.1} dB, {ns:.1} ns a frame ({sum})", worst.0, worst.1);
         assert!(worst.0 > -0.1, "{said}");
         assert!(worst.1 < -100.0, "{said}");
+    }
+
+    /// The level in dB of `hz` in `out` at 48 kHz, against full scale.
+    fn tone_db(out: &[f64], hz: f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / 48_000.0;
+        let (mut s, mut c) = (0.0, 0.0);
+        for (n, y) in out.iter().enumerate() {
+            s += y * (w * n as f64).sin();
+            c += y * (w * n as f64).cos();
+        }
+        20.0 * (2.0 * (s * s + c * c).sqrt() / out.len() as f64).log10()
+    }
+
+    #[test]
+    fn a_track_sped_up_half_again_folds_no_highs_back_down() {
+        // A 48 kHz track at 48 kHz played half as fast again: a 20 kHz tone would come out at 30 kHz, past the
+        // output's top, and fold back to 18 kHz; a 6 kHz one comes out at 9 kHz.
+        struct Tone(f64);
+        impl Frames for Tone {
+            fn frame(&self, i: usize) -> [f32; 2] {
+                self.frame_at(i as isize)
+            }
+            fn frame_at(&self, k: isize) -> [f32; 2] {
+                [(k as f64 * std::f64::consts::TAU * self.0 / 48_000.0).sin() as f32; 2]
+            }
+        }
+        let played = |sinc: Sinc, hz: f64| -> Vec<f64> {
+            (0..48_000).map(|n| f64::from(sinc.read(&Tone(hz), 1000.3 + n as f64 * 1.5)[0])).collect()
+        };
+        let (banded, unbanded) = (Sinc::at(1.5).unwrap(), Sinc::at(1.0).unwrap());
+        let folded = tone_db(&played(banded, 20_000.0), 18_000.0);
+        let before = tone_db(&played(unbanded, 20_000.0), 18_000.0);
+        let kept = tone_db(&played(banded, 6_000.0), 9_000.0);
+        eprintln!("folded back {folded:.1} dB (the unbanded table's {before:.1} dB), 9 kHz kept at {kept:.3} dB");
+        assert!(folded < -90.0, "{folded}");
+        assert!(before > -10.0, "{before}");
+        assert!(kept.abs() < 0.1, "{kept}");
+        assert!(Sinc::at(2.01).is_none() && Sinc::at(0.49).is_none(), "scratching and winding read as a record");
     }
 
     #[test]
@@ -9290,6 +9453,11 @@ mod tests {
 #[cfg(test)]
 mod layer_tests {
     use super::*;
+
+    /// The sinc reader at a step of one.
+    fn read_fine<F: Frames + ?Sized>(audio: &F, pos: f64) -> [f32; 2] {
+        Sinc::at(1.0).unwrap().read(audio, pos)
+    }
     use crate::restore::Layer;
 
     /// A song and a layer of known frames, filled by way of the kept form so no model is needed.
@@ -9367,5 +9535,53 @@ mod layer_tests {
         let off = layered(joined(&audio, &joins), &audio, (0.0, 0.0), 1.0);
         assert!(off.layer.is_none(), "a silent layer leaves the reads of whole spans as they were");
         assert_eq!(off.frame(7_000), audio.frame(7_000));
+    }
+
+    #[test]
+    fn frames_mixed_once_read_as_frames_mixed_for_every_tap() {
+        let n = 40_000;
+        let (audio, _) = song_and_layer(n);
+        let joins: Joins = (None, None);
+        let with = layered(joined(&audio, &joins), &audio, (1.0, 1.0), 1.0);
+        assert!(with.span(100, FINE_TAPS).is_none(), "the layer leaves no one slice to read");
+        let mut mixed = Premix::new();
+        // At a track's rate apart, sped up, wrapping round a loop now and then, and at the start.
+        for step in [0.918_75, 1.0, 1.07, 1.3, 1.9] {
+            let sinc = Sinc::at(step).unwrap();
+            let mut pos = 0.4;
+            for k in 0..20_000 {
+                let (a, b) = (sinc.read(&with, pos), sinc.read_mixed(&with, &mut mixed, pos));
+                assert!((a[0] - b[0]).abs() <= 1e-6 && (a[1] - b[1]).abs() <= 1e-6, "at {pos}: {a:?} against {b:?}");
+                pos += step;
+                if k % 3_000 == 2_999 {
+                    pos -= 1_234.5;
+                }
+            }
+        }
+    }
+
+    /// Times a deck's sinc read of a song with its layer on, each frame mixed for every tap against once.
+    #[test]
+    #[ignore]
+    fn bench_sinc_read_mixed_once() {
+        let n = 1 << 18;
+        let (audio, _) = song_and_layer(n);
+        let joins: Joins = (None, None);
+        let with = layered(joined(&audio, &joins), &audio, (1.0, 1.0), 1.0);
+        let sinc = Sinc::at(1.0).unwrap();
+        let mut mixed = Premix::new();
+        let frames = 2_000_000;
+        let time = |read: &mut dyn FnMut(f64) -> [f32; 2]| {
+            let began = std::time::Instant::now();
+            let mut sum = 0.0;
+            for k in 0..frames {
+                sum += read(100.0 + (k % 200_000) as f64 * 0.918_75)[0];
+            }
+            (began.elapsed().as_nanos() as f64 / frames as f64, sum)
+        };
+        let (each, a) = time(&mut |pos| sinc.read(&with, pos));
+        let (once, b) = time(&mut |pos| sinc.read_mixed(&with, &mut mixed, pos));
+        let (record, _) = time(&mut |pos| read(&with, pos));
+        eprintln!("mixed every tap {each:.1} ns a frame, once {once:.1} ns, Hermite {record:.1} ns ({a} {b})");
     }
 }

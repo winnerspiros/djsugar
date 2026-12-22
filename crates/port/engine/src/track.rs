@@ -1,5 +1,6 @@
 //! Track metadata, decoded audio and waveform summaries.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -159,10 +160,122 @@ fn chunk_len(k: usize) -> usize {
     }
 }
 
-/// One chunk of decoded frames, set once when it has been decoded.
-type Chunk = OnceLock<Box<[[f32; 2]]>>;
+/// How an [`Audio`] keeps its decoded frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// As 32-bit floats: for sources of more than 16 bits, and for audio made here.
+    Float,
+    /// As 16-bit samples under one scale a chunk, half the memory: for 16-bit and lossy sources, whose own
+    /// resolution lies under it (see [`Stored::sixteen`]).
+    Sixteen,
+}
 
-/// Decoded stereo audio at the file's own sample rate. A track can play while it is still being decoded: an [`AudioWriter`]
+impl Depth {
+    /// How to keep a source of `bits` bits a sample; lossy codecs give none and are kept in 16.
+    pub fn of(bits: Option<u32>) -> Depth {
+        match bits {
+            Some(b) if b > 16 => Depth::Float,
+            _ => Depth::Sixteen,
+        }
+    }
+}
+
+/// One chunk of decoded frames, as [`Depth`] says.
+enum Stored {
+    Float(Box<[[f32; 2]]>),
+    Sixteen { scale: f32, frames: Box<[[i16; 2]]> },
+}
+
+impl Stored {
+    /// `frames` in 16 bits. Exactly when every sample is a 16-bit one (16-bit PCM or FLAC), so they play bit for bit
+    /// as the file has them; else under a scale from the chunk's peak, so a lossy decoder's overs past full scale are
+    /// kept unclipped and the rounding stays at least 96 dB under the chunk's peak.
+    fn sixteen(frames: &[[f32; 2]]) -> Stored {
+        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let exact = frames.iter().flatten().all(|&v| {
+            let q = v * 32_768.0;
+            q == q.round() && (-32_768.0..=32_767.0).contains(&q)
+        });
+        let peak = frames.iter().flatten().fold(0.0f32, |m, &v| m.max(clean(v).abs()));
+        let scale = if exact || peak == 0.0 { 1.0 / 32_768.0 } else { peak / f32::from(i16::MAX) };
+        let q = |v: f32| (clean(v) / scale).round() as i16;
+        Stored::Sixteen { scale, frames: frames.iter().map(|f| [q(f[0]), q(f[1])]).collect() }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Stored::Float(f) => f.len(),
+            Stored::Sixteen { frames, .. } => frames.len(),
+        }
+    }
+
+    /// The bytes it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            Stored::Float(f) => std::mem::size_of_val(&**f),
+            Stored::Sixteen { frames, .. } => std::mem::size_of_val(&**frames),
+        }
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> Option<[f32; 2]> {
+        match self {
+            Stored::Float(f) => f.get(i).copied(),
+            Stored::Sixteen { scale, frames } => {
+                frames.get(i).map(|f| [f32::from(f[0]) * scale, f32::from(f[1]) * scale])
+            }
+        }
+    }
+
+    /// The frames as floats: borrowed when they are kept so, else made.
+    fn floats(&self) -> Cow<'_, [[f32; 2]]> {
+        match self {
+            Stored::Float(f) => Cow::Borrowed(f),
+            Stored::Sixteen { .. } => Cow::Owned((0..self.len()).filter_map(|i| self.get(i)).collect()),
+        }
+    }
+}
+
+/// One chunk of decoded frames, set once when it has been decoded.
+type Chunk = OnceLock<Stored>;
+
+/// A decoded chunk's frames as floats, from [`Audio::decoded_chunks`]: a slice, and frames by value when iterated.
+pub struct Decoded<'a>(Cow<'a, [[f32; 2]]>);
+
+impl std::ops::Deref for Decoded<'_> {
+    type Target = [[f32; 2]];
+
+    fn deref(&self) -> &[[f32; 2]] {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for Decoded<'a> {
+    type Item = [f32; 2];
+    type IntoIter = DecodedFrames<'a>;
+
+    fn into_iter(self) -> DecodedFrames<'a> {
+        DecodedFrames { chunk: self, at: 0 }
+    }
+}
+
+/// The frames of a [`Decoded`] chunk, in order.
+pub struct DecodedFrames<'a> {
+    chunk: Decoded<'a>,
+    at: usize,
+}
+
+impl Iterator for DecodedFrames<'_> {
+    type Item = [f32; 2];
+
+    fn next(&mut self) -> Option<[f32; 2]> {
+        let f = self.chunk.get(self.at).copied()?;
+        self.at += 1;
+        Some(f)
+    }
+}
+
+/// Decoded stereo audio at the file's own sample rate, kept as its [`Depth`] says. A track can play while it is still being decoded: an [`AudioWriter`]
 /// fills it in order, one chunk at a time, and frames that aren't decoded yet read as silence. Decoding runs hundreds of
 /// times faster than playback, so in practice only a seek far ahead in the first second after loading can land on them.
 pub struct Audio {
@@ -180,6 +293,8 @@ pub struct Audio {
     layer: OnceLock<Arc<crate::restore::Layer>>,
     /// How loud the track is, once analysed; auto gain levels it.
     loudness: OnceLock<Loudness>,
+    /// The decoded chunks' bytes, in [`crate::held::SONGS`].
+    held: crate::held::Held,
 }
 
 impl Audio {
@@ -199,11 +314,16 @@ impl Audio {
     /// Empty audio of about `expected_frames` frames, and the writer that fills
     /// it. Frames beyond one chunk past the estimate are dropped.
     pub fn writer(sample_rate: u32, expected_frames: usize) -> (Arc<Audio>, AudioWriter) {
-        Self::writer_for(sample_rate, expected_frames, expected_frames)
+        Self::writer_for(sample_rate, expected_frames, expected_frames, Depth::Float)
     }
 
-    /// As [`Audio::writer`], with room for up to `room` frames.
-    pub fn writer_for(sample_rate: u32, expected_frames: usize, room: usize) -> (Arc<Audio>, AudioWriter) {
+    /// As [`Audio::writer`], with room for up to `room` frames, kept at `depth`.
+    pub fn writer_for(
+        sample_rate: u32,
+        expected_frames: usize,
+        room: usize,
+        depth: Depth,
+    ) -> (Arc<Audio>, AudioWriter) {
         let chunks = (0..room.max(expected_frames) / CHUNK + SMALL + 1).map(|_| OnceLock::new()).collect();
         let audio = Arc::new(Audio {
             sample_rate,
@@ -214,8 +334,9 @@ impl Audio {
             stems: OnceLock::new(),
             layer: OnceLock::new(),
             loudness: OnceLock::new(),
+            held: crate::held::Held::new(&crate::held::SONGS),
         });
-        let writer = AudioWriter { audio: audio.clone(), buf: Vec::with_capacity(FIRST), chunk: 0 };
+        let writer = AudioWriter { audio: audio.clone(), buf: Vec::with_capacity(FIRST), chunk: 0, depth };
         (audio, writer)
     }
 
@@ -240,19 +361,41 @@ impl Audio {
     #[inline]
     pub fn frame(&self, i: usize) -> [f32; 2] {
         let (k, at) = chunk_of(i);
-        self.chunks.get(k).and_then(OnceLock::get).and_then(|c| c.get(at)).copied().unwrap_or([0.0; 2])
+        self.chunks.get(k).and_then(OnceLock::get).and_then(|c| c.get(at)).unwrap_or([0.0; 2])
     }
 
-    /// Frames `first..first + n` as one slice, when they are decoded and lie in one chunk.
+    /// Frames `first..first + n` as one slice, when they are decoded, lie in one chunk and are kept as floats.
     #[inline]
     pub fn span(&self, first: usize, n: usize) -> Option<&[[f32; 2]]> {
         let (k, at) = chunk_of(first);
-        self.chunks.get(k).and_then(OnceLock::get).and_then(|c| c.get(at..at + n))
+        match self.chunks.get(k).and_then(OnceLock::get)? {
+            Stored::Float(c) => c.get(at..at + n),
+            Stored::Sixteen { .. } => None,
+        }
     }
 
-    /// The decoded frames, in order, as chunks.
-    pub fn decoded_chunks(&self) -> impl Iterator<Item = &[[f32; 2]]> {
-        self.chunks.iter().map_while(|c| c.get().map(|c| &c[..]))
+    /// The decoded frames, in order, as chunks; those kept in 16 bits are made floats a chunk at a time.
+    pub fn decoded_chunks(&self) -> impl Iterator<Item = Decoded<'_>> {
+        self.chunks.iter().map_while(|c| c.get().map(|c| Decoded(c.floats())))
+    }
+
+    /// Frames `first..first + n`, left and right apart, read from the chunks they lie in; silence where they aren't
+    /// decoded. What the stem models take in, a stretch at a time, rather than a copy of the whole song.
+    pub fn channels(&self, first: usize, n: usize) -> [Vec<f32>; 2] {
+        let mut out = [vec![0.0; n], vec![0.0; n]];
+        let mut i = first;
+        while i < first + n {
+            let (k, at) = chunk_of(i);
+            let Some(c) = self.chunks.get(k).and_then(OnceLock::get) else { break };
+            let take = (c.len() - at).min(first + n - i);
+            for j in 0..take {
+                let f = c.get(at + j).unwrap_or([0.0; 2]);
+                out[0][i - first + j] = f[0];
+                out[1][i - first + j] = f[1];
+            }
+            i += take.max(1);
+        }
+        out
     }
 
     pub fn duration(&self) -> f64 {
@@ -302,6 +445,7 @@ pub struct AudioWriter {
     audio: Arc<Audio>,
     buf: Vec<[f32; 2]>,
     chunk: usize,
+    depth: Depth,
 }
 
 impl AudioWriter {
@@ -331,7 +475,14 @@ impl AudioWriter {
         let frames = std::mem::replace(&mut self.buf, Vec::with_capacity(chunk_len(self.chunk + 1)));
         let n = frames.len();
         if let Some(slot) = self.audio.chunks.get(self.chunk) {
-            let _ = slot.set(frames.into_boxed_slice());
+            let stored = match self.depth {
+                Depth::Float => Stored::Float(frames.into_boxed_slice()),
+                Depth::Sixteen => Stored::sixteen(&frames),
+            };
+            let bytes = stored.bytes();
+            if slot.set(stored).is_ok() {
+                self.audio.held.add::<u8>(bytes);
+            }
             self.chunk += 1;
             let decoded = self.audio.decoded.fetch_add(n, Ordering::AcqRel) + n;
             // Play on past the estimate while frames keep coming.
@@ -717,9 +868,63 @@ mod chunk_tests {
         };
         assert!((0..frames.len()).all(|i| audio.frame(i) == frames[i]));
         assert_eq!(
-            audio.decoded_chunks().map(<[_]>::len).take(6).collect::<Vec<_>>(),
+            audio.decoded_chunks().map(|c| c.len()).take(6).collect::<Vec<_>>(),
             [4096, 4096, 8192, 16_384, 32_768, CHUNK]
         );
         assert_eq!(audio.frame(frames.len()), [0.0; 2]);
+    }
+
+    /// Writes `frames` at `depth`, whole.
+    fn kept(frames: &[[f32; 2]], depth: Depth) -> Arc<Audio> {
+        let (_, mut writer) = Audio::writer_for(44_100, frames.len(), frames.len(), depth);
+        writer.extend(frames);
+        writer.finish()
+    }
+
+    /// 16-bit samples come back bit for bit, in half the memory of floats; any part of the song reads the same.
+    #[test]
+    fn sixteen_bit_sources_are_kept_exactly_in_half_the_memory() {
+        let frames: Vec<[f32; 2]> = (0..200_000usize)
+            .map(|i| [((i * 7919) % 65_536) as i16, ((i * 104_729) % 65_536) as i16].map(|s| f32::from(s) / 32_768.0))
+            .collect();
+        let audio = kept(&frames, Depth::Sixteen);
+        assert!((0..frames.len()).all(|i| audio.frame(i) == frames[i]));
+        assert!(audio.span(100, 8).is_none(), "only floats are read as slices");
+        assert_eq!(audio.decoded_chunks().flatten().collect::<Vec<_>>(), frames);
+        let [l, r] = audio.channels(70_000, 1000);
+        assert!((0..1000).all(|j| [l[j], r[j]] == frames[70_000 + j]));
+        let bytes: usize = audio.chunks.iter().filter_map(OnceLock::get).map(Stored::bytes).sum();
+        assert_eq!(bytes, frames.len() * 4);
+    }
+
+    /// A lossy decoder's floats, overs past full scale among them: kept in 16 bits under each chunk's peak, so
+    /// nothing clips and the rounding lies more than 96 dB under the peak (101 dB for its RMS).
+    #[test]
+    fn lossy_sources_round_far_under_their_peak() {
+        let frames: Vec<[f32; 2]> = (0..150_000)
+            .map(|i| {
+                let t = i as f32 / 44_100.0;
+                let loud = if i < 70_000 { 1.3 } else { 0.01 };
+                [(t * 2.0 * std::f32::consts::PI * 997.0).sin() * loud, (t * 6.1).cos() * 0.5 * loud]
+            })
+            .collect();
+        let audio = kept(&frames, Depth::Sixteen);
+        let (mut worst, mut power, mut n) = (0.0f64, 0.0f64, 0.0f64);
+        for (k, chunk) in audio.decoded_chunks().enumerate() {
+            let at = (0..k).map(chunk_len).sum::<usize>();
+            let peak = frames[at..at + chunk.len()].iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+            for (j, f) in chunk.iter().enumerate() {
+                for c in 0..2 {
+                    let e = f64::from((f[c] - frames[at + j][c]).abs() / peak);
+                    worst = worst.max(e);
+                    power += e * e;
+                    n += 1.0;
+                }
+            }
+        }
+        let (peak_db, rms_db) = (-20.0 * worst.log10(), -10.0 * (power / n).log10());
+        assert!(peak_db > 96.0 && rms_db > 100.0, "{peak_db:.1} dB, {rms_db:.1} dB RMS");
+        assert!((audio.frame(100)[0] - frames[100][0]).abs() < 1e-4, "overs are kept");
+        assert_eq!(kept(&frames, Depth::Float).frame(100), frames[100]);
     }
 }

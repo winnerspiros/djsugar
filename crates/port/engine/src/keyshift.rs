@@ -4,7 +4,7 @@
 
 use djsugar_stretch::Stretch;
 
-use crate::engine::{crossfade, read, Declick, Frames, DECLICK_SECONDS};
+use crate::engine::{crossfade, read, Declick, Frames, Premix, Sinc, DECLICK_SECONDS};
 
 /// Most source frames fed per output frame (fast forward while stretching).
 pub(crate) const MAX_RATE: f64 = 4.0;
@@ -22,6 +22,8 @@ pub(crate) struct KeyShifter {
     /// Interleaved stereo scratch buffers, sized ahead of time.
     input: Vec<f32>,
     output: Vec<f32>,
+    /// The frames mixed for the sinc reader on the lap being read and the one it fades from (see [`Wrap`]).
+    mixed: [Premix; 2],
     /// Whether the stretcher holds audio continuing from the last buffer.
     active: bool,
     /// Where the next input frame is read, in source frames, unwrapped
@@ -65,6 +67,7 @@ impl KeyShifter {
             // Room for a jump's seed (see `render`) or a buffer at top speed.
             input: vec![0.0; 2 * (3 * stretch.input_latency()).max(MAX_RATE as usize * 4096)],
             output: vec![0.0; 2 * 4096],
+            mixed: [Premix::new(), Premix::new()],
             active: false,
             read_pos: 0.0,
             expected_pos: 0.0,
@@ -140,13 +143,15 @@ impl KeyShifter {
         if let Some(s) = self.seeding {
             let wrap = Wrap { looping: looping.filter(|(a, b)| b > a), fade: self.declick as f64 * ratio };
             let n = Self::seed_pace(frames).min(s.seed + s.prime - s.done);
+            let sinc = Sinc::at(ratio);
             for (k, at) in (s.done..s.done + n).enumerate() {
                 let x =
                     if at < s.seed { s.start + at as f64 * ratio } else { s.prime_at + (at - s.seed) as f64 * ratio };
                 if k == 0 || at == s.seed {
                     audio.begin(x);
+                    self.mixed.iter_mut().for_each(Premix::clear);
                 }
-                let f = wrap.read(audio, x);
+                let f = wrap.read(audio, x, sinc, &mut self.mixed);
                 self.input[2 * at] = f[0];
                 self.input[2 * at + 1] = f[1];
             }
@@ -321,8 +326,12 @@ impl KeyShifter {
             self.input.resize((at + n) * 2, 0.0);
         }
         audio.begin(start);
+        self.mixed.iter_mut().for_each(Premix::clear);
+        // Read as finely as a deck playing without the stretcher is, a track at another rate than the output's
+        // most of all.
+        let sinc = Sinc::at(ratio);
         for k in 0..n {
-            let s = wrap.read(audio, start + k as f64 * ratio);
+            let s = wrap.read(audio, start + k as f64 * ratio, sinc, &mut self.mixed);
             self.input[2 * (at + k)] = s[0];
             self.input[2 * (at + k) + 1] = s[1];
         }
@@ -337,18 +346,25 @@ struct Wrap {
 }
 
 impl Wrap {
-    fn read<F: Frames + ?Sized>(&self, audio: &F, x: f64) -> [f32; 2] {
+    /// Frame `x` through `sinc` where there is one (as a record where not), the lap read and the one faded from
+    /// each mixed into its own of `mixed`.
+    fn read<F: Frames + ?Sized>(&self, audio: &F, x: f64, sinc: Option<Sinc>, mixed: &mut [Premix; 2]) -> [f32; 2] {
+        let [lap, past] = mixed;
+        let at = |m: &mut Premix, x: f64| match sinc {
+            Some(sinc) => sinc.read_mixed(audio, m, x),
+            None => read(audio, x),
+        };
         let Some((a, b)) = self.looping.filter(|&(_, b)| x >= b) else {
-            return read(audio, x);
+            return at(lap, x);
         };
         let len = b - a;
-        let at = a + (x - b).rem_euclid(len);
-        let new = read(audio, at);
-        let into = at - a;
+        let wrapped = a + (x - b).rem_euclid(len);
+        let new = at(lap, wrapped);
+        let into = wrapped - a;
         if into >= self.fade {
             return new;
         }
-        crossfade(read(audio, at + len), new, (into / self.fade) as f32)
+        crossfade(at(past, wrapped + len), new, (into / self.fade) as f32)
     }
 }
 
@@ -367,6 +383,36 @@ pub(crate) fn transpose_factor(semitones: f64, speed: f64, keylock: bool) -> f64
 mod tests {
     use super::*;
     use crate::track::Audio;
+
+    #[test]
+    fn key_lock_reads_a_track_at_another_rate_without_images() {
+        // An 18 kHz tone in a 44.1 kHz track fed to the stretcher at 48 kHz: read as a record, its image at
+        // 26.1 kHz folds back to 21.9 kHz.
+        let tone: Vec<[f32; 2]> =
+            (0..60_000).map(|k| [(k as f64 * std::f64::consts::TAU * 18_000.0 / 44_100.0).sin() as f32; 2]).collect();
+        let audio = Audio::from_frames(44_100, tone);
+        let ratio = 44_100.0 / 48_000.0;
+        let mut shifter = KeyShifter::new(48_000.0);
+        let wrap = Wrap { looping: None, fade: 1.0 };
+        let n = 48_000;
+        shifter.fill_input(&audio, 1000.3, ratio, n, 0, &wrap);
+        let level = |x: &[f32], hz: f64| {
+            let w = std::f64::consts::TAU * hz / 48_000.0;
+            let (mut s, mut c) = (0.0, 0.0);
+            for (k, &v) in x.iter().enumerate() {
+                s += f64::from(v) * (w * k as f64).sin();
+                c += f64::from(v) * (w * k as f64).cos();
+            }
+            20.0 * (2.0 * (s * s + c * c).sqrt() / x.len() as f64).log10()
+        };
+        let fed: Vec<f32> = shifter.input[..2 * n].iter().step_by(2).copied().collect();
+        let record: Vec<f32> = (0..n).map(|k| read(&audio, 1000.3 + k as f64 * ratio)[0]).collect();
+        let (tone, image, was) = (level(&fed, 18_000.0), level(&fed, 21_900.0), level(&record, 21_900.0));
+        eprintln!("tone {tone:.2} dB, image {image:.1} dB, as a record {was:.1} dB");
+        assert!(tone.abs() < 0.1, "{tone}");
+        assert!(image < -90.0, "{image}");
+        assert!(image < was - 40.0, "{image} against {was}");
+    }
 
     /// The strongest frequency in `x` by a plain DFT scan.
     fn pitch(x: &[f32], sr: f64) -> f64 {

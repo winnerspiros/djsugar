@@ -186,8 +186,9 @@ impl Cascade {
     }
 }
 
-/// The longest delay a Bessel mix needs, in frames.
+/// The longest delay a Bessel mix needs, in frames: a power of two, so the line wraps by a mask.
 const MAX_DELAY: usize = 512;
+const _: () = assert!(MAX_DELAY.is_power_of_two());
 
 /// A whole-sample stereo delay.
 struct Delay {
@@ -216,8 +217,8 @@ impl Delay {
             return x;
         }
         self.line[self.at] = x;
-        let out = self.line[(self.at + MAX_DELAY - self.len) % MAX_DELAY];
-        self.at = (self.at + 1) % MAX_DELAY;
+        let out = self.line[(self.at + MAX_DELAY - self.len) & (MAX_DELAY - 1)];
+        self.at = (self.at + 1) & (MAX_DELAY - 1);
         out
     }
 }

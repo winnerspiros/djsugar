@@ -223,8 +223,8 @@ fn a_song_at_44_1_khz_is_restored_at_its_own_rate() {
             0.4 * (std::f32::consts::TAU * 1_000.0 * t).sin() + 0.2 * (std::f32::consts::TAU * 10_000.0 * t).sin()
         })
         .collect();
-    let up = resample_channel(&tone, rate, MODEL_RATE).unwrap();
-    let back = resample_channel(&up, MODEL_RATE, rate).unwrap();
+    let up = Resampler::new(rate, MODEL_RATE).run(&tone);
+    let back = Resampler::new(MODEL_RATE, rate).run(&up);
     let worst = (100..n - 100).map(|i| (back[i] - tone[i]).abs()).fold(0.0, f32::max);
     eprintln!("44.1 kHz round trip through 48 kHz: worst error {worst:.2e} of a 0.6 peak");
     assert!(worst < 5e-3, "round trip error {worst}");

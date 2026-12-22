@@ -63,8 +63,11 @@ impl Part {
                 .map_err(|e| e.to_string())
         };
         let (session, how) = match open(true) {
-            Ok(s) => (s, "shared buffers"),
-            Err(lean) => (open(false).map_err(|e| format!("{e} (lean setup first: {lean})"))?, "plain buffers"),
+            Ok(s) => (s, "shared buffers".to_owned()),
+            Err(lean) => (
+                open(false).map_err(|e| format!("{e} (lean setup first: {lean})"))?,
+                format!("plain buffers, as the lean setup was refused: {lean}"),
+            ),
         };
         let mb = std::fs::metadata(dir.join(name).with_extension("bin")).map_or(0, |m| m.len() >> 20);
         let line = format!(

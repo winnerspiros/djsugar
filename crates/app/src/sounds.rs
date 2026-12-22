@@ -109,7 +109,7 @@ impl Cut {
     /// Reads the sound in the file at `path`, whatever kind of audio it is.
     pub fn open(path: &Path) -> Result<Self, String> {
         let audio = djsugar_engine::decode::decode(path)?;
-        let frames: Vec<[f32; 2]> = audio.decoded_chunks().flatten().copied().collect();
+        let frames: Vec<[f32; 2]> = audio.decoded_chunks().flatten().collect();
         if frames.is_empty() {
             return Err("That sound is empty".into());
         }
