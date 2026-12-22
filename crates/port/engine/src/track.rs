@@ -166,7 +166,7 @@ pub enum Depth {
     /// As 32-bit floats: for sources of more than 16 bits, and for audio made here.
     Float,
     /// As 16-bit samples under one scale a chunk, half the memory: for 16-bit and lossy sources, whose own
-    /// resolution lies under it (see [`Stored::sixteen`]).
+    /// resolution lies under it (see `Stored::sixteen`).
     Sixteen,
 }
 
