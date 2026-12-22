@@ -412,7 +412,7 @@ fn npu() -> Option<Arc<dyn Chunks>> {
             Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
             Route::Npu => {
                 djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
-                let opened = djsugar_asr::npu::Part::open(&dir, PART).map(Core::Npu);
+                let opened = crate::npu::open("Beat This!", || djsugar_asr::npu::Part::open(&dir, PART)).map(Core::Npu);
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("beats: {l}")));
                 opened
             }
@@ -423,7 +423,8 @@ fn npu() -> Option<Arc<dyn Chunks>> {
                 let (core, failed, proven) = (Mutex::new(Some(core)), AtomicBool::new(false), AtomicBool::new(false));
                 let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
                 let _loaded = crate::held::Loaded::new("Beat This!", chip, crate::held::file_bytes(&on_disk));
-                let part = Arc::new(Part { core, route, dir: dir.clone(), failed, proven, _loaded });
+                let used = Mutex::new(Instant::now());
+                let part = Arc::new(Part { core, route, dir: dir.clone(), failed, proven, used, _loaded });
                 (state, ready) = (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>));
                 break;
             }
@@ -478,7 +479,28 @@ struct Part {
     /// Set once a chunk failed: later tracks go to the CPU.
     failed: AtomicBool,
     proven: AtomicBool,
+    /// When a chunk last ran: on the NPU its context is let go once idle ([`crate::npu`]).
+    used: Mutex<Instant>,
     _loaded: crate::held::Loaded,
+}
+
+/// Lets Beat This!'s NPU context go if no track holds it and no chunk ran for `idle`: true if it did. The next
+/// track loads it again.
+#[cfg(target_os = "android")]
+pub(crate) fn let_go_npu(idle: std::time::Duration) -> bool {
+    let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(State::Ready(p)) = &*state else { return false };
+    let idle_for = p.used.lock().unwrap_or_else(PoisonError::into_inner).elapsed();
+    if p.route != crate::separation::Route::Npu || Arc::strong_count(p) > 1 || idle_for < idle {
+        return false;
+    }
+    *state = None;
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn let_go_npu(_idle: std::time::Duration) -> bool {
+    false
 }
 
 #[cfg(target_os = "android")]
@@ -489,6 +511,7 @@ impl Chunks for Part {
         // One input, so by position. The GPU's export gives beat, downbeat in that order. The NPU's outputs come
         // renamed output_<k>, k in the source's order, but the part lists them in another order.
         let core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
         let (got, order) = match &*core {
             Some(Core::Gpu(g)) => (g.run_all(&[(&[1, CHUNK, MELS], mel)]), Ok(Some([0, 1]))),
             Some(Core::Npu(p)) => (p.run_all(&[(&[1, CHUNK, MELS], mel)]), p.output_names().map(|n| source_order(&n))),

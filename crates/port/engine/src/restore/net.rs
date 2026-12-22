@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use djsugar_infer::{Kind, Session, Spec};
 use djsugar_separation::stft::Centered;
@@ -130,27 +131,43 @@ struct Work {
     spec: Vec<f32>,
 }
 
+/// The network's session on its chip. On the NPU it is let go once idle ([`crate::npu`]) and opened again on the
+/// next piece.
+struct Chip {
+    session: Option<Box<dyn Session>>,
+    kind: Kind,
+    used: Instant,
+    loaded: Option<crate::held::Loaded>,
+}
+
 /// The network on the best chip that gives right answers, as a [`Restorer`].
 pub struct Net {
     marker: String,
     dir: std::path::PathBuf,
-    session: Mutex<Box<dyn Session>>,
+    /// Held through each piece: a context in use is never let go.
+    chip: Mutex<Chip>,
     /// Whether the chip's first piece came back as numbers (the CPU's always does).
     proven: AtomicBool,
     work: Mutex<Work>,
-    _loaded: crate::held::Loaded,
 }
 
 impl Net {
     /// The chip it runs on, as the log names it.
     pub fn chip(&self) -> Kind {
-        self.session.lock().unwrap_or_else(PoisonError::into_inner).kind()
+        self.chip.lock().unwrap_or_else(PoisonError::into_inner).kind
     }
 
     fn run(&self, spec: &[f32], keep: &[f32]) -> Result<Vec<f32>, String> {
-        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
-        let out = run_on(session.as_ref(), spec, keep)?;
-        let kind = session.kind();
+        let mut chip = self.chip.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = match chip.session.take() {
+            Some(s) => s,
+            None => self.reopen(&mut chip)?,
+        };
+        chip.used = Instant::now();
+        let out = run_on(session.as_ref(), spec, keep);
+        chip.session = Some(session);
+        let out = out?;
+        let kind = chip.kind;
         if kind == Kind::Rten || self.proven.load(Ordering::Relaxed) {
             return Ok(out);
         }
@@ -164,11 +181,57 @@ impl Net {
             "better sound: the restoring model gave numbers that are not numbers on {kind}, so that chip is given up \
              for it and the CPU takes over"
         ));
-        let spec_of = spec_of();
-        *session = djsugar_infer::open(&spec_of, &self.dir, &[Box::new(djsugar_infer::rten::Rten)], None, &|_| Ok(()))?
-            .session;
-        run_on(session.as_ref(), spec, keep)
+        let cpu = self.on_cpu(&mut chip)?;
+        let out = run_on(cpu.as_ref(), spec, keep);
+        chip.session = Some(cpu);
+        out
     }
+
+    /// The session on `chip`'s kind again, after its NPU context was let go; the CPU's where it will not open.
+    fn reopen(&self, chip: &mut Chip) -> Result<Box<dyn Session>, String> {
+        let kind = chip.kind;
+        let mut backends = djsugar_infer::backends();
+        backends.retain(|b| b.kind() == kind);
+        let began = Instant::now();
+        let opened = crate::npu::open("the restorer", || {
+            djsugar_infer::open(&spec_of(), &self.dir, &backends, None, &|_| Ok(()))
+        });
+        djsugar_infer::qnn::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
+        match opened {
+            Ok(opened) => {
+                let ms = began.elapsed().as_millis();
+                crate::note(&format!("better sound: the restoring model is back on {kind}, loaded in {ms} ms"));
+                chip.loaded = Some(loaded(&self.dir, kind));
+                Ok(opened.session)
+            }
+            Err(e) => {
+                crate::note(&format!(
+                    "better sound: the restoring model did not open on {kind} again ({e}), the CPU takes over"
+                ));
+                self.on_cpu(chip)
+            }
+        }
+    }
+
+    /// The session on the CPU, from here on.
+    fn on_cpu(&self, chip: &mut Chip) -> Result<Box<dyn Session>, String> {
+        let session =
+            djsugar_infer::open(&spec_of(), &self.dir, &[Box::new(djsugar_infer::rten::Rten)], None, &|_| Ok(()))?
+                .session;
+        (chip.kind, chip.loaded) = (Kind::Rten, Some(loaded(&self.dir, Kind::Rten)));
+        Ok(session)
+    }
+}
+
+/// The restorer as listed among the loaded models, on `kind`.
+fn loaded(dir: &Path, kind: Kind) -> crate::held::Loaded {
+    let file = dir.join(kind.file(NAME));
+    crate::held::Loaded::new("the restorer", kind, crate::held::file_bytes([file.with_extension("bin"), file]))
+}
+
+/// Lets the restorer's NPU context go if no piece has run on it for `idle`: true if it did.
+pub(crate) fn let_go_npu(idle: Duration) -> bool {
+    super::restorer().is_some_and(|r| r.let_go_npu(idle))
 }
 
 fn run_on(session: &dyn Session, spec: &[f32], keep: &[f32]) -> Result<Vec<f32>, String> {
@@ -217,19 +280,22 @@ pub fn open(dir: &Path) -> Result<Net, String> {
         }
         None => true,
     });
-    let opened = djsugar_infer::open(&spec_of(), dir, &backends, None, &|_| Ok(()))?;
+    let opened =
+        crate::npu::open("the restorer", || djsugar_infer::open(&spec_of(), dir, &backends, None, &|_| Ok(())))?;
     djsugar_infer::qnn::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
     for (kind, why) in &opened.refused {
         crate::note(&format!("better sound: the restoring model did not open on {kind}: {why}"));
     }
     let kind = opened.session.kind();
-    let file = dir.join(kind.file(NAME));
-    let on_disk = crate::held::file_bytes([file.with_extension("bin"), file]);
     Ok(Net {
-        _loaded: crate::held::Loaded::new("the restorer", kind, on_disk),
         marker: format!("{NAME} {size}"),
         dir: dir.to_owned(),
-        session: Mutex::new(opened.session),
+        chip: Mutex::new(Chip {
+            session: Some(opened.session),
+            kind,
+            used: Instant::now(),
+            loaded: Some(loaded(dir, kind)),
+        }),
         proven: AtomicBool::new(false),
         work: Mutex::new(Work { spectra: Spectra::new(), spec: vec![0.0; 4 * NET_BINS * NET_FRAMES] }),
     })
@@ -252,6 +318,16 @@ impl Restorer for Net {
         let got = self.run(spec, &keep_mask(cut_hz))?;
         spectra.to_wave(&got, gain, out);
         Ok(())
+    }
+
+    fn let_go_npu(&self, idle: Duration) -> bool {
+        // Held by a piece running: in use, so kept.
+        let Ok(mut chip) = self.chip.try_lock() else { return false };
+        if chip.kind != Kind::Qnn || chip.session.is_none() || chip.used.elapsed() < idle {
+            return false;
+        }
+        (chip.session, chip.loaded) = (None, None);
+        true
     }
 }
 

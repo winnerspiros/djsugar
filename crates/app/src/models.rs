@@ -324,8 +324,7 @@ fn desktop_parts<'a>(listed: &'a str, own: &str) -> Vec<(&'a str, &'a str, &'a s
 fn desktop_on_hand(parts: &[(&str, &str, &str, &str)], whole: impl Fn(&str, &str, &str) -> bool) -> [bool; 2] {
     let has = |n: &str| parts.iter().any(|&(_, local, size, hash)| local == n && whole(local, size, hash));
     let runtime = ["onnxruntime.dll", "libonnxruntime.so"].iter().any(|n| has(n));
-    let demucs = [djsugar_engine::separation::DESKTOP_PART, djsugar_engine::separation::DESKTOP_HALF];
-    [runtime && demucs.iter().any(|n| has(n)), has("ctc.json") && has("ctc.rten")]
+    [runtime && has(djsugar_engine::separation::DESKTOP_PART), has("ctc.json") && has("ctc.rten")]
 }
 
 /// Has HTDemucs, ONNX Runtime and the CTC aligner on hand for this desktop, quietly, and hands them to the engine:
@@ -424,11 +423,11 @@ mod tests {
     #[test]
     fn a_desktop_takes_its_own_runtime_and_the_shared_parts() {
         let listed = "windows-x86_64-onnxruntime.dll 4 a\nlinux-x86_64-libonnxruntime.so 4 b\nhtdemucs.onnx 5 c\n\
-                      htdemucs-fp16.onnx 3 d\nctc.json 2 e\nctc.rten 6 f\n";
+                      ctc.json 2 e\nctc.rten 6 f\n";
         let own = super::platform(false, "x86_64");
         let parts = super::desktop_parts(listed, &own);
         let names: Vec<&str> = parts.iter().map(|p| p.1).collect();
-        assert_eq!(names, ["libonnxruntime.so", "htdemucs.onnx", "htdemucs-fp16.onnx", "ctc.json", "ctc.rten"]);
+        assert_eq!(names, ["libonnxruntime.so", "htdemucs.onnx", "ctc.json", "ctc.rten"]);
         assert_eq!(parts[0].0, "linux-x86_64-libonnxruntime.so");
         assert_eq!(super::desktop_on_hand(&parts, |_, _, _| true), [true, true]);
         assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "libonnxruntime.so"), [false, true]);

@@ -1,0 +1,55 @@
+//! The NPU holds only so many compiled contexts at once: an S23 Ultra's took Beat This! and HTDemucs, but HTDemucs
+//! failed to load (QNN 1002, then 1011) beside the restorer too. So models on it let go of their context once idle
+//! for [`GRACE`], and idle ones are let go before a big one loads; each opens again from its cached context in <1 s.
+
+use std::sync::Once;
+use std::time::Duration;
+
+/// How long a model's NPU context stays after its last run: past its job's turn, not across the next job's.
+pub(crate) const GRACE: Duration = Duration::from_secs(10);
+
+/// A model that may let its NPU context go: true if it held one, unused for at least the given time, and let it go.
+type LetGo = fn(Duration) -> bool;
+
+/// Every model that can hold an NPU context, and whether [`reap`] lets it go after [`GRACE`] (HTDemucs keeps its
+/// own longer wait between stems jobs).
+const HOLDERS: [(&str, LetGo, bool); 3] = [
+    ("the restorer", crate::restore::net::let_go_npu, true),
+    ("Beat This!", crate::beatthis::let_go_npu, true),
+    ("HTDemucs", crate::separation::let_go_npu, false),
+];
+
+/// Lets go of the contexts no job uses now, but `who`'s own, with a line naming them; their names.
+pub(crate) fn make_room(who: &str) -> Vec<&'static str> {
+    let gone: Vec<&str> =
+        HOLDERS.iter().filter(|(name, go, _)| *name != who && go(Duration::ZERO)).map(|(name, ..)| *name).collect();
+    if !gone.is_empty() {
+        crate::note(&format!("npu: let go of {} to make room for {who}", gone.join(", ")));
+    }
+    gone
+}
+
+/// `open` for `who`, with the idle contexts let go and `open` tried once more where it fails.
+pub(crate) fn open<T>(who: &str, mut open: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    start_reaping();
+    open().or_else(|e| {
+        crate::note(&format!("npu: {who} did not load beside the others ({e}), trying once more with room made"));
+        make_room(who);
+        open()
+    })
+}
+
+/// Lets go of the contexts unused for [`GRACE`], every few seconds from the first NPU load on.
+fn start_reaping() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(2));
+            for (name, go, _) in HOLDERS.iter().filter(|h| h.2) {
+                if go(GRACE) {
+                    crate::note(&format!("npu: let go of {name} after {} s unused", GRACE.as_secs()));
+                }
+            }
+        });
+    });
+}

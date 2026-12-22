@@ -26,6 +26,11 @@ pub trait Restorer: Send + Sync {
     /// Restores one piece of `piece_frames` frames into `out`, of the same length, for a song whose band ends at
     /// `cut_hz` (see [`Band::cut`]).
     fn restore(&self, input: &[[f32; 2]], cut_hz: f32, out: &mut [[f32; 2]]) -> Result<(), String>;
+    /// Lets its NPU context go if it holds one no piece has used for `idle`, to open again on the next piece:
+    /// true if it did.
+    fn let_go_npu(&self, _idle: Duration) -> bool {
+        false
+    }
 }
 
 pub mod net;

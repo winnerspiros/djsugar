@@ -110,9 +110,9 @@ static PARTS: OnceLock<PathBuf> = OnceLock::new();
 pub const GPU_PART: &str = "htdemucs.tflite";
 /// HTDemucs compiled for the NPU.
 pub const NPU_PART: &str = "htdemucs.onnx";
-/// HTDemucs's core for ONNX Runtime on a desktop: in full floats for the CPU and the NPU, in half for the GPUs.
+/// HTDemucs's core for ONNX Runtime on a desktop, the NPU export's fixed shapes (mix [1, 2, SEGMENT], mag
+/// [1, 4, 2048, 336]) in full floats for every provider: TensorRT and the QNN NPU halve it themselves.
 pub const DESKTOP_PART: &str = "htdemucs.onnx";
-pub const DESKTOP_HALF: &str = "htdemucs-fp16.onnx";
 
 /// Where a model is tried, in turn: the NPU part first, its answers proven on the phone, then the GPU (whose Beat
 /// This! gave logits that were not numbers on a Snapdragon 8 Gen 2). The stems wait where neither is on hand.
@@ -200,26 +200,56 @@ fn found(dir: &Path) -> Vec<Route> {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn found(dir: &Path) -> Vec<Route> {
-    let any = [DESKTOP_PART, DESKTOP_HALF].iter().any(|f| dir.join(f).is_file());
-    if any {
+    if dir.join(DESKTOP_PART).is_file() {
         vec![Route::Ort]
     } else {
         Vec::new()
     }
 }
 
-/// HTDemucs through ONNX Runtime on the first provider of this desktop that takes it, each given its own file.
+/// HTDemucs through ONNX Runtime on the first provider of this desktop that takes it.
 #[cfg(any(windows, target_os = "linux"))]
 fn open_ort(dir: &Path) -> Result<(djsugar_infer::ortgpu::Part, &'static str), String> {
-    let mut refused = Vec::new();
-    for p in djsugar_infer::ortgpu::providers(dir) {
-        let file = if p.half() { DESKTOP_HALF } else { DESKTOP_PART };
-        match djsugar_infer::ortgpu::Part::open(dir, file, &[p]) {
-            Ok(part) => return Ok((part, file)),
-            Err(e) => refused.push(e),
-        }
+    let providers = djsugar_infer::ortgpu::providers(dir);
+    djsugar_infer::ortgpu::Part::open(dir, DESKTOP_PART, &providers).map(|p| (p, DESKTOP_PART))
+}
+
+/// None until HTDemucs is asked for with its parts on hand; then loading, loaded or refused.
+#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+enum State {
+    Loading,
+    Ready(Arc<Demucs>),
+    Refused,
+    /// The GPU's compile was put off: asked again with the next stems job.
+    #[cfg(target_os = "android")]
+    Waiting,
+}
+#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+static NET: Mutex<Option<State>> = Mutex::new(None);
+#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+static USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Set once HTDemucs failed to load on the NPU with every idle context let go: the GPU makes the stems this run,
+/// compiling whenever nothing plays, and the NPU is not tried again (each try cost ~35 s).
+#[cfg(target_os = "android")]
+static NPU_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets HTDemucs's NPU context go if no stems job holds it and none ran for `idle`: true if it did.
+#[cfg(target_os = "android")]
+pub(crate) fn let_go_npu(idle: std::time::Duration) -> bool {
+    let mut net = NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(State::Ready(n)) = &*net else { return false };
+    let since = USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).map(|t| t.elapsed());
+    if !matches!(n.core, Core::Npu(_)) || Arc::strong_count(n) > 1 || since.is_some_and(|s| s < idle) {
+        return false;
     }
-    Err(refused.join("; "))
+    *net = None;
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn let_go_npu(_idle: std::time::Duration) -> bool {
+    false
 }
 
 /// HTDemucs on this device's NPU, GPU or desktop runtime, once its parts are on hand and it loaded; None before,
@@ -227,17 +257,6 @@ fn open_ort(dir: &Path) -> Result<(djsugar_infer::ortgpu::Part, &'static str), S
 #[cfg(any(target_os = "android", windows, target_os = "linux"))]
 pub(crate) fn demucs() -> Option<Arc<Demucs>> {
     use std::sync::atomic::Ordering::Relaxed;
-    /// None until HTDemucs is asked for with its parts on hand; then loading, loaded or refused.
-    enum State {
-        Loading,
-        Ready(Arc<Demucs>),
-        Refused,
-        /// The GPU's compile was put off: asked again with the next stems job.
-        #[cfg(target_os = "android")]
-        Waiting,
-    }
-    static NET: Mutex<Option<State>> = Mutex::new(None);
-    static USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let lock = || NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let used = || *USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
     {
@@ -267,10 +286,16 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
             }
         }
         #[cfg(target_os = "android")]
+        if route == Route::Npu && NPU_FULL.load(Relaxed) {
+            continue;
+        }
+        #[cfg(target_os = "android")]
         if route == Route::Gpu {
             let compiled = djsugar_infer::litert::compiled(&dir, GPU_PART);
             let (playing, charging) = (crate::background::playing(), crate::background::charging());
-            if let Some(why) = gpu_held(compiled, playing, true, charging) {
+            // With the NPU full, the stems have no other way: compiling waits only for nothing playing.
+            let minutes = !NPU_FULL.load(Relaxed);
+            if let Some(why) = gpu_held(compiled, playing, minutes, charging) {
                 crate::note(&format!("stems: HTDemucs waits for the GPU: {why}"));
                 state = State::Waiting;
                 continue;
@@ -287,9 +312,14 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
             #[cfg(target_os = "android")]
             Route::Npu => {
                 djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
-                let opened = djsugar_asr::npu::Part::open(&dir, NPU_PART).map(|p| (Core::Npu(p), NPU_PART));
+                // Its 144 MB context does not fit beside the restorer's and Beat This!'s: idle ones go first.
+                crate::npu::make_room("HTDemucs");
+                let opened = crate::npu::open("HTDemucs", || djsugar_asr::npu::Part::open(&dir, NPU_PART));
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
-                opened
+                if opened.is_err() && !NPU_FULL.swap(true, Relaxed) {
+                    crate::note("stems: the NPU has no room for HTDemucs, the GPU makes the stems from now on");
+                }
+                opened.map(|p| (Core::Npu(p), NPU_PART))
             }
             #[cfg(any(windows, target_os = "linux"))]
             Route::Ort => open_ort(&dir).map(|(p, file)| (Core::Ort(p), file)),

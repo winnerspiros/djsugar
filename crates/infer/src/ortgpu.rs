@@ -32,11 +32,6 @@ impl Provider {
         }
     }
 
-    /// Whether it gets a model made in half floats: the GPUs do; the NPU takes the full one and halves it itself.
-    pub fn half(self) -> bool {
-        matches!(self, Provider::NvRtx | Provider::TensorRt | Provider::Cuda | Provider::DirectMl)
-    }
-
     /// The library the provider needs in the folder, None for the CPU, which ONNX Runtime always has.
     pub fn library(self, windows: bool) -> Option<&'static str> {
         let (dll, so) = match self {
@@ -257,7 +252,6 @@ mod tests {
         assert_eq!(order(true).first(), Some(&Provider::Qnn));
         assert_eq!(order(false), [Provider::TensorRt, Provider::Cuda, Provider::Cpu]);
         assert!([true, false].iter().all(|&w| order(w).last() == Some(&Provider::Cpu)));
-        assert!(order(true).iter().all(|p| p.half() == (p.library(true).is_some() && *p != Provider::Qnn)));
         assert_eq!(libraries(true), ("onnxruntime.dll", &["DirectML.dll"][..]));
         let dir = std::env::temp_dir().join(format!("djs-providers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
