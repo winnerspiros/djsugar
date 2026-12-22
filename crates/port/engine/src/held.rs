@@ -140,14 +140,15 @@ pub fn give_back() {
 pub fn allocator() -> Option<String> {
     #[cfg(target_os = "android")]
     {
-        /// Bionic's `struct mallinfo2`: ten size_t, of which arena is 0, hblkhd 4, uordblks 7 and fordblks 8.
+        /// Bionic's `struct mallinfo`, ten size_t (bionic has no mallinfo2 on every version): arena is 0, hblkhd 4,
+        /// uordblks 7 and fordblks 8.
         #[repr(C)]
-        struct MallInfo2([usize; 10]);
+        struct MallInfo([usize; 10]);
         extern "C" {
-            fn mallinfo2() -> MallInfo2;
+            fn mallinfo() -> MallInfo;
         }
-        // SAFETY: mallinfo2 only reads the allocator's counters and returns them by value.
-        let MallInfo2(m) = unsafe { mallinfo2() };
+        // SAFETY: mallinfo only reads the allocator's counters and returns them by value.
+        let MallInfo(m) = unsafe { mallinfo() };
         let mb = |b: usize| b >> 20;
         Some(format!("malloc {} MB mapped, {} MB in use, {} MB free", mb(m[0] + m[4]), mb(m[7]), mb(m[8])))
     }

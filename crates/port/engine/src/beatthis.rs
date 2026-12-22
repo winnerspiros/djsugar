@@ -698,7 +698,7 @@ mod tests {
             proven: false.into(),
             given_up: Mutex::default(),
         };
-        Some((cpu().unwrap(), stub))
+        Some((cpu().unwrap().into(), stub))
     }
 
     /// The compiled part lists its outputs as output_1, output_0: the beat is output_0 wherever it is listed.
