@@ -40,20 +40,35 @@ impl Part {
             (ort::ep::qnn::PerformanceMode::Burst, "burst")
         };
         let began = std::time::Instant::now();
-        let qnn = ort::ep::qnn::QNN::default()
-            .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
-            .with_performance_mode(mode)
-            .build()
-            .error_on_failure();
-        let session = Session::builder(env)
-            .map_err(|e| e.to_string())?
-            .with_execution_providers([qnn])
-            .map_err(|e| e.to_string())?
-            .commit_from_file(dir.join(name))
-            .map_err(|e| e.to_string())?;
+        // Lean first: every part shares one spill-fill buffer and its contexts' resources (they never run on the
+        // NPU at the same moment), and input and output tensors live in memory the NPU reads directly, so neither
+        // side keeps a copy. A runtime that refuses either gets the plain setup, so no part leaves the NPU for it.
+        let open = |lean: bool| -> Result<Session, String> {
+            use ort::ep::ArbitrarilyConfigurableExecutionProvider;
+            let mut qnn = ort::ep::qnn::QNN::default()
+                .with_backend_path(dir.join("libQnnHtp.so").to_string_lossy())
+                .with_performance_mode(mode);
+            if lean {
+                qnn = qnn
+                    .with_arbitrary_config("enable_htp_spill_fill_buffer", "1")
+                    .with_arbitrary_config("enable_htp_shared_memory_allocator", "1");
+            }
+            let mut b = Session::builder(env).map_err(|e| e.to_string())?;
+            if lean {
+                b = b.with_config_entry("ep.share_ep_contexts", "1").map_err(|e| e.to_string())?;
+            }
+            b.with_execution_providers([qnn.build().error_on_failure()])
+                .map_err(|e| e.to_string())?
+                .commit_from_file(dir.join(name))
+                .map_err(|e| e.to_string())
+        };
+        let (session, how) = match open(true) {
+            Ok(s) => (s, "shared buffers"),
+            Err(lean) => (open(false).map_err(|e| format!("{e} (lean setup first: {lean})"))?, "plain buffers"),
+        };
         let mb = std::fs::metadata(dir.join(name).with_extension("bin")).map_or(0, |m| m.len() >> 20);
         let line = format!(
-            "{name}: loaded its precompiled context ({mb} MB) in {} ms, {said} mode",
+            "{name}: loaded its precompiled context ({mb} MB) in {} ms, {said} mode, {how}",
             began.elapsed().as_millis()
         );
         LOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
