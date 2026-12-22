@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::text::{ATLAS, Fonts, Weight};
 
-/// The kind of a wave's column: see [`Painter::stack`].
-const STACK: f32 = -6.0;
+/// The kind of a deck's moving waveform: see [`Painter::wave`].
+const WAVE: f32 = -6.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -48,7 +48,7 @@ pub(crate) enum Class {
 
 impl Quad {
     fn class(&self) -> Class {
-        if self.radial == STACK || (0.0..=1.0).contains(&self.radial) {
+        if self.radial == WAVE || (0.0..=1.0).contains(&self.radial) {
             Class::Plain
         } else if self.radial > 1.5 {
             Class::Scene(((self.radial - 2.0) / 10.0).max(0.0) as u32)
@@ -177,6 +177,7 @@ pub struct Painter {
     pub videos: [Option<VideoFrame>; 2],
     /// Dark greys are drawn black: on an OLED screen the pixels behind panels go off.
     pub oled: bool,
+    pub(crate) waves: crate::wave::Tracks,
 }
 
 /// `c` as black when it is an opaque grey dark enough to be a panel's or the backdrop's.
@@ -201,6 +202,7 @@ impl Painter {
             pictures: crate::Pictures::default(),
             videos: [None, None],
             oled: false,
+            waves: crate::wave::Tracks::default(),
         }
     }
 
@@ -401,6 +403,8 @@ impl Painter {
         mix(&mut h, bytemuck::cast_slice(&self.glyphs));
         mix(&mut h, bytemuck::cast_slice(&self.pics));
         mix(&mut h, bytemuck::cast_slice(&self.panes));
+        mix(&mut h, bytemuck::cast_slice(&self.waves.places));
+        mix(&mut h, bytemuck::cast_slice(&self.waves.print()));
         for (n, r, c) in &self.sheets {
             mix(&mut h, bytemuck::cast_slice(&[*n as u64, u64::from(r.start), u64::from(r.end), u64::from(*c)]));
         }
@@ -578,19 +582,22 @@ impl Painter {
         self.last().radial = -5.0;
     }
 
-    /// A column of a wave as one shape: four bars about the line at `mid`, `half` high either side of it and
-    /// each of `parts` of that within the last, in `inks` from the outer in, all as clear as `alpha` says.
-    pub fn stack(&mut self, x: f32, mid: f32, half: f32, parts: [f32; 3], inks: [u32; 4], alpha: u8) {
-        let ink = |n: usize| inks[n] & 0x00ff_ffff;
-        let part = |n: usize| (parts[n].clamp(0.0, 1.0) * 65535.0).round() as u32;
-        self.rect(x, mid - half, 1.0, half * 2.0, 0.0, ink(0) | u32::from(alpha) << 24);
+    /// A deck's moving waveform in `slot`: columns a design point wide, each four bars about the middle line for the
+    /// entry under it, the half before the middle faded. Its entries go to the GPU once a track; a frame moves them.
+    pub fn wave(&mut self, slot: usize, w: crate::Wave<'_>) {
+        let s = self.scale;
+        let [x, y, width, h] = w.area;
+        let cols = width.floor();
+        self.waves.hold(slot, w.detail);
+        self.waves.places[slot] = crate::wave::Place::new(s, &w);
+        let ink = |n: usize| w.inks[n] & 0x00ff_ffff;
+        self.rect(x, y, cols, h, 0.0, ink(0) | 0xff00_0000);
         let q = self.last();
-        q.border = parts[0].clamp(0.0, 1.0);
         q.stroke = ink(1) | 0xff00_0000;
         q.fill2 = ink(2) | 0xff00_0000;
-        q.arc = part(1) | part(2) << 16;
+        q.arc = slot as u32;
         q.radius = ink(3) as f32;
-        q.radial = STACK;
+        q.radial = WAVE;
     }
 
     /// Radial gradient disc from `centre` colour to `edge` colour.
@@ -888,8 +895,33 @@ mod tests {
     }
 
     #[test]
+    fn a_scrolling_wave_moves_its_place_not_its_shapes() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let detail = vec![[200, 10, 20, 30]; 5000];
+        let mut frame = |start: f64| {
+            p.begin(2.0);
+            let w = crate::Wave {
+                detail: &detail,
+                area: [0.0, 0.0, 800.0, 90.0],
+                start,
+                step: 0.5,
+                inks: [0; 4],
+                bands: true,
+            };
+            p.wave(1, w);
+            (p.quads().to_vec(), p.waves.places, p.fingerprint(0))
+        };
+        let (a, at, fa) = frame(100.0);
+        let (b, bt, fb) = frame(100.25);
+        assert_eq!(bytemuck::cast_slice::<Quad, u8>(&a), bytemuck::cast_slice::<Quad, u8>(&b));
+        assert_eq!(a.len(), 1);
+        assert_ne!(at[1], bt[1]);
+        assert_ne!(fa, fb, "a moved wave is a frame to draw");
+    }
+
+    #[test]
     fn quads_run_by_the_pipeline_that_draws_them() {
-        let kinds = [0.0, 1.0, STACK, -5.0, -4.0, 2.5, 84.95, 84.5, 0.0];
+        let kinds = [0.0, 1.0, WAVE, -5.0, -4.0, 2.5, 84.95, 84.5, 0.0];
         let quads: Vec<Quad> = kinds.iter().map(|&radial| Quad { radial, ..Quad::default() }).collect();
         let all: Vec<_> = runs(&quads, 0..9).collect();
         let (plain, shapes) = (Class::Plain, Class::Shapes);

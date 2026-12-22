@@ -68,6 +68,8 @@ pub struct Renderer<'w> {
     layout: wgpu::BindGroupLayout,
     views: [wgpu::TextureView; 2],
     film: Film,
+    /// The decks' waveforms, sent once a track and moved by their places.
+    waves: crate::wave::Gpu,
     glass: Glass,
     fresh: bool,
     /// Whether what is drawn on can be copied from, so that glass takes only the part it looks at, not the frame.
@@ -271,6 +273,26 @@ impl<'w> Renderer<'w> {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let side = (SIDE * CELL) as u32;
@@ -290,7 +312,8 @@ impl<'w> Renderer<'w> {
         let atlas_view = atlas.create_view(&Default::default());
         let film = Film::new(&device, kept.cache());
         let views = [atlas_view, pictures_view];
-        let bind_group = bind(&device, &layout, &viewport, &views, &film);
+        let waves = crate::wave::Gpu::new(&device);
+        let bind_group = bind(&device, &layout, &viewport, &views, (&film, &waves));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layout)],
@@ -373,6 +396,7 @@ impl<'w> Renderer<'w> {
             layout,
             views,
             film,
+            waves,
             glass,
             fresh: true,
             seen,
@@ -404,7 +428,7 @@ impl<'w> Renderer<'w> {
     /// Copies in the pictures of video new since the last, binding the shapes afresh when their room grew.
     fn upload_videos(&mut self, painter: &mut Painter) {
         if self.film.upload(&self.device, &self.queue, &mut painter.videos) {
-            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
+            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, (&self.film, &self.waves));
             self.work.bound += 1;
             let (w, h) = self.film.size();
             self.scenes.notes.push(if painter.videos.iter().all(Option::is_none) {
@@ -421,7 +445,7 @@ impl<'w> Renderer<'w> {
     }
 
     /// Megabytes held on the GPU by kind: the screen's pictures (as many as frames in flight, plus the one shown),
-    /// the glass, the music's pictures, the glyphs and the videos.
+    /// the glass, the pictures and waveforms, the glyphs and the videos.
     pub fn gpu_megabytes(&self) -> [(&'static str, u64); 5] {
         let screen = match &self.target {
             Target::Surface { config, .. } => {
@@ -430,7 +454,8 @@ impl<'w> Renderer<'w> {
             }
             Target::Offscreen { texture, .. } => bytes(texture),
         };
-        let held = [screen, self.glass.bytes(), bytes(&self.pictures), bytes(&self.atlas), self.film.bytes()];
+        let pictures = bytes(&self.pictures) + self.waves.bytes();
+        let held = [screen, self.glass.bytes(), pictures, bytes(&self.atlas), self.film.bytes()];
         let [s, g, p, a, v] = held.map(|b| b >> 20);
         [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
@@ -686,7 +711,7 @@ impl<'w> Renderer<'w> {
         if grown {
             self.atlas = atlas_texture(&self.device, painter.fonts.height);
             self.views[0] = self.atlas.create_view(&Default::default());
-            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
+            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, (&self.film, &self.waves));
         }
         if let Some((row, pixels)) = painter.atlas_update(fresh || grown) {
             self.queue.write_texture(
@@ -701,13 +726,18 @@ impl<'w> Renderer<'w> {
                 wgpu::Extent3d { width: ATLAS as u32, height: (pixels.len() / ATLAS) as u32, depth_or_array_layers: 1 },
             );
         }
+        let (regrown, w) = self.waves.send(&self.device, &self.queue, &painter.waves);
+        if regrown {
+            self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, (&self.film, &self.waves));
+            self.work.bound += 1;
+        }
         let quads = painter.quads();
         let glyphs = painter.glyphs();
         let (quad_bytes, q) = self.instances.send(&self.device, &self.queue, bytemuck::cast_slice(quads));
         let (glyph_bytes, g) = self.glyphs.send(&self.device, &self.queue, bytemuck::cast_slice(glyphs));
         let (pic_bytes, p) = self.pics.send(&self.device, &self.queue, bytemuck::cast_slice(painter.pics()));
         self.work.frames += 1;
-        self.work.bytes += q + g + p;
+        self.work.bytes += q + g + p + w;
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0));
         let uploaded = began.elapsed();
         let began = std::time::Instant::now();
@@ -1065,7 +1095,7 @@ fn bind(
     layout: &wgpu::BindGroupLayout,
     viewport: &wgpu::Buffer,
     [atlas, pictures]: &[wgpu::TextureView; 2],
-    film: &Film,
+    (film, waves): (&Film, &crate::wave::Gpu),
 ) -> wgpu::BindGroup {
     let [colours, haze] = film.views();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1079,6 +1109,8 @@ fn bind(
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&haze) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&film.sampler) },
             wgpu::BindGroupEntry { binding: 6, resource: film.sizes.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&waves.view) },
+            wgpu::BindGroupEntry { binding: 8, resource: waves.places.as_entire_binding() },
         ],
     })
 }

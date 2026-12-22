@@ -1785,28 +1785,18 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             p.rect(r.x, r.y, r.w, 2.0, 0.0, rgb(0xff2d2d));
             p.rect(r.x, r.y + r.h - 2.0, r.w, 2.0, 0.0, rgb(0xff2d2d));
         }
-        let cols = r.w as usize;
-        let centre = pos / DETAIL_FRAMES as f64;
+        let cols = r.w.floor();
         let half = r.h * 0.47;
         let look = s.settings.get(crate::settings::Opt::WaveLook);
-        let deck_ink = [DECK[d]; 4];
-        for c in 0..cols {
-            let i = centre + f64::from((c as f32 - cols as f32 * 0.5) * step);
-            let Some(&[v, lo, md, hi]) = (i >= 0.0).then(|| l.detail.get(i as usize)).flatten() else { continue };
-            let past = (c as f32) < cols as f32 * 0.5;
-            let a = if past { 0x90 } else { 0xff };
-            let x = r.x + c as f32;
-            let amp = f32::from(v) / 255.0 * half;
-            let total = (f32::from(lo) + f32::from(md) + f32::from(hi)).max(1.0);
-            let part = |band: u8, most: f32| (f32::from(band) / total).sqrt().min(1.0) * most;
-            // Warm layers: the whole level in deep orange, the bass in orange, the mids in amber, the highs pale
-            // gold; the four of a column are one shape to draw.
-            match look {
-                2 => p.stack(x, mid, amp, [0.0; 3], deck_ink, a),
-                1 => p.stack(x, mid, amp, [part(lo, 1.0), part(md, 0.8), part(hi, 0.6)], COOL_INKS, a),
-                _ => p.stack(x, mid, amp, [part(lo, 1.0), part(md, 0.8), part(hi, 0.6)], WAVE_INKS, a),
-            }
-        }
+        // Warm layers: the whole level in deep orange, the bass in orange, the mids in amber, the highs pale gold.
+        let inks = match look {
+            2 => [DECK[d]; 4],
+            1 => COOL_INKS,
+            _ => WAVE_INKS,
+        };
+        let start = pos / DETAIL_FRAMES as f64 - f64::from(cols * 0.5 * step);
+        let area = [r.x, mid - half, cols, half * 2.0];
+        p.wave(d, sugar_ui::Wave { detail: &l.detail, area, start, step, inks, bands: look != 2 });
         // What will be jumped past: dimmed, with a hatched edge above and below.
         if s.settings.on(crate::settings::Opt::SkipNonMusic) {
             let rate = f64::from(l.rate.max(1));

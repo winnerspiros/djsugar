@@ -22,6 +22,9 @@ struct Out {
 }
 
 @group(0) @binding(0) var<uniform> viewport: vec2<f32>;
+// The decks' waveforms, a layer each, and where each is seen this frame: see wave.rs.
+@group(0) @binding(7) var waves: texture_2d_array<f32>;
+@group(0) @binding(8) var<uniform> places: array<vec4<f32>, 8>;
 
 const TAU: f32 = 6.2831853;
 const ANY_LOOK: u32 = 1000u;
@@ -583,19 +586,46 @@ fn seam(i: Out) -> vec4<f32> {
     return mix(i.fill, i.fill2, down) * smoothstep(0.0, 1.0, across) * clamp(0.5 - d, 0.0, 1.0);
 }
 
-// Four bars about one middle line, each within the last, as one shape: a column of a wave. The three inner
-// ones' heights are parts of the outer's: the first in the border, the others where an arc's two numbers go.
-// The last colour comes as the radius, a whole number.
-fn stack(i: Out) -> vec4<f32> {
-    let a = i.fill.a;
-    let h = vec4(1.0, i.shape.y, i.arc.x, i.arc.y) * i.half.y;
-    var c = i.fill * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.x), 0.0), 0.0, 1.0);
-    let one = i.stroke * a * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.y), 0.0), 0.0, 1.0);
+// Four bars about one middle line, each within the last: a column of a wave. Half width `w`, heights `h`, at
+// `p`; the outer in `base`, the others in the stroke, second fill and last colours at alpha `a`.
+fn bars(i: Out, p: vec2<f32>, w: f32, h: vec4<f32>, a: f32, base: vec4<f32>) -> vec4<f32> {
+    var c = base * clamp(0.5 - rounded(p, vec2(w, h.x), 0.0), 0.0, 1.0);
+    let one = i.stroke * a * clamp(0.5 - rounded(p, vec2(w, h.y), 0.0), 0.0, 1.0);
     c = one + c * (1.0 - one.a);
-    let mid = i.fill2 * a * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.z), 0.0), 0.0, 1.0);
+    let mid = i.fill2 * a * clamp(0.5 - rounded(p, vec2(w, h.z), 0.0), 0.0, 1.0);
     c = mid + c * (1.0 - mid.a);
-    let top = i.last * a * clamp(0.5 - rounded(i.local, vec2(i.half.x, h.w), 0.0), 0.0, 1.0);
+    let top = i.last * a * clamp(0.5 - rounded(p, vec2(w, h.w), 0.0), 0.0, 1.0);
     return top + c * (1.0 - top.a);
+}
+
+// A whole waveform as one shape: each pixel draws the bars of its column and the neighbour nearer it, as the
+// columns drawn one by one would overlap there. The arc's number is the slot.
+fn wave(i: Out) -> vec4<f32> {
+    let at = (i.local.x + i.half.x) / places[i.raw * 2u].x;
+    let c = i32(floor(at));
+    let near = select(c - 1, c + 1, fract(at) >= 0.5);
+    let under = column(i, min(c, near));
+    let over = column(i, max(c, near));
+    return over + under * (1.0 - over.a);
+}
+
+// Column `c` of a waveform: the bars of the entry it shows, faded before the middle; none past the ends.
+fn column(i: Out, c: i32) -> vec4<f32> {
+    let a = places[i.raw * 2u];
+    let b = places[i.raw * 2u + 1u];
+    let cols = round(i.half.x * 2.0 / a.x);
+    let n = i32(a.z) + i32(floor(a.w + f32(c) * a.y));
+    if c < 0 || f32(c) >= cols || n < 0 || f32(n) >= b.x {
+        return vec4(0.0);
+    }
+    let row = i32(textureDimensions(waves).x);
+    let e = textureLoad(waves, vec2(n % row, n / row), i32(i.raw), 0) * 255.0;
+    let amp = e.x / 255.0 * i.half.y;
+    let total = max(e.y + e.z + e.w, 1.0);
+    let parts = min(sqrt(e.yzw / total), vec3(1.0)) * vec3(1.0, 0.8, 0.6) * b.y;
+    let alpha = select(1.0, 144.0 / 255.0, f32(c) < cols * 0.5);
+    let p = vec2(i.local.x + i.half.x - (f32(c) + 0.5) * a.x, i.local.y);
+    return bars(i, p, a.x * 0.5, vec4(1.0, parts) * amp, alpha, i.fill * alpha);
 }
 
 // The music's pictures alone, each look in a pipeline of its own when LOOK names it: a pixel of one look then
@@ -609,7 +639,7 @@ fn fs_scene(i: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_shapes(i: Out) -> @location(0) vec4<f32> {
     if i.shape.w < -5.5 {
-        return stack(i);
+        return wave(i);
     }
     if i.shape.w < -4.5 {
         return seam(i);
@@ -634,7 +664,7 @@ fn fs_shapes(i: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_plain(i: Out) -> @location(0) vec4<f32> {
     if i.shape.w < -5.5 {
-        return stack(i);
+        return wave(i);
     }
     return flat(i);
 }
