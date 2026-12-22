@@ -161,8 +161,7 @@ fn prepare(tf: &Transform, p: usize, skip: usize, channels: [Vec<f32>; 2]) -> Pr
     Prepared { p, skip, channels, mix, spectrum }
 }
 
-/// A piece's stems from the network's two outputs, in [`crate::spleeter::STEMS`] order, its silence before frame 0
-/// dropped.
+/// A piece's stems from the network's two outputs, in [`SOURCES`] order, its silence before frame 0 dropped.
 fn finish(tf: &Transform, channels: &[Vec<f32>; 2], skip: usize, spec: &[f32], wave: &[f32]) -> Vec<[Vec<f32>; 2]> {
     let n = channels[0].len();
     let mut stems = tf.stems(spec, wave, SEGMENT);
@@ -172,10 +171,9 @@ fn finish(tf: &Transform, channels: &[Vec<f32>; 2], skip: usize, spec: &[f32], w
             stems[2][c][i] = channels[c][i] - stems[0][c][i] - stems[1][c][i] - stems[3][c][i];
         }
     }
-    // Ours are drums, bass, other, vocals; Spleeter's order puts vocals first.
-    [3, 0, 1, 2]
+    stems
         .map(|s| {
-            std::mem::take(&mut stems[s]).map(|mut c| {
+            s.map(|mut c| {
                 c.truncate(n);
                 c.drain(..skip);
                 c
@@ -407,8 +405,8 @@ mod tests {
         ));
         assert!(seen.iter().all(|&s| s));
         let worst = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
-        // Vocals come first in Spleeter's order; "other" is what is left, nothing here.
-        assert!(worst(&got[0][0], &l) < 1e-5 && worst(&got[0][1], &r) < 1e-5);
-        assert!(worst(&got[3][0], &vec![0.0; len]) < 1e-5);
+        // Vocals come last, as in SOURCES; "other" is what is left, nothing here.
+        assert!(worst(&got[3][0], &l) < 1e-5 && worst(&got[3][1], &r) < 1e-5);
+        assert!(worst(&got[2][0], &vec![0.0; len]) < 1e-5);
     }
 }

@@ -1,9 +1,8 @@
-//! Stem separation inside DJ Sugar, without Python: Spleeter, on plain CPU matrix products, for stems within a second or
-//! two of loading a track and for where a track is sung.
+//! Stem separation inside DJ Sugar, without Python: HTDemucs's transforms and chunking around its network, which
+//! runs on the device's NPU, GPU or CPU, and the resampling and transforms the engine's models share.
 
 pub mod htdemucs;
 pub mod resample;
-pub mod spleeter;
 pub mod stft;
 
 /// The sample rate the model was trained at.

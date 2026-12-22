@@ -415,7 +415,7 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
     Some(t)
 }
 
-/// Separates `audio` into stems with Spleeter in the background (see [`separation::separate_fast`]), one track at a
+/// Separates `audio` into stems with HTDemucs in the background (see [`separation::separate_fast`]), one track at a
 /// time, stopping if the deck loads another.
 fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: Arc<Audio>, from: usize) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -492,7 +492,7 @@ fn restore_on_load(
 /// over from stems separated on load). Stops if `keep_going` turns false.
 pub(crate) fn load_stems(audio: &Audio, source: &StemSource, keep_going: impl Fn() -> bool) -> Result<(), String> {
     let stems = stems::Decode::open(source)?.run(&keep_going)?;
-    // Better stems take over from the ones Spleeter made on load.
+    // Better stems take over from the ones made on load.
     let given = match audio.stems() {
         Some(s) => s.set_upgrade(stems),
         None => audio.set_stems(stems),

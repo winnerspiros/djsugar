@@ -1,6 +1,6 @@
-//! A desktop's GPU or NPU through ONNX Runtime, loaded at run time from the models' folder (none of it is built in):
-//! TensorRT or CUDA on NVIDIA, OpenVINO on Intel GPUs and NPUs, DirectML on any Direct3D 12 GPU. The app tries those
-//! in [`PROVIDERS`] that the runtime's build has, in order, and keeps the first that takes the model.
+//! A desktop's NPU, GPU or CPU through ONNX Runtime, loaded at run time from the models' folder (none of it is built
+//! in): QNN on a Snapdragon's NPU, TensorRT-RTX, TensorRT or CUDA on NVIDIA, DirectML on any Direct3D 12 GPU, else
+//! ONNX Runtime's own CPU. A provider is tried only where its library is in the folder ([`providers`]).
 
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -9,34 +9,63 @@ use half::f16;
 use ort::session::Session;
 use ort::value::TensorRef;
 
-/// An execution provider of ONNX Runtime that runs on an accelerator.
+/// An execution provider of ONNX Runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
+    Qnn,
+    NvRtx,
     TensorRt,
     Cuda,
-    OpenVino,
     DirectMl,
+    Cpu,
 }
 
 impl Provider {
     pub fn name(self) -> &'static str {
         match self {
+            Provider::Qnn => "QNN",
+            Provider::NvRtx => "TensorRT-RTX",
             Provider::TensorRt => "TensorRT",
             Provider::Cuda => "CUDA",
-            Provider::OpenVino => "OpenVINO",
             Provider::DirectMl => "DirectML",
+            Provider::Cpu => "the CPU",
         }
+    }
+
+    /// Whether it gets a model made in half floats: the GPUs do; the NPU takes the full one and halves it itself.
+    pub fn half(self) -> bool {
+        matches!(self, Provider::NvRtx | Provider::TensorRt | Provider::Cuda | Provider::DirectMl)
+    }
+
+    /// The library the provider needs in the folder, None for the CPU, which ONNX Runtime always has.
+    pub fn library(self, windows: bool) -> Option<&'static str> {
+        let (dll, so) = match self {
+            Provider::Qnn => ("QnnHtp.dll", "libQnnHtp.so"),
+            Provider::NvRtx => {
+                ("onnxruntime_providers_nv_tensorrt_rtx.dll", "libonnxruntime_providers_nv_tensorrt_rtx.so")
+            }
+            Provider::TensorRt => ("onnxruntime_providers_tensorrt.dll", "libonnxruntime_providers_tensorrt.so"),
+            Provider::Cuda => ("onnxruntime_providers_cuda.dll", "libonnxruntime_providers_cuda.so"),
+            Provider::DirectMl => ("DirectML.dll", "libDirectML.so"),
+            Provider::Cpu => return None,
+        };
+        Some(if windows { dll } else { so })
     }
 }
 
-/// The providers the app tries, fastest first: those measured faster than the CPU and giving what it gives. On an
-/// L4, TensorRT takes 2 ms a 10 s window and CUDA 7 ms, against 331 ms for rten; [`UNMEASURED`] ones have not run
-/// on their hardware yet, so the CPU takes the model there.
-pub const PROVIDERS: [Provider; 2] = [Provider::TensorRt, Provider::Cuda];
+/// The providers tried, fastest first. On an L4, TensorRT takes 2 ms a 10 s window and CUDA 7 ms, against 331 ms
+/// for rten; DirectML covers any other Windows GPU. The CPU is last everywhere.
+pub fn order(windows: bool) -> &'static [Provider] {
+    use Provider::*;
+    if windows { &[Qnn, NvRtx, TensorRt, Cuda, DirectMl, Cpu] } else { &[TensorRt, Cuda, Cpu] }
+}
 
-/// Providers that work but are not tried until measured on their hardware: Intel's GPUs and NPUs, and DirectML,
-/// which every Direct3D 12 GPU (AMD's, Qualcomm's) has.
-pub const UNMEASURED: [Provider; 2] = [Provider::OpenVino, Provider::DirectMl];
+/// Those of [`order`] whose libraries are in `dir`: a GPU's runtime of gigabytes is never fetched, only used where
+/// its owner put it there.
+pub fn providers(dir: &Path) -> Vec<Provider> {
+    let windows = cfg!(windows);
+    order(windows).iter().copied().filter(|p| p.library(windows).is_none_or(|l| dir.join(l).is_file())).collect()
+}
 
 /// ONNX Runtime's library and the libraries it needs loaded before it, as the folder holds them.
 pub fn libraries(windows: bool) -> (&'static str, &'static [&'static str]) {
@@ -69,31 +98,58 @@ impl Part {
     pub fn provider(&self) -> Provider {
         self.provider
     }
+
+    /// Inputs by name, every output in order. A model made in half floats gets and gives them as such.
+    pub fn run_named(&self, inputs: &[(&str, &[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
+        use ort::value::TensorElementType::Float16;
+        let mut s = self.session.lock().map_err(|e| e.to_string())?;
+        let half = |name: &str| s.inputs().iter().any(|i| i.name() == name && i.dtype().tensor_type() == Some(Float16));
+        let values = inputs
+            .iter()
+            .map(|&(name, shape, data)| {
+                let v: ort::session::SessionInputValue<'_> = if half(name) {
+                    let v: Vec<f16> = data.iter().map(|&x| f16::from_f32(x)).collect();
+                    ort::value::Tensor::from_array((shape.to_vec(), v)).map_err(|e| e.to_string())?.into()
+                } else {
+                    TensorRef::from_array_view((shape.to_vec(), data)).map_err(|e| e.to_string())?.into()
+                };
+                Ok((std::borrow::Cow::Borrowed(name), v))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let out = s.run(values).map_err(|e| e.to_string())?;
+        (0..out.len())
+            .map(|k| match out[k].try_extract_tensor::<f16>() {
+                Ok((_, v)) => Ok(v.iter().map(|x| x.to_f32()).collect()),
+                Err(_) => out[k].try_extract_tensor::<f32>().map(|(_, v)| v.to_vec()).map_err(|e| e.to_string()),
+            })
+            .collect()
+    }
 }
 
 fn session(env: &ort::environment::Environment, file: &Path, p: Provider, dir: &Path) -> Result<Session, String> {
     use ort::ep;
     let builder = Session::builder(env).map_err(text)?;
+    let cache = |name: &str| dir.join(name).to_string_lossy().into_owned();
     let builder = match p {
-        Provider::TensorRt => {
-            let cache = dir.join("tensorrt").to_string_lossy().into_owned();
-            builder.with_execution_providers([ep::TensorRT::default()
-                .with_fp16(true)
-                .with_engine_cache(true)
-                .with_engine_cache_path(cache)
+        Provider::Qnn => {
+            let backend = dir.join(p.library(cfg!(windows)).unwrap_or_default()).to_string_lossy().into_owned();
+            builder.with_execution_providers([ep::QNN::default()
+                .with_backend_path(backend)
+                .with_htp_fp16_precision(true)
                 .build()
                 .error_on_failure()])
         }
+        Provider::NvRtx => builder.with_execution_providers([ep::NVRTX::default()
+            .with_runtime_cache_path(cache("nvrtx"))
+            .build()
+            .error_on_failure()]),
+        Provider::TensorRt => builder.with_execution_providers([ep::TensorRT::default()
+            .with_fp16(true)
+            .with_engine_cache(true)
+            .with_engine_cache_path(cache("tensorrt"))
+            .build()
+            .error_on_failure()]),
         Provider::Cuda => builder.with_execution_providers([ep::CUDA::default().build().error_on_failure()]),
-        Provider::OpenVino => {
-            let cache = dir.join("openvino").to_string_lossy().into_owned();
-            // GPU before NPU: Intel's NPUs are slower than its GPUs for models this size, and only take some ops.
-            builder.with_execution_providers([ep::OpenVINO::default()
-                .with_device_type("AUTO:GPU,NPU")
-                .with_cache_dir(cache)
-                .build()
-                .error_on_failure()])
-        }
         // DirectML runs one node at a time on its queue and plans its own memory.
         Provider::DirectMl => builder
             .with_memory_pattern(false)
@@ -101,6 +157,10 @@ fn session(env: &ort::environment::Environment, file: &Path, p: Provider, dir: &
             .with_parallel_execution(false)
             .map_err(text)?
             .with_execution_providers([directml()]),
+        // Half the cores: the decks' sound and the screen keep the rest.
+        Provider::Cpu => {
+            builder.with_intra_threads(std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1))
+        }
     };
     builder.map_err(text)?.commit_from_file(file).map_err(text)
 }
@@ -156,31 +216,14 @@ impl std::fmt::Debug for Part {
 }
 
 impl crate::Session for Part {
-    /// Inputs in the model's order; a model made in half floats gets and gives them as such.
+    /// Inputs in the model's order.
     fn run(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
-        use ort::value::TensorElementType::Float16;
-        let mut s = self.session.lock().map_err(|e| e.to_string())?;
-        let half: Vec<bool> = s.inputs().iter().map(|i| i.dtype().tensor_type() == Some(Float16)).collect();
-        let values = inputs
-            .iter()
-            .zip(half)
-            .map(|(&(shape, data), half)| {
-                let v: ort::session::SessionInputValue<'_> = if half {
-                    let v: Vec<f16> = data.iter().map(|&x| f16::from_f32(x)).collect();
-                    ort::value::Tensor::from_array((shape.to_vec(), v)).map_err(|e| e.to_string())?.into()
-                } else {
-                    TensorRef::from_array_view((shape.to_vec(), data)).map_err(|e| e.to_string())?.into()
-                };
-                Ok(v)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let out = s.run(&values[..]).map_err(|e| e.to_string())?;
-        (0..out.len())
-            .map(|k| match out[k].try_extract_tensor::<f16>() {
-                Ok((_, v)) => Ok(v.iter().map(|x| x.to_f32()).collect()),
-                Err(_) => out[k].try_extract_tensor::<f32>().map(|(_, v)| v.to_vec()).map_err(|e| e.to_string()),
-            })
-            .collect()
+        let names: Vec<String> = {
+            let s = self.session.lock().map_err(|e| e.to_string())?;
+            s.inputs().iter().map(|i| i.name().to_owned()).collect()
+        };
+        let named: Vec<_> = names.iter().zip(inputs).map(|(n, (sh, d))| (n.as_str(), *sh, *d)).collect();
+        self.run_named(&named)
     }
 
     fn kind(&self) -> crate::Kind {
@@ -198,8 +241,10 @@ impl crate::Backend for OrtGpu {
     }
 
     fn open(&self, spec: &crate::Spec, dir: &Path) -> Result<Box<dyn crate::Session>, String> {
-        let file = crate::Kind::OrtGpu.file(&spec.name);
-        Ok(Box::new(Part::open(dir, &file, &PROVIDERS)?))
+        // Those measured faster than rten and giving what it gives; rten itself follows as the CPU.
+        let measured: Vec<Provider> =
+            providers(dir).into_iter().filter(|p| matches!(p, Provider::TensorRt | Provider::Cuda)).collect();
+        Ok(Box::new(Part::open(dir, &crate::Kind::OrtGpu.file(&spec.name), &measured)?))
     }
 }
 
@@ -208,17 +253,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_providers_measured_faster_than_the_cpu_are_tried() {
-        assert_eq!(PROVIDERS, [Provider::TensorRt, Provider::Cuda]);
-        assert!(UNMEASURED.iter().all(|p| !PROVIDERS.contains(p)));
+    fn the_npu_and_gpus_come_before_the_cpu_and_only_with_their_libraries() {
+        assert_eq!(order(true).first(), Some(&Provider::Qnn));
+        assert_eq!(order(false), [Provider::TensorRt, Provider::Cuda, Provider::Cpu]);
+        assert!([true, false].iter().all(|&w| order(w).last() == Some(&Provider::Cpu)));
+        assert!(order(true).iter().all(|p| p.half() == (p.library(true).is_some() && *p != Provider::Qnn)));
         assert_eq!(libraries(true), ("onnxruntime.dll", &["DirectML.dll"][..]));
+        let dir = std::env::temp_dir().join(format!("djs-providers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(providers(&dir), [Provider::Cpu]);
+        let cuda = Provider::Cuda.library(cfg!(windows)).unwrap();
+        std::fs::write(dir.join(cuda), b"").unwrap();
+        assert_eq!(providers(&dir), [Provider::Cuda, Provider::Cpu]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_folder_without_the_runtime_is_refused_not_crashed() {
         let dir = std::env::temp_dir().join(format!("djs-ortgpu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let e = Part::open(&dir, "ctc.gpu.onnx", &PROVIDERS).unwrap_err();
+        let e = Part::open(&dir, "ctc.gpu.onnx", &[Provider::Cpu]).unwrap_err();
         assert_eq!(e, format!("no {}", libraries(cfg!(windows)).0));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -244,17 +298,13 @@ mod tests {
             }
             (first.concat(), began.elapsed().as_secs_f64() * 1000.0 / 5.0)
         };
-        let cpu = {
-            let session =
-                Session::builder(environment(&dir).unwrap()).unwrap().commit_from_file(dir.join(&file)).unwrap();
-            Part { session: Mutex::new(session), provider: Provider::Cuda }
-        };
+        let cpu = Part::open(&dir, &file, &[Provider::Cpu]).unwrap();
         let (want, cpu_ms) = timed(&cpu);
         println!("CPU {cpu_ms:.1} ms");
         if let Some((got, ms)) = crate::rten_baseline(&dir, &name, &shape, &input) {
             println!("rten (the CPU backend) {ms:.1} ms cos {:.6}", cosine(&got, &want));
         }
-        for &p in PROVIDERS.iter().chain(&UNMEASURED) {
+        for &p in order(cfg!(windows)).iter().filter(|&&p| p != Provider::Cpu) {
             match Part::open(&dir, &file, &[p]) {
                 Ok(part) => {
                     let (got, ms) = timed(&part);

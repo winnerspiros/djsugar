@@ -45,13 +45,13 @@ pub(crate) type StemFrame = [[i16; 2]; MAX_STEMS];
 type Kept = Box<[[i16; 2]]>;
 
 /// The stem separations make as what is left of the track once the others are taken out: Instru, in
-/// [`default_info`]'s order. HTDemucs makes it so outright and Spleeter's masks add up to one.
+/// [`default_info`]'s order. HTDemucs makes it so outright.
 const REST: usize = 2;
 
 /// How a track's stems were made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
-    /// Spleeter, when the track was loaded: quick, with some bleed.
+    /// HTDemucs as the track loaded, from where it plays first.
     Fast,
     /// An NI STEM file or a separation kept in the cache.
     High,

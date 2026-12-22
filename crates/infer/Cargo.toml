@@ -23,8 +23,8 @@ half = { version = "2.7", default-features = false }
 [lints]
 workspace = true
 
-# A desktop's GPU or NPU through ONNX Runtime, loaded at run time from the models' folder like the phones' NPU
+# A desktop's NPU, GPU or CPU through ONNX Runtime, loaded at run time from the models' folder like the phones' NPU
 # runtime: the providers are only option builders here, the libraries come with the runtime.
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "half", "cuda", "tensorrt", "openvino", "directml"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "half", "qnn", "nvrtx", "cuda", "tensorrt", "directml"] }
 half = { version = "2.7", default-features = false }

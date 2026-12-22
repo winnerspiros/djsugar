@@ -36,7 +36,7 @@ pub enum Kind {
     LiteRtGpu,
     /// Core ML: the Neural Engine where there is one, else the GPU and CPU.
     CoreMl,
-    /// ONNX Runtime on a desktop's NVIDIA GPU (TensorRT, CUDA); OpenVINO and DirectML wait to be measured.
+    /// ONNX Runtime on a desktop's NVIDIA GPU (TensorRT, CUDA), for the models measured there.
     OrtGpu,
     /// The pure-Rust CPU runtime: runs everywhere, so it is always last.
     Rten,

@@ -196,10 +196,13 @@ impl Ui {
             log::note("a test loop's run: the first song found is played and timed");
             state.trial = Some(trial::Trial::new(std::time::Instant::now()));
         }
-        models::ready(state.settings.on(settings::Opt::Stems), state.settings.on(settings::Opt::LyricsByEar));
-        #[cfg(target_os = "android")]
+        models::ready();
+        #[cfg(any(target_os = "android", windows, target_os = "linux"))]
         if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
+            #[cfg(target_os = "android")]
             models::npu();
+            #[cfg(any(windows, target_os = "linux"))]
+            models::desktop();
         }
         state.scan();
         // The YouTube player script takes seconds to load; have it ready before the first download.

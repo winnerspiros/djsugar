@@ -1,21 +1,11 @@
-//! The engine's models (stem separation, the listening for lyrics), downloaded the first time one is needed.
+//! The engine's models (stems, beats, the lyrics' word times): the phones' NPU and GPU parts ([`npu`]), a
+//! desktop's ONNX Runtime parts ([`desktop`]), and Beat This! for the CPU, each downloaded when first needed.
 
 const URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/stem-models";
 
-/// Lets the engine fetch a model it lacks, checked against the hash it knows it by.
-/// Has the models the settings call for on hand before a track needs them, quietly.
-pub fn ready(stems: bool, lyrics: bool) {
-    std::thread::spawn(move || {
-        forget_retired();
-        let got = [stems.then(djsugar_engine::separation::fetch), lyrics.then(djsugar_engine::word_timing::fetch)];
-        for (what, got) in ["stems", "lyrics"].into_iter().zip(got) {
-            match got {
-                Some(Ok(())) => crate::log::note(&format!("the {what} model is on hand")),
-                Some(Err(why)) => crate::log::note(&format!("the {what} model: {why}")),
-                None => {}
-            }
-        }
-    });
+/// Removes the models the app no longer runs, quietly.
+pub fn ready() {
+    std::thread::spawn(forget_retired);
 }
 
 /// Removes models the app no longer runs ([`retired`]): gigabytes otherwise left behind.
@@ -30,25 +20,20 @@ fn forget_retired() {
 }
 
 /// Whether a file among the models is one the app no longer runs: SCNet, the Qwen3-ASR recognizers,
-/// Qwen3-ForcedAligner (737 MB for the CPU, with the mark kept while it loaded), the full-precision Whisper encoder
-/// and the decoder that kept what it had read.
+/// Qwen3-ForcedAligner (737 MB for the CPU, with the mark kept while it loaded), every Whisper part and Spleeter's
+/// weights (HTDemucs and the CTC aligner do their work everywhere).
 fn retired(name: &str) -> bool {
     name.starts_with("scnet")
         || name.starts_with("stems.")
         || name.starts_with("qwen3-asr")
         || name.starts_with("qwen3-forced-aligner")
+        || name.starts_with("whisper-base-")
+        || name.starts_with("spleeter-")
         || name == "aligner.loading"
-        || name == "whisper-base-decoder.onnx"
-        || name == "whisper-base-encoder.onnx"
 }
 
 /// The model being downloaded, what it is for, and its bytes so far of all: shown as a bar while it comes.
 static GETTING: std::sync::Mutex<Option<(&'static str, u64, u64)>> = std::sync::Mutex::new(None);
-
-/// What a model is for, in words.
-fn purpose(name: &str) -> &'static str {
-    if name.starts_with("spleeter") { "the stems model" } else { "a lyrics model" }
-}
 
 /// The download under way, if any: what for, bytes so far and in all (0 while unknown).
 pub fn getting() -> Option<(&'static str, u64, u64)> {
@@ -305,9 +290,119 @@ fn take_pushed(v: &str, to: &std::path::Path) {
     crate::log::note(&format!("the NPU: {n} pushed parts copied in {} ms", began.elapsed().as_millis()));
 }
 
+/// The release a desktop's parts come from: `xplat.txt` lists `name size sha256`, each file `xplat-<name>`.
+#[cfg(any(windows, target_os = "linux"))]
+const XPLAT: &str = "https://github.com/winnerspiros/djsugar/releases/download/xplat";
+
+/// The prefix of the parts listed for this desktop only (ONNX Runtime's library): the rest are for every desktop.
+#[cfg(any(windows, target_os = "linux", test))]
+fn platform(windows: bool, arch: &str) -> String {
+    format!("{}-{arch}-", if windows { "windows" } else { "linux" })
+}
+
+/// The listed parts this desktop takes, each as `(listed name, name on disk, size, sha256)`: its own platform's
+/// with the prefix dropped, and those for every desktop.
+#[cfg(any(windows, target_os = "linux", test))]
+fn desktop_parts<'a>(listed: &'a str, own: &str) -> Vec<(&'a str, &'a str, &'a str, &'a str)> {
+    let platforms = ["windows-", "linux-"];
+    listed
+        .lines()
+        .filter_map(|l| {
+            let [name, size, hash] = l.split(' ').collect::<Vec<_>>()[..] else { return None };
+            match name.strip_prefix(own) {
+                Some(local) => Some((name, local, size, hash)),
+                None if platforms.iter().any(|p| name.starts_with(p)) => None,
+                None => Some((name, name, size, hash)),
+            }
+        })
+        .collect()
+}
+
+/// Which of HTDemucs and the CTC aligner can run from the parts whole on disk: the runtime with a HTDemucs file,
+/// and the aligner's letters with its CPU part.
+#[cfg(any(windows, target_os = "linux", test))]
+fn desktop_on_hand(parts: &[(&str, &str, &str, &str)], whole: impl Fn(&str, &str, &str) -> bool) -> [bool; 2] {
+    let has = |n: &str| parts.iter().any(|&(_, local, size, hash)| local == n && whole(local, size, hash));
+    let runtime = ["onnxruntime.dll", "libonnxruntime.so"].iter().any(|n| has(n));
+    let demucs = [djsugar_engine::separation::DESKTOP_PART, djsugar_engine::separation::DESKTOP_HALF];
+    [runtime && demucs.iter().any(|n| has(n)), has("ctc.json") && has("ctc.rten")]
+}
+
+/// Has HTDemucs, ONNX Runtime and the CTC aligner on hand for this desktop, quietly, and hands them to the engine:
+/// those whole from an earlier run at once, the rest as they come. A GPU's own runtime libraries (CUDA, TensorRT)
+/// are never fetched; ONNX Runtime uses them where their owner put them in the folder.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn desktop() {
+    std::thread::spawn(|| {
+        let got = (|| -> Result<(), String> {
+            let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join("xplat");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let own = platform(cfg!(windows), std::env::consts::ARCH);
+            let list = dir.join("list.txt");
+            let stamp = |n: &str| dir.join(format!("{n}.sha256"));
+            let whole = |n: &str, size: &str, hash: &str| {
+                std::fs::metadata(dir.join(n)).is_ok_and(|m| size.parse() == Ok(m.len()))
+                    && std::fs::read_to_string(stamp(n)).is_ok_and(|h| h == hash)
+            };
+            let hand = |listed: &str| {
+                let [stems, words] = desktop_on_hand(&desktop_parts(listed, &own), whole);
+                if stems {
+                    djsugar_engine::separation::set_desktop(dir.clone());
+                }
+                if words {
+                    djsugar_engine::aligner::set_ctc(dir.clone());
+                }
+                [stems, words]
+            };
+            if let Ok(kept) = std::fs::read_to_string(&list) {
+                let [stems, words] = hand(&kept);
+                crate::log::note(&format!("desktop parts on hand before the network: stems {stems}, aligner {words}"));
+            }
+            let fresh = list.with_extension("part");
+            if let Err(e) = sugar_net::http::download(&format!("{XPLAT}/xplat.txt"), &[], &fresh, None, 1, &|_, _| true)
+            {
+                let _ = std::fs::remove_file(&fresh);
+                return Err(format!("network: {e}; the parts on hand stay in use"));
+            }
+            std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
+            let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
+            // The runtime and HTDemucs first, so stems run before the aligner's hundreds of megabytes come.
+            let mut parts = desktop_parts(&listed, &own);
+            parts.sort_by_key(|p| p.1.starts_with("ctc"));
+            for (name, local, size, hash) in parts {
+                if whole(local, size, hash) {
+                    continue;
+                }
+                let (to, part) = (dir.join(local), dir.join(local).with_extension("part"));
+                set_getting(Some(("the stems and lyrics models", 0, 0)));
+                let began = std::time::Instant::now();
+                let got = sugar_net::http::download(&format!("{XPLAT}/xplat-{name}"), &[], &part, None, 4, &|d, a| {
+                    set_getting(Some(("the stems and lyrics models", d, a)));
+                    true
+                });
+                set_getting(None);
+                got.map_err(|e| e.to_string())?;
+                if sugar_net::http::sha256(&part).map_err(|e| e.to_string())? != hash {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(format!("{name} came damaged"));
+                }
+                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+                std::fs::write(stamp(local), hash).map_err(|e| e.to_string())?;
+                crate::log::note(&format!("desktop: {name} downloaded in {} s", began.elapsed().as_secs()));
+                hand(&listed);
+            }
+            Ok(())
+        })();
+        match got {
+            Ok(()) => crate::log::note("the desktop parts are on hand"),
+            Err(why) => crate::log::note(&format!("the desktop parts: {why}")),
+        }
+    });
+}
+
 pub fn install() {
     djsugar_engine::separation::set_fetch(Box::new(|name, hash, to| {
-        let what = purpose(name);
+        let what = "the beats model";
         set_getting(Some((what, 0, 0)));
         let began = std::time::Instant::now();
         let got = sugar_net::http::download(&format!("{URL}/{name}"), &[], to, None, 4, &|done, all| {
@@ -324,6 +419,22 @@ pub fn install() {
 
 #[cfg(test)]
 mod tests {
+    /// A desktop takes its own platform's runtime, named as ONNX Runtime looks for it, and every shared part;
+    /// stems wait for the runtime and HTDemucs, the aligner for its letters and CPU part.
+    #[test]
+    fn a_desktop_takes_its_own_runtime_and_the_shared_parts() {
+        let listed = "windows-x86_64-onnxruntime.dll 4 a\nlinux-x86_64-libonnxruntime.so 4 b\nhtdemucs.onnx 5 c\n\
+                      htdemucs-fp16.onnx 3 d\nctc.json 2 e\nctc.rten 6 f\n";
+        let own = super::platform(false, "x86_64");
+        let parts = super::desktop_parts(listed, &own);
+        let names: Vec<&str> = parts.iter().map(|p| p.1).collect();
+        assert_eq!(names, ["libonnxruntime.so", "htdemucs.onnx", "htdemucs-fp16.onnx", "ctc.json", "ctc.rten"]);
+        assert_eq!(parts[0].0, "linux-x86_64-libonnxruntime.so");
+        assert_eq!(super::desktop_on_hand(&parts, |_, _, _| true), [true, true]);
+        assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "libonnxruntime.so"), [false, true]);
+        assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "ctc.rten"), [true, false]);
+    }
+
     /// The hashes the parts on the phone were checked against: those of the list itself.
     fn sums(listed: &str) -> impl Fn(&str) -> Option<String> + '_ {
         move |n| Some(listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(2)?.to_owned())
@@ -347,9 +458,10 @@ mod tests {
         assert!(super::retired("qwen3-forced-aligner-0.6b.part"));
         assert!(super::retired("aligner.loading"));
         assert!(super::retired("qwen3-asr-0.6b.bin"));
-        assert!(!super::retired("whisper-base-encoder-int8.onnx"));
-        assert!(!super::retired("spleeter-2stems.onnx"));
+        assert!(super::retired("whisper-base-encoder-int8.onnx"));
+        assert!(super::retired("spleeter-4stems.safetensors"));
         assert!(!super::retired("npu-v75"));
+        assert!(!super::retired("xplat"));
     }
 
     #[test]

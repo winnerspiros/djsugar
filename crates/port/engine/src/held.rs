@@ -58,12 +58,8 @@ type Kept = (&'static str, fn() -> bool);
 /// Lets go of what is made again on demand when the system runs short of memory: models no work uses now and the
 /// last song read for its words. A user holding one keeps it until done; playing songs and their stems stay.
 pub fn trim(level: i32) {
-    let kept: [Kept; 4] = [
-        ("Spleeter", crate::separation::let_go),
-        ("the CTC aligner", crate::aligner::let_go),
-        ("Whisper", crate::whisper::let_go),
-        ("the last song listened to", crate::word_timing::let_go),
-    ];
+    let kept: [Kept; 2] =
+        [("the CTC aligner", crate::aligner::let_go), ("the last song listened to", crate::word_timing::let_go)];
     let gone: Vec<&str> = kept.into_iter().filter(|(_, go)| go()).map(|(what, _)| what).collect();
     give_back();
     let [songs, stems, restorer] = megabytes();
@@ -106,7 +102,7 @@ pub(crate) fn file_bytes<P: AsRef<std::path::Path>>(paths: impl IntoIterator<Ite
     paths.into_iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum()
 }
 
-/// The models loaded now, as the log names them: \"Whisper on the CPU 290 MB, ...\", or \"none\".
+/// The models loaded now, as the log names them: \"the CTC aligner on its chip 110 MB, ...\", or \"none\".
 pub fn models() -> String {
     let loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
     let said: Vec<String> =

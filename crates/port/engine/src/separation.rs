@@ -1,21 +1,14 @@
-//! Stem separation inside DJ Sugar (`crates/separation`), without Python: Spleeter whenever a track loads, so its
-//! stems are there within a second or two from where the DJ will play. Stems already in the cache (separated
-//! earlier) take over once decoded. The model downloads to [`models_dir`] when first needed ([`set_fetch`]).
+//! Stem separation inside DJ Sugar (`crates/separation`), without Python: HTDemucs whenever a track loads, on the
+//! phone's NPU or GPU or through ONNX Runtime on a desktop, from where the DJ will play. Until its parts are on hand
+//! the stems wait for them. Stems already in the cache (separated earlier) take over once decoded.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use djsugar_separation::{htdemucs, spleeter};
+use djsugar_separation::htdemucs;
 
 use crate::stems::{default_info, to_i16, Quality, StemFrame, Stems, CHUNK};
 use crate::track::Audio;
-
-/// The Spleeter weights (`scripts/models/convert_spleeter.py`).
-pub const SPLEETER: &str = "spleeter-4stems.safetensors";
-
-/// Each model file and its SHA-256, as the `stem-models` release of DJ Sugar
-/// has them (`.github/workflows/stem-models.yml`).
-pub const MODELS: [(&str, &str); 1] = [(SPLEETER, "4f3c1011feda8f2cccaef9735fad04f272c87bd5ad0a93dd53a3d622c4ed31c5")];
 
 /// Downloads a model file: `(name, sha256, to)`. The app sets it, so the
 /// engine itself never goes online.
@@ -53,11 +46,6 @@ pub(crate) fn model_or_fetch(name: &str, models: &[(&str, &str)]) -> Result<Path
     result.map(|()| path).map_err(|e| format!("couldn't download {name}: {e}"))
 }
 
-/// Has the models that split tracks on hand, downloading them if they aren't yet.
-pub fn fetch() -> Result<(), String> {
-    MODELS.iter().try_for_each(|(name, _)| model_or_fetch(name, &MODELS).map(drop))
-}
-
 /// Where the separation models are kept: `DJSUGAR_MODELS`, else `models`
 /// in the cache folder (they can always be downloaded again).
 pub fn models_dir() -> Option<PathBuf> {
@@ -73,8 +61,7 @@ pub fn model(name: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Whether loaded tracks are separated with Spleeter (Settings › Analysis ›
-/// Stems on load); on unless the app turns it off.
+/// Whether loaded tracks are separated (Settings › Analysis › Stems on load); on unless the app turns it off.
 static ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The most bytes of high-quality stems kept in the cache; 0 keeps all.
@@ -116,44 +103,19 @@ pub fn trim_cache(keep: &[PathBuf]) -> usize {
 /// dropped, so each chunk is separated with what leads into it.
 const CHUNK_LEAD: usize = 8192;
 
-/// Spleeter's stems ([`spleeter::STEMS`]: vocals, drums, bass, other) for
-/// each of ours (drums, bass, other, vocals).
-const FROM_SPLEETER: [usize; 4] = [1, 2, 3, 0];
-
-/// The Spleeter networks, once loaded.
-static SPLEETER_NET: Mutex<Option<(Arc<spleeter::cpu::Net>, crate::held::Loaded)>> = Mutex::new(None);
-
-/// Lets go of the kept Spleeter networks, made again when next asked for; a user holding it keeps it until done.
-pub(crate) fn let_go() -> bool {
-    SPLEETER_NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some()
-}
-
-/// The Spleeter networks, loaded once and kept until let go.
-pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
-    let mut net = SPLEETER_NET.lock().unwrap();
-    if let Some((n, _)) = net.as_ref() {
-        return Ok(n.clone());
-    }
-    let path = model_or_fetch(SPLEETER, &MODELS)?;
-    let bytes = crate::packed::read(&path)?;
-    let n = Arc::new(spleeter::cpu::Net::load(&bytes)?);
-    // Half the cores, at low priority: the decks' audio, the screen and the rest of the phone keep theirs.
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    spleeter::cpu::set_threads((cores / 2).max(1));
-    *net = Some((n.clone(), crate::held::Loaded::new("Spleeter", "the CPU", bytes.len() as u64)));
-    Ok(n)
-}
-
-/// Where this phone's NPU and GPU runtimes and HTDemucs are, once the app has them.
-static NPU: OnceLock<PathBuf> = OnceLock::new();
+/// Where HTDemucs's parts are, once the app has them: the phone's NPU and GPU download, or a desktop's.
+static PARTS: OnceLock<PathBuf> = OnceLock::new();
 
 /// HTDemucs's core exported for LiteRT's GPU delegate (`htdemucs_g`): the STFT and its inverse stay here.
 pub const GPU_PART: &str = "htdemucs.tflite";
 /// HTDemucs compiled for the NPU.
 pub const NPU_PART: &str = "htdemucs.onnx";
+/// HTDemucs's core for ONNX Runtime on a desktop: in full floats for the CPU and the NPU, in half for the GPUs.
+pub const DESKTOP_PART: &str = "htdemucs.onnx";
+pub const DESKTOP_HALF: &str = "htdemucs-fp16.onnx";
 
 /// Where a model is tried, in turn: the NPU part first, its answers proven on the phone, then the GPU (whose Beat
-/// This! gave logits that were not numbers on a Snapdragon 8 Gen 2). The CPU takes the tracks where neither does.
+/// This! gave logits that were not numbers on a Snapdragon 8 Gen 2). The stems wait where neither is on hand.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn routes(gpu: bool, npu: bool) -> Vec<Route> {
     [(Route::Npu, npu), (Route::Gpu, gpu)].into_iter().filter_map(|(r, on)| on.then_some(r)).collect()
@@ -175,19 +137,23 @@ pub(crate) fn gpu_held(compiled: bool, playing: bool, minutes: bool, charging: b
     }
 }
 
-/// A chip a model can run on, besides the CPU.
+/// Where a model runs: a phone's GPU or NPU, or ONNX Runtime on a desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     Gpu,
     Npu,
+    #[cfg(any(windows, target_os = "linux"))]
+    Ort,
 }
 
 impl Route {
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Route::Gpu => "the GPU",
             Route::Npu => "the NPU",
+            #[cfg(any(windows, target_os = "linux"))]
+            Route::Ort => "ONNX Runtime",
         }
     }
 }
@@ -201,33 +167,73 @@ pub fn set_npu(dir: PathBuf) {
     if let Some(cache) = crate::cache::cache_dir() {
         djsugar_infer::litert::set_cache(cache.join("gpu"));
     }
-    let _ = NPU.set(dir);
+    set_parts(dir);
+}
+
+/// Runs HTDemucs through ONNX Runtime with what is in `dir` (its runtime and [`DESKTOP_PART`]s), from the next track.
+pub fn set_desktop(dir: PathBuf) {
+    set_parts(dir);
+}
+
+fn set_parts(dir: PathBuf) {
+    let _ = PARTS.set(dir);
     // Loaded when a stems job first asks, not now: held from launch it kept 145 MB for a session that may make no
     // stems at all.
     crate::note("stems: HTDemucs's parts are here, loaded when stems are first wanted");
 }
 
 /// How long loaded HTDemucs waits for the next stems job before letting its memory go.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
 const DEMUCS_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether HTDemucs, last used `idle` ago and held elsewhere by `users` jobs, should let its memory go now.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
 fn let_demucs_go(idle: std::time::Duration, users: usize) -> bool {
     users == 0 && idle >= DEMUCS_KEPT
 }
 
-/// The HTDemucs on this phone's GPU or NPU, once its parts are on hand and it loaded; None elsewhere, or where both
-/// refused it or it failed once (Spleeter then does every track).
+/// The routes whose HTDemucs parts are in `dir`, in the order they are tried.
 #[cfg(target_os = "android")]
-fn demucs() -> Option<Arc<Demucs>> {
+fn found(dir: &Path) -> Vec<Route> {
+    routes(dir.join(GPU_PART).is_file(), dir.join(NPU_PART).is_file())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn found(dir: &Path) -> Vec<Route> {
+    let any = [DESKTOP_PART, DESKTOP_HALF].iter().any(|f| dir.join(f).is_file());
+    if any {
+        vec![Route::Ort]
+    } else {
+        Vec::new()
+    }
+}
+
+/// HTDemucs through ONNX Runtime on the first provider of this desktop that takes it, each given its own file.
+#[cfg(any(windows, target_os = "linux"))]
+fn open_ort(dir: &Path) -> Result<(djsugar_infer::ortgpu::Part, &'static str), String> {
+    let mut refused = Vec::new();
+    for p in djsugar_infer::ortgpu::providers(dir) {
+        let file = if p.half() { DESKTOP_HALF } else { DESKTOP_PART };
+        match djsugar_infer::ortgpu::Part::open(dir, file, &[p]) {
+            Ok(part) => return Ok((part, file)),
+            Err(e) => refused.push(e),
+        }
+    }
+    Err(refused.join("; "))
+}
+
+/// HTDemucs on this device's NPU, GPU or desktop runtime, once its parts are on hand and it loaded; None before,
+/// where every route refused it, or once it failed (the stems then wait for the app or the system to change).
+#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+pub(crate) fn demucs() -> Option<Arc<Demucs>> {
     use std::sync::atomic::Ordering::Relaxed;
-    /// None until HTDemucs is asked for with its parts on hand; then loading (Spleeter meanwhile), loaded or refused.
+    /// None until HTDemucs is asked for with its parts on hand; then loading, loaded or refused.
     enum State {
         Loading,
         Ready(Arc<Demucs>),
         Refused,
         /// The GPU's compile was put off: asked again with the next stems job.
+        #[cfg(target_os = "android")]
         Waiting,
     }
     static NET: Mutex<Option<State>> = Mutex::new(None);
@@ -245,23 +251,27 @@ fn demucs() -> Option<Arc<Demucs>> {
             Some(_) => return None,
             None => {}
         }
-        NPU.get().filter(|d| d.join(GPU_PART).is_file() || d.join(NPU_PART).is_file())?;
+        PARTS.get().filter(|d| !found(d).is_empty())?;
         *net = Some(State::Loading);
     }
-    // Loaded off the lock: a slow or stuck NPU holds back only itself, never a track's stems.
-    let dir = NPU.get()?.clone();
+    // Loaded off the lock: a slow or stuck chip holds back only itself, never a track's stems.
+    let dir = PARTS.get()?.clone();
     let mut state = State::Refused;
-    for route in routes(dir.join(GPU_PART).is_file(), dir.join(NPU_PART).is_file()) {
-        let file = if route == Route::Gpu { GPU_PART } else { NPU_PART };
-        if let Some(why) = djsugar_infer::litert::given_up(&dir, file) {
-            crate::note(&format!("stems: {} is passed over for HTDemucs: {why} (remembered)", route.name()));
-            continue;
+    for route in found(&dir) {
+        #[cfg(target_os = "android")]
+        {
+            let file = if route == Route::Gpu { GPU_PART } else { NPU_PART };
+            if let Some(why) = djsugar_infer::litert::given_up(&dir, file) {
+                crate::note(&format!("stems: {} is passed over for HTDemucs: {why} (remembered)", route.name()));
+                continue;
+            }
         }
+        #[cfg(target_os = "android")]
         if route == Route::Gpu {
             let compiled = djsugar_infer::litert::compiled(&dir, GPU_PART);
             let (playing, charging) = (crate::background::playing(), crate::background::charging());
             if let Some(why) = gpu_held(compiled, playing, true, charging) {
-                crate::note(&format!("stems: HTDemucs waits for the GPU, Spleeter makes the stems: {why}"));
+                crate::note(&format!("stems: HTDemucs waits for the GPU: {why}"));
                 state = State::Waiting;
                 continue;
             }
@@ -272,28 +282,39 @@ fn demucs() -> Option<Arc<Demucs>> {
         crate::note(&format!("stems: loading HTDemucs onto {}", route.name()));
         let began = std::time::Instant::now();
         let opened = match route {
-            Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
+            #[cfg(target_os = "android")]
+            Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(|g| (Core::Gpu(g), GPU_PART)),
+            #[cfg(target_os = "android")]
             Route::Npu => {
                 djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
-                let opened = djsugar_asr::npu::Part::open(&dir, NPU_PART).map(Core::Npu);
+                let opened = djsugar_asr::npu::Part::open(&dir, NPU_PART).map(|p| (Core::Npu(p), NPU_PART));
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
                 opened
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            Route::Ort => open_ort(&dir).map(|(p, file)| (Core::Ort(p), file)),
+            #[allow(unreachable_patterns)]
+            _ => Err("not on this device".to_owned()),
         };
         match opened {
-            Ok(core) => {
+            Ok((core, file)) => {
                 let ms = began.elapsed().as_millis();
-                crate::note(&format!("stems: HTDemucs on {}, loaded in {ms} ms", route.name()));
+                let chip = core.chip();
+                crate::note(&format!("stems: HTDemucs on {chip}, loaded in {ms} ms"));
                 let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
-                let _loaded = crate::held::Loaded::new("HTDemucs", route.name(), crate::held::file_bytes(&on_disk));
-                state = State::Ready(Arc::new(Demucs { core, route, failed: false.into(), _loaded }));
+                let _loaded = crate::held::Loaded::new("HTDemucs", chip, crate::held::file_bytes(&on_disk));
+                state = State::Ready(Arc::new(Demucs { core, failed: false.into(), _loaded }));
                 break;
             }
             Err(e) => crate::note(&format!("stems: {} would not take HTDemucs: {e}", route.name())),
         }
     }
     let ready = if let State::Ready(n) = &state { Some(n.clone()) } else { None };
-    *lock() = if let State::Waiting = state { None } else { Some(state) };
+    #[cfg(target_os = "android")]
+    let state = if let State::Waiting = state { None } else { Some(state) };
+    #[cfg(not(target_os = "android"))]
+    let state = Some(state);
+    *lock() = state;
     if ready.is_some() {
         used();
         // Looks every few seconds while loaded, and is gone with the model: nothing wakes once it is let go.
@@ -316,10 +337,14 @@ fn demucs() -> Option<Arc<Demucs>> {
 }
 
 /// HTDemucs's core loaded on one chip.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", windows, target_os = "linux"))]
 enum Core {
+    #[cfg(target_os = "android")]
     Gpu(djsugar_infer::litert::Gpu),
+    #[cfg(target_os = "android")]
     Npu(djsugar_asr::npu::Part),
+    #[cfg(any(windows, target_os = "linux"))]
+    Ort(djsugar_infer::ortgpu::Part),
 }
 
 /// The mix length the GPU's HTDemucs was exported for (7.8 s at 44.1 kHz): a piece's first frames of each channel.
@@ -339,41 +364,78 @@ fn pad_wave(wave: Vec<f32>, len: usize, n: usize) -> Vec<f32> {
 }
 
 /// Whether any output of a piece is not a number: half floats gone wrong, never stems.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
 fn not_numbers(outs: &[Vec<f32>]) -> bool {
     !outs.iter().flatten().all(|x| x.is_finite())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", windows, target_os = "linux"))]
 impl Core {
     /// The spectrum's masks and the waveform branch's stems for a piece of `n` frames, `steps` STFT columns.
     fn run(&self, mix: &[f32], spectrum: &[f32], n: usize, steps: usize) -> Result<Vec<Vec<f32>>, String> {
         let (mix_shape, mag_shape) = ([1, 2, n], [1, 4, htdemucs::BINS, steps]);
         match self {
             // In the export's order: mix, mag in; spec, wave out.
+            #[cfg(target_os = "android")]
             Core::Gpu(g) => {
                 let outs = g.run_all(&[(&[1, 2, GPU_MIX], &gpu_mix(mix, n, GPU_MIX)), (&mag_shape, spectrum)])?;
                 let [spec, wave] = <[Vec<f32>; 2]>::try_from(outs).map_err(|o| format!("{} outputs", o.len()))?;
                 Ok(vec![spec, pad_wave(wave, GPU_MIX, n)])
             }
+            #[cfg(target_os = "android")]
             Core::Npu(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
+            #[cfg(any(windows, target_os = "linux"))]
+            Core::Ort(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
+        }
+    }
+
+    /// The phone's part it was loaded from.
+    #[cfg(target_os = "android")]
+    fn part(&self) -> &'static str {
+        if matches!(self, Core::Gpu(_)) {
+            GPU_PART
+        } else {
+            NPU_PART
+        }
+    }
+
+    /// Where it runs, for the log.
+    fn chip(&self) -> &'static str {
+        match self {
+            #[cfg(target_os = "android")]
+            Core::Gpu(_) => Route::Gpu.name(),
+            #[cfg(target_os = "android")]
+            Core::Npu(_) => Route::Npu.name(),
+            #[cfg(any(windows, target_os = "linux"))]
+            Core::Ort(p) => p.provider().name(),
         }
     }
 }
 
-struct Demucs {
-    #[cfg(target_os = "android")]
+pub(crate) struct Demucs {
+    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
     core: Core,
-    #[cfg(target_os = "android")]
-    route: Route,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
     _loaded: crate::held::Loaded,
-    /// Set once a piece failed: the track goes on with Spleeter, and so do the next.
+    /// Set once a piece failed: the track's stems stop there, and HTDemucs is not loaded again this run.
     failed: std::sync::atomic::AtomicBool,
 }
 
+impl Demucs {
+    /// Where it runs, for the log.
+    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+    fn chip(&self) -> &'static str {
+        self.core.chip()
+    }
+
+    #[cfg(not(any(target_os = "android", windows, target_os = "linux")))]
+    fn chip(&self) -> &'static str {
+        "nothing"
+    }
+}
+
 impl htdemucs::Network for Demucs {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
         use htdemucs::{Transform, SEGMENT};
         let n = mix.len() / 2;
@@ -381,7 +443,7 @@ impl htdemucs::Network for Demucs {
             return None;
         }
         let steps = Transform::steps(n);
-        let chip = self.route.name();
+        let chip = self.core.chip();
         let mut tries = 0;
         loop {
             crate::background::pause_while_away("stems");
@@ -391,12 +453,12 @@ impl htdemucs::Network for Demucs {
                 Ok(outs) if outs.len() == 2 && not_numbers(&outs) => {
                     let why = "stems that are not numbers";
                     crate::note(&format!(
-                        "stems: {chip} failed a piece ({why}); Spleeter goes on and it is not loaded \
-                         again until the app or the system changes"
+                        "stems: {chip} failed a piece ({why}); it is not loaded again until the app or the system \
+                         changes"
                     ));
-                    let file = if self.route == Route::Gpu { GPU_PART } else { NPU_PART };
-                    if let Some(dir) = NPU.get() {
-                        djsugar_infer::litert::give_up(dir, file, &format!("it gave {why}"));
+                    #[cfg(target_os = "android")]
+                    if let Some(dir) = PARTS.get() {
+                        djsugar_infer::litert::give_up(dir, self.core.part(), &format!("it gave {why}"));
                     }
                     self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     return None;
@@ -419,7 +481,7 @@ impl htdemucs::Network for Demucs {
                         tries += 1;
                         continue;
                     }
-                    crate::note(&format!("stems: {chip} failed a piece twice: {why}; Spleeter goes on"));
+                    crate::note(&format!("stems: {chip} failed a piece twice: {why}"));
                     self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     return None;
                 }
@@ -427,16 +489,36 @@ impl htdemucs::Network for Demucs {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", windows, target_os = "linux")))]
     fn run(&self, _: &[f32], _: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
         None
     }
 }
 
-/// Only phones have the NPU parts.
-#[cfg(not(target_os = "android"))]
-fn demucs() -> Option<Arc<Demucs>> {
+/// Apple's devices have no HTDemucs part yet: their stems wait.
+#[cfg(not(any(target_os = "android", windows, target_os = "linux")))]
+pub(crate) fn demucs() -> Option<Arc<Demucs>> {
     None
+}
+
+/// HTDemucs once it is ready, looked for every few seconds while `keep_going`; the wait is told once.
+fn wait_for_demucs(keep_going: &dyn Fn() -> bool) -> Option<Arc<Demucs>> {
+    let mut told = false;
+    loop {
+        if let Some(net) = demucs() {
+            return Some(net);
+        }
+        if !told {
+            crate::note("stems wait for their model: HTDemucs's parts are not on hand or would not load yet");
+            told = true;
+        }
+        for _ in 0..40 {
+            if !keep_going() {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
 }
 
 /// Reads frames `start..end` of a track, left and right apart.
@@ -496,20 +578,6 @@ fn demucs_at(
     })
 }
 
-/// Spleeter on a track at another rate, chunk by chunk like [`demucs_at`] rather than all before any plays.
-fn spleeter_at(
-    net: &impl spleeter::Net,
-    native: Read<'_>,
-    len: usize,
-    rate: u32,
-    from: usize,
-    ready: Ready<'_>,
-) -> bool {
-    at_rate(native, len, rate, from, ready, |len, read, start, fine, back| {
-        spleeter::separate_in_chunks(net, len, read, start, fine, 0, back)
-    })
-}
-
 type Ready<'a> = &'a mut dyn FnMut(usize, Vec<[&[f32]; 2]>) -> bool;
 
 /// Runs a model at its own rate over a track at `rate`, each chunk of ours brought back as soon as the
@@ -555,7 +623,7 @@ fn at_rate(
             }
             sent[k] = true;
             let e = ((k + 1) * CHUNK).min(len);
-            let back: Option<Vec<[Vec<f32>; 2]>> = (0..spleeter::STEMS.len())
+            let back: Option<Vec<[Vec<f32>; 2]>> = (0..htdemucs::SOURCES.len())
                 .map(|stem| {
                     let one = |c: usize| -> Option<Vec<f32>> {
                         let mut seg = Vec::with_capacity(m1 - m0);
@@ -672,18 +740,15 @@ fn gcd(a: u32, b: u32) -> u32 {
     }
 }
 
-/// Separates the decoded `audio` with Spleeter and gives it the stems, which play at once: the stretch
-/// around frame `from` is separated first, in about a second, and the original plays wherever the stems
-/// aren't there yet. Does nothing if the audio has stems already. Stops when `keep_going` turns false.
+/// Separates the decoded `audio` with HTDemucs and gives it the stems, which play at once: the stretch around frame
+/// `from` is separated first, and the original plays wherever the stems aren't there yet. Waits for HTDemucs while
+/// its parts aren't on hand. Does nothing if the audio has stems already. Stops when `keep_going` turns false.
 pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) -> Result<(), String> {
     if audio.stems().is_some() || audio.is_empty() {
         return Ok(());
     }
-    let net = spleeter_net()?;
-    // Between pieces a warm device gets half its cores, a hot one one core. On a phone each piece waits its turn
-    // behind a song's beats and words and takes one core while a song plays; HTDemucs on the NPU waits too, as it
-    // warms the same chip.
-    let npu = demucs();
+    let Some(net) = wait_for_demucs(&keep_going) else { return Ok(()) };
+    // On a phone each piece waits its turn behind a song's beats and words; HTDemucs warms the chip they share.
     let take = || crate::background::turn(crate::background::Work::Stems);
     let turn = std::cell::RefCell::new(take());
     // Paced to the heat between pieces; in the DJ view the owner waits for them, so they are only slowed.
@@ -695,17 +760,6 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         let urgent = !crate::background::player();
         pace.borrow_mut().set_urgent(urgent);
         if !pace.borrow_mut().between(urgent, &keep_going) {
-            return false;
-        }
-        let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
-        let phone = cfg!(target_os = "android") && crate::background::playing();
-        spleeter::cpu::set_threads(match crate::background::heat() {
-            _ if phone => 1,
-            0 => half,
-            heat if heat < crate::background::HOT => (half / 2).max(1),
-            _ => 1,
-        });
-        if !keep_going() {
             return false;
         }
         if !urgent
@@ -721,18 +775,14 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     if !audio.set_stems(stems.clone()) {
         return Ok(());
     }
-    // The models read the song a stretch at a time from its chunks, never as a copy of the whole.
+    // The model reads the song a stretch at a time from its chunks, never as a copy of the whole.
     let len = audio.decoded();
     let read = |s: usize, e: usize| audio.channels(s, e - s);
     let model_rate = djsugar_separation::SAMPLE_RATE;
-    // Our stems for `n` frames from `lead` on.
+    // Our stems for `n` frames from `lead` on, in HTDemucs's order, which is ours.
     let frames = |parts: &[[&[f32]; 2]], lead: usize| -> Box<[StemFrame]> {
         let n = parts[0][0].len();
-        (lead..n)
-            .map(|i| {
-                std::array::from_fn(|s| [parts[FROM_SPLEETER[s]][0][i], parts[FROM_SPLEETER[s]][1][i]].map(to_i16))
-            })
-            .collect()
+        (lead..n).map(|i| std::array::from_fn(|s| [parts[s][0][i], parts[s][1][i]].map(to_i16))).collect()
     };
     let began = std::time::Instant::now();
     // When the first chunk (where the track plays) was had: how long a stem knob waits after a load.
@@ -744,123 +794,37 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         }
         stems.fill(k, f)
     };
-    let took = |by: &str| {
+    let complete = if rate == model_rate {
+        htdemucs::separate_in_chunks(&*net, len, read, from, CHUNK, CHUNK_LEAD, |k, parts| {
+            let lead = (k * CHUNK).min(CHUNK_LEAD);
+            fill(k, frames(&parts, lead)) && keep_going()
+        })
+    } else {
+        // Each chunk of ours brought back as soon as the pieces under it are done.
+        demucs_at(&*net, &read, len, rate, from, |k, parts| {
+            fill(k, frames(&parts, (k * CHUNK).min(CHUNK_LEAD))) && keep_going()
+        })
+    };
+    if complete {
+        stems.finish();
         crate::note(&format!(
-            "stems: {by}, the first chunk in {} ms, {:.1} s for {:.0} s of sound",
+            "stems: HTDemucs on {} at {model_rate} Hz from {rate} Hz, the first chunk in {} ms, {:.1} s for {:.0} s \
+             of sound",
+            net.chip(),
             first.get().unwrap_or_default().as_millis(),
             began.elapsed().as_secs_f32(),
             audio.len() as f32 / rate as f32
-        ))
-    };
-    if rate == model_rate {
-        // On the NPU HTDemucs takes its pieces in a few milliseconds each, leaving the cores to the rest.
-        if let Some(net) = npu.clone() {
-            let complete = htdemucs::separate_in_chunks(&*net, len, read, from, CHUNK, CHUNK_LEAD, |k, parts| {
-                let lead = (k * CHUNK).min(CHUNK_LEAD);
-                fill(k, frames(&parts, lead)) && keep_going()
-            });
-            if complete {
-                stems.finish();
-                took("HTDemucs on the NPU");
-            }
-            if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
-                return Ok(());
-            }
-        }
-        let complete = spleeter::separate_in_chunks(&*net, len, read, from, CHUNK, CHUNK_LEAD, |k, parts| {
-            let lead = (k * CHUNK).min(CHUNK_LEAD);
-            fill(k, frames(&parts, lead)) && keep_going()
-        });
-        if complete {
-            stems.finish();
-            took("Spleeter");
-        }
-        return Ok(());
+        ));
     }
-    // Another rate. HTDemucs where it is, each chunk of ours brought back as soon as the pieces under it are done.
-    if let Some(net) = npu.clone() {
-        let complete = demucs_at(&*net, &read, len, rate, from, |k, parts| {
-            fill(k, frames(&parts, (k * CHUNK).min(CHUNK_LEAD))) && keep_going()
-        });
-        if complete {
-            stems.finish();
-            took(&format!("HTDemucs on the NPU at {model_rate} Hz from {rate} Hz"));
-        }
-        if complete || !net.failed.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(());
-        }
+    if net.failed.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(format!("HTDemucs on {} failed; the rest of the track plays as it is", net.chip()));
     }
-    let complete = spleeter_at(&*net, &read, len, rate, from, &mut |k, parts| {
-        fill(k, frames(&parts, (k * CHUNK).min(CHUNK_LEAD))) && keep_going()
-    });
-    if !complete {
-        return Ok(());
-    }
-    stems.finish();
-    took(&format!("Spleeter at {model_rate} Hz from {rate} Hz"));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stems::MAX_STEMS;
-
-    /// Needs the Spleeter weights: `DJSUGAR_MODELS=<folder with
-    /// spleeter-4stems.safetensors> cargo test -p djsugar-engine -- --ignored spleeter_on`.
-    #[test]
-    #[ignore]
-    fn spleeter_on_load_fills_the_stems_from_the_cue() {
-        let audio = crate::synth::render_with(124.0, 0.25, 60.0, 5);
-        let audio = Audio::from_frames(djsugar_separation::SAMPLE_RATE, audio.decoded_chunks().flatten().collect());
-        let t = std::time::Instant::now();
-        separate_fast(&audio, 30 * 44_100, || true).unwrap();
-        println!("60 s separated in {:.2} s", t.elapsed().as_secs_f64());
-        let stems = audio.stems().unwrap();
-        assert!(stems.is_complete());
-        assert_eq!(stems.count(), 4);
-        assert_eq!(stems.quality, Quality::Fast);
-        // The stems add up to the track.
-        let i = 20 * 44_100;
-        let (orig, all) = (audio.frame(i), stems.mix(i, &[0.0; MAX_STEMS], || [0.0; 2]));
-        assert!((orig[0] + all[0]).abs() < 2e-3, "{orig:?} {all:?}");
-        // Muting the synth's drums takes out some of it.
-        let rms = |g: [f32; MAX_STEMS]| {
-            let e: f32 = (0..44_100 * 10).map(|k| stems.mix(i + k, &g, || audio.frame(i + k))[0].powi(2)).sum();
-            e.sqrt()
-        };
-        let full = rms([1.0; MAX_STEMS]);
-        let no_drums = rms([0.0, 1.0, 1.0, 1.0]);
-        println!("full {full:.1}, without drums {no_drums:.1}");
-        assert!(no_drums < full);
-    }
-
-    /// How far weights kept as 8 bits move the stems: `DJSUGAR_WHOLE=<the weights as converted>
-    /// DJSUGAR_TRACK=<a track at 44.1 kHz> cargo test -p djsugar-engine -- --ignored packed_weights`.
-    #[test]
-    #[ignore = "the weights as converted and a track of one's own"]
-    fn packed_weights_split_as_the_whole_ones_do() {
-        let (Ok(whole), Ok(track)) = (std::env::var("DJSUGAR_WHOLE"), std::env::var("DJSUGAR_TRACK")) else { return };
-        let whole = std::fs::read(whole).unwrap();
-        let small = std::env::temp_dir().join("djsugar-packed-weights");
-        std::fs::write(&small, crate::packed::pack(&whole).unwrap()).unwrap();
-        println!("{} bytes whole, {} packed", whole.len(), std::fs::metadata(&small).unwrap().len());
-        let small = crate::packed::read(&small).unwrap();
-        let audio = crate::decode::decode(Path::new(&track)).unwrap();
-        let n = audio.decoded().min(30 * 44_100);
-        let [l, r] = audio.channels(0, n);
-        let split = |bytes: &[u8]| {
-            spleeter::separate(&spleeter::cpu::Net::load(bytes).unwrap(), [&l[..n], &r[..n]], 0, |_, _| {})
-        };
-        let (a, b) = (split(&whole), split(&small));
-        for (s, name) in spleeter::STEMS.iter().enumerate() {
-            let power: f32 = a[s][0].iter().map(|v| v * v).sum();
-            let off: f32 = a[s][0].iter().zip(&b[s][0]).map(|(x, y)| (x - y) * (x - y)).sum();
-            let under = 10.0 * (power / off).log10();
-            println!("{name}: the difference is {under:.1} dB under the stem");
-            assert!(under > 20.0, "{name}");
-        }
-    }
 
     /// The model's slices for a stub that hands back the sound it read as each of the stems, for `len` frames.
     fn echo_model(
@@ -874,7 +838,7 @@ mod tests {
         let first = start / fine;
         (first..pieces).chain(0..first).all(|j| {
             let [l, r] = read(j * fine, ((j + 1) * fine).min(len));
-            back(j, (0..spleeter::STEMS.len()).map(|_| [&l[..], &r[..]]).collect())
+            back(j, (0..htdemucs::SOURCES.len()).map(|_| [&l[..], &r[..]]).collect())
         })
     }
 
@@ -962,24 +926,6 @@ mod tests {
             assert!(off < 0.02, "{off}");
         }
     }
-
-    #[test]
-    fn checksums_match_the_published_models() {
-        let sums = include_str!("../../models/SHA256SUMS");
-        for (name, sha) in MODELS {
-            assert!(sums.lines().any(|l| l == format!("{sha}  {name}")), "{name}");
-        }
-    }
-
-    #[test]
-    fn spleeter_stems_map_onto_ours() {
-        // Ours: drums, bass, other, vocals; Spleeter's: vocals, drums, bass, other.
-        for (ours, theirs) in FROM_SPLEETER.iter().enumerate() {
-            let name = spleeter::STEMS[*theirs];
-            let want = ["drums", "bass", "other", "vocals"][ours];
-            assert_eq!(name, want);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -998,7 +944,7 @@ mod demucs_at_tests {
         assert_eq!(routes(true, true), [Route::Npu, Route::Gpu], "the proven NPU part first");
         assert_eq!(routes(false, true), [Route::Npu]);
         assert_eq!(routes(true, false), [Route::Gpu]);
-        assert!(routes(false, false).is_empty(), "Spleeter, on the CPU, then");
+        assert!(routes(false, false).is_empty(), "the stems wait, then");
     }
 
     #[test]
@@ -1048,7 +994,7 @@ mod demucs_at_tests {
             whole = parts.iter().map(|[l, r]| [l.to_vec(), r.to_vec()]).collect();
             true
         }));
-        let mut want = djsugar_separation::resample(&whole[0][0], model_rate, rate).unwrap();
+        let mut want = djsugar_separation::resample(&whole[3][0], model_rate, rate).unwrap();
         want.resize(len, 0.0);
         let mut got = vec![0.0f32; len];
         let mut seen = 0;
@@ -1060,7 +1006,7 @@ mod demucs_at_tests {
             3 * CHUNK + 999,
             |k, parts| {
                 let lead = (k * CHUNK).min(CHUNK_LEAD);
-                got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
+                got[k * CHUNK..k * CHUNK + parts[3][0].len() - lead].copy_from_slice(&parts[3][0][lead..]);
                 seen += 1;
                 true
             },
@@ -1069,46 +1015,5 @@ mod demucs_at_tests {
         assert_eq!(seen, len.div_ceil(CHUNK));
         let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(err < 1e-4, "{err}");
-    }
-
-    /// Every bin to the vocals.
-    struct AllVocals;
-
-    impl spleeter::Net for AllVocals {
-        fn estimate(&self, m: Vec<f32>) -> Vec<f32> {
-            let mut out = vec![0.0; m.len() * spleeter::STEMS.len()];
-            out[..m.len()].copy_from_slice(&m);
-            out
-        }
-    }
-
-    #[test]
-    fn spleeter_at_another_rate_comes_chunk_by_chunk_as_the_whole() {
-        let (rate, model_rate) = (48_000, djsugar_separation::SAMPLE_RATE);
-        let len = 5 * CHUNK + 12_345;
-        let native: Vec<f32> = (0..len).map(|i| (i as f32 * 0.031).sin() * 0.5).collect();
-        let model = djsugar_separation::resample(&native, rate, model_rate).unwrap();
-        let whole = spleeter::separate(&AllVocals, [&model, &model], 0, |_, _| {});
-        let mut want = djsugar_separation::resample(&whole[0][0], model_rate, rate).unwrap();
-        want.resize(len, 0.0);
-        let mut got = vec![0.0f32; len];
-        let mut seen = 0;
-        let done = spleeter_at(
-            &AllVocals,
-            &|s, e| [native[s..e].to_vec(), native[s..e].to_vec()],
-            len,
-            rate,
-            3 * CHUNK + 999,
-            &mut |k, parts| {
-                let lead = (k * CHUNK).min(CHUNK_LEAD);
-                got[k * CHUNK..k * CHUNK + parts[0][0].len() - lead].copy_from_slice(&parts[0][0][lead..]);
-                seen += 1;
-                true
-            },
-        );
-        assert!(done);
-        assert_eq!(seen, len.div_ceil(CHUNK));
-        let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(err < 1e-3, "{err}");
     }
 }

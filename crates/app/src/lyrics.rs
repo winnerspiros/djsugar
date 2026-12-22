@@ -855,18 +855,13 @@ pub type Said = std::sync::Arc<dyn Fn(News) + Send + Sync>;
 pub enum News {
     /// How far it has come, in words.
     Now(String),
-    /// The lyrics timed so far, shown while the rest are listened for.
-    Timed(Lyrics),
 }
 
 fn report(said: Said) -> djsugar_engine::word_timing::Report {
     use djsugar_engine::word_timing::Stage;
     std::sync::Arc::new(move |stage| {
-        said(match stage {
-            Stage::Downloading => News::Now("Getting ready to listen".to_owned()),
-            Stage::Listening(part) => News::Now(format!("Listening {part}%")),
-            Stage::Timed(lines) => News::Timed(Lyrics::of(lines)),
-        });
+        let Stage::Listening(part) = stage;
+        said(News::Now(format!("Listening {part}%")));
     })
 }
 
@@ -904,7 +899,7 @@ pub fn want(deck: usize, path: &std::path::Path) {
 /// Gives a file's lyrics what they lack by listening to it, one track at a time: times for words that have none,
 /// or times set right. None when the track has left its deck meanwhile, has no lyrics to time, or nothing sung was
 /// made out. Words are never written down by ear: that took a second, larger model and minutes of every core.
-pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn() -> Lyrics) -> Option<Lyrics> {
+pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyrics> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // Untimed words are timed first: a check of another song's timed ones under way gives way to them.
     let _wanted = (!lyrics.lines.is_empty() && lyrics.untimed()).then(djsugar_engine::word_timing::wanted);
@@ -925,16 +920,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said, again: impl Fn
     } else if lyrics.untimed() {
         time(path, lyrics, said).map(Some)
     } else if unchecked(path) {
-        check(path, &lyrics, said.clone()).and_then(|checked| match checked {
-            Some(lines) => Ok(lines),
-            // Not what is sung: looked for again without them, another site may have the song's own words.
-            None => match again() {
-                // Nothing else: the shown words, another song's, are taken away.
-                found if found.lines.is_empty() => Ok(Some(Lyrics::default())),
-                found if found.untimed() => time(path, found, said).map(Some),
-                found => check(path, &found, said.clone()).map(Option::flatten),
-            },
-        })
+        check(path, &lyrics, said)
     } else {
         Ok(None)
     };
@@ -950,55 +936,35 @@ pub fn unchecked(path: &std::path::Path) -> bool {
     })
 }
 
-/// Holds a file's timed lyrics against the singing, once: Some of Some, with every word where it is heard,
-/// when they were off. The `.lrc` is marked, so the track is not listened to again. None when they were found
-/// by a title alone and are not what is sung: they are put aside, never to be taken for this file again.
-fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<Option<Lyrics>>, String> {
+/// Holds a file's timed lyrics against the singing, once: Some, with every word where it is heard, when they were
+/// off or timed by line. The `.lrc` is marked, so the track is not listened to again. Err where the aligner can't
+/// tell, or is not on hand yet: the lyrics are checked again when the track next loads.
+fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<Lyrics>, String> {
     use djsugar_engine::word_timing::Checked;
     let began = std::time::Instant::now();
-    // Lyrics timed to the song are late in its video by what the video adds; viewers may have marked that.
-    let parts = crate::skips::marked(path);
-    let on = |at: f64| crate::skips::within(&parts, at);
-    let moved: Vec<Line> = lyrics
-        .lines
-        .iter()
-        .map(|l| Line {
-            start: l.start.map(on),
-            end: l.end.map(on),
-            words: l.words.iter().map(|w| lrc::Word { start: on(w.start), text: w.text.clone() }).collect(),
-            text: l.text.clone(),
-        })
-        .collect();
-    let moved = (!parts.is_empty()).then_some(&moved[..]);
-    let checked = djsugar_engine::word_timing::check_words(path, &lyrics.lines, moved, report(said))?;
+    let checked = djsugar_engine::word_timing::check_words(path, &lyrics.lines, report(said))?;
     let lrc = path.with_extension("lrc");
     let kept = std::fs::read_to_string(&lrc).unwrap_or_default();
     let what = match &checked {
         Checked::Mended(_) => "the times were off and are set by ear",
-        Checked::Wrong => "they are not what is sung, and are put aside",
         Checked::Right => "the times are left as they came",
         Checked::Placed(_) => "the lines are left as they came, their words set by ear",
     };
     crate::log::note(&format!("lyrics checked in {:.0} s: {what}", began.elapsed().as_secs_f64()));
-    // Not what is sung: another song's, found by its name. Kept, they would show every time the track plays.
-    if checked == Checked::Wrong {
-        let _ = std::fs::rename(&lrc, path.with_extension(REFUSED));
-        return Ok(None);
-    }
     let mended = if let Checked::Mended(lines) | Checked::Placed(lines) = checked { Some(lines) } else { None };
     let kept = match &mended {
         Some(lines) => lrc::to_lrc(lines),
         None => kept.strip_prefix(UNSURE).unwrap_or(&kept).trim_start().to_owned(),
     };
     let _ = std::fs::write(lrc, format!("{CHECKED}\n{kept}"));
-    Ok(Some(mended.map(Lyrics::of)))
+    Ok(mended.map(Lyrics::of))
 }
 
 /// What times `words`.
 fn by(words: &str) -> &'static str {
     match djsugar_engine::aligner::route(words) {
-        djsugar_engine::aligner::Route::Ctc => "DJ Sugar's own aligner",
-        djsugar_engine::aligner::Route::Neither => "Whisper",
+        djsugar_engine::aligner::Route::Ctc if djsugar_engine::aligner::ctc_ready() => "DJ Sugar's own aligner",
+        _ => "the sung stretches",
     }
 }
 
@@ -1016,6 +982,10 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
             let levels = djsugar_engine::vocals::analyse(path, None, || true)?;
             if !spread(&mut lyrics.lines, &levels, djsugar_engine::vocals::RATE) {
                 return Err("No vocals were heard to time the lyrics by".into());
+            }
+            // Shown by line, not kept: timed again by word once the aligner's model is on hand.
+            if !djsugar_engine::aligner::ctc_ready() {
+                return Ok(lyrics);
             }
         }
     }
@@ -1106,7 +1076,7 @@ mod tests {
         want(0, path);
         call_off(path);
         let said: Said = std::sync::Arc::new(|_| panic!("listened"));
-        assert!(by_ear(path, Lyrics::default(), said, Lyrics::default).is_none());
+        assert!(by_ear(path, Lyrics::default(), said).is_none());
     }
 
     /// Run with `DJSUGAR_TRACK` naming a sung track that has untimed words in the `.lrc` beside it.
@@ -1121,9 +1091,8 @@ mod tests {
             &path,
             l,
             std::sync::Arc::new(|news| {
-                if let News::Now(now) = news {
-                    println!("{now}")
-                }
+                let News::Now(now) = news;
+                println!("{now}")
             }),
         )
         .unwrap();

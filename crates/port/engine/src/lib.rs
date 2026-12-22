@@ -58,7 +58,6 @@ pub mod midi_clock;
 mod output;
 #[cfg(unix)]
 pub use output::monotonic_ns;
-pub mod packed;
 pub mod pad_seq;
 pub mod paths;
 pub mod patterns;
@@ -81,7 +80,6 @@ pub mod tags;
 pub mod track;
 mod visual;
 pub mod vocals;
-pub mod whisper;
 pub mod word_timing;
 
 use std::cell::RefCell;

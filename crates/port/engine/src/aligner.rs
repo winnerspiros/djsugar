@@ -3,7 +3,7 @@
 
 pub use djsugar_asr::route::Route;
 
-/// A vocal level under this is no singing (as for Whisper).
+/// A vocal level under this is no singing.
 const VOICE: u8 = 40;
 /// Kept around each sung stretch, and the shortest quiet between two that splits them, in seconds.
 const PAD: f64 = 0.4;
@@ -42,7 +42,7 @@ fn sung(len: usize, rate: f64, levels: Option<&[u8]>, level_rate: f64) -> Vec<(u
 pub type Times = Vec<Option<(f64, f64)>>;
 
 /// The aligner `text`'s words go to here: DJ Sugar's own CTC aligner where its parts are on hand
-/// ([`ctc_ready`]) and it can spell the words, else none (Whisper follows the words).
+/// ([`ctc_ready`]) and it can spell the words, else none (the lines stay timed by line).
 pub fn route(text: &str) -> Route {
     djsugar_asr::route::route(text, ctc_ready())
 }

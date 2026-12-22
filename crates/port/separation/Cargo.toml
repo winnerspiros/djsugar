@@ -1,6 +1,6 @@
 [package]
 name = "djsugar-separation"
-description = "Stem separation in-process: Spleeter on the CPU, for instant stems and for where a track is sung"
+description = "Stem separation in-process: HTDemucs's transforms and chunking around its network"
 version.workspace = true
 edition = "2021"
 publish = false
@@ -9,8 +9,5 @@ license.workspace = true
 
 [dependencies]
 realfft = "3.5"
-matrixmultiply = { version = "0.3", features = ["std"] }
-safetensors = "0.8"
-half = "2"
 
 [lints]

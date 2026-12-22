@@ -1,18 +1,21 @@
-//! Where a track has vocals: a level along the track, from Spleeter's vocal network on its own
-//! (see [`spleeter::vocal_levels`]), worked out once and kept in the cache beside the analysis.
+//! Where a track has vocals: a level along the track, from HTDemucs's vocal stem's share of the stems, worked out
+//! once and kept in the cache beside the analysis.
 //! The deck waveforms tint the sung parts with it (Settings › Appearance › Show vocals).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use djsugar_separation::spleeter;
+use djsugar_separation::htdemucs;
 
 use crate::decode::decode;
-use crate::separation::{spleeter_net, AtModel};
+use crate::separation::AtModel;
 use crate::track::Audio;
 
+/// Frames of the model's rate each level is had over.
+const HOP: usize = 1024;
+
 /// Levels per second.
-pub const RATE: f64 = spleeter::VOCAL_RATE;
+pub const RATE: f64 = djsugar_separation::SAMPLE_RATE as f64 / HOP as f64;
 
 /// Kept files hold each step's vocal share (0 to 255), not the levels
 /// drawn, so the levels can be tuned without finding the vocals again.
@@ -31,24 +34,44 @@ pub type Levels = Vec<u8>;
 /// The vocal shares of decoded `audio` (0 to 255, see [`to_levels`]). Stops early, with an error, when
 /// `keep_going` turns false.
 fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>, String> {
-    let net = spleeter_net()?;
-    // Read a window at a time from the song's chunks, at the model's rate, rather than copied whole.
+    let net = crate::separation::demucs().ok_or("HTDemucs is not on hand yet")?;
+    // Read a stretch at a time from the song's chunks, at the model's rate, rather than copied whole.
     let read = |s: usize, e: usize| audio.channels(s, e - s);
     let at = AtModel::new(&read, audio.decoded(), audio.sample_rate);
-    let mut stopped = false;
-    let keep_going = || {
-        stopped |= !keep_going();
-        !stopped
-    };
-    let levels = if audio.sample_rate == djsugar_separation::SAMPLE_RATE {
-        spleeter::vocal_levels(&*net, audio.decoded(), read, keep_going)
-    } else {
-        spleeter::vocal_levels(&*net, at.len(), |s, e| at.read(s, e), keep_going)
-    };
-    if stopped {
+    let len = at.len();
+    let mut shares = vec![0u8; len.div_ceil(HOP)];
+    let chunk = 256 * HOP;
+    let complete = htdemucs::separate_in_chunks(
+        &*net,
+        len,
+        |s, e| at.read(s, e),
+        0,
+        chunk,
+        0,
+        |k, parts| {
+            for (i, share) in shares[k * chunk / HOP..].iter_mut().take(parts[0][0].len().div_ceil(HOP)).enumerate() {
+                *share = vocal_share(&parts, i * HOP..((i + 1) * HOP).min(parts[0][0].len()));
+            }
+            keep_going()
+        },
+    );
+    if !complete {
         return Err("stopped".into());
     }
-    Ok(levels.iter().map(|s| (s.clamp(0.0, 1.0) * 255.0).round() as u8).collect())
+    Ok(shares)
+}
+
+/// The vocals' share of all the stems' power over `frames` (as amplitudes, 0 to 255): the last stem is the voice.
+fn vocal_share(parts: &[[&[f32]; 2]], frames: std::ops::Range<usize>) -> u8 {
+    let power =
+        |stem: &[&[f32]; 2]| -> f64 { stem.iter().flat_map(|c| &c[frames.clone()]).map(|&x| f64::from(x * x)).sum() };
+    let all: f64 = parts.iter().map(power).sum();
+    let vocals = parts.last().map_or(0.0, power);
+    if all > 1e-9 {
+        ((vocals / all).sqrt().clamp(0.0, 1.0) * 255.0).round() as u8
+    } else {
+        0
+    }
 }
 
 /// The levels drawn from vocal shares (0..1, as amplitudes: the square root of the vocals' part of the power), `rate` a second. Averaged over
@@ -130,6 +153,15 @@ pub fn analyse(path: &Path, audio: Option<&Audio>, keep_going: impl FnMut() -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_voices_share_is_of_all_the_stems_power() {
+        let (quiet, loud) = ([0.0f32; 4], [0.5f32; 4]);
+        let parts = |v: &'static [f32]| vec![[&loud[..], &loud[..]], [&quiet[..]; 2], [&quiet[..]; 2], [v, v]];
+        assert_eq!(vocal_share(&parts(&[0.0; 4]), 0..4), 0);
+        assert_eq!(vocal_share(&parts(&[0.5; 4]), 0..4), 180, "half the power, 0.71 as an amplitude");
+        assert_eq!(vocal_share(&[[&quiet[..]; 2]; 4], 0..4), 0, "silence is no voice");
+    }
 
     #[test]
     fn leakage_reads_as_none_and_voices_as_full() {

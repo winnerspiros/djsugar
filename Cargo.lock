@@ -1224,7 +1224,6 @@ dependencies = [
  "fastrand",
  "flacenc",
  "flate2",
- "half",
  "image",
  "jiff",
  "libc",
@@ -1305,10 +1304,7 @@ dependencies = [
 name = "djsugar-separation"
 version = "0.1.0"
 dependencies = [
- "half",
- "matrixmultiply",
  "realfft",
- "safetensors",
 ]
 
 [[package]]
@@ -2201,8 +2197,6 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -4932,19 +4926,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "safetensors"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79b079b829cb27a1c3c374341345ed2e8b2c0c839034522cee576c140bd7f846"
-dependencies = [
- "hashbrown 0.16.1",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
-]
 
 [[package]]
 name = "same-file"

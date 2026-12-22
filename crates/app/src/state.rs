@@ -1365,17 +1365,10 @@ fn words(
     djsugar_engine::background::lower_priority();
     let (line, file) = (tx.clone(), path.clone());
     let said: crate::lyrics::Said = std::sync::Arc::new(move |news| {
-        let _ = line.send(match news {
-            crate::lyrics::News::Now(now) => (Job::Hearing(Some((file.clone(), now))), None),
-            // Timed as far as listened: shown now, the rest follows.
-            crate::lyrics::News::Timed(so_far) => (Job::Lyrics(d, file.clone(), so_far), None),
-        });
+        let crate::lyrics::News::Now(now) = news;
+        let _ = line.send((Job::Hearing(Some((file.clone(), now))), None));
     });
-    let again = || match online {
-        true => crate::lyrics::find_named(path, &entry.artist, &entry.title, secs, true).0,
-        false => crate::lyrics::Lyrics::default(),
-    };
-    if let Some(heard) = crate::lyrics::by_ear(path, kept, said, again) {
+    if let Some(heard) = crate::lyrics::by_ear(path, kept, said) {
         let _ = tx.send((Job::Lyrics(d, path.clone(), heard), None));
     }
     let _ = tx.send((Job::Hearing(None), None));

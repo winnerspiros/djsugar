@@ -1,5 +1,5 @@
 //! Whether DJ Sugar's own CTC aligner ([`crate::ctc`]) places a song's words, from the scripts its lyrics are
-//! written in: it does for every script it can spell, Whisper follows the rest.
+//! written in: it does for every script it can spell; the rest stay timed by line.
 
 /// The writing systems told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,12 +58,12 @@ pub fn main_script(text: &str) -> Option<Script> {
 pub enum Route {
     /// The CTC aligner, the words spelled by [`crate::roman::spell`].
     Ctc,
-    /// Neither: the words are left to Whisper.
+    /// Neither: the words stay timed by line.
     Neither,
 }
 
 /// Where `text`'s words go: to the CTC aligner when `ctc` (its model is at hand) and nine letters in ten can be
-/// spelled, else to Whisper.
+/// spelled, else to neither.
 pub fn route(text: &str, ctc: bool) -> Route {
     let han = crate::roman::Han::of(text);
     let letters = text.chars().filter(|c| script(*c).is_some()).count();
@@ -83,10 +83,10 @@ mod tests {
         assert_eq!(route("საქართველო", true), Route::Ctc);
         assert_eq!(route("Σ' αγαπώ", true), Route::Ctc);
         assert_eq!(route("Dziś prawdziwych", true), Route::Ctc);
-        // Without it everything goes to Whisper.
+        // Without it nothing is aligned.
         assert_eq!(route("Hello there", false), Route::Neither);
         assert_eq!(route("月亮代表我的心", false), Route::Neither);
-        // Scripts nothing here spells go to Whisper even with it.
+        // Scripts nothing here spells are not aligned even with it.
         assert_eq!(route("สวัสดี", true), Route::Neither);
         assert_eq!(route("...", true), Route::Neither);
     }
