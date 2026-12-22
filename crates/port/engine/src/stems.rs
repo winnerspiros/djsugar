@@ -177,8 +177,7 @@ impl Stems {
 
     /// How much of the track is sung along it, `rate` a second, 0 to 255, from the vocal stem of complete
     /// high-quality stems: its share of all the stems, mapped as the vocal pass's (see [`crate::vocals::to_levels`]).
-    /// `original` is the track's frame, which the rest is made from. None for fast stems, stems without a vocal
-    /// stem, or before they are complete.
+    /// `original` is the track's frame, which the rest is made from. None for fast stems, stems without a vocal stem, or before they are complete.
     pub fn vocal_levels(&self, rate: f64, original: impl Fn(usize) -> [f32; 2]) -> Option<Vec<u8>> {
         let s = self.current();
         if s.quality != Quality::High || !s.is_complete() || rate <= 0.0 {
@@ -207,8 +206,7 @@ impl Stems {
 
     /// Each stem's peak along the stems that play (see [`Stems::current`]), `rate`
     /// a second, as waveform slices hold levels: the square root of the peak relative
-    /// to the loudest stem's, scaled to 0..255. `original` is the track's frame, which
-    /// the rest is made from. None until they are complete.
+    /// to the loudest stem's, scaled to 0..255. `original` is the track's frame, which the rest is made from. None until they are complete.
     pub fn levels(&self, rate: f64, original: impl Fn(usize) -> [f32; 2]) -> Option<Vec<[u8; MAX_STEMS]>> {
         let s = self.current();
         if !s.is_complete() || rate <= 0.0 {
@@ -358,8 +356,7 @@ impl Stems {
 
     /// Frame `i` of only the stems with a weight, each scaled by it, with no original
     /// under them: what a deck sends into its stem effect (see `StemFx`). Blended into
-    /// `up`'s by `w`, as [`Stems::mix_blend`]. Frames not separated yet are silence.
-    /// `original` is read only for the rest of separated stems.
+    /// `up`'s by `w`, as [`Stems::mix_blend`]. Frames not separated yet are silence. `original` is read only for the rest of separated stems.
     #[inline]
     pub(crate) fn solo_blend(
         &self,

@@ -42,8 +42,7 @@ pub const VOCAL_RATE: f64 = crate::SAMPLE_RATE as f64 / HOP as f64;
 
 /// How much of a stereo track at 44.1 kHz is vocals, frame by frame ([`VOCAL_RATE`] a second): the vocal network's share of
 /// the mix's energy from 150 Hz to 8 kHz, 0 to 1. Only the vocal U-Net runs and no audio is rebuilt, so this costs about a
-/// quarter of a separation. `keep_going` is asked between windows; false stops early with what is done so far (the rest 0).
-/// The track is `len` frames, got a stretch at a time by `read(start, end)`.
+/// quarter of a separation. `keep_going` is asked between windows; false stops early with what is done so far (the rest 0). The track is `len` frames, got a stretch at a time by `read(start, end)`.
 pub fn vocal_levels(
     net: &impl OneStem,
     len: usize,
@@ -160,8 +159,7 @@ pub fn separate(net: &impl Net, channels: [&[f32]; 2], from: usize, done: impl F
 
 /// Separates like [`separate`], handing over each stretch of `chunk` samples as soon as it is final (every window that overlaps it is done), so the stems can play while the rest is separated,
 /// and keeping only the windows still needed in memory. `ready(k, stems)` gets chunk `k`, samples `k * chunk..`, as `[stem][channel][sample]`, preceded by up to `lead` samples before
-/// it (for filters to settle on; those may lack a window that isn't done yet); chunks come in no particular order. Stops early, returning false, when `ready` returns false.
-/// The track is `len` frames, got a window's stretch at a time by `read(start, end)`.
+/// it (for filters to settle on; those may lack a window that isn't done yet); chunks come in no particular order. Stops early, returning false, when `ready` returns false. The track is `len` frames, got a window's stretch at a time by `read(start, end)`.
 pub fn separate_in_chunks(
     net: &impl Net,
     len: usize,
