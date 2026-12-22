@@ -82,18 +82,26 @@ pub fn ctc_ready() -> bool {
 }
 
 /// The CTC aligner, loaded once and kept: a few hundred megabytes.
-static CTC_LOADED: std::sync::Mutex<Option<std::sync::Arc<djsugar_asr::ctc::Aligner>>> = std::sync::Mutex::new(None);
+type Kept = (std::sync::Arc<djsugar_asr::ctc::Aligner>, crate::held::Loaded);
+static CTC_LOADED: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+/// Lets go of the kept CTC aligner, made again when next asked for; a user holding it keeps it until done.
+pub(crate) fn let_go() -> bool {
+    CTC_LOADED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some()
+}
 
 fn ctc_aligner() -> Result<std::sync::Arc<djsugar_asr::ctc::Aligner>, String> {
     let mut slot = CTC_LOADED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(al) = slot.as_ref() {
+    if let Some((al, _)) = slot.as_ref() {
         return Ok(al.clone());
     }
     let dir = CTC.get().ok_or("no CTC parts")?;
     let began = std::time::Instant::now();
     let al = std::sync::Arc::new(djsugar_asr::ctc::load(dir, &djsugar_infer::backends())?);
     crate::note(&format!("aligner: the CTC model loaded as {al:?} in {} ms", began.elapsed().as_millis()));
-    *slot = Some(al.clone());
+    // Its parts for every chip it might run on, as the one it took is not told apart here.
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    *slot = Some((al.clone(), crate::held::Loaded::new("the CTC aligner", "its chip", crate::held::file_bytes(files))));
     Ok(al)
 }
 

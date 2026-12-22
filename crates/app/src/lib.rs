@@ -129,6 +129,8 @@ pub struct Ui {
     /// Frames kept as shown, and drawn for a new screen, waiting pictures, a change or a video's picture, since
     /// the last note.
     frames_kept: [u32; 5],
+    /// What the GPU holds by kind, in megabytes, as of the last frame drawn.
+    gpu_held: [(&'static str, u64); 5],
     what_changed: Option<sugar_ui::Change>,
     /// The view the last frame showed, to tell once what the first frame of a new one cost.
     view_shown: Option<crate::state::View>,
@@ -224,6 +226,7 @@ impl Ui {
             gpu_sent: [0; 4],
             gpu_work: Default::default(),
             frames_kept: [0; 5],
+            gpu_held: [("", 0); 5],
             what_changed: None,
             view_shown: None,
             last_frame: std::time::Instant::now(),
@@ -361,6 +364,7 @@ impl Ui {
         for (sum, n) in self.frames_kept.iter_mut().zip(renderer.kept()) {
             *sum += n;
         }
+        self.gpu_held = renderer.gpu_megabytes();
         if let Some(w) = renderer.gpu_work() {
             self.gpu_work.frames += w.frames;
             for (sum, ns) in self.gpu_work.ns.iter_mut().zip(w.ns) {
@@ -536,7 +540,14 @@ impl Ui {
                     String::new,
                     |held| {
                         let [songs, stems, restorer] = djsugar_engine::held::megabytes();
-                        format!("; holding {held}; in songs {songs} MB, stems {stems} MB, restorer {restorer} MB")
+                        let models = djsugar_engine::held::models();
+                        let malloc = djsugar_engine::held::allocator().map_or_else(String::new, |m| format!("; {m}"));
+                        let gpu: Vec<String> = self.gpu_held.iter().map(|(k, mb)| format!("{k} {mb}")).collect();
+                        format!(
+                            "; holding {held}; in songs {songs} MB, stems {stems} MB, restorer {restorer} MB; models: \
+                             {models}{malloc}; GPU MB: {}",
+                            gpu.join(", ")
+                        )
                     }
                 )
             ));
@@ -1520,6 +1531,13 @@ pub(crate) mod android {
 
     pub fn app() -> Option<AndroidApp> {
         APP.get()
+    }
+
+    /// `Stage.trim`: the system runs short of memory at `level` (`ComponentCallbacks2`).
+    #[allow(unsafe_code, reason = "Java looks this symbol up by name")]
+    #[unsafe(no_mangle)]
+    extern "system" fn Java_app_djsugar_Stage_trim(_: *mut std::ffi::c_void, _: *mut std::ffi::c_void, level: i32) {
+        djsugar_engine::held::trim(level);
     }
 
     #[allow(unsafe_code, reason = "the activity glue looks this symbol up by name")]

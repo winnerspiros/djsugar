@@ -84,6 +84,32 @@ public class Stage extends NativeActivity {
         finishAndRemoveTask();
     }
 
+    /** The system runs short of memory: once the app is out of sight, or whenever it is very short, the app lets
+     * go of what it makes again on demand. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) trimmed(level);
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        trimmed(TRIM_MEMORY_COMPLETE);
+    }
+
+    /** Lets go in the app (lib.rs), which the activity loaded already; loaded again here for its methods. */
+    private static void trimmed(int level) {
+        try {
+            System.loadLibrary("djsugar");
+            trim(level);
+        } catch (UnsatisfiedLinkError e) {
+            android.util.Log.w("djsugar", "memory could not be let go", e);
+        }
+    }
+
+    private static native void trim(int level);
+
     /** A new resolution, another screen or a desk's monitor: the quickest refresh is asked of what is there now. */
     @Override
     public void onConfigurationChanged(android.content.res.Configuration c) {

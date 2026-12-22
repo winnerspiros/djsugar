@@ -67,28 +67,19 @@ type Rten = <RtenRuntime as Runtime>::Model;
 struct Cpu {
     mel: Mutex<Rten>,
     beat: Mutex<Rten>,
+    _loaded: crate::held::Loaded,
 }
 
-fn cpu() -> Result<Arc<Cpu>, String> {
-    static CPU: Mutex<Option<Arc<Cpu>>> = Mutex::new(None);
-    let mut cpu = CPU.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(c) = &*cpu {
-        return Ok(c.clone());
-    }
+/// Beat This! on the CPU, loaded for each track and let go after it: a few megabytes read in milliseconds, where
+/// kept it would hold its weights and working memory through hours of play.
+fn cpu() -> Result<Cpu, String> {
     let loaded = (|| {
-        let load = |name| {
-            let path = model_or_fetch(name, &MODELS)?;
-            RtenRuntime.load_model(&path).map(Mutex::new).map_err(|e| e.to_string())
-        };
-        Ok(Arc::new(Cpu { mel: load(MEL)?, beat: load(SMALL)? }))
+        let paths = [model_or_fetch(MEL, &MODELS)?, model_or_fetch(SMALL, &MODELS)?];
+        let load = |path: &std::path::PathBuf| RtenRuntime.load_model(path).map(Mutex::new).map_err(|e| e.to_string());
+        let _loaded = crate::held::Loaded::new("Beat This!", "the CPU", crate::held::file_bytes(&paths));
+        Ok(Cpu { mel: load(&paths[0])?, beat: load(&paths[1])?, _loaded })
     })();
-    match loaded {
-        Ok(c) => Ok(cpu.insert(c).clone()),
-        Err(e) => {
-            UNAVAILABLE.store(true, Ordering::Relaxed);
-            Err(e)
-        }
-    }
+    loaded.inspect_err(|_| UNAVAILABLE.store(true, Ordering::Relaxed))
 }
 
 /// The beat model elsewhere than the CPU, one full chunk of mel frames at a time: beat and downbeat logits, or
@@ -250,7 +241,9 @@ pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>,
     if crate::background::is_low() {
         crate::background::lower_rten_priority();
     }
-    let found = match run(&cpu, npu.as_deref(), audio, stop) {
+    let found = run(&cpu, npu.as_deref(), audio, stop);
+    drop(cpu);
+    let found = match found {
         Err(e) if e == STOPPED => {
             crate::note(&format!("beats: stopped after {} ms, its track was let go", began.elapsed().as_millis()));
             return Err(e);
@@ -428,7 +421,9 @@ fn npu() -> Option<Arc<dyn Chunks>> {
             Ok(core) => {
                 crate::note(&format!("beats: Beat This! on {chip}, loaded in {} ms", began.elapsed().as_millis()));
                 let (core, failed, proven) = (Mutex::new(Some(core)), AtomicBool::new(false), AtomicBool::new(false));
-                let part = Arc::new(Part { core, route, dir: dir.clone(), failed, proven });
+                let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
+                let _loaded = crate::held::Loaded::new("Beat This!", chip, crate::held::file_bytes(&on_disk));
+                let part = Arc::new(Part { core, route, dir: dir.clone(), failed, proven, _loaded });
                 (state, ready) = (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>));
                 break;
             }
@@ -483,6 +478,7 @@ struct Part {
     /// Set once a chunk failed: later tracks go to the CPU.
     failed: AtomicBool,
     proven: AtomicBool,
+    _loaded: crate::held::Loaded,
 }
 
 #[cfg(target_os = "android")]

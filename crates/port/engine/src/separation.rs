@@ -120,11 +120,18 @@ const CHUNK_LEAD: usize = 8192;
 /// each of ours (drums, bass, other, vocals).
 const FROM_SPLEETER: [usize; 4] = [1, 2, 3, 0];
 
-/// The Spleeter networks, loaded once.
+/// The Spleeter networks, once loaded.
+static SPLEETER_NET: Mutex<Option<(Arc<spleeter::cpu::Net>, crate::held::Loaded)>> = Mutex::new(None);
+
+/// Lets go of the kept Spleeter networks, made again when next asked for; a user holding it keeps it until done.
+pub(crate) fn let_go() -> bool {
+    SPLEETER_NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some()
+}
+
+/// The Spleeter networks, loaded once and kept until let go.
 pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
-    static NET: Mutex<Option<Arc<spleeter::cpu::Net>>> = Mutex::new(None);
-    let mut net = NET.lock().unwrap();
-    if let Some(n) = net.as_ref() {
+    let mut net = SPLEETER_NET.lock().unwrap();
+    if let Some((n, _)) = net.as_ref() {
         return Ok(n.clone());
     }
     let path = model_or_fetch(SPLEETER, &MODELS)?;
@@ -133,7 +140,7 @@ pub(crate) fn spleeter_net() -> Result<Arc<spleeter::cpu::Net>, String> {
     // Half the cores, at low priority: the decks' audio, the screen and the rest of the phone keep theirs.
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     spleeter::cpu::set_threads((cores / 2).max(1));
-    *net = Some(n.clone());
+    *net = Some((n.clone(), crate::held::Loaded::new("Spleeter", "the CPU", bytes.len() as u64)));
     Ok(n)
 }
 
@@ -277,7 +284,9 @@ fn demucs() -> Option<Arc<Demucs>> {
             Ok(core) => {
                 let ms = began.elapsed().as_millis();
                 crate::note(&format!("stems: HTDemucs on {}, loaded in {ms} ms", route.name()));
-                state = State::Ready(Arc::new(Demucs { core, route, failed: false.into() }));
+                let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
+                let _loaded = crate::held::Loaded::new("HTDemucs", route.name(), crate::held::file_bytes(&on_disk));
+                state = State::Ready(Arc::new(Demucs { core, route, failed: false.into(), _loaded }));
                 break;
             }
             Err(e) => crate::note(&format!("stems: {} would not take HTDemucs: {e}", route.name())),
@@ -357,6 +366,8 @@ struct Demucs {
     core: Core,
     #[cfg(target_os = "android")]
     route: Route,
+    #[cfg(target_os = "android")]
+    _loaded: crate::held::Loaded,
     /// Set once a piece failed: the track goes on with Spleeter, and so do the next.
     failed: std::sync::atomic::AtomicBool,
 }

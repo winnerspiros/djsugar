@@ -228,10 +228,12 @@ impl Film {
         let (w, h) = videos.iter().flatten().fold((0, 0), |(w, h), f| (w.max(f.width), h.max(f.height)));
         let deeper = !self.sheets.deep && videos.iter().flatten().any(|f| f.sample == 2);
         let grown = w > self.sheets.size.0 || h > self.sheets.size.1 || deeper;
-        if grown {
+        // With no video the pictures shrink to a texel's worth: a 4K one's are over 100 MB.
+        let gone = w == 0 && self.sheets.size != (HAZE, HAZE);
+        if grown || gone {
             // A multiple of the haze's own texel, so that the two map onto each other exactly.
-            let size = (w.next_multiple_of(64), h.next_multiple_of(64));
-            let deep = self.sheets.deep || deeper;
+            let size = (w.next_multiple_of(64).max(HAZE), h.next_multiple_of(64).max(HAZE));
+            let deep = !gone && (self.sheets.deep || deeper);
             let (t, b, s) = (&self.turn_layout, &self.blur_layout, &self.sampler);
             self.sheets = Self::sheets(device, t, b, s, &self.sizes, size, deep);
             videos.iter_mut().flatten().for_each(|f| f.fresh = true);
@@ -262,7 +264,13 @@ impl Film {
             queue.write_buffer(&self.sizes, layer as u64 * 16, bytemuck::cast_slice(&size));
             queue.write_buffer(&self.sizes, (2 + layer as u64) * 16, bytemuck::cast_slice(&f.bars));
         }
-        grown
+        grown || gone
+    }
+
+    /// Bytes of its pictures on the GPU.
+    pub(crate) fn bytes(&self) -> u64 {
+        let s = &self.sheets;
+        [&s.luma, &s.chroma, &s.luma16, &s.chroma16, &s.colours, &s.haze].into_iter().map(crate::render::bytes).sum()
     }
 
     /// Turns the new pictures to colours and makes their hazes: two passes for each, none when no picture is new.

@@ -138,6 +138,7 @@ pub struct Net {
     /// Whether the chip's first piece came back as numbers (the CPU's always does).
     proven: AtomicBool,
     work: Mutex<Work>,
+    _loaded: crate::held::Loaded,
 }
 
 impl Net {
@@ -220,7 +221,11 @@ pub fn open(dir: &Path) -> Result<Net, String> {
     for (kind, why) in &opened.refused {
         crate::note(&format!("better sound: the restoring model did not open on {kind}: {why}"));
     }
+    let kind = opened.session.kind();
+    let file = dir.join(kind.file(NAME));
+    let on_disk = crate::held::file_bytes([file.with_extension("bin"), file]);
     Ok(Net {
+        _loaded: crate::held::Loaded::new("the restorer", kind, on_disk),
         marker: format!("{NAME} {size}"),
         dir: dir.to_owned(),
         session: Mutex::new(opened.session),

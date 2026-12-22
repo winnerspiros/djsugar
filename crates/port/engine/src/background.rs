@@ -488,6 +488,9 @@ fn rest_for(took: std::time::Duration, heat: u8, waited_for: bool) -> Option<std
     }
 }
 
+/// How long a piece of background work is told it may take: nothing waits on it to the millisecond.
+const PIECE_AIM: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The longest rest after one piece, so a piece that ran long does not stall its work for minutes.
 const REST_MOST: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -504,6 +507,8 @@ pub struct Pace {
     moved: bool,
     /// Whether the owner waits on it now: it then takes no rest until the phone is severely hot.
     urgent: bool,
+    /// Told each piece's time, so the system may run the work on its efficient cores and clocks.
+    hint: crate::hint::Hint,
 }
 
 impl Pace {
@@ -518,6 +523,7 @@ impl Pace {
             small: None,
             moved: false,
             urgent: false,
+            hint: crate::hint::Hint::efficient(),
         }
     }
 
@@ -536,6 +542,7 @@ impl Pace {
     /// `waited_for`. False (the work stops) once `wanted` says the result is no longer wanted.
     pub fn between(&mut self, waited_for: bool, wanted: impl Fn() -> bool) -> bool {
         let took = self.last.elapsed();
+        self.hint.told(PIECE_AIM, took);
         let mix = || {
             let since = *SCRATCHED.lock().unwrap_or_else(PoisonError::into_inner);
             cfg!(target_os = "android")
@@ -774,32 +781,66 @@ pub fn heat() -> u8 {
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
     let was = ASKED.load(Ordering::Relaxed);
     if now >= was + 5 && ASKED.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        LEVEL.store(ask_heat(), Ordering::Relaxed);
+        LEVEL.store(with_headroom(ask_heat(), ask_headroom()), Ordering::Relaxed);
     }
     LEVEL.load(Ordering::Relaxed)
 }
 
+/// The headroom forecast from which background work backs off as at [`HOT`], before the status rises: 1.0 is where
+/// the system starts to slow the cores.
+const NEAR_THROTTLE: f32 = 0.85;
+
+/// The heat level, raised to [`HOT`] when the forecast headroom says the phone is about to get there. A NaN
+/// headroom (the phone cannot say) leaves the level as the status gives it.
+fn with_headroom(level: u8, headroom: f32) -> u8 {
+    if headroom >= NEAR_THROTTLE {
+        level.max(HOT)
+    } else {
+        level
+    }
+}
+
 #[cfg(target_os = "android")]
-fn ask_heat() -> u8 {
+mod thermal {
     use std::ffi::c_void;
     #[link(name = "android")]
     unsafe extern "C" {
         fn AThermal_acquireManager() -> *mut c_void;
         fn AThermal_getCurrentThermalStatus(manager: *mut c_void) -> i32;
+        fn AThermal_getThermalHeadroom(manager: *mut c_void, forecast_seconds: i32) -> f32;
     }
-    static MANAGER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    // SAFETY: the manager is the system's own, lives as long as the app and may be asked from any thread.
-    let manager = *MANAGER.get_or_init(|| unsafe { AThermal_acquireManager() } as usize);
-    if manager == 0 {
-        return 0;
+
+    fn manager() -> Option<*mut c_void> {
+        static MANAGER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        // SAFETY: the manager is the system's own, lives as long as the app and may be asked from any thread.
+        let manager = *MANAGER.get_or_init(|| unsafe { AThermal_acquireManager() } as usize);
+        (manager != 0).then_some(manager as *mut c_void)
     }
-    // SAFETY: as above; the manager is not null.
-    unsafe { AThermal_getCurrentThermalStatus(manager as *mut c_void) }.clamp(0, 4) as u8
+
+    pub(super) fn status() -> u8 {
+        // SAFETY: as above; the manager is not null.
+        manager().map_or(0, |m| unsafe { AThermal_getCurrentThermalStatus(m) }.clamp(0, 4) as u8)
+    }
+
+    /// The headroom forecast ten seconds on. Asked every five seconds with the status, within the system's once
+    /// a second; NaN when it cannot say.
+    pub(super) fn headroom() -> f32 {
+        // SAFETY: as above.
+        manager().map_or(f32::NAN, |m| unsafe { AThermal_getThermalHeadroom(m, 10) })
+    }
 }
+
+#[cfg(target_os = "android")]
+use thermal::{headroom as ask_headroom, status as ask_heat};
 
 #[cfg(not(target_os = "android"))]
 fn ask_heat() -> u8 {
     0
+}
+
+#[cfg(not(target_os = "android"))]
+fn ask_headroom() -> f32 {
+    f32::NAN
 }
 
 /// The work that takes cores for long, in the order it is let on when several wait: a song's beats are wanted
@@ -949,6 +990,7 @@ impl Drop for Turn {
         if self.0 {
             HOLDS.with(|h| h.set(false));
             TURNS.give(self.1);
+            crate::held::give_back();
         }
     }
 }
@@ -989,6 +1031,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_forecast_near_throttling_backs_off_before_the_status_rises() {
+        assert_eq!(with_headroom(0, f32::NAN), 0);
+        assert_eq!(with_headroom(1, 0.5), 1);
+        assert_eq!(with_headroom(0, NEAR_THROTTLE), HOT);
+        assert_eq!(with_headroom(3, 0.9), 3);
+    }
 
     #[test]
     fn low_priority_is_per_thread() {

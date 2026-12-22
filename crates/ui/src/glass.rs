@@ -47,8 +47,9 @@ struct Behind {
     size: (u32, u32),
     cap: (u32, u32),
     scene: Sheet,
-    /// The scene as it was when a clear pane came, for that pane to look at.
-    clear: Sheet,
+    /// The scene as it was when a clear pane came, for that pane to look at: made with the first, as most pages
+    /// have none and it is the size of the screen.
+    clear: Option<Sheet>,
     halved: Vec<Sheet>,
 }
 
@@ -264,7 +265,7 @@ impl Glass {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         size: (u32, u32),
-        panes: &[Pane],
+        (panes, clear): (&[Pane], bool),
         on_screen: bool,
     ) -> Option<wgpu::TextureView> {
         self.unused = None;
@@ -278,14 +279,20 @@ impl Glass {
             let cap = (up(size.0), up(size.1));
             let scene = self.sheet(device, queue, cap.0, cap.1);
             let halved = (1..=HALVES).map(|n| self.sheet(device, queue, cap.0 >> n, cap.1 >> n)).collect();
-            let clear = self.sheet(device, queue, cap.0, cap.1);
-            self.behind = Some(Behind { size: cap, cap, scene, clear, halved });
+            self.behind = Some(Behind { size: cap, cap, scene, clear: None, halved });
             self.rebuilt += 1;
+        }
+        if let Some(cap) = self.behind.as_ref().filter(|b| clear && b.clear.is_none()).map(|b| b.cap) {
+            let sheet = self.sheet(device, queue, cap.0, cap.1);
+            sheet.fit(queue, size);
+            if let Some(b) = self.behind.as_mut() {
+                b.clear = Some(sheet);
+            }
         }
         if let Some(b) = self.behind.as_mut().filter(|b| b.size != size) {
             b.size = size;
             b.scene.fit(queue, size);
-            b.clear.fit(queue, size);
+            b.clear.iter().for_each(|c| c.fit(queue, size));
             for (n, h) in b.halved.iter().enumerate() {
                 h.fit(queue, (size.0 >> (n + 1), size.1 >> (n + 1)));
             }
@@ -393,7 +400,10 @@ impl Glass {
             Self::copy_in(encoder, screen, b, seen);
         }
         if clear {
-            return Self::fill(encoder, &b.clear.view, &self.copy, &b.scene, (b.size, Some(seen)), timed);
+            if let Some(c) = &b.clear {
+                Self::fill(encoder, &c.view, &self.copy, &b.scene, (b.size, Some(seen)), timed);
+            }
+            return;
         }
         let used = |n: usize| (b.size.0 >> (n + 1), b.size.1 >> (n + 1));
         let part = |n: usize| (used(n), Some(halved(seen, n as u32 + 1, used(n))));
@@ -429,9 +439,17 @@ impl Glass {
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, panes: std::ops::Range<u32>, clear: bool) {
         let Some(b) = &self.behind else { return };
         pass.set_pipeline(&self.panes);
-        pass.set_bind_group(1, if clear { &b.clear.seen } else { &b.halved[SEEN].seen }, &[]);
+        let seen = if clear { b.clear.as_ref().map(|c| &c.seen) } else { None };
+        pass.set_bind_group(1, seen.unwrap_or(&b.halved[SEEN].seen), &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.draw(0..4, panes);
+    }
+
+    /// Bytes of its pictures on the GPU.
+    pub(crate) fn bytes(&self) -> u64 {
+        let behind =
+            self.behind.iter().flat_map(|b| [Some(&b.scene), b.clear.as_ref()].into_iter().flatten().chain(&b.halved));
+        behind.chain(self.small.iter().map(|s| &s.1)).map(|s| crate::render::bytes(&s.texture)).sum()
     }
 
     /// Copies the finished scene to the screen.

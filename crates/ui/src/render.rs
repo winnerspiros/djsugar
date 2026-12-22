@@ -407,13 +407,32 @@ impl<'w> Renderer<'w> {
             self.bind_group = bind(&self.device, &self.layout, &self.viewport, &self.views, &self.film);
             self.work.bound += 1;
             let (w, h) = self.film.size();
-            self.scenes.notes.push(format!(
-                "the videos' pictures are turned to colours once each at up to {w}x{h}, their blurred ground made at \
-                 {}x{}, not again for each frame of the screen",
-                w / 8,
-                h / 8
-            ));
+            self.scenes.notes.push(if painter.videos.iter().all(Option::is_none) {
+                "the videos' pictures are let go, no video showing".to_owned()
+            } else {
+                format!(
+                    "the videos' pictures are turned to colours once each at up to {w}x{h}, their blurred ground made \
+                     at {}x{}, not again for each frame of the screen",
+                    w / 8,
+                    h / 8
+                )
+            });
         }
+    }
+
+    /// Megabytes held on the GPU by kind: the screen's pictures (as many as frames in flight, plus the one shown),
+    /// the glass, the music's pictures, the glyphs and the videos.
+    pub fn gpu_megabytes(&self) -> [(&'static str, u64); 5] {
+        let screen = match &self.target {
+            Target::Surface { config, .. } => {
+                let texel = config.format.block_copy_size(None).unwrap_or(4);
+                u64::from(config.width * config.height * texel * (config.desired_maximum_frame_latency + 1))
+            }
+            Target::Offscreen { texture, .. } => bytes(texture),
+        };
+        let held = [screen, self.glass.bytes(), bytes(&self.pictures), bytes(&self.atlas), self.film.bytes()];
+        let [s, g, p, a, v] = held.map(|b| b >> 20);
+        [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -697,7 +716,8 @@ impl<'w> Renderer<'w> {
             self.glass.rest();
             None
         } else {
-            self.glass.begin(&self.device, &self.queue, self.size(), painter.panes(), self.seen)
+            let (panes, clear) = (painter.panes(), painter.any_clear());
+            self.glass.begin(&self.device, &self.queue, self.size(), (panes, clear), self.seen)
         };
         let glass = began.elapsed();
         self.work.bound += std::mem::take(&mut self.glass.bound);
@@ -1017,6 +1037,12 @@ fn plane_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         },
         count: None,
     }
+}
+
+/// Bytes of a texture without mipmaps or multisampling, as all of these are.
+pub(crate) fn bytes(t: &wgpu::Texture) -> u64 {
+    let texel = t.format().block_copy_size(None).unwrap_or(4);
+    u64::from(t.width()) * u64::from(t.height()) * u64::from(t.depth_or_array_layers()) * u64::from(texel)
 }
 
 /// The glyph atlas on the GPU, `rows` high.

@@ -439,6 +439,11 @@ impl Painter {
         &self.panes
     }
 
+    /// Whether any glass this frame is clear.
+    pub(crate) fn any_clear(&self) -> bool {
+        self.sheets.iter().any(|s| s.2)
+    }
+
     /// The panes of glass laid after shape `quad` was drawn, which so lie over it.
     pub fn panes_over(&self, quad: usize) -> impl Iterator<Item = &Pane> {
         let span = self.layers.iter().filter(|l| l.0 as usize <= quad).count();

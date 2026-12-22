@@ -770,6 +770,12 @@ pub fn give(path: &Path, audio: std::sync::Arc<crate::Audio>) {
 static HEARD_SOUND: std::sync::Mutex<Option<(std::path::PathBuf, std::sync::Arc<Vec<f32>>)>> =
     std::sync::Mutex::new(None);
 
+/// Lets go of the last track handed over and the last vocals heard, read from their files again if wanted.
+pub(crate) fn let_go() -> bool {
+    let given = GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some();
+    HEARD_SOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some() || given
+}
+
 /// The track's vocals, mono, at the rate the model listens at.
 fn vocals(path: &Path) -> Result<std::sync::Arc<Vec<f32>>, String> {
     use crate::stems::StemSource;

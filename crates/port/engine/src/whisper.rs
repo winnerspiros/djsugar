@@ -479,12 +479,30 @@ struct Parts {
     short: Option<Model>,
     writer: Writer,
     bands: Vec<(usize, Vec<f32>)>,
+    _loaded: crate::held::Loaded,
+}
+
+/// The listener's parts by the encoder they were read from, once read.
+static KEPT_PARTS: std::sync::Mutex<Option<(std::path::PathBuf, Arc<Parts>)>> = std::sync::Mutex::new(None);
+
+/// Lets go of the kept listener, made again when next asked for; a user holding it keeps it until done.
+pub(crate) fn let_go() -> bool {
+    KEPT_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some()
+}
+
+/// The last ear of a song lets the listener go: hundreds of megabytes, read again in about a second for the next.
+impl Drop for Ear {
+    fn drop(&mut self) {
+        let mut kept = KEPT_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.as_ref().is_some_and(|(_, p)| Arc::ptr_eq(p, &self.parts) && Arc::strong_count(p) == 2) {
+            *kept = None;
+        }
+    }
 }
 
 impl Ear {
     /// `short` is the listener for 20 s windows: without it, words lost are not followed again.
     pub fn open(encoder: &Path, decoder: &Path, tokens: &Path, short: Option<&Path>) -> Result<Self, String> {
-        static KEPT_PARTS: std::sync::Mutex<Option<(std::path::PathBuf, Arc<Parts>)>> = std::sync::Mutex::new(None);
         let mut kept = KEPT_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let parts = match kept.as_ref() {
             Some((from, parts)) if from == encoder && (short.is_none() || parts.short.is_some()) => parts.clone(),
@@ -495,6 +513,11 @@ impl Ear {
                     short: short.map(|s| Model::load(crate::packed::read(s)?).map_err(fault)).transpose()?,
                     writer: Writer::load(decoder)?,
                     bands: bands(),
+                    _loaded: crate::held::Loaded::new(
+                        "Whisper",
+                        "the CPU",
+                        crate::held::file_bytes([encoder, decoder].into_iter().chain(short)),
+                    ),
                 });
                 *kept = Some((encoder.to_owned(), parts.clone()));
                 parts
