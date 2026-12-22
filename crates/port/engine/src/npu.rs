@@ -29,10 +29,13 @@ pub(crate) fn make_room(who: &str) -> Vec<&'static str> {
     gone
 }
 
-/// `open` for `who`, with the idle contexts let go and `open` tried once more where it fails.
+/// `open` for `who`, with the idle contexts let go and `open` tried once more where the NPU was full.
 pub(crate) fn open<T>(who: &str, mut open: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     start_reaping();
     open().or_else(|e| {
+        if !full(&e) {
+            return Err(e);
+        }
         crate::note(&format!("npu: {who} did not load beside the others ({e}), trying once more with room made"));
         make_room(who);
         open()
@@ -43,6 +46,8 @@ pub(crate) fn open<T>(who: &str, mut open: impl FnMut() -> Result<T, String>) ->
 fn start_reaping() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
+        #[cfg(target_os = "android")]
+        djsugar_infer::qnn::notes_to(|l| crate::note(&format!("npu: {l}")));
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(2));
             for (name, go, _) in HOLDERS.iter().filter(|h| h.2) {
@@ -52,4 +57,15 @@ fn start_reaping() {
             }
         });
     });
+}
+
+/// Whether a load's error says the NPU is full, not that it restarted (recovered from in `djsugar_infer::qnn`).
+#[cfg(target_os = "android")]
+pub(crate) fn full(e: &str) -> bool {
+    djsugar_infer::qnn::full(e)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn full(_e: &str) -> bool {
+    true
 }

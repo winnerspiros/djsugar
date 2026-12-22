@@ -138,7 +138,12 @@ struct Chip {
     kind: Kind,
     used: Instant,
     loaded: Option<crate::held::Loaded>,
+    /// On the CPU only as the NPU would not open it (not for wrong answers): when the NPU was last tried.
+    npu_tried: Option<Instant>,
 }
+
+/// How often the restorer on the CPU tries the NPU again, as the NPU comes back after it restarts.
+const NPU_AGAIN: Duration = Duration::from_secs(30);
 
 /// The network on the best chip that gives right answers, as a [`Restorer`].
 pub struct Net {
@@ -159,6 +164,9 @@ impl Net {
 
     fn run(&self, spec: &[f32], keep: &[f32]) -> Result<Vec<f32>, String> {
         let mut chip = self.chip.lock().unwrap_or_else(PoisonError::into_inner);
+        if chip.npu_tried.is_some_and(|t| t.elapsed() >= NPU_AGAIN) {
+            self.back_to_npu(&mut chip);
+        }
         let session = match chip.session.take() {
             Some(s) => s,
             None => self.reopen(&mut chip)?,
@@ -208,8 +216,32 @@ impl Net {
                 crate::note(&format!(
                     "better sound: the restoring model did not open on {kind} again ({e}), the CPU takes over"
                 ));
-                self.on_cpu(chip)
+                let cpu = self.on_cpu(chip);
+                chip.npu_tried = (kind == Kind::Qnn).then(Instant::now);
+                cpu
             }
+        }
+    }
+
+    /// The session on the NPU again where it opens there now, the CPU's kept where it does not.
+    fn back_to_npu(&self, chip: &mut Chip) {
+        chip.npu_tried = Some(Instant::now());
+        if let Some(why) = djsugar_infer::qnn::given_up() {
+            crate::note(&format!("better sound: the restoring model stays on the CPU: {why}"));
+            chip.npu_tried = None;
+            return;
+        }
+        let mut backends = djsugar_infer::backends();
+        backends.retain(|b| b.kind() == Kind::Qnn);
+        let opened = crate::npu::open("the restorer", || {
+            djsugar_infer::open(&spec_of(), &self.dir, &backends, None, &|_| Ok(()))
+        });
+        djsugar_infer::qnn::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
+        if let Ok(opened) = opened {
+            crate::note("better sound: the restoring model is back on the NPU");
+            (chip.session, chip.kind, chip.npu_tried) = (Some(opened.session), Kind::Qnn, None);
+            chip.loaded = Some(loaded(&self.dir, Kind::Qnn));
+            self.proven.store(false, Ordering::Relaxed);
         }
     }
 
@@ -287,6 +319,7 @@ pub fn open(dir: &Path) -> Result<Net, String> {
         crate::note(&format!("better sound: the restoring model did not open on {kind}: {why}"));
     }
     let kind = opened.session.kind();
+    let npu_refused = kind != Kind::Qnn && opened.refused.iter().any(|(k, _)| *k == Kind::Qnn);
     Ok(Net {
         marker: format!("{NAME} {size}"),
         dir: dir.to_owned(),
@@ -295,6 +328,7 @@ pub fn open(dir: &Path) -> Result<Net, String> {
             kind,
             used: Instant::now(),
             loaded: Some(loaded(dir, kind)),
+            npu_tried: npu_refused.then(Instant::now),
         }),
         proven: AtomicBool::new(false),
         work: Mutex::new(Work { spectra: Spectra::new(), spec: vec![0.0; 4 * NET_BINS * NET_FRAMES] }),

@@ -231,6 +231,10 @@ static USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// Set once HTDemucs failed to load on the NPU with every idle context let go: the GPU makes the stems this run,
 /// compiling whenever nothing plays, and the NPU is not tried again (each try cost ~35 s).
+/// Why HTDemucs last waited for the GPU, so the wait is logged once rather than with every stems job.
+#[cfg(target_os = "android")]
+static WAITED: Mutex<Option<&'static str>> = Mutex::new(None);
+
 #[cfg(target_os = "android")]
 static NPU_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -290,16 +294,30 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
             continue;
         }
         #[cfg(target_os = "android")]
+        if let Some(why) = djsugar_infer::qnn::given_up().filter(|_| route == Route::Npu) {
+            if !NPU_FULL.swap(true, Relaxed) {
+                crate::note(&format!("stems: {why}, so the GPU makes the stems from now on"));
+            }
+            continue;
+        }
+        #[cfg(target_os = "android")]
         if route == Route::Gpu {
             let compiled = djsugar_infer::litert::compiled(&dir, GPU_PART);
             let (playing, charging) = (crate::background::playing(), crate::background::charging());
             // With the NPU full, the stems have no other way: compiling waits only for nothing playing.
             let minutes = !NPU_FULL.load(Relaxed);
             if let Some(why) = gpu_held(compiled, playing, minutes, charging) {
-                crate::note(&format!("stems: HTDemucs waits for the GPU: {why}"));
+                // Asked with every stems job: said once, until the reason changes.
+                if WAITED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(why) != Some(why) {
+                    crate::note(&format!(
+                        "stems: HTDemucs waits for the GPU: {why}; the stems come once it is ready (once, some \
+                         minutes)"
+                    ));
+                }
                 state = State::Waiting;
                 continue;
             }
+            *WAITED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             if !compiled {
                 crate::note("stems: getting HTDemucs ready on the GPU, once for this app and system (some minutes)");
             }
@@ -316,7 +334,8 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
                 crate::npu::make_room("HTDemucs");
                 let opened = crate::npu::open("HTDemucs", || djsugar_asr::npu::Part::open(&dir, NPU_PART));
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
-                if opened.is_err() && !NPU_FULL.swap(true, Relaxed) {
+                // Only a full NPU sends the stems to the GPU; a restart is recovered from as HTDemucs opens.
+                if opened.as_ref().is_err_and(|e| crate::npu::full(e)) && !NPU_FULL.swap(true, Relaxed) {
                     crate::note("stems: the NPU has no room for HTDemucs, the GPU makes the stems from now on");
                 }
                 opened.map(|p| (Core::Npu(p), NPU_PART))
