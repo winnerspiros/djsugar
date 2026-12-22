@@ -420,7 +420,9 @@ fn npu() -> Option<Arc<dyn Chunks>> {
         match opened {
             Ok(core) => {
                 crate::note(&format!("beats: Beat This! on {chip}, loaded in {} ms", began.elapsed().as_millis()));
-                let (core, failed, proven) = (Mutex::new(Some(core)), AtomicBool::new(false), AtomicBool::new(false));
+                // Checked on an earlier track with this app and system, its first chunk need not run on the CPU too.
+                let proven = AtomicBool::new(djsugar_infer::litert::proven(&dir, file));
+                let (core, failed) = (Mutex::new(Some(core)), AtomicBool::new(false));
                 let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
                 let _loaded = crate::held::Loaded::new("Beat This!", chip, crate::held::file_bytes(&on_disk));
                 let used = Mutex::new(Instant::now());
@@ -504,6 +506,18 @@ pub(crate) fn let_go_npu(_idle: std::time::Duration) -> bool {
 }
 
 #[cfg(target_os = "android")]
+impl Part {
+    /// The model's file on its chip.
+    fn file(&self) -> &'static str {
+        if self.route == crate::separation::Route::Gpu {
+            GPU_PART
+        } else {
+            PART
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
 impl Chunks for Part {
     fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
         // The NPU refuses work behind other apps: wait for the screen rather than lose it to the CPU for good.
@@ -538,13 +552,12 @@ impl Chunks for Part {
 
     fn prove(&self) {
         self.proven.store(true, Ordering::Relaxed);
+        djsugar_infer::litert::prove(&self.dir, self.file());
     }
 
     fn give_up(&self, why: &str) {
-        use crate::separation::Route;
         self.failed.store(true, Ordering::Relaxed);
-        let file = if self.route == Route::Gpu { GPU_PART } else { PART };
-        djsugar_infer::litert::give_up(&self.dir, file, &format!("it gave {why}"));
+        djsugar_infer::litert::give_up(&self.dir, self.file(), &format!("it gave {why}"));
         if self.core.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
             crate::note(&format!("beats: Beat This! let go of {}, and the memory it held there", self.chip()));
         }

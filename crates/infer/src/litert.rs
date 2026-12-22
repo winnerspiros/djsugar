@@ -82,10 +82,15 @@ struct Refusal {
 
 impl Refusal {
     fn new(cache: &Path, token: &str, dir: &Path) -> Refusal {
+        Refusal::of(cache, token, dir, "refused")
+    }
+
+    /// The same mark under another `kind` of file: what holds for that app, system and LiteRT alone.
+    fn of(cache: &Path, token: &str, dir: &Path, kind: &str) -> Refusal {
         let system = std::fs::read_to_string("/proc/version").unwrap_or_default();
         let lib = std::fs::metadata(dir.join(LIBS[1])).map_or(0, |m| m.len());
         let by = format!("{} {} {lib}", env!("CARGO_PKG_VERSION"), system.trim()).replace('\n', " ");
-        Refusal { path: cache.join(format!("{token}.refused")), by }
+        Refusal { path: cache.join(format!("{token}.{kind}")), by }
     }
 
     /// Why the GPU refused the model the last time, if it did with this system and LiteRT.
@@ -102,9 +107,27 @@ impl Refusal {
 
 /// The refusal of `file` in `dir` under `cache`, where both are there.
 fn refusal_in(cache: &Path, dir: &Path, file: &str) -> Option<Refusal> {
+    mark_in(cache, dir, file, "refused")
+}
+
+/// The mark of `kind` on `file` in `dir` under `cache`, where both are there.
+fn mark_in(cache: &Path, dir: &Path, file: &str, kind: &str) -> Option<Refusal> {
     let size = std::fs::metadata(dir.join(file)).ok()?.len();
     std::fs::create_dir_all(cache).ok()?;
-    Some(Refusal::new(cache, &token(file, size), dir))
+    Some(Refusal::of(cache, &token(file, size), dir, kind))
+}
+
+/// Keeps that `file` in `dir` gave the CPU's answers on this phone, so later starts need not check it again while the
+/// app, system and LiteRT are the ones it was checked with.
+pub fn prove(dir: &Path, file: &str) {
+    if let Some(m) = CACHE.get().and_then(|c| mark_in(c, dir, file, "proven")) {
+        m.set("its answers are the CPU's");
+    }
+}
+
+/// Whether `file` in `dir` was checked against the CPU on this phone, with this app, system and LiteRT.
+pub fn proven(dir: &Path, file: &str) -> bool {
+    CACHE.get().and_then(|c| mark_in(c, dir, file, "proven")).is_some_and(|m| m.get().is_some())
 }
 
 /// Gives the model `file` in `dir` up on this phone as a refusal is, the GPU's or the NPU's part alike: a route whose
@@ -529,6 +552,10 @@ mod tests {
         assert_eq!(Refusal::new(&dir, "beatthis-10", &dir).get(), None, "another export is tried");
         std::fs::write(dir.join(LIBS[1]), b"newer").unwrap();
         assert_eq!(Refusal::new(&dir, "beatthis-9", &dir).get(), None, "another LiteRT is tried");
+        let proof = Refusal::of(&dir, "beatthis-9", &dir, "proven");
+        assert_eq!(proof.get(), None, "a refusal proves nothing");
+        proof.set("its answers are the CPU's");
+        assert!(Refusal::of(&dir, "beatthis-9", &dir, "proven").get().is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
