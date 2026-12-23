@@ -1954,33 +1954,35 @@ impl Hub {
                 if now.load(Ordering::Acquire) != round {
                     return;
                 }
-                let began = std::time::Instant::now();
-                let video = match crate::spotify::match_of(&c.youtube, &h, &dir, sv.name(), &c.songs()) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        crate::log::note(&format!("{} {}: no match got ahead: {e}", sv.name(), h.id));
-                        continue;
-                    }
-                };
-                let Some(v) = crate::spotify::on_youtube(&video) else { continue };
-                if kept(&dir, v).is_some() || sugar_net::growing::under_way(&dir, v) {
-                    continue;
-                }
-                match sugar_net::youtube::ahead(|| c.youtube.resolve(v)) {
-                    Ok(()) => {
-                        // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
-                        let front = c.youtube.front_ahead(v, &dir).unwrap_or(0);
-                        crate::log::note(&format!(
-                            "{} {}: ready before a tap, matched, its link and {} kB of its front got in {} ms",
-                            sv.name(),
-                            h.id,
-                            front / 1000,
-                            began.elapsed().as_millis()
-                        ));
-                    }
-                    Err(e) => crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id)),
-                }
+                get_ready(&c, &h, &dir, sv);
             }
+        });
+    }
+
+    /// Gets row `hit` ready to play the moment a finger lands on it, before it lifts: its match, link and front.
+    /// Two at most at once; a song already kept or coming is left alone.
+    pub fn ready_on_touch(&self, hit: usize) {
+        self.ready_one(self.hits.get(hit).cloned(), self.service);
+    }
+
+    /// [`Self::ready_on_touch`] for a row of the related songs.
+    pub fn ready_suggested_on_touch(&self, n: usize) {
+        self.ready_one(self.suggested.get(n).cloned(), self.suggested_for.1);
+    }
+
+    fn ready_one(&self, h: Option<Hit>, sv: Service) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static GETTING: AtomicUsize = AtomicUsize::new(0);
+        let Some(h) = h.filter(|h| !to_resolve(sv, std::slice::from_ref(h), &self.cache).is_empty()) else { return };
+        if GETTING.fetch_add(1, Ordering::AcqRel) >= TOUCH_READY {
+            GETTING.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        let (c, dir) = (self.clients.clone(), self.cache.clone());
+        std::thread::spawn(move || {
+            c.youtube.sign(&c.ytmusic.cookies());
+            get_ready(&c, &h, &dir, sv);
+            GETTING.fetch_sub(1, Ordering::AcqRel);
         });
     }
 
@@ -2263,6 +2265,39 @@ fn to_resolve<'a>(sv: Service, hits: &'a [Hit], dir: &std::path::Path) -> Vec<&'
     }
     let song = |h: &&Hit| !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none();
     hits.iter().take(RESOLVE).filter(song).collect()
+}
+
+/// Songs got ready on a finger's touch at once.
+const TOUCH_READY: usize = 2;
+
+/// Gets a catalogue's track ready before a tap: its match on YouTube, its file's link, and its front.
+fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) {
+    let began = std::time::Instant::now();
+    let video = match crate::spotify::match_of(&c.youtube, h, dir, sv.name(), &c.songs()) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::log::note(&format!("{} {}: no match got ahead: {e}", sv.name(), h.id));
+            return;
+        }
+    };
+    let Some(v) = crate::spotify::on_youtube(&video) else { return };
+    if kept(dir, v).is_some() || sugar_net::growing::under_way(dir, v) {
+        return;
+    }
+    match sugar_net::youtube::ahead(|| c.youtube.resolve(v)) {
+        Ok(()) => {
+            // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
+            let front = c.youtube.front_ahead(v, dir).unwrap_or(0);
+            crate::log::note(&format!(
+                "{} {}: ready before a tap, matched, its link and {} kB of its front got in {} ms",
+                sv.name(),
+                h.id,
+                front / 1000,
+                began.elapsed().as_millis()
+            ));
+        }
+        Err(e) => crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id)),
+    }
 }
 
 /// The sound of the track `id` kept in `dir` already: its opus before its AAC, should both be there.

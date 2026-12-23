@@ -6321,6 +6321,12 @@ impl State {
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: crate::clock::now() });
         self.hands_on(target);
+        // A finger on a song's row gets it ready while it is still down: the tap that lifts it starts at once.
+        match target {
+            Some(Target::HubLoad(hit, _)) if !caught => self.hub.ready_on_touch(hit),
+            Some(Target::SuggestLoad(n, _)) if !caught => self.hub.ready_suggested_on_touch(n),
+            _ => {}
+        }
         // A finger on the full-screen video's controls keeps them up; one on the bare picture is its tap's to tell.
         if self.listen.film_whole && target != Some(Target::ListenFilmWake) {
             self.listen.film_woke = Some(std::time::Instant::now());
