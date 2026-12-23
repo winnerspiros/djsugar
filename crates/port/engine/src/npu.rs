@@ -34,6 +34,7 @@ pub fn own() -> bool {
 }
 
 /// The NPU parts in `dir` a model tries in turn: its own model's (`v2`) while [`own`] and on hand, then `v1`'s.
+#[cfg(target_os = "android")]
 pub(crate) fn parts(dir: &std::path::Path, v1: &'static str, v2: &'static str) -> Vec<&'static str> {
     let on_hand = |f: &str| dir.join(f).is_file();
     [v2, v1].into_iter().filter(|f| on_hand(f) && (*f == v1 || own())).collect()
