@@ -1967,12 +1967,17 @@ impl Hub {
                     continue;
                 }
                 match sugar_net::youtube::ahead(|| c.youtube.resolve(v)) {
-                    Ok(()) => crate::log::note(&format!(
-                        "{} {}: ready before a tap, matched and its link got in {} ms",
-                        sv.name(),
-                        h.id,
-                        began.elapsed().as_millis()
-                    )),
+                    Ok(()) => {
+                        // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
+                        let front = c.youtube.front_ahead(v, &dir).unwrap_or(0);
+                        crate::log::note(&format!(
+                            "{} {}: ready before a tap, matched, its link and {} kB of its front got in {} ms",
+                            sv.name(),
+                            h.id,
+                            front / 1000,
+                            began.elapsed().as_millis()
+                        ));
+                    }
                     Err(e) => crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id)),
                 }
             }

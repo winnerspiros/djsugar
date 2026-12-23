@@ -172,6 +172,10 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
     slots
 }
 
+/// Bytes of a file's front got ahead of a tap: some 12 s of opus at 160 kbit/s.
+const FRONT_AHEAD: u64 = 256 * 1024;
+const FRONT_KEPT: Duration = Duration::from_secs(6 * 3600);
+
 /// How long a client whose files were refused part way is asked after the others.
 const REFUSED_FOR: Duration = Duration::from_secs(3 * 24 * 3600);
 /// How long a client that answered with nothing to play is asked after the others: YouTube answers it so for
@@ -1890,6 +1894,30 @@ impl YouTube {
         crate::note(&format!("youtube {video}: its link got ahead in {} ms", began.elapsed().as_millis()));
         self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
         Ok(())
+    }
+
+    /// Gets the front of a video's file by the link kept for it, ahead of a tap: the download that follows starts
+    /// with it in, so the deck sounds at once. Its count of bytes; none without a kept link of known length.
+    pub fn front_ahead(&self, video: &str, dir: &Path) -> Result<u64> {
+        let link = {
+            let links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            links.get(video).filter(|l| l.until > Instant::now() && l.ready.is_none()).cloned()
+        };
+        let link = link.ok_or_else(|| Error::Refused("no link kept".into()))?;
+        let total = link.size.ok_or(Error::Parse("no length"))?;
+        let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
+        let to = dir.join(format!("{video}.{}", link.ext));
+        // Fronts never tapped go once their links would have run out.
+        let old = |p: &Path| {
+            p.extension().is_some_and(|e| e == "front")
+                && std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > FRONT_KEPT))
+        };
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| old(p)) {
+            let _ = std::fs::remove_file(f);
+        }
+        crate::http::get_front(&link.url, headers, &to, total, FRONT_AHEAD)
     }
 
     /// Whether a link to the video's file is kept and still lasts.

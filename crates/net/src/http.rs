@@ -1,7 +1,7 @@
 //! A shared HTTP agent and a parallel ranged downloader.
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -307,6 +307,49 @@ pub fn download_any(
     download_carrying(urls, headers, to, size, workers, progress, None)
 }
 
+/// Where the front of a file of `total` bytes to be kept at `to` is kept when got ahead of a tap: by its length
+/// too, so a front of another file of the song is never taken for it.
+pub fn front_file(to: &Path, total: u64) -> PathBuf {
+    to.with_extension(format!("{}.{total}.front", to.extension().and_then(|e| e.to_str()).unwrap_or("")))
+}
+
+/// Gets the first `n` bytes of the file of `total` bytes at `url` into [`front_file`] of `to`; their count.
+pub fn get_front(url: &str, headers: &[(&str, &str)], to: &Path, total: u64, n: u64) -> Result<u64> {
+    let keep = front_file(to, total);
+    if let Ok(m) = std::fs::metadata(&keep) {
+        return Ok(m.len());
+    }
+    let end = n.min(total) - 1;
+    let mut req = if url.contains("googlevideo.com/") {
+        agent().get(ranged(url, 0, end))
+    } else {
+        agent().get(url).header("Range", &format!("bytes=0-{end}"))
+    };
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut resp = req.config().timeout_global(Some(ANSWER + SENDING)).build().call().map_err(net)?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(Error::Status(status));
+    }
+    let mut got = Vec::new();
+    resp.body_mut().with_config().limit(end + 1).reader().read_to_end(&mut got).map_err(net)?;
+    let tmp = keep.with_extension("front.part");
+    std::fs::write(&tmp, &got).map_err(net)?;
+    std::fs::rename(&tmp, &keep).map_err(net)?;
+    Ok(got.len() as u64)
+}
+
+/// Puts a front got ahead into `part`, at most `most` bytes: how many. The front is used once and let go.
+fn seed_front(front: &Path, part: &Path, most: u64) -> u64 {
+    let Ok(bytes) = std::fs::read(front) else { return 0 };
+    let _ = std::fs::remove_file(front);
+    let n = (bytes.len() as u64).min(most);
+    let wrote = std::fs::OpenOptions::new().write(true).open(part).and_then(|mut f| f.write_all(&bytes[..n as usize]));
+    if wrote.is_ok() { n } else { 0 }
+}
+
 /// Links to the same file from elsewhere, each with the user agent it is asked with, asked for when the one in
 /// use is refused part way.
 pub type Relink<'a> = &'a (dyn Fn() -> Vec<(String, String)> + Sync);
@@ -401,6 +444,14 @@ pub fn download_carrying(
     let growing =
         crate::growing::start(Arc::new(crate::growing::Growing::new(part.clone(), to.to_owned(), total, piece)));
     let done = AtomicU64::new(0);
+    // The front got ahead of the tap is in at once: the deck sounds before the first piece is asked.
+    let seeded =
+        if first.lock().is_ok_and(|f| f.is_none()) { seed_front(&front_file(to, total), &part, piece) } else { 0 };
+    if seeded > 0 {
+        growing.0.wrote(0, seeded);
+        done.store(seeded, Relaxed);
+        crate::note(&format!("{seeded} bytes of the front were in before the tap"));
+    }
     let next = AtomicU64::new(0);
     // Set by the first thread to find the last server out of reach: the rest stop with it, unsaid.
     let lost = std::sync::atomic::AtomicBool::new(false);
@@ -586,6 +637,12 @@ pub fn download_carrying(
                         let (mut from, end) = (i * piece, ((i + 1) * piece).min(total) - 1);
                         // The first piece begins with the bytes that came with the length; the rest of it is asked.
                         let had = if i == 0 { first.lock().ok().and_then(|mut f| f.take()) } else { None };
+                        if i == 0 && seeded > 0 {
+                            from = seeded;
+                            if from > end {
+                                continue;
+                            }
+                        }
                         if let Some(resp) = had {
                             from = kept_first(resp, &part, end, &mut buf, &mut |n| {
                                 growing.0.wrote(0, n);
@@ -825,6 +882,29 @@ mod tests {
         let asked = asked.lock().unwrap().clone();
         assert_eq!(asked.first(), Some(&(0, 1023)), "{asked:?}");
         assert!(asked[1..].iter().all(|r| r.0 >= 1_000_000), "{asked:?}");
+    }
+
+    #[test]
+    fn a_front_got_ahead_of_the_tap_is_not_asked_again() {
+        let data: Vec<u8> = (0..600_000u32).map(|i| (i * 13 % 251) as u8 + 1).collect();
+        let (url, asked) = serve_told(data.clone(), data.len());
+        let dir = std::env::temp_dir().join(format!("dl-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("v.webm");
+        let total = data.len() as u64;
+        assert_eq!(get_front(&url, &[], &to, total, 100_000).unwrap(), 100_000);
+        assert!(front_file(&to, total).is_file());
+        assert_eq!(front_file(&to, total), dir.join("v.webm.600000.front"));
+        asked.lock().unwrap().clear();
+        let got = download(&url, &[], &to, Some(total), 1, &|_, _| true);
+        let file = std::fs::read(&to).unwrap_or_default();
+        let gone = !front_file(&to, total).exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got.ok(), Some(total));
+        assert!(file == data);
+        assert!(gone, "a front is used once");
+        let asked = asked.lock().unwrap().clone();
+        assert!(asked.iter().all(|r| r.0 >= 100_000), "{asked:?}");
     }
 
     #[test]
