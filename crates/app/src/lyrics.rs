@@ -917,7 +917,6 @@ static HEARD: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::n
 /// Notes that `deck` now holds the file at `path`. A song listened to that no deck holds any longer is let be at
 /// once: skipped past, it kept a core for half a minute more.
 pub fn want(deck: usize, path: &std::path::Path) {
-    djsugar_engine::aligner::preload();
     let mut wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
     wanted.retain(|(d, _)| *d != deck);
     wanted.push((deck, path.to_owned()));

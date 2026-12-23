@@ -63,6 +63,8 @@ pub fn times(
             let placed = by_ctc(samples, levels, level_rate, words, going, told);
             // Songs are aligned once and cached: hundreds of megabytes aren't kept for the next.
             let_go();
+            // Its gigabyte handed back to the system at once, not kept by the allocator.
+            crate::held::give_back();
             placed
         }
         Route::Neither => Ok(None),
