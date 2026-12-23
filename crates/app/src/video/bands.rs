@@ -114,7 +114,7 @@ fn keep(key: &str, b: Option<Bands>) {
 /// and whether the picture plainly begins there (not a caption, a moon or more darkness).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Side {
-    run: u32,
+    pub(super) run: u32,
     pub(super) cut: u32,
     pub(super) clean: bool,
 }
