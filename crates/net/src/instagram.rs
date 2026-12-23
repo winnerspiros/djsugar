@@ -473,6 +473,11 @@ impl Account {
             return Ok(to);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
+        if let Some(Ok(file)) =
+            crate::ahead::download_kept(dir, &format!("ig-{id}"), &[("User-Agent", AGENT)], progress)
+        {
+            return Ok(file);
+        }
         let known = || self.sounds.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned();
         let get = |url: &str| crate::http::download(url, &[("User-Agent", AGENT)], &to, None, 4, progress);
         if let Some(url) = known()
@@ -484,6 +489,20 @@ impl Account {
         self.read(&self.ask("clips/music/", Some(&form))?);
         let url = known().ok_or(Error::Parse("no stream"))?;
         get(&url).map(|_| to)
+    }
+
+    /// Gets the front of a sound its search gave the link of, ahead of a tap: the bytes got. Nothing is asked of
+    /// Instagram itself; a sound with no link known waits for the tap.
+    pub fn ahead(&self, id: &str, dir: &Path) -> Result<u64> {
+        let to = dir.join(format!("ig-{id}.m4a"));
+        if to.is_file() || crate::ahead::kept(dir, &format!("ig-{id}")) {
+            return Ok(0);
+        }
+        let Some(url) = self.sounds.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned() else {
+            return Ok(0);
+        };
+        std::fs::create_dir_all(dir).map_err(net)?;
+        crate::ahead::front(&url, &[("User-Agent", AGENT)], &to, std::time::Duration::from_secs(3600))
     }
 }
 

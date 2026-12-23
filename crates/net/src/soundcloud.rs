@@ -111,6 +111,39 @@ impl SoundCloud {
             }
         }
         std::fs::create_dir_all(dir).map_err(net)?;
+        if let Some(Ok(file)) = crate::ahead::download_kept(dir, &format!("sc{id}"), &[], progress) {
+            return Ok(file);
+        }
+        let (src, hls, ext) = self.stream(id)?;
+        let to = dir.join(format!("sc{id}.{ext}"));
+        if hls { playlist(&src, &to, progress) } else { crate::http::download(&src, &[], &to, None, 4, progress) }
+            .map(|_| to)
+    }
+
+    /// Gets the track's link and its front ahead of a tap, for its download to start on: the bytes got. A track
+    /// streamed only in pieces (HLS) has its link only looked at as the tap comes.
+    pub fn ahead(&self, id: &str, dir: &Path) -> Result<u64> {
+        let had = ["mp3", "m4a"].iter().any(|e| dir.join(format!("sc{id}.{e}")).is_file());
+        if had
+            || id.is_empty()
+            || !id.bytes().all(|b| b.is_ascii_digit())
+            || crate::ahead::kept(dir, &format!("sc{id}"))
+        {
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let began = std::time::Instant::now();
+        let (src, hls, ext) = self.stream(id)?;
+        crate::note(&format!("soundcloud {id}: resolve {} ms", began.elapsed().as_millis()));
+        if hls {
+            return Ok(0);
+        }
+        // Its signed address lasts minutes, not hours.
+        crate::ahead::front(&src, &[], &dir.join(format!("sc{id}.{ext}")), std::time::Duration::from_secs(5 * 60))
+    }
+
+    /// The address of the track's whole sound, whether it comes in pieces (HLS), and its file's extension.
+    fn stream(&self, id: &str) -> Result<(String, bool, &'static str)> {
         let t = self.api(&format!("{API}/tracks/{id}"))?;
         if preview(&t) {
             return Err(Error::Refused("SoundCloud gives only a preview of this track".into()));
@@ -126,10 +159,8 @@ impl SoundCloud {
         })?;
         let stream =
             self.api(&format!("{url}{}track_authorization={auth}", if url.contains('?') { '&' } else { '?' }))?;
-        let to = dir.join(format!("sc{id}.{ext}"));
         let src = stream["url"].as_str().ok_or(Error::Parse("no stream address"))?;
-        if hls { playlist(src, &to, progress) } else { crate::http::download(src, &[], &to, None, 4, progress) }
-            .map(|_| to)
+        Ok((src.to_owned(), hls, ext))
     }
 
     /// A GET on the API with the client ID; a refused ID is read again once.

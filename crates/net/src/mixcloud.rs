@@ -49,23 +49,44 @@ impl Mixcloud {
             return Ok(to);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
-        let body = json!({ "query": ASKED, "variables": { "user": maker, "slug": mix } });
-        let sent = agent()
-            .post(QUERY)
-            .config()
-            .timeout_global(Some(TIMEOUT))
-            .build()
-            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")
-            .send_json(body);
-        let v = match read(sent)? {
-            (200..=299, text) => serde_json::from_str::<Value>(&text).map_err(|_| Error::Parse("not JSON"))?,
-            (s, _) => return Err(Error::Status(s)),
-        };
-        let info = &v["data"]["cloudcastLookup"]["streamInfo"];
-        let url =
-            info["url"].as_str().and_then(unscramble).ok_or(Error::Refused("This mix can't be streamed".into()))?;
+        if let Some(Ok(file)) = crate::ahead::download_kept(dir, &format!("mc-{maker}-{mix}"), &[], progress) {
+            return Ok(file);
+        }
+        let url = stream_of(maker, mix)?;
         crate::http::download(&url, &[], &to, None, 4, progress).map(|_| to)
     }
+
+    /// Gets the mix's link and its front ahead of a tap, for its download to start on: the bytes got.
+    pub fn ahead(&self, id: &str, dir: &Path) -> Result<u64> {
+        let Some((maker, mix)) = id.split_once('/') else { return Ok(0) };
+        let to = dir.join(format!("mc-{maker}-{mix}.m4a"));
+        if to.is_file() || crate::ahead::kept(dir, &format!("mc-{maker}-{mix}")) {
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let began = std::time::Instant::now();
+        let url = stream_of(maker, mix)?;
+        crate::note(&format!("mixcloud {id}: resolve {} ms", began.elapsed().as_millis()));
+        crate::ahead::front(&url, &[], &to, std::time::Duration::from_secs(3600))
+    }
+}
+
+/// The address of a mix's sound, asked of Mixcloud's site.
+fn stream_of(maker: &str, mix: &str) -> Result<String> {
+    let body = json!({ "query": ASKED, "variables": { "user": maker, "slug": mix } });
+    let sent = agent()
+        .post(QUERY)
+        .config()
+        .timeout_global(Some(TIMEOUT))
+        .build()
+        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")
+        .send_json(body);
+    let v = match read(sent)? {
+        (200..=299, text) => serde_json::from_str::<Value>(&text).map_err(|_| Error::Parse("not JSON"))?,
+        (s, _) => return Err(Error::Status(s)),
+    };
+    let info = &v["data"]["cloudcastLookup"]["streamInfo"];
+    info["url"].as_str().and_then(unscramble).ok_or(Error::Refused("This mix can't be streamed".into()))
 }
 
 /// An address as the site sends it: written in base64 over the key.

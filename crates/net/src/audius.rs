@@ -12,6 +12,8 @@ use crate::{Error, Hit, Result};
 
 const DIRECTORY: &str = "https://api.audius.co";
 const APP: &str = "djsugar";
+/// How long a stream's address got ahead is taken to last.
+const LINK_LASTS: std::time::Duration = std::time::Duration::from_secs(3600);
 const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const PAGE: usize = 30;
@@ -52,8 +54,26 @@ impl Audius {
             return Ok(to);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
+        if let Some(Ok(file)) = crate::ahead::download_kept(dir, &format!("au{id}"), &[("User-Agent", AGENT)], progress)
+        {
+            return Ok(file);
+        }
         let url = format!("{}/v1/tracks/{id}/stream?app_name={APP}", self.server(false)?);
         crate::http::download(&url, &[("User-Agent", AGENT)], &to, None, 4, progress).map(|_| to)
+    }
+
+    /// Gets the track's link and its front ahead of a tap, for its download to start on: the bytes got.
+    pub fn ahead(&self, id: &str, dir: &Path) -> Result<u64> {
+        let to = dir.join(format!("au{id}.mp3"));
+        if to.is_file() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) || crate::ahead::kept(dir, &format!("au{id}"))
+        {
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let began = std::time::Instant::now();
+        let url = format!("{}/v1/tracks/{id}/stream?app_name={APP}", self.server(false)?);
+        crate::note(&format!("audius {id}: resolve {} ms", began.elapsed().as_millis()));
+        crate::ahead::front(&url, &[("User-Agent", AGENT)], &to, LINK_LASTS)
     }
 
     fn api(&self, path: &str) -> Result<Value> {

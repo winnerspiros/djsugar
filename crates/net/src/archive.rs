@@ -55,14 +55,35 @@ impl Archive {
             }
         }
         std::fs::create_dir_all(dir).map_err(net)?;
-        let meta = get(&format!("{SITE}/metadata/{}", encode(id)))?;
-        let files = meta["files"].as_array().ok_or(Error::Parse("no files"))?;
-        let (name, ext, size) = pick(files).ok_or_else(|| Error::Refused("This item has no audio file".into()))?;
-        let to = dir.join(format!("ia-{id}.{ext}"));
-        let path: Vec<String> = name.split('/').map(encode).collect();
-        let url = format!("{SITE}/download/{}/{}", encode(id), path.join("/"));
+        if let Some(Ok(file)) = crate::ahead::download_kept(dir, &format!("ia-{id}"), &[], progress) {
+            return Ok(file);
+        }
+        let (url, to, size) = file(id, dir)?;
         crate::http::download(&url, &[], &to, size, 4, progress).map(|_| to)
     }
+
+    /// Gets the track's link and its front ahead of a tap, for its download to start on: the bytes got.
+    pub fn ahead(&self, id: &str, dir: &Path) -> Result<u64> {
+        let had = ["mp3", "ogg", "flac"].iter().any(|e| dir.join(format!("ia-{id}.{e}")).is_file());
+        if had || id.contains(['/', '\\']) || id.starts_with('.') || crate::ahead::kept(dir, &format!("ia-{id}")) {
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let began = std::time::Instant::now();
+        let (url, to, _) = file(id, dir)?;
+        crate::note(&format!("archive {id}: resolve {} ms", began.elapsed().as_millis()));
+        crate::ahead::front(&url, &[], &to, std::time::Duration::from_secs(3600))
+    }
+}
+
+/// The address of the item's audio file, where it goes, and its length when the item says.
+fn file(id: &str, dir: &Path) -> Result<(String, PathBuf, Option<u64>)> {
+    let meta = get(&format!("{SITE}/metadata/{}", encode(id)))?;
+    let files = meta["files"].as_array().ok_or(Error::Parse("no files"))?;
+    let (name, ext, size) = pick(files).ok_or_else(|| Error::Refused("This item has no audio file".into()))?;
+    let to = dir.join(format!("ia-{id}.{ext}"));
+    let path: Vec<String> = name.split('/').map(encode).collect();
+    Ok((format!("{SITE}/download/{}/{}", encode(id), path.join("/")), to, size))
 }
 
 fn get(url: &str) -> Result<Value> {

@@ -45,9 +45,27 @@ impl HearThis {
             return Ok(to);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
+        if let Some(Ok(file)) = crate::ahead::download_kept(dir, &format!("ht-{maker}-{track}"), &[], progress) {
+            return Ok(file);
+        }
         let v = get(&format!("{API}/{maker}/{track}/"))?;
         let stream = v["stream_url"].as_str().filter(|s| s.starts_with("https://")).ok_or(Error::Parse("no stream"))?;
         crate::http::download(stream, &[], &to, None, 4, progress).map(|_| to)
+    }
+
+    /// Gets the track's link and its front ahead of a tap, for its download to start on: the bytes got.
+    pub fn ahead(&self, id: &str, dir: &Path) -> Result<u64> {
+        let Some((maker, track)) = id.split_once('/') else { return Ok(0) };
+        let to = dir.join(format!("ht-{maker}-{track}.mp3"));
+        if to.is_file() || crate::ahead::kept(dir, &format!("ht-{maker}-{track}")) {
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir).map_err(net)?;
+        let began = std::time::Instant::now();
+        let v = get(&format!("{API}/{maker}/{track}/"))?;
+        let stream = v["stream_url"].as_str().filter(|s| s.starts_with("https://")).ok_or(Error::Parse("no stream"))?;
+        crate::note(&format!("hearthis {id}: resolve {} ms", began.elapsed().as_millis()));
+        crate::ahead::front(stream, &[], &to, std::time::Duration::from_secs(3600))
     }
 }
 
