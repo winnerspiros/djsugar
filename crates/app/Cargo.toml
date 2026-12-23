@@ -10,11 +10,13 @@ publish = false
 crate-type = ["lib", "cdylib"]
 
 [features]
+default = ["blade"]
 blade = ["sugar-ui/blade"]
+wgpu = ["sugar-ui/wgpu"]
 
 [dependencies]
 sugar-layout = { path = "../layout" }
-sugar-ui = { path = "../ui" }
+sugar-ui = { path = "../ui", default-features = false }
 sugar-engine = { path = "../engine" }
 djsugar-engine = { path = "../port/engine" }
 djsugar-control = { path = "../port/control" }
