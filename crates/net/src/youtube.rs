@@ -828,6 +828,16 @@ pub fn set_po_token_source(f: PoTokenSource) {
     let _ = PO_TOKEN_SOURCE.set(f);
 }
 
+/// The longest a front got ahead waits for its link's advert.
+const FRONT_WAIT_MAX: Duration = Duration::from_secs(20);
+
+/// How long a front got ahead waits for a link `ready` at that time: nothing for one ready now, none at all for
+/// one further off than [`FRONT_WAIT_MAX`].
+fn front_wait(ready: Option<Instant>, now: Instant) -> Option<Duration> {
+    let left = ready.map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
+    (left <= FRONT_WAIT_MAX).then_some(left)
+}
+
 /// Gets what a download needs ready while the DJ is still choosing: the player script and the tokens' page.
 pub fn warm(visitor: &str) {
     static ONCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -2090,9 +2100,15 @@ impl YouTube {
     pub fn front_ahead(&self, video: &str, dir: &Path) -> Result<u64> {
         let link = {
             let links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            links.get(video).filter(|l| l.until > Instant::now() && l.ready.is_none()).cloned()
+            links.get(video).filter(|l| l.until > Instant::now()).cloned()
         };
         let link = link.ok_or_else(|| Error::Refused("no link kept".into()))?;
+        // A link kept behind an advert is waited out here, ahead of the tap, rather than given up on.
+        match front_wait(link.ready, Instant::now()) {
+            Some(wait) if !wait.is_zero() => std::thread::sleep(wait),
+            Some(_) => {}
+            None => return Err(Error::Refused("its link waits out an advert too long".into())),
+        }
         if (self.early || is_ahead()) && loading() {
             return Err(Error::Refused("a deck's song is still coming".into()));
         }
@@ -2830,6 +2846,25 @@ mod named_art_tests {
             {"url": "//no-scheme/x.jpg", "width": 4000}]}});
         assert_eq!(super::named_art(&r, "abcdefghijk"), "https://i.ytimg.com/vi/abcdefghijk/hq720.jpg?b");
         assert_eq!(super::named_art(&json!({}), "abcdefghijk"), super::art("abcdefghijk", "mqdefault"));
+    }
+}
+
+#[cfg(test)]
+mod front_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_ready_link_waits_nothing() {
+        let now = Instant::now();
+        assert_eq!(front_wait(None, now), Some(Duration::ZERO));
+        assert_eq!(front_wait(Some(now), now + Duration::from_secs(1)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn an_advert_is_waited_out_up_to_the_most() {
+        let now = Instant::now();
+        assert_eq!(front_wait(Some(now + Duration::from_secs(6)), now), Some(Duration::from_secs(6)));
+        assert_eq!(front_wait(Some(now + FRONT_WAIT_MAX + Duration::from_secs(1)), now), None);
     }
 }
 
