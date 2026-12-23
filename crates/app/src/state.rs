@@ -1645,6 +1645,9 @@ pub struct State {
     pub list_typing: bool,
     /// Whether songs of the rows in sight were last wanted ready ahead of a tap.
     ahead_wanted: bool,
+    /// The player's song playing on unbroken since when, by deck and load, and the load whose next song was got.
+    steady: Option<(usize, u64, std::time::Instant)>,
+    next_got: Option<(usize, u64)>,
     /// The slot whose parameters are open, and where they stand.
     pub fx_edit: Option<(usize, usize)>,
     pub fx_params: FxParams,
@@ -2095,6 +2098,8 @@ impl State {
             filter_bar: false,
             list_typing: false,
             ahead_wanted: false,
+            steady: None,
+            next_got: None,
             fx_edit: None,
             fx_params: [0.5; djsugar_engine::MAX_PARAMETERS],
             hidden_cols: 0,
@@ -2412,6 +2417,7 @@ impl State {
         self.follow_mixes();
         laps.lap("the floating player");
         self.look_ahead(std::time::Instant::now());
+        self.next_whole(std::time::Instant::now());
         laps.lap("rows got ready ahead");
         if self.view != self.view_kept {
             self.view_kept = self.view;
@@ -8473,6 +8479,8 @@ impl State {
 /// Seconds of a song still coming that are decoded before its deck is handed it: a second, as the rest comes far
 /// faster than it plays.
 const COMING_FIRST: f64 = 1.0;
+/// How long the player's song plays on unbroken before the next of its line is got whole.
+const STEADY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Puts a song still downloading on deck `d` (its load number `n`) once its first seconds decode, then analyses it
 /// once all of it is in. The time to sound is told in its parts: the download's answer, the first bytes, the decoder
@@ -9975,6 +9983,40 @@ impl State {
         self.ahead_wanted = !due.is_empty();
         let wanted = due.into_iter().map(|i| (rows[i].1.clone(), rows[i].2)).collect();
         self.hub.ready_ahead(wanted);
+    }
+
+    /// Gets the whole of the next song of the player's line into the cache once the one playing has played on
+    /// unbroken a few seconds: the song asked for next, else the opened list's next, else the radio's.
+    fn next_whole(&mut self, now: std::time::Instant) {
+        let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else {
+            self.steady = None;
+            return;
+        };
+        let n = self.decks[d].load_number;
+        let since = match self.steady {
+            Some((sd, sn, t)) if sd == d && sn == n => t,
+            _ => {
+                self.steady = Some((d, n, now));
+                return;
+            }
+        };
+        if cfg!(test) || now.duration_since(since) < STEADY || self.next_got == Some((d, n)) {
+            return;
+        }
+        self.next_got = Some((d, n));
+        let asked = self.listen.up_next.iter().find_map(|u| match u {
+            crate::listen::Up::Hit(h, sv) => Some((h.clone(), *sv)),
+            crate::listen::Up::Track(_) => None,
+        });
+        let lined = || {
+            let sv = self.listen.online.line.as_ref()?.service;
+            Some((self.listen_lined(0)?.clone(), sv))
+        };
+        let next = asked.or_else(lined).or_else(|| Some((self.listen.station.first()?.clone(), crate::hub::SUGGESTER)));
+        if let Some((h, sv)) = next {
+            crate::log::note(&format!("\"{}\" is got whole while the song before it plays", h.title));
+            self.hub.prepare(std::slice::from_ref(&h), sv);
+        }
     }
 
     fn listen_ready_next(&mut self) {
