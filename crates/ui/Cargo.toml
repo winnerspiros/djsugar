@@ -14,7 +14,7 @@ blade = ["dep:blade-graphics", "dep:raw-window-handle"]
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
-blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "4c2834e767672840b63e62a54a8bc9fb73f6da56", default-features = false, optional = true }
+blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "50ce594e6fb850a7fbba9f9508fc498c2f2b77e7", default-features = false, optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

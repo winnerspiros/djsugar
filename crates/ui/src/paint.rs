@@ -444,7 +444,6 @@ impl Painter {
     }
 
     /// Whether any glass this frame is clear.
-    #[cfg(not(feature = "blade"))]
     pub(crate) fn any_clear(&self) -> bool {
         self.sheets.iter().any(|s| s.2)
     }
@@ -456,7 +455,6 @@ impl Painter {
     }
 
     /// The panes to draw before the span that follows `layers` layers.
-    #[cfg(any(test, not(feature = "blade")))]
     pub(crate) fn sheet(&self, layers: usize) -> Option<(std::ops::Range<u32>, bool)> {
         self.sheets.iter().find(|s| s.0 == layers).map(|s| (s.1.clone(), s.2))
     }

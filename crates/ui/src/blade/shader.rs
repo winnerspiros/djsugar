@@ -55,6 +55,7 @@ mod tests {
             (include_str!("../quad.wgsl"), "Quad"),
             (include_str!("../glyph.wgsl"), "Glyph"),
             (include_str!("../pic.wgsl"), "Pic"),
+            (include_str!("../glass.wgsl"), "Pane"),
         ] {
             let out = by_name(source, input);
             assert!(!out.contains("@group") && !out.contains("@binding"));

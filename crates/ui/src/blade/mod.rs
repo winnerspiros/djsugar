@@ -1,6 +1,8 @@
 //! The renderer on Blade: the same frames as the wgpu one, from the same shaders and painted shapes, with one
 //! command encoder a frame and the GPU's resources bound by name.
 
+mod film;
+mod glass;
 mod shader;
 
 use std::fmt;
@@ -10,7 +12,7 @@ use std::sync::Arc;
 use blade_graphics as gpu;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::frame::{GpuWork, Pixels, Spent, Work, changed, srgb_to_linear, why_drawn};
+use crate::frame::{GpuWork, Pixels, Spent, Work, changed, scenes_together, small_rect, srgb_to_linear, why_drawn};
 use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
 use crate::scenes::{Make, Scenes};
@@ -190,6 +192,31 @@ fn pipeline(
     })
 }
 
+/// A pass that draws onto `view`, begun with `init`.
+fn open<'e>(
+    encoder: &'e mut gpu::CommandEncoder,
+    name: &str,
+    view: gpu::TextureView,
+    init: gpu::InitOp,
+) -> gpu::RenderCommandEncoder<'e> {
+    let colors = [gpu::RenderTarget { view, init_op: init, finish_op: gpu::FinishOp::Store }];
+    encoder.render(name, gpu::RenderTargetSet { colors: &colors, depth_stencil: None })
+}
+
+/// Draws `run` of the instances in `buffer` with `pipeline`.
+fn instanced(
+    pass: &mut gpu::RenderCommandEncoder<'_>,
+    pipeline: &gpu::RenderPipeline,
+    globals: &Globals,
+    buffer: gpu::Buffer,
+    run: std::ops::Range<u32>,
+) {
+    let mut pc = pass.with(pipeline);
+    pc.bind(0, globals);
+    pc.bind_vertex(0, buffer.into());
+    pc.draw(0, 4, run.start, run.end - run.start);
+}
+
 fn shader(context: &gpu::Context, source: &str, input: &str) -> gpu::Shader {
     context.create_shader(gpu::ShaderDesc { source: &shader::by_name(source, input), naga_module: None })
 }
@@ -332,6 +359,7 @@ impl Image {
         format: gpu::TextureFormat,
         (width, height, layers): (u32, u32, u32),
         dimension: gpu::ViewDimension,
+        usage: gpu::TextureUsage,
     ) -> Self {
         let texture = context.create_texture(gpu::TextureDesc {
             name: "image",
@@ -341,14 +369,18 @@ impl Image {
             mip_level_count: 1,
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
-            usage: gpu::TextureUsage::RESOURCE | gpu::TextureUsage::COPY,
+            usage,
             external: None,
         });
         let view = context.create_texture_view(
             texture,
             gpu::TextureViewDesc { name: "image", format, dimension, subresources: &Default::default() },
         );
-        let texel = if format == gpu::TextureFormat::R8Unorm { 1 } else { 4 };
+        let texel = match format {
+            gpu::TextureFormat::R8Unorm => 1,
+            gpu::TextureFormat::Rg8Unorm => 2,
+            _ => 4,
+        };
         Self { texture, view, height, bytes: u64::from(width * height * layers * texel) }
     }
 
@@ -357,6 +389,25 @@ impl Image {
         context.destroy_texture(self.texture);
     }
 }
+
+/// Textures let go of while a frame that may read them is still drawn: destroyed once it is.
+#[derive(Debug, Default)]
+struct Gone(Vec<Image>);
+
+impl Gone {
+    fn extend(&mut self, images: impl IntoIterator<Item = Image>) {
+        self.0.extend(images);
+    }
+
+    fn destroy(&mut self, context: &gpu::Context) {
+        for i in self.0.drain(..) {
+            i.destroy(context);
+        }
+    }
+}
+
+/// What a texture is made for unless told otherwise: read by the shaders, copied into.
+const READ: gpu::TextureUsage = gpu::TextureUsage::RESOURCE.union(gpu::TextureUsage::COPY);
 
 /// The decks' waveforms on the GPU: a layer of entries per slot, and the slots' places, bound as they are.
 #[derive(Debug)]
@@ -385,12 +436,18 @@ pub struct Renderer<'w> {
     staging: [Staging; FRAMES],
     atlas: Image,
     pictures: Image,
-    /// What the videos' planes are bound as until the videos are drawn on Blade.
-    no_video: Image,
+    film: film::Film,
+    glass: glass::Glass,
+    /// Whether the screen's pictures can be copied from, so that glass takes only the part it looks at.
+    seen: bool,
+    /// How many times smaller each way the music's pictures are drawn before being stretched onto the page.
+    shrink: u32,
     sampler: gpu::Sampler,
     waves: Waves,
-    /// Textures made since the last frame, readied for use at its start.
+    /// Textures made since the last frame's commands, readied before this one's first pass.
     new: Vec<gpu::Texture>,
+    /// For each frame slot, the textures to destroy once its last frame is drawn.
+    gone: [Gone; FRAMES],
     fresh: bool,
     timed: bool,
     can_time: bool,
@@ -435,15 +492,17 @@ impl<'w> Renderer<'w> {
         let mobile = cfg!(any(target_os = "android", target_os = "ios"));
         let config = gpu::SurfaceConfig {
             size: gpu::Extent { width: width.max(1), height: height.max(1), depth: 1 },
-            usage: gpu::TextureUsage::TARGET,
+            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY,
             display_sync: if mobile { gpu::DisplaySync::Block } else { gpu::DisplaySync::Recent },
             color_space: gpu::ColorSpace::Linear,
             frame_count: if mobile { FRAMES as u32 } else { 0 },
             ..Default::default()
         };
         let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
-        let format = surface.info().format;
-        let mut r = Self::build(Arc::new(context), format, cache.or(early.cache), Target::Surface { surface, config });
+        let info = surface.info();
+        let target = Target::Surface { surface, config };
+        let mut r = Self::build(Arc::new(context), info.format, cache.or(early.cache), target);
+        r.seen = info.usage.contains(gpu::TextureUsage::COPY);
         r.window = Some(Box::new(window));
         r.paced_by_app = !mobile;
         Ok(r)
@@ -473,11 +532,11 @@ impl<'w> Renderer<'w> {
         });
         let side = (SIDE * CELL) as u32;
         let (d2, array) = (gpu::ViewDimension::D2, gpu::ViewDimension::D2Array);
-        let pictures = Image::new(&context, gpu::TextureFormat::Rgba8UnormSrgb, (side, side, 1), d2);
-        let atlas = Image::new(&context, gpu::TextureFormat::R8Unorm, (ATLAS as u32, ATLAS as u32, 1), d2);
-        let no_video = Image::new(&context, gpu::TextureFormat::Rgba8Unorm, (1, 1, 1), array);
-        let waves = Image::new(&context, gpu::TextureFormat::Rgba8Unorm, (ROW, 1, SLOTS as u32), array);
-        let mut new = vec![pictures.texture, atlas.texture, no_video.texture, waves.texture];
+        let pictures = Image::new(&context, gpu::TextureFormat::Rgba8UnormSrgb, (side, side, 1), d2, READ);
+        let atlas = Image::new(&context, gpu::TextureFormat::R8Unorm, (ATLAS as u32, ATLAS as u32, 1), d2, READ);
+        let waves = Image::new(&context, gpu::TextureFormat::Rgba8Unorm, (ROW, 1, SLOTS as u32), array, READ);
+        let mut new = vec![pictures.texture, atlas.texture, waves.texture];
+        let film = film::Film::new(&context, &mut new);
         if let Target::Offscreen { texture, .. } = &target {
             new.push(*texture);
         }
@@ -499,6 +558,7 @@ impl<'w> Renderer<'w> {
             format,
             cache,
         };
+        let glass = glass::Glass::new(&context, format, sampler);
         let pipeline = maker.make("fs_shapes", None);
         let plain_pipeline = maker.make("fs_plain", None);
         maker.keep();
@@ -527,10 +587,14 @@ impl<'w> Renderer<'w> {
             staging: Default::default(),
             atlas,
             pictures,
-            no_video,
+            film,
+            glass,
+            seen: false,
+            shrink: 1,
             sampler,
             waves: Waves { image: waves, places: [Place::default(); SLOTS], has: [None; SLOTS] },
             new,
+            gone: Default::default(),
             fresh: true,
             timed: false,
             can_time,
@@ -556,7 +620,8 @@ impl<'w> Renderer<'w> {
             Target::Offscreen { width, height, .. } => u64::from(width * height * 4),
         };
         let pictures = self.pictures.bytes + self.waves.image.bytes;
-        let [s, g, p, a, v] = [screen, 0, pictures, self.atlas.bytes, 0].map(|b| b >> 20);
+        let held = [screen, self.glass.bytes(), pictures, self.atlas.bytes, self.film.bytes()];
+        let [s, g, p, a, v] = held.map(|b| b >> 20);
         [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
 
@@ -661,6 +726,7 @@ impl<'w> Renderer<'w> {
         let began = std::time::Instant::now();
         self.slot = (self.slot + 1) % FRAMES;
         let drawn_before = self.syncs[self.slot].take().map(|sync| self.context.wait_for(&sync, !0));
+        self.gone[self.slot].destroy(&self.context);
         self.encoders[self.slot].start();
         let polled = std::time::Instant::now();
         // Blade waits for timestamps not yet written: only a frame seen drawn has any.
@@ -668,19 +734,17 @@ impl<'w> Renderer<'w> {
             self.read_timing();
         }
         spent.drawn[4] = polled.elapsed();
-        for t in self.new.drain(..) {
-            self.encoders[self.slot].init_texture(t);
-        }
-        let view = match (&frame, &self.target) {
+        let (view, screen) = match (&frame, &self.target) {
             (Some(f), _) => {
                 self.encoders[self.slot].init_texture(f.texture());
-                f.texture_view()
+                (f.texture_view(), Some(f.texture()))
             }
-            (None, Target::Offscreen { view, .. }) => *view,
+            (None, Target::Offscreen { view, .. }) => (*view, None),
             (None, Target::Surface { .. }) => return spent,
         };
-        let uploads = self.draw(view, painter, clear);
+        let [uploads, glass] = self.draw((view, screen), painter, clear);
         spent.drawn[1] = uploads;
+        spent.drawn[2] = glass;
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
             let extent = gpu::Extent { width: *width, height: *height, depth: 1 };
             self.encoders[self.slot].transfer("readback").copy_texture_to_buffer(
@@ -695,7 +759,7 @@ impl<'w> Renderer<'w> {
             self.shown = Some(print);
         }
         spent.drawn_up = compared + began.elapsed();
-        spent.drawn[3] = began.elapsed().saturating_sub(uploads + spent.drawn[4]);
+        spent.drawn[3] = began.elapsed().saturating_sub(uploads + glass + spent.drawn[4]);
         let began = std::time::Instant::now();
         self.syncs[self.slot] = Some(self.context.submit(&mut self.encoders[self.slot]));
         // Blade presents as part of the submission: the time it takes is counted as sent.
@@ -736,8 +800,11 @@ impl<'w> Renderer<'w> {
         }
     }
 
-    /// The music's pictures are drawn as they are on Blade until its glass draws them smaller.
-    pub fn shrink_pictures(&mut self, _times: u32) {}
+    /// Has the music's pictures drawn `times` smaller each way and stretched onto the page, 1 for as they are: they
+    /// are soft and glowing, and each of their pixels is a dear sum, so a hot phone draws a quarter or a ninth.
+    pub fn shrink_pictures(&mut self, times: u32) {
+        self.shrink = times.clamp(1, 4);
+    }
 
     /// What the log is to say of the pipelines made since last asked, and of frames that waited for one.
     pub fn notes(&mut self) -> Vec<String> {
@@ -782,19 +849,20 @@ impl<'w> Renderer<'w> {
     fn upload(&mut self, painter: &mut Painter, fresh: bool) {
         painter.fonts.most = MOST as usize;
         let grown = self.atlas.height as usize != painter.fonts.height;
+        let gone = &mut self.gone[(self.slot + 1) % FRAMES];
         if grown {
-            self.atlas.destroy(&self.context);
+            gone.extend([self.atlas]);
             let size = (ATLAS as u32, painter.fonts.height as u32, 1);
-            self.atlas = Image::new(&self.context, gpu::TextureFormat::R8Unorm, size, gpu::ViewDimension::D2);
-            self.encoders[self.slot].init_texture(self.atlas.texture);
+            self.atlas = Image::new(&self.context, gpu::TextureFormat::R8Unorm, size, gpu::ViewDimension::D2, READ);
+            self.new.push(self.atlas.texture);
         }
         let rows = painter.waves.rows(MOST);
         if rows > self.waves.image.height {
-            self.waves.image.destroy(&self.context);
+            gone.extend([self.waves.image]);
             let size = (ROW, rows, SLOTS as u32);
-            self.waves.image =
-                Image::new(&self.context, gpu::TextureFormat::Rgba8Unorm, size, gpu::ViewDimension::D2Array);
-            self.encoders[self.slot].init_texture(self.waves.image.texture);
+            let array = gpu::ViewDimension::D2Array;
+            self.waves.image = Image::new(&self.context, gpu::TextureFormat::Rgba8Unorm, size, array, READ);
+            self.new.push(self.waves.image.texture);
             self.waves.has = [None; SLOTS];
         }
         let mut parts: Vec<(Vec<u8>, u32, gpu::TexturePiece, gpu::Extent)> = Vec::new();
@@ -824,11 +892,15 @@ impl<'w> Renderer<'w> {
             self.work.bytes += size_of::<[Place; SLOTS]>() as u64;
         }
         let staging = &mut self.staging[self.slot];
-        let total = parts.iter().map(|p| p.0.len() as u64 + 16).sum();
+        let total = parts.iter().map(|p| p.0.len() as u64 + 16).sum::<u64>() + film::Film::waiting(&painter.videos);
         staging.reserve(&self.context, total);
         for (bytes, row, piece, extent) in &parts {
             staging.put(bytes, *row, *piece, *extent);
             self.work.bytes += bytes.len() as u64;
+        }
+        self.work.bytes += self.film.upload(staging, &mut painter.videos);
+        for t in self.new.drain(..) {
+            self.encoders[self.slot].init_texture(t);
         }
         if !staging.copies.is_empty() {
             let mut t = self.encoders[self.slot].transfer("uploads");
@@ -838,9 +910,65 @@ impl<'w> Renderer<'w> {
         }
     }
 
-    fn draw(&mut self, view: gpu::TextureView, painter: &mut Painter, clear: u32) -> std::time::Duration {
+    /// Makes room for the videos' pictures when they would not fit, and says so.
+    fn video_room(&mut self, painter: &mut Painter) {
+        let gone = &mut self.gone[(self.slot + 1) % FRAMES];
+        if !self.film.room((&*self.context, &mut self.new, gone), &mut painter.videos) {
+            return;
+        }
+        let (w, h) = self.film.size();
+        self.scenes.notes.push(if painter.videos.iter().all(Option::is_none) {
+            "the videos' pictures are let go, no video showing".to_owned()
+        } else {
+            format!(
+                "the videos' pictures are turned to colours once each at up to {w}x{h}, their blurred ground made at \
+                 {}x{}, not again for each frame of the screen",
+                w / 8,
+                h / 8
+            )
+        });
+    }
+
+    /// Readies the glass for this frame: the picture the frame is drawn into when the screen can't be looked at,
+    /// and the one the music's pictures go into when drawn smaller, with where they lie among the shapes.
+    #[allow(clippy::type_complexity)]
+    fn ready_glass(
+        &mut self,
+        painter: &Painter,
+    ) -> (Option<gpu::TextureView>, Option<(gpu::TextureView, std::ops::Range<u32>)>) {
+        let size = self.size();
+        let gone = &mut self.gone[(self.slot + 1) % FRAMES];
+        let hands = (&*self.context, &mut self.new, &mut *gone);
+        let scene = if painter.panes().is_empty() {
+            self.glass.rest(hands.2);
+            None
+        } else {
+            let panes = (painter.panes(), painter.any_clear());
+            self.glass.begin(hands, self.slot, size, panes, self.seen)
+        };
+        let quads = painter.quads();
+        let within = (self.shrink > 1).then(|| scenes_together(quads, painter.spans().map(|[q, ..]| q))).flatten();
+        let Some(within) = within else {
+            self.glass.unshrink(gone);
+            return (scene, None);
+        };
+        let small = (size.0.div_ceil(self.shrink), size.1.div_ceil(self.shrink));
+        let view = self.glass.small((&*self.context, &mut self.new, gone), small);
+        (scene, Some((view, within)))
+    }
+
+    fn draw(
+        &mut self,
+        (view, screen): (gpu::TextureView, Option<gpu::Texture>),
+        painter: &mut Painter,
+        clear: u32,
+    ) -> [std::time::Duration; 2] {
         let began = std::time::Instant::now();
         let fresh = std::mem::take(&mut self.fresh);
+        self.video_room(painter);
+        let readied = std::time::Instant::now();
+        let (scene, small) = self.ready_glass(painter);
+        let glass = readied.elapsed();
         self.upload(painter, fresh);
         let slot = self.slot;
         let (quads, glyphs) = (painter.quads(), painter.glyphs());
@@ -850,39 +978,62 @@ impl<'w> Renderer<'w> {
         self.work.frames += 1;
         self.work.bytes += q + g + p;
         let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0) as f32);
-        let uploaded = began.elapsed();
-        let (w, h) = self.size();
+        let uploaded = began.elapsed().saturating_sub(glass);
+        let size = self.size();
+        let [colours, hazes] = self.film.views();
         let globals = Globals {
-            viewport: [w as f32, h as f32],
+            viewport: [size.0 as f32, size.1 as f32],
             atlas: self.atlas.view,
             pictures: self.pictures.view,
-            colours: self.no_video.view,
-            hazes: self.no_video.view,
+            colours,
+            hazes,
             linear_sampler: self.sampler,
-            sizes: [[1.0; 4]; 4],
+            sizes: self.film.sizes,
             waves: self.waves.image.view,
             places: self.waves.places,
         };
-        let mut pass = self.encoders[self.slot].render(
-            "drawing",
-            gpu::RenderTargetSet {
-                colors: &[gpu::RenderTarget {
-                    view,
-                    init_op: gpu::InitOp::ClearColor([r, g, b, 1.0]),
-                    finish_op: gpu::FinishOp::Store,
-                }],
-                depth_stencil: None,
-            },
-        );
+        let encoder = &mut self.encoders[slot];
+        self.work.passes += self.film.develop(encoder, self.sampler);
+        if let Some((small, within)) = &small {
+            let clear = gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack);
+            let mut pass = open(encoder, "drawing", *small, clear);
+            self.work.passes += 1;
+            for (class, run) in runs(quads, within.clone()) {
+                let Class::Scene(look) = class else { continue };
+                let Some(pipeline) = self.scenes.get(look) else { continue };
+                instanced(&mut pass, pipeline, &globals, quad_buffer, run);
+                self.work.draws += 1;
+            }
+        }
+        let onto = scene.unwrap_or(view);
+        let mut pass = open(encoder, "drawing", onto, gpu::InitOp::ClearColor([r, g, b, 1.0]));
+        if scene.is_some() {
+            self.glass.fit_pass(&mut pass);
+        }
         self.work.passes += 1;
-        let mut draw = |pipeline: &gpu::RenderPipeline, buffer: gpu::Buffer, run: std::ops::Range<u32>| {
-            let mut pc = pass.with(pipeline);
-            pc.bind(0, &globals);
-            pc.bind_vertex(0, buffer.into());
-            pc.draw(0, 4, run.start, run.end - run.start);
-        };
-        for [q, p, g] in painter.spans() {
+        for (n, [q, p, g]) in painter.spans().enumerate() {
+            if let Some((panes, clear)) = painter.sheet(n) {
+                drop(pass);
+                let under = &painter.panes()[panes.start as usize..panes.end as usize];
+                self.glass.blur(encoder, under, clear, screen.filter(|_| self.seen));
+                pass = open(encoder, "drawing", onto, gpu::InitOp::Load);
+                self.glass.fit_pass(&mut pass);
+                self.work.passes += 1;
+                self.glass.draw(&mut pass, panes, clear, size);
+                self.work.draws += 1;
+            }
             for (class, run) in runs(quads, q) {
+                if let (Class::Scene(_), Some((_, within))) = (class, &small)
+                    && within.start <= run.start
+                    && run.end <= within.end
+                {
+                    if run.start == within.start {
+                        let rect = small_rect(&quads[within.start as usize..within.end as usize], size);
+                        self.glass.stretch(&mut pass, rect, size);
+                        self.work.draws += 1;
+                    }
+                    continue;
+                }
                 let pipeline = match class {
                     Class::Plain => &self.plain_pipeline,
                     Class::Shapes => &self.pipeline,
@@ -891,19 +1042,23 @@ impl<'w> Renderer<'w> {
                         None => continue,
                     },
                 };
-                draw(pipeline, quad_buffer, run);
+                instanced(&mut pass, pipeline, &globals, quad_buffer, run);
                 self.work.draws += 1;
             }
             if !p.is_empty() {
-                draw(&self.pic_pipeline, pic_buffer, p);
+                instanced(&mut pass, &self.pic_pipeline, &globals, pic_buffer, p);
                 self.work.draws += 1;
             }
             if !g.is_empty() {
-                draw(&self.glyph_pipeline, glyph_buffer, g);
+                instanced(&mut pass, &self.glyph_pipeline, &globals, glyph_buffer, g);
                 self.work.draws += 1;
             }
         }
-        uploaded
+        drop(pass);
+        if scene.is_some() {
+            self.glass.show(encoder, view);
+        }
+        [uploaded, glass]
     }
 }
 
@@ -923,9 +1078,14 @@ impl Drop for Renderer<'_> {
         for s in &mut self.staging {
             s.destroy(c);
         }
-        for i in [self.atlas, self.pictures, self.no_video, self.waves.image] {
+        for i in [self.atlas, self.pictures, self.waves.image] {
             i.destroy(c);
         }
+        for g in &mut self.gone {
+            g.destroy(c);
+        }
+        self.film.destroy(c);
+        self.glass.destroy(c);
         c.destroy_sampler(self.sampler);
         for e in &mut self.encoders {
             c.destroy_command_encoder(e);
