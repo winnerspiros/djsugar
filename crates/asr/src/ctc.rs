@@ -324,6 +324,8 @@ impl Aligner {
 /// 85.5M weights, 28 romanized letters): its files (`ctc.onnx` + `ctc.bin` for an NPU, `ctc.tflite` for LiteRT's GPU,
 /// `ctc.rten` for the CPU, `ctc.json` its letters), the 10 s it reads at once, its 20 ms frames, and windows 9 s apart.
 pub const NAME: &str = "ctc";
+/// DJ Sugar's own aligner retrained (v2): `ctc2.onnx` + `ctc2.bin`, the same window, frames and letters.
+pub const OWN: &str = "ctc2";
 pub const WINDOW: usize = 160_000;
 pub const STRIDE: usize = 320;
 /// Each window keeps its middle frames, 25 to 475 of 499: as well timed as 7 s apart, a fifth fewer windows a song.
@@ -371,13 +373,18 @@ impl Emitter for Part {
     }
 }
 
-/// The aligner from `dir`: its letters from `ctc.json` and its network on the first of `backends` that opens it
-/// and reads a window of silence into frames of as many classes (the backend kept is remembered in `dir`).
-pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>]) -> Result<Aligner, String> {
+/// The aligner from `dir`: its letters from `ctc.json` and its network `name` ([`NAME`] or [`OWN`]) on the first of
+/// `backends` that opens it and reads a window of silence into frames of as many classes (the backend kept is
+/// remembered in `dir`).
+pub fn load(
+    dir: &std::path::Path,
+    name: &str,
+    backends: &[Box<dyn djsugar_infer::Backend>],
+) -> Result<Aligner, String> {
     let vocab = std::fs::read(dir.join(format!("{NAME}.json"))).map_err(|e| format!("{NAME}.json: {e}"))?;
     let vocab = Vocab::from_json(&vocab)?;
     let classes = vocab.classes;
-    let spec = djsugar_infer::Spec { name: NAME.into(), inputs: vec![vec![1, WINDOW]] };
+    let spec = djsugar_infer::Spec { name: name.into(), inputs: vec![vec![1, WINDOW]] };
     let device = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let picks = djsugar_infer::Picks::new(dir.join("picks"), &device);
     let check = |s: &dyn djsugar_infer::Session| {

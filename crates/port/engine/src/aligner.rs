@@ -97,8 +97,23 @@ fn ctc_aligner() -> Result<std::sync::Arc<djsugar_asr::ctc::Aligner>, String> {
     }
     let dir = CTC.get().ok_or("no CTC parts")?;
     let began = std::time::Instant::now();
-    let al = std::sync::Arc::new(djsugar_asr::ctc::load(dir, &djsugar_infer::backends())?);
-    crate::note(&format!("aligner: the CTC model loaded as {al:?} in {} ms", began.elapsed().as_millis()));
+    // DJ Sugar's own aligner retrained (v2) first where it is taken, the published one where it does not load.
+    let own = crate::npu::own() && dir.join(format!("{}.onnx", djsugar_asr::ctc::OWN)).is_file();
+    let names =
+        if own { [djsugar_asr::ctc::OWN, djsugar_asr::ctc::NAME].as_slice() } else { &[djsugar_asr::ctc::NAME] };
+    let mut tried = Err(String::new());
+    for name in names {
+        tried = djsugar_asr::ctc::load(dir, name, &djsugar_infer::backends());
+        match &tried {
+            Ok(al) => {
+                let ms = began.elapsed().as_millis();
+                crate::note(&format!("aligner: the CTC model {name} loaded as {al:?} in {ms} ms"));
+                break;
+            }
+            Err(e) => crate::note(&format!("aligner: {name} did not load: {e}")),
+        }
+    }
+    let al = std::sync::Arc::new(tried?);
     // Its parts for every chip it might run on, as the one it took is not told apart here.
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
     *slot = Some((al.clone(), crate::held::Loaded::new("the CTC aligner", "its chip", crate::held::file_bytes(files))));

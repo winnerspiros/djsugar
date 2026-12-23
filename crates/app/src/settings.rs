@@ -62,6 +62,7 @@ pub enum Opt {
     VinylSwap,
     DeckEq,
     WaveLook,
+    OwnModels,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -563,6 +564,15 @@ pub const OPTIONS: [Spec; 56] = [
         kind: Kind::Menu(&WAVE_LOOKS),
         default: 0,
     },
+    Spec {
+        opt: Opt::OwnModels,
+        key: "own_models_v2",
+        title: "DJ Sugar's own models (preview)",
+        detail: "Stems, beats, lyric timing and Better sound by DJ Sugar's own models on Snapdragon NPUs, fetched once \
+                 (about 90 MB); the published ones where they do not load. Takes effect from the next start.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The large waveforms' looks, as `Opt::WaveLook` picks them.
@@ -736,6 +746,7 @@ pub fn page(
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),
             Row::Opt(Opt::Stems),
+            Row::Opt(Opt::OwnModels),
             Row::Heading("LAYOUT"),
             Row::Opt(Opt::FourDecks),
             Row::Heading("TEMPO AND KEY ON LOAD"),

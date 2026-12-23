@@ -14,6 +14,9 @@ use super::{Restorer, MODEL_RATE};
 
 /// The model's files in the models folder go by this name (`restorer.rten`, its chip parts beside it).
 pub const NAME: &str = "restorer";
+/// DJ Sugar's own restorer (v2, sbM2 band L) for the NPU, the same input and output: taken first where it is on
+/// hand; the CPU keeps [`NAME`]'s.
+pub const OWN: &str = "restorer2";
 pub const NET_FFT: usize = 1024;
 pub const NET_HOP: usize = 256;
 /// Frames of the transform in one piece, and bins kept of each (the top one is dropped).
@@ -149,6 +152,8 @@ const NPU_AGAIN: Duration = Duration::from_secs(30);
 pub struct Net {
     marker: String,
     dir: std::path::PathBuf,
+    /// The network on the NPU and GPU: [`NAME`] or [`OWN`].
+    name: &'static str,
     /// Held through each piece: a context in use is never let go.
     chip: Mutex<Chip>,
     /// Whether the chip's first piece came back as numbers (the CPU's always does).
@@ -172,6 +177,7 @@ impl Net {
             None => self.reopen(&mut chip)?,
         };
         chip.used = Instant::now();
+        let began = Instant::now();
         let out = run_on(session.as_ref(), spec, keep);
         chip.session = Some(session);
         let out = out?;
@@ -181,7 +187,8 @@ impl Net {
         }
         if out.iter().all(|v| v.is_finite()) {
             self.proven.store(true, Ordering::Relaxed);
-            crate::note(&format!("better sound: the restoring model's first piece on {kind} is right, it stays there"));
+            let (name, ms) = (self.name_on(kind), began.elapsed().as_millis());
+            crate::note(&format!("better sound: {name}'s first piece on {kind} is right ({ms} ms), it stays there"));
             return Ok(out);
         }
         give_up(&self.dir, kind, "numbers that are not numbers");
@@ -202,14 +209,14 @@ impl Net {
         backends.retain(|b| b.kind() == kind);
         let began = Instant::now();
         let opened = crate::npu::open("the restorer", || {
-            djsugar_infer::open(&spec_of(), &self.dir, &backends, None, &|_| Ok(()))
+            djsugar_infer::open(&spec_of(self.name_on(kind)), &self.dir, &backends, None, &|_| Ok(()))
         });
         crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
         match opened {
             Ok(opened) => {
                 let ms = began.elapsed().as_millis();
                 crate::note(&format!("better sound: the restoring model is back on {kind}, loaded in {ms} ms"));
-                chip.loaded = Some(loaded(&self.dir, kind));
+                chip.loaded = Some(loaded(&self.dir, self.name_on(kind), kind));
                 Ok(opened.session)
             }
             Err(e) => {
@@ -234,13 +241,13 @@ impl Net {
         let mut backends = djsugar_infer::backends();
         backends.retain(|b| b.kind() == Kind::Qnn);
         let opened = crate::npu::open("the restorer", || {
-            djsugar_infer::open(&spec_of(), &self.dir, &backends, None, &|_| Ok(()))
+            djsugar_infer::open(&spec_of(self.name), &self.dir, &backends, None, &|_| Ok(()))
         });
         crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
         if let Ok(opened) = opened {
             crate::note("better sound: the restoring model is back on the NPU");
             (chip.session, chip.kind, chip.npu_tried) = (Some(opened.session), Kind::Qnn, None);
-            chip.loaded = Some(loaded(&self.dir, Kind::Qnn));
+            chip.loaded = Some(loaded(&self.dir, self.name, Kind::Qnn));
             self.proven.store(false, Ordering::Relaxed);
         }
     }
@@ -248,16 +255,25 @@ impl Net {
     /// The session on the CPU, from here on.
     fn on_cpu(&self, chip: &mut Chip) -> Result<Box<dyn Session>, String> {
         let session =
-            djsugar_infer::open(&spec_of(), &self.dir, &[Box::new(djsugar_infer::rten::Rten)], None, &|_| Ok(()))?
+            djsugar_infer::open(&spec_of(NAME), &self.dir, &[Box::new(djsugar_infer::rten::Rten)], None, &|_| Ok(()))?
                 .session;
-        (chip.kind, chip.loaded) = (Kind::Rten, Some(loaded(&self.dir, Kind::Rten)));
+        (chip.kind, chip.loaded) = (Kind::Rten, Some(loaded(&self.dir, NAME, Kind::Rten)));
         Ok(session)
+    }
+
+    /// The network `kind` runs: the CPU has only [`NAME`].
+    fn name_on(&self, kind: Kind) -> &'static str {
+        if kind == Kind::Rten {
+            NAME
+        } else {
+            self.name
+        }
     }
 }
 
-/// The restorer as listed among the loaded models, on `kind`.
-fn loaded(dir: &Path, kind: Kind) -> crate::held::Loaded {
-    let file = dir.join(kind.file(NAME));
+/// The restorer `name` as listed among the loaded models, on `kind`.
+fn loaded(dir: &Path, name: &str, kind: Kind) -> crate::held::Loaded {
+    let file = dir.join(kind.file(name));
     crate::held::Loaded::new("the restorer", kind, crate::held::file_bytes([file.with_extension("bin"), file]))
 }
 
@@ -271,8 +287,8 @@ fn run_on(session: &dyn Session, spec: &[f32], keep: &[f32]) -> Result<Vec<f32>,
     out.filter(|o| o.len() == spec.len()).ok_or_else(|| "its output is not the shape of its input".into())
 }
 
-fn spec_of() -> Spec {
-    Spec { name: NAME.into(), inputs: vec![SPEC_SHAPE.to_vec(), KEEP_SHAPE.to_vec()] }
+fn spec_of(name: &str) -> Spec {
+    Spec { name: name.into(), inputs: vec![SPEC_SHAPE.to_vec(), KEEP_SHAPE.to_vec()] }
 }
 
 /// Remembers on this phone that `kind` gave wrong answers for the model, so it is not tried again.
@@ -301,7 +317,8 @@ fn held(dir: &Path, kind: Kind) -> Option<String> {
     None
 }
 
-/// Opens the model in `dir` on the first chip that opens it, held chips left out with a line saying why.
+/// Opens the model in `dir` on the first chip that opens it, held chips left out with a line saying why; DJ
+/// Sugar's own on the NPU first where it is taken ([`crate::npu::own`]), the published one where it does not open.
 pub fn open(dir: &Path) -> Result<Net, String> {
     let size = std::fs::metadata(dir.join(Kind::Rten.file(NAME))).map_err(|e| format!("no {NAME}.rten: {e}"))?.len();
     let mut backends = djsugar_infer::backends();
@@ -312,22 +329,39 @@ pub fn open(dir: &Path) -> Result<Net, String> {
         }
         None => true,
     });
-    let opened =
-        crate::npu::open("the restorer", || djsugar_infer::open(&spec_of(), dir, &backends, None, &|_| Ok(())))?;
+    let own = crate::npu::own() && dir.join(Kind::Qnn.file(OWN)).is_file();
+    let began = Instant::now();
+    let mut name = if own { OWN } else { NAME };
+    let mut opened = Err(String::new());
+    if own {
+        let npu: Vec<_> = djsugar_infer::backends().into_iter().filter(|b| b.kind() == Kind::Qnn).collect();
+        opened = crate::npu::open("the restorer", || djsugar_infer::open(&spec_of(OWN), dir, &npu, None, &|_| Ok(())));
+        if let Err(why) = &opened {
+            crate::note(&format!("better sound: {OWN} did not open on the NPU: {why}"));
+            name = NAME;
+        }
+    }
+    if opened.is_err() {
+        opened =
+            crate::npu::open("the restorer", || djsugar_infer::open(&spec_of(NAME), dir, &backends, None, &|_| Ok(())));
+    }
+    let opened = opened?;
     crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
     for (kind, why) in &opened.refused {
         crate::note(&format!("better sound: the restoring model did not open on {kind}: {why}"));
     }
     let kind = opened.session.kind();
+    crate::note(&format!("better sound: {name} opened on {kind} in {} ms", began.elapsed().as_millis()));
     let npu_refused = kind != Kind::Qnn && opened.refused.iter().any(|(k, _)| *k == Kind::Qnn);
     Ok(Net {
-        marker: format!("{NAME} {size}"),
+        marker: format!("{name} {size}"),
         dir: dir.to_owned(),
+        name,
         chip: Mutex::new(Chip {
             session: Some(opened.session),
             kind,
             used: Instant::now(),
-            loaded: Some(loaded(dir, kind)),
+            loaded: Some(loaded(dir, name, kind)),
             npu_tried: npu_refused.then(Instant::now),
         }),
         proven: AtomicBool::new(false),

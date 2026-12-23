@@ -2,6 +2,7 @@
 //! failed to load (QNN 1002, then 1011) beside the restorer too. So models on it let go of their context once idle
 //! for [`GRACE`], and idle ones are let go before a big one loads; each opens again from its cached context in <1 s.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -18,6 +19,25 @@ const HOLDERS: [(&str, LetGo, bool); 3] = [
     ("Beat This!", crate::beatthis::let_go_npu, true),
     ("HTDemucs", crate::separation::let_go_npu, false),
 ];
+
+/// Whether DJ Sugar's own models (v2) are taken before the published ones where their parts are on hand.
+static OWN: AtomicBool = AtomicBool::new(false);
+
+/// Takes DJ Sugar's own models (v2) first from the next load on, or not.
+pub fn set_own(on: bool) {
+    OWN.store(on, Relaxed);
+}
+
+/// Whether DJ Sugar's own models are taken first.
+pub fn own() -> bool {
+    OWN.load(Relaxed)
+}
+
+/// The NPU parts in `dir` a model tries in turn: its own model's (`v2`) while [`own`] and on hand, then `v1`'s.
+pub(crate) fn parts(dir: &std::path::Path, v1: &'static str, v2: &'static str) -> Vec<&'static str> {
+    let on_hand = |f: &str| dir.join(f).is_file();
+    [v2, v1].into_iter().filter(|f| on_hand(f) && (*f == v1 || own())).collect()
+}
 
 /// Lets go of the contexts no job uses now, but `who`'s own, with a line naming them; their names.
 pub(crate) fn make_room(who: &str) -> Vec<&'static str> {

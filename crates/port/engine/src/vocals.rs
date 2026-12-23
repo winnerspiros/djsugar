@@ -1,20 +1,18 @@
-//! Where a track has vocals: a level along the track, from HTDemucs's vocal stem's share of the stems, worked out
+//! Where a track has vocals: a level along the track, from the stem model's vocal stem's share of the stems, worked out
 //! once and kept in the cache beside the analysis.
 //! The deck waveforms tint the sung parts with it (Settings › Appearance › Show vocals).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use djsugar_separation::htdemucs;
-
 use crate::decode::decode;
 use crate::separation::AtModel;
 use crate::track::Audio;
 
-/// Frames of the model's rate each level is had over.
+/// Frames of 44.1 kHz each level is had over.
 const HOP: usize = 1024;
 
-/// Levels per second.
+/// Levels per second, whatever rate the stem model runs at.
 pub const RATE: f64 = djsugar_separation::SAMPLE_RATE as f64 / HOP as f64;
 
 /// Kept files hold each step's vocal share (0 to 255), not the levels
@@ -34,23 +32,29 @@ pub type Levels = Vec<u8>;
 /// The vocal shares of decoded `audio` (0 to 255, see [`to_levels`]). Stops early, with an error, when
 /// `keep_going` turns false.
 fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>, String> {
-    let net = crate::separation::demucs().ok_or("HTDemucs is not on hand yet")?;
+    let net = crate::separation::demucs().ok_or("the stem model is not on hand yet")?;
     // Read a stretch at a time from the song's chunks, at the model's rate, rather than copied whole.
     let read = |s: usize, e: usize| audio.channels(s, e - s);
-    let at = AtModel::new(&read, audio.decoded(), audio.sample_rate);
+    let at = AtModel::new(&read, audio.decoded(), audio.sample_rate, net.rate());
     let len = at.len();
-    let mut shares = vec![0u8; len.div_ceil(HOP)];
+    // Level `i` is had over the model's frames from `edge(i)` to `edge(i + 1)`.
+    let per = f64::from(net.rate()) / RATE;
+    let edge = |i: usize| ((i as f64 * per).round() as usize).min(len);
+    let mut shares = vec![0u8; (len as f64 / per).ceil() as usize];
     let chunk = 256 * HOP;
-    let complete = htdemucs::separate_in_chunks(
-        &*net,
+    let complete = net.separate(
         len,
         |s, e| at.read(s, e),
         0,
         chunk,
         0,
         |k, parts| {
-            for (i, share) in shares[k * chunk / HOP..].iter_mut().take(parts[0][0].len().div_ceil(HOP)).enumerate() {
-                *share = vocal_share(&parts, i * HOP..((i + 1) * HOP).min(parts[0][0].len()));
+            let (a, b) = (k * chunk, k * chunk + parts[0][0].len());
+            for (i, share) in shares.iter_mut().enumerate().skip((a as f64 / per).ceil() as usize) {
+                if edge(i) >= b {
+                    break;
+                }
+                *share = vocal_share(&parts, edge(i) - a..edge(i + 1).clamp(edge(i) + 1, b) - a);
             }
             keep_going()
         },

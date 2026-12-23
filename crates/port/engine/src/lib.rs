@@ -55,7 +55,7 @@ pub mod loudness;
 pub mod lyrics;
 pub mod meter;
 pub mod midi_clock;
-mod npu;
+pub mod npu;
 mod output;
 #[cfg(unix)]
 pub use output::monotonic_ns;

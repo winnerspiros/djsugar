@@ -21,6 +21,8 @@ pub const MEL: &str = "beat-this-mel.onnx";
 pub const SMALL: &str = "beat-this-small.onnx";
 /// The small beat model compiled for one chunk on this phone's NPU (`scripts/npu/beat_hub.py`).
 pub const PART: &str = "beatthis.onnx";
+/// DJ Sugar's own beat model (v2) for the NPU, Beat This!'s input and outputs: taken first where it is on hand.
+pub const OWN_PART: &str = "beats2.onnx";
 /// The small beat model for one chunk on LiteRT's GPU delegate, cut so no tensor is wider than an Adreno texture.
 pub const GPU_PART: &str = "beatthis.tflite";
 
@@ -377,12 +379,15 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     }
     let dir = NPU.get()?.clone();
     let (mut state, mut ready) = (State::Refused, None);
-    for route in routes(dir.join(GPU_PART).is_file(), dir.join(PART).is_file()) {
+    // Each route's parts in turn: on the NPU, DJ Sugar's own model first where it is taken ([`crate::npu::parts`]).
+    let files = |route| match route {
+        Route::Gpu => vec![GPU_PART],
+        Route::Npu => crate::npu::parts(&dir, PART, OWN_PART),
+    };
+    let tried = routes(dir.join(GPU_PART).is_file(), dir.join(PART).is_file());
+    for (route, file) in tried.into_iter().flat_map(|r| files(r).into_iter().map(move |f| (r, f))) {
         let chip = route.name();
-        let file = match route {
-            Route::Gpu => GPU_PART,
-            Route::Npu => PART,
-        };
+        let name = if file == OWN_PART { "DJ Sugar's beats (v2)" } else { "Beat This!" };
         if let Some(why) = djsugar_infer::litert::given_up(&dir, file) {
             crate::note(&format!(
                 "beats: {chip} is passed over for Beat This!: {why} (remembered from an earlier start)"
@@ -406,31 +411,41 @@ fn npu() -> Option<Arc<dyn Chunks>> {
                 );
             }
         }
-        crate::note(&format!("beats: loading Beat This! onto {chip}, the CPU finds the beats meanwhile"));
+        crate::note(&format!("beats: loading {name} onto {chip}, the CPU finds the beats meanwhile"));
         let began = Instant::now();
         let opened = match route {
             Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
             Route::Npu => {
                 djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
-                let opened = crate::npu::open("Beat This!", || djsugar_asr::npu::Part::open(&dir, PART)).map(Core::Npu);
+                let opened = crate::npu::open("Beat This!", || djsugar_asr::npu::Part::open(&dir, file)).map(Core::Npu);
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("beats: {l}")));
                 opened
             }
         };
         match opened {
             Ok(core) => {
-                crate::note(&format!("beats: Beat This! on {chip}, loaded in {} ms", began.elapsed().as_millis()));
+                crate::note(&format!("beats: {name} on {chip}, loaded in {} ms", began.elapsed().as_millis()));
                 // Checked on an earlier track with this app and system, its first chunk need not run on the CPU too.
                 let proven = AtomicBool::new(djsugar_infer::litert::proven(&dir, file));
                 let (core, failed) = (Mutex::new(Some(core)), AtomicBool::new(false));
                 let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
-                let _loaded = crate::held::Loaded::new("Beat This!", chip, crate::held::file_bytes(&on_disk));
+                let _loaded = crate::held::Loaded::new(name, chip, crate::held::file_bytes(&on_disk));
                 let used = Mutex::new(Instant::now());
-                let part = Arc::new(Part { core, route, dir: dir.clone(), failed, proven, used, _loaded });
+                let part = Arc::new(Part {
+                    core,
+                    route,
+                    file,
+                    dir: dir.clone(),
+                    ran: AtomicBool::new(false),
+                    failed,
+                    proven,
+                    used,
+                    _loaded,
+                });
                 (state, ready) = (State::Ready(part.clone()), Some(part as Arc<dyn Chunks>));
                 break;
             }
-            Err(e) => crate::note(&format!("beats: {chip} would not take Beat This!: {e}")),
+            Err(e) => crate::note(&format!("beats: {chip} would not take {name}: {e}")),
         }
     }
     if ready.is_none() {
@@ -477,7 +492,11 @@ struct Part {
     /// None once given up: its memory (1.4 GB held on the GPU) goes then, not when the last track ends.
     core: Mutex<Option<Core>>,
     route: crate::separation::Route,
+    /// The model's file on its chip.
+    file: &'static str,
     dir: std::path::PathBuf,
+    /// Set once a chunk ran: its time is logged for the first.
+    ran: AtomicBool,
     /// Set once a chunk failed: later tracks go to the CPU.
     failed: AtomicBool,
     proven: AtomicBool,
@@ -506,18 +525,6 @@ pub(crate) fn let_go_npu(_idle: std::time::Duration) -> bool {
 }
 
 #[cfg(target_os = "android")]
-impl Part {
-    /// The model's file on its chip.
-    fn file(&self) -> &'static str {
-        if self.route == crate::separation::Route::Gpu {
-            GPU_PART
-        } else {
-            PART
-        }
-    }
-}
-
-#[cfg(target_os = "android")]
 impl Chunks for Part {
     fn run(&self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
         // The NPU refuses work behind other apps: wait for the screen rather than lose it to the CPU for good.
@@ -526,6 +533,7 @@ impl Chunks for Part {
         // renamed output_<k>, k in the source's order, but the part lists them in another order.
         let core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
         *self.used.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        let began = Instant::now();
         let (got, order) = match &*core {
             Some(Core::Gpu(g)) => (g.run_all(&[(&[1, CHUNK, MELS], mel)]), Ok(Some([0, 1]))),
             Some(Core::Npu(p)) => (p.run_all(&[(&[1, CHUNK, MELS], mel)]), p.output_names().map(|n| source_order(&n))),
@@ -533,6 +541,10 @@ impl Chunks for Part {
         };
         match (got, order) {
             (Ok(mut outs), Ok(Some([b, d]))) if outs.len() == 2 && b < 2 && d < 2 => {
+                if !self.ran.swap(true, Ordering::Relaxed) {
+                    let ms = began.elapsed().as_millis();
+                    crate::note(&format!("beats: {} ran its first chunk on {} in {ms} ms", self.file, self.chip()));
+                }
                 Ok((std::mem::take(&mut outs[b]), std::mem::take(&mut outs[d])))
             }
             (got, order) => {
@@ -552,12 +564,12 @@ impl Chunks for Part {
 
     fn prove(&self) {
         self.proven.store(true, Ordering::Relaxed);
-        djsugar_infer::litert::prove(&self.dir, self.file());
+        djsugar_infer::litert::prove(&self.dir, self.file);
     }
 
     fn give_up(&self, why: &str) {
         self.failed.store(true, Ordering::Relaxed);
-        djsugar_infer::litert::give_up(&self.dir, self.file(), &format!("it gave {why}"));
+        djsugar_infer::litert::give_up(&self.dir, self.file, &format!("it gave {why}"));
         if self.core.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
             crate::note(&format!("beats: Beat This! let go of {}, and the memory it held there", self.chip()));
         }

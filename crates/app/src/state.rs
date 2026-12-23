@@ -2164,6 +2164,7 @@ impl State {
         }
         s.send_phones();
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
+        djsugar_engine::npu::set_own(s.settings.on(crate::settings::Opt::OwnModels));
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
     }
@@ -5635,6 +5636,7 @@ impl State {
                 self.send_phones();
             }
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
+            Opt::OwnModels => djsugar_engine::npu::set_own(v != 0),
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {

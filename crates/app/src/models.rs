@@ -226,32 +226,14 @@ pub fn npu() {
                     let _ = std::fs::remove_file(dir.join(name));
                     continue;
                 }
-                let to = dir.join(name);
-                let have = |n: &str| std::fs::metadata(dir.join(n)).ok().map(|m| m.len());
-                let had = |n: &str| std::fs::read_to_string(stamp(&dir, n)).ok();
-                if current(line, have, had) {
-                    continue;
-                }
-                let part = to.with_extension("part");
-                set_getting(Some(("the NPU", 0, 0)));
-                let began = std::time::Instant::now();
-                let got = sugar_net::http::download(&format!("{NPU}/npu-{v}-{name}"), &[], &part, None, 4, &|d, a| {
-                    set_getting(Some(("the NPU", d, a)));
-                    true
-                });
-                set_getting(None);
-                got.map_err(|e| e.to_string())?;
-                if sugar_net::http::sha256(&part).map_err(|e| e.to_string())? != hash {
-                    let _ = std::fs::remove_file(&part);
-                    return Err(format!("{name} came damaged"));
-                }
-                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
-                std::fs::write(stamp(&dir, name), hash).map_err(|e| e.to_string())?;
-                crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
+                fetch_part(&format!("{NPU}/npu-{v}"), &dir, line, name, hash)?;
             }
             djsugar_engine::beatthis::set_npu(dir.clone());
             if own {
                 djsugar_engine::aligner::set_ctc(dir.clone());
+            }
+            if djsugar_engine::npu::own() {
+                fetch_own(v, &dir)?;
             }
             if restorer_listed(&listed) {
                 set_restorer(&dir);
@@ -263,6 +245,55 @@ pub fn npu() {
             Err(why) => crate::log::note(&format!("the NPU: {why}")),
         }
     });
+}
+
+/// The part `line` names (`name size sha256`) into `dir` from `<from>-<name>`, unless it is there and current.
+#[cfg(target_os = "android")]
+fn fetch_part(from: &str, dir: &std::path::Path, line: &str, name: &str, hash: &str) -> Result<(), String> {
+    let have = |n: &str| std::fs::metadata(dir.join(n)).ok().map(|m| m.len());
+    let had = |n: &str| std::fs::read_to_string(stamp(dir, n)).ok();
+    if current(line, have, had) {
+        return Ok(());
+    }
+    let to = dir.join(name);
+    let part = to.with_extension("part");
+    set_getting(Some(("the NPU", 0, 0)));
+    let began = std::time::Instant::now();
+    let got = sugar_net::http::download(&format!("{from}-{name}"), &[], &part, None, 4, &|d, a| {
+        set_getting(Some(("the NPU", d, a)));
+        true
+    });
+    set_getting(None);
+    got.map_err(|e| e.to_string())?;
+    if sugar_net::http::sha256(&part).map_err(|e| e.to_string())? != hash {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{name} came damaged"));
+    }
+    std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+    std::fs::write(stamp(dir, name), hash).map_err(|e| e.to_string())?;
+    crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
+    Ok(())
+}
+
+/// DJ Sugar's own models' NPU parts (v2: `stems2`, `beats2`, `ctc2`, `restorer2`) beside the published ones, from
+/// their own release so the published list is untouched; the chips without them keep the published models.
+#[cfg(target_os = "android")]
+fn fetch_own(v: &str, dir: &std::path::Path) -> Result<(), String> {
+    const OWN: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu-v2";
+    let list = dir.join("own.txt");
+    let fresh = list.with_extension("part");
+    if let Err(e) = sugar_net::http::download(&format!("{OWN}/npu-{v}.txt"), &[], &fresh, None, 1, &|_, _| true) {
+        let _ = std::fs::remove_file(&fresh);
+        return Err(format!("no own models for {v}: {e}"));
+    }
+    std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
+    let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
+    for line in listed.lines() {
+        let [name, _, hash] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
+        fetch_part(&format!("{OWN}/npu-{v}"), dir, line, name, hash)?;
+    }
+    crate::log::note("the NPU: DJ Sugar's own models are on hand");
+    Ok(())
 }
 
 /// A test loop's parts put on the phone beforehand, in `npu-<v>` beside the log (the network on a test phone is too
@@ -288,6 +319,11 @@ fn take_pushed(v: &str, to: &std::path::Path) {
         }
     }
     crate::log::note(&format!("the NPU: {n} pushed parts copied in {} ms", began.elapsed().as_millis()));
+    // A test loop given DJ Sugar's own models' parts runs them.
+    if from.join(djsugar_engine::separation::OWN_PART).is_file() {
+        djsugar_engine::npu::set_own(true);
+        crate::log::note("the NPU: DJ Sugar's own models were pushed, they are taken first");
+    }
 }
 
 /// The release a desktop's parts come from: `xplat.txt` lists `name size sha256`, each file `xplat-<name>`.
