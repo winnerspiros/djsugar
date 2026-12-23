@@ -1018,8 +1018,84 @@ pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>>
     Some(Some(Turn(true, work)))
 }
 
+/// How long the heat must stay at 1 or below before work paused for it goes on: a level flicking 2, 1, 2 kept
+/// the work starting and stopping.
+const COOL_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the work that can wait (songs got ahead, opus fetched again, song maps, words of songs not playing,
+/// related songs) stands still for the heat: from [`HOT`] on, until the heat has been 1 or less [`COOL_FOR`].
+#[derive(Debug, Default)]
+struct Governor {
+    paused: bool,
+    cool_since: Option<std::time::Instant>,
+}
+
+impl Governor {
+    /// Takes in `heat` at `now`; Some(paused) when that changed.
+    fn step(&mut self, heat: u8, now: std::time::Instant) -> Option<bool> {
+        if heat >= HOT {
+            self.cool_since = None;
+            return (!std::mem::replace(&mut self.paused, true)).then_some(true);
+        }
+        if !self.paused {
+            return None;
+        }
+        let since = *self.cool_since.get_or_insert(now);
+        if now.duration_since(since) >= COOL_FOR {
+            self.paused = false;
+            self.cool_since = None;
+            return Some(false);
+        }
+        None
+    }
+}
+
+static GOVERNOR: Mutex<Governor> = Mutex::new(Governor { paused: false, cool_since: None });
+
+/// Whether the work that can wait stands still for the heat now (see [`Governor`]). The log says once when it
+/// pauses and once when it goes on.
+pub fn held_for_heat() -> bool {
+    let heat = heat();
+    let mut g = GOVERNOR.lock().unwrap_or_else(PoisonError::into_inner);
+    match g.step(heat, std::time::Instant::now()) {
+        Some(true) => crate::note(&format!("background work paused: heat level {heat}")),
+        Some(false) => crate::note(&format!("background work goes on: heat {heat} for {} s", COOL_FOR.as_secs())),
+        None => {}
+    }
+    g.paused
+}
+
+/// Whether the phone is quiet enough for work nobody waits on: cool (heat 0), nothing held for heat, no mix.
+pub fn idle_and_cool() -> bool {
+    !held_for_heat() && heat() == 0 && !mix_under_way()
+}
+
+/// How long music has played without a stop; None while none plays.
+pub fn music_for() -> Option<std::time::Duration> {
+    let at = MUSIC_SINCE.load(Ordering::Relaxed);
+    (at != 0).then(|| since_base().saturating_sub(std::time::Duration::from_nanos(at)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_governor_pauses_when_hot_and_goes_on_only_once_cool_a_while() {
+        use super::{Governor, COOL_FOR};
+        let t0 = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        let mut g = Governor::default();
+        assert_eq!(g.step(1, t0), None, "warm but not hot: nothing paused");
+        assert_eq!(g.step(2, t0), Some(true), "hot: paused, said once");
+        assert_eq!(g.step(3, t0 + s(1)), None);
+        assert_eq!(g.step(1, t0 + s(2)), None, "just cooled: still paused");
+        assert_eq!(g.step(2, t0 + s(10)), None, "hot again: the cool time starts over");
+        assert_eq!(g.step(1, t0 + s(11)), None);
+        assert_eq!(g.step(0, t0 + s(11) + COOL_FOR - s(1)), None);
+        assert_eq!(g.step(1, t0 + s(11) + COOL_FOR), Some(false), "cool long enough: goes on");
+        assert!(!g.paused);
+        assert_eq!(g.step(0, t0 + s(100)), None);
+    }
+
     #[test]
     fn heavy_loads_wait_for_the_first_song_to_play_steadily() {
         use super::{steady_enough, FIRST_SETTLE};

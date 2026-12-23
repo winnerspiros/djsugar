@@ -9,8 +9,11 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use djsugar_engine::songmap::{self, SongMap};
 
 /// From this heat level up the pass waits: maps are for later, and at heat 2 during play they took a third to
-/// two thirds of a core on the owner's phone.
-const HOLD_HEAT: u8 = 2;
+/// two thirds of a core on the owner's phone; started at heat 1 they took it to 2 within a minute.
+const HOLD_HEAT: u8 = 1;
+/// How long the first song must play steadily before any map is made: at launch they took a third of the CPU
+/// while the first song loaded.
+const PLAYED_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What the phone is doing, as far as the pass's rule needs it.
 #[derive(Clone, Copy, Default)]
@@ -45,15 +48,26 @@ fn rule(n: Now) -> Rule {
         Rule::Stop("a deck is loading")
     } else if n.mix {
         Rule::Stop("a mix is under way")
+    } else if n.early {
+        Rule::Stop("the first song has not yet played 30 s steadily")
     } else if n.away && !n.charging {
         Rule::Stop("the app is off the screen and the phone is not charging")
     } else if n.playing {
         Rule::Small("music is playing")
-    } else if n.early {
-        Rule::Small("the first song has not yet played a few seconds steadily")
     } else {
         Rule::Free
     }
+}
+
+/// Whether the first song has played [`PLAYED_FIRST`] steadily; it stays so. Always so off a phone.
+fn played_first() -> bool {
+    static PLAYED: AtomicBool = AtomicBool::new(false);
+    if !cfg!(target_os = "android") || PLAYED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let played = djsugar_engine::background::music_for().is_some_and(|p| p >= PLAYED_FIRST);
+    PLAYED.store(played, Ordering::Relaxed);
+    played
 }
 
 fn rule_now() -> Rule {
@@ -61,11 +75,11 @@ fn rule_now() -> Rule {
     rule(Now {
         loading: crate::estimate::loading(),
         mix: bg::mix_under_way(),
-        heat: bg::heat(),
+        heat: if bg::held_for_heat() { bg::HOT } else { bg::heat() },
         playing: bg::playing(),
         away: bg::away(),
         charging: bg::charging(),
-        early: !bg::first_song_settled(),
+        early: !played_first(),
     })
 }
 
@@ -340,10 +354,11 @@ mod tests {
         let n = Now::default();
         assert_eq!(rule(n), Rule::Free, "cool, quiet and on the screen: full pace");
         assert_eq!(rule(Now { heat: 2, ..n }), Rule::Stop("the phone is warm"));
+        assert_eq!(rule(Now { heat: 1, ..n }), Rule::Stop("the phone is warm"), "maps wait from heat 1");
         assert_eq!(rule(Now { mix: true, ..n }), Rule::Stop("a mix is under way"));
         assert_eq!(rule(Now { loading: true, ..n }), Rule::Stop("a deck is loading"));
         assert_eq!(rule(Now { playing: true, ..n }), Rule::Small("music is playing"), "music: little cores");
-        assert!(matches!(rule(Now { early: true, ..n }), Rule::Small(_)), "before the first song settles: little");
+        assert!(matches!(rule(Now { early: true, ..n }), Rule::Stop(_)), "before the first song played 30 s: none");
         assert!(matches!(rule(Now { early: true, loading: true, ..n }), Rule::Stop(_)));
         assert!(matches!(rule(Now { away: true, ..n }), Rule::Stop(_)), "off the screen, not charging: stop");
         assert_eq!(rule(Now { away: true, charging: true, ..n }), Rule::Free, "off the screen on a charger: on");
