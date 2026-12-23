@@ -728,6 +728,9 @@ pub struct Hub {
     pub ask_net: bool,
     /// Tracks lined up whose sound was got ahead, by ID.
     prepared: std::collections::HashSet<String>,
+    /// The rows in sight, for which are due to be got ready before a tap, and the queue getting them.
+    sight: crate::ahead::Sight,
+    ahead: Arc<std::sync::Mutex<crate::ahead::Queue<(Hit, Service)>>>,
     /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
     bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
@@ -842,6 +845,8 @@ impl Hub {
             related_got: Vec::new(),
             ask_net: true,
             prepared: std::collections::HashSet::new(),
+            sight: crate::ahead::Sight::default(),
+            ahead: Arc::default(),
             bettered: std::collections::HashSet::new(),
             stops: Vec::new(),
             names: Vec::new(),
@@ -1986,6 +1991,43 @@ impl Hub {
         });
     }
 
+    /// Which of the rows in sight now are due to be got ready, by their places: those of a search once it has
+    /// settled, those of a list once they have stayed in sight a moment.
+    pub fn due(&mut self, rows: &[crate::ahead::Row], now: std::time::Instant) -> Vec<usize> {
+        self.sight.look(rows, now)
+    }
+
+    /// Gets the songs wanted ready, in order, each its match, link and front: two at once, within the session's
+    /// budget, asked behind any song a deck waits for. Those wanted before and no longer are let go unless
+    /// begun already.
+    pub fn ready_ahead(&self, rows: Vec<(Hit, Service)>) {
+        let tidal = self.clients.tidal.signed_in();
+        let worth = |(h, sv): &(Hit, Service)| readies(*sv, h, &self.cache, tidal);
+        let wanted = rows.into_iter().filter(worth).map(|r| (format!("{}:{}", r.1.name(), r.0.id), r)).collect();
+        let mut q = self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.want(wanted);
+        // Tests ask nothing of the net.
+        if cfg!(test) {
+            return;
+        }
+        while let Some((_, (h, sv))) = q.take() {
+            let (c, dir, queue) = (self.clients.clone(), self.cache.clone(), self.ahead.clone());
+            let spawned = std::thread::Builder::new().name("ahead".into()).spawn(move || {
+                c.youtube.sign(&c.ytmusic.cookies());
+                // Its match too is asked as one got ahead, behind any song a deck waits for.
+                let bytes = sugar_net::youtube::ahead(|| get_ready(&c, &h, &dir, sv)) + ASKED_BYTES;
+                let mut q = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                q.finished(bytes);
+                if q.spent() >= crate::ahead::BUDGET && q.spent() < crate::ahead::BUDGET + bytes {
+                    crate::log::note("ahead of a tap: the session's 30 MB are spent, no more fronts are got");
+                }
+            });
+            if spawned.is_err() {
+                q.finished(0);
+            }
+        }
+    }
+
     /// Switches service; the query stays and is searched there.
     pub fn switch(&mut self, sv: Service) {
         if sv == self.service {
@@ -2270,19 +2312,35 @@ fn to_resolve<'a>(sv: Service, hits: &'a [Hit], dir: &std::path::Path) -> Vec<&'
 /// Songs got ready on a finger's touch at once.
 const TOUCH_READY: usize = 2;
 
-/// Gets a catalogue's track ready before a tap: its match on YouTube, its file's link, and its front.
-fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) {
+/// Bytes counted against the budget for the asks of a song got ahead besides its front: its match and its link.
+const ASKED_BYTES: u64 = 50_000;
+
+/// Whether a row's song is one to get ready before a tap: a YouTube video, or a catalogue's track played by its
+/// match there, not kept already. Tidal signed in plays its own files.
+fn readies(sv: Service, h: &Hit, dir: &std::path::Path, tidal: bool) -> bool {
+    let matched =
+        matches!(sv, Service::Deezer | Service::AppleMusic | Service::Beatport) || (sv == Service::Tidal && !tidal);
+    (sv == Service::YouTube || matched) && !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none()
+}
+
+/// Gets a track ready before a tap: a catalogue's its match on YouTube, then its file's link and its front; the
+/// bytes of its front got.
+fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u64 {
     let began = std::time::Instant::now();
-    let video = match crate::spotify::match_of(&c.youtube, h, dir, sv.name(), &c.songs()) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::log::note(&format!("{} {}: no match got ahead: {e}", sv.name(), h.id));
-            return;
+    let video = if sv == Service::YouTube {
+        h.id.clone()
+    } else {
+        match crate::spotify::match_of(&c.youtube, h, dir, sv.name(), &c.songs()) {
+            Ok(v) => v,
+            Err(e) => {
+                crate::log::note(&format!("{} {}: no match got ahead: {e}", sv.name(), h.id));
+                return 0;
+            }
         }
     };
-    let Some(v) = crate::spotify::on_youtube(&video) else { return };
+    let Some(v) = crate::spotify::on_youtube(&video) else { return 0 };
     if kept(dir, v).is_some() || sugar_net::growing::under_way(dir, v) {
-        return;
+        return 0;
     }
     match sugar_net::youtube::ahead(|| c.youtube.resolve(v)) {
         Ok(()) => {
@@ -2295,8 +2353,12 @@ fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) {
                 front / 1000,
                 began.elapsed().as_millis()
             ));
+            front
         }
-        Err(e) => crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id)),
+        Err(e) => {
+            crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id));
+            0
+        }
     }
 }
 

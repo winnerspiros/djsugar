@@ -1643,6 +1643,8 @@ pub struct State {
     pub filter_bar: bool,
     /// The words are typed in the list's own search, so the top bar's box stays shut.
     pub list_typing: bool,
+    /// Whether songs of the rows in sight were last wanted ready ahead of a tap.
+    ahead_wanted: bool,
     /// The slot whose parameters are open, and where they stand.
     pub fx_edit: Option<(usize, usize)>,
     pub fx_params: FxParams,
@@ -2092,6 +2094,7 @@ impl State {
             pane_grab: None,
             filter_bar: false,
             list_typing: false,
+            ahead_wanted: false,
             fx_edit: None,
             fx_params: [0.5; djsugar_engine::MAX_PARAMETERS],
             hidden_cols: 0,
@@ -2408,6 +2411,8 @@ impl State {
         self.float_tick();
         self.follow_mixes();
         laps.lap("the floating player");
+        self.look_ahead(std::time::Instant::now());
+        laps.lap("rows got ready ahead");
         if self.view != self.view_kept {
             self.view_kept = self.view;
             crate::store::save_view(self.view.name());
@@ -9907,6 +9912,71 @@ impl State {
 
     /// Puts the line's next song on the other deck while one plays, however the playing one was started: only a
     /// mix used to do it, so a song started by a tap ended in silence while the next one was still decoding.
+    /// Gets the songs of the rows in sight ready before a tap, their match, link and front: a search's top rows
+    /// once its words and results have settled, a page's first songs as it opens, and any list's rows that stay
+    /// in sight a moment while it is scrolled. Rows gone from sight are let go before they start.
+    fn look_ahead(&mut self, now: std::time::Instant) {
+        use crate::ahead::Row;
+        use crate::listen::browse::{FOUND, PAGE};
+        let version = crate::ahead::version;
+        let online = &self.listen.online;
+        let found = version((&online.found.words, online.found.songs.len()));
+        let page = version((online.page_key(), online.songs(PAGE).len()));
+        let hub = version((self.hub.hits.first().map(|h| &h.id), self.hub.hits.len()));
+        let related = version(&self.hub.suggested_for.0);
+        let mut rows: Vec<(Row, sugar_net::Hit, crate::hub::Service)> = Vec::new();
+        let mut add = |list: &'static str, version: u64, settles: bool, hit: Option<&sugar_net::Hit>, sv| {
+            let Some(h) = hit else { return };
+            let key = format!("{list}:{}", h.id);
+            if !rows.iter().any(|r| r.0.key == key) {
+                rows.push((Row { list, version, key, settles }, h.clone(), sv));
+            }
+        };
+        // An album's songs in order, an artist's top songs, from the page's top whether in sight yet or not.
+        if online.page().is_some() {
+            for n in 0..crate::ahead::ROWS.min(online.songs(PAGE).len()) {
+                add("page", page, true, online.songs(PAGE).get(n), online.from(PAGE, n));
+            }
+        }
+        for t in self.hits.iter().map(|h| h.target) {
+            match t {
+                Target::HubLoad(i, _) => add("hub", hub, true, self.hub.hits.get(i), self.hub.service),
+                Target::SuggestRow(n) => {
+                    add("related", related, false, self.hub.suggested.get(n), self.hub.suggested_for.1)
+                }
+                Target::ListenOnline(shelf, n) => {
+                    let n = usize::from(n);
+                    let (list, version, settles) = match shelf {
+                        FOUND => ("found", found, true),
+                        PAGE => ("page", page, true),
+                        _ => ("shelf", u64::from(shelf), false),
+                    };
+                    add(list, version, settles, online.songs(shelf).get(n), online.from(shelf, n));
+                }
+                Target::ListenQueued(m) => {
+                    if let Some(crate::listen::Up::Hit(h, sv)) = self.listen.up_next.get(usize::from(m)) {
+                        add("up next", 0, false, Some(h), *sv);
+                    }
+                }
+                Target::ListenLined(m) => {
+                    let sv = online.line.as_ref().map(|l| l.service);
+                    if let Some(sv) = sv {
+                        add("up next", 0, false, self.listen_lined(usize::from(m)), sv);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let shown: Vec<Row> = rows.iter().map(|r| r.0.clone()).collect();
+        let due = self.hub.due(&shown, now);
+        if due.is_empty() && !self.ahead_wanted {
+            return;
+        }
+        self.ahead_wanted = !due.is_empty();
+        let wanted = due.into_iter().map(|i| (rows[i].1.clone(), rows[i].2)).collect();
+        self.hub.ready_ahead(wanted);
+    }
+
     fn listen_ready_next(&mut self) {
         let Some(mut a) = self.auto else { return };
         if a.listed || a.fade.is_some() || self.listen.radio || !self.listen_drives() {

@@ -27,6 +27,14 @@ pub struct Row {
     pub settles: bool,
 }
 
+/// A list's version from what it is of and how far its results have come: changed, its rows wait to settle anew.
+pub fn version(of: impl std::hash::Hash) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
 /// When each list in sight last changed and each row came into sight.
 #[derive(Debug, Default)]
 pub struct Sight {
@@ -119,10 +127,6 @@ impl<T> Queue<T> {
     pub fn spent(&self) -> u64 {
         self.spent
     }
-
-    pub fn running(&self) -> usize {
-        self.running
-    }
 }
 
 #[cfg(test)]
@@ -193,6 +197,5 @@ mod tests {
         q.finished(300);
         assert_eq!(q.spent(), 600);
         assert!(q.take().is_none());
-        assert_eq!(q.running(), 0);
     }
 }
