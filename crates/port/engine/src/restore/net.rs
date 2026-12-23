@@ -352,6 +352,9 @@ pub fn open(dir: &Path) -> Result<Net, String> {
     }
     let kind = opened.session.kind();
     crate::note(&format!("better sound: {name} opened on {kind} in {} ms", began.elapsed().as_millis()));
+    // Layers are kept under the weights that made them, so new weights in the same place make them again.
+    let size =
+        if name == OWN { crate::held::file_bytes([dir.join(Kind::Qnn.file(OWN)).with_extension("bin")]) } else { size };
     let npu_refused = kind != Kind::Qnn && opened.refused.iter().any(|(k, _)| *k == Kind::Qnn);
     Ok(Net {
         marker: format!("{name} {size}"),
