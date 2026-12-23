@@ -576,11 +576,14 @@ impl<'w> Renderer<'w> {
         let can_time = context.capabilities().timing;
         // One encoder a frame in flight: each has its own timestamps, read once its frame is drawn.
         let encoders = std::array::from_fn(|_| {
-            context.create_command_encoder(gpu::CommandEncoderDesc {
+            let mut encoder = context.create_command_encoder(gpu::CommandEncoderDesc {
                 name: "frame",
                 buffer_count: 1,
                 manual_barriers: false,
-            })
+            });
+            // Timestamps cost a query per pass and a clock reading per frame: only while timed.
+            encoder.set_timing(false);
+            encoder
         });
         let side = (SIDE * CELL) as u32;
         let (d2, array) = (gpu::ViewDimension::D2, gpu::ViewDimension::D2Array);
@@ -791,10 +794,7 @@ impl<'w> Renderer<'w> {
         }
         spent.drawn[4] = polled.elapsed();
         let (view, screen) = match (&frame, &self.target) {
-            (Some(f), _) => {
-                self.encoders[self.slot].init_texture(f.texture());
-                (f.texture_view(), Some(f.texture()))
-            }
+            (Some(f), _) => (f.texture_view(), Some(f.texture())),
             (None, Target::Offscreen { view, .. }) => (*view, None),
             (None, Target::Surface { .. }) => return spent,
         };
@@ -847,6 +847,9 @@ impl<'w> Renderer<'w> {
     /// Has the GPU's own time over each frame measured, or not; nothing is measured on a GPU that cannot tell it.
     pub fn timed(&mut self, on: bool) {
         self.timed = on && self.can_time;
+        for encoder in &mut self.encoders {
+            encoder.set_timing(self.timed);
+        }
     }
 
     /// Sets the screen's refresh rate, which kept frames are paced to.
@@ -1060,6 +1063,10 @@ impl<'w> Renderer<'w> {
                 instanced(&mut pass, pipeline, &globals, quad_buffer, run);
                 self.work.draws += 1;
             }
+        }
+        // The screen is readied after the work that does not need it, which then runs while it is still shown.
+        if let Some(screen) = screen {
+            encoder.init_texture(screen);
         }
         let onto = scene.unwrap_or(view);
         let mut pass = open(encoder, "drawing", onto, gpu::InitOp::ClearColor([r, g, b, 1.0]));
