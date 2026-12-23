@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [rust]
   workflow_dispatch:
+    inputs:
+      features:
+        description: Cargo features of the Android build, such as blade
+        default: ""
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -174,6 +178,7 @@ jobs:
       - name: Build
         env:
           KEY: ${{ secrets.ANDROID_KEYSTORE }}
+          FEATURES: ${{ inputs.features }}
         run: |
           [ -z "$KEY" ] || base64 -d <<< "$KEY" > "$RUNNER_TEMP/debug.keystore"
           KEYSTORE=$RUNNER_TEMP/debug.keystore bash platform/android/build.sh
