@@ -85,13 +85,15 @@ struct Sheets {
     luma16: Image,
     chroma16: Image,
     deep: bool,
+    /// Whether the planes are full size: decoder buffers read in place need none (1×1 stand-ins).
+    planes: bool,
     colours: Layered,
     haze: Layered,
     size: (u32, u32),
 }
 
 impl Sheets {
-    fn new(context: &gpu::Context, new: &mut Vec<gpu::Texture>, (w, h): (u32, u32), deep: bool) -> Self {
+    fn new(context: &gpu::Context, new: &mut Vec<gpu::Texture>, (w, h): (u32, u32), deep: bool, planes: bool) -> Self {
         let mut plane = |format, (w, h): (u32, u32)| {
             let image = Image::new(
                 context,
@@ -104,9 +106,10 @@ impl Sheets {
             image
         };
         let half = |(w, h): (u32, u32)| (w.div_ceil(2), h.div_ceil(2));
-        let (dw, dh) = if deep { (w, h) } else { (1, 1) };
-        let luma = plane(gpu::TextureFormat::R8Unorm, (w, h));
-        let chroma = plane(gpu::TextureFormat::Rg8Unorm, half((w, h)));
+        let (pw, ph) = if planes { (w, h) } else { (1, 1) };
+        let (dw, dh) = if deep && planes { (w, h) } else { (1, 1) };
+        let luma = plane(gpu::TextureFormat::R8Unorm, (pw, ph));
+        let chroma = plane(gpu::TextureFormat::Rg8Unorm, half((pw, ph)));
         let luma16 = plane(gpu::TextureFormat::Rg8Unorm, (dw, dh));
         let chroma16 = plane(gpu::TextureFormat::Rgba8Unorm, half((dw, dh)));
         let mut drawn = |(w, h): (u32, u32)| {
@@ -133,7 +136,7 @@ impl Sheets {
         };
         let colours = drawn((w, h));
         let haze = drawn((w / HAZE, h / HAZE));
-        Self { luma, chroma, luma16, chroma16, deep, colours, haze, size: (w, h) }
+        Self { luma, chroma, luma16, chroma16, deep, planes, colours, haze, size: (w, h) }
     }
 
     fn images(&self) -> [Image; 6] {
@@ -181,7 +184,7 @@ impl Film {
             convert: make(&<Turn as gpu::ShaderData>::layout(), "convert"),
             haze: make(&<Haze as gpu::ShaderData>::layout(), "haze"),
             sizes: [[0.0; 4]; 4],
-            sheets: Sheets::new(context, new, (HAZE, HAZE), false),
+            sheets: Sheets::new(context, new, (HAZE, HAZE), false, false),
             due: [false; 2],
             #[cfg(target_os = "android")]
             hardware: Default::default(),
@@ -194,8 +197,15 @@ impl Film {
         (context, new, gone): (&gpu::Context, &mut Vec<gpu::Texture>, &mut Gone),
         videos: &mut [Option<VideoFrame>; 2],
     ) -> bool {
-        let Some((size, deep)) = video_room(videos, self.sheets.size, self.sheets.deep) else { return false };
-        let old = std::mem::replace(&mut self.sheets, Sheets::new(context, new, size, deep));
+        #[cfg(target_os = "android")]
+        let planes = videos.iter().flatten().any(|f| f.hardware.is_none());
+        #[cfg(not(target_os = "android"))]
+        let planes = videos.iter().flatten().next().is_some();
+        let s = self.sheets;
+        let room = video_room(videos, s.size, s.deep).or((planes && !s.planes).then_some((s.size, s.deep)));
+        let Some((size, deep)) = room else { return false };
+        let planes = planes || (s.planes && size == s.size);
+        let old = std::mem::replace(&mut self.sheets, Sheets::new(context, new, size, deep, planes));
         old.retire(context, gone);
         videos.iter_mut().flatten().for_each(|f| f.fresh = true);
         true

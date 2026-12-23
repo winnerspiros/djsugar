@@ -1721,7 +1721,11 @@ mod droid {
                             })
                         }),
                         None => kept.as_ref().ok_or("no buffer kept".to_owned()).and_then(|b| {
-                            let l = laid_out(&b.format(), &codec)?;
+                            // Asking the codec for formats makes and frees them; the layout holds till the output changes.
+                            let l = match laid {
+                                Some(l) => l,
+                                None => laid_out(&b.format(), &codec)?,
+                            };
                             let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
                             if laid != Some(l) {
                                 laid = Some(l);
@@ -1767,6 +1771,7 @@ mod droid {
                     }
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                    laid = None;
                     full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
                     colours = described(&codec.output_format());
                     crate::log::note(&format!("video {name}: decoder output now {}", codec.output_format()));
