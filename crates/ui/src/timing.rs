@@ -4,6 +4,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::frame::GpuWork;
+
 /// Passes timed in one frame; any beyond go untimed.
 const PASSES: u32 = 32;
 const BYTES: u64 = PASSES as u64 * 16;
@@ -17,13 +19,6 @@ pub(crate) enum Kind {
     Frost = 1,
     /// The finished scene copied to the screen.
     Copy = 2,
-}
-
-/// The GPU's time since last asked, in nanoseconds for drawing, frosting and copying, over so many frames.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct GpuWork {
-    pub frames: u32,
-    pub ns: [u64; 3],
 }
 
 #[derive(Debug)]

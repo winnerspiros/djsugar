@@ -1,12 +1,13 @@
 use std::fmt;
 
 use crate::film::Film;
+use crate::frame::{GpuWork, Pixels, Spent, Work, changed, scenes_together, small_rect, srgb_to_linear, why_drawn};
 use crate::glass::Glass;
 use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
 use crate::scenes::{Maker, Scenes};
 use crate::text::ATLAS;
-use crate::timing::{GpuWork, Kind, Timing};
+use crate::timing::{Kind, Timing};
 use crate::{Glyph, Painter, Pic, Quad};
 
 #[derive(Debug)]
@@ -54,7 +55,7 @@ pub struct Renderer<'w> {
     pipeline: wgpu::RenderPipeline,
     /// The quads' pipeline for the plain ones only, each pixel of which it draws for less.
     plain_pipeline: wgpu::RenderPipeline,
-    scenes: Scenes,
+    scenes: Scenes<wgpu::RenderPipeline>,
     glyph_pipeline: wgpu::RenderPipeline,
     pic_pipeline: wgpu::RenderPipeline,
     viewport: wgpu::Buffer,
@@ -94,51 +95,6 @@ pub struct Renderer<'w> {
     work: Work,
     /// How many times smaller each way the music's pictures are drawn before being stretched onto the page.
     shrink: u32,
-}
-
-/// Where a frame's time on the CPU went: kept back to the screen's pace, waiting for a picture to draw on,
-/// writing the GPU's commands (and sending what they draw), handing them over, and showing the picture.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Spent {
-    pub paced: std::time::Duration,
-    pub acquired: std::time::Duration,
-    pub drawn_up: std::time::Duration,
-    pub sent: std::time::Duration,
-    pub presented: std::time::Duration,
-    /// What `drawn_up` went on, told only for a slow frame: comparing with the frame shown, copying pictures,
-    /// video, glyphs and shapes to the GPU, readying the glass, writing the commands, and taking in the GPU's times.
-    pub drawn: [std::time::Duration; 5],
-}
-
-impl Spent {
-    /// The time the screen kept the frame waiting.
-    pub fn waiting(&self) -> std::time::Duration {
-        self.paced + self.acquired
-    }
-
-    /// The time the frame was being handed to the GPU.
-    pub fn handed(&self) -> std::time::Duration {
-        self.drawn_up + self.sent + self.presented
-    }
-}
-
-/// The work sent to the GPU over the frames drawn since last asked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Work {
-    pub frames: u32,
-    pub draws: u32,
-    pub passes: u32,
-    pub bytes: u64,
-    /// Bind groups made.
-    pub bound: u32,
-}
-
-#[derive(Debug)]
-pub struct Pixels<'a> {
-    pub bytes: &'a [u8],
-    pub stride: usize,
-    pub width: u32,
-    pub height: u32,
 }
 
 impl<'w> Renderer<'w> {
@@ -831,31 +787,6 @@ impl<'w> Renderer<'w> {
     }
 }
 
-/// The part of a screen of `size` that `quads` cover, padded as the shader pads them, in whole pixels.
-fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for q in quads {
-        let pad = 1.0 + q.soft;
-        let [x, y, qw, qh] = q.rect;
-        (x0, y0) = (x0.min(x - pad), y0.min(y - pad));
-        (x1, y1) = (x1.max(x + qw + pad), y1.max(y + qh + pad));
-    }
-    let (x0, y0) = ((x0.max(0.0) as u32).min(w), (y0.max(0.0) as u32).min(h));
-    let (x1, y1) = ((x1.max(0.0).ceil() as u32).min(w), (y1.max(0.0).ceil() as u32).min(h));
-    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
-}
-
-/// The one stretch of shapes that are the music's pictures, when all of them lie together in one span.
-fn scenes_together(quads: &[Quad], spans: impl Iterator<Item = std::ops::Range<u32>>) -> Option<std::ops::Range<u32>> {
-    let is_scene = |q: &Quad| matches!(runs(std::slice::from_ref(q), 0..1).next(), Some((Class::Scene(_), _)));
-    let first = quads.iter().position(is_scene)?;
-    let last = quads.iter().rposition(is_scene)?;
-    let together = quads[first..=last].iter().all(is_scene);
-    let (first, last) = (first as u32, last as u32 + 1);
-    let mut spans = spans;
-    (together && spans.any(|q| q.start <= first && last <= q.end)).then_some(first..last)
-}
-
 /// A pass that draws onto `view`, over what is there or over a colour.
 pub(crate) fn open<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -981,38 +912,6 @@ impl Instances {
     }
 }
 
-/// The runs of `now` that differ from `was`, widened to whole words as a copy into a buffer wants them. Runs
-/// closer than a few blocks are sent as one: a write costs more than the bytes between them.
-fn changed(was: &[u8], now: &[u8]) -> Vec<std::ops::Range<usize>> {
-    const STEP: usize = 64;
-    const GAP: usize = 4 * STEP;
-    let common = was.len().min(now.len());
-    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-    fn join(runs: &mut Vec<std::ops::Range<usize>>, r: std::ops::Range<usize>) {
-        match runs.last_mut() {
-            Some(last) if r.start - last.end < GAP => last.end = r.end,
-            _ => runs.push(r),
-        }
-    }
-    let mut at = 0;
-    while at < common {
-        let end = (at + STEP).min(common);
-        if was[at..end] != now[at..end] {
-            let first = (at..end).find(|&i| was[i] != now[i]).unwrap_or(at);
-            let last = (at..end).rev().find(|&i| was[i] != now[i]).map_or(end, |i| i + 1);
-            join(&mut runs, first..last);
-        }
-        at = end;
-    }
-    if now.len() > common {
-        join(&mut runs, common..now.len());
-    }
-    for r in &mut runs {
-        *r = r.start / 4 * 4..(r.end.div_ceil(4) * 4).min(now.len());
-    }
-    runs
-}
-
 fn instance_buffer(device: &wgpu::Device, bytes: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -1035,10 +934,6 @@ fn surface_formats(
         None if views => (default, default.add_srgb_suffix()),
         None => (default, default),
     }
-}
-
-fn srgb_to_linear(c: f64) -> f64 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -1122,18 +1017,6 @@ fn bind(
     })
 }
 
-/// Why a frame is drawn, as its place in the counts of frames: 0 when the screen already shows it and it is kept.
-/// A video's new picture is drawn though nothing painted changed: it is the picture itself that moved.
-fn why_drawn(new_screen: bool, uploads: bool, video: bool, same: bool) -> usize {
-    match (new_screen, uploads, video, same) {
-        (true, ..) => 1,
-        (_, true, ..) => 2,
-        (_, _, true, _) => 4,
-        (.., false) => 3,
-        _ => 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,39 +1029,6 @@ mod tests {
         assert_eq!(surface_formats(&[Bgra8Unorm], Bgra8Unorm, true).1, wgpu::TextureFormat::Bgra8UnormSrgb);
         // A driver that refuses a view of another format would refuse the whole screen: it keeps its own.
         assert_eq!(surface_formats(&[Rgba8Unorm], Rgba8Unorm, false), (Rgba8Unorm, Rgba8Unorm));
-    }
-
-    #[test]
-    fn a_videos_new_picture_is_drawn_though_nothing_painted_changed() {
-        assert_eq!(why_drawn(false, false, false, true), 0, "the screen shows it already: kept");
-        assert_eq!(why_drawn(false, false, true, true), 4);
-        assert_eq!(why_drawn(false, false, true, false), 4, "counted as the video's, changed or not");
-        assert_eq!(why_drawn(false, false, false, false), 3);
-        assert_eq!(why_drawn(false, true, true, true), 2);
-        assert_eq!(why_drawn(true, true, true, false), 1);
-    }
-
-    #[test]
-    fn only_the_words_that_changed_are_sent_again() {
-        let spans = |was: &[u8], now: &[u8]| -> Vec<(usize, usize)> {
-            changed(was, now).into_iter().map(|r| (r.start, r.end)).collect()
-        };
-        let was: Vec<u8> = (0..200u8).collect();
-        assert_eq!(spans(&was, &was), [], "nothing changed, nothing sent");
-        let mut now = was.clone();
-        now[130] ^= 1;
-        assert_eq!(spans(&was, &now), [(128, 132)]);
-        now[5] ^= 1;
-        assert_eq!(spans(&was, &now), [(4, 132)], "near changes go as one");
-        assert_eq!(spans(&was, &was[..100]), [], "fewer shapes: those left are there already");
-        let longer: Vec<u8> = (0..208u8).collect();
-        assert_eq!(spans(&was, &longer), [(200, 208)], "more shapes: the new ones alone");
-        assert_eq!(spans(&[], &longer), [(0, 208)]);
-        let far: Vec<u8> = (0..4000).map(|n| n as u8).collect();
-        let mut moved = far.clone();
-        moved[10] ^= 1;
-        moved[3000] ^= 1;
-        assert_eq!(spans(&far, &moved), [(8, 12), (3000, 3004)], "a change at each end sends two words, not the page");
     }
 
     /// Two hundred sizes, each drawn with a pane of glass: what the GPU holds after them is what it held after the

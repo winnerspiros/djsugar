@@ -5,12 +5,22 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 
+#[cfg(not(feature = "blade"))]
 use crate::kept::Kept;
 
 /// Looks past this are drawn by the pipeline for any look.
 const LOOKS: u32 = 20;
 
+/// What makes the music's pictures' pipelines, on the thread of their own.
+pub(crate) trait Make: Send + 'static {
+    type Pipeline: Send + std::fmt::Debug + 'static;
+    fn scene(&self, look: Option<u32>) -> Self::Pipeline;
+    /// Writes out what the driver compiled, for the next start.
+    fn keep(&self);
+}
+
 /// What makes the quads' pipelines, on whichever thread.
+#[cfg(not(feature = "blade"))]
 pub(crate) struct Maker {
     pub(crate) device: wgpu::Device,
     pub(crate) layout: wgpu::PipelineLayout,
@@ -21,6 +31,20 @@ pub(crate) struct Maker {
     pub(crate) kept: Kept,
 }
 
+#[cfg(not(feature = "blade"))]
+impl Make for Maker {
+    type Pipeline = wgpu::RenderPipeline;
+
+    fn scene(&self, look: Option<u32>) -> wgpu::RenderPipeline {
+        self.make("fs_scene", look)
+    }
+
+    fn keep(&self) {
+        self.kept.keep();
+    }
+}
+
+#[cfg(not(feature = "blade"))]
 impl Maker {
     /// A pipeline drawing quads with the fragment shader `fs`, for the one `look` given or any.
     pub(crate) fn make(&self, fs: &str, look: Option<u32>) -> wgpu::RenderPipeline {
@@ -76,36 +100,36 @@ fn behind() {
 fn behind() {}
 
 /// A pipeline the worker made: for which look, and how long it took.
-type Made = (Option<u32>, wgpu::RenderPipeline, std::time::Duration);
+type Made<P> = (Option<u32>, P, std::time::Duration);
 
 #[derive(Debug)]
-pub(crate) struct Scenes {
-    any: Option<wgpu::RenderPipeline>,
+pub(crate) struct Scenes<P> {
+    any: Option<P>,
     /// Each look's own pipeline, or none while it is being made.
-    own: HashMap<u32, Option<wgpu::RenderPipeline>>,
+    own: HashMap<u32, Option<P>>,
     ask: mpsc::Sender<u32>,
-    made: mpsc::Receiver<Made>,
+    made: mpsc::Receiver<Made<P>>,
     /// Whether looks get pipelines of their own; off only to compare them with the one for any look.
     pub(crate) own_looks: bool,
     /// What the log is to say of the pipelines: how long each took to make, and any frame that waited for one.
     pub(crate) notes: Vec<String>,
 }
 
-impl Scenes {
+impl<P: Send + std::fmt::Debug + 'static> Scenes<P> {
     /// Starts making the pipeline for any look at once, on its own thread, and each look's when asked.
-    pub(crate) fn new(maker: Maker) -> Self {
+    pub(crate) fn new<M: Make<Pipeline = P>>(maker: M) -> Self {
         let (ask, asked) = mpsc::channel::<u32>();
         let (send, made) = mpsc::channel();
         let worker = std::thread::Builder::new().name("pictures".into()).spawn(move || {
             let make = |look| {
                 let began = std::time::Instant::now();
-                let pipeline = maker.make("fs_scene", look);
+                let pipeline = maker.scene(look);
                 send.send((look, pipeline, began.elapsed())).is_ok()
             };
             if !make(None) {
                 return;
             }
-            maker.kept.keep();
+            maker.keep();
             // Each look's own pipeline is made ahead, a compiler's work of 0.2 to 1.5 s each on a phone while a song
             // loads: at the screen's priority it took half of the one fast core the screen's thread had (a Dimensity
             // 6100+'s other one plays the sound), and frames took 100 to 600 ms. The pipeline for any look stands in.
@@ -117,7 +141,7 @@ impl Scenes {
                 }
                 // What was compiled is written out once the looks asked for are made, not after each.
                 next = asked.try_recv().ok().or_else(|| {
-                    maker.kept.keep();
+                    maker.keep();
                     asked.recv().ok()
                 });
             }
@@ -126,7 +150,7 @@ impl Scenes {
         Self { any: None, own: HashMap::new(), ask, made, own_looks: true, notes: Vec::new() }
     }
 
-    fn take(&mut self, (look, pipeline, took): Made) {
+    fn take(&mut self, (look, pipeline, took): Made<P>) {
         let ms = took.as_millis();
         match look {
             Some(n) => {
@@ -164,7 +188,7 @@ impl Scenes {
     }
 
     /// The pipeline for `look`: its own once made, else the one for any look, waited for if not yet made.
-    pub(crate) fn get(&mut self, look: u32) -> Option<&wgpu::RenderPipeline> {
+    pub(crate) fn get(&mut self, look: u32) -> Option<&P> {
         while let Ok(m) = self.made.try_recv() {
             self.take(m);
         }
