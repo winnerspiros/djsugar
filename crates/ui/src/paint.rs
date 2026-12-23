@@ -444,7 +444,7 @@ impl Painter {
     }
 
     /// Whether any glass this frame is clear.
-    #[cfg(any(test, not(feature = "blade")))]
+    #[cfg(not(feature = "blade"))]
     pub(crate) fn any_clear(&self) -> bool {
         self.sheets.iter().any(|s| s.2)
     }
