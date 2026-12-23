@@ -197,8 +197,9 @@ impl Ui {
         let trial = trial::marked();
         log::set(state.settings.on(settings::Opt::Log) || told || trial);
         if trial {
-            log::note("a test loop's run: the first song found is played and timed");
-            state.trial = Some(trial::Trial::new(std::time::Instant::now()));
+            let scenario = trial::scenario();
+            log::note(&format!("a test loop's run, scenario {scenario}: the first song found is played and timed"));
+            state.trial = Some(trial::Trial::new(std::time::Instant::now(), scenario));
         }
         stage("state ready");
         Self {

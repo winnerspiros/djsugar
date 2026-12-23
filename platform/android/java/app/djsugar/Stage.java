@@ -35,8 +35,9 @@ public class Stage extends NativeActivity {
     private static final String LOOP = "com.google.intent.action.TEST_LOOP";
     private static final long LOOP_MS = 240_000;
     /** The loop's scenarios: 1 plays a song; 2 also has the system make the activity anew 3 s in, as a phone may on
-     * a change it does not hand over; 3 runs 540 s, for models whose parts were put on the phone beforehand. */
-    private static final int RECREATE = 2, LONG = 3;
+     * a change it does not hand over; 3 runs 540 s, for models whose parts were put on the phone beforehand; 4 runs
+     * as long, with a long stretch of the Library's glass, then the song's video, then the decks. */
+    private static final int RECREATE = 2, LONG = 3, GLASS = 4;
     /** The activity on screen now, which ends the loop: one made anew takes over from the first. */
     private static Stage current;
 
@@ -47,19 +48,20 @@ public class Stage extends NativeActivity {
         boolean loop = asked != null && LOOP.equals(asked.getAction());
         java.io.File dir = getExternalFilesDir(null);
         java.io.File mark = dir == null ? null : new java.io.File(dir, "loop");
+        int scenario = asked == null ? 1 : asked.getIntExtra("scenario", 1);
         if (mark != null) {
-            try {
-                if (loop) mark.createNewFile(); else mark.delete();
+            // The mark says the scenario, which the app reads.
+            try (java.io.FileOutputStream out = loop ? new java.io.FileOutputStream(mark) : null) {
+                if (out != null) out.write(Integer.toString(scenario).getBytes()); else mark.delete();
             } catch (java.io.IOException e) {
                 android.util.Log.w("djsugar", "the test loop's mark could not be made", e);
             }
         }
         super.onCreate(saved);
         current = this;
-        int scenario = asked == null ? 1 : asked.getIntExtra("scenario", 1);
         if (loop && saved == null) {
             android.os.Handler h = new android.os.Handler(getMainLooper());
-            h.postDelayed(() -> current.endLoop(asked, dir), scenario == LONG ? 540_000 : LOOP_MS);
+            h.postDelayed(() -> current.endLoop(asked, dir), scenario == LONG || scenario == GLASS ? 540_000 : LOOP_MS);
             if (scenario == RECREATE) h.postDelayed(() -> current.recreate(), 3_000);
         }
         fastest();

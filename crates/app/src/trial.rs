@@ -14,6 +14,12 @@ const FIND_FOR: Duration = Duration::from_secs(25);
 const SETTLE: Duration = Duration::from_secs(6);
 /// After the song is heard, the DJ view is shown this much later, so both views' frames are counted.
 const DJ_AFTER: Duration = Duration::from_secs(60);
+/// The glass run (scenario 4) keeps the Library this long from the start, for 30 of its 10 s frame counts, then
+/// shows the song's video, and the decks at `GLASS_DJ`.
+const GLASS_FOR: Duration = Duration::from_secs(310);
+const GLASS_DJ: Duration = Duration::from_secs(400);
+/// The scenario whose stretches are the glass run's.
+const GLASS: u8 = 4;
 
 /// Whether this launch is a test loop's.
 pub fn marked() -> bool {
@@ -27,6 +33,17 @@ pub fn marked() -> bool {
     }
 }
 
+/// The scenario the loop was started with, written in the mark (1 when it says none).
+pub fn scenario() -> u8 {
+    #[cfg(target_os = "android")]
+    let said = crate::android::app()
+        .and_then(|a| a.external_data_path())
+        .and_then(|d| std::fs::read_to_string(d.join(MARK)).ok());
+    #[cfg(not(target_os = "android"))]
+    let said = std::env::var("DJSUGAR_LOOP").ok();
+    said.and_then(|s| s.trim().parse().ok()).unwrap_or(1)
+}
+
 /// What the run has done so far.
 #[derive(Debug)]
 pub struct Trial {
@@ -36,6 +53,9 @@ pub struct Trial {
     heard: Option<Instant>,
     searched: bool,
     shown_dj: bool,
+    /// The glass run's, and whether its video was shown.
+    glass: bool,
+    shown_video: bool,
 }
 
 /// The next thing the run does, worked out from where it stands.
@@ -47,12 +67,15 @@ pub enum Step {
     /// The song is heard: this long after it was asked for.
     Heard(Duration),
     Search,
+    /// The song is played again with its video over the whole Library.
+    Video,
     ShowDj,
 }
 
 impl Trial {
-    pub fn new(now: Instant) -> Self {
-        Self { began: now, asked: None, heard: None, searched: false, shown_dj: false }
+    pub fn new(now: Instant, scenario: u8) -> Self {
+        let glass = scenario == GLASS;
+        Self { began: now, asked: None, heard: None, searched: false, shown_dj: false, glass, shown_video: false }
     }
 
     /// The step due at `now`, given the index of the first song on the phone (if any), the number of songs, and
@@ -80,7 +103,12 @@ impl Trial {
             self.searched = true;
             return Step::Search;
         }
-        if !self.shown_dj && now.saturating_duration_since(heard) >= DJ_AFTER {
+        if self.glass && !self.shown_video && since >= GLASS_FOR {
+            self.shown_video = true;
+            return Step::Video;
+        }
+        let dj = if self.glass { since >= GLASS_DJ } else { now.saturating_duration_since(heard) >= DJ_AFTER };
+        if !self.shown_dj && dj {
             self.shown_dj = true;
             return Step::ShowDj;
         }
@@ -100,7 +128,7 @@ mod tests {
     #[test]
     fn plays_the_song_found_then_times_it_then_searches_then_shows_the_decks() {
         let t0 = Instant::now();
-        let mut t = Trial::new(t0);
+        let mut t = Trial::new(t0, 1);
         assert_eq!(t.step(t0 + Duration::from_secs(1), Some(3), 10, |_| false), Step::Wait);
         assert_eq!(t.step(t0 + SETTLE, Some(3), 10, |_| false), Step::Play(3, true));
         t.asked(1, t0 + SETTLE);
@@ -114,12 +142,26 @@ mod tests {
     }
 
     #[test]
+    fn the_glass_run_keeps_the_library_then_shows_the_video_then_the_decks() {
+        let t0 = Instant::now();
+        let mut t = Trial::new(t0, GLASS);
+        assert_eq!(t.step(t0 + SETTLE, Some(0), 1, |_| false), Step::Play(0, true));
+        t.asked(0, t0 + SETTLE);
+        assert_eq!(t.step(t0 + SETTLE, Some(0), 1, |_| true), Step::Heard(Duration::ZERO));
+        assert_eq!(t.step(t0 + SETTLE, Some(0), 1, |_| true), Step::Search);
+        assert_eq!(t.step(t0 + SETTLE + DJ_AFTER, Some(0), 1, |_| true), Step::Wait);
+        assert_eq!(t.step(t0 + GLASS_FOR, Some(0), 1, |_| true), Step::Video);
+        assert_eq!(t.step(t0 + GLASS_FOR, Some(0), 1, |_| true), Step::Wait);
+        assert_eq!(t.step(t0 + GLASS_DJ, Some(0), 1, |_| true), Step::ShowDj);
+    }
+
+    #[test]
     fn plays_a_built_in_song_when_none_is_found_in_time() {
         let t0 = Instant::now();
-        let mut t = Trial::new(t0);
+        let mut t = Trial::new(t0, 1);
         assert_eq!(t.step(t0 + SETTLE, None, 4, |_| false), Step::Wait);
         assert_eq!(t.step(t0 + FIND_FOR, None, 4, |_| false), Step::Play(0, false));
-        let mut empty = Trial::new(t0);
+        let mut empty = Trial::new(t0, 1);
         assert_eq!(empty.step(t0 + FIND_FOR, None, 0, |_| false), Step::Wait);
     }
 }

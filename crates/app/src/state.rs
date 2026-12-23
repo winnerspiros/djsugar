@@ -9279,6 +9279,15 @@ impl State {
                     ms[0], ms[1]
                 ));
             }
+            Step::Video => {
+                let i = found.unwrap_or(0);
+                crate::log::note(&format!(
+                    "test loop: plays \"{}\" again, its video over the Library",
+                    self.entries[i].title
+                ));
+                self.listen_vis_mode(2);
+                self.listen_play(i);
+            }
             Step::ShowDj => {
                 crate::log::note("test loop: the decks are shown");
                 self.view = View::Dj;
