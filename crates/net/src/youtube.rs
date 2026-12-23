@@ -68,6 +68,9 @@ struct Learned {
     best: [u32; SLOTS],
     /// When each last had a file refused part way, in seconds since 1970; 0 where never.
     refused: [u64; SLOTS],
+    /// When each last answered with nothing to play (no plain audio stream, the page to be reloaded), in seconds
+    /// since 1970; 0 where never or since it gave a song. Such a client is asked late for [`USELESS_FOR`].
+    useless: [u64; SLOTS],
 }
 
 impl Learned {
@@ -89,6 +92,10 @@ impl Learned {
                     let longs = line.split_whitespace().skip(1).filter_map(|w| w.parse::<u64>().ok());
                     longs.take(SLOTS).enumerate().for_each(|(i, n)| out.refused[i] = n);
                 }
+                "useless" => {
+                    let longs = line.split_whitespace().skip(1).filter_map(|w| w.parse::<u64>().ok());
+                    longs.take(SLOTS).enumerate().for_each(|(i, n)| out.useless[i] = n);
+                }
                 _ => {}
             }
         }
@@ -98,12 +105,14 @@ impl Learned {
     fn text(&self) -> String {
         let join = |v: &mut dyn Iterator<Item = u32>| v.map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
         let refused: Vec<String> = self.refused.iter().map(u64::to_string).collect();
+        let useless: Vec<String> = self.useless.iter().map(u64::to_string).collect();
         format!(
-            "slots {SLOTS}\nwon {}\nadverts {}\nbest {}\nrefused {}\n",
+            "slots {SLOTS}\nwon {}\nadverts {}\nbest {}\nrefused {}\nuseless {}\n",
             self.won.map_or_else(|| "-".to_owned(), |w| w.to_string()),
             join(&mut self.adverts.iter().map(|&n| u32::from(n))),
             join(&mut self.best.iter().copied()),
-            refused.join(" ")
+            refused.join(" "),
+            useless.join(" ")
         )
     }
 }
@@ -139,8 +148,9 @@ fn learn(change: impl FnOnce(&mut Learned)) {
     }
 }
 
-/// Who to ask for a song: an account's paid stream, then those asked with no advert ahead, then the one that last
-/// gave a song, then the rest; those refused part way within [`REFUSED_FOR`] and the headset (refused now) late.
+/// Who to ask for a song: an account's paid stream, then the one that last gave a song, then those asked with no
+/// advert ahead, then the rest; those refused part way within [`REFUSED_FOR`], those that lately answered with
+/// nothing to play and the headset (refused now) late.
 fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now: u64) -> Vec<usize> {
     let mut slots = order(l.won.unwrap_or(0), fails, signed, resting);
     let n = PLAYER_CLIENTS.len();
@@ -149,12 +159,13 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
         let ok = fails[s] < GIVE_UP;
         let (c, signed) = at(s);
         let refused = l.refused[s] > 0 && now.saturating_sub(l.refused[s]) < REFUSED_FOR.as_secs();
+        let useless = l.useless[s] > 0 && now.saturating_sub(l.useless[s]) < USELESS_FOR.as_secs();
         (
             !(ok && s >= n && l.best[s] >= HIGH_KBIT),
             fails[s] >= GIVE_UP,
-            refused || c.name == VR.name,
-            !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
+            refused || useless || c.name == VR.name,
             !(ok && l.won == Some(s)),
+            !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
             l.adverts[s] > 0,
         )
     });
@@ -163,19 +174,27 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
 
 /// How long a client whose files were refused part way is asked after the others.
 const REFUSED_FOR: Duration = Duration::from_secs(3 * 24 * 3600);
+/// How long a client that answered with nothing to play is asked after the others: YouTube answers it so for
+/// every song a while, and each such ask cost a song the pacing's gap and more.
+const USELESS_FOR: Duration = Duration::from_secs(24 * 3600);
+
+/// Whether an answer's error says the client has nothing to play for any song, not just this one.
+fn says_useless(why: &str) -> bool {
+    why.contains("no plain audio stream") || why.contains("needs to be reloaded")
+}
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// How many are asked at once for a song: one where a client has given songs before, as the others are asked only
-/// if it fails or is slow; three where nothing is known. A signed in client never asked yet joins the first ones,
+/// How many are asked at once for a song: two where a client has given songs before, so that a second link is
+/// in hand should the first be refused; three where nothing is known. A signed in client never asked yet joins the first ones,
 /// once a session, to learn what the account is offered.
 fn first_asks(l: &Learned, slots: &mut Vec<usize>, fresh: usize) -> usize {
     let n = PLAYER_CLIENTS.len();
     let first = slots.first().copied();
     let known = first.is_some_and(|s| l.won == Some(s) || l.best[s] >= HIGH_KBIT);
-    let base = if known { 1 } else { slots.len().min(3).min(fresh.max(1)) };
+    let base = if known { 2 } else { 3 }.min(slots.len()).min(fresh.max(1));
     let music = n + SIGNED_CLIENTS.iter().position(|c| *c == MUSIC).unwrap_or(0);
     match slots.iter().take(fresh).position(|&s| s == music && l.best[s] == 0) {
         Some(at) if at >= base => {
@@ -1181,8 +1200,8 @@ impl YouTube {
                 let (c, signed) = asked[i];
                 let on = |sent: usize, held: bool| {
                     let more = asked_on(sent, fresh, asked.len(), held);
-                    // A song asks on one at a time: the next is asked too if that one is slow.
-                    let more = if song { more.start..more.end.min(more.start + 1) } else { more };
+                    // A song asks on two at a time: the first good answer of either is taken.
+                    let more = if song { more.start..more.end.min(more.start + 2) } else { more };
                     more.clone().for_each(&ask);
                     more.len()
                 };
@@ -1190,9 +1209,14 @@ impl YouTube {
                     Ok(f) => f,
                     Err((e, bot)) => {
                         failing(c, signed);
-                        // A client told to reload answers so for every song: it is asked last for the session.
-                        if e.to_string().contains("needs to be reloaded") {
+                        // A client with nothing to play answers so for every song: it is asked last for the session,
+                        // and late for a day in the runs after.
+                        if says_useless(&e.to_string()) && (song || e.to_string().contains("reloaded")) {
                             (1..GIVE_UP).for_each(|_| failing(c, signed));
+                            if song && let Some(s) = slot(c, signed) {
+                                let now = unix_now();
+                                learn(|l| l.useless[s] = now);
+                            }
                         }
                         refused += usize::from(bot && !signed);
                         if !bot {
@@ -1906,6 +1930,7 @@ fn won<T>(c: &Client, signed: bool, song: bool, t: T) -> T {
             learn(|l| {
                 l.won = Some(i);
                 l.adverts[i] = 0;
+                l.useless[i] = 0;
             });
         } else {
             WON.store(i, std::sync::atomic::Ordering::Relaxed);
@@ -2940,10 +2965,32 @@ mod tests {
         let mut slots = song_order(&l, &fails, false, false, 0);
         assert_eq!(slots[0], 1);
         assert_eq!(slots[n - 4], 0, "the advert client is asked after all but the headset and those given up on");
-        assert_eq!(first_asks(&l, &mut slots, n), 1, "one ask where one has given songs before");
+        assert_eq!(first_asks(&l, &mut slots, n), 2, "two asks where one has given songs before: a spare link");
         // Kept between runs, as a few words beside the songs.
         assert_eq!(Learned::read(&l.text()), l);
         assert_eq!(Learned::read("won 99\nnonsense"), Learned::default());
+    }
+
+    #[test]
+    fn a_client_with_nothing_to_play_is_asked_late_for_a_day() {
+        let n = PLAYER_CLIENTS.len();
+        let fails = [0; SLOTS];
+        let (mobile, music) = (slot(&MOBILE, false).unwrap(), slot(&MUSIC, false).unwrap());
+        let mut l = Learned::default();
+        assert_eq!(song_order(&l, &fails, false, false, 1_000_000)[0], mobile);
+        // As in the owner's log: MWEB had no plain audio stream, the televisions were told to reload the page.
+        assert!(says_useless("YouTube: no plain audio stream for this client"));
+        assert!(says_useless("YouTube: The page needs to be reloaded."));
+        assert!(!says_useless("YouTube: Sign in to confirm you're not a bot"));
+        l.useless[mobile] = 1_000_000 - 3600;
+        let slots = song_order(&l, &fails, false, false, 1_000_000);
+        assert_eq!(slots[0], music);
+        assert!(slots.iter().position(|&s| s == mobile).unwrap() >= n - 2);
+        assert_eq!(song_order(&l, &fails, false, false, 1_000_000 + 2 * 24 * 3600)[0], mobile);
+        // The one that last gave a song goes before those asked with no advert.
+        l.won = Some(1);
+        assert_eq!(song_order(&l, &fails, false, false, 1_000_000)[0], 1);
+        assert_eq!(Learned::read(&l.text()), l);
     }
 
     #[test]
@@ -2958,15 +3005,16 @@ mod tests {
         // what the account is offered (asked with none, a paid account is offered no more than anybody).
         let mut slots = song_order(&l, &fails, true, false, 0);
         let first = first_asks(&l, &mut slots, SLOTS);
-        assert_eq!((first, &slots[..2]), (2, &[1, music][..]));
-        // Offered no more than anybody: asked first, with no advert ahead, as anybody may be.
+        assert_eq!((first, slots[0], slots[2]), (3, 1, music));
+        // Offered no more than anybody: asked with no advert ahead, as anybody may be, right after the one that
+        // gave songs.
         l.best[music] = 160;
         let mut slots = song_order(&l, &fails, true, false, 0);
-        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (3, music));
-        // Offered 256 kbit/s: asked first, and alone.
+        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0], slots[1]), (2, 1, music));
+        // Offered 256 kbit/s: asked first, with one other for a spare link.
         l.best[music] = 256;
         let mut slots = song_order(&l, &fails, true, false, 0);
-        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (1, music));
+        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (2, music));
         // Signed out, it is never asked.
         assert!(!song_order(&l, &fails, false, false, 0).contains(&music));
     }
@@ -3013,14 +3061,14 @@ mod tests {
         let vr = slot(&VR, false).unwrap();
         let mut l = Learned { won: Some(1), ..Learned::default() };
         let slots = song_order(&l, &fails, false, false, 1_000_000);
-        assert_eq!(slots[..3], [mobile, music, 1], "the clients with no advert, then the one that gave songs");
+        assert_eq!(slots[..3], [1, mobile, music], "the one that gave songs, then the clients with no advert");
         assert_eq!(slots[n - 1], vr, "the headset, whose files are refused, last");
         // A client whose files were refused part way two days ago is asked after the others; a week on, again.
         l.refused[mobile] = 1_000_000 - 2 * 24 * 3600;
         let slots = song_order(&l, &fails, false, false, 1_000_000);
-        assert_eq!(slots[0], music);
+        assert_eq!(slots[..2], [1, music]);
         assert!(slots.iter().position(|&s| s == mobile).unwrap() >= n - 2);
-        assert_eq!(song_order(&l, &fails, false, false, 1_000_000 + 7 * 24 * 3600)[0], mobile);
+        assert_eq!(song_order(&l, &fails, false, false, 1_000_000 + 7 * 24 * 3600)[1], mobile);
         // A paid account's music page comes first and asks with the adverts, to keep its fuller streams.
         let signed_music = slot(&MUSIC, true).unwrap();
         l.best[signed_music] = 256;
