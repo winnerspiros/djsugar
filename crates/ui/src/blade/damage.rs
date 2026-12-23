@@ -63,7 +63,7 @@ impl Damage {
     /// The rectangles as x, y, width and height in whole pixels of a screen of `size`; none when all of it differs.
     pub(super) fn pixels(&self, (w, h): (u32, u32)) -> Option<impl Iterator<Item = [u32; 4]> + '_> {
         let px = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
-        let whole = |[x0, y0, x1, y1]: [f32; 4]| {
+        let whole = move |[x0, y0, x1, y1]: [f32; 4]| {
             let (x0, y0) = (px(x0.floor(), w), px(y0.floor(), h));
             [x0, y0, px(x1.ceil(), w) - x0, px(y1.ceil(), h) - y0]
         };
