@@ -340,7 +340,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "blade-graphics"
 version = "0.9.0"
-source = "git+https://github.com/winnerspiros/blade?rev=2553cec45a10e9253c283f954fe26374aef296aa#2553cec45a10e9253c283f954fe26374aef296aa"
+source = "git+https://github.com/winnerspiros/blade?rev=cc135b272bf9b14ea67573ef6727ab5f13d60cfe#cc135b272bf9b14ea67573ef6727ab5f13d60cfe"
 dependencies = [
  "ash",
  "ash-window",

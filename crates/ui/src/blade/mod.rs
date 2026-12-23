@@ -678,7 +678,8 @@ impl<'w> Renderer<'w> {
         [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
 
-    /// Megabytes the GPU's allocator has handed out and the most it may, as the driver tells.
+    /// Megabytes the GPU holds for the app and the most it may: the driver's budget, else the heap size and
+    /// what the allocator handed out.
     pub fn gpu_pool(&self) -> Option<(u64, u64)> {
         let m = self.context.memory_stats();
         Some((m.usage >> 20, m.budget >> 20))
