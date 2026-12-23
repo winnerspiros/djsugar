@@ -45,6 +45,9 @@ impl Damage {
 
     /// Adds where each of `now` that differs from the same one of `was`, as sent before, was and is drawn.
     pub(super) fn differ<T: bytemuck::Pod>(&mut self, was: &[u8], now: &[T], bounds: impl Fn(&T) -> [f32; 4]) {
+        if self.all {
+            return;
+        }
         let size = size_of::<T>();
         for i in 0..(was.len() / size).max(now.len()) {
             let (old, new) = (was.get(i * size..(i + 1) * size), now.get(i));
