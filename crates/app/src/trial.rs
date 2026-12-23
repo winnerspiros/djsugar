@@ -16,7 +16,7 @@ const SETTLE: Duration = Duration::from_secs(6);
 const DJ_AFTER: Duration = Duration::from_secs(60);
 /// The glass run (scenario 4) keeps the Library this long from the start, for 30 of its 10 s frame counts, then
 /// shows the song's video, and the decks at `GLASS_DJ`.
-const GLASS_FOR: Duration = Duration::from_secs(310);
+const GLASS_FOR: Duration = Duration::from_secs(320);
 const GLASS_DJ: Duration = Duration::from_secs(400);
 /// The scenario whose stretches are the glass run's.
 const GLASS: u8 = 4;
