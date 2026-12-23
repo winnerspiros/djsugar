@@ -523,7 +523,8 @@ impl<'w> Renderer<'w> {
             usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY,
             display_sync: if mobile { gpu::DisplaySync::Block } else { gpu::DisplaySync::Recent },
             color_space: gpu::ColorSpace::Linear,
-            frame_count: if mobile { FRAMES as u32 } else { 0 },
+            // Phones draw once the last frame is on screen, a refresh sooner seen; desktops keep one more queued.
+            max_frame_latency: if mobile { 1 } else { 2 },
             ..Default::default()
         };
         let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
