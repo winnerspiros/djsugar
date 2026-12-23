@@ -32,6 +32,12 @@ const WRITE: c_int = 1;
 #[repr(C)]
 struct EnvOption {
     tag: c_int,
+    value: Any,
+}
+
+/// `LiteRtAny`: its kind, then an 8-byte union.
+#[repr(C)]
+struct Any {
     kind: c_int,
     value: *const c_char,
 }
@@ -198,11 +204,11 @@ impl Npu {
         let (libs, model_path) = (c(dir)?, c(&path)?);
         let compiled_dir = compiled_dir.as_deref().map(c).transpose()?;
         let mut env_options = vec![
-            EnvOption { tag: PLUGIN_DIR, kind: STRING, value: libs.as_ptr() },
-            EnvOption { tag: DISPATCH_DIR, kind: STRING, value: libs.as_ptr() },
+            EnvOption { tag: PLUGIN_DIR, value: Any { kind: STRING, value: libs.as_ptr() } },
+            EnvOption { tag: DISPATCH_DIR, value: Any { kind: STRING, value: libs.as_ptr() } },
         ];
         if let Some(d) = &compiled_dir {
-            env_options.push(EnvOption { tag: COMPILED_DIR, kind: STRING, value: d.as_ptr() });
+            env_options.push(EnvOption { tag: COMPILED_DIR, value: Any { kind: STRING, value: d.as_ptr() } });
         }
         let mut h = Held {
             api,
