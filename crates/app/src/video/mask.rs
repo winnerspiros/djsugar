@@ -24,6 +24,7 @@ pub struct Mask {
     span: [f32; 4],
     agreed: u32,
     mid: Option<u32>,
+    size: (u32, u32),
     told: [u32; 4],
     since: f32,
 }
@@ -38,6 +39,7 @@ impl Mask {
             span: [0.0; 4],
             agreed: 0,
             mid: None,
+            size: (0, 0),
             told: [0; 4],
             since: QUIET,
         }
@@ -48,14 +50,30 @@ impl Mask {
         let sides = [(true, false), (true, true), (false, false), (false, true)]
             .map(|(across, end)| side(raw, l, across, end, black));
         let lens = [l.height, l.height, l.width, l.width];
-        let now: [f32; 4] = std::array::from_fn(|i| {
-            let share = if sides[i].clean { sides[i].cut as f32 / lens[i].max(1) as f32 } else { 0.0 };
-            if share < LEAST { 0.0 } else { share }
+        // Picture at the very edge is no bar for sure, and so is a bar the picture plainly begins after; a side
+        // dark further in (a dark scene, a fade) says nothing, and keeps what was seen before, so the mask does
+        // not let go of the bars at every dark moment and take them again after it.
+        let mut now: [f32; 4] = std::array::from_fn(|i| match sides[i] {
+            s if !s.clean && s.run > 0 => self.seen[i],
+            s if s.clean => {
+                let share = s.cut as f32 / lens[i].max(1) as f32;
+                if share < LEAST { 0.0 } else { share }
+            }
+            _ => 0.0,
         });
+        // Bars at the sides come in pairs about the picture: one at one side only is a dark edge of the picture
+        // with a logo or picture at the other, and zooming past it would push the picture off its middle. (A foot
+        // bar may well have a caption over it, so the top and foot are each taken alone.)
+        if (now[2] == 0.0) != (now[3] == 0.0) {
+            (now[2], now[3]) = (0.0, 0.0);
+        }
         let mid = middle(raw, l);
         // The first frame has no mask on screen to ease from: a stream started anew (a sharper picture fading in
-        // over the one playing) is zoomed past its bars at once, as the one beneath does.
-        let cut = self.mid.is_none_or(|m| m.abs_diff(mid) >= SCENE);
+        // over the one playing) is zoomed past its bars at once, as the one beneath does. So is a frame cut
+        // anew by the bands found (bands.rs): the picture jumps with it anyway.
+        let resized = self.size != (l.width, l.height);
+        self.size = (l.width, l.height);
+        let cut = resized || self.mid.is_none_or(|m| m.abs_diff(mid) >= SCENE);
         self.mid = Some(mid);
         self.agreed = if now == self.seen { self.agreed + 1 } else { 1 };
         self.seen = now;
@@ -192,5 +210,22 @@ mod tests {
         assert!((last[0] - 45.0 / H as f32).abs() < 0.01, "{last:?}");
         assert!(last[1] * H as f32 <= 20.5, "the caption's lines stay opaque: {last:?}");
         assert_eq!((last[2], last[3]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_dark_scene_between_side_bars_keeps_them_masked() {
+        let full = 80.0 / W as f32;
+        let got = run(40, |t, x, y| match x {
+            x if !(80..W - 80).contains(&x) => 16,
+            _ if (15..30).contains(&t) => 18,
+            _ => picture(t, x, y),
+        });
+        assert!(got[14..].iter().all(|m| (m[2] - full).abs() < 0.01 && (m[3] - full).abs() < 0.01), "{got:?}");
+    }
+
+    #[test]
+    fn a_bar_at_one_side_only_is_not_zoomed_past() {
+        let got = run(20, |t, x, y| if x < 160 { 16 } else { picture(t, x, y) });
+        assert!(got.iter().all(|m| *m == [0.0; 4]), "{:?}", got.last());
     }
 }

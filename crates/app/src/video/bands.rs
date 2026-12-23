@@ -12,9 +12,11 @@ const DARK: u8 = 20;
 const FLAT: u8 = 12;
 /// The middle of a frame this far above black on average is plainly lit; only such frames are evidence.
 const LIT: u32 = 40;
-/// Lit frames looked at before deciding, one frame in every `EVERY`: about a second of video or more.
-const EVIDENCE: u32 = 6;
-const EVERY: u32 = 6;
+/// Lit frames looked at before deciding, one frame in every `EVERY`: half a second of video. The decision is
+/// shown only from the next scene that has the bands too, and the mask (mask.rs) follows them meanwhile, so it
+/// need not wait longer.
+const EVIDENCE: u32 = 5;
+const EVERY: u32 = 3;
 /// Once bands are cut, one frame in so many is looked at again for picture where a band was thought to be.
 const RECHECK: u32 = 90;
 /// Samples along each line looked at.
@@ -379,6 +381,10 @@ impl Trim {
         if why.is_empty() {
             return;
         }
+        // Bands at the sides go together: one left alone would push the picture off its middle.
+        if (wider.left == 0) != (wider.right == 0) {
+            (wider.left, wider.right) = (0, 0);
+        }
         self.shown = wider;
         keep(&self.key, None);
         crate::log::note(&format!("video {}: black bands shown again, {}", self.name, why.join(" and ")));
@@ -581,7 +587,7 @@ mod tests {
         let mut t = trim();
         let banded = letterbox(46, None);
         for n in 0..200 {
-            let (l, raw) = frame(W, H, |x, y| if n < 40 { banded(n, x, y) } else { picture(n, x, y) });
+            let (l, raw) = frame(W, H, |x, y| if n < 20 { banded(n, x, y) } else { picture(n, x, y) });
             assert_eq!(t.laid(l, &raw, false).height, H, "frame {n}");
         }
         assert_eq!(t.decision(), Some(Bands { width: W, height: H, ..Bands::default() }));
@@ -635,5 +641,26 @@ mod tests {
                 t.looked
             );
         }
+    }
+
+    #[test]
+    fn side_bands_are_decided_within_half_a_second() {
+        let mut t = trim();
+        run(
+            &mut t,
+            EVERY * (EVIDENCE - 1) + 1,
+            |t, x, y| if !(80..W - 80).contains(&x) { 16 } else { picture(t, x, y) },
+        );
+        assert!(t.decision().is_some_and(|b| near(b.left, 80) && near(b.right, 80)), "{:?}", t.decision());
+    }
+
+    #[test]
+    fn picture_in_one_side_band_shows_both_sides_whole() {
+        let mut t = trim();
+        let sides = |t: u32, x: u32, y: u32| if !(80..W - 80).contains(&x) { 16 } else { picture(t, x, y) };
+        run(&mut t, 40, sides);
+        assert!(t.decision().is_some_and(|b| b.left > 0 && b.right > 0));
+        let l = run(&mut t, RECHECK + 2, |t, x, y| if x >= W - 80 { 200 } else { sides(t, x, y) });
+        assert_eq!(l.width, W, "{l:?}");
     }
 }
