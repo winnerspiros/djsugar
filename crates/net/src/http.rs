@@ -328,9 +328,10 @@ fn front_of(part: &Path, n: usize) -> Option<Vec<u8>> {
     buf.iter().any(|&b| b != 0).then_some(buf)
 }
 
-/// Whether `url` holds the very file of `total` bytes whose `front` is in: same length and same first bytes.
-fn same_file(url: &str, headers: &[(&str, &str)], total: u64, front: &[u8]) -> bool {
-    let end = front.len() as u64 - 1;
+/// Whether `url` holds the very file of `total` bytes whose `front` is in: same length and same first bytes. With
+/// no front in yet, the length alone says, by the server's word or the link's own `clen`.
+fn same_file(url: &str, headers: &[(&str, &str)], total: u64, front: Option<&[u8]>) -> bool {
+    let end = front.map_or(0, |f| f.len() as u64 - 1);
     let mut req = if url.contains("googlevideo.com/") {
         agent().get(ranged(url, 0, end))
     } else {
@@ -345,10 +346,17 @@ fn same_file(url: &str, headers: &[(&str, &str)], total: u64, front: &[u8]) -> b
         .get("Content-Range")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit_once('/').and_then(|(_, n)| n.parse::<u64>().ok()));
+    let length = length.or_else(|| clen(url));
+    let Some(front) = front else { return resp.status().as_u16() < 400 && length.is_none_or(|n| n == total) };
     let mut got = Vec::new();
     let read = resp.body_mut().with_config().limit(front.len() as u64).reader().read_to_end(&mut got);
     // A link with the range in its query answers 200 with no Content-Range: its length is told by the client.
     read.is_ok() && got == front && length.is_none_or(|n| n == total)
+}
+
+/// The length a YouTube link says its file is, in its query.
+fn clen(url: &str) -> Option<u64> {
+    url.split_once('?')?.1.split('&').find_map(|p| p.strip_prefix("clen="))?.parse().ok()
 }
 
 /// [`download_any`] that, when its links are refused part way, asks `relink` for another link to the same file
@@ -429,18 +437,18 @@ pub fn download_carrying(
         }
         let Some(relink) = relink.filter(|_| !relinked.swap(true, Relaxed)) else { return false };
         let had = done.load(Relaxed);
-        let Some(front) = front_of(&part, 1024).filter(|_| had > 0) else {
-            crate::note(&format!("HTTP {status} before the front was in: the download is not carried on"));
-            return false;
-        };
+        // Refused before the front was in, the download still goes on from another link of the same length: given
+        // up, the deck waiting on its front had nothing until a whole other fetch came.
+        let front = front_of(&part, 1024).filter(|_| had > 0);
         crate::note(&format!("HTTP {status} with {had} of {total} bytes in: asking for another link to carry on"));
         let asked = Instant::now();
         for (n, (link, ua)) in relink().into_iter().enumerate() {
-            if same_file(&link, &with_agent(headers, Some(&ua)), total, &front) {
+            if same_file(&link, &with_agent(headers, Some(&ua)), total, front.as_deref()) {
                 crate::note(&format!(
-                    "carrying on with link {} after {} ms: same length and the same first 1024 bytes",
+                    "carrying on with link {} after {} ms: same length{}",
                     n + 1,
-                    asked.elapsed().as_millis()
+                    asked.elapsed().as_millis(),
+                    if front.is_some() { " and the same first 1024 bytes" } else { ", the front not in yet" }
                 ));
                 *got = Some((link, ua));
                 return true;
@@ -817,6 +825,25 @@ mod tests {
         let asked = asked.lock().unwrap().clone();
         assert_eq!(asked.first(), Some(&(0, 1023)), "{asked:?}");
         assert!(asked[1..].iter().all(|r| r.0 >= 1_000_000), "{asked:?}");
+    }
+
+    #[test]
+    fn a_file_refused_before_its_front_is_in_is_carried_on_all_the_same() {
+        // As in the owner's log: the first link was refused at its first bytes, and the download was given up.
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8 + 1).collect();
+        let (dying, _) = serve_refusing(data.clone(), 0);
+        let (whole, _) = serve_told(data.clone(), data.len());
+        let short = serve(data[..1000].to_vec(), 1000);
+        let dir = std::env::temp_dir().join(format!("dl-carry-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("a.webm");
+        let others = || vec![(short.clone(), "ua".to_owned()), (whole.clone(), "ua".to_owned())];
+        let got = download_carrying(&[&dying], &[], &to, Some(data.len() as u64), 1, &|_, _| true, Some(&others));
+        let file = std::fs::read(&to).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got.ok(), Some(data.len() as u64), "a link of another length is passed over");
+        assert!(file == data);
+        assert_eq!(clen("https://r1.googlevideo.com/videoplayback?itag=251&clen=2849926&x=1"), Some(2_849_926));
     }
 
     #[test]

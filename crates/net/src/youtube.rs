@@ -325,6 +325,38 @@ fn failing(c: &Client, signed: bool) {
     }
 }
 
+/// Every client's answer for the songs lately asked for, the video and the agent it is asked with: a link
+/// refused is carried on at once from another client's of the same file, nobody asked again.
+static SPARES: Mutex<Vec<(String, &'static str, Vec<Format>, Instant)>> = Mutex::new(Vec::new());
+/// How many answers are kept as spares, and for how long: a link runs out in hours, a song is heard in minutes.
+const SPARES_KEPT: usize = 24;
+const SPARE_FOR: Duration = Duration::from_secs(30 * 60);
+
+fn keep_spare(video: &str, agent: &'static str, formats: &[Format]) {
+    let mut all = SPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(v, a, _, at)| !(v == video && *a == agent) && at.elapsed() < SPARE_FOR);
+    all.push((video.to_owned(), agent, formats.to_vec(), Instant::now()));
+    let over = all.len().saturating_sub(SPARES_KEPT);
+    all.drain(..over);
+}
+
+/// Another client's link to the same file of `video` as `f`, asked with an agent not `ua`: same format, same
+/// length, open now.
+fn spare_for(video: &str, ua: &str, f: &Format) -> Vec<(&'static str, Format)> {
+    let all = SPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let itag = param(&f.url, "itag");
+    all.iter()
+        .rev()
+        .filter(|(v, a, _, at)| v == video && *a != ua && at.elapsed() < SPARE_FOR)
+        .filter_map(|(_, a, formats, _)| {
+            let same = formats
+                .iter()
+                .find(|g| !g.pieces && g.ready.is_none() && g.size == f.size && param(&g.url, "itag") == itag);
+            same.map(|g| (*a, g.clone()))
+        })
+        .collect()
+}
+
 /// The agents of the clients whose files were refused midway this session, their first bytes handed out and
 /// the rest not: their stream of pieces is taken before their files from then on, and no picture from a file.
 static FILES_REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1106,6 +1138,11 @@ impl YouTube {
                     let at = Instant::now();
                     let answer = me.answer(&video, c, signed, tokens.as_ref(), &cookies);
                     let unlocked = answer.is_ok();
+                    if let Ok(f) = &answer
+                        && !me.behind
+                    {
+                        keep_spare(&video, c.agent, f);
+                    }
                     // Once the file has come nobody listens: an answer after that is let fall unnoted.
                     if tx.send((i, answer)).is_ok() && unlocked {
                         crate::note(&format!(
@@ -1511,7 +1548,15 @@ impl YouTube {
                 let relink = || -> Vec<(String, String)> {
                     // Carried on or not, this client's files were refused part way: it is asked later next time.
                     note_files_refused(ua);
-                    let mut out = Vec::new();
+                    // The answers already in come first: asked with the song's, they cost no wait.
+                    let mut out: Vec<(String, String)> = spare_for(video, ua, &f)
+                        .into_iter()
+                        .map(|(a, g)| (with_token(&g, tokens.as_ref(), a), a.to_owned()))
+                        .collect();
+                    if !out.is_empty() {
+                        crate::note(&format!("youtube {video}: {} spare links already in", out.len()));
+                        return out;
+                    }
                     if tokens.is_some()
                         && let Ok(t) = self.mint(video)
                         && let fresh = with_token(&f, Some(&t), ua)
@@ -2979,6 +3024,25 @@ mod tests {
         // Kept between runs, as a few words beside the songs.
         assert_eq!(Learned::read(&l.text()), l);
         assert_eq!(Learned::read("won 99\nnonsense"), Learned::default());
+    }
+
+    #[test]
+    fn a_refused_link_has_another_clients_answer_for_the_same_file_at_hand() {
+        let v = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://a/x?itag=251&clen=9", "bitrate": 160_000,
+             "audioSampleRate": "48000", "contentLength": "9"}]}});
+        let mine = player_formats(&v).unwrap();
+        let mut theirs = mine.clone();
+        theirs[0].url = "https://b/x?itag=251&clen=9".into();
+        keep_spare("spare______", "me", &mine);
+        keep_spare("spare______", "them", &theirs);
+        keep_spare("other______", "them", &theirs);
+        let spares = spare_for("spare______", "me", &mine[0]);
+        assert_eq!(spares.len(), 1, "never the refused client's own");
+        assert_eq!((spares[0].0, spares[0].1.url.as_str()), ("them", "https://b/x?itag=251&clen=9"));
+        let mut other_size = mine[0].clone();
+        other_size.size = Some(10);
+        assert!(spare_for("spare______", "me", &other_size).is_empty(), "another length is another file");
     }
 
     #[test]
