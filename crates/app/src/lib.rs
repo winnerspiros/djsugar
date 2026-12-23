@@ -149,6 +149,11 @@ pub struct Ui {
     hint: djsugar_engine::hint::Hint,
 }
 
+thread_local! {
+    /// The gaps between frames since the last note, in milliseconds, for the perf line's percentiles.
+    static GAPS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The time a frame is asked to be laid out and handed to the GPU in, told to the scheduler.
 const FRAME_TARGET: std::time::Duration = std::time::Duration::from_millis(2);
 
@@ -179,6 +184,7 @@ const MINI: (f32, f32) = (400.0, 150.0);
 impl Ui {
     pub fn new(read: Reader) -> Self {
         log::hook();
+        log::blade_lines();
         // Before any other thread starts: the models share few cores, and leave the rest to the sound.
         djsugar_engine::background::configure();
         stage("ui");
@@ -476,6 +482,7 @@ impl Ui {
         let now = std::time::Instant::now();
         self.frames.1 += 1;
         self.slowest = self.slowest.max(now - self.last_frame);
+        GAPS.with(|g| g.borrow_mut().push((now - self.last_frame).as_secs_f32() * 1e3));
         self.last_frame = now;
         let since = now - self.frames.0;
         if since.as_secs() >= 10 {
@@ -575,6 +582,22 @@ impl Ui {
                 )
             ));
             self.frames = (now, 0);
+            GAPS.with(|g| {
+                let mut g = g.borrow_mut();
+                g.sort_by(f32::total_cmp);
+                let at = |q: f32| {
+                    g.get(((g.len() as f32 * q) as usize).min(g.len().saturating_sub(1))).copied().unwrap_or(0.0)
+                };
+                let avg = g.iter().sum::<f32>() / g.len().max(1) as f32;
+                log::note(&format!(
+                    "perf: {} frames, present to present {avg:.2} ms on average, p50 {:.2}, p95 {:.2}, p99 {:.2} ms",
+                    g.len(),
+                    at(0.5),
+                    at(0.95),
+                    at(0.99)
+                ));
+                g.clear();
+            });
             self.slowest = std::time::Duration::ZERO;
             self.busiest = std::time::Duration::ZERO;
         }

@@ -494,3 +494,29 @@ mod tests {
         assert!(said.ends_with("\n  frames"), "{said}");
     }
 }
+
+/// Blade's own lines (`blade_graphics` at info: image layouts, present waits, imported buffers), sent to the log so a
+/// test phone's logcat shows which of the GPU's paths ran.
+struct BladeLines;
+
+impl ::log::Log for BladeLines {
+    fn enabled(&self, m: &::log::Metadata) -> bool {
+        m.target().starts_with("blade") && m.level() <= ::log::Level::Info
+    }
+
+    fn log(&self, r: &::log::Record) {
+        if self.enabled(r.metadata()) {
+            note(&format!("{} {}: {}", r.level(), r.target(), r.args()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Lets Blade's info lines through to the log.
+pub fn blade_lines() {
+    static LINES: BladeLines = BladeLines;
+    if ::log::set_logger(&LINES).is_ok() {
+        ::log::set_max_level(::log::LevelFilter::Info);
+    }
+}

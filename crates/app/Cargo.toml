@@ -15,6 +15,7 @@ blade = ["sugar-ui/blade"]
 wgpu = ["sugar-ui/wgpu"]
 
 [dependencies]
+log = "0.4"
 sugar-layout = { path = "../layout" }
 sugar-ui = { path = "../ui", default-features = false }
 sugar-engine = { path = "../engine" }
