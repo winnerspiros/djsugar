@@ -7,7 +7,7 @@ BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 export PATH="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 TARGET=${TARGET:-aarch64-linux-android}
 ABI=${ABI:-arm64-v8a}
-cargo build --release --target "$TARGET" -p djsugar --lib ${FEATURES:+--features "$FEATURES"}
+cargo build --release --target "$TARGET" -p djsugar --lib --no-default-features --features "${FEATURES:-blade}"
 OUT=target/android
 rm -rf "$OUT" && mkdir -p "$OUT/lib/$ABI" "$OUT/assets"
 cp -r res/samples "$OUT/assets/samples"

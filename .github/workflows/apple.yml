@@ -39,8 +39,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
-      - name: Blade renderer
-        run: cargo clippy -p sugar-ui -p djsugar --all-targets --features djsugar/blade --locked -- -D clippy::all
+      - name: wgpu renderer
+        run: |
+          cargo clippy -p sugar-ui -p djsugar --all-targets --no-default-features --features djsugar/wgpu --locked -- -D clippy::all
+          cargo test -p sugar-ui --no-default-features --features wgpu --profile ci --locked
       - run: cargo test --workspace --profile ci --locked
       - run: cargo build --release -p djsugar -p djsugar-signin --locked
       - name: Installer
@@ -50,8 +52,8 @@ jobs:
           name: djsugar-macos
           path: dist
       - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
-      - name: Blade renderer on iOS
-        run: cargo clippy --target aarch64-apple-ios -p djsugar --features blade --locked -- -D clippy::all
+      - name: wgpu renderer on iOS
+        run: cargo clippy --target aarch64-apple-ios -p djsugar --no-default-features --features wgpu --locked -- -D clippy::all
       # The simulator and Intel Macs, checked from the same Mac: no installer is made for either.
       - run: cargo clippy --target aarch64-apple-ios-sim -p djsugar --locked -- -D clippy::all
       - run: cargo clippy --target x86_64-apple-darwin -p djsugar --locked -- -D clippy::all

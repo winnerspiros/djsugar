@@ -792,6 +792,7 @@ mod tests {
         assert_eq!(p.glyphs().len(), 2 * n * line.len());
     }
 
+    #[cfg(feature = "wgpu")]
     #[test]
     fn the_shaders_are_sound() {
         use wgpu::naga::{front::wgsl, valid};

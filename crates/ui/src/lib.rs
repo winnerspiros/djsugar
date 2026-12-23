@@ -1,3 +1,6 @@
+#[cfg(not(any(feature = "blade", feature = "wgpu")))]
+compile_error!("sugar-ui draws with Blade (the default feature) or wgpu: one of them is needed");
+
 mod behind;
 #[cfg(feature = "blade")]
 mod blade;
