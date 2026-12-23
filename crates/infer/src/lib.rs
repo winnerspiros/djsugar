@@ -1,4 +1,4 @@
-//! Fixed-shape models on the best this device has: a Snapdragon NPU (QNN), another phone's GPU (LiteRT), Apple's
+//! Fixed-shape models on the best this device has: a Snapdragon NPU (QNN), Google Tensor's (LiteRT), a phone's GPU (LiteRT), Apple's
 //! Neural Engine (Core ML), a desktop's NVIDIA GPU (ONNX Runtime) or the CPU (rten), in the platform's order, each on
 //! its own file; the first that opens and passes the caller's check is kept and remembered for the device.
 
@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub mod coreml;
 #[cfg(unix)]
 pub mod litert;
+#[cfg(unix)]
+pub mod litert_npu;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod ortgpu;
 #[cfg(target_os = "android")]
@@ -32,6 +34,8 @@ fn rten_baseline(dir: &Path, name: &str, shape: &[usize], input: &[f32]) -> Opti
 pub enum Kind {
     /// ONNX Runtime's QNN provider with a context binary compiled for one Hexagon generation.
     Qnn,
+    /// LiteRT's NPU accelerator: the model compiled on the phone for its NPU (Google Tensor's TPU).
+    LiteRtNpu,
     /// LiteRT's GPU delegate.
     LiteRtGpu,
     /// Core ML: the Neural Engine where there is one, else the GPU and CPU.
@@ -43,11 +47,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Qnn, Kind::LiteRtGpu, Kind::CoreMl, Kind::OrtGpu, Kind::Rten];
+    pub const ALL: [Kind; 6] = [Kind::Qnn, Kind::LiteRtNpu, Kind::LiteRtGpu, Kind::CoreMl, Kind::OrtGpu, Kind::Rten];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Qnn => "qnn",
+            Kind::LiteRtNpu => "litert-npu",
             Kind::LiteRtGpu => "litert-gpu",
             Kind::CoreMl => "coreml",
             Kind::OrtGpu => "ort-gpu",
@@ -64,6 +69,7 @@ impl Kind {
     pub fn file(self, name: &str) -> String {
         let ext = match self {
             Kind::Qnn => "onnx",
+            Kind::LiteRtNpu => "npu.tflite",
             Kind::LiteRtGpu => "tflite",
             Kind::CoreMl => "mlmodelc",
             Kind::OrtGpu => "gpu.onnx",
@@ -100,7 +106,7 @@ impl Os {
     /// open, so a phone without a Snapdragon NPU falls through QNN to its GPU.
     pub fn order(self) -> &'static [Kind] {
         match self {
-            Os::Android => &[Kind::Qnn, Kind::LiteRtGpu, Kind::Rten],
+            Os::Android => &[Kind::Qnn, Kind::LiteRtNpu, Kind::LiteRtGpu, Kind::Rten],
             Os::Apple => &[Kind::CoreMl, Kind::Rten],
             Os::Other => &[Kind::OrtGpu, Kind::Rten],
         }
@@ -139,6 +145,8 @@ fn backend(kind: Kind) -> Option<Box<dyn Backend>> {
     match kind {
         #[cfg(target_os = "android")]
         Kind::Qnn => Some(Box::new(qnn::Qnn)),
+        #[cfg(unix)]
+        Kind::LiteRtNpu => Some(Box::new(litert_npu::LiteRtNpu)),
         #[cfg(unix)]
         Kind::LiteRtGpu => Some(Box::new(litert::LiteRtGpu)),
         #[cfg(target_vendor = "apple")]

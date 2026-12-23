@@ -44,8 +44,8 @@ fn set_getting(v: Option<(&'static str, u64, u64)>) {
     *GETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = v;
 }
 
-/// The parts this phone's chip gets: its Hexagon NPU generation's on Snapdragons the NPU parts are built for, else
-/// those for LiteRT's GPU delegate alone (Tensor, Exynos, Dimensity and older Snapdragons).
+/// The parts this phone's chip gets: its Hexagon NPU generation's on Snapdragons the NPU parts are built for, the
+/// GPU's with LiteRT's NPU runtime on Google Tensor G3 and later (their TPU), else those for LiteRT's GPU delegate.
 #[cfg(any(target_os = "android", test))]
 fn parts(soc: &str) -> &'static str {
     match soc {
@@ -54,6 +54,7 @@ fn parts(soc: &str) -> &'static str {
         "SM8650" => "v75",
         "SM8750" => "v79",
         "SM8850" => "v81",
+        _ if soc.strip_prefix("Tensor G").and_then(|g| g.parse::<u32>().ok()).is_some_and(|g| g >= 3) => "tensor",
         _ => "gpu",
     }
 }
@@ -165,6 +166,10 @@ pub fn npu() {
             let v = parts(&soc());
             crate::log::note(&format!("the NPU: getting the parts for {v}"));
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join(format!("npu-{v}"));
+            // A Tensor that had the GPU's parts keeps them: its set is those and LiteRT's NPU runtime.
+            if v == "tensor" && !dir.exists() {
+                let _ = std::fs::rename(dir.with_file_name("npu-gpu"), &dir);
+            }
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let list = dir.join("list.txt");
             forget_qwen(&dir);
@@ -467,7 +472,9 @@ mod tests {
     fn snapdragons_get_their_npus_parts_and_other_chips_the_gpus() {
         assert_eq!(super::parts("SM8550"), "v73");
         assert_eq!(super::parts("SM8650"), "v75");
-        assert_eq!(super::parts("Tensor G3"), "gpu");
+        assert_eq!(super::parts("Tensor G3"), "tensor");
+        assert_eq!(super::parts("Tensor G5"), "tensor");
+        assert_eq!(super::parts("Tensor G2"), "gpu");
         assert_eq!(super::parts("s5e9945"), "gpu");
         assert_eq!(super::parts(""), "gpu");
     }

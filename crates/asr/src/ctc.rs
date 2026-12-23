@@ -372,7 +372,7 @@ impl Emitter for Part {
 }
 
 /// The aligner from `dir`: its letters from `ctc.json` and its network on the first of `backends` that opens it
-/// and reads a window of silence into frames of as many classes (the backend kept is remembered in `dir`).
+/// and reads a window of silence into frames of as many classes, all numbers (the backend kept is remembered in `dir`).
 pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>]) -> Result<Aligner, String> {
     let vocab = std::fs::read(dir.join(format!("{NAME}.json"))).map_err(|e| format!("{NAME}.json: {e}"))?;
     let vocab = Vocab::from_json(&vocab)?;
@@ -383,8 +383,8 @@ pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>])
     let check = |s: &dyn djsugar_infer::Session| {
         let out = s.run(&[(&[1, WINDOW], &vec![0.0; WINDOW])])?;
         match out.first() {
-            Some(o) if !o.is_empty() && o.len() % classes == 0 => Ok(()),
-            _ => Err(format!("it does not score {classes} classes a frame")),
+            Some(o) if !o.is_empty() && o.len() % classes == 0 && o.iter().all(|x| x.is_finite()) => Ok(()),
+            _ => Err(format!("it does not score {classes} classes a frame in numbers")),
         }
     };
     let opened = djsugar_infer::open(&spec, dir, backends, Some(&picks), &check)?;

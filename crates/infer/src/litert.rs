@@ -19,6 +19,11 @@ pub fn set_cache(dir: PathBuf) {
     let _ = CACHE.set(dir);
 }
 
+/// The folder [`set_cache`] gave, where models compiled on this phone are kept.
+pub(crate) fn cache() -> Option<&'static Path> {
+    CACHE.get().map(PathBuf::as_path)
+}
+
 /// `TfLiteGpuDelegateOptionsV2`'s leading fields, as every LiteRT since TensorFlow 2.4 has them; LiteRT fills the
 /// rest with its defaults, the room after them larger than any version's.
 #[repr(C)]
@@ -161,7 +166,7 @@ fn same_shape(shape: &[usize], dims: &[c_int]) -> Result<(), String> {
     if fits { Ok(()) } else { Err(format!("an input of shape {shape:?} given to one of {dims:?}")) }
 }
 
-type Ptr = *mut c_void;
+pub(crate) type Ptr = *mut c_void;
 
 /// The functions of LiteRT's C API used here, from its two libraries, loaded once a process and kept.
 struct Api {
@@ -190,7 +195,7 @@ struct Api {
 }
 
 /// `name` in `dir` where it is there, else as the system finds it (the app's own libraries); Err with why not.
-fn load(dir: &Path, name: &str) -> Result<Ptr, String> {
+pub(crate) fn load(dir: &Path, name: &str) -> Result<Ptr, String> {
     let there = dir.join(name);
     let path = if there.is_file() { there.to_string_lossy().into_owned() } else { name.to_owned() };
     let c = CString::new(path).map_err(|e| e.to_string())?;
@@ -208,7 +213,7 @@ fn load(dir: &Path, name: &str) -> Result<Ptr, String> {
 /// `name` from `lib`, as a function of type `F`.
 /// # Safety
 /// `F` must be the function's C signature.
-unsafe fn symbol<F: Copy>(lib: Ptr, name: &str) -> Result<F, String> {
+pub(crate) unsafe fn symbol<F: Copy>(lib: Ptr, name: &str) -> Result<F, String> {
     let c = CString::new(name).map_err(|e| e.to_string())?;
     // SAFETY: a library handle from dlopen and a NUL-terminated name.
     let f = unsafe { libc::dlsym(lib, c.as_ptr()) };

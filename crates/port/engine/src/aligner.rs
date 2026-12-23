@@ -79,6 +79,28 @@ static CTC: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// phone has one, one for LiteRT's GPU delegate): the NPU's first, then the GPU's, then the CPU's.
 pub fn set_ctc(dir: std::path::PathBuf) {
     let _ = CTC.set(dir);
+    preload();
+}
+
+/// Loads the CTC aligner ahead of the next song's words, on a low-priority thread, where none is kept or loading:
+/// LiteRT compiles it for the NPU or GPU (seconds), which mid-song stalled the screen. A Snapdragon's NPU context
+/// loads in a moment and is left to load when needed, not to crowd the NPU HTDemucs and Beat This! run on.
+pub fn preload() {
+    static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(dir) = CTC.get() else { return };
+    let kept = CTC_LOADED.try_lock().map_or(true, |slot| slot.is_some());
+    if kept || dir.join(djsugar_infer::Kind::Qnn.file(djsugar_asr::ctc::NAME)).exists() || LOADING.swap(true, Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        crate::background::lower_priority();
+        crate::background::pause_while_away("aligner");
+        if let Err(why) = ctc_aligner() {
+            crate::note(&format!("aligner: not loaded ahead: {why}"));
+        }
+        LOADING.store(false, Relaxed);
+    });
 }
 
 /// Whether the CTC aligner's parts are on hand.
