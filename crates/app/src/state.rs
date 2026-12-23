@@ -2335,6 +2335,7 @@ impl State {
             lib,
             touch: held || (lib && (self.listen.quick() || self.videos.as_ref().is_some_and(|v| v.fading()))),
             video: lib && self.videos.as_ref().is_some_and(crate::video::Videos::moving),
+            smooth: crate::video::smooth(),
             woken: crate::video::WAKES,
             ambient: lib && self.listen.smooth,
             drift: lib && self.listen.drift,
@@ -11106,6 +11107,8 @@ pub struct Pace {
     pub touch: bool,
     /// A music video showing: as often as it brings a picture.
     pub video: bool,
+    /// Its pictures are asked at 60 a second, not 30.
+    pub smooth: bool,
     /// The video's decoder wakes the screen for each picture, so none has to be looked for.
     pub woken: bool,
     /// Bubbles adrift, the sung word, the music's pictures: slow, soft movements.
@@ -11121,10 +11124,17 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// A video brings 24 to 30 pictures a second: drawn a little faster than that, none is shown late.
-    const VIDEO: u64 = 30;
-    /// A page drawn this often, in milliseconds between frames, shows a video's pictures as they come by itself.
-    pub const SAMPLED: u64 = 20;
+    /// A video brings 24 to 30 pictures a second, or 60 when smooth: drawn a little faster than that, none is
+    /// shown late.
+    const fn video_gap(smooth: bool) -> u64 {
+        if smooth { 15 } else { 30 }
+    }
+
+    /// A page drawn this often, in milliseconds between frames, shows a video's pictures as they come by itself:
+    /// at 30 a second, every 20 ms; at 60, only every refresh of a fast screen.
+    pub const fn sampled(smooth: bool) -> u64 {
+        if smooth { 8 } else { 20 }
+    }
 
     /// How long to leave between frames, and what asked for it.
     pub fn gap(self) -> (std::time::Duration, &'static str) {
@@ -11148,12 +11158,12 @@ impl Pace {
         };
         // Woken for each of a video's pictures, the page is paced only by what moves faster than those come.
         if self.video && self.woken && !self.touch {
-            let fast = self.ambient && ambient <= Self::SAMPLED;
+            let fast = self.ambient && ambient <= Self::sampled(self.smooth);
             return if fast { (ms(ambient), "bubbles or words") } else { (ms(100), "the video's own pictures") };
         }
         [
             (self.touch, 0, "touch"),
-            (self.video, Self::VIDEO, "the video"),
+            (self.video, Self::video_gap(self.smooth), "the video"),
             (self.ambient, ambient, "bubbles or words"),
             // Slow wandering needs no more than thirty frames a second; warm, twenty; hot, none.
             (self.drift && self.heat < 3, if self.heat < 2 { 33 } else { 50 }, "drifting bubbles"),
@@ -11368,6 +11378,9 @@ pub(crate) mod tests {
         assert_eq!(video.gap(), (ms(30), "the video"));
         assert_eq!(Pace { ambient: true, ..video }.gap().0, ms(16));
         assert_eq!(Pace { ambient: true, heat: 3, ..video }.gap(), (ms(30), "the video"));
+        // At 60 pictures a second it is drawn twice as often, bubbles or not.
+        assert_eq!(Pace { smooth: true, ..video }.gap(), (ms(15), "the video"));
+        assert_eq!(Pace { smooth: true, ambient: true, ..video }.gap(), (ms(15), "the video"));
         // Only the bar creeping: twenty a second; nothing at all: ten.
         assert_eq!(Pace { lib: true, playing: true, ..Pace::default() }.gap(), (ms(50), "the song's bar"));
         assert_eq!(Pace { lib: true, ..Pace::default() }.gap(), (ms(100), "nothing moving"));
@@ -11386,6 +11399,8 @@ pub(crate) mod tests {
         assert_eq!(Pace { ambient: true, ..woken }.gap(), (ms(16), "bubbles or words"));
         assert_eq!(Pace { ambient: true, heat: 3, ..woken }.gap().0, ms(100));
         assert_eq!(Pace { touch: true, ..woken }.gap(), (ms(0), "touch"));
+        // At 60 a second, bubbles at 60 are no oftener: the pictures wake the page themselves.
+        assert_eq!(Pace { smooth: true, ambient: true, ..woken }.gap(), (ms(100), "the video's own pictures"));
         // Other views: every frame while a deck plays, as the DJ's waveforms scroll.
         assert_eq!(Pace { playing: true, ..Pace::default() }.gap().0, ms(0));
         assert_eq!(Pace::default().gap().0, ms(100));

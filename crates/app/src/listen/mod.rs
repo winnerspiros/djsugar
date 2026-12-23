@@ -800,19 +800,29 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let whole = film >= 0.999;
     // Pulled or settling, full screen keeps its video's lines: a pull given back asks for nothing new.
     let kept = showing;
-    // A window resized while in full screen asks for its new lines; only a change of them is acted on.
+    // Full screen on a phone lying on its side suits 60 frames a second; upright, or in the small picture, 30.
+    let smooth = match () {
+        _ if !kept => (false, "the video is not full screen"),
+        _ if window.w > window.h => (true, "full screen, the phone on its side"),
+        _ => (false, "the phone stands upright"),
+    };
+    // A window resized or turned while in full screen asks for its new lines; only a change of them is acted on.
     if kept
         && s.listen.film_whole
         && let Some(v) = s.videos.as_mut()
     {
-        v.want((window.w.min(window.h) * p.scale()).round() as u32, "full screen");
+        v.want((window.w.min(window.h) * p.scale()).round() as u32, "full screen", smooth);
     }
     if kept != s.listen.film_whole {
         s.listen.film_whole = kept;
         // Full screen wants the screen's own lines (its short side, so a lying phone too); the small picture less.
         let lines = (window.w.min(window.h) * p.scale()).round() as u32;
         if let Some(v) = s.videos.as_mut() {
-            if kept { v.want(lines, "full screen") } else { v.want(crate::video::SHARP, "the small picture") }
+            if kept {
+                v.want(lines, "full screen", smooth)
+            } else {
+                v.want(crate::video::SHARP, "the small picture", smooth)
+            }
         }
         crate::log::note(&if kept {
             let size = s.videos.as_ref().and_then(|v| v.layers(p).last().and_then(|l| p.video_size(l.0)));

@@ -156,10 +156,13 @@ pub fn timed(list: &str, base: &str) -> Option<Vec<(String, f64)>> {
     Some(all)
 }
 
-/// The playlists of the picture to show, best first, each with its width, lines and codec: H.264 alone, which
-/// every phone decodes and comes in transport streams; the least of at least the class of `lines`, else the
-/// best, and of those the one of fewer frames a second. A film wider than 16:9 is judged by its width too.
-pub fn pictures(master: &str, base: &str, lines: u32) -> Vec<(String, u32, u32, String)> {
+/// A playlist of a picture: its link, width, lines, codec, and whether it runs at more than 30 frames a second.
+pub type Rung = (String, u32, u32, String, bool);
+
+/// The playlists of the picture to show, best first: H.264 alone, which every phone decodes and comes in
+/// transport streams; the least of at least the class of `lines`, else the best, and of those the one of 60 frames
+/// a second when `smooth`, else of 30. A film wider than 16:9 is judged by its width too.
+pub fn pictures(master: &str, base: &str, lines: u32, smooth: bool) -> Vec<Rung> {
     let mut found = Vec::new();
     let mut rows = master.lines();
     while let Some(row) = rows.next() {
@@ -183,10 +186,17 @@ pub fn pictures(master: &str, base: &str, lines: u32) -> Vec<(String, u32, u32, 
         let fast = attribute(row, "FRAME-RATE").and_then(|r| r.parse::<f64>().ok()).is_some_and(|r| r > 31.0);
         let bits = attribute(row, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
         let class = height.max(width * 9 / 16);
-        found.push(((class < lines, class.abs_diff(lines), fast, bits), link.trim(), width, height, codec));
+        found.push((
+            (class < lines, class.abs_diff(lines), fast != smooth, bits),
+            link.trim(),
+            width,
+            height,
+            codec,
+            fast,
+        ));
     }
     found.sort_by_key(|f| f.0);
-    found.into_iter().map(|f| (joined(base, f.1), f.2, f.3, f.4.to_owned())).collect()
+    found.into_iter().map(|f| (joined(base, f.1), f.2, f.3, f.4.to_owned(), f.5)).collect()
 }
 
 /// A stream's picture as a playlist of short transport streams, read one by one as it plays.
@@ -199,8 +209,10 @@ pub struct Pieces {
     pub height: u32,
     /// Its codec as the playlist names it.
     pub codec: String,
-    /// The other playlists of the same picture, best first, to fall back on: link, width, lines, codec.
-    pub rest: Vec<(String, u32, u32, String)>,
+    /// It runs at more than 30 frames a second.
+    pub fast: bool,
+    /// The other playlists of the same picture, best first, to fall back on.
+    pub rest: Vec<Rung>,
 }
 
 impl Pieces {
@@ -225,18 +237,18 @@ impl Pieces {
 
 /// The pieces of the picture `lines` tall in the stream at `manifest`: the best of its playlists that is one of
 /// plain transport streams.
-pub fn picture_at(manifest: &str, headers: &[(&str, &str)], lines: u32) -> Result<Pieces> {
+pub fn picture_at(manifest: &str, headers: &[(&str, &str)], lines: u32, smooth: bool) -> Result<Pieces> {
     let master = String::from_utf8_lossy(&get(manifest, headers)?).into_owned();
     let headers = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-    first_plain(pictures(&master, manifest, lines), headers)
+    first_plain(pictures(&master, manifest, lines, smooth), headers)
 }
 
 /// The first of `rungs` whose playlist is one of plain transport streams, the rest kept to fall back on.
-fn first_plain(mut rungs: Vec<(String, u32, u32, String)>, headers: Vec<(String, String)>) -> Result<Pieces> {
+fn first_plain(mut rungs: Vec<Rung>, headers: Vec<(String, String)>) -> Result<Pieces> {
     let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut last = Error::Parse("no H.264 picture in the playlist");
     while !rungs.is_empty() {
-        let (link, width, height, codec) = rungs.remove(0);
+        let (link, width, height, codec, fast) = rungs.remove(0);
         let list = match get(&link, &borrowed) {
             Ok(l) => String::from_utf8_lossy(&l).into_owned(),
             Err(e) => {
@@ -247,7 +259,7 @@ fn first_plain(mut rungs: Vec<(String, u32, u32, String)>, headers: Vec<(String,
         // A list that names a start piece is of MP4 pieces, which the reader of transport streams can't take.
         let plain = pieces(&list, &link).0.is_none();
         match timed(&list, &link).filter(|l| plain && !l.is_empty()) {
-            Some(links) => return Ok(Pieces { links, headers, width, height, codec, rest: rungs }),
+            Some(links) => return Ok(Pieces { links, headers, width, height, codec, fast, rest: rungs }),
             None => last = Error::Parse("a playlist of pieces that are not plain transport streams"),
         }
     }
@@ -492,15 +504,15 @@ mod tests {
                 format!("#EXT-X-STREAM-INF:BANDWIDTH={},CODECS=\"avc1.4D401E\",RESOLUTION={s}\nhttps://a/{n}\n", n + 1)
             })
             .collect();
-        let lines = |want| pictures(&master, "", want).into_iter().map(|p| p.2).collect::<Vec<_>>();
+        let lines = |want| pictures(&master, "", want, false).into_iter().map(|p| p.2).collect::<Vec<_>>();
         assert_eq!(lines(360), [266, 356, 534, 800, 178]);
         assert_eq!(lines(720), [534, 800, 356, 266, 178]);
         let plain: String = ["640x360", "1280x720", "854x480"]
             .iter()
             .map(|s| format!("#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.4D401E\",RESOLUTION={s}\nhttps://a/{s}\n"))
             .collect();
-        assert_eq!(pictures(&plain, "", 360)[0].2, 360);
-        assert_eq!(pictures(&plain, "", 720)[0].2, 720);
+        assert_eq!(pictures(&plain, "", 360, false)[0].2, 360);
+        assert_eq!(pictures(&plain, "", 720, false)[0].2, 720);
     }
 
     #[test]
@@ -521,18 +533,22 @@ mod tests {
             "#EXT-X-STREAM-INF:BANDWIDTH=130000,CODECS=\"mp4a.40.2\"\nhttps://a/sound\n".to_owned(),
         ]
         .concat();
-        let pick = |lines| pictures(&master, "https://a/b/master.m3u8", lines).into_iter().next();
+        let pick = |lines| pictures(&master, "https://a/b/master.m3u8", lines, false).into_iter().next();
         // H.264 alone, whatever else is as tall.
-        let small = ("https://a/b/230/list.m3u8".to_owned(), 640, 360, "avc1.4D401E".to_owned());
+        let small = ("https://a/b/230/list.m3u8".to_owned(), 640, 360, "avc1.4D401E".to_owned(), false);
         assert_eq!(pick(360), Some(small));
-        // Of two as tall, the one of fewer frames a second; then the other.
-        let tall: Vec<String> = pictures(&master, "", 720).into_iter().map(|p| p.0).collect();
-        assert_eq!(tall[..2], ["https://a/232", "https://a/311"]);
+        // Of two as tall, the one of 30 frames a second, unless smooth is wanted; then the other.
+        let tall = |smooth| pictures(&master, "", 720, smooth).into_iter().map(|p| p.0).take(2).collect::<Vec<_>>();
+        assert_eq!(tall(false), ["https://a/232", "https://a/311"]);
+        assert_eq!(tall(true), ["https://a/311", "https://a/232"]);
+        // Smooth never takes a smaller or larger picture for its frames: 360 lines has none of 60.
+        assert_eq!(pictures(&master, "", 360, true)[0].2, 360);
         // The least that is tall enough, else the tallest there is.
         assert_eq!(pick(480).map(|p| p.2), Some(720));
         assert_eq!(pick(2160).map(|p| p.2), Some(1080));
         assert!(
-            pictures("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2\"\nhttps://a/s\n", "", 360).is_empty()
+            pictures("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2\"\nhttps://a/s\n", "", 360, false)
+                .is_empty()
         );
     }
 

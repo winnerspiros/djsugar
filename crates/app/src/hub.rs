@@ -1483,7 +1483,7 @@ impl Hub {
             // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
             use crate::video::stream::{Listed, PIECE, Renewing, Stream};
             use sugar_net::youtube::Picture;
-            let picture = match yt.stream_video(&id, ask.lines, true) {
+            let picture = match yt.stream_video(&id, ask.lines, ask.smooth, true) {
                 Ok(p) => p,
                 Err(e) => {
                     crate::log::note(&format!("video {id}: {e}"));
@@ -1492,8 +1492,8 @@ impl Hub {
             };
             // Links refused midway are asked for afresh, and read on from where they were.
             let again = {
-                let (yt, id, lines) = (yt.clone(), id.clone(), ask.lines);
-                move || yt.stream_video(&id, lines, false).map_err(|e| e.to_string())
+                let (yt, id, lines, smooth) = (yt.clone(), id.clone(), ask.lines, ask.smooth);
+                move || yt.stream_video(&id, lines, smooth, false).map_err(|e| e.to_string())
             };
             let stream = match picture {
                 Picture::File(remote) => {
@@ -2386,6 +2386,7 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
         secs: hit.seconds,
         dir: crate::video::dir(),
         lines: crate::video::QUICK,
+        smooth: false,
         off: Arc::default(),
     };
     let found = fetch(&ask).map_or_else(|| "none".to_owned(), |g| g.id);

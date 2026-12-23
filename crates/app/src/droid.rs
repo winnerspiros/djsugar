@@ -831,7 +831,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         shell.say_fit();
         // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway. It
         // does not wait for a refresh asked for: asked that late, one comes a refresh later every few pictures.
-        let sampled = std::time::Duration::from_millis(crate::state::Pace::SAMPLED);
+        let sampled = std::time::Duration::from_millis(crate::state::Pace::sampled(crate::video::smooth()));
         let picture = crate::video::brought() && shell.gpu.is_some() && shell.ui.frame_gap() > sampled;
         // The decks always lie on their side; the lock only holds the player where it is.
         // What the phone's keyboard typed, a word or a swipe or a deletion, comes whole.

@@ -590,6 +590,8 @@ pub struct Format {
     pub ready: Option<Instant>,
     /// Lines of picture for a stream of the video alone, none for sound.
     pub height: u32,
+    /// Its picture runs at more than 30 frames a second.
+    pub fast: bool,
 }
 
 impl Format {
@@ -1604,12 +1606,12 @@ impl YouTube {
         }
     }
 
-    /// A video's picture alone to be read as it plays, not downloaded first: the least at least `lines` tall
-    /// within `VIDEO_LINES` (else the tallest there is). A client's playlist of pieces is taken before its files.
-    /// With `kept`, the playlist an earlier call was handed is read again while it holds and nobody is asked.
-    pub fn stream_video(&self, video: &str, lines: u32, kept: bool) -> Result<Picture> {
+    /// A video's picture alone, read as it plays: the least at least `lines` tall within `VIDEO_LINES` (else the
+    /// tallest), at 60 frames a second when `smooth`, else 30; a playlist of pieces before files. With `kept`, the
+    /// playlist an earlier call was handed is read again while it holds and nobody is asked.
+    pub fn stream_video(&self, video: &str, lines: u32, smooth: bool, kept: bool) -> Result<Picture> {
         let lines = lines.min(VIDEO_LINES.1);
-        if kept && let Some(p) = self.by_kept_list(video, lines) {
+        if kept && let Some(p) = self.by_kept_list(video, lines, smooth) {
             return Ok(Picture::Pieces(p));
         }
         let tokens = self.mint(video).ok();
@@ -1618,7 +1620,7 @@ impl YouTube {
             let ready = formats.first().and_then(|f| f.ready);
             loop {
                 let left = ready.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
-                match self.picture_of(video, lines, &formats, ua, tokens.as_ref(), !left.is_zero()) {
+                match self.picture_of(video, (lines, smooth), &formats, ua, tokens.as_ref(), !left.is_zero()) {
                     Err(_) if !left.is_zero() => std::thread::sleep(left.min(Duration::from_secs(1))),
                     Ok(p) => {
                         if !left.is_zero() {
@@ -1638,7 +1640,7 @@ impl YouTube {
     fn picture_of(
         &self,
         video: &str,
-        lines: u32,
+        (lines, smooth): (u32, bool),
         formats: &[Format],
         ua: &'static str,
         tokens: Option<&PoTokens>,
@@ -1650,12 +1652,15 @@ impl YouTube {
         let mut last = Error::Refused("No picture stream for this video".into());
         if let Some(list) = formats.iter().find(|f| f.pieces) {
             // Its first piece is asked for a byte: pieces refused are passed over for the next client's.
-            match crate::hls::picture_at(&list.url, &plain, lines).and_then(|p| p.opens().map(|()| p)) {
+            match crate::hls::picture_at(&list.url, &plain, lines, smooth).and_then(|p| p.opens().map(|()| p)) {
                 Ok(p) => {
                     crate::note(&format!(
-                        "youtube {video}: picture {} lines, streamed in {} pieces; {lines} wanted, took {} H.264 offered",
+                        "youtube {video}: picture {} lines at {} frames a second, streamed in {} pieces; {lines} \
+                         wanted{}, took {} H.264 offered",
                         p.height,
+                        if p.fast { 60 } else { 30 },
                         p.links.len(),
+                        if smooth { " smooth" } else { "" },
                         p.offered()
                     ));
                     self.keep_list(video, &list.url, ua);
@@ -1673,7 +1678,7 @@ impl YouTube {
             return Err(Error::Status(403));
         }
         let mut v: Vec<&Format> = formats.iter().filter(|f| f.height > 0 && !f.pieces).collect();
-        v.sort_by_key(|f| (f.height < lines, f.height.abs_diff(lines)));
+        v.sort_by_key(|f| (f.height < lines, f.height.abs_diff(lines), f.fast != smooth));
         for f in v {
             let url = match tokens {
                 Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
@@ -1694,7 +1699,11 @@ impl YouTube {
             let ends = [(0, size.min(PROBE) - 1), (size.saturating_sub(PROBE), size - 1)];
             match ends.iter().try_for_each(|&(from, end)| remote.read(from, end).map(drop)) {
                 Ok(()) => {
-                    crate::note(&format!("youtube {video}: picture {} lines, streamed", f.height));
+                    let rate = if f.fast { 60 } else { 30 };
+                    crate::note(&format!(
+                        "youtube {video}: picture {} lines at {rate} frames a second, streamed",
+                        f.height
+                    ));
                     return Ok(Picture::File(remote));
                 }
                 Err(e @ (Error::Status(403) | Error::Unreachable)) => return Err(e),
@@ -1724,9 +1733,9 @@ impl YouTube {
         crate::hls::fetch(&link.url, headers, &dir.join(video), progress)
     }
 
-    /// A video's picture `lines` tall from the playlist kept from an earlier call, while it holds; None where
-    /// there is none or it no longer answers, and then it is let go.
-    fn by_kept_list(&self, video: &str, lines: u32) -> Option<crate::hls::Pieces> {
+    /// A video's picture `lines` tall, `smooth` or not, from the playlist kept from an earlier call, while it
+    /// holds; None where there is none or it no longer answers, and then it is let go.
+    fn by_kept_list(&self, video: &str, lines: u32, smooth: bool) -> Option<crate::hls::Pieces> {
         let link = {
             let mut lists = self.masters.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             lists.retain(|_, l| l.until > Instant::now());
@@ -1734,14 +1743,16 @@ impl YouTube {
         };
         let at = Instant::now();
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
-        match crate::hls::picture_at(&link.url, headers, lines).and_then(|p| p.opens().map(|()| p)) {
+        match crate::hls::picture_at(&link.url, headers, lines, smooth).and_then(|p| p.opens().map(|()| p)) {
             Ok(p) => {
                 crate::note(&format!(
-                    "youtube {video}: picture {} lines, streamed in {} pieces, from the playlist kept from before \
-                     in {} ms, no client asked; {lines} wanted, took {} H.264 offered",
+                    "youtube {video}: picture {} lines at {} frames a second, streamed in {} pieces, from the \
+                     playlist kept from before in {} ms, no client asked; {lines} wanted{}, took {} H.264 offered",
                     p.height,
+                    if p.fast { 60 } else { 30 },
                     p.links.len(),
                     at.elapsed().as_millis(),
+                    if smooth { " smooth" } else { "" },
                     p.offered()
                 ));
                 Some(p)
@@ -2382,6 +2393,7 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
                 pieces: false,
                 ready,
                 height: 0,
+                fast: false,
             })
         })
         .collect();
@@ -2401,6 +2413,7 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
             pieces: true,
             ready,
             height: 0,
+            fast: false,
         });
     }
     if f.is_empty() {
@@ -2415,8 +2428,8 @@ const PROBE: u64 = 64 << 10;
 /// Lines of picture the videos fetched keep to: below is too soft even to start with, above too heavy for a phone.
 pub const VIDEO_LINES: (u32, u32) = (360, 1080);
 
-/// The picture-only streams of a player reply within `VIDEO_LINES`, tallest first and, at one height, in the
-/// codecs phones decode in hardware most widely; a few are kept, as each costs an unlock.
+/// The picture-only streams of a player reply within `VIDEO_LINES`, tallest first and, at one height and frame
+/// rate, in the codecs phones decode in hardware most widely; a few are kept, as each costs an unlock.
 fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
     let mut v: Vec<(u32, Format)> = list
         .iter()
@@ -2452,13 +2465,14 @@ fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
                 pieces: false,
                 ready,
                 height,
+                fast: f["fps"].as_u64().is_some_and(|r| r > 31),
             };
             Some((codec, format))
         })
         .collect();
-    v.sort_by_key(|(codec, f)| (std::cmp::Reverse(f.height), *codec));
-    v.dedup_by_key(|(_, f)| f.height);
-    v.into_iter().map(|(_, f)| f).take(4).collect()
+    v.sort_by_key(|(codec, f)| (std::cmp::Reverse(f.height), f.fast, *codec));
+    v.dedup_by_key(|(_, f)| (f.height, f.fast));
+    v.into_iter().map(|(_, f)| f).take(6).collect()
 }
 
 /// Audio of a Piped `/streams` reply, best first.
@@ -2482,6 +2496,7 @@ pub fn piped_formats(v: &Value) -> Vec<Format> {
                         pieces: false,
                         ready: None,
                         height: 0,
+                        fast: false,
                     })
                 })
                 .collect()
@@ -2695,6 +2710,7 @@ mod tests {
             pieces,
             ready: None,
             height,
+            fast: false,
         };
         let tokens = PoTokens { player: "p".into(), streaming: "s".into(), visitor: "v".into() };
         // The first sound file, past a video stream, with the streaming token on.

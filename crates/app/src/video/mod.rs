@@ -48,7 +48,7 @@ const AGAIN: f64 = 20.0;
 const BESIDE: [&str; 5] = ["mp4", "webm", "mkv", "mov", "m4v"];
 
 /// What is asked for a song's video: its YouTube ID when known; the song's artist, title and seconds (0 when not
-/// known) to find a video by; the folder it goes in; and how many lines of picture.
+/// known) to find a video by; the folder it goes in; how many lines of picture, and whether of 60 frames a second.
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub id: Option<String>,
@@ -57,6 +57,7 @@ pub struct Ask {
     pub secs: u32,
     pub dir: PathBuf,
     pub lines: u32,
+    pub smooth: bool,
     /// Set once the song's video is wanted no more, or the videos are turned off: a fetch still under way
     /// stops, and leaves the folder alone.
     pub off: Arc<AtomicBool>,
@@ -116,7 +117,10 @@ struct Kept {
     /// Lines of the sharpest picture asked for or there; the most for a file beside the song, all there is.
     sharp: u32,
     sharpening: Option<Receiver<Option<Got>>>,
-    /// The picture being fetched is a smaller one asked on purpose, for a hot phone: taken though not sharper.
+    /// Whether the picture asked for or there is of 60 frames a second.
+    smooth: bool,
+    /// The picture being fetched is asked on purpose though not sharper, a smaller one for a hot phone or one of
+    /// another frame rate: taken all the same.
     smaller: bool,
     /// Lines of the last sharper picture not had: as many or fewer wait for `again` before they are asked again.
     failed: u32,
@@ -166,6 +170,9 @@ pub struct Videos {
     matched: std::collections::HashMap<(String, String), Option<Map>>,
     /// Lines of picture wanted where the video is shown now, and why.
     want: (u32, &'static str),
+    /// Whether 60 frames a second suit where the video is shown, and why; and whether they are asked for now.
+    smooth: (bool, &'static str),
+    smoothed: bool,
     /// Why the playing song's video is not asked sharper though wanted so, as last told.
     held: Option<&'static str>,
     /// The phone is hot (heat level 2 or more): no more than the small picture's lines, and less again on leaving
@@ -198,19 +205,22 @@ impl Videos {
             leaving: None,
             matched: std::collections::HashMap::new(),
             want: (SHARP, "the small picture"),
+            smooth: (false, "the small picture"),
+            smoothed: false,
             held: None,
             hot: || djsugar_engine::background::heat() >= 2,
         }
     }
 
-    /// Where the video is shown now needs pictures `lines` tall: the playing song's is asked again that sharp when
-    /// it has fewer, at once.
-    pub fn want(&mut self, lines: u32, why: &'static str) {
+    /// Where the video is shown now needs pictures `lines` tall, at once when it has fewer; `smooth` says whether 60
+    /// frames a second suit it there, and why: asked for only while the phone is not hot.
+    pub fn want(&mut self, lines: u32, why: &'static str, smooth: (bool, &'static str)) {
         let lines = lines.clamp(QUICK, MOST);
         if self.want.0 != lines {
             crate::log::note(&format!("videos: {lines} lines wanted now, for {why}"));
         }
         self.want = (lines, why);
+        self.smooth = smooth;
     }
 
     /// Stops decoding and deletes every video fetched, as when they are turned off.
@@ -221,6 +231,8 @@ impl Videos {
         self.shown = [None, None];
         self.leaving = None;
         self.kept.clear();
+        self.smoothed = false;
+        SMOOTH.store(false, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 
@@ -497,6 +509,7 @@ impl Videos {
                 secs: s.secs,
                 dir: self.dir.clone(),
                 lines: QUICK,
+                smooth: false,
                 off: stop.0.clone(),
             };
             let (tx, rx) = channel();
@@ -547,19 +560,36 @@ impl Videos {
             return;
         }
         let (want, why) = if hot && want > SHARP { (SHARP, "a hot phone") } else { (want, why) };
+        // 60 frames a second only full screen, the phone on its side and not hot: else 30, lighter to decode.
+        let smooth = self.smooth.0 && !hot;
+        if smooth != self.smoothed {
+            let cause = if self.smooth.0 && hot { "the phone is hot" } else { self.smooth.1 };
+            crate::log::note(&if smooth {
+                format!("videos: 60 frames a second taken where the video offers them: {cause}")
+            } else {
+                format!("videos: 60 frames a second dropped, 30 again: {cause}")
+            });
+            self.smoothed = smooth;
+            SMOOTH.store(smooth, Ordering::Relaxed);
+        }
         let Some(k) = self.kept.iter_mut().find(|k| {
             k.key == song.key
-                && (k.sharp < want || hot && k.sharp > want && k.sharp != u32::MAX)
+                && (k.sharp < want || k.sharp != u32::MAX && (hot && k.sharp > want || k.smooth != smooth))
                 && k.got.is_some()
                 && (want > k.failed || k.again.is_none_or(|t| now >= t))
         }) else {
             return;
         };
-        k.smaller = k.sharp > want;
+        let what = if k.sharp > want { "a smaller picture" } else { "a picture" };
+        k.smaller = k.sharp > want || k.smooth != smooth;
         k.sharp = want;
+        k.smooth = smooth;
         let Some(got) = &k.got else { return };
-        let what = if k.smaller { "a smaller picture" } else { "a picture" };
-        crate::log::note(&format!("video for {}: asking for {what} of {want} lines, for {why}", k.key));
+        let fps = if smooth { 60 } else { 30 };
+        crate::log::note(&format!(
+            "video for {}: asking for {what} of {want} lines at {fps} frames a second, for {why}",
+            k.key
+        ));
         let ask = Ask {
             id: Some(got.id.clone()),
             artist: String::new(),
@@ -567,6 +597,7 @@ impl Videos {
             secs: 0,
             dir: self.dir.clone(),
             lines: want,
+            smooth,
             off: k.stop.0.clone(),
         };
         let (tx, rx) = channel();
@@ -766,6 +797,14 @@ static BROUGHT: AtomicBool = AtomicBool::new(false);
 /// Whether a decoder wakes the screen for each picture: on a phone, whose loop sleeps until something does.
 /// The picture is then drawn when it is due, not at the next look the page would have taken by itself.
 pub const WAKES: bool = cfg!(target_os = "android");
+
+/// The playing song's video is asked at 60 pictures a second: the screen is paced for that many.
+static SMOOTH: AtomicBool = AtomicBool::new(false);
+
+/// Whether the video is asked at 60 pictures a second now.
+pub fn smooth() -> bool {
+    SMOOTH.load(Ordering::Relaxed)
+}
 
 /// Whether a video brought a picture since this was last asked.
 #[cfg(target_os = "android")]
@@ -2197,7 +2236,7 @@ mod tests {
         videos.kept[0].again = Some(Instant::now());
         run(&mut videos, 3);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, SHARP], "asked again once the wait is over");
-        videos.want(4320, "full screen");
+        videos.want(4320, "full screen", (false, "a test"));
         assert_eq!(videos.want.0, MOST, "no more than the decoder here plays smoothly");
         videos.clear();
         let _ = std::fs::remove_dir_all(&root);
@@ -2238,10 +2277,10 @@ mod tests {
         };
         run(&mut videos, 2);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP], "the small picture");
-        videos.want(1080, "full screen");
+        videos.want(1080, "full screen", (false, "a test"));
         run(&mut videos, 3);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080], "full screen");
-        videos.want(SHARP, "the small picture");
+        videos.want(SHARP, "the small picture", (false, "a test"));
         run(&mut videos, 4);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080], "back in the small picture");
         // The sharper pictures were not had: once the wait is over, a hot phone asks the small picture's size again,
@@ -2250,7 +2289,7 @@ mod tests {
         videos.hot = || true;
         run(&mut videos, 5);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080, SHARP], "a hot phone steps down");
-        videos.want(1080, "full screen");
+        videos.want(1080, "full screen", (false, "a test"));
         run(&mut videos, 6);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, 1080, SHARP], "nor up again while hot");
         videos.clear();

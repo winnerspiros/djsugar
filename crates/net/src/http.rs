@@ -629,8 +629,21 @@ fn lighter(url: &str) -> Option<String> {
 }
 
 /// The picture at `url`, as the file it is: the smaller WebP where there is one, else the file named.
+/// Asked again while it is still coming, as when the song's own cover and its video's are looked for at once, the
+/// later ask waits for the same fetch.
 pub fn picture(url: &str) -> Result<Vec<u8>> {
-    lighter(url).and_then(|l| file(&l).ok()).map_or_else(|| file(url), Ok)
+    type Coming = Arc<OnceLock<Result<Vec<u8>>>>;
+    static COMING: std::sync::Mutex<Option<std::collections::HashMap<String, Coming>>> = std::sync::Mutex::new(None);
+    let coming = |c: &mut Option<std::collections::HashMap<String, Coming>>| c.get_or_insert_with(Default::default);
+    let lock = || COMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let one = coming(&mut lock()).entry(url.to_owned()).or_default().clone();
+    let got = one.get_or_init(|| lighter(url).and_then(|l| file(&l).ok()).map_or_else(|| file(url), Ok)).clone();
+    // Done, it is let go: a later ask fetches afresh.
+    let mut all = lock();
+    if coming(&mut all).get(url).is_some_and(|c| Arc::ptr_eq(c, &one)) {
+        coming(&mut all).remove(url);
+    }
+    got
 }
 
 fn file(url: &str) -> Result<Vec<u8>> {
