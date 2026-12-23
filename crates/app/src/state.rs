@@ -9287,6 +9287,8 @@ impl State {
                 ));
                 self.listen_vis_mode(2);
                 self.listen_play(i);
+                // Videos play from the song's page.
+                self.listen.open = true;
             }
             Step::ShowDj => {
                 crate::log::note("test loop: the decks are shown");
