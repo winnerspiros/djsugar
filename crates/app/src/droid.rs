@@ -1,8 +1,6 @@
 //! The Android shell: the window, the GPU and every input the activity
 //! sends, touch, mouse, wheel and keyboard, straight from the activity glue.
 
-use std::sync::Arc;
-
 use android_activity::input::{
     Axis, InputEvent, KeyAction, KeyMapChar, Keycode, MetaState, MotionAction, MotionEvent, ToolType,
 };
@@ -19,7 +17,9 @@ const MOUSE: u64 = u64::MAX;
 /// Lines a wheel notch scrolls, in points.
 const NOTCH: f32 = 44.0;
 
-/// The activity's window, as the GPU takes it.
+/// The activity's window, as the GPU takes it: a clone holds the same window (one more reference on it), so the
+/// renderer and the shell can each keep one.
+#[derive(Clone)]
 struct Window(NativeWindow);
 
 impl HasWindowHandle for Window {
@@ -124,7 +124,7 @@ const DESK_SHORT: f32 = 1080.0;
 struct Shell {
     app: AndroidApp,
     ui: Ui,
-    gpu: Option<(Arc<Window>, Renderer<'static>)>,
+    gpu: Option<(Window, Renderer<'static>)>,
     /// The renderer kept while the window is away, with all it made on the GPU.
     #[cfg(feature = "blade")]
     held: Option<Renderer<'static>>,
@@ -403,7 +403,7 @@ impl Shell {
         if self.beat.seen == 0 && self.beat.period == Beat::PERIOD {
             self.beat.period = (1e9 / f64::from(top_hz())) as i64;
         }
-        let window = Arc::new(Window(native));
+        let window = Window(native);
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
         let kept = crate::store::dir().map(|d| d.join("cache"));

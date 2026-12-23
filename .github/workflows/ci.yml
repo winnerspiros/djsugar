@@ -265,6 +265,7 @@ jobs:
       - name: Scores
         if: always()
         run: |
+          sudo apt-get update && sudo apt-get install -y libasound2-dev
           cargo run -q --release -p djsugar --example twin -- twin | tee twin/scores.txt
           { echo '### Twin: reference against ours'; echo '```'; cat twin/scores.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
       - if: always()
