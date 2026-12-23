@@ -9934,8 +9934,8 @@ impl State {
     /// in sight a moment while it is scrolled. Rows gone from sight are let go before they start.
     fn look_ahead(&mut self, now: std::time::Instant) {
         use crate::ahead::Row;
+        use crate::ahead::version;
         use crate::listen::browse::{FOUND, PAGE};
-        let version = crate::ahead::version;
         let online = &self.listen.online;
         let found = version((&online.found.words, online.found.songs.len()));
         let page = version((online.page_key(), online.songs(PAGE).len()));

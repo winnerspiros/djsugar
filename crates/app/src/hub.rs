@@ -2494,7 +2494,7 @@ const LINE_LASTS: std::time::Duration = std::time::Duration::from_secs(2 * 3600)
 const LINE_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// The player's line as last told, and its version, and whether a walk down it is under way.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Line {
     songs: Vec<(Hit, Service)>,
     version: u64,
