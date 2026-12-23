@@ -473,8 +473,6 @@ pub struct Renderer<'w> {
     last_quads: Vec<u8>,
     what_changed: Option<Change>,
     work: Work,
-    prof: Vec<(String, u64)>,
-    prof_n: u32,
 }
 
 impl fmt::Debug for Renderer<'_> {
@@ -662,8 +660,6 @@ impl<'w> Renderer<'w> {
             last_quads: Vec::new(),
             what_changed: None,
             work: Work::default(),
-            prof: Vec::new(),
-            prof_n: 0,
         }
     }
 
@@ -844,27 +840,6 @@ impl<'w> Renderer<'w> {
         }
         if timing.done > first {
             self.work_gpu.frames += 1;
-        }
-        if timing.passes.iter().any(|p| p.0 == "frost") {
-            for (i, (&(name, start), end)) in
-                timing.passes.iter().zip(timing.passes.iter().skip(1).map(|p| p.1).chain([timing.done])).enumerate()
-            {
-                if self.prof.len() <= i {
-                    self.prof.push((String::new(), 0));
-                }
-                self.prof[i].0 = name.to_string();
-                self.prof[i].1 += end.saturating_duration_since(start).as_nanos() as u64;
-            }
-            self.prof_n += 1;
-            if self.prof_n == 600 {
-                let parts: Vec<String> =
-                    self.prof.iter().map(|(n, ns)| format!("{n}:{:.1}", *ns as f64 / 600e3)).collect();
-                self.scenes
-                    .notes
-                    .push(format!("PROF blade passes us/frame over 600 glass frames: {}", parts.join(" ")));
-                self.prof.clear();
-                self.prof_n = 0;
-            }
         }
     }
 
