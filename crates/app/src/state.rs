@@ -9520,7 +9520,8 @@ impl State {
         if loading {
             return None;
         }
-        if self.listen.repeat == crate::listen::REPEAT_ALL && len > 0 {
+        // A list of one row played again would be the same song over: songs like it follow instead.
+        if self.listen.repeat == crate::listen::REPEAT_ALL && len > 1 {
             let shuffle = line.shuffle.map(|_| crate::listen::online::Round::new(0, len, 0, 0));
             let again = crate::listen::online::Line { at: 1, shuffle, ..line };
             let hit = again.row(0, len).map(|r| rows[r].clone())?;
@@ -14485,6 +14486,14 @@ pub(crate) mod tests {
         s.listen.repeat = crate::listen::REPEAT_ALL;
         s.listen_online(crate::listen::browse::PAGE, 48);
         assert_eq!(line_ids(&mut s, 3), ["49", "0", "1"], "repeat-all starts the list over at its end");
+    }
+
+    #[test]
+    fn a_list_of_one_row_is_not_played_over_and_over() {
+        let mut s = opened_list(1);
+        s.listen.repeat = crate::listen::REPEAT_ALL;
+        s.listen_online(crate::listen::browse::PAGE, 0);
+        assert!(line_ids(&mut s, 3).is_empty(), "songs like it follow instead of the same one again");
     }
 
     #[test]
