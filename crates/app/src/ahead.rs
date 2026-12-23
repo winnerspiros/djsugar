@@ -16,6 +16,37 @@ pub const AT_ONCE: usize = 2;
 /// Bytes got ahead in a session at most: fronts of a quarter megabyte, some hundred and more of them.
 pub const BUDGET: u64 = 30_000_000;
 
+/// Songs of the player's line, from the next, whose fronts are got; the rest get their match and link only.
+pub const LINE_FRONTS: usize = 5;
+
+/// A walk down the player's line in order, one song at a time, starting over from its top when the line changes.
+#[derive(Debug, Default)]
+pub struct Walk {
+    version: u64,
+    at: usize,
+}
+
+impl Walk {
+    /// The next song of the line of `len` songs at `version` to get ready, and whether its front is got too; none
+    /// once the walk is at its end.
+    pub fn next(&mut self, version: u64, len: usize) -> Option<(usize, bool)> {
+        if version != self.version {
+            (self.version, self.at) = (version, 0);
+        }
+        let at = self.at;
+        if at >= len {
+            return None;
+        }
+        self.at += 1;
+        Some((at, at < LINE_FRONTS))
+    }
+
+    /// Starts the walk over from the top, as the links kept come near their end.
+    pub fn again(&mut self) {
+        self.at = 0;
+    }
+}
+
 /// A row in sight: the list it is in, that list's version (changed as its words are typed on or results merge
 /// in), the song's key, and whether its list only waits to settle (a search's results, a page just opened)
 /// rather than for the row to stay in sight while it is scrolled.
@@ -124,6 +155,16 @@ impl<T> Queue<T> {
         self.spent += bytes;
     }
 
+    /// Whether bytes are left in the budget.
+    pub fn left(&self) -> bool {
+        self.spent < self.budget
+    }
+
+    /// Counts `bytes` got outside the queue against its budget.
+    pub fn spend(&mut self, bytes: u64) {
+        self.spent += bytes;
+    }
+
     pub fn spent(&self) -> u64 {
         self.spent
     }
@@ -188,6 +229,19 @@ mod tests {
     }
 
     #[test]
+    fn the_line_is_walked_in_order_and_from_its_top_when_it_changes() {
+        let mut w = Walk::default();
+        let got: Vec<_> = std::iter::from_fn(|| w.next(1, 7)).collect();
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>());
+        assert_eq!(got.iter().filter(|g| g.1).count(), LINE_FRONTS, "fronts for the first few only");
+        assert_eq!(w.next(1, 7), None);
+        assert_eq!(w.next(2, 3), Some((0, true)), "a changed line is walked from its top");
+        w.next(2, 3);
+        w.again();
+        assert_eq!(w.next(2, 3), Some((0, true)));
+    }
+
+    #[test]
     fn the_budget_stops_more_being_got() {
         let mut q = Queue::new(500);
         q.want((0..5).map(|n| (n.to_string(), ())).collect());
@@ -197,5 +251,11 @@ mod tests {
         q.finished(300);
         assert_eq!(q.spent(), 600);
         assert!(q.take().is_none());
+        assert!(!q.left());
+        let mut q: Queue<()> = Queue::new(500);
+        q.spend(499);
+        assert!(q.left());
+        q.spend(1);
+        assert!(!q.left());
     }
 }

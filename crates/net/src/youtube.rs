@@ -1917,7 +1917,17 @@ impl YouTube {
     /// starts on the file at once: no token to mint, no player to ask, its advert already waited out. Nothing is
     /// downloaded. Done already, it asks nothing.
     pub fn resolve(&self, video: &str) -> Result<()> {
-        if self.resolved(video) {
+        self.resolve_lasting(video, Duration::ZERO)
+    }
+
+    /// [`Self::resolve`], asking afresh for a kept link that runs out within `margin`: a song lined up keeps one
+    /// that lasts until its turn.
+    pub fn resolve_lasting(&self, video: &str, margin: Duration) -> Result<()> {
+        let lasts = {
+            let links = self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            links.get(video).is_some_and(|l| l.until > Instant::now() + margin)
+        };
+        if lasts {
             return Ok(());
         }
         let began = Instant::now();

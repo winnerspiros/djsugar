@@ -731,6 +731,8 @@ pub struct Hub {
     /// The rows in sight, for which are due to be got ready before a tap, and the queue getting them.
     sight: crate::ahead::Sight,
     ahead: Arc<std::sync::Mutex<crate::ahead::Queue<(Hit, Service)>>>,
+    /// The songs of the player's line got ready in order, and the signal that it changed.
+    line: Arc<(std::sync::Mutex<Line>, std::sync::Condvar)>,
     /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
     bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
@@ -847,6 +849,7 @@ impl Hub {
             prepared: std::collections::HashSet::new(),
             sight: crate::ahead::Sight::default(),
             ahead: Arc::default(),
+            line: Arc::default(),
             bettered: std::collections::HashSet::new(),
             stops: Vec::new(),
             names: Vec::new(),
@@ -2028,6 +2031,62 @@ impl Hub {
         }
     }
 
+    /// Gets the songs of the player's line ready in order, one at a time behind any song a deck waits for: each
+    /// its match and a link lasting till its turn, the first few their fronts too, within the session's budget.
+    /// A changed line is walked again from its top; the walk goes on every half hour to keep the links fresh.
+    pub fn line_ahead(&self, songs: Vec<(Hit, Service)>) {
+        let tidal = self.clients.tidal.signed_in();
+        let songs: Vec<_> = songs.into_iter().filter(|(h, sv)| readies(*sv, h, &self.cache, tidal)).collect();
+        let (lock, changed) = &*self.line;
+        let mut line = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        line.songs = songs;
+        line.version += 1;
+        changed.notify_all();
+        if line.walking || line.songs.is_empty() || cfg!(test) {
+            return;
+        }
+        line.walking = true;
+        let (c, dir, shared, queue) = (self.clients.clone(), self.cache.clone(), self.line.clone(), self.ahead.clone());
+        let spawned = std::thread::Builder::new().name("line ahead".into()).spawn(move || {
+            c.youtube.sign(&c.ytmusic.cookies());
+            let (lock, changed) = &*shared;
+            let mut walk = crate::ahead::Walk::default();
+            // Each front is got once: the walks again keep links fresh, they do not spend more.
+            let mut fronted = std::collections::HashSet::new();
+            loop {
+                let next = {
+                    let mut line = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    loop {
+                        if line.songs.is_empty() {
+                            line.walking = false;
+                            return;
+                        }
+                        if let Some((i, front)) = walk.next(line.version, line.songs.len()) {
+                            break (line.songs[i].clone(), front);
+                        }
+                        let version = line.version;
+                        let waited = changed.wait_timeout_while(line, LINE_AGAIN, |l| l.version == version);
+                        let (l, timed) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+                        line = l;
+                        if timed.timed_out() {
+                            walk.again();
+                        }
+                    }
+                };
+                let ((h, sv), front) = next;
+                let Some(v) = sugar_net::youtube::ahead(|| linked(&c, &h, &dir, sv, LINE_LASTS)) else { continue };
+                let left = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).left();
+                if front && left && fronted.insert(v.clone()) {
+                    let got = sugar_net::youtube::ahead(|| c.youtube.front_ahead(&v, &dir)).unwrap_or(0);
+                    queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).spend(got);
+                }
+            }
+        });
+        if spawned.is_err() {
+            line.walking = false;
+        }
+    }
+
     /// Switches service; the query stays and is searched there.
     pub fn switch(&mut self, sv: Service) {
         if sv == self.service {
@@ -2323,10 +2382,15 @@ fn readies(sv: Service, h: &Hit, dir: &std::path::Path, tidal: bool) -> bool {
     (sv == Service::YouTube || matched) && !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none()
 }
 
-/// Gets a track ready before a tap: a catalogue's its match on YouTube, then its file's link and its front; the
-/// bytes of its front got.
-fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u64 {
-    let began = std::time::Instant::now();
+/// The YouTube video a track plays from, its link got and lasting `margin` more: a catalogue's by its match.
+/// None for a song kept or coming already, or one not found.
+fn linked(
+    c: &Arc<Clients>,
+    h: &Hit,
+    dir: &std::path::Path,
+    sv: Service,
+    margin: std::time::Duration,
+) -> Option<String> {
     let video = if sv == Service::YouTube {
         h.id.clone()
     } else {
@@ -2334,32 +2398,51 @@ fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u
             Ok(v) => v,
             Err(e) => {
                 crate::log::note(&format!("{} {}: no match got ahead: {e}", sv.name(), h.id));
-                return 0;
+                return None;
             }
         }
     };
-    let Some(v) = crate::spotify::on_youtube(&video) else { return 0 };
+    let v = crate::spotify::on_youtube(&video)?;
     if kept(dir, v).is_some() || sugar_net::growing::under_way(dir, v) {
-        return 0;
+        return None;
     }
-    match sugar_net::youtube::ahead(|| c.youtube.resolve(v)) {
-        Ok(()) => {
-            // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
-            let front = c.youtube.front_ahead(v, dir).unwrap_or(0);
-            crate::log::note(&format!(
-                "{} {}: ready before a tap, matched, its link and {} kB of its front got in {} ms",
-                sv.name(),
-                h.id,
-                front / 1000,
-                began.elapsed().as_millis()
-            ));
-            front
-        }
+    match sugar_net::youtube::ahead(|| c.youtube.resolve_lasting(v, margin)) {
+        Ok(()) => Some(v.to_owned()),
         Err(e) => {
             crate::log::note(&format!("{} {}: its link not got ahead: {e}", sv.name(), h.id));
-            0
+            None
         }
     }
+}
+
+/// Gets a track ready before a tap: a catalogue's its match on YouTube, then its file's link and its front; the
+/// bytes of its front got.
+fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u64 {
+    let began = std::time::Instant::now();
+    let Some(v) = linked(c, h, dir, sv, std::time::Duration::ZERO) else { return 0 };
+    // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
+    let front = c.youtube.front_ahead(&v, dir).unwrap_or(0);
+    crate::log::note(&format!(
+        "{} {}: ready before a tap, matched, its link and {} kB of its front got in {} ms",
+        sv.name(),
+        h.id,
+        front / 1000,
+        began.elapsed().as_millis()
+    ));
+    front
+}
+
+/// How long the link of a song lined up must still last; those that would run out sooner are asked afresh.
+const LINE_LASTS: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+/// How often the line is walked again for links coming near their end.
+const LINE_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// The player's line as last told, and its version, and whether a walk down it is under way.
+#[derive(Default)]
+struct Line {
+    songs: Vec<(Hit, Service)>,
+    version: u64,
+    walking: bool,
 }
 
 /// The sound of the track `id` kept in `dir` already: its opus before its AAC, should both be there.

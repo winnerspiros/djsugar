@@ -1648,6 +1648,8 @@ pub struct State {
     /// The player's song playing on unbroken since when, by deck and load, and the load whose next song was got.
     steady: Option<(usize, u64, std::time::Instant)>,
     next_got: Option<(usize, u64)>,
+    /// The version of the player's line last told the hub to get ready.
+    line_told: u64,
     /// The slot whose parameters are open, and where they stand.
     pub fx_edit: Option<(usize, usize)>,
     pub fx_params: FxParams,
@@ -2100,6 +2102,7 @@ impl State {
             ahead_wanted: false,
             steady: None,
             next_got: None,
+            line_told: 0,
             fx_edit: None,
             fx_params: [0.5; djsugar_engine::MAX_PARAMETERS],
             hidden_cols: 0,
@@ -2418,6 +2421,7 @@ impl State {
         laps.lap("the floating player");
         self.look_ahead(std::time::Instant::now());
         self.next_whole(std::time::Instant::now());
+        self.line_ready();
         laps.lap("rows got ready ahead");
         if self.view != self.view_kept {
             self.view_kept = self.view;
@@ -8483,6 +8487,8 @@ impl State {
 /// Seconds of a song still coming that are decoded before its deck is handed it: a second, as the rest comes far
 /// faster than it plays.
 const COMING_FIRST: f64 = 1.0;
+/// Songs of the player's line got ready ahead, in order.
+const LINE_READY: usize = 30;
 /// How long the player's song plays on unbroken before the next of its line is got whole.
 const STEADY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -10021,6 +10027,32 @@ impl State {
             crate::log::note(&format!("\"{}\" is got whole while the song before it plays", h.title));
             self.hub.prepare(std::slice::from_ref(&h), sv);
         }
+    }
+
+    /// The songs of the player's line in order, at most `most`: those asked for next, the opened list's, then
+    /// the radio's.
+    fn line_songs(&self, most: usize) -> Vec<(&sugar_net::Hit, crate::hub::Service)> {
+        let asked = self.listen.up_next.iter().filter_map(|u| match u {
+            crate::listen::Up::Hit(h, sv) => Some((h, *sv)),
+            crate::listen::Up::Track(_) => None,
+        });
+        let sv = self.listen.online.line.as_ref().map(|l| l.service);
+        let lined = (0..self.listen_lined_count(most)).filter_map(|m| Some((self.listen_lined(m)?, sv?)));
+        let radio = self.listen.station.iter().map(|h| (h, crate::hub::SUGGESTER));
+        asked.chain(lined).chain(radio).take(most).collect()
+    }
+
+    /// Tells the hub the player's line once it changes, for each song's match and link, and the first few's
+    /// fronts, to be got in order before its turn.
+    fn line_ready(&mut self) {
+        let songs = self.line_songs(LINE_READY);
+        let version = crate::ahead::version(songs.iter().map(|s| &s.0.id).collect::<Vec<_>>());
+        if version == self.line_told {
+            return;
+        }
+        let songs = songs.into_iter().map(|(h, sv)| (h.clone(), sv)).collect();
+        self.line_told = version;
+        self.hub.line_ahead(songs);
     }
 
     fn listen_ready_next(&mut self) {
