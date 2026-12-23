@@ -308,7 +308,8 @@ impl Glass {
         if let Some((screen, [x, y, w, h])) = screen.zip(copied(seen, b.size)) {
             let piece = |texture| gpu::TexturePiece { texture, mip_level: 0, array_layer: 0, origin: [x, y, 0] };
             let extent = gpu::Extent { width: w, height: h, depth: 1 };
-            encoder.transfer("frost").copy_texture_to_texture(piece(screen), piece(b.scene.image.texture), extent);
+            // Timed as copying, not frosting: wgpu's frost leaves this copy out, so the two compare.
+            encoder.transfer("copy").copy_texture_to_texture(piece(screen), piece(b.scene.image.texture), extent);
         }
         if clear {
             if let Some(c) = &b.clear {
