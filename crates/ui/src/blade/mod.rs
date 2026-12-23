@@ -339,7 +339,6 @@ impl Staging {
         self.idle = if roomy { self.idle + 1 } else { 0 };
         if self.buffer.is_none_or(|b| b.size() < bytes) || self.idle >= SHRINK {
             self.idle = 0;
-            self.held.shrink_to(bytes as usize);
             if let Some(old) = self.buffer.take() {
                 context.destroy_buffer(old);
             }
@@ -1032,6 +1031,11 @@ impl<'w> Renderer<'w> {
             staging.put(&held[range.clone()], *row, *piece, *extent);
         }
         self.work.bytes += held.len() as u64;
+        // The bytes gathered shrink with the buffer: taken out above, the buffer's remaking cannot see them.
+        if staging.idle == 0 && held.capacity() > (total as usize * 4).max(1 << 16) {
+            held.clear();
+            held.shrink_to(total as usize);
+        }
         (staging.held, staging.parts) = (held, parts);
         self.work.bytes += self.film.upload(staging, &mut painter.videos, (&self.context, gone));
         for t in self.new.drain(..) {
