@@ -466,6 +466,9 @@ pub struct Renderer<'w> {
     work_gpu: GpuWork,
     pub about: String,
     paced_by_app: bool,
+    /// The number of the last frame handed to the screen, which the next waits to see shown.
+    #[cfg(target_os = "android")]
+    presented: Option<u64>,
     shown: Option<u64>,
     kept: [u32; 5],
     last_shown: std::time::Instant,
@@ -508,6 +511,7 @@ impl<'w> Renderer<'w> {
             display_sync: if mobile { gpu::DisplaySync::Block } else { gpu::DisplaySync::Recent },
             color_space: gpu::ColorSpace::Linear,
             frame_count: if mobile { FRAMES as u32 } else { 0 },
+            present_wait: mobile,
             ..Default::default()
         };
         let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
@@ -656,6 +660,8 @@ impl<'w> Renderer<'w> {
             can_time,
             work_gpu: GpuWork::default(),
             paced_by_app: false,
+            #[cfg(target_os = "android")]
+            presented: None,
             shown: None,
             kept: [0; 5],
             last_shown: std::time::Instant::now(),
@@ -728,6 +734,11 @@ impl<'w> Renderer<'w> {
     /// The next picture of the screen: set up again once when out of date, made anew when lost.
     fn acquire(&mut self) -> Option<gpu::Frame> {
         let Target::Surface { surface: Some(surface), config } = &mut self.target else { return None };
+        // Drawn only once the last frame is shown, a frame waits one refresh less to be seen.
+        #[cfg(target_os = "android")]
+        if let Some(id) = self.presented.take() {
+            surface.wait_for_present(id, 2 * self.period.as_nanos() as u64);
+        }
         match surface.try_acquire_frame(ACQUIRE_NS) {
             Ok(a) => return Some(a.frame),
             Err(gpu::SurfaceError::Timeout) => return None,
@@ -811,6 +822,10 @@ impl<'w> Renderer<'w> {
             );
         }
         if let Some(f) = frame {
+            #[cfg(target_os = "android")]
+            {
+                self.presented = f.present_id();
+            }
             self.encoders[self.slot].present(f);
             self.shown = Some(print);
         }
