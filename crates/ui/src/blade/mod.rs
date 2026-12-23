@@ -1,0 +1,969 @@
+//! The renderer on Blade: the same frames as the wgpu one, from the same shaders and painted shapes, with one
+//! command encoder a frame and the GPU's resources bound by name.
+
+mod shader;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use blade_graphics as gpu;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+use crate::frame::{GpuWork, Pixels, Spent, Work, changed, srgb_to_linear, why_drawn};
+use crate::paint::{Change, Class, runs};
+use crate::pictures::{CELL, SIDE};
+use crate::scenes::{Make, Scenes};
+use crate::text::ATLAS;
+use crate::wave::{Place, ROW, SLOTS, extent};
+use crate::{Glyph, Painter, Pic, Quad};
+
+/// Frames the CPU may write while the GPU draws the one before.
+const FRAMES: usize = 2;
+const OFFSCREEN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Bgra8UnormSrgb;
+/// The tallest texture asked for: every Vulkan and Metal GPU the app runs on takes at least this.
+const MOST: u32 = 8192;
+/// How long a frame waits for the screen to hand it a picture before it is skipped.
+const ACQUIRE_NS: u64 = 1_000_000_000;
+const PIPELINES: &str = "blade.pipelines";
+
+#[derive(Debug)]
+pub enum RendererError {
+    Gpu(gpu::NotSupportedError),
+    Unsupported,
+}
+
+impl fmt::Display for RendererError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gpu(e) => write!(f, "gpu: {e}"),
+            Self::Unsupported => f.write_str("the window surface is not supported by the GPU"),
+        }
+    }
+}
+
+impl std::error::Error for RendererError {}
+
+/// What a window is to Blade.
+trait Window: HasWindowHandle + HasDisplayHandle {}
+impl<T: HasWindowHandle + HasDisplayHandle> Window for T {}
+
+/// The GPU, asked for before there is a window to draw in, so the two can be made side by side.
+pub struct Early {
+    context: gpu::Context,
+    cache: Option<PathBuf>,
+}
+
+impl fmt::Debug for Early {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Early").field("device", &self.context.device_information()).finish_non_exhaustive()
+    }
+}
+
+impl Early {
+    pub fn new() -> Result<Self, RendererError> {
+        Ok(Self { context: context(Vec::new())?, cache: None })
+    }
+}
+
+fn context(pipeline_cache: Vec<u8>) -> Result<gpu::Context, RendererError> {
+    let desc = gpu::ContextDesc { presentation: true, timing: true, pipeline_cache, ..Default::default() };
+    #[allow(unsafe_code, reason = "Blade asks that the context outlive what is made with it")]
+    // SAFETY: the context is kept in an Arc by every renderer and pipeline maker that uses it.
+    let context = unsafe { gpu::Context::init(desc) };
+    context.map_err(RendererError::Gpu)
+}
+
+/// The shapes' bindings, by the names the shaders give them.
+#[derive(Clone, Copy, Debug)]
+struct Globals {
+    viewport: [f32; 2],
+    atlas: gpu::TextureView,
+    pictures: gpu::TextureView,
+    colours: gpu::TextureView,
+    hazes: gpu::TextureView,
+    linear_sampler: gpu::Sampler,
+    sizes: [[f32; 4]; 4],
+    waves: gpu::TextureView,
+    places: [Place; SLOTS],
+}
+
+impl gpu::ShaderData for Globals {
+    fn layout() -> gpu::ShaderDataLayout {
+        let plain = |size: usize| gpu::ShaderBinding::Plain { size: size as u32 };
+        gpu::ShaderDataLayout {
+            bindings: vec![
+                ("viewport", plain(size_of::<[f32; 2]>())),
+                ("atlas", gpu::ShaderBinding::Texture),
+                ("pictures", gpu::ShaderBinding::Texture),
+                ("colours", gpu::ShaderBinding::Texture),
+                ("hazes", gpu::ShaderBinding::Texture),
+                ("linear_sampler", gpu::ShaderBinding::Sampler),
+                ("sizes", plain(size_of::<[[f32; 4]; 4]>())),
+                ("waves", gpu::ShaderBinding::Texture),
+                ("places", plain(size_of::<[Place; SLOTS]>())),
+            ],
+        }
+    }
+
+    fn fill(&self, mut ctx: gpu::PipelineContext) {
+        use gpu::ShaderBindable as _;
+        self.viewport.bind_to(&mut ctx, 0);
+        self.atlas.bind_to(&mut ctx, 1);
+        self.pictures.bind_to(&mut ctx, 2);
+        self.colours.bind_to(&mut ctx, 3);
+        self.hazes.bind_to(&mut ctx, 4);
+        self.linear_sampler.bind_to(&mut ctx, 5);
+        self.sizes.bind_to(&mut ctx, 6);
+        self.waves.bind_to(&mut ctx, 7);
+        self.places.bind_to(&mut ctx, 8);
+    }
+}
+
+fn attribute(name: &'static str, offset: usize, format: gpu::VertexFormat) -> (&'static str, gpu::VertexAttribute) {
+    (name, gpu::VertexAttribute { offset: offset as u32, format })
+}
+
+fn quad_layout() -> gpu::VertexLayout {
+    use gpu::VertexFormat::{F32Vec4, U32};
+    gpu::VertexLayout {
+        attributes: vec![
+            attribute("rect", 0, F32Vec4),
+            attribute("shape", 16, F32Vec4),
+            attribute("fill", 32, U32),
+            attribute("stroke", 36, U32),
+            attribute("fill2", 40, U32),
+            attribute("arc", 44, U32),
+        ],
+        stride: size_of::<Quad>() as u32,
+    }
+}
+
+fn glyph_layout() -> gpu::VertexLayout {
+    use gpu::VertexFormat::{F32Vec2, I16Vec2Norm, U16Vec4, U32};
+    gpu::VertexLayout {
+        attributes: vec![
+            attribute("pos", 0, F32Vec2),
+            attribute("uv", 8, U16Vec4),
+            attribute("colour", 16, U32),
+            attribute("turn", 20, I16Vec2Norm),
+        ],
+        stride: size_of::<Glyph>() as u32,
+    }
+}
+
+fn pic_layout() -> gpu::VertexLayout {
+    use gpu::VertexFormat::{F32, F32Vec4, U16Vec4, U32};
+    gpu::VertexLayout {
+        attributes: vec![
+            attribute("rect", 0, F32Vec4),
+            attribute("uv", 16, U16Vec4),
+            attribute("radius", 24, F32),
+            attribute("tint", 28, U32),
+        ],
+        stride: size_of::<Pic>() as u32,
+    }
+}
+
+/// A pipeline drawing instances of `vertex` as four-cornered strips, blended over what is drawn.
+fn pipeline(
+    context: &gpu::Context,
+    shader: &gpu::Shader,
+    (vertex, fs, constants): (&gpu::VertexLayout, &str, &gpu::PipelineConstants),
+    format: gpu::TextureFormat,
+) -> gpu::RenderPipeline {
+    let none = gpu::PipelineConstants::default();
+    context.create_render_pipeline(gpu::RenderPipelineDesc {
+        name: fs,
+        data_layouts: &[&<Globals as gpu::ShaderData>::layout()],
+        vertex: gpu::ShaderFunction { shader, entry_point: "vs", constants: &none },
+        vertex_fetches: &[gpu::VertexFetchState { layout: vertex, instanced: true }],
+        primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: None,
+        fragment: Some(gpu::ShaderFunction { shader, entry_point: fs, constants }),
+        color_targets: &[gpu::ColorTargetState {
+            format,
+            blend: Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: gpu::ColorWrites::ALL,
+        }],
+        multisample_state: Default::default(),
+    })
+}
+
+fn shader(context: &gpu::Context, source: &str, input: &str) -> gpu::Shader {
+    context.create_shader(gpu::ShaderDesc { source: &shader::by_name(source, input), naga_module: None })
+}
+
+/// Makes the quads' pipelines, on whichever thread, and writes out what the driver compiled.
+struct Maker {
+    context: Arc<gpu::Context>,
+    shader: gpu::Shader,
+    vertex: gpu::VertexLayout,
+    format: gpu::TextureFormat,
+    cache: Option<PathBuf>,
+}
+
+impl Maker {
+    fn make(&self, fs: &str, look: Option<u32>) -> gpu::RenderPipeline {
+        let constants: gpu::PipelineConstants = look.map(|n| ("LOOK".to_owned(), f64::from(n))).into_iter().collect();
+        pipeline(&self.context, &self.shader, (&self.vertex, fs, &constants), self.format)
+    }
+}
+
+impl Make for Maker {
+    type Pipeline = gpu::RenderPipeline;
+
+    fn scene(&self, look: Option<u32>) -> gpu::RenderPipeline {
+        self.make("fs_scene", look)
+    }
+
+    fn keep(&self) {
+        if let Some(file) = &self.cache {
+            let _ = std::fs::write(file, self.context.pipeline_cache_data());
+        }
+    }
+}
+
+/// Shapes of one kind in memory both sides see, one buffer for each frame in flight, each with what was last
+/// written to it: a frame in which one shape moved writes that one alone.
+#[derive(Debug, Default)]
+struct Instances {
+    slots: [Option<(gpu::Buffer, Vec<u8>)>; FRAMES],
+}
+
+impl Instances {
+    /// Writes what of `data` differs from what this slot held; gives the buffer, and the bytes written.
+    fn send(&mut self, context: &gpu::Context, slot: usize, data: &[u8]) -> (gpu::Buffer, u64) {
+        let (buffer, mut sent) = match self.slots[slot].take() {
+            Some((b, sent)) if b.size() >= data.len() as u64 => (b, sent),
+            old => {
+                if let Some((b, _)) = old {
+                    context.destroy_buffer(b);
+                }
+                let size = data.len().max(64).next_power_of_two() as u64;
+                (
+                    context.create_buffer(gpu::BufferDesc { name: "instances", size, memory: gpu::Memory::Shared }),
+                    Vec::new(),
+                )
+            }
+        };
+        let mut written = 0;
+        for run in changed(&sent, data) {
+            written += run.len() as u64;
+            #[allow(unsafe_code, reason = "a copy into memory the GPU reads")]
+            // SAFETY: the buffer holds at least `data.len()` bytes, and the GPU is done with this slot's frame.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data[run.clone()].as_ptr(), buffer.data().add(run.start), run.len())
+            };
+        }
+        sent.clear();
+        sent.extend_from_slice(data);
+        self.slots[slot] = Some((buffer, sent));
+        (buffer, written)
+    }
+
+    fn destroy(&mut self, context: &gpu::Context) {
+        for (buffer, _) in self.slots.iter_mut().filter_map(Option::take) {
+            context.destroy_buffer(buffer);
+        }
+    }
+}
+
+/// Bytes on their way to textures, in memory the GPU copies from, one for each frame in flight.
+#[derive(Debug, Default)]
+struct Staging {
+    buffer: Option<gpu::Buffer>,
+    used: u64,
+    copies: Vec<(gpu::BufferPiece, u32, gpu::TexturePiece, gpu::Extent)>,
+}
+
+impl Staging {
+    /// Grows to hold `bytes` this frame, before any is put.
+    fn reserve(&mut self, context: &gpu::Context, bytes: u64) {
+        self.used = 0;
+        self.copies.clear();
+        if self.buffer.is_none_or(|b| b.size() < bytes) {
+            if let Some(old) = self.buffer.take() {
+                context.destroy_buffer(old);
+            }
+            let size = bytes.max(1 << 16).next_power_of_two();
+            self.buffer =
+                Some(context.create_buffer(gpu::BufferDesc { name: "staging", size, memory: gpu::Memory::Upload }));
+        }
+    }
+
+    /// Copies `pixels` of rows `row` bytes long into `piece` of the texture, `extent` big.
+    fn put(&mut self, pixels: &[u8], row: u32, piece: gpu::TexturePiece, extent: gpu::Extent) {
+        let Some(buffer) = self.buffer else { return };
+        let at = self.used.next_multiple_of(16);
+        #[allow(unsafe_code, reason = "a copy into memory the GPU copies from")]
+        // SAFETY: `reserve` made room for every byte put this frame, and the GPU is done with this slot's frame.
+        unsafe {
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer.data().add(at as usize), pixels.len())
+        };
+        self.used = at + pixels.len() as u64;
+        self.copies.push((buffer.at(at), row, piece, extent));
+    }
+
+    fn destroy(&mut self, context: &gpu::Context) {
+        if let Some(b) = self.buffer.take() {
+            context.destroy_buffer(b);
+        }
+    }
+}
+
+enum Target {
+    Surface { surface: gpu::Surface, config: gpu::SurfaceConfig },
+    Offscreen { texture: gpu::Texture, view: gpu::TextureView, readback: gpu::Buffer, width: u32, height: u32 },
+}
+
+/// A texture and the view the shaders read it through.
+#[derive(Clone, Copy, Debug)]
+struct Image {
+    texture: gpu::Texture,
+    view: gpu::TextureView,
+    height: u32,
+    bytes: u64,
+}
+
+impl Image {
+    fn new(
+        context: &gpu::Context,
+        format: gpu::TextureFormat,
+        (width, height, layers): (u32, u32, u32),
+        dimension: gpu::ViewDimension,
+    ) -> Self {
+        let texture = context.create_texture(gpu::TextureDesc {
+            name: "image",
+            format,
+            size: gpu::Extent { width, height, depth: 1 },
+            array_layer_count: layers,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            usage: gpu::TextureUsage::RESOURCE | gpu::TextureUsage::COPY,
+            external: None,
+        });
+        let view = context.create_texture_view(
+            texture,
+            gpu::TextureViewDesc { name: "image", format, dimension, subresources: &Default::default() },
+        );
+        let texel = if format == gpu::TextureFormat::R8Unorm { 1 } else { 4 };
+        Self { texture, view, height, bytes: u64::from(width * height * layers * texel) }
+    }
+
+    fn destroy(self, context: &gpu::Context) {
+        context.destroy_texture_view(self.view);
+        context.destroy_texture(self.texture);
+    }
+}
+
+/// The decks' waveforms on the GPU: a layer of entries per slot, and the slots' places, bound as they are.
+#[derive(Debug)]
+struct Waves {
+    image: Image,
+    places: [Place; SLOTS],
+    has: [Option<(usize, usize)>; SLOTS],
+}
+
+pub struct Renderer<'w> {
+    context: Arc<gpu::Context>,
+    window: Option<Box<dyn Window + 'w>>,
+    target: Target,
+    format: gpu::TextureFormat,
+    encoder: gpu::CommandEncoder,
+    /// Each frame slot's last submission, waited for before the slot is written again.
+    syncs: [Option<gpu::SyncPoint>; FRAMES],
+    slot: usize,
+    pipeline: gpu::RenderPipeline,
+    plain_pipeline: gpu::RenderPipeline,
+    glyph_pipeline: gpu::RenderPipeline,
+    pic_pipeline: gpu::RenderPipeline,
+    scenes: Scenes<gpu::RenderPipeline>,
+    instances: Instances,
+    glyphs: Instances,
+    pics: Instances,
+    staging: [Staging; FRAMES],
+    atlas: Image,
+    pictures: Image,
+    /// What the videos' planes are bound as until the videos are drawn on Blade.
+    no_video: Image,
+    sampler: gpu::Sampler,
+    waves: Waves,
+    /// Textures made since the last frame, readied for use at its start.
+    new: Vec<gpu::Texture>,
+    fresh: bool,
+    timed: bool,
+    can_time: bool,
+    work_gpu: GpuWork,
+    pub about: String,
+    paced_by_app: bool,
+    shown: Option<u64>,
+    kept: [u32; 5],
+    last_shown: std::time::Instant,
+    period: std::time::Duration,
+    last_quads: Vec<u8>,
+    what_changed: Option<Change>,
+    work: Work,
+}
+
+impl fmt::Debug for Renderer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Renderer").field("about", &self.about).field("size", &self.size()).finish_non_exhaustive()
+    }
+}
+
+impl<'w> Renderer<'w> {
+    /// A renderer onto a window. `kept` is a folder for the compiled pipelines, so a later start need not
+    /// compile them again.
+    pub fn new(
+        window: impl HasWindowHandle + HasDisplayHandle + 'w,
+        width: u32,
+        height: u32,
+        kept: Option<&Path>,
+        early: Option<Early>,
+    ) -> Result<Self, RendererError> {
+        let cache = kept.map(|d| d.join(PIPELINES));
+        let early = match early {
+            Some(e) => e,
+            None => {
+                let data = cache.as_deref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+                Early { context: context(data)?, cache: None }
+            }
+        };
+        let context = early.context;
+        // Phones show what is drawn at the screen's pace, a frame queued; desktops take the newest picture.
+        let mobile = cfg!(any(target_os = "android", target_os = "ios"));
+        let config = gpu::SurfaceConfig {
+            size: gpu::Extent { width: width.max(1), height: height.max(1), depth: 1 },
+            usage: gpu::TextureUsage::TARGET,
+            display_sync: if mobile { gpu::DisplaySync::Block } else { gpu::DisplaySync::Recent },
+            color_space: gpu::ColorSpace::Linear,
+            frame_count: if mobile { FRAMES as u32 } else { 0 },
+            ..Default::default()
+        };
+        let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
+        let format = surface.info().format;
+        let mut r = Self::build(Arc::new(context), format, cache.or(early.cache), Target::Surface { surface, config });
+        r.window = Some(Box::new(window));
+        r.paced_by_app = !mobile;
+        Ok(r)
+    }
+
+    /// Whether presenting does not wait for the screen, so the app must space its frames itself.
+    pub fn paced_by_app(&self) -> bool {
+        self.paced_by_app
+    }
+
+    pub fn offscreen(width: u32, height: u32) -> Result<Renderer<'static>, RendererError> {
+        let context = Arc::new(context(Vec::new())?);
+        let target = offscreen_target(&context, width, height);
+        Ok(Renderer::build(context, OFFSCREEN_FORMAT, None, target))
+    }
+
+    fn build(context: Arc<gpu::Context>, format: gpu::TextureFormat, cache: Option<PathBuf>, target: Target) -> Self {
+        let info = context.device_information().clone();
+        let can_time = context.capabilities().timing;
+        let encoder = context.create_command_encoder(gpu::CommandEncoderDesc {
+            name: "frame",
+            buffer_count: FRAMES as u32,
+            ..Default::default()
+        });
+        let side = (SIDE * CELL) as u32;
+        let (d2, array) = (gpu::ViewDimension::D2, gpu::ViewDimension::D2Array);
+        let pictures = Image::new(&context, gpu::TextureFormat::Rgba8UnormSrgb, (side, side, 1), d2);
+        let atlas = Image::new(&context, gpu::TextureFormat::R8Unorm, (ATLAS as u32, ATLAS as u32, 1), d2);
+        let no_video = Image::new(&context, gpu::TextureFormat::Rgba8Unorm, (1, 1, 1), array);
+        let waves = Image::new(&context, gpu::TextureFormat::Rgba8Unorm, (ROW, 1, SLOTS as u32), array);
+        let mut new = vec![pictures.texture, atlas.texture, no_video.texture, waves.texture];
+        if let Target::Offscreen { texture, .. } = &target {
+            new.push(*texture);
+        }
+        let sampler = context.create_sampler(gpu::SamplerDesc {
+            name: "linear",
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let glyph = shader(&context, include_str!("../glyph.wgsl"), "Glyph");
+        let pic = shader(&context, include_str!("../pic.wgsl"), "Pic");
+        let none = gpu::PipelineConstants::default();
+        let glyph_pipeline = pipeline(&context, &glyph, (&glyph_layout(), "fs", &none), format);
+        let pic_pipeline = pipeline(&context, &pic, (&pic_layout(), "fs", &none), format);
+        let maker = Maker {
+            context: context.clone(),
+            shader: shader(&context, include_str!("../quad.wgsl"), "Quad"),
+            vertex: quad_layout(),
+            format,
+            cache,
+        };
+        let pipeline = maker.make("fs_shapes", None);
+        let plain_pipeline = maker.make("fs_plain", None);
+        maker.keep();
+        Self {
+            about: format!(
+                "Blade on {} ({} {}){}, its pixels {format:?}",
+                info.device_name,
+                info.driver_name,
+                info.driver_info,
+                if info.is_software_emulated { ", in software" } else { "" }
+            ),
+            scenes: Scenes::new(maker),
+            context,
+            window: None,
+            target,
+            format,
+            encoder,
+            syncs: [None, None],
+            slot: 0,
+            pipeline,
+            plain_pipeline,
+            glyph_pipeline,
+            pic_pipeline,
+            instances: Instances::default(),
+            glyphs: Instances::default(),
+            pics: Instances::default(),
+            staging: Default::default(),
+            atlas,
+            pictures,
+            no_video,
+            sampler,
+            waves: Waves { image: waves, places: [Place::default(); SLOTS], has: [None; SLOTS] },
+            new,
+            fresh: true,
+            timed: false,
+            can_time,
+            work_gpu: GpuWork::default(),
+            paced_by_app: false,
+            shown: None,
+            kept: [0; 5],
+            last_shown: std::time::Instant::now(),
+            period: std::time::Duration::from_micros(8_333),
+            last_quads: Vec::new(),
+            what_changed: None,
+            work: Work::default(),
+        }
+    }
+
+    /// Megabytes held on the GPU by kind: the screen's pictures, the glass, the pictures and waveforms, the
+    /// glyphs and the videos.
+    pub fn gpu_megabytes(&self) -> [(&'static str, u64); 5] {
+        let screen = match &self.target {
+            Target::Surface { config, .. } => {
+                u64::from(config.size.width * config.size.height * 4) * (FRAMES as u64 + 1)
+            }
+            Target::Offscreen { width, height, .. } => u64::from(width * height * 4),
+        };
+        let pictures = self.pictures.bytes + self.waves.image.bytes;
+        let [s, g, p, a, v] = [screen, 0, pictures, self.atlas.bytes, 0].map(|b| b >> 20);
+        [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
+    }
+
+    /// Megabytes the GPU's allocator has handed out and the most it may, as the driver tells.
+    pub fn gpu_pool(&self) -> Option<(u64, u64)> {
+        let m = self.context.memory_stats();
+        Some((m.usage >> 20, m.budget >> 20))
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        match &self.target {
+            Target::Surface { config, .. } => (config.size.width, config.size.height),
+            Target::Offscreen { width, height, .. } => (*width, *height),
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width, height) == self.size() {
+            return;
+        }
+        self.idle();
+        match &mut self.target {
+            Target::Surface { surface, config } => {
+                config.size = gpu::Extent { width, height, depth: 1 };
+                self.context.reconfigure_surface(surface, *config);
+                self.shown = None;
+            }
+            offscreen => {
+                destroy_target(&self.context, offscreen);
+                *offscreen = offscreen_target(&self.context, width, height);
+                if let Target::Offscreen { texture, .. } = offscreen {
+                    self.new.push(*texture);
+                }
+            }
+        }
+    }
+
+    /// Waits until the GPU has drawn every frame handed to it.
+    fn idle(&mut self) {
+        for sync in self.syncs.iter_mut().filter_map(Option::take) {
+            let _ = self.context.wait_for(&sync, !0);
+        }
+    }
+
+    /// The next picture of the screen: set up again once when out of date, made anew when lost.
+    fn acquire(&mut self) -> Option<gpu::Frame> {
+        let Target::Surface { surface, config } = &mut self.target else { return None };
+        match surface.try_acquire_frame(ACQUIRE_NS) {
+            Ok(a) => return Some(a.frame),
+            Err(gpu::SurfaceError::Timeout) => return None,
+            Err(gpu::SurfaceError::OutOfDate | gpu::SurfaceError::Other) => {}
+            Err(gpu::SurfaceError::Lost) => {
+                let window = self.window.as_deref()?;
+                self.context.destroy_surface(surface);
+                *surface = self.context.create_surface(&window).ok()?;
+            }
+        }
+        for sync in self.syncs.iter_mut().filter_map(Option::take) {
+            let _ = self.context.wait_for(&sync, !0);
+        }
+        self.context.reconfigure_surface(surface, *config);
+        surface.try_acquire_frame(ACQUIRE_NS).ok().map(|a| a.frame)
+    }
+
+    /// Draws what was painted, and says where the time went.
+    pub fn render(&mut self, painter: &mut Painter, clear: u32) -> Spent {
+        self.scenes.ahead();
+        let mut spent = Spent::default();
+        let onscreen = matches!(self.target, Target::Surface { .. });
+        let began = std::time::Instant::now();
+        if onscreen {
+            // No more frames than the screen shows, drawn or kept; a little under the period, so one on time is
+            // never pushed past its refresh.
+            let due = self.last_shown + self.period.mul_f32(0.9);
+            std::thread::sleep(due.saturating_duration_since(began));
+            self.last_shown = std::time::Instant::now();
+            spent.paced = began.elapsed();
+        }
+        let began = std::time::Instant::now();
+        let print = painter.fingerprint(clear);
+        if onscreen {
+            let why =
+                why_drawn(self.fresh, painter.uploads_waiting(), painter.video_waiting(), self.shown == Some(print));
+            self.kept[why] += 1;
+            if why == 0 {
+                spent.drawn_up = began.elapsed();
+                return spent;
+            }
+            if why == 3 && self.timed {
+                self.what_changed = Some(painter.first_change(&mut self.last_quads));
+            }
+        }
+        let compared = began.elapsed();
+        spent.drawn[0] = compared;
+        let began = std::time::Instant::now();
+        self.shown = None;
+        let frame = self.acquire();
+        spent.acquired = began.elapsed();
+        if onscreen && frame.is_none() {
+            return spent;
+        }
+        let began = std::time::Instant::now();
+        self.slot = (self.slot + 1) % FRAMES;
+        if let Some(sync) = self.syncs[self.slot].take() {
+            let _ = self.context.wait_for(&sync, !0);
+        }
+        self.encoder.start();
+        let polled = std::time::Instant::now();
+        self.read_timing();
+        spent.drawn[4] = polled.elapsed();
+        for t in self.new.drain(..) {
+            self.encoder.init_texture(t);
+        }
+        let view = match (&frame, &self.target) {
+            (Some(f), _) => {
+                self.encoder.init_texture(f.texture());
+                f.texture_view()
+            }
+            (None, Target::Offscreen { view, .. }) => *view,
+            (None, Target::Surface { .. }) => return spent,
+        };
+        let uploads = self.draw(view, painter, clear);
+        spent.drawn[1] = uploads;
+        if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
+            let extent = gpu::Extent { width: *width, height: *height, depth: 1 };
+            self.encoder.transfer("readback").copy_texture_to_buffer(
+                (*texture).into(),
+                (*readback).into(),
+                width * 4,
+                extent,
+            );
+        }
+        if let Some(f) = frame {
+            self.encoder.present(f);
+            self.shown = Some(print);
+        }
+        spent.drawn_up = compared + began.elapsed();
+        spent.drawn[3] = began.elapsed().saturating_sub(uploads + spent.drawn[4]);
+        let began = std::time::Instant::now();
+        self.syncs[self.slot] = Some(self.context.submit(&mut self.encoder));
+        // Blade presents as part of the submission: the time it takes is counted as sent.
+        spent.sent = began.elapsed();
+        spent
+    }
+
+    /// Takes in the GPU's times for the last frame drawn with this slot's commands, while timed.
+    fn read_timing(&mut self) {
+        if !self.timed {
+            return;
+        }
+        let timing = self.encoder.last_timing();
+        let Some(&(_, first)) = timing.passes.first() else { return };
+        let ends = timing.passes.iter().skip(1).map(|&(_, at)| at).chain([timing.done]);
+        for (&(name, start), end) in timing.passes.iter().zip(ends) {
+            let kind = match name {
+                "frost" => 1,
+                "copy" => 2,
+                _ => 0,
+            };
+            self.work_gpu.ns[kind] += end.saturating_duration_since(start).as_nanos() as u64;
+        }
+        if timing.done > first {
+            self.work_gpu.frames += 1;
+        }
+    }
+
+    /// Has the GPU's own time over each frame measured, or not; nothing is measured on a GPU that cannot tell it.
+    pub fn timed(&mut self, on: bool) {
+        self.timed = on && self.can_time;
+    }
+
+    /// Sets the screen's refresh rate, which kept frames are paced to.
+    pub fn refresh(&mut self, hz: f32) {
+        if hz >= 20.0 {
+            self.period = std::time::Duration::from_secs_f32(1.0 / hz);
+        }
+    }
+
+    /// The music's pictures are drawn as they are on Blade until its glass draws them smaller.
+    pub fn shrink_pictures(&mut self, _times: u32) {}
+
+    /// What the log is to say of the pipelines made since last asked, and of frames that waited for one.
+    pub fn notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.scenes.notes)
+    }
+
+    /// While timed, the first shape that differed in the last changed frame.
+    pub fn what_changed(&mut self) -> Option<Change> {
+        self.what_changed.take()
+    }
+
+    /// The draws, passes and bytes sent over the frames drawn since this was last asked.
+    pub fn work(&mut self) -> Work {
+        std::mem::take(&mut self.work)
+    }
+
+    /// Frames kept since last asked, then those drawn for a new screen, waiting pictures, a change, or a video's
+    /// new picture.
+    pub fn kept(&mut self) -> [u32; 5] {
+        std::mem::take(&mut self.kept)
+    }
+
+    /// The GPU's time over the frames whose times have come back since this was last asked.
+    pub fn gpu_work(&mut self) -> Option<GpuWork> {
+        self.timed.then(|| std::mem::take(&mut self.work_gpu))
+    }
+
+    pub fn read(&self, sink: impl FnOnce(Pixels<'_>)) {
+        let Target::Offscreen { readback, width, height, .. } = &self.target else { return };
+        if let Some(sync) = &self.syncs[self.slot] {
+            let _ = self.context.wait_for(sync, !0);
+        }
+        let len = (width * 4 * height) as usize;
+        #[allow(unsafe_code, reason = "reading memory the GPU copied the frame into")]
+        // SAFETY: the readback buffer holds `len` bytes, written by the copy the wait above saw finished.
+        let bytes = unsafe { std::slice::from_raw_parts(readback.data(), len) };
+        sink(Pixels { bytes, stride: (width * 4) as usize, width: *width, height: *height });
+    }
+
+    /// Sends what changed of the painted pictures, glyphs and waveforms to the staging memory, ahead of the
+    /// frame's commands.
+    fn upload(&mut self, painter: &mut Painter, fresh: bool) {
+        painter.fonts.most = MOST as usize;
+        let grown = self.atlas.height as usize != painter.fonts.height;
+        if grown {
+            self.atlas.destroy(&self.context);
+            let size = (ATLAS as u32, painter.fonts.height as u32, 1);
+            self.atlas = Image::new(&self.context, gpu::TextureFormat::R8Unorm, size, gpu::ViewDimension::D2);
+            self.encoder.init_texture(self.atlas.texture);
+        }
+        let rows = painter.waves.rows(MOST);
+        if rows > self.waves.image.height {
+            self.waves.image.destroy(&self.context);
+            let size = (ROW, rows, SLOTS as u32);
+            self.waves.image =
+                Image::new(&self.context, gpu::TextureFormat::Rgba8Unorm, size, gpu::ViewDimension::D2Array);
+            self.encoder.init_texture(self.waves.image.texture);
+            self.waves.has = [None; SLOTS];
+        }
+        let mut parts: Vec<(Vec<u8>, u32, gpu::TexturePiece, gpu::Extent)> = Vec::new();
+        let piece = |texture, [x, y, layer]: [u32; 3]| gpu::TexturePiece {
+            texture,
+            mip_level: 0,
+            array_layer: layer,
+            origin: [x, y, 0],
+        };
+        let pictures = self.pictures.texture;
+        painter.pictures.pending(fresh, |[x, y, width, height], pixels| {
+            let extent = gpu::Extent { width, height, depth: 1 };
+            parts.push((pixels.to_vec(), width * 4, piece(pictures, [x, y, 0]), extent));
+        });
+        if let Some((row, pixels)) = painter.atlas_update(fresh || grown) {
+            let extent = gpu::Extent { width: ATLAS as u32, height: (pixels.len() / ATLAS) as u32, depth: 1 };
+            parts.push((pixels.to_vec(), ATLAS as u32, piece(self.atlas.texture, [0, row as u32, 0]), extent));
+        }
+        let waves = self.waves.image.texture;
+        painter.waves.unsent(&mut self.waves.has, rows, |slot, y, part| {
+            let (width, height) = extent(part);
+            let extent = gpu::Extent { width, height, depth: 1 };
+            parts.push((bytemuck::cast_slice(part).to_vec(), ROW * 4, piece(waves, [0, y, slot]), extent));
+        });
+        if self.waves.places != painter.waves.places {
+            self.waves.places = painter.waves.places;
+            self.work.bytes += size_of::<[Place; SLOTS]>() as u64;
+        }
+        let staging = &mut self.staging[self.slot];
+        let total = parts.iter().map(|p| p.0.len() as u64 + 16).sum();
+        staging.reserve(&self.context, total);
+        for (bytes, row, piece, extent) in &parts {
+            staging.put(bytes, *row, *piece, *extent);
+            self.work.bytes += bytes.len() as u64;
+        }
+        if !staging.copies.is_empty() {
+            let mut t = self.encoder.transfer("uploads");
+            for &(src, row, dst, extent) in &staging.copies {
+                t.copy_buffer_to_texture(src, row, dst, extent);
+            }
+        }
+    }
+
+    fn draw(&mut self, view: gpu::TextureView, painter: &mut Painter, clear: u32) -> std::time::Duration {
+        let began = std::time::Instant::now();
+        let fresh = std::mem::take(&mut self.fresh);
+        self.upload(painter, fresh);
+        let slot = self.slot;
+        let (quads, glyphs) = (painter.quads(), painter.glyphs());
+        let (quad_buffer, q) = self.instances.send(&self.context, slot, bytemuck::cast_slice(quads));
+        let (glyph_buffer, g) = self.glyphs.send(&self.context, slot, bytemuck::cast_slice(glyphs));
+        let (pic_buffer, p) = self.pics.send(&self.context, slot, bytemuck::cast_slice(painter.pics()));
+        self.work.frames += 1;
+        self.work.bytes += q + g + p;
+        let [r, g, b, _] = clear.to_le_bytes().map(|c| srgb_to_linear(f64::from(c) / 255.0) as f32);
+        let uploaded = began.elapsed();
+        let (w, h) = self.size();
+        let globals = Globals {
+            viewport: [w as f32, h as f32],
+            atlas: self.atlas.view,
+            pictures: self.pictures.view,
+            colours: self.no_video.view,
+            hazes: self.no_video.view,
+            linear_sampler: self.sampler,
+            sizes: [[1.0; 4]; 4],
+            waves: self.waves.image.view,
+            places: self.waves.places,
+        };
+        let mut pass = self.encoder.render(
+            "drawing",
+            gpu::RenderTargetSet {
+                colors: &[gpu::RenderTarget {
+                    view,
+                    init_op: gpu::InitOp::ClearColor([r, g, b, 1.0]),
+                    finish_op: gpu::FinishOp::Store,
+                }],
+                depth_stencil: None,
+            },
+        );
+        self.work.passes += 1;
+        let mut draw = |pipeline: &gpu::RenderPipeline, buffer: gpu::Buffer, run: std::ops::Range<u32>| {
+            let mut pc = pass.with(pipeline);
+            pc.bind(0, &globals);
+            pc.bind_vertex(0, buffer.into());
+            pc.draw(0, 4, run.start, run.end - run.start);
+        };
+        for [q, p, g] in painter.spans() {
+            for (class, run) in runs(quads, q) {
+                let pipeline = match class {
+                    Class::Plain => &self.plain_pipeline,
+                    Class::Shapes => &self.pipeline,
+                    Class::Scene(look) => match self.scenes.get(look) {
+                        Some(p) => p,
+                        None => continue,
+                    },
+                };
+                draw(pipeline, quad_buffer, run);
+                self.work.draws += 1;
+            }
+            if !p.is_empty() {
+                draw(&self.pic_pipeline, pic_buffer, p);
+                self.work.draws += 1;
+            }
+            if !g.is_empty() {
+                draw(&self.glyph_pipeline, glyph_buffer, g);
+                self.work.draws += 1;
+            }
+        }
+        uploaded
+    }
+}
+
+impl Drop for Renderer<'_> {
+    fn drop(&mut self) {
+        self.idle();
+        let c = &*self.context;
+        for p in [&mut self.pipeline, &mut self.plain_pipeline, &mut self.glyph_pipeline, &mut self.pic_pipeline] {
+            c.destroy_render_pipeline(p);
+        }
+        for mut p in self.scenes.made() {
+            c.destroy_render_pipeline(&mut p);
+        }
+        self.instances.destroy(c);
+        self.glyphs.destroy(c);
+        self.pics.destroy(c);
+        for s in &mut self.staging {
+            s.destroy(c);
+        }
+        for i in [self.atlas, self.pictures, self.no_video, self.waves.image] {
+            i.destroy(c);
+        }
+        c.destroy_sampler(self.sampler);
+        c.destroy_command_encoder(&mut self.encoder);
+        match &mut self.target {
+            Target::Surface { surface, .. } => c.destroy_surface(surface),
+            offscreen => destroy_target(c, offscreen),
+        }
+    }
+}
+
+fn offscreen_target(context: &gpu::Context, width: u32, height: u32) -> Target {
+    let (width, height) = (width.max(1), height.max(1));
+    let texture = context.create_texture(gpu::TextureDesc {
+        name: "offscreen",
+        format: OFFSCREEN_FORMAT,
+        size: gpu::Extent { width, height, depth: 1 },
+        array_layer_count: 1,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY | gpu::TextureUsage::RESOURCE,
+        external: None,
+    });
+    let view = context.create_texture_view(
+        texture,
+        gpu::TextureViewDesc {
+            name: "offscreen",
+            format: OFFSCREEN_FORMAT,
+            dimension: gpu::ViewDimension::D2,
+            subresources: &Default::default(),
+        },
+    );
+    let size = u64::from(width * 4) * u64::from(height);
+    let readback = context.create_buffer(gpu::BufferDesc { name: "readback", size, memory: gpu::Memory::Download });
+    Target::Offscreen { texture, view, readback, width, height }
+}
+
+fn destroy_target(context: &gpu::Context, target: &mut Target) {
+    if let Target::Offscreen { texture, view, readback, .. } = target {
+        context.destroy_texture_view(*view);
+        context.destroy_texture(*texture);
+        context.destroy_buffer(*readback);
+    }
+}

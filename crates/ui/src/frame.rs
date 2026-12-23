@@ -1,7 +1,9 @@
 //! What every renderer shares: where a frame's time went, the work it sent, and the choices made from what was
 //! painted before any GPU is asked.
 
+#[cfg(not(feature = "blade"))]
 use crate::Quad;
+#[cfg(not(feature = "blade"))]
 use crate::paint::{Class, runs};
 
 /// Where a frame's time on the CPU went: kept back to the screen's pace, waiting for a picture to draw on,
@@ -56,6 +58,7 @@ pub struct GpuWork {
     pub ns: [u64; 3],
 }
 
+#[cfg(not(feature = "blade"))]
 /// The part of a screen of `size` that `quads` cover, padded as the shader pads them, in whole pixels.
 pub(crate) fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -70,6 +73,7 @@ pub(crate) fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
     [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
 }
 
+#[cfg(not(feature = "blade"))]
 /// The one stretch of shapes that are the music's pictures, when all of them lie together in one span.
 pub(crate) fn scenes_together(
     quads: &[Quad],

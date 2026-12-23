@@ -4,7 +4,7 @@
 /// Waveforms drawn at once, a layer of the texture each.
 pub(crate) const SLOTS: usize = 4;
 /// Entries a row of the texture holds; more than the smallest GPU takes is not asked for.
-const ROW: u32 = 2048;
+pub(crate) const ROW: u32 = 2048;
 
 /// A deck's waveform as painted: `detail` holds a level and three bands per entry. `area` is its box, its middle
 /// the wave's middle line; `start` is the entry its first column shows, `step` how many entries a column moves,
@@ -66,6 +66,35 @@ impl Tracks {
         }
     }
 
+    /// The texture's rows the longest track needs, within the `most` a GPU takes.
+    pub(crate) fn rows(&self, most: u32) -> u32 {
+        self.data.iter().map(|d| (d.len() as u32).div_ceil(ROW)).max().unwrap_or(1).clamp(1, most)
+    }
+
+    /// Hands `write` each track not yet in its layer as `has` tells: the slot, the row it starts at and the
+    /// entries, the whole rows and then the rest.
+    pub(crate) fn unsent<'a>(
+        &'a self,
+        has: &mut [Option<(usize, usize)>; SLOTS],
+        rows: u32,
+        mut write: impl FnMut(u32, u32, &'a [[u8; 4]]),
+    ) {
+        for (slot, data) in self.data.iter().enumerate() {
+            if has[slot] == Some(self.held[slot]) {
+                continue;
+            }
+            has[slot] = Some(self.held[slot]);
+            let data = &data[..data.len().min((ROW * rows) as usize)];
+            let whole = data.len() / ROW as usize * ROW as usize;
+            let (full, rest) = data.split_at(whole);
+            for (y, part) in [(0, full), (whole as u32 / ROW, rest)] {
+                if !part.is_empty() {
+                    write(slot as u32, y, part);
+                }
+            }
+        }
+    }
+
     /// What tells this frame's waveforms apart from the last's, for the painter's fingerprint.
     pub(crate) fn print(&self) -> [u64; SLOTS * 2] {
         let mut out = [0; SLOTS * 2];
@@ -77,7 +106,13 @@ impl Tracks {
     }
 }
 
+/// The width and height in the texture of a part of a track as [`Tracks::unsent`] gives it.
+pub(crate) fn extent(part: &[[u8; 4]]) -> (u32, u32) {
+    ((part.len() as u32).min(ROW), (part.len() as u32).div_ceil(ROW))
+}
+
 /// The waveforms on the GPU: a layer of entries per slot, and the slots' places.
+#[cfg(not(feature = "blade"))]
 #[derive(Debug)]
 pub(crate) struct Gpu {
     texture: wgpu::Texture,
@@ -88,6 +123,7 @@ pub(crate) struct Gpu {
     has: [Option<(usize, usize)>; SLOTS],
 }
 
+#[cfg(not(feature = "blade"))]
 impl Gpu {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let texture = texture(device, 1);
@@ -111,8 +147,7 @@ impl Gpu {
     /// Sends new tracks and moved places; true when the texture grew, so what binds it must be made again.
     /// Gives the bytes sent.
     pub(crate) fn send(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tracks: &Tracks) -> (bool, u64) {
-        let most = device.limits().max_texture_dimension_2d;
-        let rows = tracks.data.iter().map(|d| (d.len() as u32).div_ceil(ROW)).max().unwrap_or(1).clamp(1, most);
+        let rows = tracks.rows(device.limits().max_texture_dimension_2d);
         let grown = rows > self.texture.height();
         if grown {
             self.texture = texture(device, rows);
@@ -123,38 +158,21 @@ impl Gpu {
             self.has = [None; SLOTS];
         }
         let mut sent = 0;
-        for (slot, data) in tracks.data.iter().enumerate() {
-            if self.has[slot] == Some(tracks.held[slot]) {
-                continue;
-            }
-            self.has[slot] = Some(tracks.held[slot]);
-            let data = &data[..data.len().min((ROW * rows) as usize)];
-            let whole = data.len() / ROW as usize * ROW as usize;
-            let (full, rest) = data.split_at(whole);
-            let mut write = |y: u32, part: &[[u8; 4]]| {
-                if part.is_empty() {
-                    return;
-                }
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x: 0, y, z: slot as u32 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    bytemuck::cast_slice(part),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ROW * 4), rows_per_image: None },
-                    wgpu::Extent3d {
-                        width: (part.len() as u32).min(ROW),
-                        height: (part.len() as u32).div_ceil(ROW),
-                        depth_or_array_layers: 1,
-                    },
-                );
-                sent += part.len() as u64 * 4;
-            };
-            write(0, full);
-            write(whole as u32 / ROW, rest);
-        }
+        tracks.unsent(&mut self.has, rows, |slot, y, part| {
+            let (width, height) = extent(part);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y, z: slot },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(part),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ROW * 4), rows_per_image: None },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            sent += part.len() as u64 * 4;
+        });
         if tracks.places != self.sent {
             self.sent = tracks.places;
             queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&self.sent));
@@ -164,6 +182,7 @@ impl Gpu {
     }
 }
 
+#[cfg(not(feature = "blade"))]
 fn texture(device: &wgpu::Device, rows: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,

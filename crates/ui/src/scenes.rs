@@ -13,7 +13,7 @@ const LOOKS: u32 = 20;
 
 /// What makes the music's pictures' pipelines, on the thread of their own.
 pub(crate) trait Make: Send + 'static {
-    type Pipeline: Send + std::fmt::Debug + 'static;
+    type Pipeline: Send + 'static;
     fn scene(&self, look: Option<u32>) -> Self::Pipeline;
     /// Writes out what the driver compiled, for the next start.
     fn keep(&self);
@@ -115,7 +115,7 @@ pub(crate) struct Scenes<P> {
     pub(crate) notes: Vec<String>,
 }
 
-impl<P: Send + std::fmt::Debug + 'static> Scenes<P> {
+impl<P: Send + 'static> Scenes<P> {
     /// Starts making the pipeline for any look at once, on its own thread, and each look's when asked.
     pub(crate) fn new<M: Make<Pipeline = P>>(maker: M) -> Self {
         let (ask, asked) = mpsc::channel::<u32>();
@@ -209,8 +209,17 @@ impl<P: Send + std::fmt::Debug + 'static> Scenes<P> {
         self.own.get(&look).and_then(Option::as_ref)
     }
 
+    /// Every pipeline made so far, for a backend that lets go of them itself.
+    #[cfg(feature = "blade")]
+    pub(crate) fn made(&mut self) -> impl Iterator<Item = P> + '_ {
+        while let Ok(m) = self.made.try_recv() {
+            self.take(m);
+        }
+        self.any.take().into_iter().chain(self.own.drain().filter_map(|(_, p)| p))
+    }
+
     /// Waits until every look asked for has its own pipeline.
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "blade")))]
     pub(crate) fn settle(&mut self) {
         while self.any.is_none() || self.own.values().any(Option::is_none) {
             let Ok(m) = self.made.recv() else { return };

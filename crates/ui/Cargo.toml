@@ -8,13 +8,14 @@ publish = false
 
 [features]
 # Draws with Blade instead of wgpu.
-blade = ["dep:blade-graphics"]
+blade = ["dep:blade-graphics", "dep:raw-window-handle"]
 
 [dependencies]
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
-blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "952e9e9891d6421e643ab777f3a53e7c6a9b8416", default-features = false, optional = true }
+blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "4c2834e767672840b63e62a54a8bc9fb73f6da56", default-features = false, optional = true }
+raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["vulkan"] }
@@ -30,7 +31,3 @@ wgpu = { version = "31", default-features = false, features = ["metal"] }
 
 [lints]
 workspace = true
-
-# Wired in ahead of the Blade backend that uses it.
-[package.metadata.cargo-shear]
-ignored = ["blade-graphics"]
