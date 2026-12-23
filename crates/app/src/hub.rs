@@ -2074,6 +2074,15 @@ impl Hub {
                     }
                 };
                 let ((h, sv), front) = next;
+                // A source's own link lasts minutes to an hour: only the first few's, with their fronts, are got.
+                if own_link(sv) {
+                    let left = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).left();
+                    if front && left && fronted.insert(h.id.clone()) {
+                        let got = sugar_net::youtube::ahead(|| own_ahead(&c, sv, &h.id, &dir));
+                        queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).spend(got);
+                    }
+                    continue;
+                }
                 let Some(v) = sugar_net::youtube::ahead(|| linked(&c, &h, &dir, sv, LINE_LASTS)) else { continue };
                 let left = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).left();
                 if front && left && fronted.insert(v.clone()) {
@@ -2379,7 +2388,51 @@ const ASKED_BYTES: u64 = 50_000;
 fn readies(sv: Service, h: &Hit, dir: &std::path::Path, tidal: bool) -> bool {
     let matched =
         matches!(sv, Service::Deezer | Service::AppleMusic | Service::Beatport) || (sv == Service::Tidal && !tidal);
-    (sv == Service::YouTube || matched) && !h.id.starts_with(crate::spotify::LIST) && kept(dir, &h.id).is_none()
+    (sv == Service::YouTube || matched || own_link(sv))
+        && !h.id.starts_with(crate::spotify::LIST)
+        && kept(dir, &h.id).is_none()
+}
+
+/// Whether a source's own file link and front are got ahead of a tap by the source itself.
+fn own_link(sv: Service) -> bool {
+    matches!(
+        sv,
+        Service::SoundCloud
+            | Service::Audius
+            | Service::Archive
+            | Service::HearThis
+            | Service::Mixcloud
+            | Service::Instagram
+    )
+}
+
+/// Gets a source's own track's link and front ahead of a tap: the bytes got, said in the log.
+fn own_ahead(c: &Arc<Clients>, sv: Service, id: &str, dir: &std::path::Path) -> u64 {
+    let began = std::time::Instant::now();
+    let got = match sv {
+        Service::SoundCloud => c.soundcloud.ahead(id, dir),
+        Service::Audius => c.audius.ahead(id, dir),
+        Service::Archive => c.archive.ahead(id, dir),
+        Service::HearThis => c.hearthis.ahead(id, dir),
+        Service::Mixcloud => c.mixcloud.ahead(id, dir),
+        Service::Instagram => c.instagram.ahead(id, dir),
+        _ => Ok(0),
+    };
+    match got {
+        Ok(front) => {
+            crate::log::note(&format!(
+                "{} {id}: ready before a tap, its link and {} kB of its front got in {} ms",
+                sv.name(),
+                front / 1000,
+                began.elapsed().as_millis()
+            ));
+            front
+        }
+        Err(e) => {
+            crate::log::note(&format!("{} {id}: its link not got ahead: {e}", sv.name()));
+            0
+        }
+    }
 }
 
 /// The YouTube video a track plays from, its link got and lasting `margin` more: a catalogue's by its match.
@@ -2418,6 +2471,9 @@ fn linked(
 /// Gets a track ready before a tap: a catalogue's its match on YouTube, then its file's link and its front; the
 /// bytes of its front got.
 fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u64 {
+    if own_link(sv) {
+        return own_ahead(c, sv, &h.id, dir);
+    }
     let began = std::time::Instant::now();
     let Some(v) = linked(c, h, dir, sv, std::time::Duration::ZERO) else { return 0 };
     // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
