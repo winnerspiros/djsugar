@@ -17,8 +17,8 @@ pub struct Part(Arc<Held>);
 struct Held {
     dir: PathBuf,
     name: String,
-    /// Each input's name and whether it takes half floats, and the output names, as the model lists them.
-    inputs: Vec<(String, bool)>,
+    /// Each input's name, whether it takes half floats and its shape, and the output names, as the model lists them.
+    inputs: Vec<(String, bool, Vec<i64>)>,
     outputs: Vec<String>,
     /// The session and the NPU's life it was opened in: one from before a restart is dropped, never run.
     session: Mutex<Option<(u64, Session)>>,
@@ -178,8 +178,12 @@ impl Part {
             tries += 1;
         };
         use ort::value::TensorElementType::Float16;
-        let inputs =
-            session.inputs().iter().map(|i| (i.name().to_owned(), i.dtype().tensor_type() == Some(Float16))).collect();
+        let inputs = (session.inputs().iter())
+            .map(|i| {
+                let shape = i.dtype().tensor_shape().map(|s| s.to_vec()).unwrap_or_default();
+                (i.name().to_owned(), i.dtype().tensor_type() == Some(Float16), shape)
+            })
+            .collect();
         let outputs = session.outputs().iter().map(|o| o.name().to_owned()).collect();
         let held = Arc::new(Held {
             dir: dir.to_owned(),
@@ -241,7 +245,9 @@ impl Part {
 
     /// As [`Self::run`], every output in order. A part built in half floats gets and gives them as such.
     pub fn run_all(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
-        let named: Vec<_> = self.0.inputs.iter().zip(inputs).map(|((n, _), (sh, d))| (n.as_str(), *sh, *d)).collect();
+        let named: Vec<_> = (self.0.inputs.iter().enumerate())
+            .filter_map(|(k, (n, _, want))| given(inputs, k, want).map(|(sh, d)| (n.as_str(), *sh, *d)))
+            .collect();
         self.run_named(&named)
     }
 
@@ -252,7 +258,7 @@ impl Part {
 
     /// Inputs by name (a compiled part may list them in another order), every output in order (it renames those).
     pub fn run_named(&self, inputs: &[(&str, &[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
-        let half = |name: &str| self.0.inputs.iter().any(|(n, h)| n == name && *h);
+        let half = |name: &str| self.0.inputs.iter().any(|(n, h, _)| n == name && *h);
         self.with(|s| {
             let values = inputs
                 .iter()
@@ -360,6 +366,16 @@ impl crate::Session for Part {
     fn kind(&self) -> crate::Kind {
         crate::Kind::Qnn
     }
+}
+
+/// The input of `inputs` for the part's input `k` of shape `want`: the only one of that shape, as a compiled part
+/// may list its inputs in another order (AI Hub put the restorer's `keep` first), else the one in its place.
+fn given<'a>(inputs: &'a [(&'a [usize], &'a [f32])], k: usize, want: &[i64]) -> Option<&'a (&'a [usize], &'a [f32])> {
+    let fits = |(sh, _): &&(&[usize], &[f32])| {
+        sh.len() == want.len() && sh.iter().zip(want).all(|(&a, &b)| b < 0 || i64::try_from(a) == Ok(b))
+    };
+    let fit: Vec<_> = inputs.iter().filter(fits).collect();
+    if let [one] = fit[..] { Some(one) } else { inputs.get(k) }
 }
 
 /// Opens `<name>.onnx`, the stub naming its context binary, from the folder of the phone's QNN download.
