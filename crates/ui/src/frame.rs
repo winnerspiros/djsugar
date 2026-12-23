@@ -122,7 +122,17 @@ pub(crate) fn srgb_to_linear(c: f64) -> f64 {
 
 /// Mixes `bytes` into the running fingerprint `h`.
 pub(crate) fn mix(h: &mut u64, bytes: &[u8]) {
-    let (words, rest) = bytes.as_chunks::<8>();
+    // Four independent lanes over 32-byte blocks: the multiplies overlap instead of waiting on each other, which
+    // matters as every frame's shapes are fingerprinted whole.
+    let (blocks, tail) = bytes.as_chunks::<32>();
+    let mut lanes = [*h, h.rotate_left(16), h.rotate_left(32), h.rotate_left(48)];
+    for b in blocks {
+        for (l, w) in lanes.iter_mut().zip(b.as_chunks::<8>().0) {
+            *l = (*l ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+        }
+    }
+    *h = lanes.iter().fold(lanes[0], |a, l| a.rotate_left(17) ^ l.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let (words, rest) = tail.as_chunks::<8>();
     for w in words {
         *h = (*h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
     }
