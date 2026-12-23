@@ -417,13 +417,16 @@ impl Shell {
         });
         #[cfg(not(feature = "blade"))]
         let held: Option<Renderer<'static>> = None;
-        let renderer = held.unwrap_or_else(|| {
-            let early = self.early.take().and_then(|made| made.join().ok()).flatten();
-            let made = Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early);
-            let made = made.unwrap_or_else(|e| fail(&e));
-            crate::log::drawn_by(&made.about);
-            made
-        });
+        let renderer = match held {
+            Some(held) => held,
+            None => {
+                let early = self.early.take().and_then(|made| made.join().ok()).flatten();
+                let made = Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early);
+                let made = made.unwrap_or_else(|e| fail(&e));
+                crate::log::drawn_by(&made.about);
+                made
+            }
+        };
         crate::stage("gpu ready");
         self.gpu = Some((window, renderer));
         self.ui.state.hidden = false;
