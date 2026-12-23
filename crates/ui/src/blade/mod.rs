@@ -27,20 +27,6 @@ const MOST: u32 = 8192;
 const ACQUIRE_NS: u64 = 1_000_000_000;
 const PIPELINES: &str = "blade.pipelines";
 
-/// Where the screen's thread and the pictures' thread last were, for a watchdog to log while a frame hangs.
-static STEPS: std::sync::Mutex<[&str; 2]> = std::sync::Mutex::new(["", ""]);
-
-pub(crate) fn step(thread: usize, at: &'static str) {
-    if let Ok(mut s) = STEPS.lock() {
-        s[thread] = at;
-    }
-}
-
-/// The steps last reached, screen's thread first.
-pub fn steps() -> String {
-    STEPS.lock().map(|s| format!("screen at {}, pictures at {}", s[0], s[1])).unwrap_or_default()
-}
-
 #[derive(Debug)]
 pub enum RendererError {
     Gpu(gpu::NotSupportedError),
@@ -588,9 +574,7 @@ impl<'w> Renderer<'w> {
         if width == 0 || height == 0 || (width, height) == self.size() {
             return;
         }
-        step(0, "resize idle");
         self.idle();
-        step(0, "reconfiguring");
         match &mut self.target {
             Target::Surface { surface, config } => {
                 config.size = gpu::Extent { width, height, depth: 1 };
@@ -636,9 +620,7 @@ impl<'w> Renderer<'w> {
 
     /// Draws what was painted, and says where the time went.
     pub fn render(&mut self, painter: &mut Painter, clear: u32) -> Spent {
-        step(0, "ahead");
         self.scenes.ahead();
-        step(0, "pacing");
         let mut spent = Spent::default();
         let onscreen = matches!(self.target, Target::Surface { .. });
         let began = std::time::Instant::now();
@@ -668,9 +650,7 @@ impl<'w> Renderer<'w> {
         spent.drawn[0] = compared;
         let began = std::time::Instant::now();
         self.shown = None;
-        step(0, "acquiring");
         let frame = self.acquire();
-        step(0, "acquired");
         spent.acquired = began.elapsed();
         if onscreen && frame.is_none() {
             return spent;
@@ -678,12 +658,9 @@ impl<'w> Renderer<'w> {
         let began = std::time::Instant::now();
         self.slot = (self.slot + 1) % FRAMES;
         if let Some(sync) = self.syncs[self.slot].take() {
-            step(0, "waiting for the slot");
             let _ = self.context.wait_for(&sync, !0);
         }
-        step(0, "starting");
         self.encoder.start();
-        step(0, "started");
         let polled = std::time::Instant::now();
         self.read_timing();
         spent.drawn[4] = polled.elapsed();
@@ -698,9 +675,7 @@ impl<'w> Renderer<'w> {
             (None, Target::Offscreen { view, .. }) => *view,
             (None, Target::Surface { .. }) => return spent,
         };
-        step(0, "drawing");
         let uploads = self.draw(view, painter, clear);
-        step(0, "drawn");
         spent.drawn[1] = uploads;
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
             let extent = gpu::Extent { width: *width, height: *height, depth: 1 };
@@ -718,9 +693,7 @@ impl<'w> Renderer<'w> {
         spent.drawn_up = compared + began.elapsed();
         spent.drawn[3] = began.elapsed().saturating_sub(uploads + spent.drawn[4]);
         let began = std::time::Instant::now();
-        step(0, "submitting");
         self.syncs[self.slot] = Some(self.context.submit(&mut self.encoder));
-        step(0, "submitted");
         // Blade presents as part of the submission: the time it takes is counted as sent.
         spent.sent = began.elapsed();
         spent
@@ -864,9 +837,7 @@ impl<'w> Renderer<'w> {
     fn draw(&mut self, view: gpu::TextureView, painter: &mut Painter, clear: u32) -> std::time::Duration {
         let began = std::time::Instant::now();
         let fresh = std::mem::take(&mut self.fresh);
-        step(0, "uploading");
         self.upload(painter, fresh);
-        step(0, "uploaded");
         let slot = self.slot;
         let (quads, glyphs) = (painter.quads(), painter.glyphs());
         let (quad_buffer, q) = self.instances.send(&self.context, slot, bytemuck::cast_slice(quads));
@@ -908,7 +879,6 @@ impl<'w> Renderer<'w> {
         };
         for [q, p, g] in painter.spans() {
             for (class, run) in runs(quads, q) {
-                step(0, "choosing a pipeline");
                 let pipeline = match class {
                     Class::Plain => &self.plain_pipeline,
                     Class::Shapes => &self.pipeline,

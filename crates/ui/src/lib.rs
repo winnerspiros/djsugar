@@ -20,7 +20,7 @@ mod timing;
 mod wave;
 
 #[cfg(feature = "blade")]
-pub use blade::{Early, Renderer, RendererError, steps};
+pub use blade::{Early, Renderer, RendererError};
 pub use frame::{GpuWork, Pixels, Spent, Work};
 pub use paint::{Change, Glyph, Painter, Pane, Pic, Quad, Style, VideoFrame, rgb, rgba};
 pub use pictures::{BIG, CELL, Pictures};

@@ -121,13 +121,9 @@ impl<P: Send + 'static> Scenes<P> {
         let (ask, asked) = mpsc::channel::<u32>();
         let (send, made) = mpsc::channel();
         let worker = std::thread::Builder::new().name("pictures".into()).spawn(move || {
-            let make = |look: Option<u32>| {
+            let make = |look| {
                 let began = std::time::Instant::now();
-                #[cfg(feature = "blade")]
-                crate::blade::step(1, if look.is_some() { "making a look" } else { "making any" });
                 let pipeline = maker.scene(look);
-                #[cfg(feature = "blade")]
-                crate::blade::step(1, "made");
                 send.send((look, pipeline, began.elapsed())).is_ok()
             };
             if !make(None) {
