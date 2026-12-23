@@ -908,13 +908,11 @@ impl<'w> Renderer<'w> {
         };
         for [q, p, g] in painter.spans() {
             for (class, run) in runs(quads, q) {
+                step(0, "choosing a pipeline");
                 let pipeline = match class {
                     Class::Plain => &self.plain_pipeline,
                     Class::Shapes => &self.pipeline,
-                    Class::Scene(look) => match {
-                        step(0, "scene pipeline");
-                        self.scenes.get(look)
-                    } {
+                    Class::Scene(look) => match self.scenes.get(look) {
                         Some(p) => p,
                         None => continue,
                     },
