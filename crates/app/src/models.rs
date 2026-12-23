@@ -320,7 +320,8 @@ fn take_pushed(v: &str, to: &std::path::Path) {
     }
     crate::log::note(&format!("the NPU: {n} pushed parts copied in {} ms", began.elapsed().as_millis()));
     // A test loop given DJ Sugar's own models' parts runs them.
-    if from.join(djsugar_engine::separation::OWN_PART).is_file() {
+    let restorer = format!("{}.onnx", djsugar_engine::restore::net::OWN);
+    if [djsugar_engine::separation::OWN_PART, restorer.as_str()].iter().any(|f| from.join(f).is_file()) {
         djsugar_engine::npu::set_own(true);
         crate::log::note("the NPU: DJ Sugar's own models were pushed, they are taken first");
     }
