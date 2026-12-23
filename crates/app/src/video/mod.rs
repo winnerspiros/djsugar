@@ -1347,12 +1347,8 @@ mod droid {
             (f.width, f.height, f.sample, f.low) = (l.width, l.height, 1, false);
             f.luma.clear();
             f.chroma.clear();
-            f.hardware = Some(sugar_ui::HardwareFrame {
-                buffer: ptr,
-                size: (d.width, d.height),
-                origin,
-                hold: Arc::clone(self),
-            });
+            f.hardware =
+                Some(sugar_ui::HardwareFrame { buffer: ptr, size: (d.width, d.height), origin, hold: self.clone() });
             Ok(())
         }
     }
