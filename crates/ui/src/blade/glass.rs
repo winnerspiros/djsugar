@@ -248,9 +248,12 @@ impl Glass {
             return;
         }
         pass.set_scissor_rect(&gpu::ScissorRect { x: x as i32, y: y as i32, w, h });
-        let mut pc = pass.with(&self.stretch);
-        pc.bind(0, &Seen { source: small.image.view, samp: self.sampler, fit: small.fit });
-        pc.draw(0, 3, 0, 1);
+        {
+            // Metal's encoder ends with its drop, so it must be gone before the pass is touched again.
+            let mut pc = pass.with(&self.stretch);
+            pc.bind(0, &Seen { source: small.image.view, samp: self.sampler, fit: small.fit });
+            pc.draw(0, 3, 0, 1);
+        }
         pass.set_scissor_rect(&gpu::ScissorRect { x: 0, y: 0, w: size.0, h: size.1 });
     }
 
