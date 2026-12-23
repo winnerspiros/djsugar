@@ -7,8 +7,9 @@ use blade_graphics as gpu;
 use super::{Gone, open, shader};
 use crate::HardwareFrame;
 
-/// Uploads a buffer may go unused before its import is let go: the decoder cycles a handful.
-const UNUSED: u64 = 32;
+/// Imports kept, most recently used first: the decoder's ImageReader cycles 5 buffers, and each held
+/// import pins a whole decoded picture, so a recycled buffer's stale import is let go at once.
+const KEPT: usize = 5;
 
 /// What `convert_frame` reads.
 #[derive(Clone, Copy)]
@@ -88,10 +89,13 @@ impl Hardware {
                 i.used = uploads;
             }
         }
+        let mut imports = std::mem::take(&mut self.imports);
+        imports.sort_by_key(|i| std::cmp::Reverse(i.used));
         let (keep, unused): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.imports).into_iter().partition(|i| uploads - i.used <= UNUSED || shown(i));
-        self.imports = keep;
-        gone.imports.extend(unused.into_iter().map(|i| i.image));
+            imports.into_iter().enumerate().partition(|(n, i)| *n < KEPT || shown(i));
+        let (keep, unused) = (keep.into_iter().map(|(_, i)| i), unused.into_iter().map(|(_, i)| i));
+        self.imports = keep.collect();
+        gone.imports.extend(unused.map(|i| i.image));
         read
     }
 
