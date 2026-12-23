@@ -637,7 +637,7 @@ mod tests {
             std::fs::read(dir.join(name)).unwrap().as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
         };
         let backends: Vec<Box<dyn djsugar_infer::Backend>> = vec![Box::new(djsugar_infer::rten::Rten)];
-        let al = load(&dir, &backends).unwrap();
+        let al = load(&dir, NAME, &backends).unwrap();
         assert_eq!(al.vocab.classes, 28);
         let (sound, want) = (floats("ref.in"), floats("ref.out"));
         let at = std::time::Instant::now();
