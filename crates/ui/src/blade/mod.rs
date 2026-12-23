@@ -370,7 +370,6 @@ pub struct Renderer<'w> {
     context: Arc<gpu::Context>,
     window: Option<Box<dyn Window + 'w>>,
     target: Target,
-    format: gpu::TextureFormat,
     encoder: gpu::CommandEncoder,
     /// Each frame slot's last submission, waited for before the slot is written again.
     syncs: [Option<gpu::SyncPoint>; FRAMES],
@@ -512,7 +511,6 @@ impl<'w> Renderer<'w> {
             context,
             window: None,
             target,
-            format,
             encoder,
             syncs: [None, None],
             slot: 0,
