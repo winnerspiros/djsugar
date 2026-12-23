@@ -855,6 +855,11 @@ fn front_wait(ready: Option<Instant>, now: Instant) -> Option<Duration> {
     (left <= FRONT_WAIT_MAX).then_some(left)
 }
 
+/// The songs whose link or file is being got, so the same song is never asked for twice at once.
+static FLIGHTS: crate::flight::Flights = crate::flight::Flights::new();
+/// The longest a fetch waits for the same song's under way.
+const JOIN_MOST: Duration = Duration::from_secs(20);
+
 /// Gets what a download needs ready while the DJ is still choosing: the player script and the tokens' page.
 pub fn warm(visitor: &str) {
     static ONCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -1624,6 +1629,17 @@ impl YouTube {
             let _ = std::fs::rename(f, m);
         }
         std::fs::create_dir_all(dir).map_err(net)?;
+        // The same song's link or file already being got, ahead or by the other deck: that one is waited for and
+        // what it left taken, nothing asked twice.
+        let (_flight, waited) = FLIGHTS.join(video, JOIN_MOST);
+        if waited
+            && let Some(f) =
+                ["webm", "m4a", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file())
+            && settled(&f, &mark)
+        {
+            crate::note(&format!("youtube {video}: got by the fetch already under way"));
+            return Ok(f);
+        }
         let _loading = (!upgrade).then(Loading::new);
         let began = std::time::Instant::now();
         // A link kept ahead may be AAC: an upgrade takes opus alone, so it asks the players instead.
@@ -2089,6 +2105,10 @@ impl YouTube {
         if lasts {
             return Ok(());
         }
+        // A deck's fetch of the same song waits for this one and starts on its link.
+        let Some(_flight) = FLIGHTS.start(video) else {
+            return Err(Error::Refused("its file is being got already".into()));
+        };
         // Ahead of a tap, one link at a time and none while a deck's song is coming: a tap is heard first.
         static RESOLVING: Mutex<()> = Mutex::new(());
         let early = self.early || is_ahead();

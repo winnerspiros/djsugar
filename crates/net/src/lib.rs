@@ -13,6 +13,7 @@ pub mod botguard;
 pub mod catalog;
 pub mod cipher;
 pub mod deezer;
+pub mod flight;
 pub mod genius;
 pub mod genre;
 pub mod growing;

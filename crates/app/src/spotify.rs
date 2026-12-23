@@ -229,6 +229,9 @@ pub fn matched(
 
 /// The video (or the label's own file, after [`LABEL`]) that is `hit`'s match, remembered in `cache` once judged.
 pub fn match_of(youtube: &YouTube, hit: &Hit, cache: &Path, service: &str, other: &Songs) -> Result<String> {
+    // The same track matched at once, the line's and a deck's: the second waits and reads the first's match.
+    static MATCHING: sugar_net::flight::Flights = sugar_net::flight::Flights::new();
+    let _matching = MATCHING.join(&format!("{service} {}", hit.id), std::time::Duration::from_secs(15));
     // Matches remembered before the one judge are under another name, and are left behind.
     let known = cache.join(judged_name(service, &hit.id));
     let video = match std::fs::read_to_string(&known) {
