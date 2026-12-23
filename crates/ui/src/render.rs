@@ -1076,24 +1076,24 @@ mod tests {
             r.render(&mut p, 0);
         };
         draw(&mut r, (320, 240));
-        let first = r.glass.rebuilt;
+        let first = r.glass.keeping.rebuilt;
         let mut size = (320, 240);
         for n in 1..=60u32 {
             size = if n % 7 == 0 { (size.0 - 9, size.1 - 4) } else { (size.0 + 6, size.1 + 3) };
             draw(&mut r, size);
             assert_eq!(r.size(), size);
         }
-        let during = r.glass.rebuilt - first;
+        let during = r.glass.keeping.rebuilt - first;
         let moving = pixels(&r);
-        std::thread::sleep(crate::glass::RESIZE_REST);
+        std::thread::sleep(crate::behind::RESIZE_REST);
         draw(&mut r, size);
         let rested = pixels(&r);
         eprintln!(
             "glass pictures made {during} times over 60 sizes, then {} once rested",
-            r.glass.rebuilt - first - during
+            r.glass.keeping.rebuilt - first - during
         );
         assert!(during <= 4, "made {during} times over 60 sizes");
-        assert_eq!(r.glass.rebuilt, first + during + 1, "made at exactly the size once it rests");
+        assert_eq!(r.glass.keeping.rebuilt, first + during + 1, "made at exactly the size once it rests");
         assert_eq!(r.size(), size);
         let most = moving.iter().zip(&rested).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         assert!(moving.len() == rested.len() && most <= 2, "drawn on larger pictures it differs by up to {most}");

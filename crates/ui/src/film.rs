@@ -3,10 +3,9 @@
 //! pictures a second, the screen draws up to 120 frames.
 
 use crate::VideoFrame;
+use crate::frame::{HAZE, told, video_room};
 use crate::timing::Timing;
 
-/// How many times smaller each way the haze is than the picture, as `HAZE` in film.wgsl.
-const HAZE: u32 = 8;
 const COLOURS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// What a video's picture is drawn from: its planes as decoded, its colours, and its haze, a layer each for the
@@ -91,24 +90,6 @@ const SIZES: wgpu::BindingType = wgpu::BindingType::Buffer {
     has_dynamic_offset: false,
     min_binding_size: None,
 };
-
-/// What film.wgsl is told of a picture besides its size: 0 for 8-bit video as phones have always shown it (the
-/// shader's first path, untouched); else bits: 1 always, 2 the 10 bits low in the word, 4 BT.2020, 8 PQ, 16 HLG,
-/// 32 two bytes a sample.
-fn kind(f: &VideoFrame) -> f32 {
-    use crate::hdr::Transfer;
-    let c = f.colours;
-    if f.sample != 2 && !c.wide && c.transfer == Transfer::Sdr {
-        return 0.0;
-    }
-    let deep = f.sample == 2;
-    let transfer = match c.transfer {
-        Transfer::Sdr => 0,
-        Transfer::Pq => 8,
-        Transfer::Hlg => 16,
-    };
-    (1 | u32::from(deep && f.low) << 1 | u32::from(c.wide) << 2 | transfer | u32::from(deep) << 5) as f32
-}
 
 impl Film {
     pub(crate) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
@@ -225,15 +206,8 @@ impl Film {
         queue: &wgpu::Queue,
         videos: &mut [Option<VideoFrame>; 2],
     ) -> bool {
-        let (w, h) = videos.iter().flatten().fold((0, 0), |(w, h), f| (w.max(f.width), h.max(f.height)));
-        let deeper = !self.sheets.deep && videos.iter().flatten().any(|f| f.sample == 2);
-        let grown = w > self.sheets.size.0 || h > self.sheets.size.1 || deeper;
-        // With no video the pictures shrink to a texel's worth: a 4K one's are over 100 MB.
-        let gone = w == 0 && self.sheets.size != (HAZE, HAZE);
-        if grown || gone {
-            // A multiple of the haze's own texel, so that the two map onto each other exactly.
-            let size = (w.next_multiple_of(64).max(HAZE), h.next_multiple_of(64).max(HAZE));
-            let deep = !gone && (self.sheets.deep || deeper);
+        let room = video_room(videos, self.sheets.size, self.sheets.deep);
+        if let Some((size, deep)) = room {
             let (t, b, s) = (&self.turn_layout, &self.blur_layout, &self.sampler);
             self.sheets = Self::sheets(device, t, b, s, &self.sizes, size, deep);
             videos.iter_mut().flatten().for_each(|f| f.fresh = true);
@@ -260,11 +234,10 @@ impl Film {
                     wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
                 );
             }
-            let size = [f.width as f32, f.height as f32, kind(f), f.colours.peak_nits()];
-            queue.write_buffer(&self.sizes, layer as u64 * 16, bytemuck::cast_slice(&size));
+            queue.write_buffer(&self.sizes, layer as u64 * 16, bytemuck::cast_slice(&told(f)));
             queue.write_buffer(&self.sizes, (2 + layer as u64) * 16, bytemuck::cast_slice(&f.bars));
         }
-        grown || gone
+        room.is_some()
     }
 
     /// Bytes of its pictures on the GPU.

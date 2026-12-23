@@ -1,10 +1,8 @@
 //! What every renderer shares: where a frame's time went, the work it sent, and the choices made from what was
 //! painted before any GPU is asked.
 
-#[cfg(not(feature = "blade"))]
-use crate::Quad;
-#[cfg(not(feature = "blade"))]
 use crate::paint::{Class, runs};
+use crate::{Quad, VideoFrame};
 
 /// Where a frame's time on the CPU went: kept back to the screen's pace, waiting for a picture to draw on,
 /// writing the GPU's commands (and sending what they draw), handing them over, and showing the picture.
@@ -58,7 +56,6 @@ pub struct GpuWork {
     pub ns: [u64; 3],
 }
 
-#[cfg(not(feature = "blade"))]
 /// The part of a screen of `size` that `quads` cover, padded as the shader pads them, in whole pixels.
 pub(crate) fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -73,7 +70,6 @@ pub(crate) fn small_rect(quads: &[Quad], (w, h): (u32, u32)) -> [u32; 4] {
     [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
 }
 
-#[cfg(not(feature = "blade"))]
 /// The one stretch of shapes that are the music's pictures, when all of them lie together in one span.
 pub(crate) fn scenes_together(
     quads: &[Quad],
@@ -134,6 +130,44 @@ pub(crate) fn why_drawn(new_screen: bool, uploads: bool, video: bool, same: bool
         (.., false) => 3,
         _ => 0,
     }
+}
+
+/// How many times smaller each way a video's haze is than its picture, as `HAZE` in film.wgsl.
+pub(crate) const HAZE: u32 = 8;
+
+/// What film.wgsl is told of a picture besides its size: 0 for 8-bit video as phones have always shown it (the
+/// shader's first path, untouched); else bits: 1 always, 2 the 10 bits low in the word, 4 BT.2020, 8 PQ, 16 HLG,
+/// 32 two bytes a sample.
+fn kind(f: &VideoFrame) -> f32 {
+    use crate::hdr::Transfer;
+    let c = f.colours;
+    if f.sample != 2 && !c.wide && c.transfer == Transfer::Sdr {
+        return 0.0;
+    }
+    let deep = f.sample == 2;
+    let transfer = match c.transfer {
+        Transfer::Sdr => 0,
+        Transfer::Pq => 8,
+        Transfer::Hlg => 16,
+    };
+    (1 | u32::from(deep && f.low) << 1 | u32::from(c.wide) << 2 | transfer | u32::from(deep) << 5) as f32
+}
+
+/// A video layer's line of `sizes` in film.wgsl: its size, kind and peak.
+pub(crate) fn told(f: &VideoFrame) -> [f32; 4] {
+    [f.width as f32, f.height as f32, kind(f), f.colours.peak_nits()]
+}
+
+/// The room the videos' pictures are to be made anew with, and whether 10-bit, given the room had: none while
+/// it holds them. With no video they shrink to a texel's worth, as a 4K video's are over 100 MB.
+pub(crate) fn video_room(videos: &[Option<VideoFrame>; 2], had: (u32, u32), deep: bool) -> Option<((u32, u32), bool)> {
+    let (w, h) = videos.iter().flatten().fold((0, 0), |(w, h), f| (w.max(f.width), h.max(f.height)));
+    let deeper = !deep && videos.iter().flatten().any(|f| f.sample == 2);
+    let grown = w > had.0 || h > had.1 || deeper;
+    let gone = w == 0 && had != (HAZE, HAZE);
+    // A multiple of the haze's own texel, so that the two map onto each other exactly.
+    let size = (w.next_multiple_of(64).max(HAZE), h.next_multiple_of(64).max(HAZE));
+    (grown || gone).then_some((size, !gone && (deep || deeper)))
 }
 
 #[cfg(test)]

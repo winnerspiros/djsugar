@@ -3,12 +3,8 @@
 //! screen that cannot be looked at gets the frame from a picture of its own, copied over when it is done.
 
 use crate::Pane;
+use crate::behind::{HALVES, Keeping, SEEN, copied, fit, frost, halved_size, looked_at};
 use crate::timing::{Kind, Timing};
-
-/// How often the scene is halved: a light frost, about twelve pixels wide.
-const HALVES: usize = 3;
-/// Which of the halved pictures the panes look through, after the smaller ones were doubled back into it.
-const SEEN: usize = 1;
 
 const PANE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Float32x4, 5 => Float32x4
@@ -28,18 +24,9 @@ impl Sheet {
     /// Tells the shaders that the top left `used` of the picture is the part in use: the share of the picture it is,
     /// and the last place within it to sample, so nothing beyond it bleeds in.
     fn fit(&self, queue: &wgpu::Queue, used: (u32, u32)) {
-        let (cw, ch) = (self.cap.0.max(1) as f32, self.cap.1.max(1) as f32);
-        let (uw, uh) = (used.0.max(1) as f32, used.1.max(1) as f32);
-        queue.write_buffer(&self.fit, 0, bytemuck::cast_slice(&[uw / cw, uh / ch, (uw - 0.5) / cw, (uh - 0.5) / ch]));
+        queue.write_buffer(&self.fit, 0, bytemuck::cast_slice(&fit(self.cap, used)));
     }
 }
-
-/// How long a window's size has to rest before the pictures behind glass are made at exactly it: while a window is
-/// dragged to a new size, larger ones are used in part, as making them anew is a stall at each size.
-pub(crate) const RESIZE_REST: std::time::Duration = std::time::Duration::from_millis(300);
-/// The pictures made while the size moves are this many pixels larger, rounded up, so a growing window outgrows
-/// them only every so often.
-const RESIZE_SLACK: u32 = 256;
 
 /// The scene and its halved copies, for one size of window, in pictures that may be larger.
 #[derive(Debug)]
@@ -51,37 +38,6 @@ struct Behind {
     /// have none and it is the size of the screen.
     clear: Option<Sheet>,
     halved: Vec<Sheet>,
-}
-
-/// How many texels round the part looked at are copied from the screen too: the halving reads one beyond it.
-const MARGIN: u32 = 12;
-
-/// How far beyond its edge a pane looks: its bend, and the width of the frost.
-const REACH: f32 = 40.0;
-
-/// The part of a window of `size` that `panes` look at, as x, y, width and height in whole pixels.
-fn looked_at(panes: &[Pane], (w, h): (u32, u32)) -> [u32; 4] {
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0.0f32, 0.0f32);
-    for p in panes {
-        let reach = REACH + p.bend;
-        // A pane's drops lie outside its own edge.
-        let drops = p.drops.iter().filter(|d| d[2] > 0.0);
-        let boxes = drops.map(|d| [d[0] - d[2], d[1] - d[2], d[2] * 2.0, d[2] * 2.0]).chain([p.rect]);
-        for [x, y, pw, ph] in boxes {
-            (x0, y0) = (x0.min(x - reach), y0.min(y - reach));
-            (x1, y1) = (x1.max(x + pw + reach), y1.max(y + ph + reach));
-        }
-    }
-    let (x0, y0) = ((x0.max(0.0) as u32).min(w), (y0.max(0.0) as u32).min(h));
-    let (x1, y1) = ((x1.max(0.0).ceil() as u32).min(w), (y1.max(0.0).ceil() as u32).min(h));
-    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
-}
-
-/// `part` of the window, in the pixels of a picture halved `times` and of `size`, a few more taken on each side.
-fn halved([x, y, w, h]: [u32; 4], times: u32, size: (u32, u32)) -> [u32; 4] {
-    let (x0, y0) = ((x >> times).saturating_sub(2), (y >> times).saturating_sub(2));
-    let (x1, y1) = ((((x + w) >> times) + 3).min(size.0), (((y + h) >> times) + 3).min(size.1));
-    [x0.min(size.0), y0.min(size.1), x1.saturating_sub(x0), y1.saturating_sub(y0)]
 }
 
 #[derive(Debug)]
@@ -99,19 +55,10 @@ pub(crate) struct Glass {
     small: Option<((u32, u32), Sheet)>,
     instances: crate::render::Instances,
     behind: Option<Behind>,
-    /// Since when no frame had a pane: the pictures are kept a while, as glass comes and goes with a page's sheets.
-    unused: Option<std::time::Instant>,
+    pub(crate) keeping: Keeping,
     /// Bind groups made since the renderer last counted them.
     pub(crate) bound: u32,
-    /// When the window's size last changed under the pictures.
-    moved: Option<std::time::Instant>,
-    /// How often the pictures behind glass were made.
-    pub(crate) rebuilt: u32,
 }
-
-/// How long the pictures behind glass are kept with no pane: making them again is four pictures the size of the
-/// screen, a stall of a frame or more on a phone.
-const KEPT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl Glass {
     pub(crate) fn new(
@@ -215,10 +162,8 @@ impl Glass {
             looked,
             sampler,
             behind: None,
-            unused: None,
+            keeping: Keeping::default(),
             bound: 0,
-            moved: None,
-            rebuilt: 0,
         }
     }
 
@@ -268,19 +213,10 @@ impl Glass {
         (panes, clear): (&[Pane], bool),
         on_screen: bool,
     ) -> Option<wgpu::TextureView> {
-        self.unused = None;
-        if self.behind.as_ref().is_some_and(|b| b.size != size) {
-            self.moved = Some(std::time::Instant::now());
-        }
-        let resting = self.moved.is_none_or(|at| at.elapsed() >= RESIZE_REST);
-        let outgrown = |b: &Behind| b.cap.0 < size.0 || b.cap.1 < size.1 || (resting && b.cap != size);
-        if self.behind.as_ref().is_none_or(outgrown) {
-            let up = |n: u32| if resting { n } else { n.next_multiple_of(RESIZE_SLACK) };
-            let cap = (up(size.0), up(size.1));
+        if let Some(cap) = self.keeping.remake(self.behind.as_ref().map(|b| (b.cap, b.size)), size) {
             let scene = self.sheet(device, queue, cap.0, cap.1);
             let halved = (1..=HALVES).map(|n| self.sheet(device, queue, cap.0 >> n, cap.1 >> n)).collect();
             self.behind = Some(Behind { size: cap, cap, scene, clear: None, halved });
-            self.rebuilt += 1;
         }
         if let Some(cap) = self.behind.as_ref().filter(|b| clear && b.clear.is_none()).map(|b| b.cap) {
             let sheet = self.sheet(device, queue, cap.0, cap.1);
@@ -294,7 +230,7 @@ impl Glass {
             b.scene.fit(queue, size);
             b.clear.iter().for_each(|c| c.fit(queue, size));
             for (n, h) in b.halved.iter().enumerate() {
-                h.fit(queue, (size.0 >> (n + 1), size.1 >> (n + 1)));
+                h.fit(queue, halved_size(size, n + 1));
             }
         }
         self.instances.send(device, queue, bytemuck::cast_slice(panes));
@@ -344,7 +280,7 @@ impl Glass {
 
     /// Lets go of the pictures once frames have gone without a pane for a while.
     pub(crate) fn rest(&mut self) {
-        if self.unused.get_or_insert_with(std::time::Instant::now).elapsed() >= KEPT {
+        if self.keeping.rest() {
             self.behind = None;
         }
     }
@@ -405,33 +341,24 @@ impl Glass {
             }
             return;
         }
-        let used = |n: usize| (b.size.0 >> (n + 1), b.size.1 >> (n + 1));
-        let part = |n: usize| (used(n), Some(halved(seen, n as u32 + 1, used(n))));
-        let mut from = &b.scene;
-        for (n, to) in b.halved.iter().enumerate() {
-            Self::fill(encoder, &to.view, &self.down, from, part(n), timed);
-            from = to;
-        }
-        for n in (SEEN..HALVES - 1).rev() {
-            Self::fill(encoder, &b.halved[n].view, &self.up, &b.halved[n + 1], part(n), timed);
+        let sheet = |n: usize| if n == 0 { &b.scene } else { &b.halved[n - 1] };
+        for s in frost(seen, b.size) {
+            let with = if s.up { &self.up } else { &self.down };
+            Self::fill(encoder, &sheet(s.to).view, with, sheet(s.from), (s.used, Some(s.within)), timed);
         }
     }
 
     /// Copies the part of the screen that is looked at into the scene's own picture, with the texels the first
     /// halving samples round its edge: a copy is no bind group made anew for each frame's screen, as a look at it is.
-    fn copy_in(encoder: &mut wgpu::CommandEncoder, screen: &wgpu::Texture, b: &Behind, [x, y, w, h]: [u32; 4]) {
-        let (x0, y0) = (x.saturating_sub(MARGIN), y.saturating_sub(MARGIN));
-        let (x1, y1) = ((x + w + MARGIN).min(b.size.0), (y + h + MARGIN).min(b.size.1));
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
+    fn copy_in(encoder: &mut wgpu::CommandEncoder, screen: &wgpu::Texture, b: &Behind, seen: [u32; 4]) {
+        let Some([x0, y0, w, h]) = copied(seen, b.size) else { return };
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: x0, y: y0, z: 0 }, ..screen.as_image_copy() },
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
                 ..b.scene.texture.as_image_copy()
             },
-            wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }
 
@@ -457,30 +384,5 @@ impl Glass {
         if let Some(b) = &self.behind {
             Self::fill(encoder, screen, &self.copy, &b.scene, (b.size, None), timing.map(|t| (t, Kind::Copy)));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pane(rect: [f32; 4]) -> Pane {
-        Pane { rect, radius: 20.0, there: 1.0, bend: 16.0, curve: 10.0, tint: 0, shade: 0, drops: [[0.0; 4]; 2] }
-    }
-
-    #[test]
-    fn a_bar_of_glass_is_blurred_as_a_bar() {
-        let seen = looked_at(&[pane([100.0, 1800.0, 800.0, 120.0])], (1080, 2400));
-        assert_eq!(seen, [44, 1744, 912, 232]);
-        // Halved, it still covers what the pane looks at, and stays within the picture.
-        let [x, y, w, h] = halved(seen, 2, (270, 600));
-        assert!(x * 4 <= 44 && (x + w) * 4 >= 44 + 912 && y * 4 <= 1744 && (y + h) * 4 >= 1744 + 232);
-        assert!(x + w <= 270 && y + h <= 600);
-    }
-
-    #[test]
-    fn glass_at_the_edge_stays_on_the_page() {
-        assert_eq!(looked_at(&[pane([-30.0, 2300.0, 1200.0, 200.0])], (1080, 2400)), [0, 2244, 1080, 156]);
-        assert_eq!(looked_at(&[], (1080, 2400))[2..], [0, 0]);
     }
 }
