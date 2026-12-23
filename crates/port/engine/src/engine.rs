@@ -3984,9 +3984,10 @@ impl Engine {
                 }
                 _ => (1.0, 1.0),
             };
-            // The layer follows the stems that carry a top and its own fade.
+            // The filters' made top takes over as far as the stems or the fade let the layer go.
+            let layer = (fade.0 * tops.0, fade.1 * tops.1);
             let layer_gain = crate::restore::layer_gain();
-            let lg = (fade.0 * tops.0 * layer_gain, fade.1 * tops.1 * layer_gain);
+            let lg = (layer.0 * layer_gain, layer.1 * layer_gain);
             // The stems sent into the stem effect, gliding like the gains.
             let send_from = d.stem_send;
             d.stem_send = send_to;
