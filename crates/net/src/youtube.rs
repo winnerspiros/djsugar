@@ -167,6 +167,8 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
             !(ok && l.won == Some(s)),
             !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
             l.adverts[s] > 0,
+            // Of the rest, VISIONOS first: its links need no player script and are not refused part way.
+            c.name != "VISIONOS",
         )
     });
     slots
@@ -344,6 +346,21 @@ fn slot(c: &Client, signed: bool) -> Option<usize> {
     } else {
         PLAYER_CLIENTS.iter().position(|p| p == c)
     }
+}
+
+/// A link refused with 403: the client named in it, `c=`, is asked for links only once the others failed, for
+/// the session. Its links are refused for every song, as WEB_REMIX's were.
+fn link_refused(url: &str, status: u16) {
+    let Some(name) = refused_client(url, status) else { return };
+    crate::note(&format!("youtube: {name}'s link was refused with {status}: asked last for the session"));
+    for s in (0..SLOTS).filter(|&s| at(s).0.name == name) {
+        FAILS[s].fetch_max(GIVE_UP, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The client a refused link came from, when the refusal is one that holds for its every link.
+fn refused_client(url: &str, status: u16) -> Option<&str> {
+    (status == 403).then(|| param(url, "c")).flatten().filter(|c| !c.is_empty())
 }
 
 fn failing(c: &Client, signed: bool) {
@@ -862,6 +879,7 @@ pub fn warm(visitor: &str) {
 impl YouTube {
     pub fn new(region: &str, visitor: &str) -> Self {
         let s = Self { region: region.to_string(), ..Self::default() };
+        let _ = crate::http::LINK_REFUSED.set(link_refused);
         s.lock().visitor = visitor.to_string();
         s
     }
@@ -2850,6 +2868,19 @@ mod named_art_tests {
 }
 
 #[cfg(test)]
+mod refused_tests {
+    use super::*;
+
+    #[test]
+    fn a_403_names_the_client_whose_link_it_was() {
+        let url = "https://r1.googlevideo.com/videoplayback?expire=1&c=WEB_REMIX&itag=251";
+        assert_eq!(refused_client(url, 403), Some("WEB_REMIX"));
+        assert_eq!(refused_client(url, 500), None, "a server's trouble is not the client's");
+        assert_eq!(refused_client("https://r1.googlevideo.com/videoplayback?itag=251", 403), None);
+    }
+}
+
+#[cfg(test)]
 mod front_wait_tests {
     use super::*;
 
@@ -3321,7 +3352,7 @@ mod tests {
         // As in the owner's log: the Samsung answers with an advert six times, VISIONOS gives every song.
         let mut l = Learned::default();
         let mut slots = song_order(&l, &fails, false, false, 0);
-        assert_eq!(slots[0], 0, "nothing known yet: the first in its own order");
+        assert_eq!(slots[0], 1, "nothing known yet: VISIONOS");
         assert_eq!(first_asks(&l, &mut slots, n), 3, "and three asked at once");
         l.adverts[0] = 1;
         assert_eq!(song_order(&l, &fails, false, false, 0)[..2], [1, 2], "an advert puts it after the others");

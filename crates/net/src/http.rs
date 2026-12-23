@@ -174,6 +174,8 @@ pub(crate) fn host(url: &str) -> &str {
 }
 
 /// Servers that could not be connected to lately, with when: asked last by the downloads that follow.
+/// Told of a file link refused part way, with the status: its source learns who gave it.
+pub static LINK_REFUSED: OnceLock<fn(&str, u16)> = OnceLock::new();
 static UNREACHED: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
 const UNREACHED_FOR: Duration = Duration::from_secs(10 * 60);
 
@@ -483,6 +485,9 @@ pub fn download_carrying(
     let fresh: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
     let relinked = std::sync::atomic::AtomicBool::new(false);
     let carry_on = |failed: &str, status: u16| -> bool {
+        if let Some(told) = LINK_REFUSED.get() {
+            told(failed, status);
+        }
         let mut got = fresh.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((u, _)) = got.as_ref() {
             return u != failed;
