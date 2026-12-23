@@ -10051,7 +10051,7 @@ impl State {
         let next = asked.or_else(lined).or_else(|| Some((self.listen.station.first()?.clone(), crate::hub::SUGGESTER)));
         if let Some((h, sv)) = next {
             crate::log::note(&format!("\"{}\" is got whole while the song before it plays", h.title));
-            self.hub.prepare(std::slice::from_ref(&h), sv);
+            self.hub.prepare_next(&h, sv);
         }
     }
 

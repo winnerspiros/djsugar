@@ -530,6 +530,23 @@ const FIRST_BYTE: Duration = Duration::from_millis(1500);
 static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Held by the one kept file fetched again at a time.
 static UPGRADING: Mutex<()> = Mutex::new(());
+/// When a kept song was last fetched again at the best quality.
+static LAST_UPGRADE: Mutex<Option<Instant>> = Mutex::new(None);
+/// The least time between two such fetches, and how long one waits for its turn before it is dropped for the run.
+const UPGRADE_GAP: Duration = Duration::from_secs(4 * 60);
+const UPGRADE_GIVES_UP: Duration = Duration::from_secs(45 * 60);
+/// Whether the app is idle and cool enough for work nobody waits on, set by the app.
+static IDLE: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Where a kept song's fetch at the best quality asks whether the phone is idle and cool.
+pub fn on_idle(idle: fn() -> bool) {
+    let _ = IDLE.set(idle);
+}
+
+/// Whether a fetch at the best quality may go now: idle, and the last one at least [`UPGRADE_GAP`] ago.
+fn upgrade_due(last: Option<Instant>, now: Instant, idle: bool) -> bool {
+    idle && last.is_none_or(|t| now.saturating_duration_since(t) >= UPGRADE_GAP)
+}
 
 /// A load counted in [`LOADS`] while it lasts.
 struct Loading;
@@ -639,6 +656,11 @@ const AHEAD_HOLD: Duration = Duration::from_millis(300);
 const AHEAD_ASKS: usize = 3;
 /// Why an ask for a song got ahead was let go by the pacing.
 const LET_GO: &str = "let go: the pacing would hold it";
+
+/// Whether `e` says the pacing let a song got ahead go: no failure, only "not now".
+pub fn let_go(e: &Error) -> bool {
+    matches!(e, Error::Refused(why) if why.starts_with(LET_GO))
+}
 
 /// Whether an ask of `ask`'s kind held `wait` by the pacing is let go instead: those of songs got ahead.
 /// None is asked ahead while a deck's song is still coming (`loads`).
@@ -1481,6 +1503,10 @@ impl YouTube {
                 }
             }
         }
+        // Let go by the pacing alone: a quiet "not now", asked again later, never handed to Piped.
+        if let_go(&last) {
+            return Err(last);
+        }
         // Every client refused: back off before asking again.
         if refused >= PLAYER_CLIENTS.len() {
             self.flag();
@@ -1785,9 +1811,19 @@ impl YouTube {
         }
         let waited = Instant::now();
         let _one = UPGRADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        while LOADS.load(std::sync::atomic::Ordering::Acquire) > 0 {
-            std::thread::sleep(Duration::from_millis(250));
+        // At most one every few minutes, with nothing loading and the phone idle and cool: each fetch warmed it.
+        loop {
+            let last = *LAST_UPGRADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let idle = LOADS.load(std::sync::atomic::Ordering::Acquire) == 0 && IDLE.get().is_none_or(|idle| idle());
+            if upgrade_due(last, Instant::now(), idle) {
+                break;
+            }
+            if waited.elapsed() >= UPGRADE_GIVES_UP {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
         }
+        *LAST_UPGRADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
         let kept = ["webm", "m4a", "aac"].iter().map(|ext| dir.join(format!("{video}.{ext}"))).find(|f| f.is_file());
         if kept.is_some_and(|f| settled(&f, &dir.join(format!("{video}.best")))) {
             return;
@@ -2889,6 +2925,20 @@ mod elsewhere_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pacing_letting_go_is_not_now_not_a_failure() {
+        use super::{Error, LET_GO, let_go, upgrade_due};
+        assert!(let_go(&Error::Refused(LET_GO.into())));
+        assert!(!let_go(&Error::Refused("All InnerTube clients failed".into())));
+        assert!(!let_go(&Error::Stopped));
+        let t = std::time::Instant::now();
+        let m = std::time::Duration::from_secs(60);
+        assert!(upgrade_due(None, t, true), "the first goes once idle");
+        assert!(!upgrade_due(None, t, false), "never while busy or warm");
+        assert!(!upgrade_due(Some(t), t + m, true), "one a minute ago: wait");
+        assert!(upgrade_due(Some(t), t + 5 * m, true));
+    }
+
     use super::*;
 
     #[test]

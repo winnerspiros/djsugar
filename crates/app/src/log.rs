@@ -120,6 +120,7 @@ pub fn hook() {
     sugar_net::notes_to(note);
     djsugar_engine::notes_to(note);
     sugar_net::youtube::on_replaced(crate::hub::carry_kept);
+    sugar_net::youtube::on_idle(djsugar_engine::background::idle_and_cool);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let frames = std::backtrace::Backtrace::force_capture();

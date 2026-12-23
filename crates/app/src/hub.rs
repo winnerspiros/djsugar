@@ -369,6 +369,8 @@ impl Clients {
                 sugar_net::Error::Parse("another song")
             }
             Err(sugar_net::Error::Stopped) => return Err(sugar_net::Error::Stopped),
+            // The pacing let a song got ahead go: not now, and no other source is asked for it.
+            Err(why) if sugar_net::youtube::let_go(&why) => return Err(why),
             Err(why) => {
                 crate::log::note(&format!("{} {}: {why}; asking every other source", sv.name(), hit.id));
                 why
@@ -1626,6 +1628,23 @@ impl Hub {
     /// Gets the next tracks lined up into the cache while one plays, one after another, so that going on to them
     /// is at once: their match, their sound and, while music videos are shown, which video is theirs.
     pub fn prepare(&mut self, next: &[Hit], sv: Service) {
+        self.prepare_as(next, sv, false);
+    }
+
+    /// As [`Self::prepare`] for the song the player plays next, got whole while the one before it plays: the
+    /// player waits on it, so the pacing never lets it go.
+    pub fn prepare_next(&mut self, next: &Hit, sv: Service) {
+        self.prepare_as(std::slice::from_ref(next), sv, true);
+    }
+
+    fn prepare_as(&mut self, next: &[Hit], sv: Service, wanted: bool) {
+        // Those let go by the pacing or held for heat are asked again; the song played next always is.
+        for id in std::mem::take(&mut *NOT_NOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+            self.prepared.remove(&id);
+        }
+        if wanted {
+            self.prepared.remove(&next[0].id);
+        }
         let todo: Vec<Hit> = ahead(next, &self.prepared, &self.cache).into_iter().cloned().collect();
         // Those kept from before need no getting: only their videos are looked for.
         let videos = self.clients.videos_on.load(std::sync::atomic::Ordering::Relaxed);
@@ -1645,7 +1664,9 @@ impl Hub {
         self.prepared.extend(todo.iter().chain(had.iter().map(|h| &h.0)).map(|h| h.id.clone()));
         let (c, dir) = (self.clients.clone(), self.cache.clone());
         std::thread::spawn(move || {
-            std::thread::sleep(AHEAD_AFTER);
+            if !wanted {
+                std::thread::sleep(AHEAD_AFTER);
+            }
             let video = Self::video_fetch(c.clone());
             // Every song's sound first: a video looked for takes seconds no song should wait.
             let mut got = had;
@@ -1654,14 +1675,29 @@ impl Hub {
                 if sugar_net::growing::under_way(&dir, &h.id) {
                     continue;
                 }
+                // Hot, songs only lined up wait: the governor holds them, a song played next is still got.
+                if !wanted && djsugar_engine::background::held_for_heat() {
+                    not_now(&h.id);
+                    continue;
+                }
                 let began = std::time::Instant::now();
-                match sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true)) {
+                let got = if wanted {
+                    c.fetch(sv, &h, &dir, &|_, _| true)
+                } else {
+                    sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true))
+                };
+                match got {
                     Ok(file) => {
                         crate::log::note(&got_ahead_line(&h.id, &file, place, began.elapsed().as_millis()));
                         got_ahead(&h.id, std::time::Instant::now());
                         let (c, track, dir) = (c.clone(), h.clone(), dir.clone());
                         std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &track, &dir)));
                         got.push((h, file));
+                    }
+                    // Let go by the pacing: not now, it is asked again when the line is walked next.
+                    Err(e) if sugar_net::youtube::let_go(&e) => {
+                        not_now(&h.id);
+                        crate::log::note(&format!("{} not got ahead now: the pacing is full; asked again later", h.id))
                     }
                     Err(e) => crate::log::note(&format!("could not get {} ahead: {e}", h.id)),
                 }
@@ -2368,7 +2404,7 @@ const OWN: [Service; 11] = [
 const LATE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How long after launch kept AAC songs start getting their opus, and how many each launch.
 const BETTER_KEPT_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
-const BETTER_KEPT: usize = 20;
+const BETTER_KEPT: usize = 3;
 /// How many of the tracks lined up are got ahead, and how long after the playing one began.
 const AHEAD: usize = 2;
 const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
@@ -2516,9 +2552,9 @@ const LINE_LASTS: std::time::Duration = std::time::Duration::from_secs(2 * 3600)
 /// How long apart the line's songs past the next few are matched.
 const LINE_MATCH_GAP: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Whether songs are got ahead now: not on a phone at heat 2 or more, nor while a deck's song is still coming.
+/// Whether songs are got ahead now: not while the heat governor holds background work, nor while a deck's song is still coming.
 fn gets_ahead() -> bool {
-    djsugar_engine::background::heat() < djsugar_engine::background::HOT && !sugar_net::youtube::loading()
+    !djsugar_engine::background::held_for_heat() && !sugar_net::youtube::loading()
 }
 
 /// How often the line is walked again for links coming near their end.
@@ -2550,6 +2586,16 @@ pub fn carry_kept(was: &std::path::Path, moved: &std::path::Path, to: &std::path
         name(to),
         name(was)
     ));
+}
+
+/// Songs of the line not got ahead now (the pacing full, or the phone hot): asked again when it is walked next.
+static NOT_NOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn not_now(id: &str) {
+    let mut ids = NOT_NOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !ids.iter().any(|i| i == id) {
+        ids.push(id.to_owned());
+    }
 }
 
 /// Songs got ahead of their turn this session, and when, for the line when one starts.
