@@ -8459,8 +8459,9 @@ impl State {
 }
 
 /// A track's loudness in dB; none for silence.
-/// Seconds of a song still coming that are decoded before its deck is handed it.
-const COMING_FIRST: f64 = 1.5;
+/// Seconds of a song still coming that are decoded before its deck is handed it: a second, as the rest comes far
+/// faster than it plays.
+const COMING_FIRST: f64 = 1.0;
 
 /// Puts a song still downloading on deck `d` (its load number `n`) once its first seconds decode, then analyses it
 /// once all of it is in. The time to sound is told in its parts: the download's answer, the first bytes, the decoder

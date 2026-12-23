@@ -2096,8 +2096,9 @@ impl Hub {
     }
 }
 
-/// Bytes of a download's front that are in before a deck is handed it: the headers and a few seconds of sound.
-const FRONT: u64 = 48 * 1024;
+/// Bytes of a download's front that are in before a deck is handed it: a WebM's headers and its first cluster,
+/// near a second of opus. Its reader waits for any more it needs, so handing it sooner costs nothing.
+const FRONT: u64 = 24 * 1024;
 
 /// What the catalog says of songs handed to a deck while they still come: their length in seconds, and when
 /// they were asked for.
