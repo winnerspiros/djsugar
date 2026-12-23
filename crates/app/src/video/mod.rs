@@ -1258,11 +1258,11 @@ mod droid {
     use std::ptr::NonNull;
     use std::time::Duration;
 
+    use ndk::hardware_buffer::HardwareBufferUsage;
+    use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
     use ndk::media::media_codec::{
         DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
     };
-    use ndk::hardware_buffer::HardwareBufferUsage;
-    use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
     use ndk::media::media_format::MediaFormat;
 
     use super::bands::Trim;
@@ -1709,38 +1709,41 @@ mod droid {
                             None
                         }
                     };
-                    let handed = match image {
+                    let read = match image {
                         Some(image) => image.and_then(|image| {
                             let (l, raw) = image.layout()?;
                             hand(link, |f| {
                                 let cut = if plain { l } else { trim.laid(l, raw, full) };
                                 let ms = was.elapsed().as_secs_f32() * 1000.0;
                                 was = std::time::Instant::now();
-                                f.bars = if plain { [0.0; 4] } else { mask.look(raw, &cut, if full { 0 } else { 16 }, ms) };
+                                f.bars =
+                                    if plain { [0.0; 4] } else { mask.look(raw, &cut, if full { 0 } else { 16 }, ms) };
                                 image.fill(&cut, f)?;
                                 f.colours = colours;
                                 Ok(())
                             })
                         }),
                         None => kept.as_ref().ok_or("no buffer kept".to_owned()).and_then(|b| {
-                        let l = laid_out(&b.format(), &codec)?;
-                        let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
-                        if laid != Some(l) {
-                            laid = Some(l);
-                            crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
-                        }
-                        hand(link, |f| {
-                            let l = if plain { l } else { trim.laid(l, raw, full) };
-                            let ms = was.elapsed().as_secs_f32() * 1000.0;
-                            was = std::time::Instant::now();
-                            f.bars = if plain { [0.0; 4] } else { mask.look(raw, &l, if full { 0 } else { 16 }, ms) };
-                            l.fill(raw, f)?;
-                            f.hardware = None;
-                            f.colours = colours;
-                            Ok(())
-                        })
-                    }),
-                    } {
+                            let l = laid_out(&b.format(), &codec)?;
+                            let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
+                            if laid != Some(l) {
+                                laid = Some(l);
+                                crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
+                            }
+                            hand(link, |f| {
+                                let l = if plain { l } else { trim.laid(l, raw, full) };
+                                let ms = was.elapsed().as_secs_f32() * 1000.0;
+                                was = std::time::Instant::now();
+                                f.bars =
+                                    if plain { [0.0; 4] } else { mask.look(raw, &l, if full { 0 } else { 16 }, ms) };
+                                l.fill(raw, f)?;
+                                f.hardware = None;
+                                f.colours = colours;
+                                Ok(())
+                            })
+                        }),
+                    };
+                    let handed = match read {
                         Ok(missed) => {
                             n.untaken += u32::from(missed);
                             true
