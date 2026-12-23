@@ -409,6 +409,13 @@ impl Shell {
             Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early).unwrap_or_else(|e| fail(&e));
         crate::stage("gpu ready");
         crate::log::drawn_by(&renderer.about);
+        #[cfg(feature = "blade")]
+        drop(std::thread::spawn(|| {
+            for _ in 0..5 {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                crate::log::note(&format!("blade steps: {}", sugar_ui::steps()));
+            }
+        }));
         self.gpu = Some((window, renderer));
         self.ui.state.hidden = false;
         self.size = (0, 0);
