@@ -123,7 +123,7 @@ impl<N: Network + Sync> chunks::Model for Around<'_, N> {
         let all = self.stft.bins();
         let mut bins = vec![Complex32::default(); FRAMES * all];
         let mut spec = vec![0.0; 4 * BINS * FRAMES];
-        for (c, x) in mix.chunks_exact(SEGMENT).enumerate() {
+        for (c, x) in mix.as_chunks::<SEGMENT>().0.iter().enumerate() {
             self.stft.analyse(x, &mut bins);
             for (t, frame) in bins.chunks_exact(all).enumerate() {
                 for (f, z) in frame[..BINS].iter().enumerate() {
@@ -173,11 +173,11 @@ mod tests {
     }
 
     fn u16s(name: &str) -> Vec<usize> {
-        fixture(name).chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).collect()
+        fixture(name).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b) as usize).collect()
     }
 
     fn f32s(name: &str) -> Vec<f32> {
-        fixture(name).chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+        fixture(name).as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
     }
 
     /// nets_v2.stem_ctx_index as stems.json lists it, flat.
