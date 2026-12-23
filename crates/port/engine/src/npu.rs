@@ -8,13 +8,15 @@ use std::time::Duration;
 /// How long a model's NPU context stays after its last run: past its job's turn, not across the next job's.
 pub(crate) const GRACE: Duration = Duration::from_secs(10);
 
+const RESTORER: &str = "the restorer";
+
 /// A model that may let its NPU context go: true if it held one, unused for at least the given time, and let it go.
 type LetGo = fn(Duration) -> bool;
 
 /// Every model that can hold an NPU context, and whether [`reap`] lets it go after [`GRACE`] (HTDemucs keeps its
 /// own longer wait between stems jobs).
 const HOLDERS: [(&str, LetGo, bool); 3] = [
-    ("the restorer", crate::restore::net::let_go_npu, true),
+    (RESTORER, crate::restore::net::let_go_npu, true),
     ("Beat This!", crate::beatthis::let_go_npu, true),
     ("HTDemucs", crate::separation::let_go_npu, false),
 ];
@@ -51,6 +53,11 @@ fn start_reaping() {
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(2));
             for (name, go, _) in HOLDERS.iter().filter(|h| h.2) {
+                // The restorer stays while a deck plays: each song is restored as it loads, and its reload warmed
+                // the phone every few songs. Room for a bigger model is still made with it.
+                if *name == RESTORER && crate::background::playing() {
+                    continue;
+                }
                 if go(GRACE) {
                     crate::note(&format!("npu: let go of {name} after {} s unused", GRACE.as_secs()));
                 }
