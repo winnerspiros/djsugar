@@ -3,6 +3,8 @@
 
 mod film;
 mod glass;
+#[cfg(target_os = "android")]
+mod hardware;
 mod shader;
 
 use std::fmt;
@@ -403,18 +405,32 @@ impl Image {
     }
 }
 
-/// Textures let go of while a frame that may read them is still drawn: destroyed once it is.
+/// Textures let go of while a frame that may read them is still drawn: destroyed once it is. On a phone, also
+/// decoders' buffers and their imports, given back once no frame reads them.
 #[derive(Debug, Default)]
-struct Gone(Vec<Image>);
+struct Gone {
+    images: Vec<Image>,
+    #[cfg(target_os = "android")]
+    frames: Vec<crate::HardwareFrame>,
+    #[cfg(target_os = "android")]
+    imports: Vec<gpu::HardwareBufferImage>,
+}
 
 impl Gone {
     fn extend(&mut self, images: impl IntoIterator<Item = Image>) {
-        self.0.extend(images);
+        self.images.extend(images);
     }
 
     fn destroy(&mut self, context: &gpu::Context) {
-        for i in self.0.drain(..) {
+        for i in self.images.drain(..) {
             i.destroy(context);
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.frames.clear();
+            for i in self.imports.drain(..) {
+                context.destroy_hardware_buffer_image(i);
+            }
         }
     }
 }
@@ -592,6 +608,9 @@ impl<'w> Renderer<'w> {
         let waves = Image::new(&context, gpu::TextureFormat::Rgba8Unorm, (ROW, 1, SLOTS as u32), array, READ);
         let mut new = vec![pictures.texture, atlas.texture, waves.texture];
         let film = film::Film::new(&context, &mut new);
+        #[cfg(target_os = "android")]
+        crate::paint::TAKES_HARDWARE_FRAMES
+            .store(context.imports_hardware_buffers(), std::sync::atomic::Ordering::Relaxed);
         if let Target::Offscreen { texture, .. } = &target {
             new.push(*texture);
         }
@@ -966,7 +985,7 @@ impl<'w> Renderer<'w> {
         }
         self.work.bytes += held.len() as u64;
         (staging.held, staging.parts) = (held, parts);
-        self.work.bytes += self.film.upload(staging, &mut painter.videos);
+        self.work.bytes += self.film.upload(staging, &mut painter.videos, (&self.context, gone));
         for t in self.new.drain(..) {
             self.encoders[self.slot].init_texture(t);
         }
