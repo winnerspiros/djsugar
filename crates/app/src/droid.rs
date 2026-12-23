@@ -125,6 +125,9 @@ struct Shell {
     app: AndroidApp,
     ui: Ui,
     gpu: Option<(Arc<Window>, Renderer<'static>)>,
+    /// The renderer kept while the window is away, with all it made on the GPU.
+    #[cfg(feature = "blade")]
+    held: Option<Renderer<'static>>,
     /// The GPU, asked for as the app starts and taken by its first window.
     early: Option<std::thread::JoinHandle<Option<sugar_ui::Early>>>,
     size: (u32, u32),
@@ -404,11 +407,24 @@ impl Shell {
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
         let kept = crate::store::dir().map(|d| d.join("cache"));
-        let early = self.early.take().and_then(|made| made.join().ok()).flatten();
-        let renderer =
-            Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early).unwrap_or_else(|e| fail(&e));
+        #[cfg(feature = "blade")]
+        let held = self.held.take().and_then(|mut r| match r.take_window(window.clone(), size.0, size.1) {
+            Ok(()) => Some(r),
+            Err(e) => {
+                crate::log::note(&format!("the GPU kept could not draw on the new window ({e}): made anew"));
+                None
+            }
+        });
+        #[cfg(not(feature = "blade"))]
+        let held: Option<Renderer<'static>> = None;
+        let renderer = held.unwrap_or_else(|| {
+            let early = self.early.take().and_then(|made| made.join().ok()).flatten();
+            let made = Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early);
+            let made = made.unwrap_or_else(|e| fail(&e));
+            crate::log::drawn_by(&made.about);
+            made
+        });
         crate::stage("gpu ready");
-        crate::log::drawn_by(&renderer.about);
         self.gpu = Some((window, renderer));
         self.ui.state.hidden = false;
         self.size = (0, 0);
@@ -699,6 +715,8 @@ pub fn run(app: AndroidApp, read: Reader) {
         app: app.clone(),
         ui,
         gpu: None,
+        #[cfg(feature = "blade")]
+        held: None,
         early,
         size: (0, 0),
         fitted: (0, 0, 0, 0.0),
@@ -769,6 +787,13 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::TerminateWindow { .. } => {
                     crate::stage("suspended");
                     shell.ui.release_all();
+                    #[cfg(feature = "blade")]
+                    {
+                        shell.held = shell.gpu.take().map(|(_, mut r)| {
+                            r.lose_window();
+                            r
+                        });
+                    }
                     shell.gpu = None;
                     shell.drawn = false;
                     // Nobody sees the bubbles lean: the sensor that tells of it is let sleep.

@@ -340,8 +340,18 @@ impl Staging {
 }
 
 enum Target {
-    Surface { surface: gpu::Surface, config: gpu::SurfaceConfig },
-    Offscreen { texture: gpu::Texture, view: gpu::TextureView, readback: gpu::Buffer, width: u32, height: u32 },
+    /// No surface while the window is away.
+    Surface {
+        surface: Option<gpu::Surface>,
+        config: gpu::SurfaceConfig,
+    },
+    Offscreen {
+        texture: gpu::Texture,
+        view: gpu::TextureView,
+        readback: gpu::Buffer,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// A texture and the view the shaders read it through.
@@ -438,6 +448,8 @@ pub struct Renderer<'w> {
     pictures: Image,
     film: film::Film,
     glass: glass::Glass,
+    /// The screen's pixels, which every pipeline draws.
+    format: gpu::TextureFormat,
     /// Whether the screen's pictures can be copied from, so that glass takes only the part it looks at.
     seen: bool,
     /// How many times smaller each way the music's pictures are drawn before being stretched onto the page.
@@ -502,12 +514,52 @@ impl<'w> Renderer<'w> {
         };
         let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
         let info = surface.info();
-        let target = Target::Surface { surface, config };
+        let target = Target::Surface { surface: Some(surface), config };
         let mut r = Self::build(Arc::new(context), info.format, cache.or(early.cache), target);
         r.seen = info.usage.contains(gpu::TextureUsage::COPY);
         r.window = Some(Box::new(window));
         r.paced_by_app = !mobile;
         Ok(r)
+    }
+
+    /// Lets go of the window, which the system takes back while the app is hidden: the GPU and all made with it
+    /// stay, for the window given back. Memory the GPU's allocator holds unused goes back to the system.
+    pub fn lose_window(&mut self) {
+        self.idle();
+        if let Target::Surface { surface, .. } = &mut self.target
+            && let Some(mut s) = surface.take()
+        {
+            self.context.destroy_surface(&mut s);
+        }
+        self.window = None;
+        self.shown = None;
+        for g in &mut self.gone {
+            g.destroy(&self.context);
+        }
+        self.context.trim_memory();
+    }
+
+    /// Draws on `window`, `width` by `height`, given back after [`Self::lose_window`]. Fails when the window's
+    /// pixels are not those the pipelines draw.
+    pub fn take_window(
+        &mut self,
+        window: impl HasWindowHandle + HasDisplayHandle + 'w,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RendererError> {
+        let Target::Surface { surface, config } = &mut self.target else { return Err(RendererError::Unsupported) };
+        config.size = gpu::Extent { width: width.max(1), height: height.max(1), depth: 1 };
+        let mut made =
+            self.context.create_surface_configured(&window, *config).map_err(|_| RendererError::Unsupported)?;
+        let info = made.info();
+        if info.format != self.format {
+            self.context.destroy_surface(&mut made);
+            return Err(RendererError::Unsupported);
+        }
+        *surface = Some(made);
+        self.seen = info.usage.contains(gpu::TextureUsage::COPY);
+        self.window = Some(Box::new(window));
+        Ok(())
     }
 
     /// Whether presenting does not wait for the screen, so the app must space its frames itself.
@@ -591,6 +643,7 @@ impl<'w> Renderer<'w> {
             pictures,
             film,
             glass,
+            format,
             seen: false,
             shrink: 1,
             sampler,
@@ -650,7 +703,9 @@ impl<'w> Renderer<'w> {
         match &mut self.target {
             Target::Surface { surface, config } => {
                 config.size = gpu::Extent { width, height, depth: 1 };
-                self.context.reconfigure_surface(surface, *config);
+                if let Some(surface) = surface {
+                    self.context.reconfigure_surface(surface, *config);
+                }
                 self.shown = None;
             }
             offscreen => {
@@ -672,7 +727,7 @@ impl<'w> Renderer<'w> {
 
     /// The next picture of the screen: set up again once when out of date, made anew when lost.
     fn acquire(&mut self) -> Option<gpu::Frame> {
-        let Target::Surface { surface, config } = &mut self.target else { return None };
+        let Target::Surface { surface: Some(surface), config } = &mut self.target else { return None };
         match surface.try_acquire_frame(ACQUIRE_NS) {
             Ok(a) => return Some(a.frame),
             Err(gpu::SurfaceError::Timeout) => return None,
@@ -1116,7 +1171,7 @@ impl Drop for Renderer<'_> {
             c.destroy_command_encoder(e);
         }
         match &mut self.target {
-            Target::Surface { surface, .. } => c.destroy_surface(surface),
+            Target::Surface { surface, .. } => surface.iter_mut().for_each(|s| c.destroy_surface(s)),
             offscreen => destroy_target(c, offscreen),
         }
     }
