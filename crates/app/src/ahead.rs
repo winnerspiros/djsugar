@@ -16,8 +16,9 @@ pub const AT_ONCE: usize = 2;
 /// Bytes got ahead in a session at most: fronts of a quarter megabyte, some hundred and more of them.
 pub const BUDGET: u64 = 30_000_000;
 
-/// Songs of the player's line, from the next, whose fronts are got; the rest get their match and link only.
-pub const LINE_FRONTS: usize = 5;
+/// Songs of the player's line, from the next, whose links and fronts are got; the rest get their match only.
+/// Walking a line of 49 for links asked YouTube some 15 clients a song and held every tap behind them.
+pub const LINE_FRONTS: usize = 3;
 
 /// A walk down the player's line in order, one song at a time, starting over from its top when the line changes.
 #[derive(Debug, Default)]

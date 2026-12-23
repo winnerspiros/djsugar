@@ -602,9 +602,9 @@ fn wait_for(sent: &VecDeque<(Instant, Ask)>, mine: Ask, now: Instant, jitter: Du
     let after_last = if mine == Ask::Picture {
         let pending = sent.iter().filter(|(t, ask)| *ask < Ask::Picture && *t > now).map(|(t, _)| *t).max();
         pending.map_or(Duration::ZERO, |t| (t + jitter).saturating_duration_since(now))
-    } else if mine == Ask::Wanted && counted.len() < FREE_ASKS {
-        // The first asks for a song a deck waits for go at once: spaced, the clients of its race went out one
-        // after another and its answer waited seconds on the pacing alone.
+    } else if mine == Ask::Wanted {
+        // A song a deck waits for is never spaced: queued behind its own race, a tap waited seconds on the pacing
+        // alone. Only the burst holds it back.
         Duration::ZERO
     } else {
         counted.last().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now))
@@ -632,9 +632,74 @@ const WINDOW: Duration = Duration::from_secs(10);
 /// Asks in a [`WINDOW`]: a song and the one fetched ahead each race three clients for sound and for picture,
 /// with a search and captions besides, and none of that is to wait seconds for a slot.
 const BURST: usize = 24;
-/// Asks for songs a deck waits for in a [`WINDOW`] that go out unspaced: a song's race and a spare's, and
-/// another tap's; those got ahead, and pictures, stay spaced.
-const FREE_ASKS: usize = 6;
+/// The longest an ask for a song got ahead may be held by the pacing: held longer, it is let go, not queued.
+/// Queued, each held ask had its race ask another client, held too, and the backlog grew to 35 s.
+const AHEAD_HOLD: Duration = Duration::from_millis(300);
+/// Clients asked at most for a song got ahead: one answering well is enough, and a tap asks afresh anyway.
+const AHEAD_ASKS: usize = 3;
+/// Why an ask for a song got ahead was let go by the pacing.
+const LET_GO: &str = "let go: the pacing would hold it";
+
+/// Whether an ask of `ask`'s kind held `wait` by the pacing is let go instead: those of songs got ahead.
+/// None is asked ahead while a deck's song is still coming (`loads`).
+fn lets_go(ask: Ask, wait: Duration, loads: bool) -> bool {
+    ask == Ask::Ahead && (loads || wait > AHEAD_HOLD)
+}
+
+/// The asks of one song's race: how many have gone past the pacing, and when the last did. A client's hedge
+/// counts from then, not from when its ask was queued.
+#[derive(Debug, Default)]
+struct Race {
+    out: std::sync::atomic::AtomicUsize,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Race {
+    fn went(&self) {
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+        self.out.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn out(&self) -> usize {
+        self.out.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How long since the last ask went out; none before any has.
+    fn since(&self) -> Option<Duration> {
+        self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner).map(|t| t.elapsed())
+    }
+}
+
+/// Whether the next client of a race is asked too: none of the `sent` asks is still held by the pacing, the
+/// last went out a [`HEDGE`] ago, and fewer than two are still to answer.
+fn hedges(sent: usize, back: usize, out: usize, since: Option<Duration>) -> bool {
+    out >= sent && sent.saturating_sub(back) < 2 && since.is_some_and(|s| s >= HEDGE)
+}
+
+/// How long until a race's hedge is due, counted from when its last ask went out; a moment while one is held.
+fn hedge_left(race: &Race) -> Duration {
+    race.since().map_or(HEDGE, |s| HEDGE.saturating_sub(s)).max(Duration::from_millis(50))
+}
+
+/// How many more clients a song asks on after an answer of no use: two at a time, at most three still to answer.
+fn asks_on(sent: usize, back: usize) -> usize {
+    2.min(3usize.saturating_sub(sent.saturating_sub(back)))
+}
+
+thread_local! {
+    /// The race the ask on this thread belongs to: told when the ask goes past the pacing.
+    static RACE: std::cell::RefCell<Option<Arc<Race>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Loads under way: songs got ahead wait while any is.
+pub fn loading() -> bool {
+    LOADS.load(std::sync::atomic::Ordering::Acquire) > 0
+}
+
+/// Whether this thread gets a song ahead of its turn: see [`ahead`].
+pub fn is_ahead() -> bool {
+    AHEAD.with(std::cell::Cell::get)
+}
 const REST_FIRST: Duration = Duration::from_secs(30);
 const REST_MAX: Duration = Duration::from_secs(600);
 /// Files this big or bigger are downloaded as parallel ranges.
@@ -797,8 +862,8 @@ impl YouTube {
     }
 
     /// Waits for a slot: `MIN_GAP` to `MAX_GAP` after the last request, at most `BURST` in a `WINDOW`.
-    fn pace(&self) {
-        let ask = match (self.behind, self.early) {
+    fn pace(&self) -> Result<()> {
+        let ask = match (self.behind, self.early || is_ahead()) {
             (true, _) => Ask::Picture,
             (_, true) => Ask::Ahead,
             _ => Ask::Wanted,
@@ -809,6 +874,9 @@ impl YouTube {
             p.sent.retain(|(t, _)| t.checked_add(WINDOW).is_some_and(|end| end >= now));
             let jitter = MIN_GAP + (MAX_GAP - MIN_GAP).mul_f64(jitter());
             let wait = wait_for(&p.sent, ask, now, jitter);
+            if lets_go(ask, wait, loading()) {
+                return Err(Error::Refused(LET_GO.into()));
+            }
             p.sent.push_back((now + wait, ask));
             wait
         };
@@ -821,6 +889,12 @@ impl YouTube {
             crate::note(&format!("youtube: {} ms held back by the pacing of asks{whose}", wait.as_millis()));
         }
         std::thread::sleep(wait);
+        RACE.with(|r| {
+            if let Some(r) = r.borrow().as_ref() {
+                r.went();
+            }
+        });
+        Ok(())
     }
 
     fn flag(&self) {
@@ -939,7 +1013,7 @@ impl YouTube {
         timeout: Duration,
         cookies: &str,
     ) -> Result<(u16, Value, String)> {
-        self.pace();
+        self.pace()?;
         body["context"] = self.context(c);
         // YouTube Music's page asks of its own site, and an account's cookies are signed for it.
         let site = match c.name {
@@ -1136,7 +1210,8 @@ impl YouTube {
         let fails = std::array::from_fn(|i| FAILS[i].load(std::sync::atomic::Ordering::Relaxed));
         // A song's clients are ordered by what the songs taught, a video's by which last gave a picture.
         let song = !self.behind;
-        let patient = song && self.early;
+        let early = self.early || is_ahead();
+        let patient = song && early;
         let known = if song { learned() } else { Learned::default() };
         let mut slots = if song {
             song_order(&known, &fails, !cookies.is_empty(), self.resting(), unix_now())
@@ -1161,11 +1236,20 @@ impl YouTube {
         // answers still on their way are let fall.
         let got = (|| {
             let (tx, rx) = std::sync::mpsc::channel();
+            let race = Arc::new(Race::default());
+            // A song got ahead asks a few clients at most, one at a time past the first.
+            let cap = if early { AHEAD_ASKS.min(asked.len()) } else { asked.len() };
             let ask = |i: usize| {
                 let (tx, (c, signed)) = (tx.clone(), asked[i]);
-                let (me, video, tokens, cookies) =
-                    (self.clone(), video.to_owned(), tokens.cloned(), cookies.to_owned());
+                let (me, video, tokens, cookies, race) = (
+                    Self { early, ..self.clone() },
+                    video.to_owned(),
+                    tokens.cloned(),
+                    cookies.to_owned(),
+                    race.clone(),
+                );
                 std::thread::spawn(move || {
+                    RACE.with(|r| *r.borrow_mut() = Some(race));
                     let at = Instant::now();
                     let answer = me.answer(&video, c, signed, tokens.as_ref(), &cookies);
                     let unlocked = answer.is_ok();
@@ -1186,7 +1270,7 @@ impl YouTube {
             };
             // Three clients not given up on are asked at once, and three more each time an answer is no use: they
             // are heard in the order they answer, so a slow one holds nobody up.
-            let (mut sent, mut back) = (first, 0);
+            let (mut sent, mut back) = (if early { first.min(2) } else { first }, 0);
             (0..sent).for_each(&ask);
             // With every answer in, an opus link held for an advert is still waited for, polled meanwhile.
             while back < sent || (song && has_opus_held(&held) && !opened) {
@@ -1196,9 +1280,9 @@ impl YouTube {
                     // answers well, and every ask counts towards YouTube's bot detection.
                     None if song => {
                         let left = lesser.as_ref().map(|l| LESSER_WAIT.saturating_sub(l.3.elapsed()));
-                        let wait = match (left, sent < asked.len()) {
-                            (Some(l), more) => Some(if more { l.min(HEDGE) } else { l }),
-                            (None, true) => Some(HEDGE),
+                        let wait = match (left, sent < cap) {
+                            (Some(l), more) => Some(if more { l.min(hedge_left(&race)) } else { l }),
+                            (None, true) => Some(hedge_left(&race)),
                             (None, false) => None,
                         };
                         match wait.map(|w| rx.recv_timeout(w)) {
@@ -1206,7 +1290,7 @@ impl YouTube {
                             Some(Ok(answer)) => Some(answer),
                             Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => {
                                 if let Some((f, c, signed, at)) = &lesser {
-                                    if at.elapsed() >= LESSER_WAIT || sent >= asked.len() {
+                                    if at.elapsed() >= LESSER_WAIT || sent >= cap {
                                         crate::note(&format!(
                                             "youtube {video} as {}: no better stream than {} came in {} ms; taking it",
                                             who(c, *signed),
@@ -1215,9 +1299,9 @@ impl YouTube {
                                         ));
                                         break;
                                     }
-                                } else if sent < asked.len() {
+                                } else if sent < cap && hedges(sent, back, race.out(), race.since()) {
                                     crate::note(&format!(
-                                        "youtube {video}: asking {} too, none answered in {} ms",
+                                        "youtube {video}: asking {} too, none answered in {} ms of its asks going out",
                                         who(asked[sent].0, asked[sent].1),
                                         HEDGE.as_millis()
                                     ));
@@ -1276,12 +1360,21 @@ impl YouTube {
                 let on = |sent: usize, held: bool| {
                     let more = asked_on(sent, fresh, asked.len(), held);
                     // A song asks on two at a time: the first good answer of either is taken.
-                    let more = if song { more.start..more.end.min(more.start + 2) } else { more };
+                    let more =
+                        if song { more.start..more.end.min(more.start + asks_on(sent, back)).min(cap) } else { more };
                     more.clone().for_each(&ask);
                     more.len()
                 };
                 let formats = match answer {
                     Ok(f) => f,
+                    Err((e, _)) if e.to_string().contains(LET_GO) => {
+                        // Let go by the pacing: no fault of the client's, and the song got ahead asks no more.
+                        last = e;
+                        if back >= sent {
+                            break;
+                        }
+                        continue;
+                    }
                     Err((e, bot)) => {
                         failing(c, signed);
                         // A client with nothing to play answers so for every song: it is asked last for the session,
@@ -1930,6 +2023,20 @@ impl YouTube {
         if lasts {
             return Ok(());
         }
+        // Ahead of a tap, one link at a time and none while a deck's song is coming: a tap is heard first.
+        static RESOLVING: Mutex<()> = Mutex::new(());
+        let early = self.early || is_ahead();
+        if early && loading() {
+            return Err(Error::Refused("a deck's song is still coming".into()));
+        }
+        let _one = match RESOLVING.try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(g)) => Some(g.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if early => {
+                return Err(Error::Refused("another song's link is being got ahead".into()));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
         let began = Instant::now();
         let tokens = self.mint(video).ok();
         let link =
@@ -1948,6 +2055,9 @@ impl YouTube {
             links.get(video).filter(|l| l.until > Instant::now() && l.ready.is_none()).cloned()
         };
         let link = link.ok_or_else(|| Error::Refused("no link kept".into()))?;
+        if (self.early || is_ahead()) && loading() {
+            return Err(Error::Refused("a deck's song is still coming".into()));
+        }
         let total = link.size.ok_or(Error::Parse("no length"))?;
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
         let to = dir.join(format!("{video}.{}", link.ext));
@@ -2800,14 +2910,54 @@ mod tests {
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
         // The clients of a picture's race go out together, not one after another.
         assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
-        // The first asks of a song a deck waits for go out together; past those, spaced.
-        sent.push_back((now, Ask::Wanted));
+        // The asks of a song a deck waits for go out together, never spaced.
+        sent.extend((0..6).map(|_| (now, Ask::Wanted)));
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
-        sent.extend((0..FREE_ASKS).map(|_| (now, Ask::Wanted)));
-        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
         // A full window of songs' asks holds a song's back, as before.
         let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Wanted)).collect();
         assert_eq!(wait_for(&full, Ask::Wanted, now, Duration::ZERO), WINDOW);
+    }
+
+    #[test]
+    fn a_tap_goes_past_a_backlog_of_songs_got_ahead() {
+        // As in the owner's log: songs got ahead lined up 35 s deep; a tap's asks wait for none of them.
+        let now = Instant::now();
+        let gap = Duration::from_millis(300);
+        let sent: VecDeque<(Instant, Ask)> = (1..=20).map(|i| (now + gap * i, Ask::Ahead)).collect();
+        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
+        // A song got ahead would be held behind them: it is let go, not queued.
+        let wait = wait_for(&sent, Ask::Ahead, now, gap);
+        assert!(lets_go(Ask::Ahead, wait, false));
+        // A tap is never let go, however long it is held; nor is a picture.
+        assert!(!lets_go(Ask::Wanted, WINDOW, true));
+        assert!(!lets_go(Ask::Picture, WINDOW, true));
+        // A song got ahead goes when the pacing holds it a moment only, but never while a deck's song is coming.
+        assert!(!lets_go(Ask::Ahead, Duration::from_millis(250), false));
+        assert!(lets_go(Ask::Ahead, Duration::ZERO, true));
+    }
+
+    #[test]
+    fn a_race_hedges_from_when_its_asks_went_out() {
+        // Two asked, one still held by the pacing: no other client is asked, however long it is held.
+        assert!(!hedges(2, 0, 1, Some(Duration::from_secs(30))));
+        // Both out, but only 300 ms since the last went: not yet.
+        assert!(!hedges(2, 0, 2, Some(Duration::from_millis(300))));
+        // Both out 700 ms and still to answer: two are in flight already, enough.
+        assert!(!hedges(2, 0, 2, Some(HEDGE)));
+        // One asked, out 700 ms with no answer: the next is asked.
+        assert!(hedges(1, 0, 1, Some(HEDGE)));
+        // None out yet: nothing to count from.
+        assert!(!hedges(1, 0, 0, None));
+        // After an answer of no use, two more at most, and never more than three to answer.
+        assert_eq!(asks_on(2, 1), 2);
+        assert_eq!(asks_on(3, 1), 1);
+        assert_eq!(asks_on(4, 1), 0);
+        // The hedge waits out what is left of its time since the last ask went out.
+        let race = Race::default();
+        assert_eq!(hedge_left(&race), HEDGE);
+        race.went();
+        assert_eq!(race.out(), 1);
+        assert!(hedge_left(&race) <= HEDGE && hedge_left(&race) > HEDGE / 2);
     }
 
     #[test]
@@ -2822,9 +2972,9 @@ mod tests {
             assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
             sent.push_back((now, Ask::Picture));
         }
-        // Songs' asks past the first few still go out spaced, and a full window holds back a picture's ask too.
-        sent.extend((0..FREE_ASKS).map(|_| (now, Ask::Wanted)));
-        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
+        // Songs got ahead still go out spaced, and a full window holds back a picture's ask too.
+        sent.extend((0..6).map(|_| (now, Ask::Wanted)));
+        assert_eq!(wait_for(&sent, Ask::Ahead, now, gap), gap);
         let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Picture)).collect();
         assert_eq!(wait_for(&full, Ask::Picture, now, Duration::ZERO), WINDOW);
     }

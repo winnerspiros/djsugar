@@ -2497,7 +2497,10 @@ impl State {
                 crate::hub::Hub::TO_MIX | crate::hub::Hub::TO_SIDE => {
                     self.list_add(deck == crate::hub::Hub::TO_SIDE, at, None)
                 }
-                _ => self.load_deck(deck, at),
+                _ => {
+                    let deck = self.deck_for_handoff(deck);
+                    self.load_deck(deck, at)
+                }
             }
         }
         let bpm = self.master_bpm();
@@ -4840,6 +4843,30 @@ impl State {
         for l in self.decks.iter_mut().filter_map(|d| d.loaded.as_mut()).filter(|l| same(&l.entry)) {
             l.entry = named.clone();
         }
+    }
+
+    /// The deck a song the player asked for goes to once it has come: the one asked, unless that has started
+    /// playing meanwhile and the other is free. A slow load came in on the deck the player had since begun, and
+    /// was turned away as "Deck 1 is playing"; the DJ's own choice of deck is kept.
+    fn deck_for_handoff(&mut self, deck: usize) -> usize {
+        let other = deck ^ 1;
+        let blocked = |s: &Self, d: usize| s.settings.on(crate::settings::Opt::Protect) && s.telemetry.decks[d].playing;
+        if deck > 1
+            || !self.listen_drives()
+            || !blocked(self, deck)
+            || blocked(self, other)
+            || self.decks[other].loading
+        {
+            return deck;
+        }
+        crate::log::note(&format!("deck {deck} began playing while its song came; it goes to deck {other}"));
+        if let Some(s) = &mut self.listen_start
+            && s.0 == deck
+        {
+            s.0 = other;
+            s.1 = self.decks[other].load_number;
+        }
+        other
     }
 
     pub fn load_deck(&mut self, deck: usize, index: usize) {

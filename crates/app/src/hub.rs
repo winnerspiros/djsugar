@@ -1982,6 +1982,9 @@ impl Hub {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static GETTING: AtomicUsize = AtomicUsize::new(0);
         let Some(h) = h.filter(|h| !to_resolve(sv, std::slice::from_ref(h), &self.cache).is_empty()) else { return };
+        if djsugar_engine::background::heat() >= djsugar_engine::background::HOT {
+            return;
+        }
         if GETTING.fetch_add(1, Ordering::AcqRel) >= TOUCH_READY {
             GETTING.fetch_sub(1, Ordering::AcqRel);
             return;
@@ -2009,8 +2012,8 @@ impl Hub {
         let wanted = rows.into_iter().filter(worth).map(|r| (format!("{}:{}", r.1.name(), r.0.id), r)).collect();
         let mut q = self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         q.want(wanted);
-        // Tests ask nothing of the net.
-        if cfg!(test) {
+        // Tests ask nothing of the net; a hot phone or a deck's song coming gets nothing ahead.
+        if cfg!(test) || !gets_ahead() {
             return;
         }
         while let Some((_, (h, sv))) = q.take() {
@@ -2054,6 +2057,10 @@ impl Hub {
             // Each front is got once: the walks again keep links fresh, they do not spend more.
             let mut fronted = std::collections::HashSet::new();
             loop {
+                // Nothing is got ahead on a hot phone or while a deck's song is coming; matches go a few seconds apart.
+                while !gets_ahead() {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
                 let next = {
                     let mut line = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     loop {
@@ -2080,6 +2087,16 @@ impl Hub {
                     if front && left && fronted.insert(h.id.clone()) {
                         let got = sugar_net::youtube::ahead(|| own_ahead(&c, sv, &h.id, &dir));
                         queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).spend(got);
+                    }
+                    continue;
+                }
+                // Past the next few, a song gets its match only: its link would run out before its turn anyway.
+                if !front {
+                    if sv != Service::YouTube {
+                        let _ = sugar_net::youtube::ahead(|| {
+                            crate::spotify::match_of(&c.youtube, &h, &dir, sv.name(), &c.songs())
+                        });
+                        std::thread::sleep(LINE_MATCH_GAP);
                     }
                     continue;
                 }
@@ -2477,7 +2494,13 @@ fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u
     let began = std::time::Instant::now();
     let Some(v) = linked(c, h, dir, sv, std::time::Duration::ZERO) else { return 0 };
     // Its front too, a quarter megabyte: the tap then sounds before anything is asked.
-    let front = c.youtube.front_ahead(&v, dir).unwrap_or(0);
+    let front = match c.youtube.front_ahead(&v, dir) {
+        Ok(front) => front,
+        Err(e) => {
+            crate::log::note(&format!("{} {}: matched and linked ahead, no front: {e}", sv.name(), h.id));
+            return 0;
+        }
+    };
     crate::log::note(&format!(
         "{} {}: ready before a tap, matched, its link and {} kB of its front got in {} ms",
         sv.name(),
@@ -2490,6 +2513,14 @@ fn get_ready(c: &Arc<Clients>, h: &Hit, dir: &std::path::Path, sv: Service) -> u
 
 /// How long the link of a song lined up must still last; those that would run out sooner are asked afresh.
 const LINE_LASTS: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+/// How long apart the line's songs past the next few are matched.
+const LINE_MATCH_GAP: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether songs are got ahead now: not on a phone at heat 2 or more, nor while a deck's song is still coming.
+fn gets_ahead() -> bool {
+    djsugar_engine::background::heat() < djsugar_engine::background::HOT && !sugar_net::youtube::loading()
+}
+
 /// How often the line is walked again for links coming near their end.
 const LINE_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
