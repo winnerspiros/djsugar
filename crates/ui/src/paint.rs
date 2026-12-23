@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 
+use crate::frame::mix;
 use crate::text::{ATLAS, Fonts, Weight};
 
 /// The kind of a deck's moving waveform: see [`Painter::wave`].
@@ -388,16 +389,6 @@ impl Painter {
 
     /// A fingerprint of everything this frame would draw, so a frame like the last need not be drawn again.
     pub fn fingerprint(&self, clear: u32) -> u64 {
-        fn mix(h: &mut u64, bytes: &[u8]) {
-            let (words, rest) = bytes.as_chunks::<8>();
-            for w in words {
-                *h = (*h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
-            }
-            for &b in rest {
-                *h = (*h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-            }
-            *h ^= bytes.len() as u64;
-        }
         let mut h = 0xcbf2_9ce4_8422_2325 ^ u64::from(clear);
         mix(&mut h, bytemuck::cast_slice(&self.quads));
         mix(&mut h, bytemuck::cast_slice(&self.glyphs));

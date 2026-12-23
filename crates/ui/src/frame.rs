@@ -120,6 +120,18 @@ pub(crate) fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+/// Mixes `bytes` into the running fingerprint `h`.
+pub(crate) fn mix(h: &mut u64, bytes: &[u8]) {
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        *h = (*h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+    }
+    for &b in rest {
+        *h = (*h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+    *h ^= bytes.len() as u64;
+}
+
 /// Why a frame is drawn, as its place in the counts of frames: 0 when the screen already shows it and it is kept.
 /// A video's new picture is drawn though nothing painted changed: it is the picture itself that moved.
 pub(crate) fn why_drawn(new_screen: bool, uploads: bool, video: bool, same: bool) -> usize {
