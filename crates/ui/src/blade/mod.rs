@@ -467,7 +467,7 @@ impl<'w> Renderer<'w> {
         let encoder = context.create_command_encoder(gpu::CommandEncoderDesc {
             name: "frame",
             buffer_count: FRAMES as u32,
-            ..Default::default()
+            manual_barriers: false,
         });
         let side = (SIDE * CELL) as u32;
         let (d2, array) = (gpu::ViewDimension::D2, gpu::ViewDimension::D2Array);
