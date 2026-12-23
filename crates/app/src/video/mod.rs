@@ -996,8 +996,18 @@ impl Decoder {
     pub fn time(&mut self, (at, moving, pace): (f64, bool, f64)) {
         let mut s = lock(&self.link);
         s.told = Some(Instant::now());
+        // A canvas loops on while its song is still (paused, or not on a deck), on its own clock from where it is:
+        // held at the song's time it would show one picture and hold the decoder on the next for good.
+        if s.lap.is_some() && !moving {
+            if !s.clock.2 {
+                s.clock = (s.now(), Some(Instant::now()), true, 1.0);
+            }
+            return;
+        }
         // Told about the same as it already makes out, it is left to run on its own clock, so it does not stutter.
-        if (s.now() - at).abs() > 0.03 || s.clock.2 != moving || (s.clock.3 - pace).abs() > 1e-3 {
+        // A canvas makes out its time round its lap, so the song's is taken round it too.
+        let lapped = s.lap.filter(|l| *l > 0.0).map_or(at, |l| at.rem_euclid(l));
+        if (s.now() - lapped).abs() > 0.03 || s.clock.2 != moving || (s.clock.3 - pace).abs() > 1e-3 {
             s.clock = (at, Some(Instant::now()), moving, pace);
         }
     }
@@ -1006,7 +1016,8 @@ impl Decoder {
     pub fn rest(&mut self) {
         let mut s = lock(&self.link);
         s.told = Some(Instant::now());
-        if s.clock.2 {
+        // A canvas loops on, as it does for a still song.
+        if s.clock.2 && s.lap.is_none() {
             s.clock = (s.now(), Some(Instant::now()), false, s.clock.3);
         }
     }
@@ -1615,7 +1626,7 @@ mod droid {
         let mut n = Counts::default();
         let begun = std::time::Instant::now();
         let mut told = false;
-        let mut laid: Option<Layout> = None;
+        let mut laid: Option<(usize, Layout)> = None;
         let mut full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
         let mut colours = described(&codec.output_format());
         let mut said: Option<Described> = None;
@@ -1734,13 +1745,15 @@ mod droid {
                         }),
                         None => kept.as_ref().ok_or("no buffer kept".to_owned()).and_then(|b| {
                             // Asking the codec for formats makes and frees them; the layout holds till the output changes.
+                            // A frame of another size is laid out anew: some decoders change their stride
+                            // between frames (1152, then 1080) without telling the output changed first.
                             let l = match laid {
-                                Some(l) => l,
-                                None => laid_out(&b.format(), &codec)?,
+                                Some((was, l)) if was == size => l,
+                                _ => laid_out(&b.format(), &codec)?,
                             };
                             let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
-                            if laid != Some(l) {
-                                laid = Some(l);
+                            if laid != Some((size, l)) {
+                                laid = Some((size, l));
                                 crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
                             }
                             hand(link, |f| {
