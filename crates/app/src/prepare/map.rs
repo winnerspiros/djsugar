@@ -254,6 +254,12 @@ fn work() {
                 pace.between(false, || true);
                 // A song's AAC let go for its opus while it waited is mapped from the opus.
                 let file = djsugar_engine::cache::replaced(&on_disk(path.clone()));
+                // A song still coming is mapped once its file is whole: asked before, it was not there yet.
+                if coming(&file) {
+                    lock(&p.queue).push_back(path);
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue;
+                }
                 // Song by song, after any work for a song heard: one heavy job at a time on a phone.
                 let _turn = djsugar_engine::background::turn(djsugar_engine::background::Work::Maps);
                 let t = std::time::Instant::now();
@@ -290,6 +296,14 @@ fn work() {
         }
         p.done.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Whether `file` is not yet there but a download of it is under way, under any ending.
+fn coming(file: &Path) -> bool {
+    !file.is_file()
+        && file.parent().zip(file.file_stem().and_then(|s| s.to_str())).is_some_and(|(dir, stem)| {
+            sugar_net::growing::named(dir, stem).is_some() || sugar_net::growing::under_way(dir, stem)
+        })
 }
 
 /// The pass's end line: songs made, the seconds they took, those read as kept, and those that would not map.
@@ -354,6 +368,19 @@ mod tests {
     #[test]
     fn the_end_line_counts_songs_seconds_skips_and_refusals() {
         assert_eq!(super::end_line(3, 4500, 700, 2), "3 songs mapped in 5 s, 700 skipped, 2 refused");
+    }
+
+    #[test]
+    fn a_song_still_coming_is_not_mapped_before_its_file_is_there() {
+        // As in the owner's log: "song map of .../ug-7aIuPDgk.webm not made: No such file".
+        use super::coming;
+        let dir = std::path::Path::new("/still-coming-test");
+        let file = dir.join("ug-7aIuPDgk.webm");
+        assert!(!coming(&file), "nothing under way: mapped, and told why not");
+        let song = sugar_net::growing::fetching(dir, "ug-7aIuPDgk");
+        assert!(coming(&file));
+        drop(song);
+        assert!(!coming(&file));
     }
 
     #[test]
