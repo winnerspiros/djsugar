@@ -10367,6 +10367,8 @@ impl State {
         self.listen_video = on;
         self.hub.videos_shown(on);
         if on {
+            #[cfg(target_os = "android")]
+            crate::android::permit_videos();
             self.videos = Some(crate::video::Videos::new(crate::video::dir(), self.hub.video_fetcher()));
         } else if let Some(mut v) = self.videos.take() {
             v.clear();

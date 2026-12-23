@@ -1556,6 +1556,14 @@ pub(crate) mod android {
         APP.get()
     }
 
+    /// Asks to read videos once they are turned on: the system hides a video lying beside a song from an app
+    /// that may read only sound.
+    pub fn permit_videos() {
+        if let Some(app) = APP.get() {
+            let _ = permit(&app, &["android.permission.READ_MEDIA_VIDEO"]);
+        }
+    }
+
     /// `Stage.trim`: the system runs short of memory at `level` (`ComponentCallbacks2`).
     #[allow(unsafe_code, reason = "Java looks this symbol up by name")]
     #[unsafe(no_mangle)]
