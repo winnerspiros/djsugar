@@ -1424,6 +1424,8 @@ impl YouTube {
                 if formats.first().is_some_and(|f| f.ready.is_some()) {
                     if song && let Some(s) = place {
                         learn(|l| l.adverts[s] = l.adverts[s].saturating_add(1));
+                        // It answers so for every song: for the session it is asked only once the others failed.
+                        (0..GIVE_UP).for_each(|_| failing(c, signed));
                     }
                     if held.is_none() {
                         let wait =
