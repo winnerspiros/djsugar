@@ -7,9 +7,9 @@ use blade_graphics as gpu;
 use super::{Gone, open, shader};
 use crate::HardwareFrame;
 
-/// Imports kept, most recently used first: the decoder's ImageReader cycles 5 buffers, and each held
+/// Imports kept, most recently used first: each of the two video layers's ImageReader cycles 5 buffers, and each held
 /// import pins a whole decoded picture, so a recycled buffer's stale import is let go at once.
-const KEPT: usize = 5;
+const KEPT: usize = 10;
 
 /// What `convert_frame` reads.
 #[derive(Clone, Copy)]

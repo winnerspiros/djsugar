@@ -262,17 +262,24 @@ impl Make for Maker {
 #[derive(Debug, Default)]
 struct Instances {
     slots: [Option<(gpu::Buffer, Vec<u8>)>; FRAMES],
+    /// Each slot's frames in a row at under a quarter of its buffer, as `Staging::idle`.
+    idle: [u32; FRAMES],
 }
 
 impl Instances {
     /// Writes what of `data` differs from what this slot held; gives the buffer, and the bytes written.
     fn send(&mut self, context: &gpu::Context, slot: usize, data: &[u8]) -> (gpu::Buffer, u64) {
         let (buffer, mut sent) = match self.slots[slot].take() {
-            Some((b, sent)) if b.size() >= data.len() as u64 => (b, sent),
+            Some((b, sent)) if b.size() >= data.len() as u64 && self.idle[slot] < SHRINK => {
+                let roomy = b.size() > (data.len() as u64 * 4).max(64);
+                self.idle[slot] = if roomy { self.idle[slot] + 1 } else { 0 };
+                (b, sent)
+            }
             old => {
                 if let Some((b, _)) = old {
                     context.destroy_buffer(b);
                 }
+                self.idle[slot] = 0;
                 let size = data.len().max(64).next_power_of_two() as u64;
                 (
                     context.create_buffer(gpu::BufferDesc { name: "instances", size, memory: gpu::Memory::Shared }),
@@ -316,14 +323,23 @@ struct Staging {
     /// Bytes gathered before the frame's room is known, kept from frame to frame so none is allocated anew.
     held: Vec<u8>,
     parts: Vec<(std::ops::Range<usize>, u32, gpu::TexturePiece, gpu::Extent)>,
+    /// Frames in a row that needed under a quarter of the buffer: at `SHRINK` it is made anew, smaller.
+    idle: u32,
 }
+
+/// Frames a reused buffer may stay four times too big before it is made anew at the size needed.
+const SHRINK: u32 = 120;
 
 impl Staging {
     /// Grows to hold `bytes` this frame, before any is put.
     fn reserve(&mut self, context: &gpu::Context, bytes: u64) {
         self.used = 0;
         self.copies.clear();
-        if self.buffer.is_none_or(|b| b.size() < bytes) {
+        let roomy = self.buffer.is_some_and(|b| b.size() > (bytes * 4).max(1 << 16));
+        self.idle = if roomy { self.idle + 1 } else { 0 };
+        if self.buffer.is_none_or(|b| b.size() < bytes) || self.idle >= SHRINK {
+            self.idle = 0;
+            self.held.shrink_to(bytes as usize);
             if let Some(old) = self.buffer.take() {
                 context.destroy_buffer(old);
             }
