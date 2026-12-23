@@ -8542,7 +8542,8 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
         g.ready() / 1000,
         if g.total == sugar_net::growing::UNKNOWN { "?".to_owned() } else { (g.total / 1000).to_string() }
     ));
-    crate::log::note(&format!("time to sound {} ms ({})", since(asked), g.how()));
+    let file = g.to.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    crate::log::note(&format!("time to sound {} ms ({}, {file})", since(asked), g.how()));
     let len = audio.len();
     let first = Loaded {
         entry: entry.clone(),
