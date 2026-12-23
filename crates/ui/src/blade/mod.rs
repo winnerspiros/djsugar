@@ -302,6 +302,9 @@ struct Staging {
     buffer: Option<gpu::Buffer>,
     used: u64,
     copies: Vec<(gpu::BufferPiece, u32, gpu::TexturePiece, gpu::Extent)>,
+    /// Bytes gathered before the frame's room is known, kept from frame to frame so none is allocated anew.
+    held: Vec<u8>,
+    parts: Vec<(std::ops::Range<usize>, u32, gpu::TexturePiece, gpu::Extent)>,
 }
 
 impl Staging {
@@ -924,7 +927,14 @@ impl<'w> Renderer<'w> {
             self.new.push(self.waves.image.texture);
             self.waves.has = [None; SLOTS];
         }
-        let mut parts: Vec<(Vec<u8>, u32, gpu::TexturePiece, gpu::Extent)> = Vec::new();
+        let staging = &mut self.staging[self.slot];
+        let (mut held, mut parts) = (std::mem::take(&mut staging.held), std::mem::take(&mut staging.parts));
+        held.clear();
+        parts.clear();
+        let mut hold = |bytes: &[u8], row, piece, extent| {
+            parts.push((held.len()..held.len() + bytes.len(), row, piece, extent));
+            held.extend_from_slice(bytes);
+        };
         let piece = |texture, [x, y, layer]: [u32; 3]| gpu::TexturePiece {
             texture,
             mip_level: 0,
@@ -933,30 +943,33 @@ impl<'w> Renderer<'w> {
         };
         let pictures = self.pictures.texture;
         painter.pictures.pending(fresh, |[x, y, width, height], pixels| {
-            let extent = gpu::Extent { width, height, depth: 1 };
-            parts.push((pixels.to_vec(), width * 4, piece(pictures, [x, y, 0]), extent));
+            hold(pixels, width * 4, piece(pictures, [x, y, 0]), gpu::Extent { width, height, depth: 1 });
         });
         if let Some((row, pixels)) = painter.atlas_update(fresh || grown) {
             let extent = gpu::Extent { width: ATLAS as u32, height: (pixels.len() / ATLAS) as u32, depth: 1 };
-            parts.push((pixels.to_vec(), ATLAS as u32, piece(self.atlas.texture, [0, row as u32, 0]), extent));
+            hold(pixels, ATLAS as u32, piece(self.atlas.texture, [0, row as u32, 0]), extent);
         }
         let waves = self.waves.image.texture;
         painter.waves.unsent(&mut self.waves.has, rows, |slot, y, part| {
             let (width, height) = extent(part);
-            let extent = gpu::Extent { width, height, depth: 1 };
-            parts.push((bytemuck::cast_slice(part).to_vec(), ROW * 4, piece(waves, [0, y, slot]), extent));
+            hold(
+                bytemuck::cast_slice(part),
+                ROW * 4,
+                piece(waves, [0, y, slot]),
+                gpu::Extent { width, height, depth: 1 },
+            );
         });
         if self.waves.places != painter.waves.places {
             self.waves.places = painter.waves.places;
             self.work.bytes += size_of::<[Place; SLOTS]>() as u64;
         }
-        let staging = &mut self.staging[self.slot];
-        let total = parts.iter().map(|p| p.0.len() as u64 + 16).sum::<u64>() + film::Film::waiting(&painter.videos);
+        let total = held.len() as u64 + 16 * parts.len() as u64 + film::Film::waiting(&painter.videos);
         staging.reserve(&self.context, total);
-        for (bytes, row, piece, extent) in &parts {
-            staging.put(bytes, *row, *piece, *extent);
-            self.work.bytes += bytes.len() as u64;
+        for (range, row, piece, extent) in &parts {
+            staging.put(&held[range.clone()], *row, *piece, *extent);
         }
+        self.work.bytes += held.len() as u64;
+        (staging.held, staging.parts) = (held, parts);
         self.work.bytes += self.film.upload(staging, &mut painter.videos);
         for t in self.new.drain(..) {
             self.encoders[self.slot].init_texture(t);
