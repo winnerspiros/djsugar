@@ -1557,6 +1557,12 @@ mod droid {
     const BLIND: u32 = 96;
     const BLIND_SECS: f64 = 6.0;
 
+    /// Set once the decoder's buffers could not be read in place: plain buffers from then on.
+    static IN_PLACE_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Frames refused in a row, none shown yet, before reading in place is given up.
+    const IN_PLACE_TRIES: u32 = 3;
+    const IN_PLACE_FAILED: &str = "the GPU could not read the decoder's frames in place";
+
     /// Plays `file`, falling back on the video's other pictures, best first, while one gives no picture.
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
         let mut tried = 1;
@@ -1564,6 +1570,11 @@ mod droid {
         loop {
             let why = match play_one(link, file, round, &mut trim) {
                 Err(why) if why.starts_with(NO_PICTURE) => why,
+                // The flag is set, so the next try fills plain buffers: no loop.
+                Err(why) if why.starts_with(IN_PLACE_FAILED) => {
+                    crate::log::note(&format!("video {}: {why}; played again from plain buffers", file.display()));
+                    continue;
+                }
                 done => return done,
             };
             let name = file.display();
@@ -1587,7 +1598,8 @@ mod droid {
         crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
         // SDR video goes to buffers the GPU reads in place, when it can; else no surface: phones' decoders draw
         // frames there packed in ways only their screens read, and hand them plain when left to fill buffers.
-        let reader = (sugar_ui::takes_hardware_frames() && !described(&format).is_hdr())
+        let in_place = !IN_PLACE_BROKEN.load(std::sync::atomic::Ordering::Relaxed);
+        let reader = (in_place && sugar_ui::takes_hardware_frames() && !described(&format).is_hdr())
             .then(|| Shown::new(w, h))
             .and_then(|r| r.map_err(|why| crate::log::note(&format!("video {}: {why}", file.display()))).ok());
         let surface = reader.as_ref().map(|r| r.window.clone());
@@ -1754,6 +1766,12 @@ mod droid {
                                 crate::log::note(&format!("video {name}: a frame's pixels could not be read: {why}"));
                             }
                             n.unread += 1;
+                            // A phone whose decoder refuses its buffers to the GPU from the start never will:
+                            // this run of the app reads every video from plain buffers instead.
+                            if reader.is_some() && n.handed == 0 && n.unread >= IN_PLACE_TRIES {
+                                IN_PLACE_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                                return Err(format!("{IN_PLACE_FAILED}: {why}"));
+                            }
                             false
                         }
                     };
