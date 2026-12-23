@@ -21,4 +21,6 @@ allow-git = [
     # Blade, our fork, and the Naga it is built against.
     "https://github.com/winnerspiros/blade",
     "https://github.com/kvark/wgpu",
+    # rten-simd 0.24 with the generic narrowing fixed.
+    "https://github.com/winnerspiros/rten",
 ]

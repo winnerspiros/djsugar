@@ -88,3 +88,6 @@ roxmltree.opt-level = "s"
 # keep their code, an account without Premium no longer ends the app, and the build reads no git or clock.
 [patch.crates-io]
 librespot-core = { path = "crates/port/spotify/vendor/librespot-core" }
+# rten-simd 0.24 off SIMD (the x86 emulator) narrowed past the end of its second half and aborted the app; the
+# one-line fix of 0.26 on 0.24, which beat-this still asks for.
+rten-simd = { git = "https://github.com/winnerspiros/rten", rev = "3d7fc8865944d4cd304b2b52ee25746ec31e1021" }
