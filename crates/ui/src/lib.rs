@@ -26,7 +26,9 @@ mod wave;
 #[cfg(feature = "blade")]
 pub use blade::{Early, Renderer, RendererError};
 pub use frame::{GpuWork, Pixels, Spent, Work};
-pub use paint::{Change, Glyph, Painter, Pane, Pic, Quad, Style, VideoFrame, rgb, rgba};
+pub use paint::{
+    Change, Glyph, HardwareFrame, Painter, Pane, Pic, Quad, Style, VideoFrame, rgb, rgba, takes_hardware_frames,
+};
 pub use pictures::{BIG, CELL, Pictures};
 #[cfg(not(feature = "blade"))]
 pub use render::{Early, Renderer, RendererError};

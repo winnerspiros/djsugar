@@ -340,7 +340,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "blade-graphics"
 version = "0.9.0"
-source = "git+https://github.com/winnerspiros/blade?rev=2553cec45a10e9253c283f954fe26374aef296aa#2553cec45a10e9253c283f954fe26374aef296aa"
+source = "git+https://github.com/winnerspiros/blade?rev=5780536df37c426e53944238f2868986b878561a#2726ee4bb61a50ee6fce5529a59ad4cbddf0609c"
 dependencies = [
  "ash",
  "ash-window",
@@ -1236,6 +1236,7 @@ dependencies = [
  "djsugar-spotify",
  "jni 0.22.4",
  "libc",
+ "log",
  "ndk",
  "ndk-sys",
  "objc2 0.6.5",

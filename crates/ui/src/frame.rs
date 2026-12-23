@@ -120,6 +120,28 @@ pub(crate) fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+/// Mixes `bytes` into the running fingerprint `h`.
+pub(crate) fn mix(h: &mut u64, bytes: &[u8]) {
+    // Four independent lanes over 32-byte blocks: the multiplies overlap instead of waiting on each other, which
+    // matters as every frame's shapes are fingerprinted whole.
+    let (blocks, tail) = bytes.as_chunks::<32>();
+    let mut lanes = [*h, h.rotate_left(16), h.rotate_left(32), h.rotate_left(48)];
+    for b in blocks {
+        for (l, w) in lanes.iter_mut().zip(b.as_chunks::<8>().0) {
+            *l = (*l ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+        }
+    }
+    *h = lanes.iter().fold(lanes[0], |a, l| a.rotate_left(17) ^ l.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let (words, rest) = tail.as_chunks::<8>();
+    for w in words {
+        *h = (*h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+    }
+    for &b in rest {
+        *h = (*h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+    *h ^= bytes.len() as u64;
+}
+
 /// Why a frame is drawn, as its place in the counts of frames: 0 when the screen already shows it and it is kept.
 /// A video's new picture is drawn though nothing painted changed: it is the picture itself that moved.
 pub(crate) fn why_drawn(new_screen: bool, uploads: bool, video: bool, same: bool) -> usize {

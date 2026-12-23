@@ -85,13 +85,15 @@ struct Sheets {
     luma16: Image,
     chroma16: Image,
     deep: bool,
+    /// Whether the planes are full size: decoder buffers read in place need none (1×1 stand-ins).
+    planes: bool,
     colours: Layered,
     haze: Layered,
     size: (u32, u32),
 }
 
 impl Sheets {
-    fn new(context: &gpu::Context, new: &mut Vec<gpu::Texture>, (w, h): (u32, u32), deep: bool) -> Self {
+    fn new(context: &gpu::Context, new: &mut Vec<gpu::Texture>, (w, h): (u32, u32), deep: bool, planes: bool) -> Self {
         let mut plane = |format, (w, h): (u32, u32)| {
             let image = Image::new(
                 context,
@@ -104,9 +106,10 @@ impl Sheets {
             image
         };
         let half = |(w, h): (u32, u32)| (w.div_ceil(2), h.div_ceil(2));
-        let (dw, dh) = if deep { (w, h) } else { (1, 1) };
-        let luma = plane(gpu::TextureFormat::R8Unorm, (w, h));
-        let chroma = plane(gpu::TextureFormat::Rg8Unorm, half((w, h)));
+        let (pw, ph) = if planes { (w, h) } else { (1, 1) };
+        let (dw, dh) = if deep && planes { (w, h) } else { (1, 1) };
+        let luma = plane(gpu::TextureFormat::R8Unorm, (pw, ph));
+        let chroma = plane(gpu::TextureFormat::Rg8Unorm, half((pw, ph)));
         let luma16 = plane(gpu::TextureFormat::Rg8Unorm, (dw, dh));
         let chroma16 = plane(gpu::TextureFormat::Rgba8Unorm, half((dw, dh)));
         let mut drawn = |(w, h): (u32, u32)| {
@@ -133,7 +136,7 @@ impl Sheets {
         };
         let colours = drawn((w, h));
         let haze = drawn((w / HAZE, h / HAZE));
-        Self { luma, chroma, luma16, chroma16, deep, colours, haze, size: (w, h) }
+        Self { luma, chroma, luma16, chroma16, deep, planes, colours, haze, size: (w, h) }
     }
 
     fn images(&self) -> [Image; 6] {
@@ -156,6 +159,8 @@ pub(super) struct Film {
     sheets: Sheets,
     /// The layers whose new picture is copied in but not yet turned to colours and haze.
     due: [bool; 2],
+    #[cfg(target_os = "android")]
+    hardware: super::hardware::Hardware,
 }
 
 impl Film {
@@ -179,8 +184,10 @@ impl Film {
             convert: make(&<Turn as gpu::ShaderData>::layout(), "convert"),
             haze: make(&<Haze as gpu::ShaderData>::layout(), "haze"),
             sizes: [[0.0; 4]; 4],
-            sheets: Sheets::new(context, new, (HAZE, HAZE), false),
+            sheets: Sheets::new(context, new, (HAZE, HAZE), false, false),
             due: [false; 2],
+            #[cfg(target_os = "android")]
+            hardware: Default::default(),
         }
     }
 
@@ -190,8 +197,15 @@ impl Film {
         (context, new, gone): (&gpu::Context, &mut Vec<gpu::Texture>, &mut Gone),
         videos: &mut [Option<VideoFrame>; 2],
     ) -> bool {
-        let Some((size, deep)) = video_room(videos, self.sheets.size, self.sheets.deep) else { return false };
-        let old = std::mem::replace(&mut self.sheets, Sheets::new(context, new, size, deep));
+        #[cfg(target_os = "android")]
+        let planes = videos.iter().flatten().any(|f| f.hardware.is_none());
+        #[cfg(not(target_os = "android"))]
+        let planes = videos.iter().flatten().next().is_some();
+        let s = self.sheets;
+        let room = video_room(videos, s.size, s.deep).or((planes && !s.planes).then_some((s.size, s.deep)));
+        let Some((size, deep)) = room else { return false };
+        let planes = planes || (s.planes && size == s.size);
+        let old = std::mem::replace(&mut self.sheets, Sheets::new(context, new, size, deep, planes));
         old.retire(context, gone);
         videos.iter_mut().flatten().for_each(|f| f.fresh = true);
         true
@@ -203,12 +217,28 @@ impl Film {
     }
 
     /// Puts the pictures new since the last into staging, to be copied into their layers; gives the bytes put.
-    pub(super) fn upload(&mut self, staging: &mut Staging, videos: &mut [Option<VideoFrame>; 2]) -> u64 {
+    pub(super) fn upload(
+        &mut self,
+        staging: &mut Staging,
+        videos: &mut [Option<VideoFrame>; 2],
+        #[cfg_attr(not(target_os = "android"), allow(unused_variables))] (context, gone): (&gpu::Context, &mut Gone),
+    ) -> u64 {
         let mut bytes = 0;
         for (layer, f) in videos.iter_mut().enumerate() {
+            #[cfg(target_os = "android")]
+            if f.as_ref().is_none_or(|f| f.fresh && f.hardware.is_none()) {
+                self.hardware.let_go(layer, gone);
+            }
             let Some(f) = f.as_mut().filter(|f| f.fresh) else { continue };
             f.fresh = false;
             self.due[layer] = true;
+            self.sizes[layer] = told(f);
+            self.sizes[2 + layer] = f.bars;
+            #[cfg(target_os = "android")]
+            if let Some(h) = f.hardware.clone() {
+                self.hardware.take((context, gone), layer, h, COLOURS);
+                continue;
+            }
             let s = &self.sheets;
             let (luma, chroma) = if f.sample == 2 { (s.luma16, s.chroma16) } else { (s.luma, s.chroma) };
             let half = (f.width.div_ceil(2), f.height.div_ceil(2));
@@ -224,8 +254,6 @@ impl Film {
                 staging.put(pixels, stride, piece, gpu::Extent { width, height, depth: 1 });
                 bytes += pixels.len() as u64;
             }
-            self.sizes[layer] = told(f);
-            self.sizes[2 + layer] = f.bars;
         }
         bytes
     }
@@ -262,11 +290,19 @@ impl Film {
                 continue;
             }
             let black = gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack);
-            let mut pass = open(encoder, "drawing", s.colours.layers[l as usize], black);
-            let mut pc = pass.with(&self.convert);
-            pc.bind(0, &turn);
-            pc.draw(0, 3, l, 1);
-            drop(pass);
+            #[cfg(target_os = "android")]
+            let decoded = self.hardware.holds(l as usize);
+            #[cfg(not(target_os = "android"))]
+            let decoded = false;
+            if decoded {
+                #[cfg(target_os = "android")]
+                self.hardware.convert(encoder, l, self.sizes, s.colours.layers[l as usize]);
+            } else {
+                let mut pass = open(encoder, "drawing", s.colours.layers[l as usize], black);
+                let mut pc = pass.with(&self.convert);
+                pc.bind(0, &turn);
+                pc.draw(0, 3, l, 1);
+            }
             let mut pass = open(encoder, "drawing", s.haze.layers[l as usize], black);
             let mut pc = pass.with(&self.haze);
             pc.bind(0, &haze);
@@ -277,6 +313,8 @@ impl Film {
     }
 
     pub(super) fn destroy(&mut self, context: &gpu::Context) {
+        #[cfg(target_os = "android")]
+        self.hardware.destroy(context);
         context.destroy_render_pipeline(&mut self.convert);
         context.destroy_render_pipeline(&mut self.haze);
         let mut gone = Gone::default();

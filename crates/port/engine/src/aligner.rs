@@ -59,7 +59,12 @@ pub fn times(
     told: &dyn Fn(i32),
 ) -> Result<Option<Times>, String> {
     match route(&words.concat()) {
-        Route::Ctc => by_ctc(samples, levels, level_rate, words, going, told),
+        Route::Ctc => {
+            let placed = by_ctc(samples, levels, level_rate, words, going, told);
+            // Songs are aligned once and cached: hundreds of megabytes aren't kept for the next.
+            let_go();
+            placed
+        }
         Route::Neither => Ok(None),
     }
 }
@@ -81,7 +86,7 @@ pub fn ctc_ready() -> bool {
     CTC.get().is_some()
 }
 
-/// The CTC aligner, loaded once and kept: a few hundred megabytes.
+/// The CTC aligner while a song is aligned: a few hundred megabytes.
 type Kept = (std::sync::Arc<djsugar_asr::ctc::Aligner>, crate::held::Loaded);
 static CTC_LOADED: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
 

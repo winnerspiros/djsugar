@@ -101,6 +101,8 @@ struct Behind {
     /// The scene as it was when a clear pane came, for that pane to look at.
     clear: Option<Sheet>,
     halved: Vec<Sheet>,
+    /// A fingerprint of what the frost and the clear sheet were last made of: made of it again, they are kept.
+    made_of: [Option<u64>; 2],
 }
 
 impl Behind {
@@ -197,13 +199,14 @@ impl Glass {
             }
             let scene = self.sheet(context, new, cap);
             let halved = (1..=HALVES).map(|n| self.sheet(context, new, (cap.0 >> n, cap.1 >> n))).collect();
-            self.behind = Some(Behind { size: cap, cap, scene, clear: None, halved });
+            self.behind = Some(Behind { size: cap, cap, scene, clear: None, halved, made_of: [None; 2] });
         }
         if let Some(cap) = self.behind.as_ref().filter(|b| clear && b.clear.is_none()).map(|b| b.cap) {
             let mut sheet = self.sheet(context, new, cap);
             sheet.fit(size);
             if let Some(b) = self.behind.as_mut() {
                 b.clear = Some(sheet);
+                b.made_of[1] = None;
             }
         }
         if let Some(b) = self.behind.as_mut().filter(|b| b.size != size) {
@@ -295,15 +298,21 @@ impl Glass {
     }
 
     /// Blurs the scene as drawn so far, between two passes over it; for clear panes it is only copied. A screen
-    /// that can be copied from (`screen`) first gives the scene the part the panes look at.
+    /// that can be copied from (`screen`) first gives the scene the part the panes look at. Kept, and false, when
+    /// `print` says the scene and panes are those the sheet was last made of.
     pub(super) fn blur(
-        &self,
+        &mut self,
         encoder: &mut gpu::CommandEncoder,
-        panes: &[Pane],
-        clear: bool,
+        (panes, clear): (&[Pane], bool),
         screen: Option<gpu::Texture>,
-    ) {
-        let Some(b) = &self.behind else { return };
+        print: Option<u64>,
+    ) -> bool {
+        let Some(made_of) = self.behind.as_mut().map(|b| &mut b.made_of[usize::from(clear)]) else { return false };
+        if print.is_some() && *made_of == print {
+            return false;
+        }
+        *made_of = print;
+        let Some(b) = &self.behind else { return false };
         let seen = looked_at(panes, b.size);
         if let Some((screen, [x, y, w, h])) = screen.zip(copied(seen, b.size)) {
             let piece = |texture| gpu::TexturePiece { texture, mip_level: 0, array_layer: 0, origin: [x, y, 0] };
@@ -315,13 +324,14 @@ impl Glass {
             if let Some(c) = &b.clear {
                 self.fill(encoder, ("frost", c.image.view), &self.copy, &b.scene, (b.size, Some(seen)));
             }
-            return;
+            return true;
         }
         let sheet = |n: usize| if n == 0 { &b.scene } else { &b.halved[n - 1] };
         for s in frost(seen, b.size) {
             let with = if s.up { &self.up } else { &self.down };
             self.fill(encoder, ("frost", sheet(s.to).image.view), with, sheet(s.from), (s.used, Some(s.within)));
         }
+        true
     }
 
     /// Draws `panes` of those sent, in a pass over the scene.

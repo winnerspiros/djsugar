@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 
+use crate::frame::mix;
 use crate::text::{ATLAS, Fonts, Weight};
 
 /// The kind of a deck's moving waveform: see [`Painter::wave`].
@@ -157,6 +158,36 @@ pub struct VideoFrame {
     pub fresh: bool,
     /// The black bars the picture is zoomed past: top, foot, left and right as fractions of the picture.
     pub bars: [f32; 4],
+    /// The picture left in the decoder's own buffer, read there by the GPU; the planes are then empty.
+    pub hardware: Option<HardwareFrame>,
+}
+
+/// A decoded picture in an `AHardwareBuffer` of `size`, from `origin` on, `width` by `height` as its frame says.
+/// The buffer goes back to the decoder once the last clone of `hold` is dropped.
+#[derive(Clone)]
+pub struct HardwareFrame {
+    pub buffer: std::ptr::NonNull<std::ffi::c_void>,
+    pub size: (u32, u32),
+    pub origin: (u32, u32),
+    pub hold: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+#[allow(unsafe_code, reason = "a hardware buffer is reference counted and may be used from any thread")]
+// SAFETY: the pointer is only read, and the buffer it names stays alive while `hold` does.
+unsafe impl Send for HardwareFrame {}
+
+/// Set by a renderer that reads [`HardwareFrame`]s: on phones whose GPU imports hardware buffers.
+pub(crate) static TAKES_HARDWARE_FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether decoders may hand their pictures as [`HardwareFrame`]s rather than planes.
+pub fn takes_hardware_frames() -> bool {
+    TAKES_HARDWARE_FRAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl std::fmt::Debug for HardwareFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HardwareFrame").field("size", &self.size).field("origin", &self.origin).finish()
+    }
 }
 
 #[derive(Debug)]
@@ -388,16 +419,6 @@ impl Painter {
 
     /// A fingerprint of everything this frame would draw, so a frame like the last need not be drawn again.
     pub fn fingerprint(&self, clear: u32) -> u64 {
-        fn mix(h: &mut u64, bytes: &[u8]) {
-            let (words, rest) = bytes.as_chunks::<8>();
-            for w in words {
-                *h = (*h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
-            }
-            for &b in rest {
-                *h = (*h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-            }
-            *h ^= bytes.len() as u64;
-        }
         let mut h = 0xcbf2_9ce4_8422_2325 ^ u64::from(clear);
         mix(&mut h, bytemuck::cast_slice(&self.quads));
         mix(&mut h, bytemuck::cast_slice(&self.glyphs));

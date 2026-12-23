@@ -1256,20 +1256,102 @@ mod droid {
     use std::ffi::c_void;
     use std::path::Path;
     use std::ptr::NonNull;
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use ndk::hardware_buffer::HardwareBufferUsage;
+    use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
     use ndk::media::media_codec::{
         DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
     };
     use ndk::media::media_format::MediaFormat;
 
     use super::bands::Trim;
-    use super::planes::Layout;
+    use super::planes::{Layout, Plane};
     use super::stream::Reader;
     use super::ts::Reel;
     use super::{Chase, Lap, Link, Take, colours_told, hand, lock, unseen, wait_for, wanted};
     use std::time::Instant;
     use sugar_ui::hdr::Described;
+
+    /// Buffers the decoder shows its frames in, kept for the GPU to read in place.
+    struct Shown {
+        reader: ImageReader,
+        window: ndk::native_window::NativeWindow,
+    }
+
+    /// A frame the decoder showed: its buffer goes back to it once this is dropped.
+    struct Picture(Image);
+
+    // SAFETY: an AImage may be read and deleted from any thread.
+    unsafe impl Send for Picture {}
+    // SAFETY: as above: it is only read once shared.
+    unsafe impl Sync for Picture {}
+
+    impl Shown {
+        /// Buffers the decoder cycles: one shown, one on its way, the rest for the decoder.
+        const BUFFERS: i32 = 5;
+
+        fn new(w: i32, h: i32) -> Result<Self, String> {
+            let usage = HardwareBufferUsage::GPU_SAMPLED_IMAGE | HardwareBufferUsage::CPU_READ_OFTEN;
+            let reader = ImageReader::new_with_usage(w, h, ImageFormat::YUV_420_888, usage, Self::BUFFERS)
+                .map_err(|e| format!("no reader of frames for the GPU: {e}"))?;
+            let window = reader.window().map_err(|e| e.to_string())?;
+            Ok(Self { reader, window })
+        }
+
+        /// The frame last shown, once the decoder has drawn it: the reader waits on its fence.
+        fn next(&self) -> Result<Arc<Picture>, String> {
+            for _ in 0..40 {
+                match self.reader.acquire_latest_image().map_err(|e| e.to_string())? {
+                    AcquireResult::Image(i) => return Ok(Arc::new(Picture(i))),
+                    _ => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            Err("the decoder showed no frame".into())
+        }
+    }
+
+    impl Picture {
+        /// Where its pixels lie, cut to its picture, in the one mapping of its buffer that holds them all.
+        fn layout(&self) -> Result<(Layout, &[u8]), String> {
+            let i = &self.0;
+            let e = |e: ndk::media_error::MediaError| e.to_string();
+            let span = |p: i32| i.plane_data(p).map(|s| (s.as_ptr() as usize, s.len())).map_err(e);
+            let (y, u, v) = (span(0)?, span(1)?, span(2)?);
+            let base = y.0.min(u.0).min(v.0);
+            let end = [y, u, v].iter().map(|&(at, len)| at + len).max().unwrap_or(base);
+            // SAFETY: the planes are views into one locked buffer, alive with the image.
+            let raw = unsafe { std::slice::from_raw_parts(base as *const u8, end - base) };
+            let plane = |p: i32, at: usize| -> Result<Plane, String> {
+                let step = i.plane_pixel_stride(p).map_err(e)? as usize;
+                Ok(Plane { at: at - base, step, row: i.plane_row_stride(p).map_err(e)? as usize })
+            };
+            let (width, height) = (i.width().map_err(e)? as u32, i.height().map_err(e)? as u32);
+            let (luma, u, v) = (plane(0, y.0)?, plane(1, u.0)?, plane(2, v.0)?);
+            let whole = Layout { width, height, luma, u, v, sample: 1, low: false };
+            let c = i.crop_rect().map_err(e)?;
+            let cut = whole.cut(c.left as u32, c.top as u32, (c.right - c.left) as u32, (c.bottom - c.top) as u32);
+            Ok((cut, raw))
+        }
+
+        /// Makes `f` this picture, as far as `l` of it, left in its buffer.
+        fn fill(self: &Arc<Self>, l: &Layout, f: &mut sugar_ui::VideoFrame) -> Result<(), String> {
+            let (_, raw) = self.layout()?;
+            let luma = self.0.plane_data(0).map_err(|e| e.to_string())?.as_ptr() as usize;
+            let into = l.luma.at - (luma - raw.as_ptr() as usize);
+            let origin = (((into % l.luma.row) / l.luma.step) as u32, (into / l.luma.row) as u32);
+            let buffer = self.0.hardware_buffer().map_err(|e| e.to_string())?;
+            let d = buffer.describe();
+            let ptr = NonNull::new(buffer.as_ptr().cast()).ok_or("no buffer")?;
+            (f.width, f.height, f.sample, f.low) = (l.width, l.height, 1, false);
+            f.luma.clear();
+            f.chroma.clear();
+            f.hardware =
+                Some(sugar_ui::HardwareFrame { buffer: ptr, size: (d.width, d.height), origin, hold: self.clone() });
+            Ok(())
+        }
+    }
 
     /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
     struct Extractor(NonNull<ndk_sys::AMediaExtractor>, Held);
@@ -1503,9 +1585,13 @@ mod droid {
         let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
         let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
         crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
-        // Given no surface to draw on: phones' decoders draw frames there packed in ways only their screens
-        // read, and hand them plain, with where their pixels lie, when left to fill buffers of their own.
-        codec.configure(&format, None, MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
+        // SDR video goes to buffers the GPU reads in place, when it can; else no surface: phones' decoders draw
+        // frames there packed in ways only their screens read, and hand them plain when left to fill buffers.
+        let reader = (sugar_ui::takes_hardware_frames() && !described(&format).is_hdr())
+            .then(|| Shown::new(w, h))
+            .and_then(|r| r.map_err(|why| crate::log::note(&format!("video {}: {why}", file.display()))).ok());
+        let surface = reader.as_ref().map(|r| r.window.clone());
+        codec.configure(&format, surface.as_ref(), MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
         codec.start().map_err(|e| e.to_string())?;
         lock(link).running = true;
         let mut chase = Chase::new();
@@ -1588,6 +1674,7 @@ mod droid {
             match codec.dequeue_output_buffer(Duration::from_millis(8)) {
                 Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
                     let (at, size) = (b.info().offset().max(0) as usize, b.info().size().max(0) as usize);
+                    let mut kept = None;
                     if size == 0 {
                         // The end's own empty buffer, or one flushed away.
                         codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
@@ -1604,26 +1691,60 @@ mod droid {
                         codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
                         continue;
                     }
-                    let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
                     if said != Some(colours) {
                         said = Some(colours);
                         crate::log::note(&format!("video {name}: {}", colours_told(colours)));
                     }
-                    let handed = match laid_out(&b.format(), &codec).and_then(|l| {
-                        if laid != Some(l) {
-                            laid = Some(l);
-                            crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
+                    // Shown on the reader's surface, the decoder's buffer is read from there.
+                    let image = match &reader {
+                        Some(r) => {
+                            codec.release_output_buffer(b, true).map_err(|e| e.to_string())?;
+                            Some(r.next())
                         }
-                        hand(link, |f| {
-                            let l = if plain { l } else { trim.laid(l, raw, full) };
-                            let ms = was.elapsed().as_secs_f32() * 1000.0;
-                            was = std::time::Instant::now();
-                            f.bars = if plain { [0.0; 4] } else { mask.look(raw, &l, if full { 0 } else { 16 }, ms) };
-                            l.fill(raw, f)?;
-                            f.colours = colours;
-                            Ok(())
-                        })
-                    }) {
+                        None => {
+                            kept = Some(b);
+                            None
+                        }
+                    };
+                    let read = match image {
+                        Some(image) => image.and_then(|image| {
+                            let (l, raw) = image.layout()?;
+                            hand(link, |f| {
+                                let cut = if plain { l } else { trim.laid(l, raw, full) };
+                                let ms = was.elapsed().as_secs_f32() * 1000.0;
+                                was = std::time::Instant::now();
+                                f.bars =
+                                    if plain { [0.0; 4] } else { mask.look(raw, &cut, if full { 0 } else { 16 }, ms) };
+                                image.fill(&cut, f)?;
+                                f.colours = colours;
+                                Ok(())
+                            })
+                        }),
+                        None => kept.as_ref().ok_or("no buffer kept".to_owned()).and_then(|b| {
+                            // Asking the codec for formats makes and frees them; the layout holds till the output changes.
+                            let l = match laid {
+                                Some(l) => l,
+                                None => laid_out(&b.format(), &codec)?,
+                            };
+                            let raw = b.buffer().get(at..at + size).ok_or("a frame past its buffer")?;
+                            if laid != Some(l) {
+                                laid = Some(l);
+                                crate::log::note(&format!("video {name}: frames of {size} bytes laid out as {l}"));
+                            }
+                            hand(link, |f| {
+                                let l = if plain { l } else { trim.laid(l, raw, full) };
+                                let ms = was.elapsed().as_secs_f32() * 1000.0;
+                                was = std::time::Instant::now();
+                                f.bars =
+                                    if plain { [0.0; 4] } else { mask.look(raw, &l, if full { 0 } else { 16 }, ms) };
+                                l.fill(raw, f)?;
+                                f.hardware = None;
+                                f.colours = colours;
+                                Ok(())
+                            })
+                        }),
+                    };
+                    let handed = match read {
                         Ok(missed) => {
                             n.untaken += u32::from(missed);
                             true
@@ -1636,7 +1757,9 @@ mod droid {
                             false
                         }
                     };
-                    codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
+                    if let Some(b) = kept.take() {
+                        codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
+                    }
                     chase.showed(pts, take, handed, begun.elapsed().as_secs_f64());
                     n.handed += u32::from(handed);
                     if handed {
@@ -1648,6 +1771,7 @@ mod droid {
                     }
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                    laid = None;
                     full = codec.output_format().i32("color-range") == Some(FULL_RANGE);
                     colours = described(&codec.output_format());
                     crate::log::note(&format!("video {name}: decoder output now {}", codec.output_format()));

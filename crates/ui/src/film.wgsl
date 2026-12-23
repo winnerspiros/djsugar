@@ -12,6 +12,11 @@
 // 10-bit pictures' planes: each 16-bit word as the two bytes of a texel.
 @group(0) @binding(5) var luma16: texture_2d_array<f32>;
 @group(0) @binding(6) var chroma16: texture_2d_array<f32>;
+// A picture left in the decoder's own buffer (Blade on Android): its sampler gives the codes as stored, Cr, Y'
+// and Cb, the chroma less 128/255. `place` is the picture's corner in the buffer, then the buffer's size.
+@group(0) @binding(7) var frame: texture_2d<f32>;
+@group(0) @binding(8) var frame_sampler: sampler;
+@group(0) @binding(9) var<uniform> place: vec4<f32>;
 
 // How many times smaller each way the haze is than the colours, as `HAZE` in film.rs.
 const HAZE: f32 = 8.0;
@@ -42,11 +47,23 @@ fn convert(i: Out) -> @location(0) vec4<f32> {
     if kind != 0u {
         return vec4(hdr(i, t, kind), a);
     }
-    let y = (textureLoad(luma, t, i.layer, 0).r - 0.0627) * 1.164;
-    let uv = textureLoad(chroma, t / 2, i.layer, 0).rg - 0.5;
+    return sdr(textureLoad(luma, t, i.layer, 0).r, textureLoad(chroma, t / 2, i.layer, 0).rg - 0.5, a);
+}
+
+// An 8-bit SDR code of brightness and the two colour differences, centred, to linear light.
+fn sdr(code: f32, uv: vec2<f32>, a: f32) -> vec4<f32> {
+    let y = (code - 0.0627) * 1.164;
     let rgb = vec3(y + 1.793 * uv.y, y - 0.213 * uv.x - 0.533 * uv.y, y + 2.112 * uv.x);
     let s = clamp(rgb, vec3(0.0), vec3(1.0));
     return vec4(select(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, s <= vec3(0.04045)), a);
+}
+
+// As `convert` for 8-bit SDR, from the decoder's buffer: the same codes, so the same colours.
+@fragment
+fn convert_frame(i: Out) -> @location(0) vec4<f32> {
+    let t = min(floor(i.pos.xy), sizes[i.layer].xy - 1.0);
+    let c = textureSampleLevel(frame, frame_sampler, (t + place.xy + 0.5) / place.zw, 0.0).rgb;
+    return sdr(c.g, c.br + (128.0 / 255.0 - 0.5), seen(i));
 }
 
 // The rectangle inside the black bars, in texels: least corner, then greatest.
