@@ -339,7 +339,9 @@ fn failing(c: &Client, signed: bool) {
 
 /// Every client's answer for the songs lately asked for, the video and the agent it is asked with: a link
 /// refused is carried on at once from another client's of the same file, nobody asked again.
-static SPARES: Mutex<Vec<(String, &'static str, Vec<Format>, Instant)>> = Mutex::new(Vec::new());
+static SPARES: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
+/// One spare: the video, the agent asked with, the formats answered and when.
+type Spare = (String, &'static str, Vec<Format>, Instant);
 /// How many answers are kept as spares, and for how long: a link runs out in hours, a song is heard in minutes.
 const SPARES_KEPT: usize = 24;
 const SPARE_FOR: Duration = Duration::from_secs(30 * 60);
