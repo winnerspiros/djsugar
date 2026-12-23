@@ -163,6 +163,8 @@ struct Shell {
     /// When the loop last came back from looking for input.
     looked: std::time::Instant,
     beat: Beat,
+    /// The phone's time on the first finger landing or lifting not yet drawn, in ns; 0 for none.
+    touched: i64,
 }
 
 /// The highest refresh rate the phone's display offers, read from its modes, with what was found said once in the
@@ -265,6 +267,10 @@ struct Beat {
     longer: u8,
     /// When the refresh after `seen` was first asked for, in ns.
     asked: i64,
+    /// Frames begun at once for a finger landing or lifting, since the counts were last told.
+    pressed: u32,
+    /// From each press's own time, as the phone stamped it, to its frame handed to the GPU, in ms.
+    answered: Vec<f32>,
 }
 
 impl Beat {
@@ -349,10 +355,24 @@ impl Beat {
         crate::state::Pace::due_refresh(at, self.drawn, n, self.period)
     }
 
-    /// Counts a frame begun, and says every ten seconds how they were spaced.
-    fn tell(&mut self, gap: std::time::Duration, picture: bool) {
+    /// Whether a press is drawn now rather than at the next refresh: no frame begun within the last refresh, so
+    /// the screen has none queued, and this one may still be taken at the coming refresh, a refresh sooner seen.
+    fn press_now(&self) -> bool {
+        self.on && beat::now() - self.drawn >= self.period
+    }
+
+    /// Counts a frame begun, and says every ten seconds how they were spaced and how soon presses were answered.
+    /// `touched` is the time the phone stamped the press it answers, 0 for none.
+    fn tell(&mut self, gap: std::time::Duration, picture: bool, early: bool, touched: i64) {
         let now = beat::now();
-        if picture {
+        // A press made while the window was away is no measure of the drawing.
+        if touched > 0 && (0..2_000_000_000).contains(&(now - touched)) {
+            self.answered.push((now - touched) as f32 / 1e6);
+        }
+        if early {
+            self.drawn = now;
+            self.pressed += 1;
+        } else if picture {
             self.drawn = now;
             self.counted.2 += 1;
         } else if self.on {
@@ -374,6 +394,22 @@ impl Beat {
                 self.period as f64 / 1e6,
                 crate::state::Pace::refreshes(gap, self.period)
             ));
+            if !self.answered.is_empty() {
+                self.answered.sort_by(f32::total_cmp);
+                let a = &self.answered;
+                let at = |q: f32| a[((a.len() as f32 * q) as usize).min(a.len() - 1)];
+                crate::log::note(&format!(
+                    "touch to frame: p50 {:.1} ms, p95 {:.1} ms over {} presses, {} begun at once (input event time \
+                     -> frame submitted, + queued images: about one refresh, {:.1} ms, under FIFO)",
+                    at(0.5),
+                    at(0.95),
+                    a.len(),
+                    self.pressed,
+                    self.period as f64 / 1e6
+                ));
+            }
+            self.answered.clear();
+            self.pressed = 0;
             self.told = now;
             self.counted = (0, 0, 0);
         }
@@ -543,7 +579,13 @@ impl Shell {
             pen_side: b.stylus_primary(),
         };
         self.dirty = true;
-        match e.action() {
+        let action = e.action();
+        if matches!(action, MotionAction::Down | MotionAction::PointerDown | MotionAction::Up | MotionAction::PointerUp)
+            && self.touched == 0
+        {
+            self.touched = e.event_time();
+        }
+        match action {
             MotionAction::HoverMove | MotionAction::HoverEnter => {
                 self.cursor = (x, y);
                 self.ui.pointer_move(MOUSE, x, y);
@@ -751,7 +793,10 @@ pub fn run(app: AndroidApp, read: Reader) {
             single: true,
             longer: 0,
             asked: 0,
+            pressed: 0,
+            answered: Vec::new(),
         },
+        touched: 0,
     };
     crate::stage("waiting for window");
     loop {
@@ -872,7 +917,10 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => InputStatus::Unhandled,
             }) {}
         }
-        let draw = if picture {
+        // A finger landing or lifting is drawn at once, before layout waits on a refresh to come: the batch of
+        // events above is all in, and with no frame begun in the last refresh this one is still taken at the next.
+        let early = shell.touched != 0 && shell.gpu.is_some() && shell.dirty && shell.beat.press_now();
+        let draw = if picture || early {
             true
         } else if shell.beat.on {
             shell.beat.due(shell.gpu.is_some() && shell.dirty, shell.gpu.is_some() && shell.ui.animating(), &shell.ui)
@@ -887,7 +935,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             }
             shell.draw();
             shell.last = began;
-            shell.beat.tell(shell.ui.frame_gap(), picture);
+            shell.beat.tell(shell.ui.frame_gap(), picture, early, std::mem::take(&mut shell.touched));
         } else if shell.last.elapsed() >= UNDRAWN {
             shell.ui.state.hidden = shell.gpu.is_none();
             shell.ui.tick();
