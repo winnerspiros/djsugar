@@ -12,6 +12,8 @@ const DROPPED: u8 = 2;
 /// The length of a file whose length is not known until it is all in, such as a stream of pieces joined: its
 /// reader takes the end of what came for the end of the file once the download is done.
 pub const UNKNOWN: u64 = u64::MAX;
+/// No piece wished for.
+const NO_WISH: u64 = u64::MAX;
 
 /// How a file being read while it comes stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +44,10 @@ pub struct Growing {
     ended: AtomicU8,
     /// Whether its front was got ahead of the tap.
     ahead: std::sync::atomic::AtomicBool,
+    /// The piece a reader that jumped past what is in waits on, asked before the rest; [`NO_WISH`] for none.
+    wish: AtomicU64,
+    /// Whether each piece is taken by one of the download's threads.
+    claimed: Box<[std::sync::atomic::AtomicBool]>,
     /// The fetch of the whole song this download is one try of, when someone said it began.
     song: Option<Arc<Song>>,
 }
@@ -50,12 +56,14 @@ impl Growing {
     pub fn new(part: PathBuf, to: PathBuf, total: u64, piece: u64) -> Self {
         let pieces = total.div_ceil(piece.max(1)) as usize;
         let filled = (0..pieces).map(|_| AtomicU64::new(0)).collect();
+        let claimed = (0..pieces).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
         // A song asked for by one name may be fetched under another, as a Deezer track is by its YouTube video:
         // the fetch on this thread is the one the try belongs to.
         let song = song(&to).or_else(|| FETCHING.with(|f| f.borrow().clone()));
         let (piece, ended) = (piece.max(1), AtomicU8::new(RUNNING));
         let ahead = std::sync::atomic::AtomicBool::new(false);
-        Self { part, to, total, began: Instant::now(), piece, filled, ended, ahead, song }
+        let wish = AtomicU64::new(NO_WISH);
+        Self { part, to, total, began: Instant::now(), piece, filled, ended, ahead, wish, claimed, song }
     }
 
     /// Says `n` more bytes of piece `i` are written, in order from where it was.
@@ -103,6 +111,39 @@ impl Growing {
             i += 1;
         }
         end
+    }
+
+    /// Says a reader waits on the byte at `at`, past what is in, as after a seek: its piece is asked next, before
+    /// those in order, unless a thread has it already.
+    pub fn wish(&self, at: u64) {
+        let i = at / self.piece;
+        if self.claimed.get(i as usize).is_some_and(|c| !c.load(Ordering::Acquire)) {
+            self.wish.store(i, Ordering::Release);
+        }
+    }
+
+    /// The piece wished for, for a download's thread to take, the wish moving on to the piece after it; none once
+    /// it runs into a piece taken already, the order going on from there.
+    pub fn wished(&self) -> Option<u64> {
+        loop {
+            let w = self.wish.load(Ordering::Acquire);
+            if w == NO_WISH {
+                return None;
+            }
+            let free = self.claimed.get(w as usize).is_some_and(|c| !c.load(Ordering::Acquire));
+            let then = if free { w + 1 } else { NO_WISH };
+            if self.wish.compare_exchange(w, then, Ordering::AcqRel, Ordering::Acquire).is_ok() && free {
+                return Some(w);
+            }
+            if !free {
+                return None;
+            }
+        }
+    }
+
+    /// Takes piece `i` for the thread asking: false when another has it already.
+    pub fn claim(&self, i: u64) -> bool {
+        self.claimed.get(i as usize).is_some_and(|c| !c.swap(true, Ordering::AcqRel))
     }
 
     pub fn finished(&self, ok: bool) {
@@ -311,6 +352,22 @@ mod tests {
         }
         assert!(to(Path::new("d/b.webm")).is_none());
         assert_eq!(g.outcome(), Outcome::Lost);
+    }
+
+    #[test]
+    fn a_seek_past_what_is_in_is_asked_first_and_then_on_from_there() {
+        let g = Growing::new("w.part".into(), "w".into(), 50, 10);
+        assert_eq!(g.wished(), None);
+        assert!(g.claim(0));
+        g.wish(31);
+        assert_eq!(g.wished(), Some(3));
+        assert!(g.claim(3));
+        assert!(g.claim(4));
+        assert_eq!(g.wished(), None, "the piece after it was taken in order: the wish ends");
+        assert!(g.claim(1));
+        assert!(!g.claim(1), "a piece is taken once");
+        g.wish(15);
+        assert_eq!(g.wished(), None, "a piece under way is not wished for");
     }
 
     #[test]

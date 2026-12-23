@@ -631,9 +631,16 @@ pub fn download_carrying(
                     // One for the thread, whatever the pieces and tries it goes through.
                     let mut buf = vec![0u8; 1 << 16];
                     loop {
-                        let i = next.fetch_add(1, Relaxed);
+                        // A reader that jumped ahead has its piece asked first; the rest go in order.
+                        let i = match growing.0.wished() {
+                            Some(i) => i,
+                            None => next.fetch_add(1, Relaxed),
+                        };
                         if i >= pieces {
                             return Ok(());
+                        }
+                        if !growing.0.claim(i) {
+                            continue;
                         }
                         let (mut from, end) = (i * piece, ((i + 1) * piece).min(total) - 1);
                         // The first piece begins with the bytes that came with the length; the rest of it is asked.

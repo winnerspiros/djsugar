@@ -8480,7 +8480,14 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
     let opened = djsugar_engine::decode::Decoder::open_told(
         &g.part,
         g.total,
-        Arc::new(move |at| front.ready_from(at)),
+        // A read past what is in, as after a seek, has its bytes asked before the rest.
+        Arc::new(move |at| {
+            let end = front.ready_from(at);
+            if end == at {
+                front.wish(at);
+            }
+            end
+        }),
         Arc::new(move || wanted.awaited()),
     );
     let mut decoder = match opened {
