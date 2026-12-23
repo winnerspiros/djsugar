@@ -180,6 +180,23 @@ pub fn kept_link_taken(video: &str) -> bool {
     KEPT_TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|v| v == video)
 }
 
+/// The videos lately asked for by a catalogue's track whose match was remembered: for the time to sound.
+static MATCH_KNOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Says `video` was asked for by a match remembered from before, not looked for.
+pub fn note_match_known(video: &str) {
+    let mut known = MATCH_KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    known.retain(|v| v != video);
+    known.push(video.to_owned());
+    let over = known.len().saturating_sub(16);
+    known.drain(..over);
+}
+
+/// Whether `video` was last asked for by a remembered match.
+pub fn match_known(video: &str) -> bool {
+    MATCH_KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|v| v == video)
+}
+
 /// Bytes of a file's front got ahead of a tap: some 12 s of opus at 160 kbit/s.
 const FRONT_AHEAD: u64 = 256 * 1024;
 const FRONT_KEPT: Duration = Duration::from_secs(6 * 3600);

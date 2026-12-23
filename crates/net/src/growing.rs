@@ -177,12 +177,16 @@ impl Growing {
         self.ahead.store(true, Ordering::Release);
     }
 
-    /// How its start was had, for the time to sound: its front ahead, its link kept, or asked for afresh.
+    /// How its start was had, for the time to sound: its front ahead, its link kept, its match remembered, or
+    /// asked for afresh.
     pub fn how(&self) -> &'static str {
+        let stem = self.to.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         if self.ahead.load(Ordering::Acquire) {
             "prefetched"
-        } else if self.to.file_stem().and_then(|s| s.to_str()).is_some_and(crate::youtube::kept_link_taken) {
+        } else if crate::youtube::kept_link_taken(stem) {
             "link cached"
+        } else if crate::youtube::match_known(stem) {
+            "match cached"
         } else {
             "cold"
         }

@@ -232,7 +232,10 @@ pub fn match_of(youtube: &YouTube, hit: &Hit, cache: &Path, service: &str, other
     // Matches remembered before the one judge are under another name, and are left behind.
     let known = cache.join(judged_name(service, &hit.id));
     let video = match std::fs::read_to_string(&known) {
-        Ok(video) => video,
+        Ok(video) => {
+            sugar_net::youtube::note_match_known(&video);
+            video
+        }
         Err(_) => {
             let began = std::time::Instant::now();
             // The label's site is asked alongside, so a song its own channel uploaded costs no extra wait.
