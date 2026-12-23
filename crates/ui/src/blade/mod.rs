@@ -370,7 +370,7 @@ pub struct Renderer<'w> {
     context: Arc<gpu::Context>,
     window: Option<Box<dyn Window + 'w>>,
     target: Target,
-    encoder: gpu::CommandEncoder,
+    encoders: [gpu::CommandEncoder; FRAMES],
     /// Each frame slot's last submission, waited for before the slot is written again.
     syncs: [Option<gpu::SyncPoint>; FRAMES],
     slot: usize,
@@ -463,10 +463,13 @@ impl<'w> Renderer<'w> {
     fn build(context: Arc<gpu::Context>, format: gpu::TextureFormat, cache: Option<PathBuf>, target: Target) -> Self {
         let info = context.device_information().clone();
         let can_time = context.capabilities().timing;
-        let encoder = context.create_command_encoder(gpu::CommandEncoderDesc {
-            name: "frame",
-            buffer_count: FRAMES as u32,
-            manual_barriers: false,
+        // One encoder a frame in flight: each has its own timestamps, read once its frame is drawn.
+        let encoders = std::array::from_fn(|_| {
+            context.create_command_encoder(gpu::CommandEncoderDesc {
+                name: "frame",
+                buffer_count: 1,
+                manual_barriers: false,
+            })
         });
         let side = (SIDE * CELL) as u32;
         let (d2, array) = (gpu::ViewDimension::D2, gpu::ViewDimension::D2Array);
@@ -511,7 +514,7 @@ impl<'w> Renderer<'w> {
             context,
             window: None,
             target,
-            encoder,
+            encoders,
             syncs: [None, None],
             slot: 0,
             pipeline,
@@ -657,19 +660,20 @@ impl<'w> Renderer<'w> {
         }
         let began = std::time::Instant::now();
         self.slot = (self.slot + 1) % FRAMES;
-        if let Some(sync) = self.syncs[self.slot].take() {
-            let _ = self.context.wait_for(&sync, !0);
-        }
-        self.encoder.start();
+        let drawn_before = self.syncs[self.slot].take().map(|sync| self.context.wait_for(&sync, !0));
+        self.encoders[self.slot].start();
         let polled = std::time::Instant::now();
-        self.read_timing();
+        // Blade waits for timestamps not yet written: only a frame seen drawn has any.
+        if matches!(drawn_before, Some(Ok(true))) {
+            self.read_timing();
+        }
         spent.drawn[4] = polled.elapsed();
         for t in self.new.drain(..) {
-            self.encoder.init_texture(t);
+            self.encoders[self.slot].init_texture(t);
         }
         let view = match (&frame, &self.target) {
             (Some(f), _) => {
-                self.encoder.init_texture(f.texture());
+                self.encoders[self.slot].init_texture(f.texture());
                 f.texture_view()
             }
             (None, Target::Offscreen { view, .. }) => *view,
@@ -679,7 +683,7 @@ impl<'w> Renderer<'w> {
         spent.drawn[1] = uploads;
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
             let extent = gpu::Extent { width: *width, height: *height, depth: 1 };
-            self.encoder.transfer("readback").copy_texture_to_buffer(
+            self.encoders[self.slot].transfer("readback").copy_texture_to_buffer(
                 (*texture).into(),
                 (*readback).into(),
                 width * 4,
@@ -687,13 +691,13 @@ impl<'w> Renderer<'w> {
             );
         }
         if let Some(f) = frame {
-            self.encoder.present(f);
+            self.encoders[self.slot].present(f);
             self.shown = Some(print);
         }
         spent.drawn_up = compared + began.elapsed();
         spent.drawn[3] = began.elapsed().saturating_sub(uploads + spent.drawn[4]);
         let began = std::time::Instant::now();
-        self.syncs[self.slot] = Some(self.context.submit(&mut self.encoder));
+        self.syncs[self.slot] = Some(self.context.submit(&mut self.encoders[self.slot]));
         // Blade presents as part of the submission: the time it takes is counted as sent.
         spent.sent = began.elapsed();
         spent
@@ -704,7 +708,7 @@ impl<'w> Renderer<'w> {
         if !self.timed {
             return;
         }
-        let timing = self.encoder.last_timing();
+        let timing = self.encoders[self.slot].last_timing();
         let Some(&(_, first)) = timing.passes.first() else { return };
         let ends = timing.passes.iter().skip(1).map(|&(_, at)| at).chain([timing.done]);
         for (&(name, start), end) in timing.passes.iter().zip(ends) {
@@ -782,7 +786,7 @@ impl<'w> Renderer<'w> {
             self.atlas.destroy(&self.context);
             let size = (ATLAS as u32, painter.fonts.height as u32, 1);
             self.atlas = Image::new(&self.context, gpu::TextureFormat::R8Unorm, size, gpu::ViewDimension::D2);
-            self.encoder.init_texture(self.atlas.texture);
+            self.encoders[self.slot].init_texture(self.atlas.texture);
         }
         let rows = painter.waves.rows(MOST);
         if rows > self.waves.image.height {
@@ -790,7 +794,7 @@ impl<'w> Renderer<'w> {
             let size = (ROW, rows, SLOTS as u32);
             self.waves.image =
                 Image::new(&self.context, gpu::TextureFormat::Rgba8Unorm, size, gpu::ViewDimension::D2Array);
-            self.encoder.init_texture(self.waves.image.texture);
+            self.encoders[self.slot].init_texture(self.waves.image.texture);
             self.waves.has = [None; SLOTS];
         }
         let mut parts: Vec<(Vec<u8>, u32, gpu::TexturePiece, gpu::Extent)> = Vec::new();
@@ -827,7 +831,7 @@ impl<'w> Renderer<'w> {
             self.work.bytes += bytes.len() as u64;
         }
         if !staging.copies.is_empty() {
-            let mut t = self.encoder.transfer("uploads");
+            let mut t = self.encoders[self.slot].transfer("uploads");
             for &(src, row, dst, extent) in &staging.copies {
                 t.copy_buffer_to_texture(src, row, dst, extent);
             }
@@ -859,7 +863,7 @@ impl<'w> Renderer<'w> {
             waves: self.waves.image.view,
             places: self.waves.places,
         };
-        let mut pass = self.encoder.render(
+        let mut pass = self.encoders[self.slot].render(
             "drawing",
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget {
@@ -923,7 +927,9 @@ impl Drop for Renderer<'_> {
             i.destroy(c);
         }
         c.destroy_sampler(self.sampler);
-        c.destroy_command_encoder(&mut self.encoder);
+        for e in &mut self.encoders {
+            c.destroy_command_encoder(e);
+        }
         match &mut self.target {
             Target::Surface { surface, .. } => c.destroy_surface(surface),
             offscreen => destroy_target(c, offscreen),
