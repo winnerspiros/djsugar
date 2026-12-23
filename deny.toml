@@ -15,5 +15,10 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# The Groove Box's drum synthesis, pinned to a commit; not on crates.io.
-allow-git = ["https://github.com/sourcebox/mi-plaits-dsp-rs"]
+allow-git = [
+    # The Groove Box's drum synthesis, pinned to a commit; not on crates.io.
+    "https://github.com/sourcebox/mi-plaits-dsp-rs",
+    # Blade, our fork, and the Naga it is built against.
+    "https://github.com/winnerspiros/blade",
+    "https://github.com/kvark/wgpu",
+]

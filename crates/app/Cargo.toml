@@ -9,6 +9,9 @@ publish = false
 [lib]
 crate-type = ["lib", "cdylib"]
 
+[features]
+blade = ["sugar-ui/blade"]
+
 [dependencies]
 sugar-layout = { path = "../layout" }
 sugar-ui = { path = "../ui" }
