@@ -6336,6 +6336,10 @@ impl State {
         match target {
             Some(Target::HubLoad(hit, _)) if !caught => self.hub.ready_on_touch(hit),
             Some(Target::SuggestLoad(n, _)) if !caught => self.hub.ready_suggested_on_touch(n),
+            // A finger on an artist or an album asks for its page before it lifts: the page opens with it in.
+            Some(Target::ListenWho(shelf, n)) if !caught => self.listen.online.warm_artist(shelf, usize::from(n)),
+            Some(Target::ListenAlbum(n)) if !caught => self.listen.online.warm_album(usize::from(n)),
+            Some(Target::ListenRecord(shelf, n)) if !caught => self.listen.online.warm_record(shelf, usize::from(n)),
             _ => {}
         }
         // A finger on the full-screen video's controls keeps them up; one on the bare picture is its tap's to tell.

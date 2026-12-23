@@ -95,7 +95,69 @@ pub struct Head {
     pub round: bool,
 }
 
+/// Artists' and albums' pages got lately, by page key, and when: one opened again shows at once while it is
+/// asked afresh behind, and one got on a finger's touch is not asked again as the finger lifts.
+static PAGES: std::sync::Mutex<Vec<(String, ArtistPage, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// The pages being asked for now, and the signal each is in.
+static ASKING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static ASKED: std::sync::Condvar = std::sync::Condvar::new();
+/// Pages kept in memory at most.
+const PAGES_KEPT: usize = 32;
+/// How long a page got is taken as it is rather than asked again.
+const PAGE_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long an open waits on the same page asked on the touch before it.
+const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The page kept for `key`, and whether it was got within [`PAGE_FRESH`].
+fn page_kept(key: &str) -> Option<(ArtistPage, bool)> {
+    let pages = PAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    pages.iter().find(|p| p.0 == key).map(|p| (p.1.clone(), p.2.elapsed() < PAGE_FRESH))
+}
+
+/// The page `key` by `ask`, kept for the next look: one got moments ago is taken as it is, and one being asked
+/// already, as on the touch before a tap, is waited on rather than asked twice.
+fn page_got(key: &str, ask: impl FnOnce() -> Option<ArtistPage>) -> Option<ArtistPage> {
+    {
+        let mut asking = ASKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if asking.iter().any(|k| k == key) {
+            let still = |a: &mut Vec<String>| a.iter().any(|k| k == key);
+            let _ = ASKED.wait_timeout_while(asking, PAGE_WAIT, still);
+            return page_kept(key).map(|p| p.0);
+        }
+        if let Some((page, true)) = page_kept(key) {
+            return Some(page);
+        }
+        asking.push(key.to_owned());
+    }
+    let got = ask();
+    if let Some(page) = &got {
+        let mut pages = PAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pages.retain(|p| p.0 != key);
+        if pages.len() >= PAGES_KEPT {
+            pages.remove(0);
+        }
+        pages.push((key.to_owned(), page.clone(), std::time::Instant::now()));
+    }
+    ASKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|k| k != key);
+    ASKED.notify_all();
+    got
+}
+
+/// An album's page asked of the catalogue: its songs in order.
+fn album_page(id: &str, art: &str) -> Option<ArtistPage> {
+    catalog::album_songs(id, art).ok().map(|top| ArtistPage { top, ..ArtistPage::default() })
+}
+
 impl Page {
+    /// Shows the page kept from the last look at once, while it is asked afresh.
+    fn shown_kept(&mut self, key: &str) {
+        let Some((kept, _)) = page_kept(key) else { return };
+        if self.album.is_none() {
+            self.who = kept.who;
+        }
+        (self.top, self.albums, self.near) = (kept.top, kept.albums, kept.near);
+    }
+
     fn key(&self) -> String {
         self.album.as_ref().map_or_else(|| format!("a{}", self.who.id), |a| format!("r{}", a.id))
     }
@@ -850,14 +912,12 @@ impl Online {
         let Some(album) = self.records(shelf).get(n).cloned() else { return };
         let who = Artist { name: album.artist.clone(), ..Artist::default() };
         let service = catalog::of_apple(&album.id).then_some(Service::AppleMusic);
-        let page = Page { who, album: Some(album), loading: true, service, ..Page::default() };
+        let mut page = Page { who, album: Some(album), loading: true, service, ..Page::default() };
         let key = page.key();
         let (id, art) = page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())).unwrap_or_default();
+        page.shown_kept(&key);
         self.over(page, from);
-        self.ask(move || {
-            let top = catalog::album_songs(&id, &art).ok();
-            Got::Page(key, top.map(|top| ArtistPage { top, ..ArtistPage::default() }))
-        });
+        self.ask(move || Got::Page(key.clone(), page_got(&key, || album_page(&id, &art))));
     }
 
     /// Searches every service for `words`, unless they are what was last searched for.
@@ -988,10 +1048,38 @@ impl Online {
 
     /// Opens an artist's page over what is shown, with what is known of them until the rest comes.
     pub fn open(&mut self, who: Artist, from: f32) {
-        let page = Page { who, loading: true, ..Page::default() };
+        let mut page = Page { who, loading: true, ..Page::default() };
         let (id, key) = (page.who.id.clone(), page.key());
+        page.shown_kept(&key);
         self.over(page, from);
-        self.ask(move || Got::Page(key, catalog::artist_page(&id).ok()));
+        self.ask(move || Got::Page(key.clone(), page_got(&key, || catalog::artist_page(&id).ok())));
+    }
+
+    /// Asks for the page of the artist or album a finger has just landed on, before it lifts: the open that
+    /// follows finds it in, or waits on it rather than asking twice.
+    fn warm(key: String, ask: impl FnOnce() -> Option<ArtistPage> + Send + 'static) {
+        if page_kept(&key).is_some_and(|p| p.1) {
+            return;
+        }
+        let _ = crate::pool::run("online", move || drop(page_got(&key, ask)));
+    }
+
+    /// [`Self::warm`] for the artist `n` of a shelf's.
+    pub fn warm_artist(&self, shelf: u8, n: usize) {
+        let Some(id) = self.artists(shelf).get(n).map(|a| a.id.clone()) else { return };
+        Self::warm(format!("a{id}"), move || catalog::artist_page(&id).ok());
+    }
+
+    /// [`Self::warm`] for the album `n` of the page shown.
+    pub fn warm_album(&self, n: usize) {
+        let Some(a) = self.page().and_then(|p| p.albums.get(n)).cloned() else { return };
+        Self::warm(format!("r{}", a.id), move || album_page(&a.id, &a.art));
+    }
+
+    /// [`Self::warm`] for the album `n` of a shelf's.
+    pub fn warm_record(&self, shelf: u8, n: usize) {
+        let Some(a) = self.records(shelf).get(n).cloned() else { return };
+        Self::warm(format!("r{}", a.id), move || album_page(&a.id, &a.art));
     }
 
     /// Opens the page of the artist called `name`, found by that name: theirs whose name it is whole, or
@@ -1017,14 +1105,12 @@ impl Online {
         let Some((who, album)) = self.page().and_then(|p| Some((p.who.clone(), p.albums.get(n)?.clone()))) else {
             return;
         };
-        let page = Page { who, album: Some(album), loading: true, ..Page::default() };
+        let mut page = Page { who, album: Some(album), loading: true, ..Page::default() };
         let key = page.key();
         let (id, art) = page.album.as_ref().map(|a| (a.id.clone(), a.art.clone())).unwrap_or_default();
+        page.shown_kept(&key);
         self.over(page, from);
-        self.ask(move || {
-            let top = catalog::album_songs(&id, &art).ok();
-            Got::Page(key, top.map(|top| ArtistPage { top, ..ArtistPage::default() }))
-        });
+        self.ask(move || Got::Page(key.clone(), page_got(&key, || album_page(&id, &art))));
     }
 
     /// Opens a page of an account's list: `title` over what `ask` brings.
