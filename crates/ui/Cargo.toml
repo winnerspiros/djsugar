@@ -16,7 +16,7 @@ wgpu = ["dep:wgpu"]
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"], optional = true }
-blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "06c2d8922b88659d65d9fe3a01c39e751529034e", default-features = false, optional = true }
+blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "5780536df37c426e53944238f2868986b878561a", default-features = false, optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
