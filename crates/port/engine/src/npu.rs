@@ -1,6 +1,6 @@
 //! The NPU holds only so many compiled contexts at once: an S23 Ultra's took Beat This! and HTDemucs, but HTDemucs
 //! failed to load (QNN 1002, then 1011) beside the restorer too. So models on it let go of their context once idle
-//! for [`GRACE`], and idle ones are let go before a big one loads; each opens again from its cached context in <1 s.
+//! for `GRACE`, and idle ones are let go before a big one loads; each opens again from its cached context in <1 s.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Once;
