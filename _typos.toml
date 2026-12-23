@@ -1,4 +1,5 @@
 [default.extend-words]
+clen = "clen"
 flate = "flate"
 ND = "ND"
 togglable = "togglable"
