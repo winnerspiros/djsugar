@@ -117,12 +117,6 @@ impl Pictures {
         self.slots.iter().chain([&self.big]).any(|s| s.w > 0 && s.stale)
     }
 
-    /// Hands over the pictures the texture does not hold yet (all of them when it is `fresh`), as left, top, width, height and pixels.
-    /// Whether a picture waits to be sent to the GPU.
-    pub(crate) fn stale(&self) -> bool {
-        self.slots.iter().chain([&self.big]).any(|s| s.w > 0 && s.stale)
-    }
-
     /// Hands over the pictures the texture does not hold yet (all of them when it is `fresh`), as left, top,
     /// width, height and pixels.
     pub(crate) fn pending(&mut self, fresh: bool, mut put: impl FnMut([u32; 4], &[u8])) {
