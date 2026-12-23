@@ -110,8 +110,12 @@ impl Decoder {
         arrived: Arc<dyn Fn(u64) -> u64 + Send + Sync>,
         wanted: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Decoder, String> {
-        let file = crate::growing::GrowingFile::open_told(path, size, arrived, wanted)
+        let mut file = crate::growing::GrowingFile::open_told(path, size, arrived, wanted)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        // A WebM is decoded from its front as it comes, never sent to its end for the cues first.
+        if file.is_webm() {
+            file.front_only();
+        }
         Decoder::open_source(path, Box::new(file))
     }
 

@@ -26,13 +26,15 @@ pub struct GrowingFile {
     /// Where the bytes in from a place on end, when the writer says; else the file's length.
     told: Option<Arc<dyn Fn(u64) -> u64 + Send + Sync>>,
     stall: Duration,
+    /// Whether a reader may seek in it: see [`GrowingFile::front_only`].
+    seekable: bool,
 }
 
 impl GrowingFile {
     /// Opens `path`, which will hold `size` bytes once it's whole. The file
     /// stays readable when the writer moves it once it's done.
     pub fn open(path: &Path, size: u64, wanted: Arc<dyn Fn() -> bool + Send + Sync>) -> io::Result<GrowingFile> {
-        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, told: None, stall: STALL })
+        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, told: None, stall: STALL, seekable: true })
     }
 
     /// As [`GrowingFile::open`], for a file written in pieces at once at full length from the start: `arrived` says
@@ -43,7 +45,30 @@ impl GrowingFile {
         arrived: Arc<dyn Fn(u64) -> u64 + Send + Sync>,
         wanted: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> io::Result<GrowingFile> {
-        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, told: Some(arrived), stall: STALL })
+        Ok(GrowingFile {
+            file: File::open(path)?,
+            size,
+            pos: 0,
+            wanted,
+            told: Some(arrived),
+            stall: STALL,
+            seekable: true,
+        })
+    }
+
+    /// Whether the file is WebM (Matroska), by its first bytes, waiting for them: read seekable, its reader
+    /// follows the head's index to the cues at the very end before giving any sound, and a song read while it
+    /// comes would wait for all of it.
+    pub fn is_webm(&mut self) -> bool {
+        let mut magic = [0; 4];
+        let read = self.read_exact(&mut magic).is_ok();
+        self.pos = 0;
+        read && magic == [0x1a, 0x45, 0xdf, 0xa3]
+    }
+
+    /// Says it is read front to back only, as it comes.
+    pub fn front_only(&mut self) {
+        self.seekable = false;
     }
 
     /// How many bytes have arrived.
@@ -103,7 +128,7 @@ impl Seek for GrowingFile {
 
 impl MediaSource for GrowingFile {
     fn is_seekable(&self) -> bool {
-        true
+        self.seekable
     }
     /// None for a file whose length is not known while it comes (`u64::MAX`): a reader that knows a length
     /// samples the file at its quarters, which waits for the bytes there.
@@ -117,6 +142,27 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_webm_still_coming_is_read_front_to_back() {
+        // As in the owner's log: read seekable, the WebM's reader went to its cues at the end, and the song was
+        // heard only once all of it was in.
+        let dir = std::env::temp_dir().join(format!("djsugar-growing-webm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (webm, wav) = (dir.join("a.webm.part"), dir.join("b.wav.part"));
+        std::fs::write(&webm, [0x1a, 0x45, 0xdf, 0xa3, 1, 2]).unwrap();
+        std::fs::write(&wav, b"RIFF..").unwrap();
+        let mut file = GrowingFile::open(&webm, 6, Arc::new(|| true)).unwrap();
+        assert!(file.is_webm());
+        let mut all = Vec::new();
+        file.read_to_end(&mut all).unwrap();
+        assert_eq!(all.len(), 6, "read from its start after the look");
+        file.front_only();
+        assert!(!file.is_seekable());
+        let mut other = GrowingFile::open(&wav, 6, Arc::new(|| true)).unwrap();
+        assert!(!other.is_webm() && other.is_seekable());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn waits_for_bytes_to_arrive() {
