@@ -60,7 +60,7 @@ pub struct Row {
 
 /// A list's version from what it is of and how far its results have come: changed, its rows wait to settle anew.
 pub fn version(of: impl std::hash::Hash) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     of.hash(&mut h);
     h.finish()
