@@ -156,6 +156,8 @@ pub(super) struct Film {
     sheets: Sheets,
     /// The layers whose new picture is copied in but not yet turned to colours and haze.
     due: [bool; 2],
+    #[cfg(target_os = "android")]
+    hardware: super::hardware::Hardware,
 }
 
 impl Film {
@@ -181,6 +183,8 @@ impl Film {
             sizes: [[0.0; 4]; 4],
             sheets: Sheets::new(context, new, (HAZE, HAZE), false),
             due: [false; 2],
+            #[cfg(target_os = "android")]
+            hardware: Default::default(),
         }
     }
 
@@ -203,12 +207,28 @@ impl Film {
     }
 
     /// Puts the pictures new since the last into staging, to be copied into their layers; gives the bytes put.
-    pub(super) fn upload(&mut self, staging: &mut Staging, videos: &mut [Option<VideoFrame>; 2]) -> u64 {
+    pub(super) fn upload(
+        &mut self,
+        staging: &mut Staging,
+        videos: &mut [Option<VideoFrame>; 2],
+        #[cfg_attr(not(target_os = "android"), allow(unused_variables))] (context, gone): (&gpu::Context, &mut Gone),
+    ) -> u64 {
         let mut bytes = 0;
         for (layer, f) in videos.iter_mut().enumerate() {
+            #[cfg(target_os = "android")]
+            if f.as_ref().is_none_or(|f| f.fresh && f.hardware.is_none()) {
+                self.hardware.let_go(layer, gone);
+            }
             let Some(f) = f.as_mut().filter(|f| f.fresh) else { continue };
             f.fresh = false;
             self.due[layer] = true;
+            self.sizes[layer] = told(f);
+            self.sizes[2 + layer] = f.bars;
+            #[cfg(target_os = "android")]
+            if let Some(h) = f.hardware.clone() {
+                self.hardware.take((context, gone), layer, h, COLOURS);
+                continue;
+            }
             let s = &self.sheets;
             let (luma, chroma) = if f.sample == 2 { (s.luma16, s.chroma16) } else { (s.luma, s.chroma) };
             let half = (f.width.div_ceil(2), f.height.div_ceil(2));
@@ -224,8 +244,6 @@ impl Film {
                 staging.put(pixels, stride, piece, gpu::Extent { width, height, depth: 1 });
                 bytes += pixels.len() as u64;
             }
-            self.sizes[layer] = told(f);
-            self.sizes[2 + layer] = f.bars;
         }
         bytes
     }
@@ -262,11 +280,19 @@ impl Film {
                 continue;
             }
             let black = gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack);
-            let mut pass = open(encoder, "drawing", s.colours.layers[l as usize], black);
-            let mut pc = pass.with(&self.convert);
-            pc.bind(0, &turn);
-            pc.draw(0, 3, l, 1);
-            drop(pass);
+            #[cfg(target_os = "android")]
+            let decoded = self.hardware.holds(l as usize);
+            #[cfg(not(target_os = "android"))]
+            let decoded = false;
+            if decoded {
+                #[cfg(target_os = "android")]
+                self.hardware.convert(encoder, l, self.sizes, s.colours.layers[l as usize]);
+            } else {
+                let mut pass = open(encoder, "drawing", s.colours.layers[l as usize], black);
+                let mut pc = pass.with(&self.convert);
+                pc.bind(0, &turn);
+                pc.draw(0, 3, l, 1);
+            }
             let mut pass = open(encoder, "drawing", s.haze.layers[l as usize], black);
             let mut pc = pass.with(&self.haze);
             pc.bind(0, &haze);
@@ -277,6 +303,8 @@ impl Film {
     }
 
     pub(super) fn destroy(&mut self, context: &gpu::Context) {
+        #[cfg(target_os = "android")]
+        self.hardware.destroy(context);
         context.destroy_render_pipeline(&mut self.convert);
         context.destroy_render_pipeline(&mut self.haze);
         let mut gone = Gone::default();

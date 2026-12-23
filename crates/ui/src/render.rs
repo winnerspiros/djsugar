@@ -1795,6 +1795,7 @@ mod tests {
             low: false,
             fresh: true,
             bars: [0.0; 4],
+            hardware: None,
         }
     }
 
