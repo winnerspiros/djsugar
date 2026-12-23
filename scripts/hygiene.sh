@@ -19,6 +19,19 @@ walls=$(git ls-files '*.rs' | xargs awk 'FNR==1{n=0} /^[[:space:]]*\/\//{if(++n=
 [ -z "$walls" ] || bad "Comment walls (4+ comment lines):
 $walls"
 
+# Clippy's items_after_test_module: nothing but blank lines, comments or other modules after a file's test module.
+after=$(git ls-files '*.rs' | xargs awk '
+  FNR==1{if(at!="")print at; t=0; seen=0; at=""; p=""}
+  t==2 && /^(pub(\(crate\))? )?mod / {at=""; seen=0; t=/;$/ ? 2 : 1; p=$0; next}
+  t==2 && !seen && !/^[[:space:]]*$/ && !/^[[:space:]]*\/\// && !/^(pub(\(crate\))? )?mod / && !/^#\[cfg\(test\)\]/ {at=FILENAME":"FNR; seen=1}
+  t==0 && /^mod tests/ && p ~ /^#\[cfg\(test\)\]/ {t=1}
+  # rustfmt closes a top-level module with a lone brace in the first column.
+  t==1 && /^\}/ {t=2}
+  {p=$0}
+  END{if(at!="")print at}')
+[ -z "$after" ] || bad "Code after the test module:
+$after"
+
 markers=$(git grep -n -E '\b(TODO|FIXME|XXX|HACK|dbg!|todo!|unimplemented!)' -- '*.rs')
 [ -z "$markers" ] || bad "Leftover markers:
 $markers"
