@@ -315,12 +315,20 @@ fn session(dir: &Path, name: &str) -> Result<Session, String> {
             .commit_from_file(dir.join(name))
             .map_err(|e| e.to_string())
     };
-    let (session, how) = match open(true) {
-        Ok(s) => (s, "tensors in the NPU's memory".to_owned()),
-        Err(direct) => (
-            open(false).map_err(|e| format!("{e} (direct memory first: {direct})"))?,
-            format!("tensors copied: {direct}"),
-        ),
+    // A driver without the direct memory's calls lacks them for every model: tried once a process, not each load.
+    static NO_DIRECT: AtomicBool = AtomicBool::new(false);
+    let (session, how) = match NO_DIRECT.load(Ordering::Relaxed) {
+        true => (open(false)?, "tensors copied".to_owned()),
+        false => match open(true) {
+            Ok(s) => (s, "tensors in the NPU's memory".to_owned()),
+            Err(direct) => {
+                NO_DIRECT.store(true, Ordering::Relaxed);
+                (
+                    open(false).map_err(|e| format!("{e} (direct memory first: {direct})"))?,
+                    format!("tensors copied: {direct}"),
+                )
+            }
+        },
     };
     let mb = std::fs::metadata(dir.join(name).with_extension("bin")).map_or(0, |m| m.len() >> 20);
     let line = format!(
