@@ -1,0 +1,198 @@
+//! Songs got ready before a tap as they are looked at: which rows in sight are due, once a search's results have
+//! settled or a row has stayed on screen a moment, and the queue that gets them, a few at once and within a
+//! budget of bytes for the session. Nothing here touches the net; the hub does the getting.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long a list must go unchanged, no word typed and no results merged in, before its rows are got ready.
+pub const SETTLE: Duration = Duration::from_millis(280);
+/// How long a row of a list being scrolled must stay in sight before it is got ready.
+pub const DWELL: Duration = Duration::from_millis(400);
+/// The rows of each list got ready at most, from its top in sight.
+pub const ROWS: usize = 5;
+/// Songs got ready at once.
+pub const AT_ONCE: usize = 2;
+/// Bytes got ahead in a session at most: fronts of a quarter megabyte, some hundred and more of them.
+pub const BUDGET: u64 = 30_000_000;
+
+/// A row in sight: the list it is in, that list's version (changed as its words are typed on or results merge
+/// in), the song's key, and whether its list only waits to settle (a search's results, a page just opened)
+/// rather than for the row to stay in sight while it is scrolled.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub list: &'static str,
+    pub version: u64,
+    pub key: String,
+    pub settles: bool,
+}
+
+/// When each list in sight last changed and each row came into sight.
+#[derive(Debug, Default)]
+pub struct Sight {
+    lists: HashMap<&'static str, (u64, Instant)>,
+    seen: HashMap<String, Instant>,
+}
+
+impl Sight {
+    /// Takes the rows in sight now, top first within each list, and says which are due to be got ready, by their
+    /// places in `rows`. A row gone from sight and back starts over; so does every row of a list that changed.
+    pub fn look(&mut self, rows: &[Row], now: Instant) -> Vec<usize> {
+        let mut lists = HashMap::new();
+        for r in rows {
+            let was = self.lists.get(r.list).filter(|l| l.0 == r.version).map_or(now, |l| l.1);
+            lists.entry(r.list).or_insert((r.version, was));
+        }
+        self.lists = lists;
+        let mut seen = HashMap::new();
+        for r in rows {
+            seen.entry(r.key.clone()).or_insert_with(|| self.seen.get(&r.key).copied().unwrap_or(now));
+        }
+        self.seen = seen;
+        let mut each: HashMap<&str, usize> = HashMap::new();
+        let mut due = Vec::new();
+        for (i, r) in rows.iter().enumerate() {
+            let n = each.entry(r.list).or_insert(0);
+            *n += 1;
+            if *n > ROWS {
+                continue;
+            }
+            let changed = self.lists.get(r.list).map_or(now, |l| l.1);
+            let since = self.seen.get(&r.key).copied().unwrap_or(now).max(changed);
+            let wait = if r.settles { SETTLE } else { DWELL };
+            if now.duration_since(changed) >= SETTLE && now.duration_since(since) >= wait {
+                due.push(i);
+            }
+        }
+        due
+    }
+}
+
+/// The songs wanted ready, in order, and those under way, done, and the bytes spent on them.
+#[derive(Debug)]
+pub struct Queue<T> {
+    wanted: Vec<(String, T)>,
+    running: usize,
+    taken: HashSet<String>,
+    spent: u64,
+    budget: u64,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self::new(BUDGET)
+    }
+}
+
+impl<T> Queue<T> {
+    pub fn new(budget: u64) -> Self {
+        Self { wanted: Vec::new(), running: 0, taken: HashSet::new(), spent: 0, budget }
+    }
+
+    /// The songs wanted now, in order: those wanted before and no longer in sight are let go before they start.
+    pub fn want(&mut self, rows: Vec<(String, T)>) {
+        self.wanted = rows.into_iter().filter(|r| !self.taken.contains(&r.0)).collect();
+    }
+
+    /// Whether another may start: fewer than [`AT_ONCE`] under way, budget left, and one wanted.
+    pub fn can_start(&self) -> bool {
+        self.running < AT_ONCE && self.spent < self.budget && !self.wanted.is_empty()
+    }
+
+    /// The next song to get ready, now under way; each is taken once a session.
+    pub fn take(&mut self) -> Option<(String, T)> {
+        if !self.can_start() {
+            return None;
+        }
+        let next = self.wanted.remove(0);
+        self.taken.insert(next.0.clone());
+        self.running += 1;
+        Some(next)
+    }
+
+    /// Says a song taken is ready, or given up, having cost `bytes`.
+    pub fn finished(&mut self, bytes: u64) {
+        self.running = self.running.saturating_sub(1);
+        self.spent += bytes;
+    }
+
+    pub fn spent(&self) -> u64 {
+        self.spent
+    }
+
+    pub fn running(&self) -> usize {
+        self.running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(list: &'static str, version: u64, key: &str, settles: bool) -> Row {
+        Row { list, version, key: key.into(), settles }
+    }
+
+    #[test]
+    fn a_search_is_got_ready_only_once_typing_stops() {
+        let mut s = Sight::default();
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        assert!(s.look(&[row("found", 1, "a", true)], t).is_empty());
+        assert!(s.look(&[row("found", 1, "a", true)], ms(200)).is_empty());
+        // Typed on: the same row waits from the new words.
+        assert!(s.look(&[row("found", 2, "a", true)], ms(250)).is_empty());
+        assert!(s.look(&[row("found", 2, "a", true)], ms(500)).is_empty());
+        assert_eq!(s.look(&[row("found", 2, "a", true)], ms(540)), vec![0]);
+    }
+
+    #[test]
+    fn a_scrolled_row_is_got_ready_once_it_stays_in_sight() {
+        let mut s = Sight::default();
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        assert!(s.look(&[row("up", 0, "a", false)], t).is_empty());
+        assert!(s.look(&[row("up", 0, "a", false), row("up", 0, "b", false)], ms(300)).is_empty());
+        assert_eq!(s.look(&[row("up", 0, "a", false), row("up", 0, "b", false)], ms(400)), vec![0]);
+        // Gone by and back: it starts over.
+        assert!(s.look(&[row("up", 0, "b", false)], ms(500)).is_empty());
+        assert_eq!(s.look(&[row("up", 0, "a", false), row("up", 0, "b", false)], ms(700)), vec![1]);
+        assert_eq!(s.look(&[row("up", 0, "a", false), row("up", 0, "b", false)], ms(1100)), vec![0, 1]);
+    }
+
+    #[test]
+    fn only_the_top_rows_of_each_list_are_got_ready() {
+        let mut s = Sight::default();
+        let t = Instant::now();
+        let mut rows: Vec<Row> = (0..8).map(|n| row("page", 0, &format!("p{n}"), true)).collect();
+        rows.push(row("related", 0, "r", true));
+        s.look(&rows, t);
+        let due = s.look(&rows, t + Duration::from_secs(1));
+        assert_eq!(due, vec![0, 1, 2, 3, 4, 8]);
+    }
+
+    #[test]
+    fn rows_no_longer_shown_are_let_go_before_they_start() {
+        let mut q = Queue::new(1000);
+        q.want(vec![("a".into(), ()), ("b".into(), ()), ("c".into(), ())]);
+        assert_eq!(q.take().map(|t| t.0), Some("a".into()));
+        q.want(vec![("x".into(), ()), ("a".into(), ())]);
+        assert_eq!(q.take().map(|t| t.0), Some("x".into()));
+        assert!(q.take().is_none(), "two at once at most, and a taken once");
+        q.finished(10);
+        assert!(!q.can_start(), "a is not taken again");
+    }
+
+    #[test]
+    fn the_budget_stops_more_being_got() {
+        let mut q = Queue::new(500);
+        q.want((0..5).map(|n| (n.to_string(), ())).collect());
+        q.take();
+        q.finished(300);
+        q.take();
+        q.finished(300);
+        assert_eq!(q.spent(), 600);
+        assert!(q.take().is_none());
+        assert_eq!(q.running(), 0);
+    }
+}
