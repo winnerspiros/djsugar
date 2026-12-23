@@ -1256,6 +1256,7 @@ mod droid {
     use std::ffi::c_void;
     use std::path::Path;
     use std::ptr::NonNull;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use ndk::hardware_buffer::HardwareBufferUsage;
@@ -1300,10 +1301,10 @@ mod droid {
         }
 
         /// The frame last shown, once the decoder has drawn it: the reader waits on its fence.
-        fn next(&self) -> Result<Picture, String> {
+        fn next(&self) -> Result<Arc<Picture>, String> {
             for _ in 0..40 {
                 match self.reader.acquire_latest_image().map_err(|e| e.to_string())? {
-                    AcquireResult::Image(i) => return Ok(Picture(i)),
+                    AcquireResult::Image(i) => return Ok(Arc::new(Picture(i))),
                     _ => std::thread::sleep(Duration::from_millis(1)),
                 }
             }
@@ -1335,7 +1336,7 @@ mod droid {
         }
 
         /// Makes `f` this picture, as far as `l` of it, left in its buffer.
-        fn fill(self, l: &Layout, f: &mut sugar_ui::VideoFrame) -> Result<(), String> {
+        fn fill(self: &Arc<Self>, l: &Layout, f: &mut sugar_ui::VideoFrame) -> Result<(), String> {
             let (_, raw) = self.layout()?;
             let luma = self.0.plane_data(0).map_err(|e| e.to_string())?.as_ptr() as usize;
             let into = l.luma.at - (luma - raw.as_ptr() as usize);
@@ -1350,7 +1351,7 @@ mod droid {
                 buffer: ptr,
                 size: (d.width, d.height),
                 origin,
-                hold: std::sync::Arc::new(self),
+                hold: Arc::clone(self),
             });
             Ok(())
         }
