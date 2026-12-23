@@ -356,10 +356,40 @@ fn pace(i: usize, names: usize) -> std::time::Duration {
     known.max(LATE).min(WAIT)
 }
 
+/// What the plain lyrics pages gave each song asked this session, by its names: one asked again (its deck
+/// reloaded, the other view) is not asked of the sites twice, nothing found included.
+static PAGES_ASKED: std::sync::Mutex<Vec<(Vec<(String, String)>, Vec<(&'static str, Option<String>)>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The answer kept for `names` this session, if they were asked.
+fn pages_asked(names: &[(String, String)]) -> Option<Vec<(&'static str, Option<String>)>> {
+    let asked = PAGES_ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    asked.iter().find(|(n, _)| n == names).map(|(_, out)| out.clone())
+}
+
+fn keep_pages_asked(names: &[(String, String)], out: &[(&'static str, Option<String>)]) {
+    let mut asked = PAGES_ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    asked.retain(|(n, _)| n != names);
+    if asked.len() >= 64 {
+        asked.remove(0);
+    }
+    asked.push((names.to_vec(), out.to_vec()));
+}
+
+/// The plain pages' answer for `names`, asked once a session (see [`ask_pages`]).
+fn plain_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'static str, Option<String>)> {
+    if let Some(out) = pages_asked(names) {
+        return out;
+    }
+    let out = ask_pages(names, fits);
+    keep_pages_asked(names, &out);
+    out
+}
+
 /// Asks [`PAGES`] by `names` (the likeliest two), [`AT_ONCE`] at a time in order, until a wave has the words.
 /// Once one of a wave answers, those trusted more are waited for only as long as they are known to take; a
 /// site failed [`FAILS`] times is left out for the session. One log line says how each answered.
-fn plain_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'static str, Option<String>)> {
+fn ask_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'static str, Option<String>)> {
     let began = std::time::Instant::now();
     let mut said: Vec<String> = Vec::new();
     let mut out: Vec<(&'static str, Option<String>)> = Vec::new();
@@ -897,11 +927,28 @@ pub fn want(deck: usize, path: &std::path::Path) {
     }
 }
 
+/// Whether a deck holds the file at `path`, or the file it gave way to.
+fn held(path: &std::path::Path) -> bool {
+    let wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+    wanted.iter().any(|(_, p)| p == path || djsugar_engine::cache::replaced(p) == path)
+}
+
+/// Whether the deck holding the file at `path` plays.
+fn playing(path: &std::path::Path) -> bool {
+    let wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+    let on = |p: &std::path::Path| p == path || djsugar_engine::cache::replaced(p) == path;
+    wanted.iter().any(|(d, p)| on(p) && djsugar_engine::background::deck_playing(*d))
+}
+
 /// Gives a file's lyrics what they lack by listening to it, one track at a time: times for words that have none,
 /// or times set right. None when the track has left its deck meanwhile, has no lyrics to time, or nothing sung was
 /// made out. Words are never written down by ear: that took a second, larger model and minutes of every core.
 pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyrics> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A song that left its deck is let be before it queues: it waited behind another for nothing.
+    if !held(path) {
+        return None;
+    }
     // Untimed words are timed first: a check of another song's timed ones under way gives way to them.
     let _wanted = (!lyrics.lines.is_empty() && lyrics.untimed()).then(djsugar_engine::word_timing::wanted);
     let _turn = match TURN.try_lock() {
@@ -912,8 +959,23 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
             TURN.lock().unwrap_or_else(|e| e.into_inner())
         }
     };
-    if called_off(path) || !WANTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| p == path) {
+    if called_off(path) || !held(path) {
         return None;
+    }
+    // Its AAC may have given way to its opus meanwhile: the file there now is listened to.
+    let swapped = djsugar_engine::cache::replaced(path);
+    let path = swapped.as_path();
+    // Hot, the words of a song not playing wait for the phone to cool; the one heard now goes on.
+    let mut said_held = false;
+    while djsugar_engine::background::held_for_heat() && !playing(path) {
+        if !said_held {
+            crate::log::note(&format!("lyrics: {:?} waits for the phone to cool", path.file_name()));
+            said_held = true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if called_off(path) || !held(path) {
+            return None;
+        }
     }
     *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_owned());
     // The aligner, let go after the song before, loads while this one's vocals are separated.
