@@ -449,6 +449,7 @@ pub fn download_carrying(
         if first.lock().is_ok_and(|f| f.is_none()) { seed_front(&front_file(to, total), &part, piece) } else { 0 };
     if seeded > 0 {
         growing.0.wrote(0, seeded);
+        growing.0.front_ahead();
         done.store(seeded, Relaxed);
         crate::note(&format!("{seeded} bytes of the front were in before the tap"));
     }

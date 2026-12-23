@@ -172,6 +172,14 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
     slots
 }
 
+/// The videos lately got by a link kept from before, nobody asked: for the time to sound.
+static KEPT_TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether `video` was last got by its kept link.
+pub fn kept_link_taken(video: &str) -> bool {
+    KEPT_TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|v| v == video)
+}
+
 /// Bytes of a file's front got ahead of a tap: some 12 s of opus at 160 kbit/s.
 const FRONT_AHEAD: u64 = 256 * 1024;
 const FRONT_KEPT: Duration = Duration::from_secs(6 * 3600);
@@ -1862,6 +1870,13 @@ impl YouTube {
         };
         if opus_only && link.ext != "webm" {
             return None;
+        }
+        {
+            let mut taken = KEPT_TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            taken.retain(|v| v != video);
+            taken.push(video.to_owned());
+            let over = taken.len().saturating_sub(16);
+            taken.drain(..over);
         }
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
         let others = elsewhere(&link.url);

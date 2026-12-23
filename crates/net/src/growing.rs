@@ -40,6 +40,8 @@ pub struct Growing {
     /// Bytes in so far of each piece, each from its start.
     filled: Box<[AtomicU64]>,
     ended: AtomicU8,
+    /// Whether its front was got ahead of the tap.
+    ahead: std::sync::atomic::AtomicBool,
     /// The fetch of the whole song this download is one try of, when someone said it began.
     song: Option<Arc<Song>>,
 }
@@ -52,7 +54,8 @@ impl Growing {
         // the fetch on this thread is the one the try belongs to.
         let song = song(&to).or_else(|| FETCHING.with(|f| f.borrow().clone()));
         let (piece, ended) = (piece.max(1), AtomicU8::new(RUNNING));
-        Self { part, to, total, began: Instant::now(), piece, filled, ended, song }
+        let ahead = std::sync::atomic::AtomicBool::new(false);
+        Self { part, to, total, began: Instant::now(), piece, filled, ended, ahead, song }
     }
 
     /// Says `n` more bytes of piece `i` are written, in order from where it was.
@@ -125,6 +128,22 @@ impl Growing {
                 Some(Outcome::Coming) => Outcome::Retrying,
                 other => other.unwrap_or(Outcome::Lost),
             },
+        }
+    }
+
+    /// Says its front was got ahead of the tap.
+    pub fn front_ahead(&self) {
+        self.ahead.store(true, Ordering::Release);
+    }
+
+    /// How its start was had, for the time to sound: its front ahead, its link kept, or asked for afresh.
+    pub fn how(&self) -> &'static str {
+        if self.ahead.load(Ordering::Acquire) {
+            "prefetched"
+        } else if self.to.file_stem().and_then(|s| s.to_str()).is_some_and(crate::youtube::kept_link_taken) {
+            "link cached"
+        } else {
+            "cold"
         }
     }
 
