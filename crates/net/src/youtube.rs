@@ -539,6 +539,10 @@ fn wait_for(sent: &VecDeque<(Instant, Ask)>, mine: Ask, now: Instant, jitter: Du
     let after_last = if mine == Ask::Picture {
         let pending = sent.iter().filter(|(t, ask)| *ask < Ask::Picture && *t > now).map(|(t, _)| *t).max();
         pending.map_or(Duration::ZERO, |t| (t + jitter).saturating_duration_since(now))
+    } else if mine == Ask::Wanted && counted.len() < FREE_ASKS {
+        // The first asks for a song a deck waits for go at once: spaced, the clients of its race went out one
+        // after another and its answer waited seconds on the pacing alone.
+        Duration::ZERO
     } else {
         counted.last().map_or(Duration::ZERO, |t| (*t + jitter).saturating_duration_since(now))
     };
@@ -565,6 +569,9 @@ const WINDOW: Duration = Duration::from_secs(10);
 /// Asks in a [`WINDOW`]: a song and the one fetched ahead each race three clients for sound and for picture,
 /// with a search and captions besides, and none of that is to wait seconds for a slot.
 const BURST: usize = 24;
+/// Asks for songs a deck waits for in a [`WINDOW`] that go out unspaced: a song's race and a spare's, and
+/// another tap's; those got ahead, and pictures, stay spaced.
+const FREE_ASKS: usize = 6;
 const REST_FIRST: Duration = Duration::from_secs(30);
 const REST_MAX: Duration = Duration::from_secs(600);
 /// Files this big or bigger are downloaded as parallel ranges.
@@ -2676,7 +2683,10 @@ mod tests {
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
         // The clients of a picture's race go out together, not one after another.
         assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
+        // The first asks of a song a deck waits for go out together; past those, spaced.
         sent.push_back((now, Ask::Wanted));
+        assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
+        sent.extend((0..FREE_ASKS).map(|_| (now, Ask::Wanted)));
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
         // A full window of songs' asks holds a song's back, as before.
         let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Wanted)).collect();
@@ -2695,8 +2705,8 @@ mod tests {
             assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
             sent.push_back((now, Ask::Picture));
         }
-        // Songs' asks still go out spaced, and a full window holds back a picture's ask too.
-        sent.push_back((now, Ask::Wanted));
+        // Songs' asks past the first few still go out spaced, and a full window holds back a picture's ask too.
+        sent.extend((0..FREE_ASKS).map(|_| (now, Ask::Wanted)));
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), gap);
         let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Picture)).collect();
         assert_eq!(wait_for(&full, Ask::Picture, now, Duration::ZERO), WINDOW);
