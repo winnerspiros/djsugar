@@ -9928,8 +9928,6 @@ impl State {
         }
     }
 
-    /// Puts the line's next song on the other deck while one plays, however the playing one was started: only a
-    /// mix used to do it, so a song started by a tap ended in silence while the next one was still decoding.
     /// Gets the songs of the rows in sight ready before a tap, their match, link and front: a search's top rows
     /// once its words and results have settled, a page's first songs as it opens, and any list's rows that stay
     /// in sight a moment while it is scrolled. Rows gone from sight are let go before they start.
@@ -10055,6 +10053,8 @@ impl State {
         self.hub.line_ahead(songs);
     }
 
+    /// Puts the line's next song on the other deck while one plays, however the playing one was started: only a
+    /// mix used to do it, so a song started by a tap ended in silence while the next one was still decoding.
     fn listen_ready_next(&mut self) {
         let Some(mut a) = self.auto else { return };
         if a.listed || a.fade.is_some() || self.listen.radio || !self.listen_drives() {
