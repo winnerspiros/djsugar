@@ -301,8 +301,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             let t = Target::ListenPick(i);
             let cell =
                 Rect::new(x + (n % cols) as f32 * (side + gap), y + (n / cols) as f32 * (side + gap), side, side);
-            let to = if s.pressed(t) { 0.93 } else { 1.0 };
-            let size = s.listen.springs.from(key(K_TILE, from + n as u32), 1.0, to, BOUNCE, 0.001);
+            let size = s.listen.springs.press(key(K_TILE, from + n as u32), s.pressed(t), 0.93, BOUNCE);
             let tile = glass::scaled(cell, size);
             cover(p, s, i, tile, 18.0);
             if let Some(at) = names.get_mut(named_n) {
@@ -415,13 +414,7 @@ fn artist_cards(p: &mut Painter, s: &mut State, r: Rect, from: u32) -> f32 {
         let t = Target::ListenArtist(i, k);
         let cell =
             Rect::new(r.x + (n % across) as f32 * (cw + gap), r.y + (n / across) as f32 * (CARD + gap), cw, CARD);
-        let size = s.listen.springs.from(
-            key(K_CARD, from + n as u32),
-            1.0,
-            if s.pressed(t) { 0.95 } else { 1.0 },
-            SNAP,
-            0.001,
-        );
+        let size = s.listen.springs.press(key(K_CARD, from + n as u32), s.pressed(t), 0.95, SNAP);
         let card = glass::scaled(cell, size);
         // Clear glass with a breath of the artist's own colour, and a cover of theirs for a face.
         let face = card.h - 24.0;
@@ -489,7 +482,7 @@ pub(crate) fn row(
     k: u64,
     t: Target,
 ) -> Rect {
-    let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.96 } else { 1.0 }, SNAP, 0.001);
+    let size = s.listen.springs.press(k, s.pressed(t), 0.96, SNAP);
     let dx = super::swiped(s, t, p.scale());
     super::swiped_under(p, r, dx, WHITE);
     let r = glass::scaled(Rect { x: r.x + dx, ..r }, size);

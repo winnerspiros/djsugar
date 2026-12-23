@@ -1374,8 +1374,8 @@ fn touch(s: &mut State, r: Rect, t: Target) {
 
 /// How much of its size a thing under a finger keeps: it gives when pressed and springs back.
 fn press(s: &mut State, k: u64, t: Target) -> f32 {
-    let to = if s.pressed(t) { 0.96 } else { 1.0 };
-    s.listen.springs.from(k, 1.0, to, SNAP, 0.001)
+    let down = s.pressed(t);
+    s.listen.springs.press(k, down, 0.96, SNAP)
 }
 
 /// A round button, giving when pressed: flat glass with `strength` of white in it and more under a finger. With

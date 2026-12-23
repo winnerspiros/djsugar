@@ -830,11 +830,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
             Line::Song(i) => Target::ListenSong(*i),
             Line::Other(t) => *t,
         };
-        let size = if first {
-            1.0
-        } else {
-            s.listen.springs.from(key(K_ROW, n as u32), 1.0, if s.pressed(t) { 0.97 } else { 1.0 }, SNAP, 0.001)
-        };
+        let size = if first { 1.0 } else { s.listen.springs.press(key(K_ROW, n as u32), s.pressed(t), 0.97, SNAP) };
         let row = glass::scaled(Rect::new(sheet.x + 10.0, y, sheet.w - 20.0, ROW - 4.0), size);
         // Swiped to the left, the row slides over what taking it off shows; let go short, it springs back.
         let swiped = s.listen.row_swipe.filter(|w| n >= queued && w.what == t && w.across == Some(true));

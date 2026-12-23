@@ -84,7 +84,7 @@ pub fn avatars(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         let a = s.listen.online.artists(shelf.of)[n].clone();
         let t = Target::ListenWho(shelf.of, n as u16);
         let k = key(K_WHO, u32::from(shelf.of) * 64 + n as u32);
-        let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
+        let size = s.listen.springs.press(k, s.pressed(t), 0.93, BOUNCE);
         let disc = glass::scaled(Rect::new(cell.x, cell.y, side, side), size);
         picture(p, s, &a.art, disc, disc.w * 0.5, &a.name);
         middle(p, Rect::new(cell.x, cell.y + side, side, 22.0), Style::new(13.5, Weight::Semibold, TEXT), &a.name);
@@ -114,7 +114,7 @@ pub fn tiles(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         // song: known by each tile's own, every tile was new content each frame and never came into line.
         let what = super::what_of(count, s.listen.online.songs(shelf.of).first().map_or("", |h| h.id.as_str()));
         let shown = Rect { x: cell.x + super::arriving(s, p.scale(), 200 + u32::from(shelf.of), what, n), ..cell };
-        let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
+        let size = s.listen.springs.press(k, s.pressed(t), 0.93, BOUNCE);
         picture(p, s, &h.art, glass::scaled(Rect::new(shown.x, cell.y, side, side), size), 16.0, &h.title);
         p.text_in(shown.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &h.title);
         p.text_in(shown.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &h.artist);
@@ -211,13 +211,7 @@ fn records(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf, singles: bool)
         }
         let Some(a) = s.listen.online.page().and_then(|p| p.albums.get(n)).cloned() else { continue };
         let t = Target::ListenAlbum(n as u16);
-        let size = s.listen.springs.from(
-            key(K_WHO, 900 + n as u32),
-            1.0,
-            if s.pressed(t) { 0.93 } else { 1.0 },
-            BOUNCE,
-            0.001,
-        );
+        let size = s.listen.springs.press(key(K_WHO, 900 + n as u32), s.pressed(t), 0.93, BOUNCE);
         picture(p, s, &a.art, glass::scaled(Rect::new(cell.x, cell.y, side, side), size), 14.0, &a.title);
         p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &a.title);
         let year = a.date.get(..4).unwrap_or_default();
@@ -246,7 +240,7 @@ pub fn albums(p: &mut Painter, s: &mut State, r: Rect, shelf: Shelf) -> f32 {
         let a = s.listen.online.records(shelf.of)[n].clone();
         let t = Target::ListenRecord(shelf.of, n as u16);
         let k = key(K_WHO, 1200 + u32::from(shelf.of) * 64 + n as u32);
-        let size = s.listen.springs.from(k, 1.0, if s.pressed(t) { 0.93 } else { 1.0 }, BOUNCE, 0.001);
+        let size = s.listen.springs.press(k, s.pressed(t), 0.93, BOUNCE);
         picture(p, s, &a.art, glass::scaled(Rect::new(cell.x, cell.y, side, side), size), 16.0, &a.title);
         p.text_in(cell.x + 2.0, cell.y + side + 20.0, side - 4.0, Style::new(14.0, Weight::Bold, TEXT), &a.title);
         p.text_in(cell.x + 2.0, cell.y + side + 37.0, side - 4.0, Style::new(12.5, Weight::Regular, SOFT), &a.artist);

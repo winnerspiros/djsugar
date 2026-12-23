@@ -11,6 +11,8 @@ pub struct Feel(pub f32, pub f32);
 pub const SNAP: Feel = Feel(520.0, 0.9);
 /// A sheet or a page arriving.
 pub const GLIDE: Feel = Feel(210.0, 1.0);
+/// The share of a press's give shown on the frame the finger lands.
+const PRESS_AT_ONCE: f32 = 0.7;
 /// Something that lands with a little bounce.
 pub const BOUNCE: Feel = Feel(330.0, 0.55);
 /// Glass sliding into place: quick, and still with barely a sway.
@@ -100,6 +102,22 @@ impl Springs {
         k.seen = frame;
         k.live = k.spring.step(to, dt, feel, near);
         k.spring.at
+    }
+
+    /// The size of a thing under a finger: `to` while `down`, else whole. A press shows on its first frame, most of
+    /// its way given at once; the spring only finishes it, and brings it back on letting go.
+    pub fn press(&mut self, key: u64, down: bool, to: f32, feel: Feel) -> f32 {
+        if down {
+            let frame = self.frame;
+            let k =
+                self.kept.entry(key).or_insert(Kept { spring: Spring { at: 1.0, vel: 0.0 }, seen: frame, live: false });
+            let rested = frame - k.seen > 2 || (k.spring.at == 1.0 && k.spring.vel == 0.0);
+            if rested {
+                k.spring = Spring { at: 1.0 + (to - 1.0) * PRESS_AT_ONCE, vel: 0.0 };
+            }
+            k.seen = frame;
+        }
+        self.from(key, 1.0, if down { to } else { 1.0 }, feel, 0.001)
     }
 
     /// The frame being drawn, counted from the first.
