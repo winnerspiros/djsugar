@@ -1,6 +1,7 @@
 //! The renderer on Blade: the same frames as the wgpu one, from the same shaders and painted shapes, with one
 //! command encoder a frame and the GPU's resources bound by name.
 
+mod damage;
 mod film;
 mod glass;
 mod shader;
@@ -12,13 +13,16 @@ use std::sync::Arc;
 use blade_graphics as gpu;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::frame::{GpuWork, Pixels, Spent, Work, changed, scenes_together, small_rect, srgb_to_linear, why_drawn};
+use crate::frame::{
+    GpuWork, Pixels, Spent, Work, changed, mix, scenes_together, small_rect, srgb_to_linear, why_drawn,
+};
 use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
 use crate::scenes::{Make, Scenes};
 use crate::text::ATLAS;
 use crate::wave::{Place, ROW, SLOTS, extent};
 use crate::{Glyph, Painter, Pic, Quad};
+use damage::{Damage, glyph_bounds, pane_bounds, pic_bounds, quad_bounds};
 
 /// Frames the CPU may write while the GPU draws the one before.
 const FRAMES: usize = 2;
@@ -289,6 +293,11 @@ impl Instances {
         (buffer, written)
     }
 
+    /// What the slot before `slot` was last sent: the frame before's shapes, as frames are drawn in turn.
+    fn before(&self, slot: usize) -> &[u8] {
+        self.slots[(slot + FRAMES - 1) % FRAMES].as_ref().map_or(&[], |s| &s.1)
+    }
+
     fn destroy(&mut self, context: &gpu::Context) {
         for (buffer, _) in self.slots.iter_mut().filter_map(Option::take) {
             context.destroy_buffer(buffer);
@@ -476,6 +485,10 @@ pub struct Renderer<'w> {
     last_quads: Vec<u8>,
     what_changed: Option<Change>,
     work: Work,
+    /// How the frame last shown was laid out, when the screen holds it: a frame laid out alike is told to the
+    /// screen as only the shapes that differ.
+    laid: Option<u64>,
+    damaged: Vec<gpu::ScissorRect>,
 }
 
 impl fmt::Debug for Renderer<'_> {
@@ -534,6 +547,7 @@ impl<'w> Renderer<'w> {
         }
         self.window = None;
         self.shown = None;
+        self.laid = None;
         for g in &mut self.gone {
             g.destroy(&self.context);
         }
@@ -558,6 +572,7 @@ impl<'w> Renderer<'w> {
             return Err(RendererError::Unsupported);
         }
         *surface = Some(made);
+        self.laid = None;
         self.seen = info.usage.contains(gpu::TextureUsage::COPY);
         self.window = Some(Box::new(window));
         Ok(())
@@ -663,6 +678,8 @@ impl<'w> Renderer<'w> {
             last_quads: Vec::new(),
             what_changed: None,
             work: Work::default(),
+            laid: None,
+            damaged: Vec::new(),
         }
     }
 
@@ -706,6 +723,7 @@ impl<'w> Renderer<'w> {
                     self.context.reconfigure_surface(surface, *config);
                 }
                 self.shown = None;
+                self.laid = None;
             }
             offscreen => {
                 destroy_target(&self.context, offscreen);
@@ -740,6 +758,7 @@ impl<'w> Renderer<'w> {
         for sync in self.syncs.iter_mut().filter_map(Option::take) {
             let _ = self.context.wait_for(&sync, !0);
         }
+        self.laid = None;
         self.context.reconfigure_surface(surface, *config);
         surface.try_acquire_frame(ACQUIRE_NS).ok().map(|a| a.frame)
     }
@@ -800,7 +819,7 @@ impl<'w> Renderer<'w> {
             (None, Target::Offscreen { view, .. }) => (*view, None),
             (None, Target::Surface { .. }) => return spent,
         };
-        let [uploads, glass] = self.draw((view, screen), painter, clear);
+        let ([uploads, glass], damage) = self.draw((view, screen), painter, clear);
         spent.drawn[1] = uploads;
         spent.drawn[2] = glass;
         if let Target::Offscreen { texture, readback, width, height, .. } = &self.target {
@@ -813,7 +832,14 @@ impl<'w> Renderer<'w> {
             );
         }
         if let Some(f) = frame {
-            self.encoders[self.slot].present(f);
+            match damage.pixels(self.size()) {
+                Some(rects) => {
+                    self.damaged.clear();
+                    self.damaged.extend(rects.map(|[x, y, w, h]| gpu::ScissorRect { x: x as i32, y: y as i32, w, h }));
+                    self.encoders[self.slot].present_with_damage(f, &self.damaged);
+                }
+                None => self.encoders[self.slot].present(f),
+            }
             self.shown = Some(print);
         }
         spent.drawn_up = compared + began.elapsed();
@@ -903,8 +929,8 @@ impl<'w> Renderer<'w> {
     }
 
     /// Sends what changed of the painted pictures, glyphs and waveforms to the staging memory, ahead of the
-    /// frame's commands.
-    fn upload(&mut self, painter: &mut Painter, fresh: bool) {
+    /// frame's commands; says whether any texture the shapes read changed.
+    fn upload(&mut self, painter: &mut Painter, fresh: bool) -> bool {
         painter.fonts.most = MOST as usize;
         let grown = self.atlas.height as usize != painter.fonts.height;
         let gone = &mut self.gone[(self.slot + 1) % FRAMES];
@@ -955,7 +981,8 @@ impl<'w> Renderer<'w> {
                 gpu::Extent { width, height, depth: 1 },
             );
         });
-        if self.waves.places != painter.waves.places {
+        let moved = self.waves.places != painter.waves.places;
+        if moved {
             self.waves.places = painter.waves.places;
             self.work.bytes += size_of::<[Place; SLOTS]>() as u64;
         }
@@ -976,6 +1003,7 @@ impl<'w> Renderer<'w> {
                 t.copy_buffer_to_texture(src, row, dst, extent);
             }
         }
+        moved || !staging.copies.is_empty()
     }
 
     /// Makes room for the videos' pictures when they would not fit, and says so.
@@ -1030,14 +1058,14 @@ impl<'w> Renderer<'w> {
         (view, screen): (gpu::TextureView, Option<gpu::Texture>),
         painter: &mut Painter,
         clear: u32,
-    ) -> [std::time::Duration; 2] {
+    ) -> ([std::time::Duration; 2], Damage) {
         let began = std::time::Instant::now();
         let fresh = std::mem::take(&mut self.fresh);
         self.video_room(painter);
         let readied = std::time::Instant::now();
         let (scene, small) = self.ready_glass(painter);
         let glass = readied.elapsed();
-        self.upload(painter, fresh);
+        let textures = self.upload(painter, fresh);
         let slot = self.slot;
         let (quads, glyphs) = (painter.quads(), painter.glyphs());
         let (quad_buffer, q) = self.instances.send(&self.context, slot, bytemuck::cast_slice(quads));
@@ -1061,14 +1089,27 @@ impl<'w> Renderer<'w> {
             places: self.waves.places,
         };
         let encoder = &mut self.encoders[slot];
-        self.work.passes += self.film.develop(encoder, self.sampler);
+        let developed = self.film.develop(encoder, self.sampler);
+        self.work.passes += developed;
+        // Shapes as sent before look as they did only while the textures they read and their pipelines are too.
+        let mut still = !fresh && !textures && developed == 0;
+        let laid = layout(painter, clear, size, (self.shrink, self.seen));
+        let mut damage = Damage::none(self.shrink as f32);
+        if self.laid == Some(laid) {
+            damage.differ(self.instances.before(slot), quads, quad_bounds);
+            damage.differ(self.glyphs.before(slot), glyphs, glyph_bounds);
+            damage.differ(self.pics.before(slot), painter.pics(), pic_bounds);
+        }
         if let Some((small, within)) = &small {
             let clear = gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack);
             let mut pass = open(encoder, "drawing", *small, clear);
             self.work.passes += 1;
             for (class, run) in runs(quads, within.clone()) {
                 let Class::Scene(look) = class else { continue };
-                let Some(pipeline) = self.scenes.get(look) else { continue };
+                let Some(pipeline) = self.scenes.get(look) else {
+                    still = false;
+                    continue;
+                };
                 instanced(&mut pass, pipeline, &globals, quad_buffer, run);
                 self.work.draws += 1;
             }
@@ -1079,17 +1120,25 @@ impl<'w> Renderer<'w> {
             self.glass.fit_pass(&mut pass);
         }
         self.work.passes += 1;
+        // What lies under each sheet, so a sheet over what it was last made of is not blurred again.
+        let mut under = laid;
         for (n, [q, p, g]) in painter.spans().enumerate() {
             if let Some((panes, clear)) = painter.sheet(n) {
                 drop(pass);
-                let under = &painter.panes()[panes.start as usize..panes.end as usize];
-                self.glass.blur(encoder, under, clear, screen.filter(|_| self.seen));
+                let over = &painter.panes()[panes.start as usize..panes.end as usize];
+                let screen = screen.filter(|_| self.seen);
+                if self.glass.blur(encoder, (over, clear), screen, still.then_some(under)) {
+                    over.iter().for_each(|pane| damage.add(pane_bounds(pane)));
+                }
                 pass = open(encoder, "drawing", onto, gpu::InitOp::Load);
                 self.glass.fit_pass(&mut pass);
                 self.work.passes += 1;
                 self.glass.draw(&mut pass, panes, clear, size);
                 self.work.draws += 1;
             }
+            mix(&mut under, bytemuck::cast_slice(&quads[q.start as usize..q.end as usize]));
+            mix(&mut under, bytemuck::cast_slice(&painter.pics()[p.start as usize..p.end as usize]));
+            mix(&mut under, bytemuck::cast_slice(&glyphs[g.start as usize..g.end as usize]));
             for (class, run) in runs(quads, q) {
                 if let (Class::Scene(_), Some((_, within))) = (class, &small)
                     && within.start <= run.start
@@ -1107,7 +1156,10 @@ impl<'w> Renderer<'w> {
                     Class::Shapes => &self.pipeline,
                     Class::Scene(look) => match self.scenes.get(look) {
                         Some(p) => p,
-                        None => continue,
+                        None => {
+                            still = false;
+                            continue;
+                        }
                     },
                 };
                 instanced(&mut pass, pipeline, &globals, quad_buffer, run);
@@ -1126,7 +1178,9 @@ impl<'w> Renderer<'w> {
         if scene.is_some() {
             self.glass.show(encoder, view);
         }
-        [uploaded, glass]
+        let known = still && self.laid == Some(laid);
+        self.laid = still.then_some(laid);
+        ([uploaded, glass], if known { damage } else { Damage::all() })
     }
 }
 
@@ -1163,6 +1217,20 @@ impl Drop for Renderer<'_> {
             offscreen => destroy_target(c, offscreen),
         }
     }
+}
+
+/// A fingerprint of how a frame is laid out: its screen, clear colour and settings, its panes, and which shapes
+/// each span and sheet holds.
+fn layout(painter: &Painter, clear: u32, size: (u32, u32), (shrink, seen): (u32, bool)) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325;
+    mix(&mut h, bytemuck::cast_slice(&[clear, size.0, size.1, shrink, u32::from(seen)]));
+    mix(&mut h, bytemuck::cast_slice(painter.panes()));
+    for (n, [q, p, g]) in painter.spans().enumerate() {
+        let sheet = painter.sheet(n).map_or([0; 3], |(r, c)| [r.start, r.end, 1 + u32::from(c)]);
+        let at = [q.start, q.end, p.start, p.end, g.start, g.end, sheet[0], sheet[1], sheet[2]];
+        mix(&mut h, bytemuck::cast_slice(&at));
+    }
+    h
 }
 
 fn offscreen_target(context: &gpu::Context, width: u32, height: u32) -> Target {
