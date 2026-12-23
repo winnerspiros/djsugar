@@ -634,7 +634,11 @@ fn lighter(url: &str) -> Option<String> {
 pub fn picture(url: &str) -> Result<Vec<u8>> {
     type Coming = Arc<OnceLock<Result<Vec<u8>>>>;
     static COMING: std::sync::Mutex<Option<std::collections::HashMap<String, Coming>>> = std::sync::Mutex::new(None);
-    let coming = |c: &mut Option<std::collections::HashMap<String, Coming>>| c.get_or_insert_with(Default::default);
+    fn coming(
+        c: &mut Option<std::collections::HashMap<String, Coming>>,
+    ) -> &mut std::collections::HashMap<String, Coming> {
+        c.get_or_insert_with(Default::default)
+    }
     let lock = || COMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let one = coming(&mut lock()).entry(url.to_owned()).or_default().clone();
     let got = one.get_or_init(|| lighter(url).and_then(|l| file(&l).ok()).map_or_else(|| file(url), Ok)).clone();
