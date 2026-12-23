@@ -48,7 +48,9 @@ impl Growing {
     pub fn new(part: PathBuf, to: PathBuf, total: u64, piece: u64) -> Self {
         let pieces = total.div_ceil(piece.max(1)) as usize;
         let filled = (0..pieces).map(|_| AtomicU64::new(0)).collect();
-        let song = song(&to);
+        // A song asked for by one name may be fetched under another, as a Deezer track is by its YouTube video:
+        // the fetch on this thread is the one the try belongs to.
+        let song = song(&to).or_else(|| FETCHING.with(|f| f.borrow().clone()));
         let (piece, ended) = (piece.max(1), AtomicU8::new(RUNNING));
         Self { part, to, total, began: Instant::now(), piece, filled, ended, song }
     }
@@ -156,12 +158,18 @@ impl Song {
 
 static SONGS: Mutex<Vec<Arc<Song>>> = Mutex::new(Vec::new());
 
+thread_local! {
+    /// The song this thread is fetching, for the tries it makes under a name of their own.
+    static FETCHING: std::cell::RefCell<Option<Arc<Song>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Says the song `stem` in `dir` is being fetched until the guard goes; one never said to have ended is lost.
 pub fn fetching(dir: &Path, stem: &str) -> SongGuard {
     let s = Arc::new(Song { dir: dir.to_owned(), stem: stem.to_owned(), end: Mutex::new(None) });
     let mut all = SONGS.lock().unwrap_or_else(PoisonError::into_inner);
     all.retain(|o| o.dir != s.dir || o.stem != s.stem);
     all.push(s.clone());
+    FETCHING.with(|f| *f.borrow_mut() = Some(s.clone()));
     SongGuard(s)
 }
 
@@ -171,6 +179,12 @@ pub struct SongGuard(pub Arc<Song>);
 impl Drop for SongGuard {
     fn drop(&mut self) {
         self.0.ended(None);
+        FETCHING.with(|f| {
+            let mut f = f.borrow_mut();
+            if f.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.0)) {
+                *f = None;
+            }
+        });
         SONGS.lock().unwrap_or_else(PoisonError::into_inner).retain(|o| !Arc::ptr_eq(o, &self.0));
     }
 }
@@ -236,6 +250,23 @@ mod tests {
         assert!(!under_way(dir, "s2"));
         drop(guard);
         assert!(!under_way(dir, "s1"));
+    }
+
+    #[test]
+    fn a_try_under_another_name_waits_on_the_song_its_thread_fetches() {
+        // As in the owner's log: a Deezer track fetched as its YouTube video, whose first try stopped short while
+        // another client's answer was still coming. The deck was told the song was lost.
+        let dir = Path::new("/another-name-test");
+        let song = fetching(dir, "3452034091");
+        let g = Growing::new(dir.join("zOTS_IPPCs8.webm.part"), dir.join("zOTS_IPPCs8.webm"), 10, 10);
+        assert!(g.followed());
+        g.finished(false);
+        assert_eq!(g.outcome(), Outcome::Retrying);
+        song.0.ended(Some(dir.join("zOTS_IPPCs8.webm")));
+        assert_eq!(g.outcome(), Outcome::Whole(dir.join("zOTS_IPPCs8.webm")));
+        drop(song);
+        let alone = Growing::new(dir.join("b.part"), dir.join("b"), 10, 10);
+        assert!(!alone.followed(), "nothing fetched on this thread now");
     }
 
     #[test]
