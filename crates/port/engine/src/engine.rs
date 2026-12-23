@@ -3944,13 +3944,16 @@ impl Engine {
                 None => (0.0, 0.0),
             };
             d.stem_upgrade = upgrade.1;
-            // The song's added layer plays where its piece is there, fading in as one arrives under the playhead.
-            let covered = crate::dsp::air_on()
-                && d.audio.as_ref().and_then(|a| a.layer()).is_some_and(|l| l.ready_at(d.pos.max(0.0) as usize));
-            let layer = (d.layer_cover, crate::restore::cover_step(d.layer_cover, covered, frames, self.sample_rate));
-            d.layer_cover = layer.1;
-            let layer_gain = crate::restore::layer_gain();
-            let lg = (layer.0 * layer_gain, layer.1 * layer_gain);
+            // The song's added layer plays where its pieces are there, fading out before the deck meets one not made.
+            let at = d.pos.max(0.0) as usize;
+            let reach = crate::restore::reach(frames, self.sample_rate, from.abs().max(target.abs()) * ratio);
+            let covered =
+                crate::dsp::air_on() && d.audio.as_ref().and_then(|a| a.layer()).is_some_and(|l| l.covers(at, reach));
+            let fade = (d.layer_cover, crate::restore::cover_step(d.layer_cover, covered, frames, self.sample_rate));
+            d.layer_cover = fade.1;
+            if let Some(audio) = &d.audio {
+                crate::restore::set_playhead(i, audio, at);
+            }
             d.stem_fx.prepare(d.c.stem_fx.get(), beat);
             let capture = d.stem_fx.capture_seconds(beat);
             let mut send_to = [0.0f32; MAX_STEMS];
@@ -3975,6 +3978,15 @@ impl Engine {
                 });
                 (d.stem_gains, to)
             });
+            let tops = match (stems, stem_gains) {
+                (Some(s), Some((a, b))) => {
+                    (crate::restore::top_share(&a, &s.info), crate::restore::top_share(&b, &s.info))
+                }
+                _ => (1.0, 1.0),
+            };
+            // The layer follows the stems that carry a top and its own fade.
+            let layer_gain = crate::restore::layer_gain();
+            let lg = (fade.0 * tops.0 * layer_gain, fade.1 * tops.1 * layer_gain);
             // The stems sent into the stem effect, gliding like the gains.
             let send_from = d.stem_send;
             d.stem_send = send_to;

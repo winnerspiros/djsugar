@@ -64,8 +64,40 @@ pub fn layer_gain() -> f32 {
     f32::from_bits(GAIN.load(Ordering::Relaxed))
 }
 
+/// Where each deck plays, for its job to restore that piece first: the song's address and its frame, written by
+/// the audio thread once a buffer (two plain stores, nothing allocated or locked there).
+static PLAYHEADS: [[AtomicUsize; 2]; 8] = [const { [const { AtomicUsize::new(0) }; 2] }; 8];
+
+/// Says that `deck` plays `audio` at `frame`.
+#[inline]
+pub fn set_playhead(deck: usize, audio: &Audio, frame: usize) {
+    if let Some([song, at]) = PLAYHEADS.get(deck) {
+        song.store(std::ptr::from_ref(audio) as usize, Ordering::Relaxed);
+        at.store(frame, Ordering::Relaxed);
+    }
+}
+
+/// Where `deck` plays `audio`, if it is the song the deck last played.
+pub fn playhead(deck: usize, audio: &Audio) -> Option<usize> {
+    let [song, at] = PLAYHEADS.get(deck)?;
+    (song.load(Ordering::Relaxed) == std::ptr::from_ref(audio) as usize).then(|| at.load(Ordering::Relaxed))
+}
+
+/// How much of the layer plays with the stems at `gains`: the layer is the whole mix's top, so it follows the
+/// quietest stem that has a top of its own (every one but the bass); solo bass leaves none.
+pub fn top_share(gains: &[f32], info: &[crate::stems::StemInfo]) -> f32 {
+    let bass = |name: &str| name.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"bass"));
+    info.iter().zip(gains).filter(|(s, _)| !bass(&s.name)).fold(1.0f32, |m, (_, &g)| m.min(g)).max(0.0)
+}
+
 /// How long the layer fades in as a piece arrives under the playhead (and out where there is none).
 pub const LAYER_FADE_SECONDS: f64 = 0.05;
+
+/// Song frames either side of the playhead a layer must cover for it to play: as far as the deck moves while it
+/// fades out and over the next buffer, so it is silent before it meets a piece not made.
+pub fn reach(frames: usize, rate: f64, song_per_frame: f64) -> usize {
+    ((LAYER_FADE_SECONDS * rate + 2.0 * frames as f64) * song_per_frame.abs()).ceil() as usize
+}
 
 /// How far a deck's layer has faded in after `frames` more frames at `rate`, from `was`.
 pub fn cover_step(was: f32, covered: bool, frames: usize, rate: f64) -> f32 {
@@ -518,6 +550,13 @@ impl Layer {
         i < self.frames && self.pieces[i / self.hop].get().is_some()
     }
 
+    /// Whether the pieces from `reach` frames before `i` to as far after it are there (pieces are far longer).
+    #[inline]
+    pub fn covers(&self, i: usize, reach: usize) -> bool {
+        let last = self.frames.saturating_sub(1);
+        [i.saturating_sub(reach), i, i.saturating_add(reach).min(last)].into_iter().all(|j| self.ready_at(j))
+    }
+
     /// The layer's frame `i`, or silence where it has none yet.
     #[inline]
     pub fn frame(&self, i: usize) -> [f32; 2] {
@@ -663,6 +702,15 @@ pub enum Stop {
     Full,
 }
 
+/// One piece made by [`Worker::fill`].
+pub struct Made {
+    /// Pieces done so far.
+    pub ready: usize,
+    pub took: Duration,
+    /// The deck already played where it lies: the song went on there without it.
+    pub behind: bool,
+}
+
 /// Restores a song's pieces into its layer.
 pub struct Worker<'a> {
     audio: &'a Audio,
@@ -785,26 +833,28 @@ impl<'a> Worker<'a> {
     }
 
     /// Fills `layer` a piece at a time, the one under `near()` first and then outward, each in a turn from `turn`
-    /// (None: the song left). `made` hears how many pieces are done after each.
+    /// (None: the song left). `made` hears of each piece done.
     pub fn fill<T>(
         &mut self,
         layer: &Layer,
         near: impl Fn() -> usize,
         mut turn: impl FnMut() -> Option<T>,
-        mut made: impl FnMut(usize),
+        mut made: impl FnMut(&Made),
     ) -> Result<(), Stop> {
-        while let Some(k) = layer.next_missing(near() / layer.hop) {
+        loop {
+            let at = near() / layer.hop;
+            let Some(k) = layer.next_missing(at) else { return Ok(()) };
             if !crate::held::has_room(&crate::held::RESTORER, crate::held::RESTORER_BUDGET, layer.piece_bytes()) {
                 return Err(Stop::Full);
             }
             let Some(_turn) = turn() else {
                 return Err(Stop::Left);
             };
+            let began = Instant::now();
             let piece = self.piece(k).map_err(Stop::Refused)?;
             layer.fill(k, piece);
-            made(layer.ready());
+            made(&Made { ready: layer.ready(), took: began.elapsed(), behind: k == at && layer.ready() > 1 });
         }
-        Ok(())
     }
 
     /// The gate's own split of its time.
@@ -817,6 +867,8 @@ impl<'a> Worker<'a> {
 pub struct Song<'a> {
     pub deck: usize,
     pub audio: &'a Arc<Audio>,
+    /// Its file, by which a deck loading the same song finds the layer being made.
+    pub key: Option<&'a Path>,
     /// Where its layer is kept, if anywhere.
     pub kept: Option<&'a Path>,
     /// Where the deck plays from.
@@ -859,7 +911,25 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
         Ok(w) => w,
         Err(e) => return say(&format!("refused: {e}")),
     };
-    let layer = Arc::new(worker.layer());
+    let layer = match song.key.and_then(|k| live_layer(k, restorer.marker(), audio.len())) {
+        Some(l) => {
+            say(&format!(
+                "its layer is shared with the deck that has this song too ({} of {} made)",
+                l.ready(),
+                l.pieces()
+            ));
+            l
+        }
+        None => {
+            let l = Arc::new(worker.layer());
+            if let Some(k) = song.key {
+                let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+                live.retain(|(_, w)| w.strong_count() > 0);
+                live.push((k.to_owned(), Arc::downgrade(&l)));
+            }
+            l
+        }
+    };
     let from = (song.near)() as f64 / f64::from(audio.sample_rate.max(1));
     say(&format!(
         "asked, its top ends at {:.1} kHz; restoring {} pieces by {} from {from:.1} s in",
@@ -871,11 +941,19 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
         return say("refused: the song already has a layer");
     }
     let started = Instant::now();
-    let filled = worker.fill(&layer, song.near, turn, |done| {
-        if done == 1 {
+    let (mut pace, mut recent) = (Pace::default(), String::new());
+    let filled = worker.fill(&layer, song.near, turn, |made| {
+        if made.ready == 1 {
             say(&format!("first restored piece ready after {} ms", started.elapsed().as_millis()));
         }
+        pace.add(made);
+        recent.push_str(&format!(" {}", made.took.as_millis()));
+        if pace.pieces % 10 == 0 {
+            say(&format!("pieces took{recent} ms; behind the deck {} times", pace.behind));
+            recent.clear();
+        }
     });
+    say(&pace.to_string());
     match filled {
         Ok(()) => {
             let took = started.elapsed();
@@ -907,6 +985,48 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
         Ok(()) => say(&format!("the added layer is kept ({:.1} MB)", bytes.len() as f64 / 1e6)),
         Err(e) => say(&format!("the added layer could not be kept: {e}")),
     }
+}
+
+/// How a job kept up: its pieces, their time and how often the deck got to one first.
+#[derive(Default)]
+pub struct Pace {
+    pub pieces: usize,
+    pub behind: usize,
+    took: Duration,
+    slowest: Duration,
+}
+
+impl Pace {
+    pub fn add(&mut self, made: &Made) {
+        self.pieces += 1;
+        self.behind += usize::from(made.behind);
+        self.took += made.took;
+        self.slowest = self.slowest.max(made.took);
+    }
+}
+
+impl std::fmt::Display for Pace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let each = self.took.as_millis() / self.pieces.max(1) as u128;
+        let slowest = self.slowest.as_millis();
+        write!(
+            f,
+            "{} pieces at {each} ms each (slowest {slowest} ms), behind the deck {} times",
+            self.pieces, self.behind
+        )
+    }
+}
+
+/// Layers being made or played, by song: a deck that loads a song another has finds its layer here, and both
+/// decks' jobs fill it, so it is made once and goes on if either deck lets go.
+static LIVE: Mutex<Vec<(std::path::PathBuf, std::sync::Weak<Layer>)>> = Mutex::new(Vec::new());
+
+fn live_layer(key: &Path, marker: &str, len: usize) -> Option<Arc<Layer>> {
+    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    live.iter()
+        .filter(|(k, _)| k == key)
+        .filter_map(|(_, w)| w.upgrade())
+        .find(|l| l.marker() == marker && l.len() == len)
 }
 
 /// Where the layer of the song at `path` is kept: with its stems, so it is trimmed with them.

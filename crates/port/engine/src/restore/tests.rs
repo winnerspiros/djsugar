@@ -175,8 +175,8 @@ fn the_playhead_piece_comes_first_and_a_song_that_left_stops() {
             turns += 1;
             (turns <= 2).then_some(())
         },
-        |done| {
-            if done == 1 {
+        |made| {
+            if made.ready == 1 {
                 first = Some((layer.ready_at(at), layer.ready_at(0)));
             }
         },
@@ -253,10 +253,10 @@ fn a_whole_song_is_left_alone_and_a_cut_one_is_restored() {
     let model = Fake { piece: PIECE, f: mirror(0.5) };
     let near = || 0;
     let whole = Arc::new(Audio::from_frames(MODEL_RATE, stereo(&noise(150_000, 9), &noise(150_000, 10))));
-    restore_song(&Song { deck: 0, audio: &whole, kept: None, near: &near }, &model, || Some(()));
+    restore_song(&Song { deck: 0, audio: &whole, key: None, kept: None, near: &near }, &model, || Some(()));
     assert!(whole.layer().is_none());
     let cut = cut_song(MODEL_RATE, 150_000, 16_000.0);
-    restore_song(&Song { deck: 1, audio: &cut, kept: None, near: &near }, &model, || Some(()));
+    restore_song(&Song { deck: 1, audio: &cut, key: None, kept: None, near: &near }, &model, || Some(()));
     assert!(cut.layer().is_some_and(|l| l.is_complete()));
 }
 
@@ -323,4 +323,85 @@ fn nothing_under_the_pass_frequency_is_touched() {
     let (a, s) = (channel(&added[n / 4..3 * n / 4], 0), channel(&song[n / 4..3 * n / 4], 0));
     let (a, s) = (power(&a, MODEL_RATE, 100.0, 3_900.0), power(&s, MODEL_RATE, 100.0, 3_900.0));
     assert!(a < s * 1e-8, "added {:.1} dB against the song under 4 kHz", 10.0 * (a / s).log10());
+}
+
+/// The same song loaded on a second deck in the same run takes the layer the first is making, not a second one.
+#[test]
+fn a_song_on_two_decks_has_one_layer() {
+    let model = Fake { piece: PIECE, f: mirror(0.5) };
+    let near = || 0;
+    let key = Path::new("/nowhere/twice.flac");
+    let first = cut_song(MODEL_RATE, 150_000, 16_000.0);
+    let second = Arc::new(Audio::from_frames(MODEL_RATE, (0..first.len()).map(|i| first.frame(i)).collect()));
+    let mut turns = 0;
+    let song = Song { deck: 0, audio: &first, key: Some(key), kept: None, near: &near };
+    restore_song(&song, &model, || (turns < 1).then(|| turns += 1));
+    let made = first.layer().unwrap().clone();
+    assert_eq!(made.ready(), 1);
+    restore_song(&Song { deck: 1, audio: &second, key: Some(key), kept: None, near: &near }, &model, || Some(()));
+    assert!(Arc::ptr_eq(second.layer().unwrap(), &made));
+    assert!(made.is_complete());
+}
+
+/// The job reads where the deck plays before each piece, so a jump re-aims it; a piece the deck already stands
+/// on when the job gets to it is counted as behind.
+#[test]
+fn the_job_follows_the_playhead_and_counts_where_it_fell_behind() {
+    let audio = cut_song(MODEL_RATE, 600_000, 16_000.0);
+    let model = Fake { piece: PIECE, f: mirror(0.5) };
+    let mut worker = Worker::new(&audio, &model, 16_000.0).unwrap();
+    let layer = worker.layer();
+    let far = audio.len() - 1;
+    set_playhead(7, &audio, 0);
+    let near = || playhead(7, &audio).unwrap();
+    let (mut turns, mut pace) = (0, Pace::default());
+    let stop = worker.fill(
+        &layer,
+        near,
+        || (turns < 2).then(|| turns += 1),
+        |made| {
+            pace.add(made);
+            set_playhead(7, &audio, far);
+        },
+    );
+    assert_eq!(stop, Err(Stop::Left));
+    assert!(layer.ready_at(0) && layer.ready_at(far) && !layer.ready_at(layer.hop + 1));
+    assert_eq!((pace.pieces, pace.behind), (2, 1));
+    assert_eq!(playhead(7, &cut_song(MODEL_RATE, 50_000, 16_000.0)), None);
+}
+
+#[test]
+fn the_layer_follows_the_stems_that_carry_a_top() {
+    let info = crate::stems::default_info();
+    assert_eq!(top_share(&[1.0; 4], &info), 1.0);
+    assert_eq!(top_share(&[1.0, 0.0, 1.0, 1.0], &info), 1.0, "muting the bass leaves the top whole");
+    assert_eq!(top_share(&[1.0, 1.0, 1.0, 0.25], &info), 0.25, "the vocals at a quarter take the layer down");
+    assert_eq!(top_share(&[0.0, 1.0, 0.0, 0.0], &info), 0.0, "solo bass has no layer");
+}
+
+/// A deck playing into a piece not made (the job fell behind, or the model refused it) hears the song alone
+/// there, the layer faded out before it with no step bigger than the fade's; it fades back in after.
+#[test]
+fn a_piece_not_made_fades_the_layer_out_and_in_without_a_click() {
+    let (rate, hop, buffer) = (48_000.0, 24_000, 256);
+    let layer = Layer::new("t", 48_000, 5 * hop, hop, hop / 5);
+    for k in [0, 1, 3, 4] {
+        layer.fill(k, Piece::new(&vec![[0.5; 2]; layer.piece_len()]));
+    }
+    let (mut cover, mut last, mut steepest) = (0.0f32, 0.0f32, 0.0f32);
+    for start in (0..layer.len() - buffer).step_by(buffer) {
+        let to = cover_step(cover, layer.covers(start, reach(buffer, rate, 1.0)), buffer, rate);
+        for j in 0..buffer {
+            let i = start + j;
+            let out = layer.frame(i)[0] * (cover + (to - cover) * j as f32 / buffer as f32);
+            if (2 * hop..3 * hop).contains(&i) {
+                assert_eq!(out, 0.0, "the layer plays at {i}, in the piece not made");
+            }
+            steepest = steepest.max((out - last).abs());
+            last = out;
+        }
+        cover = to;
+    }
+    assert!(cover > 0.99, "the layer is back after the gap");
+    assert!(steepest <= 0.5 / (LAYER_FADE_SECONDS * rate) as f32 * 1.01, "a step of {steepest}");
 }
