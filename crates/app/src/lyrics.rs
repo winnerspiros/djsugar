@@ -1117,7 +1117,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Words the aligner does not hear sung where they say are taken for another song's: none are shown, and
     // none kept, so the next load looks again.
-    if let Err(why) = heard.as_ref().filter(|why| djsugar_engine::word_timing::others(why)) {
+    if let Some(why) = heard.as_ref().err().filter(|why| djsugar_engine::word_timing::others(why)) {
         crate::log::note(&format!("lyrics dropped: {why}"));
         let _ = std::fs::remove_file(path.with_extension("lrc"));
         return Some(Lyrics::default());
