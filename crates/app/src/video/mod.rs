@@ -4,6 +4,7 @@
 
 mod bands;
 pub mod canvas;
+pub(crate) mod codecs;
 pub(crate) mod hunt;
 mod mask;
 mod planes;
@@ -1705,7 +1706,14 @@ mod droid {
     fn play_one(link: &Link, file: &Path, round: u64, trim: &mut Trim) -> Result<(), String> {
         let (mut x, format, mime) = Samples::open(file, wanted(link, round).1)?;
         let (w, h) = (format.i32("width").unwrap_or(1280), format.i32("height").unwrap_or(720));
-        let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| format!("no decoder for {mime}"))?;
+        // A decoder that will not open drops its codec for the run, and the next picture is tried.
+        let undecodable = |why: String| {
+            if let Some(c) = sugar_net::youtube::VideoCodec::of(&mime) {
+                sugar_net::youtube::drop_video_codec(c);
+            }
+            format!("{NO_PICTURE}{mime} would not decode ({why}), its codec left out this run")
+        };
+        let codec = MediaCodec::from_decoder_type(&mime).ok_or_else(|| undecodable("no decoder".into()))?;
         crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
         // SDR video goes to buffers the GPU reads in place, when it can; else no surface: phones' decoders draw
         // frames there packed in ways only their screens read, and hand them plain when left to fill buffers.
@@ -1724,8 +1732,10 @@ mod droid {
             .then(|| Shown::new(w, h))
             .and_then(|r| r.map_err(|why| crate::log::note(&format!("video {}: {why}", file.display()))).ok());
         let surface = reader.as_ref().map(|r| r.window.clone());
-        codec.configure(&format, surface.as_ref(), MediaCodecDirection::Decoder).map_err(|e| e.to_string())?;
-        codec.start().map_err(|e| e.to_string())?;
+        codec
+            .configure(&format, surface.as_ref(), MediaCodecDirection::Decoder)
+            .map_err(|e| undecodable(e.to_string()))?;
+        codec.start().map_err(|e| undecodable(e.to_string()))?;
         lock(link).running = true;
         let mut chase = Chase::new();
         let mut mask = super::mask::Mask::new(&file.display().to_string());

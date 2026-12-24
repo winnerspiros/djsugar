@@ -1207,6 +1207,7 @@ pub mod native {
     }
 
     pub fn run(event_loop: EventLoop<()>, read: Reader) {
+        crate::video::codecs::install();
         let mut app = Native {
             ui: Ui::new(read),
             gpu: None,
@@ -1566,7 +1567,7 @@ pub(crate) mod android {
         property(c"debug.djsugar.log").as_deref() == Some("1")
     }
 
-    fn property(name: &std::ffi::CStr) -> Option<String> {
+    pub(crate) fn property(name: &std::ffi::CStr) -> Option<String> {
         #[allow(unsafe_code, reason = "a libc call present on every Android version")]
         unsafe extern "C" {
             fn __system_property_get(name: *const std::ffi::c_char, value: *mut std::ffi::c_char) -> i32;
@@ -1616,6 +1617,7 @@ pub(crate) mod android {
         ];
         let _ = permit(&app, &wanted);
         sugar_net::youtube::set_po_token_source(crate::potoken::mint);
+        crate::video::codecs::install();
         crate::stage("permissions");
         crate::droid::run(app, read);
     }

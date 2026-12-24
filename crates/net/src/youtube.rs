@@ -1121,6 +1121,57 @@ pub fn set_po_token_source(f: PoTokenSource) {
     let _ = PO_TOKEN_SOURCE.set(f);
 }
 
+/// A codec a video's picture comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCodec {
+    Av1,
+    Vp9,
+    H264,
+}
+
+impl VideoCodec {
+    /// The codec of a stream's MIME type or codec string, if it is one of ours.
+    pub fn of(mime: &str) -> Option<Self> {
+        let m = mime.to_ascii_lowercase();
+        if m.contains("av01") {
+            Some(Self::Av1)
+        } else if m.contains("vp9") || m.contains("vp09") {
+            Some(Self::Vp9)
+        } else if m.contains("avc") {
+            Some(Self::H264)
+        } else {
+            None
+        }
+    }
+}
+
+/// The picture codecs this device decodes, best first; the platform layer installs it, asked at the first video.
+pub type VideoCodecSource = fn() -> Vec<VideoCodec>;
+
+static VIDEO_CODEC_SOURCE: OnceLock<VideoCodecSource> = OnceLock::new();
+/// Codecs whose decoder failed this run: never asked again till the app starts anew.
+static VIDEO_CODECS_DROPPED: Mutex<Vec<VideoCodec>> = Mutex::new(Vec::new());
+
+pub fn set_video_codec_source(f: VideoCodecSource) {
+    let _ = VIDEO_CODEC_SOURCE.set(f);
+}
+
+/// Stops asking for `codec` this run, its decoder having failed.
+pub fn drop_video_codec(codec: VideoCodec) {
+    let mut d = VIDEO_CODECS_DROPPED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !d.contains(&codec) {
+        d.push(codec);
+    }
+}
+
+/// The codecs pictures are asked in, best first: the device's, less those failed this run.
+pub fn video_codecs() -> Vec<VideoCodec> {
+    let all =
+        VIDEO_CODEC_SOURCE.get().map_or_else(|| vec![VideoCodec::Vp9, VideoCodec::H264, VideoCodec::Av1], |f| f());
+    let d = VIDEO_CODECS_DROPPED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.into_iter().filter(|c| !d.contains(c)).collect()
+}
+
 /// The longest a front got ahead waits for its link's advert.
 const FRONT_WAIT_MAX: Duration = Duration::from_secs(20);
 
@@ -3347,6 +3398,11 @@ pub const VIDEO_LINES: (u32, u32) = (360, 1080);
 /// The picture-only streams of a player reply within `VIDEO_LINES`, tallest first and, at one height and frame
 /// rate, in the codecs phones decode in hardware most widely; a few are kept, as each costs an unlock.
 fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
+    videos_in(list, ready, &video_codecs())
+}
+
+/// [`videos`] in the codecs of `order`, best first; at one codec the lighter stream goes first.
+fn videos_in(list: &[Value], ready: Option<Instant>, order: &[VideoCodec]) -> Vec<Format> {
     let mut v: Vec<(u32, Format)> = list
         .iter()
         .filter_map(|f| {
@@ -3354,13 +3410,7 @@ fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
             mime.starts_with("video/").then_some(())?;
             let height = u32::try_from(f["height"].as_u64()?).ok()?;
             (VIDEO_LINES.0..=VIDEO_LINES.1).contains(&height).then_some(())?;
-            let codec = if mime.contains("vp9") || mime.contains("vp09") {
-                0
-            } else if mime.contains("avc1") {
-                1
-            } else {
-                2
-            };
+            let codec = order.iter().position(|&c| Some(c) == VideoCodec::of(mime))?;
             let (url, sig) = match f["url"].as_str() {
                 Some(u) => (u.to_string(), None),
                 None => {
@@ -3386,7 +3436,7 @@ fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
             Some((codec, format))
         })
         .collect();
-    v.sort_by_key(|(codec, f)| (std::cmp::Reverse(f.height), f.fast, *codec));
+    v.sort_by_key(|(codec, f)| (std::cmp::Reverse(f.height), f.fast, *codec, f.bitrate));
     v.dedup_by_key(|(_, f)| (f.height, f.fast));
     v.into_iter().map(|(_, f)| f).take(6).collect()
 }
@@ -4045,6 +4095,20 @@ mod tests {
             {"itag": 599, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "url": "u", "bitrate": 31_000,
              "audioSampleRate": "22050"}]}});
         assert!(!full(&player_formats(&thin).unwrap()));
+    }
+
+    #[test]
+    fn pictures_follow_the_devices_codecs_and_the_lighter_first() {
+        let f = |mime: &str, bitrate: u64| serde_json::json!({"mimeType": mime, "height": 720, "fps": 30, "bitrate": bitrate, "url": format!("{mime}{bitrate}")});
+        let list = [
+            f("video/webm; codecs=\"vp9\"", 1),
+            f("video/mp4; codecs=\"av01.0.05M.08\"", 9),
+            f("video/mp4; codecs=\"av01.0.05M.08\"", 5),
+        ];
+        let got = videos_in(&list, None, &[VideoCodec::Av1, VideoCodec::Vp9]);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].url.contains("av01") && got[0].bitrate == 5);
+        assert!(videos_in(&list, None, &[VideoCodec::H264]).is_empty());
     }
 
     #[test]
