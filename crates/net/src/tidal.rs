@@ -164,10 +164,13 @@ impl Account {
                 ("scope", SCOPES),
             ])
             .map_err(|_| Error::Refused("TIDAL signed you out. Sign in again".into()))?;
-            // An account kept before its country and ID were: asked for once here, kept from then on.
-            if (self.lock().3.is_empty() || self.lock().4.is_empty())
-                && let Ok(me) = self.call(&format!("{PLAY}/sessions"))
-            {
+            // An account kept before its country and ID were: asked for once here, kept from then on. The want is
+            // a bool of its own: no lock may be held across the ask, which locks again.
+            let wants = {
+                let p = self.lock();
+                p.3.is_empty() || p.4.is_empty()
+            };
+            if wants && let Ok(me) = self.call(&format!("{PLAY}/sessions")) {
                 let mut p = self.lock();
                 p.3 = me["countryCode"].as_str().unwrap_or_default().to_owned();
                 p.4 = me["userId"].as_u64().map(|i| i.to_string()).unwrap_or_default();
