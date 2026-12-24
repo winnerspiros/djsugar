@@ -491,6 +491,11 @@ impl Bridge {
         self.set(group, item, v);
     }
 
+    /// Whether deck `d` plays now, by the engine's own word: the telemetry the screen reads comes a moment later.
+    pub fn playing(&self, d: usize) -> bool {
+        self.get(&deck_group(d), "play") > 0.5
+    }
+
     /// Reads any of the engine's controls.
     pub fn value(&self, group: &str, item: &str) -> f64 {
         self.get(group, item)

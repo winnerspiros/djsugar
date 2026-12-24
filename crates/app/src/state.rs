@@ -2521,6 +2521,16 @@ impl State {
                 (Job::Deck(d, n), _) if n != self.decks[d].load_number => {}
                 (Job::Deck(d, _), Some(l)) => {
                     let mut l = l;
+                    // Started while its song was read, a deck the player drives keeps its music: no engine alert.
+                    let driven = self.listen_drives() && self.control.as_ref().is_some_and(|c| c.playing(d));
+                    if driven {
+                        crate::log::note(&format!(
+                            "deck {} began playing while the player's song was read; not loaded",
+                            d + 1
+                        ));
+                        self.decks[d].loading = false;
+                        continue;
+                    }
                     if let Some(path) = self.on_disk(&l.entry.source)
                         && let Some(c) = &mut self.control
                         && let Some(sound) = l.sound.take()
@@ -4859,11 +4869,12 @@ impl State {
     /// was turned away as "Deck 1 is playing"; the DJ's own choice of deck is kept.
     fn deck_for_handoff(&mut self, deck: usize) -> usize {
         let other = deck ^ 1;
-        let blocked = |s: &Self, d: usize| s.settings.on(crate::settings::Opt::Protect) && s.telemetry.decks[d].playing;
+        // The player never puts a song on a deck that plays, protected or not, and asks the engine itself: the
+        // telemetry lagged a deck just started, and the engine refused the load with the protect-decks message.
         if deck > 1
             || !self.listen_drives()
-            || !blocked(self, deck)
-            || blocked(self, other)
+            || !self.playing_now(deck)
+            || self.playing_now(other)
             || self.decks[other].loading
         {
             return deck;
@@ -4878,8 +4889,18 @@ impl State {
         other
     }
 
+    /// Whether deck `d` plays, by the engine's word where there is one.
+    fn playing_now(&self, d: usize) -> bool {
+        self.telemetry.decks[d].playing || self.control.as_ref().is_some_and(|c| c.playing(d))
+    }
+
     pub fn load_deck(&mut self, deck: usize, index: usize) {
         use crate::settings::Opt;
+        // The player's own song is not put on a playing deck, and the DJ is not told to stop a deck it drives.
+        if deck < 2 && self.listen_drives() && self.playing_now(deck) {
+            crate::log::note(&format!("the player's song was not put on deck {}, which plays", deck + 1));
+            return;
+        }
         if self.settings.on(Opt::Protect) && self.telemetry.decks[deck].playing {
             self.status = Some(format!("Deck {} is playing; stop it to load another track", deck + 1));
             return;
