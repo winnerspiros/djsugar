@@ -736,6 +736,10 @@ impl Clients {
         let kept = ["flac", "m4a"].iter().any(|ext| dir.join(format!("tidal{id}.{ext}")).is_file());
         let file = self.tidal.fetch(id, dir, progress)?;
         if kept {
+            // The code written into the file when it came finds the song's Spotify canvas and lyrics by ISRC.
+            if let Some(code) = djsugar_engine::tags::isrc(&file) {
+                crate::video::canvas::code(&hit.artist, &hit.title, &code);
+            }
             return Ok(file);
         }
         match self.tidal.about(id) {

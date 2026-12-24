@@ -9014,6 +9014,13 @@ fn analyse(
         }
         (None, _) => sugar_analysis::key(t.rate, &t.frames),
     };
+    // A file from the library or history keeps the ISRC its source gave in its tags: canvas and lyrics go by it.
+    if let Source::File(p) = &entry.source
+        && !detail.is_empty()
+        && let Some(code) = djsugar_engine::tags::isrc(p)
+    {
+        crate::video::canvas::code(&entry.artist, &entry.title, &code);
+    }
     let (art, big) = match &entry.source {
         Source::File(p) if !detail.is_empty() => {
             // A picture found online once the song is on its deck is shown there then, not at its next load.

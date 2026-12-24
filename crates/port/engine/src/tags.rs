@@ -205,6 +205,13 @@ pub fn fill(path: &Path, given: &Given) -> Result<(), String> {
     })
 }
 
+/// The recording's code (ISRC) the file's tags carry, if any.
+pub fn isrc(path: &Path) -> Option<String> {
+    let file = lofty::read_from_path(path).ok()?;
+    let tag = file.primary_tag().or_else(|| file.first_tag())?;
+    tag.get_string(ItemKey::Isrc).map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned)
+}
+
 /// The full-size picture embedded in the file's tags: the front cover if
 /// there are several.
 pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
