@@ -34,17 +34,18 @@ const fn client(name: &'static str, version: &'static str, id: &'static str, age
     Client { name, version, id, agent, make: "", model: "", sdk: 0, os: "", os_version: "", js: false, ad_free: false }
 }
 
+/// A Pico 4 headset at 1.64.34, the last version still handed plain files; from 1.73 it is given SABR only.
 const VR: Client = Client {
-    make: "Oculus",
-    model: "Quest 3",
-    sdk: 32,
+    make: "Pico",
+    model: "A8110",
+    sdk: 29,
     os: "Android",
-    os_version: "12L",
+    os_version: "10",
     ..client(
         "ANDROID_VR",
-        "1.65.10",
+        "1.64.34",
         "28",
-        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        "com.google.android.apps.youtube.vr.pico/1.64.34 (Linux; U; Android 10; en_US; A8110 Build/5.13.7)",
     )
 };
 /// Asked with the `tcl` player's eight digit stamp, its links unlocked by that player.
@@ -52,7 +53,7 @@ const PLAYSTATION: Client = Client {
     js: true,
     ..client(
         "TVHTML5_SIMPLY",
-        "1.0",
+        "1.1",
         "75",
         "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15",
     )
@@ -634,17 +635,18 @@ pub const PLAYER_CLIENTS: [Client; 10] = [
             "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
         )
     },
-    // Needs no player script: its links carry no signature to solve.
+    // Needs no player script: its links carry no signature to solve. Model, version and agent are those of
+    // one app build, as the app sends them: a headset's model with a Mac browser's agent looked made up.
     Client {
         make: "Apple",
-        model: "RealityDevice17,1",
+        model: "RealityDevice14,1",
         os: "visionOS",
-        os_version: "26.5.23O471",
+        os_version: "26.6.1",
         ..client(
             "VISIONOS",
             "1.02",
             "101",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            "com.google.visionosyoutube/1.02 (RealityDevice14,1; U; CPU visionOS 26_6_1 like Mac OS X; en_US) gzip",
         )
     },
     // The television asks with the player script's stamp, as the Samsung does: without it YouTube answers that
