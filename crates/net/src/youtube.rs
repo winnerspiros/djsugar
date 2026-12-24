@@ -155,6 +155,7 @@ fn learned() -> Learned {
 /// Where what the clients taught is kept, `dir` being the songs': said before a link is got ahead too.
 pub fn keep_learned_in(dir: &Path) {
     crate::cipher::keep_in(dir);
+    let _ = VISITORS_AT.set(dir.join("youtube-visitors.txt"));
     if LEARNED_AT.set(dir.join("youtube-clients.txt")).is_err() {
         return;
     }
@@ -617,6 +618,63 @@ pub fn note_files_refused(agent: &str, url: &str) {
         return;
     };
     refused_for(c.name, param(url, "id").unwrap_or(url), 403);
+}
+
+/// Clients asked as a visitor of their own: one visitor shared by every client raised its bot score. Those
+/// sent a token keep the session's, the visitor their tokens are bound to.
+fn own_visitor(c: &Client) -> bool {
+    matches!(c.name, "VISIONOS" | "IOS_PRODUCER" | "ANDROID_VR")
+}
+
+/// How long a client's own visitor ID is kept before a new one is asked for.
+const VISITOR_LIFE: u64 = 30 * 24 * 3600;
+static VISITORS_AT: OnceLock<PathBuf> = OnceLock::new();
+/// Each client's own visitor ID and when it was had, in seconds, by name and version; kept on disk.
+static VISITORS: Mutex<Option<std::collections::HashMap<String, (String, u64)>>> = Mutex::new(None);
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn visitor_key(c: &Client) -> String {
+    format!("{} {}", c.name, c.version)
+}
+
+/// Runs `f` on the clients' visitor IDs, read from disk the first time; with `save`, written back after.
+fn with_visitors<T>(save: bool, f: impl FnOnce(&mut std::collections::HashMap<String, (String, u64)>) -> T) -> T {
+    let mut g = VISITORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let m = g.get_or_insert_with(|| {
+        let text = VISITORS_AT.get().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| {
+                let mut it = l.split('\t');
+                Some((it.next()?.to_owned(), (it.next()?.to_owned(), it.next()?.parse().ok()?)))
+            })
+            .collect()
+    });
+    let out = f(m);
+    if save && let Some(p) = VISITORS_AT.get() {
+        let text: String = m.iter().map(|(k, (v, at))| format!("{k}\t{v}\t{at}\n")).collect();
+        let _ = std::fs::write(p, text);
+    }
+    out
+}
+
+/// The client's own visitor ID while it is under [`VISITOR_LIFE`] old.
+fn kept_visitor(c: &Client) -> Option<String> {
+    let now = now_s();
+    with_visitors(false, |m| {
+        m.get(&visitor_key(c)).filter(|(_, at)| now.saturating_sub(*at) < VISITOR_LIFE).map(|v| v.0.clone())
+    })
+}
+
+fn keep_visitor(c: &Client, v: &str) {
+    with_visitors(true, |m| m.insert(visitor_key(c), (v.to_owned(), now_s())));
+}
+
+/// Forgets a client's own visitor ID once it was called a bot, so its next ask gets a new one.
+fn forget_visitor(c: &Client) {
+    with_visitors(true, |m| m.remove(&visitor_key(c)));
 }
 
 /// Who to ask for audio, in order.
@@ -1177,6 +1235,11 @@ impl YouTube {
     }
 
     fn context(&self, c: &Client) -> Value {
+        let visitor = if self.bare { String::new() } else { self.visitor() };
+        self.context_with(c, &visitor)
+    }
+
+    fn context_with(&self, c: &Client, visitor: &str) -> Value {
         let mut m = serde_json::Map::new();
         m.insert("clientName".into(), c.name.into());
         m.insert("clientVersion".into(), c.version.into());
@@ -1196,7 +1259,6 @@ impl YouTube {
         if c.sdk > 0 {
             m.insert("androidSdkVersion".into(), c.sdk.into());
         }
-        let visitor = if self.bare { String::new() } else { self.visitor() };
         if !visitor.is_empty() {
             m.insert("visitorData".into(), visitor.into());
         }
@@ -1273,6 +1335,8 @@ impl YouTube {
                 body["playbackContext"]["contentPlaybackContext"]["encryptedHostFlags"] = mark.into();
             }
         }
+        // A client asked as its own visitor is sent no token: the tokens are bound to the session's visitor.
+        let tokens = tokens.filter(|_| !own_visitor(c));
         // YouTube Music binds its player's token to the visitor, as its files' token, not to the video.
         let player = tokens.map(|t| if c.name == "WEB_REMIX" { &t.streaming } else { &t.player });
         if let Some(t) = player.filter(|t| !t.is_empty()) {
@@ -1283,6 +1347,9 @@ impl YouTube {
         // A bot check gates that client only; the next may still answer.
         if let Some(why) = bot_check(status, &v, &raw) {
             crate::note(&format!("youtube {video} as {}: {why}", who(c, signed)));
+            if own_visitor(c) {
+                forget_visitor(c);
+            }
             return Err((Error::Refused(why), true));
         }
         let formats = player_formats(&v).and_then(|f| {
@@ -1318,8 +1385,41 @@ impl YouTube {
         timeout: Duration,
         cookies: &str,
     ) -> Result<(u16, Value, String)> {
+        let visitor = self.visitor_for(c);
+        self.post_raw(endpoint, c, body, timeout, cookies, &visitor)
+    }
+
+    /// The visitor ID `c` is asked as: its own for [`own_visitor`] clients, asked for once, else the session's.
+    fn visitor_for(&self, c: &Client) -> String {
+        if self.bare {
+            return String::new();
+        }
+        if !own_visitor(c) {
+            return self.visitor();
+        }
+        if let Some(v) = kept_visitor(c) {
+            return v;
+        }
+        let at = Instant::now();
+        let asked = self.post_raw("visitor_id", c, json!({}), Duration::from_secs(5), "", "");
+        let got = kept_visitor(c);
+        let why = asked.err().map_or_else(String::new, |e| format!(": {e}"));
+        let had = if got.is_some() { "had" } else { "not had" };
+        crate::note(&format!("youtube: {}'s own visitor ID {had} in {} ms{why}", c.name, at.elapsed().as_millis()));
+        got.unwrap_or_default()
+    }
+
+    fn post_raw(
+        &self,
+        endpoint: &str,
+        c: &Client,
+        mut body: Value,
+        timeout: Duration,
+        cookies: &str,
+        visitor: &str,
+    ) -> Result<(u16, Value, String)> {
         self.pace()?;
-        body["context"] = self.context(c);
+        body["context"] = self.context_with(c, visitor);
         // YouTube Music's page asks of its own site, and an account's cookies are signed for it.
         let site = match c.name {
             "WEB_REMIX" => "https://music.youtube.com",
@@ -1336,7 +1436,6 @@ impl YouTube {
             .header("X-YouTube-Client-Name", c.id)
             .header("X-YouTube-Client-Version", c.version)
             .header("Origin", site);
-        let visitor = if self.bare { String::new() } else { self.visitor() };
         if !cookies.is_empty() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             req = req
@@ -1345,13 +1444,18 @@ impl YouTube {
                 .header("X-Origin", site)
                 .header("X-Goog-AuthUser", "0");
         } else if !visitor.is_empty() {
-            req = req.header("X-Goog-Visitor-Id", &visitor);
+            req = req.header("X-Goog-Visitor-Id", visitor);
         }
         let (status, text) = read(req.send(body.to_string()))?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         // The visitor the tokens were minted for is kept: one taken from each answer changed it while other
         // clients were still being asked, and their files no longer matched the streaming token.
-        if let Some(vd) = v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty()) {
+        let vd = v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty());
+        if let Some(vd) = vd.filter(|_| own_visitor(c) && !self.bare) {
+            if visitor.is_empty() {
+                keep_visitor(c, vd);
+            }
+        } else if let Some(vd) = vd {
             let mut state = self.lock();
             if state.visitor.is_empty() {
                 state.visitor = vd.to_string();
@@ -2576,6 +2680,9 @@ impl YouTube {
         std::thread::spawn(move || {
             let _ = crate::cipher::load();
             let _ = crate::cipher::load_as(true);
+            if let Some(c) = PLAYER_CLIENTS.iter().find(|c| own_visitor(c)) {
+                let _ = me.visitor_for(c);
+            }
             let _ = me.mint("");
         });
     }
@@ -2659,7 +2766,7 @@ fn with_token(f: &Format, tokens: Option<&PoTokens>, ua: &str) -> String {
 fn wants_pot(ua: &str, t: &PoTokens) -> bool {
     let Some(c) = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).find(|c| c.agent == ua) else { return true };
     match c.name {
-        "VISIONOS" | "TVHTML5" | "IOS_PRODUCER" => false,
+        "VISIONOS" | "TVHTML5" | "IOS_PRODUCER" | "ANDROID_VR" => false,
         "ANDROID" | "IOS" => t.player.is_empty(),
         _ => true,
     }
