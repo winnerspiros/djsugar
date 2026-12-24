@@ -706,7 +706,10 @@ fn fetch_watched(
     let attempt = |again: bool| {
         let (c, wanted, dir, tx, id) = (c.clone(), wanted.clone(), dir.to_path_buf(), tx.clone(), id.to_owned());
         let (stop, won, moved, got_tx) = (stop.clone(), won.clone(), moved.clone(), got_tx.clone());
+        // A try made under the video's name belongs to the song fetched here: dropped, it waits for the next.
+        let song = sugar_net::growing::current();
         std::thread::spawn(move || {
+            sugar_net::growing::joins(song);
             // The last share told and the bytes in.
             let last = std::sync::Mutex::new((0u8, 0u64));
             let progress = |done: u64, total: u64| {

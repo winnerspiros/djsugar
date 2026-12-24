@@ -237,6 +237,16 @@ pub fn fetching(dir: &Path, stem: &str) -> SongGuard {
     SongGuard(s)
 }
 
+/// The song this thread fetches, for a thread it starts to make a try of it.
+pub fn current() -> Option<Arc<Song>> {
+    FETCHING.with(|f| f.borrow().clone())
+}
+
+/// Says this thread makes tries of `song`: a try under a name of its own waits on it, not lost when it drops.
+pub fn joins(song: Option<Arc<Song>>) {
+    FETCHING.with(|f| *f.borrow_mut() = song);
+}
+
 #[derive(Debug)]
 pub struct SongGuard(pub Arc<Song>);
 
@@ -331,6 +341,24 @@ mod tests {
         drop(song);
         let alone = Growing::new(dir.join("b.part"), dir.join("b"), 10, 10);
         assert!(!alone.followed(), "nothing fetched on this thread now");
+    }
+
+    #[test]
+    fn a_try_on_a_thread_the_fetch_started_waits_on_the_song() {
+        // The fetch is made on a thread of its own: its try was taken for the song's end, though answers waited.
+        let dir = Path::new("/thread-try-test");
+        let song = fetching(dir, "684076362");
+        let theirs = current();
+        let g = std::thread::spawn(move || {
+            joins(theirs);
+            Growing::new(dir.join("v.webm.part"), dir.join("v.webm"), 10, 10)
+        })
+        .join()
+        .unwrap();
+        g.finished(false);
+        assert_eq!(g.outcome(), Outcome::Retrying);
+        drop(song);
+        assert_eq!(g.outcome(), Outcome::Lost);
     }
 
     #[test]
