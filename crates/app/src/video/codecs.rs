@@ -73,7 +73,8 @@ fn read(text: &str, sign: &str) -> Option<Vec<Found>> {
     lines
         .map(|l| {
             let mut w = l.splitn(3, ' ');
-            let codec = ALL.into_iter().find(|&c| key(c) == w.next().unwrap_or(""))?;
+            let word = w.next()?;
+            let codec = ALL.into_iter().find(|&c| key(c) == word)?;
             let hardware = w.next()? == "hw";
             Some(Found { codec, hardware, name: w.next()?.to_owned() })
         })
