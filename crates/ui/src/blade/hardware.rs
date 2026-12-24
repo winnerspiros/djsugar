@@ -107,6 +107,7 @@ impl Hardware {
         let kind = match self.kinds.iter().position(|k| k.format == format) {
             Some(k) => k,
             None => {
+                crate::paint::mark_in_place(true);
                 let sampler = context.create_ycbcr_sampler(format, gpu::YcbcrModel::Identity, false);
                 let film = shader(context, include_str!("../film.wgsl"), "");
                 let none = gpu::PipelineConstants::default();
@@ -161,6 +162,7 @@ impl Hardware {
         let mut pc = pass.with(&self.kinds[import.kind].pipeline);
         pc.bind(0, &Framed { frame: import.image.view, sizes, place });
         pc.draw(0, 3, layer, 1);
+        crate::paint::mark_in_place(false);
     }
 
     pub(super) fn destroy(&mut self, context: &gpu::Context) {

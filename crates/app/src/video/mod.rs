@@ -1680,6 +1680,16 @@ mod droid {
         crate::log::note(&format!("video {}: decoding {mime}, {w}x{h}", file.display()));
         // SDR video goes to buffers the GPU reads in place, when it can; else no surface: phones' decoders draw
         // frames there packed in ways only their screens read, and hand them plain when left to fill buffers.
+        static MARK_READ: std::sync::Once = std::sync::Once::new();
+        MARK_READ.call_once(|| {
+            let left = crate::store::dir().is_some_and(|d| sugar_ui::mark_in_place_at(d.join("in-place-drawing")));
+            if left {
+                IN_PLACE_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                crate::log::note(
+                    "the last run ended while drawing a video in place: videos read from plain buffers this run",
+                );
+            }
+        });
         let in_place = !IN_PLACE_BROKEN.load(std::sync::atomic::Ordering::Relaxed);
         let reader = (in_place && sugar_ui::takes_hardware_frames() && !described(&format).is_hdr())
             .then(|| Shown::new(w, h))
