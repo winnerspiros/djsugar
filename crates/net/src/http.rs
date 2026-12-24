@@ -458,17 +458,24 @@ pub fn download_carrying(
 ) -> Result<u64> {
     // Two fetches of one file (one got ahead, one of a tap) shared its `.part`: the second truncated the first's
     // and its rename found nothing ("No such file or directory"). The second waits on the first and takes its file.
-    let Some(_alone) = Fetching::claim(to) else {
+    // One given up on (a fetch ahead stopped for a tap) leaves the file to this one.
+    let mut joined = false;
+    loop {
+        if let Some(_alone) = Fetching::claim(to) {
+            if let Some(m) = std::fs::metadata(to).ok().filter(|_| joined) {
+                return Ok(m.len());
+            }
+            return download_alone(urls, headers, to, size, workers, progress, relink);
+        }
+        crate::note(&format!("{}: joining the fetch of it already under way", to.display()));
+        joined = true;
         while Fetching::busy(to) {
             if !progress(0, 0) {
                 return Err(Error::Stopped);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        crate::note(&format!("{}: joined the fetch of it already under way", to.display()));
-        return std::fs::metadata(to).map(|m| m.len()).map_err(|_| Error::Parse("the fetch joined came to nothing"));
-    };
-    download_alone(urls, headers, to, size, workers, progress, relink)
+    }
 }
 
 /// The files being downloaded now, each by one fetch only.

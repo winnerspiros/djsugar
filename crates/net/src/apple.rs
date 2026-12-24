@@ -191,8 +191,42 @@ fn art(a: &Value) -> String {
     a["artwork"]["url"].as_str().unwrap_or_default().replace("{w}x{h}", "600x600")
 }
 
+/// The recording codes of the catalogue's songs listed this session, by song ID.
+static CODES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The recording code (ISRC) of Apple Music's song `id`: as its list gave it, else asked of the catalogue once.
+/// TIDAL is asked for that very recording at once, before any match by name.
+pub fn isrc(id: &str) -> Option<String> {
+    let kept = |id: &str| {
+        let codes = CODES.lock().unwrap_or_else(PoisonError::into_inner);
+        codes.iter().find(|(i, _)| i == id).map(|(_, c)| c.clone())
+    };
+    if let Some(code) = kept(id) {
+        return Some(code);
+    }
+    // A song of the account's library is asked by its catalogue ID, which a library ID ("i.") is not.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let v = ask(&format!("{API}/v1/catalog/us/songs/{id}"), &web_pass().ok()?, "").ok()?;
+    keep_code(id, &v["data"][0]["attributes"]);
+    kept(id)
+}
+
+fn keep_code(id: &str, a: &Value) {
+    let code = a["isrc"].as_str().or(a["playParams"]["isrc"].as_str()).filter(|c| !c.is_empty());
+    if let Some(code) = code {
+        let mut codes = CODES.lock().unwrap_or_else(PoisonError::into_inner);
+        if codes.len() >= 4096 {
+            codes.drain(..1024);
+        }
+        codes.push((id.to_owned(), code.to_owned()));
+    }
+}
+
 fn song(t: &Value) -> Option<Hit> {
     let a = &t["attributes"];
+    keep_code(t["id"].as_str()?, a);
     Some(Hit {
         id: t["id"].as_str()?.to_owned(),
         title: a["name"].as_str()?.to_owned(),

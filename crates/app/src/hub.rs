@@ -570,16 +570,8 @@ impl Clients {
 }
 
 impl Clients {
-    /// The song from TIDAL, lossless where it streams so, when an account is signed in there: asked before any
-    /// other source's sound, as its whole file beats every stream. None, with why logged, when TIDAL has no
-    /// recording that runs as long.
-    fn tidal_sound(
-        &self,
-        sv: Service,
-        hit: &Hit,
-        dir: &std::path::Path,
-        progress: sugar_net::Progress<'_>,
-    ) -> Option<PathBuf> {
+    /// Whether a song of `sv`'s is played from TIDAL, signed in there, before any other source is asked.
+    fn tidal_plays(&self, sv: Service) -> bool {
         let songs = matches!(
             sv,
             Service::YouTube
@@ -592,7 +584,42 @@ impl Clients {
                 | Service::Instagram
                 | Service::Vk
         );
-        if !songs || !self.tidal.signed_in() || hit.title.is_empty() {
+        songs && self.tidal.signed_in()
+    }
+
+    /// A song of the line fetched whole from TIDAL before its turn, so its tap sounds at once: no YouTube match or
+    /// link is spent on a song TIDAL plays.
+    fn tidal_ahead(&self, sv: Service, hit: &Hit, dir: &std::path::Path) {
+        let found = elsewhere_note(sv, hit, dir);
+        if std::fs::read_to_string(&found).is_ok_and(|f| std::path::Path::new(&f).is_file()) {
+            return;
+        }
+        let began = std::time::Instant::now();
+        match self.tidal_sound(sv, hit, dir, &|_, _| gets_ahead()) {
+            Some(file) => {
+                let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
+                crate::log::note(&format!(
+                    "{} {}: ready before a tap, from TIDAL whole in {} ms",
+                    sv.name(),
+                    hit.id,
+                    began.elapsed().as_millis()
+                ));
+            }
+            None => crate::log::note(&format!("{} {}: not got ahead from TIDAL", sv.name(), hit.id)),
+        }
+    }
+
+    /// The song from TIDAL, lossless where it streams so, when an account is signed in there: asked before any
+    /// other source's sound, as its whole file beats every stream. None, with why logged, when TIDAL has no
+    /// recording that runs as long.
+    fn tidal_sound(
+        &self,
+        sv: Service,
+        hit: &Hit,
+        dir: &std::path::Path,
+        progress: sugar_net::Progress<'_>,
+    ) -> Option<PathBuf> {
+        if !self.tidal_plays(sv) || hit.title.is_empty() {
             return None;
         }
         let began = std::time::Instant::now();
@@ -609,7 +636,11 @@ impl Clients {
         // goes before the closest by name.
         let deezer = (sv == Service::Deezer).then_some(hit.id.as_str());
         let (isrc, searched) = std::thread::scope(|s| {
-            let isrc = s.spawn(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds));
+            // Apple Music names the recording itself: its code is had in one ask, not by a match on Deezer.
+            let isrc = s.spawn(|| {
+                let apple = (sv == Service::AppleMusic).then(|| sugar_net::apple::isrc(&hit.id)).flatten();
+                apple.or_else(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds))
+            });
             let searched = self.tidal.search(words.trim(), None);
             (isrc.join().ok().flatten(), searched)
         });
@@ -2322,6 +2353,13 @@ impl Hub {
                     }
                 };
                 let ((h, sv), front) = next;
+                // Signed in to TIDAL, the next few are fetched whole from it; the rest need nothing ahead.
+                if c.tidal_plays(sv) {
+                    if front && fronted.insert(h.id.clone()) {
+                        c.tidal_ahead(sv, &h, &dir);
+                    }
+                    continue;
+                }
                 // A source's own link lasts minutes to an hour: only the first few's, with their fronts, are got.
                 if own_link(sv) {
                     let left = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).left();
