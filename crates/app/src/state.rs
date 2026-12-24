@@ -1080,14 +1080,20 @@ impl Art {
 }
 
 /// The album art of the file at `path`: for lists, and as large as it comes up to the player's full size.
-fn art(path: &std::path::Path, artist: &str, title: &str, seconds: u32) -> (Option<Art>, Option<Art>) {
+fn art(
+    path: &std::path::Path,
+    artist: &str,
+    title: &str,
+    seconds: u32,
+    found_later: impl FnOnce() + Send + 'static,
+) -> (Option<Art>, Option<Art>) {
     use crate::library::own_cover;
     let own = djsugar_engine::cover::find_sized(path, "", sugar_ui::BIG as u32);
     let found = || own_cover::kept(path).and_then(|b| djsugar_engine::cover::decode(&b, sugar_ui::BIG as u32));
     let c = match own {
         Some(c) if c.width.min(c.height) >= own_cover::TINY => Some(c),
         own => found().or_else(|| {
-            own_cover::look_for(path, artist, title, seconds);
+            own_cover::look_for(path, artist, title, seconds, found_later);
             own
         }),
     };
@@ -1387,6 +1393,8 @@ fn pad_slot(deck: usize, pad: usize) -> usize {
 pub(crate) enum Job {
     /// A deck's track, with the deck's load number when it was asked for.
     Deck(usize, u64),
+    /// A picture found online for the own song at this path on a deck.
+    Art(usize, std::sync::Arc<std::path::Path>),
     /// A sampler sound, whether to play it once loaded, and on which slot.
     Sample(usize, bool, Option<usize>),
     /// Tracks a look found, None where they are those already shown; and whether the look is over, or this is
@@ -2599,6 +2607,14 @@ impl State {
                         Ok(false) => None,
                         Err(why) => Some(why),
                     };
+                }
+                (Job::Art(d, path), _) => {
+                    if let Some(l) = &mut self.decks[d].loaded
+                        && matches!(&l.entry.source, Source::File(p) if *p == path)
+                    {
+                        let secs = (l.frames / l.rate.max(1) as usize) as u32;
+                        (l.art, l.big) = art(&path, &l.entry.artist, &l.entry.title, secs, || {});
+                    }
                 }
                 (Job::Skips(d, path), _) => {
                     if let Some(l) = &mut self.decks[d].loaded
@@ -8951,7 +8967,16 @@ fn analyse(
     };
     let (art, big) = match &entry.source {
         Source::File(p) if !detail.is_empty() => {
-            art(p, &entry.artist, &entry.title, (t.frames.len() / t.rate.max(1) as usize) as u32)
+            // A picture found online once the song is on its deck is shown there then, not at its next load.
+            let found_later = {
+                let (tx, p, deck) = (tx.clone(), p.clone(), if let Job::Deck(d, _) = *job { Some(d) } else { None });
+                move || {
+                    if let Some(d) = deck {
+                        let _ = tx.send((Job::Art(d, p), None));
+                    }
+                }
+            };
+            art(p, &entry.artist, &entry.title, (t.frames.len() / t.rate.max(1) as usize) as u32, found_later)
         }
         _ => (None, None),
     };

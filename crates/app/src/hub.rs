@@ -1894,8 +1894,16 @@ impl Hub {
                 let (jpg, tried) = (f.with_extension("jpg"), f.with_extension("tried"));
                 tried.is_file() || std::fs::read(jpg).is_ok_and(|b| worth(&b) >= GOOD)
             });
+            if let Some(f) = &had {
+                crate::log::note(&format!(
+                    "{id}: kept on the phone as {}, its picture {}",
+                    f.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
+                    if had_art { "kept too" } else { "looked for again" }
+                ));
+            }
             let picture = (!had_art).then(|| {
                 let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
+                let small = ["sddefault", "hqdefault"].map(|size| sugar_net::youtube::art(&id, size));
                 let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
                 std::thread::spawn(move || {
                     // The song's own picture asked for large, then the record's square cover from Deezer and Apple
@@ -1912,7 +1920,11 @@ impl Hub {
                                 Ok(b) if worth(&b) > best.as_ref().map_or(0, |b| b.0) => {
                                     *best = Some((worth(&b), b, u.clone()));
                                 }
-                                Ok(_) => {}
+                                Ok(b) => crate::log::note(&format!(
+                                    "picture for \"{title}\" from {u} passed over: {} bytes, {}",
+                                    b.len(),
+                                    image_size(&b).map_or("not read".to_owned(), |(w, h)| format!("{w}x{h}"))
+                                )),
                                 Err(e) => crate::log::note(&format!("picture for \"{title}\" not had from {u}: {e}")),
                             }
                         }
@@ -1923,6 +1935,10 @@ impl Hub {
                     }
                     if youtube {
                         take(&large, &mut best);
+                    }
+                    // A video with no large frame has only the smaller, barred ones: one is better than none.
+                    if youtube && best.is_none() {
+                        take(&small, &mut best);
                     }
                     match &best {
                         Some((_, b, u)) => crate::log::note(&format!(

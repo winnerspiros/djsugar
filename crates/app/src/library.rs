@@ -99,52 +99,94 @@ pub mod own_cover {
         std::fs::read(kept_as(path)?.with_extension("jpg")).ok()
     }
 
-    /// Looks for a picture for the song at `path` in the background, once ever.
-    pub fn look_for(path: &Path, artist: &str, title: &str, seconds: u32) {
+    /// Looks for a picture for the song at `path` in the background, once ever; `found` is called once one is
+    /// kept, so the deck holding the song shows it then.
+    pub fn look_for(path: &Path, artist: &str, title: &str, seconds: u32, found: impl FnOnce() + Send + 'static) {
         let Some(at) = kept_as(path) else { return };
         if at.with_extension("jpg").is_file() || at.with_extension("none").is_file() || title.trim().is_empty() {
             return;
         }
+        if !ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashSet::new)
+            .insert(path.to_path_buf())
         {
-            let mut asked = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let asked = asked.get_or_insert_with(HashSet::new);
-            if asked.len() >= AT_ONCE || !asked.insert(path.to_path_buf()) {
-                return;
-            }
+            return;
         }
         let track = sugar_net::Hit { title: title.into(), artist: artist.into(), seconds, ..Default::default() };
         let path = path.to_path_buf();
         std::thread::spawn(move || {
+            // A song asked while others are looked for waits its turn: dropped, it had no picture until its next load.
+            let turn = Turn::take();
             let began = std::time::Instant::now();
-            let said = match find(&track) {
+            let got = find(&track);
+            drop(turn);
+            let said = match &got {
                 Ok((bytes, url)) => {
                     let _ = std::fs::create_dir_all(at.parent().unwrap_or(&at));
-                    let _ = std::fs::write(at.with_extension("jpg"), &bytes);
-                    let size = crate::hub::image_size(&bytes).map_or("?".to_owned(), |(w, h)| format!("{w}x{h}"));
+                    let _ = std::fs::write(at.with_extension("jpg"), bytes);
+                    let size = crate::hub::image_size(bytes).map_or("?".to_owned(), |(w, h)| format!("{w}x{h}"));
                     format!(
                         "picture for own song \"{}\": {size} from {url} in {} ms",
                         track.title,
                         began.elapsed().as_millis()
                     )
                 }
-                Err(why) => {
-                    if !why.starts_with("asking failed") {
-                        let _ = std::fs::create_dir_all(at.parent().unwrap_or(&at));
-                        let _ = std::fs::write(at.with_extension("none"), why.as_bytes());
-                    }
+                Err(Lack::Never(why)) => {
+                    let _ = std::fs::create_dir_all(at.parent().unwrap_or(&at));
+                    let _ = std::fs::write(at.with_extension("none"), why.as_bytes());
                     format!("no picture for own song \"{}\": {why}, {} ms", track.title, began.elapsed().as_millis())
                 }
+                Err(Lack::Now(why)) => format!(
+                    "no picture for own song \"{}\" this time: {why}, {} ms; asked again at its next load",
+                    track.title,
+                    began.elapsed().as_millis()
+                ),
             };
             crate::log::note(&said);
             if let Some(asked) = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
                 asked.remove(&path);
             }
+            if got.is_ok() {
+                found();
+            }
         });
     }
 
-    fn find(track: &sugar_net::Hit) -> Result<(Vec<u8>, String), String> {
+    static TURNS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+    /// One of the [`AT_ONCE`] lookups' places, held until dropped.
+    struct Turn;
+
+    impl Turn {
+        fn take() -> Self {
+            let mut n = TURNS.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while *n >= AT_ONCE {
+                n = TURNS.1.wait(n).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            *n += 1;
+            Self
+        }
+    }
+
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            *TURNS.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+            TURNS.1.notify_one();
+        }
+    }
+
+    /// Why no picture was had: never to be, or not now, as when a catalogue or its picture server failed.
+    enum Lack {
+        Never(String),
+        Now(String),
+    }
+
+    fn find(track: &sugar_net::Hit) -> Result<(Vec<u8>, String), Lack> {
         use sugar_net::catalog::{Which, larger, search};
         let words = format!("{} {}", track.artist, crate::pick::core(&track.title));
+        // A failed ask or picture is not taken for the song having none: it was kept as none for good.
         let mut failed = None;
         for which in [Which::Deezer, Which::Apple] {
             let hits = match search(which, words.trim(), None) {
@@ -158,15 +200,26 @@ pub mod own_cover {
                 hits.iter().filter_map(|h| Some((crate::pick::judge(h, track).ok()?, h))).collect();
             judged.sort_by_key(|(sure, _)| std::cmp::Reverse(*sure));
             for (_, h) in judged.into_iter().filter(|(_, h)| !h.art.is_empty()).take(2) {
-                let url = larger(&h.art);
-                if let Ok(bytes) = sugar_net::http::picture(&url).or_else(|_| sugar_net::http::picture(&h.art))
-                    && crate::hub::worth(&bytes) >= TINY
-                {
-                    return Ok((bytes, url));
+                for url in [larger(&h.art), h.art.clone()] {
+                    match sugar_net::http::picture(&url) {
+                        Ok(bytes) if crate::hub::worth(&bytes) >= TINY => return Ok((bytes, url)),
+                        Ok(bytes) => crate::log::note(&format!(
+                            "picture for own song \"{}\" from {url}: too small or not read ({} bytes)",
+                            track.title,
+                            bytes.len()
+                        )),
+                        Err(e) => {
+                            crate::log::note(&format!(
+                                "picture for own song \"{}\" not had from {url}: {e}",
+                                track.title
+                            ));
+                            failed = Some(format!("its picture failed: {e}"));
+                        }
+                    }
                 }
             }
         }
-        Err(failed.unwrap_or_else(|| "no catalogue has the song for sure".to_owned()))
+        Err(failed.map_or_else(|| Lack::Never("no catalogue has the song for sure".to_owned()), Lack::Now))
     }
 }
 
