@@ -1,8 +1,6 @@
-//! The thread that keeps the sound's devices. Opening a phone's output takes a tenth of a second or more, and
-//! the device's streams cannot leave the thread that made them, so the outputs are made, opened, let go and
-//! reopened on a thread of their own: the screen's thread only sends what it wants and reads what was last
-//! said, and never waits on a device. What is asked meanwhile (a song loaded, a deck played) goes to the
-//! engine as ever and is heard once the device is there.
+//! The thread that keeps the sound's devices: a phone's output takes a tenth of a second to open and its streams
+//! cannot leave the thread that made them, so they are opened, let go and reopened here and the screen's thread
+//! never waits on a device; songs loaded or decks played meanwhile are heard once it is there.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
