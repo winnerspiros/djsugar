@@ -1745,11 +1745,37 @@ impl Hub {
                         video?
                     }
                     None if own.is_empty() => {
-                        let found = hunt::hunt(&tube, &track, own);
-                        if found.sure {
-                            hunt::keep(&key, found.id.as_deref());
+                        let hunting = std::thread::spawn({
+                            let (tube, track, key) = (tube.clone(), track.clone(), key.clone());
+                            move || {
+                                let found = hunt::hunt(&tube, &track, "");
+                                if found.sure {
+                                    hunt::keep(&key, found.id.as_deref());
+                                }
+                                found
+                            }
+                        });
+                        // Spotify's canvas is shown the moment it is had, not after the hunt (61 s on refusals): a
+                        // video the hunt finds later takes its place.
+                        if let Some(later) = ask.later.clone()
+                            && crate::spotify::account().is_some()
+                            && let Some(canvas) = crate::video::canvas::fetch(ask)
+                        {
+                            let (c, yt, ask) = (c.clone(), yt.clone(), ask.clone());
+                            std::thread::spawn(move || {
+                                let found = hunting.join().ok().and_then(|f| f.id);
+                                let video = found.and_then(|id| Self::video_got(&c, &yt, &ask, "", id));
+                                if let Some(v) = video {
+                                    crate::log::note(&format!(
+                                        "video {}: found after its canvas, shown in its place",
+                                        v.id
+                                    ));
+                                    let _ = later.send(Some(v));
+                                }
+                            });
+                            return Some(canvas);
                         }
-                        found.id?
+                        hunting.join().ok()?.id?
                     }
                     None => {
                         // The hunt starts beside the check of the song's own: a still then waits for no search.
@@ -1794,123 +1820,135 @@ impl Hub {
                 Shown::Canvas => return canvas::fetch(ask),
                 Shown::Still => return None,
             };
-            let other = id != own;
-            // Skipped past while it was looked for: nothing is asked of YouTube's player for it.
-            if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+            Self::video_got(&c, &yt, ask, own, id)
+        })
+    }
+
+    /// The video `id` streamed for the song `ask` is of, its sound read to match where it is another's than the
+    /// song's own (`own`).
+    fn video_got(
+        c: &Arc<Clients>,
+        yt: &sugar_net::youtube::YouTube,
+        ask: &crate::video::Ask,
+        own: &str,
+        id: String,
+    ) -> Option<crate::video::Got> {
+        let other = id != own;
+        // Skipped past while it was looked for: nothing is asked of YouTube's player for it.
+        if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        c.youtube.sign(&c.ytmusic.cookies());
+        let marked = std::thread::spawn({
+            let id = id.clone();
+            move || sugar_net::sponsorblock::segments(&id).unwrap_or_default()
+        });
+        // Turned off meanwhile, the fetch stops: the folder it writes in is deleted.
+        let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
+        // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
+        use crate::video::stream::{Listed, PIECE, Renewing, Stream};
+        use sugar_net::youtube::Picture;
+        let picture = match yt.stream_video(&id, ask.lines, ask.smooth, true) {
+            Ok(p) => p,
+            Err(e) => {
+                crate::log::note(&format!("video {id}: {e}"));
                 return None;
             }
-            c.youtube.sign(&c.ytmusic.cookies());
-            let marked = std::thread::spawn({
-                let id = id.clone();
-                move || sugar_net::sponsorblock::segments(&id).unwrap_or_default()
-            });
-            // Turned off meanwhile, the fetch stops: the folder it writes in is deleted.
-            let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
-            // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
-            use crate::video::stream::{Listed, PIECE, Renewing, Stream};
-            use sugar_net::youtube::Picture;
-            let picture = match yt.stream_video(&id, ask.lines, ask.smooth, true) {
-                Ok(p) => p,
-                Err(e) => {
-                    crate::log::note(&format!("video {id}: {e}"));
-                    return None;
-                }
-            };
-            // Links refused midway are asked for afresh, and read on from where they were.
-            let again = {
-                let (yt, id, lines, smooth) = (yt.clone(), id.clone(), ask.lines, ask.smooth);
-                move || yt.stream_video(&id, lines, smooth, false).map_err(|e| e.to_string())
-            };
-            let stream = match picture {
-                Picture::File(remote) => {
-                    let start = (remote.size / 20).max(PIECE);
-                    let renewing = Renewing::new(remote, move || match again()? {
-                        Picture::File(r) => Ok(r),
-                        Picture::Pieces(_) => Err("it comes in pieces now".into()),
-                    });
-                    Stream::new(Box::new(renewing), PIECE, start)
-                }
-                Picture::Pieces(pieces) => {
-                    let listed = Listed::new(pieces, move || match again()? {
-                        Picture::Pieces(p) => Ok(p),
-                        Picture::File(_) => Err("it comes as one file now".into()),
-                    });
-                    Stream::new(Box::new(listed), PIECE, 1)
-                }
-            };
-            let stream = match stream {
-                Ok(s) => Arc::new(s),
-                Err(e) => {
-                    crate::log::note(&format!("video {id}: no stream: {e}"));
-                    return None;
-                }
-            };
-            if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+        };
+        // Links refused midway are asked for afresh, and read on from where they were.
+        let again = {
+            let (yt, id, lines, smooth) = (yt.clone(), id.clone(), ask.lines, ask.smooth);
+            move || yt.stream_video(&id, lines, smooth, false).map_err(|e| e.to_string())
+        };
+        let stream = match picture {
+            Picture::File(remote) => {
+                let start = (remote.size / 20).max(PIECE);
+                let renewing = Renewing::new(remote, move || match again()? {
+                    Picture::File(r) => Ok(r),
+                    Picture::Pieces(_) => Err("it comes in pieces now".into()),
+                });
+                Stream::new(Box::new(renewing), PIECE, start)
+            }
+            Picture::Pieces(pieces) => {
+                let listed = Listed::new(pieces, move || match again()? {
+                    Picture::Pieces(p) => Ok(p),
+                    Picture::File(_) => Err("it comes as one file now".into()),
+                });
+                Stream::new(Box::new(listed), PIECE, 1)
+            }
+        };
+        let stream = match stream {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                crate::log::note(&format!("video {id}: no stream: {e}"));
                 return None;
             }
-            let file = std::path::PathBuf::from(stream.url());
-            let kept = || c.onsets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).cloned();
-            let onsets = other.then(|| match kept() {
-                Some(o) => {
-                    crate::log::note(&format!(
-                        "video {id}: its sound's onsets kept from earlier this session, no sound fetched"
-                    ));
-                    Some(o)
-                }
-                None => {
-                    // A folder of its own: the video of a song skipped past may still be fetching its sound.
-                    static TAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                    let take = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let (at, dir) = (std::time::Instant::now(), ask.dir.join(format!("sound-{take}")));
-                    // Out of the pieces its picture comes in where it can be: no client is asked a second time.
-                    let sound = match yt.sound_by_kept_list(&id, &dir, &going) {
-                        Err(e) if going(0, 1) => {
-                            crate::log::note(&format!("video {id}: no sound out of its pieces ({e}), fetched alone"));
-                            yt.fetch(&id, &dir, &going)
-                        }
-                        got => got,
-                    };
-                    let heard = sound
-                        .map_err(|e| e.to_string())
-                        .and_then(|f| sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}")));
-                    let _ = std::fs::remove_dir_all(&dir);
-                    match heard {
-                        Ok(t) => {
-                            let per = crate::state::DETAIL_FRAMES as f64 / f64::from(t.rate.max(1));
-                            let bands = crate::state::bands(&t, crate::state::DETAIL_FRAMES);
-                            let o = crate::video::sync::onsets(&bands, per);
-                            crate::log::note(&format!(
-                                "video {id}: its sound fetched and read into {} onsets in {} ms",
-                                o.len(),
-                                at.elapsed().as_millis()
-                            ));
-                            c.onsets
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .insert(id.clone(), o.clone());
-                            Some(o)
-                        }
-                        Err(e) => {
-                            crate::log::note(&format!(
-                                "video {id}: no sound to match it to the song after {} ms: {e}",
-                                at.elapsed().as_millis()
-                            ));
-                            None
-                        }
+        };
+        if ask.off.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let file = std::path::PathBuf::from(stream.url());
+        let kept = || c.onsets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).cloned();
+        let onsets = other.then(|| match kept() {
+            Some(o) => {
+                crate::log::note(&format!(
+                    "video {id}: its sound's onsets kept from earlier this session, no sound fetched"
+                ));
+                Some(o)
+            }
+            None => {
+                // A folder of its own: the video of a song skipped past may still be fetching its sound.
+                static TAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let take = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (at, dir) = (std::time::Instant::now(), ask.dir.join(format!("sound-{take}")));
+                // Out of the pieces its picture comes in where it can be: no client is asked a second time.
+                let sound = match yt.sound_by_kept_list(&id, &dir, &going) {
+                    Err(e) if going(0, 1) => {
+                        crate::log::note(&format!("video {id}: no sound out of its pieces ({e}), fetched alone"));
+                        yt.fetch(&id, &dir, &going)
+                    }
+                    got => got,
+                };
+                let heard = sound
+                    .map_err(|e| e.to_string())
+                    .and_then(|f| sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}")));
+                let _ = std::fs::remove_dir_all(&dir);
+                match heard {
+                    Ok(t) => {
+                        let per = crate::state::DETAIL_FRAMES as f64 / f64::from(t.rate.max(1));
+                        let bands = crate::state::bands(&t, crate::state::DETAIL_FRAMES);
+                        let o = crate::video::sync::onsets(&bands, per);
+                        crate::log::note(&format!(
+                            "video {id}: its sound fetched and read into {} onsets in {} ms",
+                            o.len(),
+                            at.elapsed().as_millis()
+                        ));
+                        c.onsets
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(id.clone(), o.clone());
+                        Some(o)
+                    }
+                    Err(e) => {
+                        crate::log::note(&format!(
+                            "video {id}: no sound to match it to the song after {} ms: {e}",
+                            at.elapsed().as_millis()
+                        ));
+                        None
                     }
                 }
-            });
-            let secs = crate::video::length(&file);
-            Some(crate::video::Got {
-                file,
-                id,
-                secs,
-                marked: marked.join().unwrap_or_default(),
-                other,
-                onsets: onsets.flatten(),
-                stream: Some(stream),
-                canvas: false,
-            })
+            }
+        });
+        let secs = crate::video::length(&file);
+        Some(crate::video::Got {
+            file,
+            id,
+            secs,
+            marked: marked.join().unwrap_or_default(),
+            other,
+            onsets: onsets.flatten(),
+            stream: Some(stream),
+            canvas: false,
         })
     }
 
@@ -2371,6 +2409,7 @@ impl Hub {
                     lines: crate::video::QUICK,
                     smooth: false,
                     off: Arc::default(),
+                    later: None,
                 });
             }
         }
@@ -3111,6 +3150,7 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
         lines: crate::video::QUICK,
         smooth: false,
         off: Arc::default(),
+        later: None,
     };
     let found = fetch(&ask).map_or_else(|| "none".to_owned(), |g| g.id);
     let ms = at.elapsed().as_millis();

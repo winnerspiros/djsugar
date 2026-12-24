@@ -61,6 +61,8 @@ pub struct Ask {
     /// Set once the song's video is wanted no more, or the videos are turned off: a fetch still under way
     /// stops, and leaves the folder alone.
     pub off: Arc<AtomicBool>,
+    /// Where a video found after the fetch answered with a stand-in (a canvas) is sent, to take its place.
+    pub later: Option<std::sync::mpsc::Sender<Option<Got>>>,
 }
 
 /// Tells the fetches asked for a song's video to stop, once the song's place among the kept is let go.
@@ -114,6 +116,10 @@ struct Kept {
     /// The sound is the video's own: a video beside the song's file, or the YouTube video it came from.
     own: bool,
     coming: Option<Receiver<Option<Got>>>,
+    /// A video found after a canvas was shown in its stead, to take its place.
+    better: Option<Receiver<Option<Got>>>,
+    /// The canvas shown until the video that came after it is matched to the song: it loops on meanwhile.
+    canvas_left: Option<(Got, Map)>,
     /// Lines of the sharpest picture asked for or there; the most for a file beside the song, all there is.
     sharp: u32,
     sharpening: Option<Receiver<Option<Got>>>,
@@ -142,7 +148,13 @@ impl Kept {
 
     /// The video and its map, once both are there and sure.
     fn ready(&self) -> Option<(&Got, &Map)> {
-        Some((self.got.as_ref()?, self.map.as_ref()?.as_ref()?))
+        let real = || Some((self.got.as_ref()?, self.map.as_ref()?.as_ref()?));
+        real().or_else(|| self.canvas_left.as_ref().map(|(g, m)| (g, m)))
+    }
+
+    /// A video came after the canvas shown, and is matched: it fades in over the canvas.
+    fn swaps(&self) -> bool {
+        self.canvas_left.is_some() && self.got.is_some() && matches!(self.map, Some(Some(_)))
     }
 }
 
@@ -386,6 +398,19 @@ impl Videos {
                 }
                 k.got = got;
             }
+            // The video found after its canvas was shown: it takes the canvas's place, matched to the song afresh.
+            if k.coming.is_none()
+                && let Some(Some(video)) = k.better.as_ref().and_then(|rx| rx.try_recv().ok())
+            {
+                k.better = None;
+                crate::log::note(&format!("video for {}: a video came after its canvas, shown in its place", k.key));
+                k.canvas_left = k.got.replace(video).filter(|g| g.canvas).map(|g| (g, Map::same()));
+                k.own = false;
+                k.sharp = QUICK;
+                k.map = None;
+                k.mapping = None;
+                continue;
+            }
             if let Some(got) = k.sharpening.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 k.sharpening = None;
                 let lines = |g: &Got| g.stream.as_ref().and_then(|s| s.lines());
@@ -502,6 +527,7 @@ impl Videos {
         if let Some((s, asks)) = playing.or_else(next) {
             let beside = beside(Path::new(&s.key));
             let stop = Stop::default();
+            let (btx, brx) = channel();
             let ask = Ask {
                 id: s.id.clone(),
                 artist: s.artist.clone(),
@@ -511,6 +537,7 @@ impl Videos {
                 lines: QUICK,
                 smooth: false,
                 off: stop.0.clone(),
+                later: Some(btx),
             };
             let (tx, rx) = channel();
             let fetch = self.fetch.clone();
@@ -534,7 +561,18 @@ impl Videos {
             self.kept.retain(|k| k.key != s.key);
             let seen = Some(now);
             let coming = Some(rx);
-            self.kept.push(Kept { key: s.key.clone(), own, coming, sharp, asks, seen, stop, ..Kept::default() });
+            let better = Some(brx);
+            self.kept.push(Kept {
+                key: s.key.clone(),
+                own,
+                coming,
+                better,
+                sharp,
+                asks,
+                seen,
+                stop,
+                ..Kept::default()
+            });
             return;
         }
         let Some(song) = songs.first() else { return };
@@ -599,6 +637,7 @@ impl Videos {
             lines: want,
             smooth,
             off: k.stop.0.clone(),
+            later: None,
         };
         let (tx, rx) = channel();
         let fetch = self.fetch.clone();
@@ -661,8 +700,15 @@ impl Videos {
     /// a song with no sure video sends the last away, so no other song's video plays over it.
     fn show(&mut self, painter: &mut Painter, songs: &[Song]) {
         let Some(now) = songs.first() else { return };
-        if self.shown[self.front].as_deref() == Some(&now.key) {
+        let swaps = self.kept.iter().any(|k| k.key == now.key && k.swaps());
+        if self.shown[self.front].as_deref() == Some(&now.key) && !swaps {
             return;
+        }
+        if swaps {
+            crate::log::note(&format!("video for {}: matched, fades in over its canvas", now.key));
+            if let Some(k) = self.kept.iter_mut().find(|k| k.key == now.key) {
+                k.canvas_left = None;
+            }
         }
         match self.kept.iter().find(|k| k.key == now.key).and_then(Kept::ready) {
             Some((got, _)) => {
