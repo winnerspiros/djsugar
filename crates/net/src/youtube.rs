@@ -1432,7 +1432,7 @@ impl YouTube {
         &self,
         endpoint: &str,
         c: &Client,
-        mut body: Value,
+        body: Value,
         timeout: Duration,
         cookies: &str,
     ) -> Result<(u16, Value, String)> {
@@ -3403,7 +3403,7 @@ fn videos(list: &[Value], ready: Option<Instant>) -> Vec<Format> {
 
 /// [`videos`] in the codecs of `order`, best first; at one codec the lighter stream goes first.
 fn videos_in(list: &[Value], ready: Option<Instant>, order: &[VideoCodec]) -> Vec<Format> {
-    let mut v: Vec<(u32, Format)> = list
+    let mut v: Vec<(usize, Format)> = list
         .iter()
         .filter_map(|f| {
             let mime = f["mimeType"].as_str()?;
