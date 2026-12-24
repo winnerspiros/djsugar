@@ -2518,6 +2518,8 @@ fn linked(
     if kept(dir, v).is_some() || sugar_net::growing::under_way(dir, v) {
         return None;
     }
+    // What the clients taught the last run is read before the first link got ahead, not after it.
+    sugar_net::youtube::keep_learned_in(dir);
     match sugar_net::youtube::ahead(|| c.youtube.resolve_lasting(v, margin)) {
         Ok(()) => Some(v.to_owned()),
         Err(e) => {

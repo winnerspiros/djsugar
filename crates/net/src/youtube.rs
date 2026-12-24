@@ -102,6 +102,15 @@ impl Learned {
         out
     }
 
+    /// Takes `old`'s where nothing is known here.
+    fn fill_from(&mut self, old: &Self) {
+        self.won = self.won.or(old.won);
+        self.adverts.iter_mut().zip(old.adverts).for_each(|(a, b)| *a = (*a).max(b));
+        self.best.iter_mut().zip(old.best).filter(|(a, _)| **a == 0).for_each(|(a, b)| *a = b);
+        self.refused.iter_mut().zip(old.refused).for_each(|(a, b)| *a = (*a).max(b));
+        self.useless.iter_mut().zip(old.useless).for_each(|(a, b)| *a = (*a).max(b));
+    }
+
     fn text(&self) -> String {
         let join = |v: &mut dyn Iterator<Item = u32>| v.map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
         let refused: Vec<String> = self.refused.iter().map(u64::to_string).collect();
@@ -127,13 +136,29 @@ const HIGH_KBIT: u32 = 200;
 
 fn learned() -> Learned {
     let mut l = LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    l.get_or_insert_with(|| {
-        LEARNED_AT
-            .get()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map_or_else(Learned::default, |t| Learned::read(&t))
-    })
-    .clone()
+    if let Some(now) = l.as_ref() {
+        return now.clone();
+    }
+    // Not kept until the file is known: a link got ahead before any song was fetched kept nothing read, and
+    // the refusals of the last run were forgotten and written over.
+    let Some(p) = LEARNED_AT.get() else { return Learned::default() };
+    let read = std::fs::read_to_string(p).map_or_else(|_| Learned::default(), |t| Learned::read(&t));
+    *l = Some(read.clone());
+    read
+}
+
+/// Where what the clients taught is kept, `dir` being the songs': said before a link is got ahead too.
+pub fn keep_learned_in(dir: &Path) {
+    if LEARNED_AT.set(dir.join("youtube-clients.txt")).is_err() {
+        return;
+    }
+    // Learnt before the place was known: what the file holds is taken where nothing was learnt this run.
+    let mut l = LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(now) = l.as_mut()
+        && let Some(t) = LEARNED_AT.get().and_then(|p| std::fs::read_to_string(p).ok())
+    {
+        now.fill_from(&Learned::read(&t));
+    }
 }
 
 fn learn(change: impl FnOnce(&mut Learned)) {
@@ -222,13 +247,15 @@ fn unix_now() -> u64 {
 /// How many are asked at once for a song: two where a client has given songs before, so that a second link is
 /// in hand should the first be refused; three where nothing is known. A signed in client never asked yet joins the first ones,
 /// once a session, to learn what the account is offered.
-fn first_asks(l: &Learned, slots: &mut Vec<usize>, fresh: usize) -> usize {
+fn first_asks(l: &Learned, slots: &mut Vec<usize>, fresh: usize, now: u64) -> usize {
     let n = PLAYER_CLIENTS.len();
     let first = slots.first().copied();
     let known = first.is_some_and(|s| l.won == Some(s) || l.best[s] >= HIGH_KBIT);
     let base = if known { 2 } else { 3 }.min(slots.len()).min(fresh.max(1));
     let music = n + SIGNED_CLIENTS.iter().position(|c| *c == MUSIC).unwrap_or(0);
-    match slots.iter().take(fresh).position(|&s| s == music && l.best[s] == 0) {
+    // Its links refused lately it is not: never offered a stream it gave, it was pulled in for every song.
+    let refused = |s: usize| l.refused[s] > 0 && now.saturating_sub(l.refused[s]) < REFUSED_FOR.as_secs();
+    match slots.iter().take(fresh).position(|&s| s == music && l.best[s] == 0 && !refused(s)) {
         Some(at) if at >= base => {
             let s = slots.remove(at);
             slots.insert(base, s);
@@ -349,19 +376,97 @@ fn slot(c: &Client, signed: bool) -> Option<usize> {
     }
 }
 
-/// A link refused with 403: the client named in it, `c=`, is asked for links only once the others failed, for
-/// the session. Its links are refused for every song, as WEB_REMIX's were.
+/// A link refused with 403: counted against the client named in it, `c=`, for the file it was to (`id=`). One
+/// refusal sends that song to another client's answer only; refusals for [`REFUSALS_TO_DEMOTE`] files within
+/// [`REFUSALS_FOR`] put the client after the others for the session, as WEB_REMIX's were for every song.
 fn link_refused(url: &str, status: u16) {
     let Some(name) = refused_client(url, status) else { return };
-    let mut first = false;
-    for s in (0..SLOTS).filter(|&s| at(s).0.name == name) {
-        first |= FAILS[s].fetch_max(GIVE_UP, std::sync::atomic::Ordering::Relaxed) < GIVE_UP;
-    }
-    // Every thread of a download is refused at once: said once, not once a thread.
-    if !first {
+    refused_for(name, param(url, "id").unwrap_or(url), status);
+}
+
+/// Refusals, as (client, file, when), within [`REFUSALS_FOR`].
+static REFUSALS: Mutex<Vec<(&'static str, String, Instant)>> = Mutex::new(Vec::new());
+/// The clients put after the others this session by their refusals.
+static DEMOTED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// Files a client's links were refused for before it is asked after the others.
+const REFUSALS_TO_DEMOTE: usize = 3;
+/// How long a refusal counts: one an hour ago says nothing of the links asked now.
+const REFUSALS_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// How many files `name`'s links were refused for, of `seen` (client, file, how long ago).
+fn files_refused_of(seen: &[(&str, &str, Duration)], name: &str) -> usize {
+    let mut files: Vec<&str> =
+        seen.iter().filter(|(n, _, ago)| *n == name && *ago < REFUSALS_FOR).map(|(_, f, _)| *f).collect();
+    files.sort_unstable();
+    files.dedup();
+    files.len()
+}
+
+/// Whether `name`, refused for `files` files, is put after the others: never where that leaves no client of
+/// `free`, those asked with no advert ahead, not put there already (`down`). The Samsung, with its advert, was
+/// all that was left, and every song waited 5 s for it.
+fn demotes(name: &str, files: usize, free: &[&str], down: &[&str]) -> bool {
+    files >= REFUSALS_TO_DEMOTE && free.iter().any(|f| *f != name && !down.contains(f))
+}
+
+/// The names of the clients asked with no advert ahead, none of them lately with nothing to play.
+fn advert_free(l: &Learned, now: u64) -> Vec<&'static str> {
+    let names: Vec<&'static str> = (0..SLOTS).map(|s| at(s).0.name).collect();
+    let bad =
+        |s: usize| l.adverts[s] > 0 || (l.useless[s] > 0 && now.saturating_sub(l.useless[s]) < USELESS_FOR.as_secs());
+    let mut free: Vec<&'static str> =
+        names.iter().copied().filter(|n| !(0..SLOTS).any(|s| at(s).0.name == *n && bad(s))).collect();
+    free.sort_unstable();
+    free.dedup();
+    free
+}
+
+/// Counts a refusal of `name`'s link to `file`, putting the client after the others once [`demotes`] says so.
+fn refused_for(name: &str, file: &str, status: u16) {
+    let Some(name) = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).map(|c| c.name).find(|n| *n == name) else {
+        return;
+    };
+    let files = {
+        let mut all = REFUSALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|(_, _, when)| when.elapsed() < REFUSALS_FOR);
+        // Every thread of a download is refused at once: counted and said once.
+        if all.iter().any(|(n, f, _)| *n == name && f == file) {
+            return;
+        }
+        all.push((name, file.to_owned(), Instant::now()));
+        let seen: Vec<(&str, &str, Duration)> =
+            all.iter().map(|(n, f, when)| (*n, f.as_str(), when.elapsed())).collect();
+        files_refused_of(&seen, name)
+    };
+    let free = advert_free(&learned(), unix_now());
+    let mut down = DEMOTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if down.contains(&name) {
         return;
     }
-    crate::note(&format!("youtube: {name}'s link was refused with {status}: asked last for the session"));
+    if !demotes(name, files, &free, &down) {
+        crate::note(&format!(
+            "youtube: {name}'s link was refused with {status}, {files} of {REFUSALS_TO_DEMOTE} files: this song goes to \
+             another answer, {name} is still asked for the next"
+        ));
+        return;
+    }
+    down.push(name);
+    drop(down);
+    for s in (0..SLOTS).filter(|&s| at(s).0.name == name) {
+        FAILS[s].fetch_max(GIVE_UP, std::sync::atomic::Ordering::Relaxed);
+    }
+    {
+        let mut agents = FILES_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for c in PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).filter(|c| c.name == name && !c.agent.is_empty()) {
+            if !agents.iter().any(|a| a == c.agent) {
+                agents.push(c.agent.to_owned());
+            }
+        }
+    }
+    crate::note(&format!(
+        "youtube: {name}'s links were refused with {status} for {files} files in {} minutes: asked last for the session",
+        REFUSALS_FOR.as_secs() / 60
+    ));
     // Remembered between runs too, by name: WEB_REMIX has no agent of its own, so the next session asked it first
     // again, as the one that last gave a song, and its link was refused 98 kB in.
     let now = unix_now();
@@ -463,16 +568,13 @@ fn files_refused(agent: &str) -> bool {
     FILES_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|a| a == agent)
 }
 
-/// Notes that the client of `agent` had a file of its refused midway.
-pub fn note_files_refused(agent: &str) {
-    let mut all = FILES_REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !agent.is_empty() && !all.iter().any(|a| a == agent) {
-        all.push(agent.to_owned());
-    }
-    drop(all);
-    // Remembered between runs too: such a client is asked after the others for a few days.
-    let now = unix_now();
-    learn(|l| (0..SLOTS).filter(|&s| !agent.is_empty() && at(s).0.agent == agent).for_each(|s| l.refused[s] = now));
+/// Notes that the client of `agent` had its file at `url` refused midway: counted as a link refused is.
+pub fn note_files_refused(agent: &str, url: &str) {
+    let Some(c) = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).find(|c| !agent.is_empty() && c.agent == agent)
+    else {
+        return;
+    };
+    refused_for(c.name, param(url, "id").unwrap_or(url), 403);
 }
 
 /// Who to ask for audio, in order.
@@ -1150,8 +1252,13 @@ impl YouTube {
         }
         let (status, text) = read(req.send(body.to_string()))?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        // The visitor the tokens were minted for is kept: one taken from each answer changed it while other
+        // clients were still being asked, and their files no longer matched the streaming token.
         if let Some(vd) = v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty()) {
-            self.lock().visitor = vd.to_string();
+            let mut state = self.lock();
+            if state.visitor.is_empty() {
+                state.visitor = vd.to_string();
+            }
         }
         Ok((status, v, text))
     }
@@ -1326,7 +1433,8 @@ impl YouTube {
         };
         // Those given up on come last in the order: with a link held for an advert they are not asked at all.
         let fresh = slots.iter().filter(|&&s| fails[s] < GIVE_UP).count();
-        let first = if song { first_asks(&known, &mut slots, fresh) } else { slots.len().min(3).min(fresh.max(1)) };
+        let first =
+            if song { first_asks(&known, &mut slots, fresh, unix_now()) } else { slots.len().min(3).min(fresh.max(1)) };
         let asked: Vec<(&'static Client, bool)> = slots.iter().map(|&s| at(s)).collect();
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
         // without the advert answers at once; still held when none does, they are taken once it would end.
@@ -1626,7 +1734,7 @@ impl YouTube {
     /// Downloads a video's audio into `dir` as `<id>.m4a` or `<id>.webm`,
     /// trying each offered format until one arrives. Returns the file.
     pub fn fetch(&self, video: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
-        let _ = LEARNED_AT.set(dir.join("youtube-clients.txt"));
+        keep_learned_in(dir);
         if AHEAD.with(std::cell::Cell::get) {
             // One song ahead at a time, and none while a deck's song is still coming: that one is heard first.
             let waited = Instant::now();
@@ -1794,7 +1902,7 @@ impl YouTube {
                 // then another client's of the same format and length; the bytes in are compared first.
                 let relink = || -> Vec<(String, String)> {
                     // Carried on or not, this client's files were refused part way: it is asked later next time.
-                    note_files_refused(ua);
+                    note_files_refused(ua, &url);
                     // The answers already in come first: asked with the song's, they cost no wait.
                     let mut out: Vec<(String, String)> = spare_for(video, ua, &f)
                         .into_iter()
@@ -1826,7 +1934,10 @@ impl YouTube {
                                 && param(&g.url, "itag") == itag.as_deref()
                         };
                         match formats.iter().find(same) {
-                            Some(g) if theirs != ua => Ok((with_token(g, tokens.as_ref(), theirs), theirs.to_owned())),
+                            // The same client asked afresh gives a new link: tried too, before it is counted down.
+                            Some(g) if theirs != ua || g.url != f.url => {
+                                Ok((with_token(g, tokens.as_ref(), theirs), theirs.to_owned()))
+                            }
                             _ => Err(Error::Refused("not the same file here".into())),
                         }
                     });
@@ -1851,7 +1962,7 @@ impl YouTube {
                     // A client's files are all refused alike; its stream of pieces is another matter.
                     Err(e @ (Error::Status(403) | Error::Unreachable)) => {
                         if matches!(e, Error::Status(403)) {
-                            note_files_refused(ua);
+                            note_files_refused(ua, &url);
                             // This client's other files are refused alike: the answer already in is taken next.
                             if other_answer(video, ua) {
                                 return Err(e);
@@ -2023,12 +2134,7 @@ impl YouTube {
         let mut v: Vec<&Format> = formats.iter().filter(|f| f.height > 0 && !f.pieces).collect();
         v.sort_by_key(|f| (f.height < lines, f.height.abs_diff(lines), f.fast != smooth));
         for f in v {
-            let url = match tokens {
-                Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
-                    format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
-                }
-                _ => f.url.clone(),
-            };
+            let url = with_token(f, tokens, ua);
             let links: Vec<String> = std::iter::once(url.clone()).chain(elsewhere(&url)).collect();
             let size = match f.size {
                 Some(n) => Some(n),
@@ -2291,10 +2397,22 @@ fn kept_kind(f: &Path) -> &'static str {
 /// take none.
 fn with_token(f: &Format, tokens: Option<&PoTokens>, ua: &str) -> String {
     match tokens {
-        Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") => {
+        Some(t) if !ua.is_empty() && !t.streaming.is_empty() && !f.url.contains("pot=") && wants_pot(ua, t) => {
             format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming)
         }
         _ => f.url.clone(),
+    }
+}
+
+/// Whether the files of the client asking as `ua` take the streaming token, as yt-dlp's GVS_PO_TOKEN_POLICY has
+/// it: the browsers and the PlayStation do, the phones and the headset not when the player was sent a token, the
+/// visionOS headset and the televisions never: a token they want none of was refused 16 kB in on the owner's phone.
+fn wants_pot(ua: &str, t: &PoTokens) -> bool {
+    let Some(c) = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).find(|c| c.agent == ua) else { return true };
+    match c.name {
+        "VISIONOS" | "TVHTML5" => false,
+        "ANDROID_VR" | "ANDROID" | "IOS" => t.player.is_empty(),
+        _ => true,
     }
 }
 
@@ -3471,14 +3589,14 @@ mod tests {
         let mut l = Learned::default();
         let mut slots = song_order(&l, &fails, false, false, 0);
         assert_eq!(slots[0], 1, "nothing known yet: VISIONOS");
-        assert_eq!(first_asks(&l, &mut slots, n), 3, "and three asked at once");
+        assert_eq!(first_asks(&l, &mut slots, n, 0), 3, "and three asked at once");
         l.adverts[0] = 1;
         assert_eq!(song_order(&l, &fails, false, false, 0)[..2], [1, 2], "an advert puts it after the others");
         l.won = Some(1);
         let mut slots = song_order(&l, &fails, false, false, 0);
         assert_eq!(slots[0], 1);
         assert_eq!(slots[n - 4], 0, "the advert client is asked after all but the headset and those given up on");
-        assert_eq!(first_asks(&l, &mut slots, n), 2, "two asks where one has given songs before: a spare link");
+        assert_eq!(first_asks(&l, &mut slots, n, 0), 2, "two asks where one has given songs before: a spare link");
         // Kept between runs, as a few words beside the songs.
         assert_eq!(Learned::read(&l.text()), l);
         assert_eq!(Learned::read("won 99\nnonsense"), Learned::default());
@@ -3526,6 +3644,60 @@ mod tests {
     }
 
     #[test]
+    fn one_refusal_does_not_put_a_client_last() {
+        let min = Duration::from_secs(60);
+        let mut seen = vec![("VISIONOS", "a", min), ("VISIONOS", "a", min), ("ANDROID_VR", "b", min)];
+        assert_eq!(files_refused_of(&seen, "VISIONOS"), 1, "one file, however many threads were refused");
+        let free = ["ANDROID_VR", "VISIONOS"];
+        assert!(!demotes("VISIONOS", 1, &free, &[]));
+        seen.push(("VISIONOS", "b", min));
+        // An hour old, a refusal is let go.
+        seen.push(("VISIONOS", "c", Duration::from_secs(3600)));
+        assert_eq!(files_refused_of(&seen, "VISIONOS"), 2);
+        seen.push(("VISIONOS", "d", min));
+        assert_eq!(files_refused_of(&seen, "VISIONOS"), 3);
+        assert!(demotes("VISIONOS", 3, &free, &[]));
+        // The last client with no advert ahead stays, however often refused.
+        assert!(!demotes("VISIONOS", 3, &free, &["ANDROID_VR"]));
+        assert!(!demotes("VISIONOS", 9, &["VISIONOS"], &[]));
+    }
+
+    #[test]
+    fn the_clients_with_an_advert_are_not_advert_free() {
+        let mut l = Learned::default();
+        l.adverts[0] = 2;
+        let free = advert_free(&l, 0);
+        assert!(!free.contains(&"TVHTML5"), "one of the televisions had an advert: all go by its name");
+        assert!(free.contains(&"VISIONOS") && free.contains(&"ANDROID_VR"));
+        l.useless[slot(&VR, false).unwrap()] = 10;
+        assert!(!advert_free(&l, 20).contains(&"ANDROID_VR"));
+    }
+
+    #[test]
+    fn only_the_browsers_files_take_the_streaming_token() {
+        let t = PoTokens { player: "p".into(), streaming: "s".into(), visitor: "v".into() };
+        assert!(!wants_pot(PLAYER_CLIENTS[1].agent, &t), "VISIONOS");
+        assert!(!wants_pot(VR.agent, &t), "the headset, its player sent a token");
+        assert!(wants_pot(VR.agent, &PoTokens { player: String::new(), ..t.clone() }));
+        assert!(wants_pot(MOBILE.agent, &t));
+        assert!(!wants_pot(PLAYER_CLIENTS[0].agent, &t), "the Samsung");
+    }
+
+    #[test]
+    fn a_refused_music_page_is_not_pulled_into_the_first_asks() {
+        let music = slot(&MUSIC, true).unwrap();
+        let fails = [0; SLOTS];
+        let l = Learned {
+            won: Some(1),
+            refused: std::array::from_fn(|s| if s == music { 100 } else { 0 }),
+            ..Learned::default()
+        };
+        let mut slots = song_order(&l, &fails, true, false, 200);
+        let first = first_asks(&l, &mut slots, SLOTS, 200);
+        assert!(!slots[..first].contains(&music));
+    }
+
+    #[test]
     fn an_accounts_paid_stream_is_asked_for_first() {
         let music = slot(&MUSIC, true).unwrap();
         assert_eq!(at(music), (&MUSIC, true));
@@ -3536,17 +3708,17 @@ mod tests {
         // Signed in and never asked: YouTube Music's page joins the first ask, once, with the adverts, to learn
         // what the account is offered (asked with none, a paid account is offered no more than anybody).
         let mut slots = song_order(&l, &fails, true, false, 0);
-        let first = first_asks(&l, &mut slots, SLOTS);
+        let first = first_asks(&l, &mut slots, SLOTS, 0);
         assert_eq!((first, slots[0], slots[2]), (3, 1, music));
         // Offered no more than anybody: asked with no advert ahead, as anybody may be, right after the one that
         // gave songs.
         l.best[music] = 160;
         let mut slots = song_order(&l, &fails, true, false, 0);
-        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0], slots[1]), (2, 1, music));
+        assert_eq!((first_asks(&l, &mut slots, SLOTS, 0), slots[0], slots[1]), (2, 1, music));
         // Offered 256 kbit/s: asked first, with one other for a spare link.
         l.best[music] = 256;
         let mut slots = song_order(&l, &fails, true, false, 0);
-        assert_eq!((first_asks(&l, &mut slots, SLOTS), slots[0]), (2, music));
+        assert_eq!((first_asks(&l, &mut slots, SLOTS, 0), slots[0]), (2, music));
         // Signed out, it is never asked.
         assert!(!song_order(&l, &fails, false, false, 0).contains(&music));
     }

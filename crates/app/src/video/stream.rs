@@ -164,7 +164,7 @@ impl Source for Renewing {
         }
         // Its client's files are not asked for pictures again: another's, or its pieces, are.
         if let Some((_, agent)) = had.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
-            sugar_net::youtube::note_files_refused(agent);
+            sugar_net::youtube::note_files_refused(agent, had.links.first().map_or("", String::as_str));
         }
         let fresh = (self.renew)().map_err(|e| format!("HTTP 403, and no fresh link: {e}"))?;
         if fresh.size != had.size {
