@@ -1867,6 +1867,8 @@ pub struct State {
     studio_take: Option<djsugar_engine::capture::Capture>,
     /// The studio's pads have been put on their sampler slots.
     studio_ready: bool,
+    /// The studio's pads given their sounds so far at start, one a tick: all at once held the first frame 19 ms.
+    studio_put_at: usize,
     /// The ducking depth the mic window set, finer than the settings' choices.
     mic_depth: Option<f32>,
     /// When the mic window or the studio last changed something to keep.
@@ -2196,6 +2198,7 @@ impl State {
             studio: crate::float::Studio::default(),
             studio_take: None,
             studio_ready: false,
+            studio_put_at: 0,
             mic_depth: None,
             float_dirty: None,
             cue_menu: None,
@@ -11133,6 +11136,9 @@ impl State {
         if !self.studio_ready && self.control.is_some() {
             self.studio_ready = true;
             self.studio_load();
+        } else if self.studio_ready && self.studio_put_at < djsugar_engine::pad_seq::PADS {
+            self.studio_put(self.studio_put_at);
+            self.studio_put_at += 1;
         }
         if self.float_dirty.is_some_and(|t| t.elapsed().as_secs_f32() > 1.0) {
             self.float_dirty = None;
@@ -11159,9 +11165,8 @@ impl State {
         if self.mic_depth.is_some() {
             self.send_phones();
         }
-        for pad in 0..djsugar_engine::pad_seq::PADS {
-            self.studio_put(pad);
-        }
+        // The pads are given their sounds one a tick from here (`float_tick`), off the first frame.
+        self.studio_put_at = 0;
     }
 
     fn studio_save(&self) {
