@@ -127,7 +127,10 @@ fn ctc_aligner() -> Result<std::sync::Arc<djsugar_asr::ctc::Aligner>, String> {
     let dir = CTC.get().ok_or("no CTC parts")?;
     let began = std::time::Instant::now();
     let al = std::sync::Arc::new(djsugar_asr::ctc::load(dir, &djsugar_infer::backends())?);
-    crate::note(&format!("aligner: the CTC model loaded as {al:?} in {} ms", began.elapsed().as_millis()));
+    // Which build of the NPU part it is, by the start of its hash as listed: a phone's log tells a new one apart.
+    let hash = std::fs::read_to_string(dir.join(format!("{}.bin.sha256", djsugar_asr::ctc::NAME))).unwrap_or_default();
+    let build = hash.get(..12).map(|h| format!(", NPU part {h}")).unwrap_or_default();
+    crate::note(&format!("aligner: the CTC model loaded as {al:?}{build} in {} ms", began.elapsed().as_millis()));
     // Its parts for every chip it might run on, as the one it took is not told apart here.
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
     *slot = Some((al.clone(), crate::held::Loaded::new("the CTC aligner", "its chip", crate::held::file_bytes(files))));

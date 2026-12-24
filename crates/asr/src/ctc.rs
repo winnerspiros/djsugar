@@ -321,8 +321,8 @@ impl Aligner {
 }
 
 /// DJ Sugar's own aligner (fe128b_kac1: xlsr6fe128b fine-tuned further on sung Georgian; XLS-R's first six layers,
-/// 85.5M weights, 28 romanized letters): its files (`ctc.onnx` + `ctc.bin` for an NPU, `ctc.tflite` for LiteRT's GPU,
-/// `ctc.rten` for the CPU, `ctc.json` its letters), the 10 s it reads at once, its 20 ms frames, and windows 9 s apart.
+/// 85.5M weights, 28 romanized letters; a v73 NPU's part is MMS8, eight MMS layers on the same letters): its files
+/// (`ctc.onnx` + `ctc.bin` NPU, `ctc.tflite` GPU, `ctc.rten` CPU, `ctc.json` letters), 10 s read at once, 20 ms frames.
 pub const NAME: &str = "ctc";
 pub const WINDOW: usize = 160_000;
 pub const STRIDE: usize = 320;
