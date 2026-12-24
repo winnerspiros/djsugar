@@ -1366,6 +1366,18 @@ impl Hub {
         (self.list.clone(), true)
     }
 
+    /// What an empty answer says: an account's own list that holds nothing says so, apart from a search.
+    fn none_found(&self) -> String {
+        let listed = self.account().is_some() && self.query.trim().is_empty();
+        let on = self.service.title();
+        match self.list.as_str() {
+            crate::spotify::LIKED if listed => format!("No liked songs on {on}"),
+            crate::spotify::LISTS if listed => format!("No playlists on {on}"),
+            l if listed && l.starts_with(crate::spotify::LIST) => "This playlist is empty".into(),
+            _ => "Nothing found".into(),
+        }
+    }
+
     pub fn search(&mut self) {
         let (q, listed) = self.request();
         if q.is_empty() || self.searching {
@@ -2322,7 +2334,7 @@ impl Hub {
                 }
                 Reply::Page(p, append, _) => {
                     self.searching = false;
-                    self.status = if p.hits.is_empty() && !append { "Nothing found".into() } else { String::new() };
+                    self.status = if p.hits.is_empty() && !append { self.none_found() } else { String::new() };
                     if append {
                         let seen: std::collections::HashSet<String> = self.hits.iter().map(|h| h.id.clone()).collect();
                         self.hits.extend(p.hits.into_iter().filter(|h| !seen.contains(&h.id)));
