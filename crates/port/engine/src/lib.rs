@@ -43,6 +43,7 @@ pub mod round_trip;
 pub use djsugar_stretch as stretch;
 /// Timecode vinyl and CD (DVS), for the settings that pick a record.
 pub use djsugar_timecode as timecode;
+mod keeper;
 pub mod key;
 pub mod keynet;
 mod keyshift;
@@ -84,7 +85,6 @@ mod visual;
 pub mod vocals;
 pub mod word_timing;
 
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -163,7 +163,8 @@ pub struct AudioEngine {
     requests: Sender<Option<loader::LoadRequest>>,
     loaded: LoadedTracks,
     visual: Arc<VisualPositions>,
-    output: RefCell<output::Outputs>,
+    /// The outputs, kept on a thread of their own so opening a device never holds the screen's thread.
+    output: keeper::Keeper,
     recorder: Recorder,
     preview: Arc<Mutex<preview::PreviewInput>>,
     /// Counts preview requests, so a file still decoding for an earlier
@@ -266,7 +267,7 @@ impl AudioEngine {
         link::watch(engine.link_handle(), Arc::downgrade(&registry));
         looper::supply(engine.take_looper_supply().expect("looper supply"), Arc::downgrade(&registry), NUM_DECKS, rate);
         let midi_clock = midi_clock::start(engine.beat_clock(), engine.clock_in(), engine.link_handle(), &registry);
-        let output = output::Outputs::new(engine, setup, output::Health::new(&registry));
+        let output = keeper::Keeper::start(engine, setup.clone(), output::Health::new(&registry));
 
         let loaded: LoadedTracks = Arc::new(RwLock::new(Default::default()));
         let recorder = Recorder::new(&registry, rate, feed, loaded.clone());
@@ -285,7 +286,7 @@ impl AudioEngine {
             requests,
             loaded,
             visual,
-            output: RefCell::new(output),
+            output,
             recorder,
             preview: Arc::new(Mutex::new(preview)),
             preview_generation: Arc::default(),
@@ -637,9 +638,7 @@ impl AudioEngine {
     /// Shows `message` to the person at the decks.
     /// Lets the audio outputs go while nothing is to be heard, or takes them again (see `Outputs::rest`).
     pub fn rest(&self, on: bool) {
-        if let Ok(mut output) = self.output.try_borrow_mut() {
-            output.rest(on);
-        }
+        self.output.rest(on);
     }
 
     pub fn alert(&self, message: String) {
@@ -650,9 +649,7 @@ impl AudioEngine {
     /// output that went away once it is back, so call it every so often.
     pub fn take_alerts(&self) -> Vec<String> {
         let mut alerts: Vec<String> = self.alerts.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
-        if let Ok(mut output) = self.output.try_borrow_mut() {
-            alerts.extend(output.recover());
-        }
+        self.output.recover(&self.alerts);
         alerts.extend(self.plugin_events().into_iter().map(|e| e.to_string()));
         alerts
     }
@@ -660,7 +657,7 @@ impl AudioEngine {
     /// Whether the system refused the audio thread real-time priority, so
     /// a busy computer is more likely to make it drop out.
     pub fn realtime_denied(&self) -> bool {
-        self.output.borrow().realtime_denied()
+        self.output.realtime_denied()
     }
 
     /// Shows `cover` as the album art of every deck with the file at
@@ -686,48 +683,48 @@ impl AudioEngine {
     /// Switches the outputs to the routes `setup` lists, and the inputs to
     /// its inputs.
     pub fn set_outputs(&self, setup: &AudioSetup) {
-        self.output.borrow_mut().configure(setup);
+        self.output.configure(setup);
     }
 
     /// Switches the microphone and auxiliary inputs to the devices `setup`
     /// lists, leaving the outputs playing.
     pub fn set_inputs(&self, setup: &AudioSetup) {
-        self.output.borrow_mut().configure_inputs(setup);
+        self.output.configure_inputs(setup);
     }
 
     /// Each input's state, by [`InputRole::index`]: its device and format,
     /// what is wrong with it, or empty when it has none.
     pub fn input_status(&self) -> Vec<String> {
-        self.output.borrow().input_status()
+        self.output.input_status()
     }
 
     /// The peak (0 to 1 and up, linear) of each channel of each open input
     /// device since the last call, by the device's name as
     /// [`InputRoute::device`] gives it: the input picker's meters.
     pub fn input_levels(&self) -> Vec<(String, Vec<f32>)> {
-        self.output.borrow().input_levels()
+        self.output.input_levels()
     }
 
     /// How far behind each input is heard, in ms, by [`InputRole::index`]:
     /// its queue plus one device callback; `None` while it isn't open.
     pub fn input_delays(&self) -> Vec<Option<f64>> {
-        self.output.borrow().input_delays()
+        self.output.input_delays()
     }
 
     /// Meters every channel of the input device called `device` (empty for
     /// the system default) while the input picker shows it, opening it if
     /// no input uses it; `None` once the picker closes.
     pub fn watch_input(&self, device: Option<&str>) {
-        self.output.borrow_mut().watch_input(device);
+        self.output.watch_input(device);
     }
 
     /// The device running the engine, or why there is no sound.
     pub fn status(&self) -> String {
-        self.output.borrow().main_status.clone()
+        self.output.main_status()
     }
 
     /// Each route's state, in the setup's order.
     pub fn route_status(&self) -> Vec<String> {
-        self.output.borrow().route_status.clone()
+        self.output.route_status()
     }
 }

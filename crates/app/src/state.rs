@@ -2414,9 +2414,9 @@ impl State {
             ctl.rest(on);
             let ms = began.elapsed().as_millis();
             crate::log::note(&if on {
-                format!("nothing plays and no window shows: the sound rests, its device let go in {ms} ms")
+                format!("nothing plays and no window shows: the sound rests, asked in {ms} ms")
             } else {
-                format!("the sound wakes, its device taken in {ms} ms")
+                format!("the sound is asked to wake in {ms} ms; its own thread takes the device")
             });
         }
     }
