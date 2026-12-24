@@ -1747,6 +1747,10 @@ impl Hub {
         if wanted {
             self.prepared.remove(&next[0].id);
         }
+        // The line changed: the words of the song that was next stop being timed ahead.
+        if let Some(first) = next.first().filter(|_| !wanted) {
+            crate::lyrics::next_is(&first.id);
+        }
         let todo: Vec<Hit> = ahead(next, &self.prepared, &self.cache).into_iter().cloned().collect();
         // Those kept from before need no getting: only their videos are looked for.
         let videos = self.clients.videos_on.load(std::sync::atomic::Ordering::Relaxed);
@@ -1765,6 +1769,7 @@ impl Hub {
         self.bettered.extend(thinner.iter().cloned());
         self.prepared.extend(todo.iter().chain(had.iter().map(|h| &h.0)).map(|h| h.id.clone()));
         let (c, dir) = (self.clients.clone(), self.cache.clone());
+        let first = next.first().filter(|_| !wanted).cloned();
         std::thread::spawn(move || {
             if !wanted {
                 std::thread::sleep(AHEAD_AFTER);
@@ -1809,6 +1814,12 @@ impl Hub {
             }
             for (h, file) in &got {
                 look_ahead(&c, &video, file, h);
+            }
+            // Only the song lined up next has its words timed ahead, once its sound is here.
+            if let Some(h) = first
+                && let Some(file) = kept(&dir, &h.id)
+            {
+                crate::lyrics::ahead(&file, &h.artist, &h.title, f64::from(h.seconds));
             }
         });
     }

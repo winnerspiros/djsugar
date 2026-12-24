@@ -930,10 +930,54 @@ pub fn want(deck: usize, path: &std::path::Path) {
     }
 }
 
-/// Whether a deck holds the file at `path`, or the file it gave way to.
+/// Whether a deck holds the file at `path`, or the file it gave way to; or it is the song lined up next.
 fn held(path: &std::path::Path) -> bool {
     let wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
-    wanted.iter().any(|(_, p)| p == path || djsugar_engine::cache::replaced(p) == path)
+    let next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+    wanted.iter().map(|(_, p)| p).chain(next.as_ref()).any(|p| p == path || djsugar_engine::cache::replaced(p) == path)
+}
+
+/// The file of the song lined up next, its words timed ahead while another plays.
+static NEXT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// Whether lyrics are looked for online and timed by ear, as the decks last loaded them.
+static EARS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Notes whether lyrics are looked for `online` and timed by `ear`, for the song lined up next.
+pub fn ears(online: bool, ear: bool) {
+    EARS.store(u8::from(online) | u8::from(ear) << 1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Lets go of the song lined up next unless it is the one with YouTube `id`: the line changed. Its listening stops.
+pub fn next_is(id: &str) {
+    let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+    if next.as_ref().is_some_and(|p| sugar_net::youtube::kept_id(p) != Some(id)) {
+        let gone = next.take();
+        drop(next);
+        if *HEARD.lock().unwrap_or_else(|e| e.into_inner()) == gone && !gone.as_deref().is_some_and(held) {
+            djsugar_engine::word_timing::stop();
+        }
+    }
+}
+
+/// Times the words of the song lined up next, at `path`, while another plays: kept beside it as its `.lrc`, so
+/// the deck it is loaded to has them at once. Only that one song; it waits behind the decks' own listening, for
+/// the heat, and gives way to any work a deck asks for.
+pub fn ahead(path: &std::path::Path, artist: &str, title: &str, seconds: f64) {
+    let ears = EARS.load(std::sync::atomic::Ordering::Relaxed);
+    if ears & 2 == 0 || !djsugar_engine::background::playing() || held(path) {
+        return;
+    }
+    *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_owned());
+    djsugar_engine::background::lower_priority();
+    let began = std::time::Instant::now();
+    let lyrics = find(path, artist, title, seconds, ears & 1 != 0);
+    if lyrics.lines.is_empty() || !lyrics.untimed() && !unchecked(path) {
+        return;
+    }
+    if by_ear(path, lyrics, std::sync::Arc::new(|_| {})).is_some() {
+        crate::log::note(&format!("lyrics for {title} timed ahead in {} ms", began.elapsed().as_millis()));
+    }
 }
 
 /// Whether the deck holding the file at `path` plays.
@@ -964,6 +1008,15 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     };
     if called_off(path) || !held(path) {
         return None;
+    }
+    // Timed ahead while it waited, as the song lined up next: those times are taken, not heard again.
+    if lyrics.untimed()
+        && let Ok(kept) = std::fs::read_to_string(path.with_extension("lrc")).map(|t| Lyrics::parse(&t))
+        && !kept.lines.is_empty()
+        && !kept.untimed()
+        && !unchecked(path)
+    {
+        return Some(kept);
     }
     // Its AAC may have given way to its opus meanwhile: the file there now is listened to.
     let swapped = djsugar_engine::cache::replaced(path);

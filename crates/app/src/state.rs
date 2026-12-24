@@ -3483,6 +3483,10 @@ impl State {
     }
 
     fn load_entry(&mut self, job: Job, entry: library::Entry) {
+        crate::lyrics::ears(
+            self.settings.on(crate::settings::Opt::LyricsOnline),
+            self.settings.on(crate::settings::Opt::LyricsByEar),
+        );
         // A song still coming plays from its front; one kept whole is read whole.
         if let (Job::Deck(d, n), Source::File(p)) = (&job, &entry.source)
             && !p.is_file()
