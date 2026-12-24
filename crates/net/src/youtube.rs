@@ -988,6 +988,8 @@ struct Pacing {
     rest_until: Option<Instant>,
     rest: Duration,
     visitor: String,
+    /// Searches answered only as a new visitor: the session's visitor ID was refused them.
+    search_bare: bool,
 }
 
 /// A YouTube session: pacing, bot backoff and the visitor ID, shared by all calls.
@@ -1008,6 +1010,8 @@ pub struct YouTube {
     behind: bool,
     /// Asks for a song got ahead of its turn: they wait behind those of a song a deck waits for.
     early: bool,
+    /// Asks sent as a new visitor: no visitor ID, so one the session's ID was refused for is asked afresh.
+    bare: bool,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -1162,7 +1166,7 @@ impl YouTube {
         if c.sdk > 0 {
             m.insert("androidSdkVersion".into(), c.sdk.into());
         }
-        let visitor = self.visitor();
+        let visitor = if self.bare { String::new() } else { self.visitor() };
         if !visitor.is_empty() {
             m.insert("visitorData".into(), visitor.into());
         }
@@ -1278,7 +1282,7 @@ impl YouTube {
             .header("X-YouTube-Client-Name", c.id)
             .header("X-YouTube-Client-Version", c.version)
             .header("Origin", site);
-        let visitor = self.visitor();
+        let visitor = if self.bare { String::new() } else { self.visitor() };
         if !cookies.is_empty() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             req = req
@@ -1304,6 +1308,25 @@ impl YouTube {
 
     /// Searches music videos; `more` continues a previous page.
     pub fn search(&self, query: &str, more: Option<&str>) -> Result<Page> {
+        if !self.bare && self.lock().search_bare {
+            return Self { bare: true, ..self.clone() }.search_once(query, more);
+        }
+        match self.search_once(query, more) {
+            // Every client refused with 403: the session's visitor ID is refused searches from then on (the
+            // phone's every search 403'd from 150 s on, for good). Asked once more as a new visitor, at once.
+            Err(Error::Status(403)) if !self.bare => {
+                crate::note("youtube: search refused with 403 by every client: asked again as a new visitor");
+                let got = Self { bare: true, ..self.clone() }.search_once(query, more);
+                if got.is_ok() {
+                    self.lock().search_bare = true;
+                }
+                got
+            }
+            other => other,
+        }
+    }
+
+    fn search_once(&self, query: &str, more: Option<&str>) -> Result<Page> {
         let mut last = Error::Refused("YouTube search failed".into());
         let mut answered = false;
         let began = Instant::now();
@@ -1317,6 +1340,10 @@ impl YouTube {
             }
             // Every client refusing, one after another, held a video's hunt 38 s: past this the search gives up.
             if began.elapsed() >= SEARCH_BUDGET {
+                // Refusals stay refusals, so the search is asked again as a new visitor.
+                if matches!(last, Error::Status(403)) {
+                    break;
+                }
                 last = Error::Refused(format!("{last}, and no answer in {} ms", began.elapsed().as_millis()));
                 break;
             }
@@ -1325,7 +1352,9 @@ impl YouTube {
                 None if videos => json!({ "query": query, "params": "EgIQAQ==", "videoCategoryId": 10 }),
                 None => json!({ "query": query }),
             };
-            match self.post("search", c, body, SEARCH_TIMEOUT) {
+            // One ask never runs past the search's budget: a stalled ask held the hunt 14 s per search.
+            let left = SEARCH_BUDGET.saturating_sub(began.elapsed()).clamp(Duration::from_secs(2), SEARCH_TIMEOUT);
+            match self.post("search", c, body, left) {
                 Ok((200, v, _)) => {
                     let hits = parse_search(&v, RESULTS);
                     if !hits.is_empty() {
