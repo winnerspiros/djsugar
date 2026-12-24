@@ -184,10 +184,8 @@ pub fn takes_hardware_frames() -> bool {
     TAKES_HARDWARE_FRAMES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The file left while a picture is first drawn in place, and whether it is there: 0 never, 1 written, 2 taken away.
-static IN_PLACE_MARK: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-#[cfg(feature = "blade")]
-static IN_PLACE_MARKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The file left while a picture is first drawn in place.
+pub(crate) static IN_PLACE_MARK: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// Keeps the in-place mark at `path`; true when the last run's mark was still there, so it ended while drawing.
 pub fn mark_in_place_at(path: std::path::PathBuf) -> bool {
@@ -197,18 +195,6 @@ pub fn mark_in_place_at(path: std::path::PathBuf) -> bool {
     }
     let _ = IN_PLACE_MARK.set(path);
     left
-}
-
-/// Writes the mark before the first in-place picture is drawn, and takes it away once one was.
-#[cfg(feature = "blade")]
-pub(crate) fn mark_in_place(drawing: bool) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let Some(path) = IN_PLACE_MARK.get() else { return };
-    if drawing && IN_PLACE_MARKED.compare_exchange(0, 1, Relaxed, Relaxed).is_ok() {
-        let _ = std::fs::write(path, b"drawing a video in place");
-    } else if !drawing && IN_PLACE_MARKED.compare_exchange(1, 2, Relaxed, Relaxed).is_ok() {
-        let _ = std::fs::remove_file(path);
-    }
 }
 
 impl std::fmt::Debug for HardwareFrame {

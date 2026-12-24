@@ -107,7 +107,7 @@ impl Hardware {
         let kind = match self.kinds.iter().position(|k| k.format == format) {
             Some(k) => k,
             None => {
-                crate::paint::mark_in_place(true);
+                mark_in_place(true);
                 let sampler = context.create_ycbcr_sampler(format, gpu::YcbcrModel::Identity, false);
                 let film = shader(context, include_str!("../film.wgsl"), "");
                 let none = gpu::PipelineConstants::default();
@@ -162,7 +162,7 @@ impl Hardware {
         let mut pc = pass.with(&self.kinds[import.kind].pipeline);
         pc.bind(0, &Framed { frame: import.image.view, sizes, place });
         pc.draw(0, 3, layer, 1);
-        crate::paint::mark_in_place(false);
+        mark_in_place(false);
     }
 
     pub(super) fn destroy(&mut self, context: &gpu::Context) {
@@ -174,5 +174,19 @@ impl Hardware {
             context.destroy_render_pipeline(&mut k.pipeline);
             context.destroy_ycbcr_sampler(k.sampler);
         }
+    }
+}
+
+/// Whether the in-place mark is there: 0 never, 1 written, 2 taken away.
+static IN_PLACE_MARKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Writes the mark before the first in-place picture is drawn, and takes it away once one was.
+fn mark_in_place(drawing: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(path) = crate::paint::IN_PLACE_MARK.get() else { return };
+    if drawing && IN_PLACE_MARKED.compare_exchange(0, 1, Relaxed, Relaxed).is_ok() {
+        let _ = std::fs::write(path, b"drawing a video in place");
+    } else if !drawing && IN_PLACE_MARKED.compare_exchange(1, 2, Relaxed, Relaxed).is_ok() {
+        let _ = std::fs::remove_file(path);
     }
 }
