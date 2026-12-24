@@ -510,6 +510,36 @@ fn keep_spare(video: &str, agent: &'static str, formats: &[Format]) {
     all.drain(..over);
 }
 
+/// How long an answer is taken again for the same video rather than asked anew.
+const ANSWER_AGAIN: Duration = Duration::from_secs(120);
+
+/// The answer `agent`'s client gave for `video` within [`ANSWER_AGAIN`], its links still open.
+fn recent_answer(video: &str, agent: &str) -> Option<Vec<Format>> {
+    let all = SPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, _, formats, _) =
+        all.iter().rev().find(|(v, a, _, at)| v == video && *a == agent && at.elapsed() < ANSWER_AGAIN)?;
+    formats.iter().all(|f| expires(&f.url).is_none_or(|t| t > Instant::now())).then(|| formats.clone())
+}
+
+fn drop_spare(video: &str, agent: &str) {
+    SPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(v, a, ..)| !(v == video && *a == agent));
+}
+
+/// For a tap, the first asks moved so that two clients asked with no advert ahead are among them, given up on
+/// or not; the count of first asks.
+fn tap_asks(l: &Learned, slots: &mut Vec<usize>, first: usize, now: u64) -> usize {
+    let free = advert_free(l, now);
+    let no_advert = |s: usize| free.contains(&at(s).0.name) && !reloads(at(s).0);
+    let mut first = first.min(slots.len());
+    while slots[..first].iter().filter(|&&s| no_advert(s)).count() < 2 {
+        let Some(found) = slots[first..].iter().position(|&s| no_advert(s)) else { break };
+        let s = slots.remove(first + found);
+        slots.insert(first, s);
+        first += 1;
+    }
+    first
+}
+
 /// Another link to the file of `total` bytes `url` is for: on another server the link names, else another
 /// client's of the same length that needs nothing unlocked.
 fn front_elsewhere(video: &str, url: &str, ua: &'static str, total: u64) -> Option<(String, &'static str)> {
@@ -1432,9 +1462,13 @@ impl YouTube {
             picture_order(WON.load(std::sync::atomic::Ordering::Relaxed), &fails, !cookies.is_empty(), self.resting())
         };
         // Those given up on come last in the order: with a link held for an advert they are not asked at all.
-        let fresh = slots.iter().filter(|&&s| fails[s] < GIVE_UP).count();
+        // A tap is waited on: every client may be asked for it, and those with no advert ahead are asked at once,
+        // given up on or not. Only the Samsung signed in was asked for one, and it waited out its advert.
+        let tap = song && !early;
+        let fresh = if tap { slots.len() } else { slots.iter().filter(|&&s| fails[s] < GIVE_UP).count() };
         let first =
             if song { first_asks(&known, &mut slots, fresh, unix_now()) } else { slots.len().min(3).min(fresh.max(1)) };
+        let first = if tap { tap_asks(&known, &mut slots, first, unix_now()) } else { first };
         let asked: Vec<(&'static Client, bool)> = slots.iter().map(|&s| at(s)).collect();
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
         // without the advert answers at once; still held when none does, they are taken once it would end.
@@ -1462,6 +1496,18 @@ impl YouTube {
                     cookies.to_owned(),
                     race.clone(),
                 );
+                // Asked a moment ago for the same video, a song fetched again on another path takes that answer:
+                // its advert's wait went on meanwhile.
+                if !me.behind
+                    && let Some(f) = recent_answer(&video, c.agent)
+                {
+                    crate::note(&format!(
+                        "youtube {video} as {}: its answer of a moment ago taken again",
+                        who(c, signed)
+                    ));
+                    let _ = tx.send((i, Ok(f)));
+                    return;
+                }
                 std::thread::spawn(move || {
                     RACE.with(|r| *r.borrow_mut() = Some(race));
                     let at = Instant::now();
@@ -1669,6 +1715,8 @@ impl YouTube {
                     Err(Error::Stopped) => return Some(Err(Error::Stopped)),
                     Err(e) => {
                         failing(c, signed);
+                        // Its links failed: a fetch again of this video asks it afresh, not by this answer.
+                        drop_spare(video, c.agent);
                         crate::note(&format!("youtube {video} as {}: {e}", who(c, signed)));
                         last = e;
                         sent += on(sent, held.is_some());
@@ -1891,6 +1939,11 @@ impl YouTube {
                 let (order, answered) = crate::http::race(&links, headers, FIRST_BYTE);
                 if !answered {
                     crate::note(&format!("youtube {video}: no server sent a first byte; the next answer is taken"));
+                    // Another client's answer is in: its link, on another server, is tried now, not this one's
+                    // stream of pieces from the server that just could not be reached.
+                    if other_answer(video, ua) {
+                        return Err(Error::Unreachable);
+                    }
                     last = Error::Unreachable;
                     refused_files = true;
                     continue;
@@ -1926,6 +1979,8 @@ impl YouTube {
                         out.push((fresh, ua.to_owned()));
                     }
                     let itag = param(&url, "itag").map(str::to_owned);
+                    // This client is asked afresh too: a new link of its own may be let through where this was not.
+                    drop_spare(video, ua);
                     let other = self.each_source(video, tokens.as_ref(), |formats, theirs| {
                         let same = |g: &&Format| {
                             !g.pieces
@@ -3641,6 +3696,18 @@ mod tests {
         l.won = Some(1);
         assert_eq!(song_order(&l, &fails, false, false, 1_000_000)[0], 1);
         assert_eq!(Learned::read(&l.text()), l);
+    }
+
+    #[test]
+    fn a_tap_asks_two_with_no_advert_at_once() {
+        let mut l = Learned::default();
+        l.adverts[0] = 3;
+        let vr = slot(&VR, false).unwrap();
+        // The Samsung first, the others given up on and at the back.
+        let mut slots = vec![0, 2, 3, 1, vr];
+        let first = tap_asks(&l, &mut slots, 1, 0);
+        assert_eq!(first, 3);
+        assert_eq!(&slots[..3], &[0, 1, vr]);
     }
 
     #[test]
