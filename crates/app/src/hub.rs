@@ -1921,12 +1921,13 @@ impl Hub {
             return None;
         }
         let file = std::path::PathBuf::from(stream.url());
-        let kept = || c.onsets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).cloned();
+        let kept = || {
+            let held = c.onsets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).cloned();
+            held.or_else(|| crate::video::sync::kept_onsets(&id))
+        };
         let onsets = other.then(|| match kept() {
             Some(o) => {
-                crate::log::note(&format!(
-                    "video {id}: its sound's onsets kept from earlier this session, no sound fetched"
-                ));
+                crate::log::note(&format!("video {id}: its sound's onsets kept from earlier, no sound fetched"));
                 Some(o)
             }
             None => {
@@ -1960,6 +1961,7 @@ impl Hub {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .insert(id.clone(), o.clone());
+                        crate::video::sync::keep_onsets(&id, &o);
                         Some(o)
                     }
                     Err(e) => {

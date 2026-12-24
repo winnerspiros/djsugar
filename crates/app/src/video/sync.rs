@@ -194,6 +194,58 @@ pub fn matched(heard: &[f32], video: &[f32], marked: &[(f64, f64)]) -> Option<Ma
     (b > 30.0 && (a - b).abs() <= b * 0.005).then(|| Map { cuts: marked.to_vec(), ..Map::same() })
 }
 
+/// Where a video's onsets and its matches to songs are kept, past this launch.
+fn kept_dir() -> Option<std::path::PathBuf> {
+    crate::store::dir().map(|d| d.join("video_matches"))
+}
+
+/// The onsets of video `id`'s sound kept from an earlier launch: its sound is not fetched again to match.
+pub fn kept_onsets(id: &str) -> Option<Vec<f32>> {
+    let bytes = std::fs::read(kept_dir()?.join(format!("{id}.onsets"))).ok()?;
+    let o: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    (!o.is_empty()).then_some(o)
+}
+
+pub fn keep_onsets(id: &str, onsets: &[f32]) {
+    let Some(dir) = kept_dir() else { return };
+    let bytes: Vec<u8> = onsets.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(format!("{id}.onsets")), bytes));
+}
+
+fn match_file() -> Option<std::path::PathBuf> {
+    kept_dir().map(|d| d.join("matched.tsv"))
+}
+
+/// The sure match of song `key` to video `id` from an earlier launch: shown at once, waiting on no onsets.
+pub fn kept_match(key: &str, id: &str) -> Option<Map> {
+    let text = std::fs::read_to_string(match_file()?).ok()?;
+    let key = key.replace(['\t', '\n'], " ");
+    text.lines().rev().find_map(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f.len() < 4 || f[0] != key || f[1] != id {
+            return None;
+        }
+        let cuts = f.get(4).map_or(Vec::new(), |c| {
+            c.split(',')
+                .filter_map(|p| p.split_once(':'))
+                .filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+                .collect()
+        });
+        Some(Map { offset: f[2].parse().ok()?, ratio: f[3].parse().ok()?, cuts })
+    })
+}
+
+pub fn keep_match(key: &str, id: &str, map: &Map) {
+    let Some(f) = match_file() else { return };
+    let cuts: Vec<String> = map.cuts.iter().map(|(a, b)| format!("{a}:{b}")).collect();
+    let key = key.replace(['\t', '\n'], " ");
+    let line = format!("{key}\t{id}\t{}\t{}\t{}\n", map.offset, map.ratio, cuts.join(","));
+    use std::io::Write;
+    let _ = f.parent().map(std::fs::create_dir_all);
+    let _ =
+        std::fs::OpenOptions::new().create(true).append(true).open(&f).and_then(|mut o| o.write_all(line.as_bytes()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

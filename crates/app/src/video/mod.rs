@@ -455,6 +455,9 @@ impl Videos {
                     Some(_) => crate::log::note(&format!("video for {}: ready, matched to the song", k.key)),
                 }
                 if let Some(g) = &k.got {
+                    if let Some(m) = &map {
+                        sync::keep_match(&k.key, &g.id, m);
+                    }
                     self.matched.insert((k.key.clone(), g.id.clone()), map.clone());
                 }
                 k.map = Some(map);
@@ -594,7 +597,13 @@ impl Videos {
             }
             self.held = reason;
         }
-        if busy {
+        // A sharper picture waits for the first one's first frame: opened in its place it would start over.
+        let f = self.front;
+        if busy
+            || self.shown[f].as_deref() == Some(&song.key)
+                && !self.framed[f]
+                && self.opened[f].elapsed().as_secs_f64() < FIRST
+        {
             return;
         }
         let (want, why) = if hot && want > SHARP { (SHARP, "a hot phone") } else { (want, why) };
@@ -679,6 +688,11 @@ impl Videos {
             if let Some(map) = self.matched.get(&(k.key.clone(), got.id.clone())) {
                 crate::log::note(&format!("video for {}: matched before this session, that match kept", k.key));
                 k.map = Some(map.clone());
+                continue;
+            }
+            if let Some(map) = sync::kept_match(&k.key, &got.id) {
+                crate::log::note(&format!("video for {}: matched in an earlier launch, shown at once", k.key));
+                k.map = Some(Some(map));
                 continue;
             }
             let Some(video) = got.onsets.clone() else {
