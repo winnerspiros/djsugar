@@ -276,6 +276,15 @@ fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
     };
     let song = Hit { artist: ask.artist.clone(), title: ask.title.clone(), seconds: ask.secs, ..Hit::default() };
     let Some(hit) = by_code.as_ref().or_else(|| track(&found, &song)) else {
+        // Asked ahead before the song's length or code was known (a song TIDAL fetches ahead): not kept, so it is
+        // asked again by its code and length when it plays.
+        if ask.secs == 0 {
+            said(&format!(
+                "none yet, no track of {} found by name, its length not known: asked again later",
+                found.len()
+            ));
+            return None;
+        }
         said(&format!("none, no track of {} found runs {} s under that name", found.len(), ask.secs));
         return Some(None);
     };

@@ -728,6 +728,10 @@ impl Clients {
         match self.tidal.about(id) {
             Ok(a) => {
                 crate::log::note(&format!("TIDAL {id}: {a}"));
+                // The recording's code finds its Spotify canvas when it plays, whatever its name there.
+                if !a.isrc.is_empty() {
+                    crate::video::canvas::code(&hit.artist, &hit.title, &a.isrc);
+                }
                 let credits: Vec<String> = a.credits.iter().map(|(role, who)| format!("{role}: {who}")).collect();
                 let given = djsugar_engine::tags::Given {
                     fields: djsugar_engine::tags::TagFields {
