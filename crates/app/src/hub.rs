@@ -2272,11 +2272,6 @@ impl Hub {
     }
 }
 
-/// The first of `rows` from `at` on, going round, that is not among `unfound`; None when all are.
-pub fn findable(rows: &[Hit], at: usize, unfound: &[String]) -> Option<usize> {
-    (0..rows.len()).map(|k| (at + k) % rows.len()).find(|&r| !unfound.contains(&rows[r].id))
-}
-
 /// Bytes of a download's front that are in before a deck is handed it: a WebM's headers and its first cluster,
 /// near a second of opus. Its reader waits for any more it needs, so handing it sooner costs nothing.
 const FRONT: u64 = 24 * 1024;
@@ -3121,17 +3116,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn a_song_nothing_found_for_is_passed_over_for_the_next_row() {
-        let rows: Vec<Hit> = ["a", "b", "c"].iter().map(|id| Hit { id: (*id).into(), ..Default::default() }).collect();
-        let unfound = vec!["a".to_owned()];
-        assert_eq!(findable(&rows, 0, &unfound), Some(1), "row 0 failed before: row 1 plays");
-        assert_eq!(findable(&rows, 2, &unfound), Some(2));
-        assert_eq!(findable(&rows, 0, &[]), Some(0));
-        let all: Vec<String> = rows.iter().map(|h| h.id.clone()).collect();
-        assert_eq!(findable(&rows, 0, &all), None, "none left to play");
-    }
 
     #[test]
     fn a_deck_finds_a_prefixed_download_by_its_own_name() {

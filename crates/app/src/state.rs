@@ -9412,18 +9412,11 @@ impl State {
     /// Gets the `n`th song the player's search found online and plays it once it is here, songs like it after.
     /// Asked again within [`ASKED_AGAIN`] while it has not sounded yet, it is not fetched a second time.
     fn listen_online(&mut self, shelf: u8, n: usize) {
-        let Some(mut hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
-        let (mut n, mut skipped) = (n, None);
-        // A song no source found is not asked again this session: the next row plays, and the user is told.
+        let Some(hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
+        // A song no source found this session is not asked again on a tap: the user is told, nothing plays.
         if self.hub.unfound.contains(&hit.id) {
-            let rows = self.listen.online.songs(shelf);
-            let Some(r) = crate::hub::findable(rows, n, &self.hub.unfound) else {
-                self.toast = Some((format!("\"{}\" was not found", hit.title), crate::clock::now()));
-                return;
-            };
-            crate::log::note(&format!("\"{}\" was not found before: row {r} plays instead", hit.title));
-            skipped = Some(std::mem::replace(&mut hit, rows[r].clone()).title);
-            n = r;
+            self.toast = Some((format!("\"{}\" was not found", hit.title), crate::clock::now()));
+            return;
         }
         if let Some((id, at)) = &self.listen_asked
             && *id == hit.id
@@ -9469,11 +9462,7 @@ impl State {
         self.hub.fetch_hit(&hit, from, d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
-        let getting = match skipped {
-            Some(t) => format!("Skipped \"{t}\", not found; getting \"{}\"", hit.title),
-            None => format!("Getting \"{}\"", hit.title),
-        };
-        self.toast = Some((getting, crate::clock::now()));
+        self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
     }
 
     /// Plays the opened list shuffled, from a random row of it: the player's shuffle is put on.
@@ -9535,10 +9524,18 @@ impl State {
             return None;
         };
         let len = rows.len();
-        if let Some(r) = line.row(line.at, len) {
+        // Songs no source found this session are passed over as the line reaches them, said once each pass.
+        let mut at = line.at;
+        while let Some(r) = line.row(at, len).filter(|&r| at < line.at + len && self.hub.unfound.contains(&rows[r].id))
+        {
+            crate::log::note(&format!("the player passes over \"{}\": it was not found", rows[r].title));
+            self.toast = Some((format!("Skipped \"{}\": not found", rows[r].title), crate::clock::now()));
+            at += 1;
+        }
+        if let Some(r) = line.row(at, len) {
             let hit = rows[r].clone();
             if let Some(l) = &mut self.listen.online.line {
-                l.at += 1;
+                l.at = at + 1;
             }
             return Some((hit, line.service));
         }
