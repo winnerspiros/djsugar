@@ -529,7 +529,8 @@ impl Videos {
             None => Some(1),
             Some(k) => (k.got.is_none() && k.asks < ASKS && k.again.is_some_and(|t| now >= t)).then_some(k.asks + 1),
         };
-        let busy = self.kept.iter().any(Kept::busy);
+        // Only a first ask holds the next song's hunt up: a sharper picture coming for the one playing does not.
+        let busy = self.kept.iter().any(|k| k.coming.is_some());
         let playing = songs.first().and_then(|s| Some((s, due(s)?)));
         let next = || songs.get(1).filter(|_| !busy).and_then(|s| Some((s, due(s)?)));
         if let Some((s, asks)) = playing.or_else(next) {
