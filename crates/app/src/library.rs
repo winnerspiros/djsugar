@@ -81,6 +81,8 @@ pub mod own_cover {
     pub const TINY: u32 = 200;
     /// Lookups at once at most: the songs shown or played are few, and the net is shared with the sound.
     const AT_ONCE: usize = 2;
+    /// How long the picture of a song still downloading is waited for beside it before catalogues are asked.
+    const BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
     static ASKED: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
 
     fn kept_as(path: &Path) -> Option<PathBuf> {
@@ -117,6 +119,25 @@ pub mod own_cover {
         let track = sugar_net::Hit { title: title.into(), artist: artist.into(), seconds, ..Default::default() };
         let path = path.to_path_buf();
         std::thread::spawn(move || {
+            // A song played while it downloads gets the picture its list showed kept beside it once the download
+            // ends: that one is waited for first, as no catalogue may know the song for sure.
+            let beside = path.with_extension("jpg");
+            let waiting = std::time::Instant::now();
+            while waiting.elapsed() < BESIDE_WAIT && !beside.is_file() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            if beside.is_file() {
+                crate::log::note(&format!(
+                    "picture for own song \"{}\": the one its list showed, kept beside it after {} ms",
+                    track.title,
+                    waiting.elapsed().as_millis()
+                ));
+                if let Some(asked) = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+                    asked.remove(&path);
+                }
+                found();
+                return;
+            }
             // A song asked while others are looked for waits its turn: dropped, it had no picture until its next load.
             let turn = Turn::take();
             let began = std::time::Instant::now();
