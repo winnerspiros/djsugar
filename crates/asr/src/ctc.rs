@@ -304,6 +304,11 @@ impl std::fmt::Debug for Aligner {
 }
 
 impl Aligner {
+    /// The backends it runs on, by name, the first tried first.
+    pub fn chips(&self) -> Vec<&str> {
+        self.emitters.iter().map(|e| e.name()).collect()
+    }
+
     /// The log-chances of 16 kHz mono `sound`, scaled by its song's `level` ([`level`]) first; `going` as for
     /// [`emissions`].
     pub fn emissions(&self, sound: &[f32], level: (f32, f32), going: &dyn Fn() -> bool) -> Result<Emissions, String> {

@@ -131,9 +131,16 @@ fn ctc_aligner() -> Result<std::sync::Arc<djsugar_asr::ctc::Aligner>, String> {
     let hash = std::fs::read_to_string(dir.join(format!("{}.bin.sha256", djsugar_asr::ctc::NAME))).unwrap_or_default();
     let build = hash.get(..12).map(|h| format!(", NPU part {h}")).unwrap_or_default();
     crate::note(&format!("aligner: the CTC model loaded as {al:?}{build} in {} ms", began.elapsed().as_millis()));
-    // Its parts for every chip it might run on, as the one it took is not told apart here.
-    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
-    *slot = Some((al.clone(), crate::held::Loaded::new("the CTC aligner", "its chip", crate::held::file_bytes(files))));
+    // Only the parts of the chips it runs on: every chip's parts in the folder were counted, 1145 MB for a 221 MB
+    // NPU part.
+    let chips = al.chips();
+    let files = chips.iter().filter_map(|c| djsugar_infer::Kind::parse(c)).flat_map(|k| {
+        let file = dir.join(k.file(djsugar_asr::ctc::NAME));
+        let bin = (k == djsugar_infer::Kind::Qnn).then(|| file.with_extension("bin"));
+        std::iter::once(file).chain(bin)
+    });
+    let loaded = crate::held::Loaded::new("the CTC aligner", chips.join(" and "), crate::held::file_bytes(files));
+    *slot = Some((al.clone(), loaded));
     Ok(al)
 }
 
