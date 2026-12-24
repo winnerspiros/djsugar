@@ -895,7 +895,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     if let (Some(analysis), Some(path)) = (later.as_mut(), path) {
         // A song skipped in seconds in the player page costs no beats; on a very warm phone a song lined up
         // waits for them as another plays: the heard one keeps the cores, the DSP grid serves meanwhile.
-        if !crate::background::wait_to_settle(deck, "beats", latest)
+        if !crate::background::wait_to_play(deck, "beats", BEATS_AFTER, latest)
             || !crate::background::wait_while_hot(deck, "beats", latest)
         {
             return Ok(());
@@ -927,6 +927,9 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     }
     Ok(())
 }
+
+/// How long a song plays in the player page before its beats are found: the player mixes on the DSP grid.
+const BEATS_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[cfg(test)]
 mod tests {

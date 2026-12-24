@@ -350,13 +350,25 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 /// Whether heavy work for a song may start: at once in the DJ view; in the player page once it has played
 /// [`SETTLE`]. A song only lined up there waits until it plays: the mix into it goes by the DSP grid, and work
 /// for a lined-up song was thrown away half done each time the line changed.
+#[cfg(test)]
 fn settled(player: bool, played: Option<std::time::Duration>) -> bool {
-    !player || played.is_some_and(|p| p >= SETTLE)
+    played_enough(player, played, SETTLE)
+}
+
+/// Whether heavy work for a song may start, as `settled` says, after `at_least` of playing.
+fn played_enough(player: bool, played: Option<std::time::Duration>, at_least: std::time::Duration) -> bool {
+    !player || played.is_some_and(|p| p >= at_least)
 }
 
 /// Waits until heavy work for the song on `deck` may start (see `settled`); false if the song left meanwhile.
 /// The log says once when it waits and once how it ended.
 pub fn wait_to_settle(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
+    wait_to_play(deck, what, SETTLE, wanted)
+}
+
+/// [`wait_to_settle`], the song in the player page having played `at_least`: its beats wait for 15 s of it, as the
+/// player mixes on the DSP grid and most songs skipped are skipped before that.
+pub fn wait_to_play(deck: usize, what: &str, at_least: std::time::Duration, wanted: impl Fn() -> bool) -> bool {
     let began = std::time::Instant::now();
     let played = || {
         let since = PLAYING_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -371,7 +383,7 @@ pub fn wait_to_settle(deck: usize, what: &str, wanted: impl Fn() -> bool) -> boo
             }
             return false;
         }
-        if settled(player(), played()) {
+        if played_enough(player(), played(), at_least) {
             if said {
                 crate::note(&format!("{what} for deck {deck} starts after {} ms settling", ms(began)));
             }
@@ -1174,6 +1186,9 @@ mod tests {
         assert!(!settled(true, None), "just loaded");
         assert!(!settled(true, Some(s(2))), "played two seconds");
         assert!(settled(true, Some(s(5))), "played long enough");
+        assert!(!played_enough(true, Some(s(10)), s(15)), "beats wait for 15 s in the player");
+        assert!(played_enough(true, Some(s(15)), s(15)));
+        assert!(played_enough(false, None, s(15)), "not in the DJ view");
     }
 
     #[test]

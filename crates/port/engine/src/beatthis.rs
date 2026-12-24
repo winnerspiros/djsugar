@@ -201,8 +201,10 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
     // the DSP grid stands in, so there a hot phone holds them (keeping the pieces done) until it cools.
     let pace = std::cell::RefCell::new(crate::background::Pace::new("beats"));
     let paced = || stop() || !pace.borrow_mut().between(!crate::background::player(), || !stop());
-    let net = |m, npu| Net { cpu: m, npu, stop: &paced, on_npu: 0, on_cpu: 0 };
-    let mut bt = BeatThis::from_models(net(&cpu.mel, None), net(&cpu.beat, npu));
+    // The mel's pieces are small and the beat model waits on them: paced too, its 10 s were mostly the pauses.
+    let mel = Net { cpu: &cpu.mel, npu: None, stop, on_npu: 0, on_cpu: 0 };
+    let beat = Net { cpu: &cpu.beat, npu, stop: &paced, on_npu: 0, on_cpu: 0 };
+    let mut bt = BeatThis::from_models(mel, beat);
     let mut stream = bt.stream(audio.sample_rate).map_err(|e| e.to_string())?;
     let mut mono = Vec::new();
     for chunk in audio.decoded_chunks() {
