@@ -1681,12 +1681,12 @@ impl Hub {
                     continue;
                 }
                 let began = std::time::Instant::now();
-                let got = if wanted {
+                let fetched = if wanted {
                     c.fetch(sv, &h, &dir, &|_, _| true)
                 } else {
                     sugar_net::youtube::ahead(|| c.fetch(sv, &h, &dir, &|_, _| true))
                 };
-                match got {
+                match fetched {
                     Ok(file) => {
                         crate::log::note(&got_ahead_line(&h.id, &file, place, began.elapsed().as_millis()));
                         got_ahead(&h.id, std::time::Instant::now());
