@@ -15,6 +15,9 @@ const HOLD_HEAT: u8 = 1;
 /// while the first song loaded.
 const PLAYED_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The rest before each song mapped while music plays.
+const PLAYING_REST: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// What the phone is doing, as far as the pass's rule needs it.
 #[derive(Clone, Copy, Default)]
 struct Now {
@@ -33,7 +36,7 @@ struct Now {
 enum Rule {
     /// Not at all, for this reason.
     Stop(&'static str),
-    /// On the little cores only, resting between songs, with this reason.
+    /// On the little cores only, a minute's rest before each song, with this reason.
     Small(&'static str),
     /// On the background cores.
     Free,
@@ -103,7 +106,7 @@ impl Said {
         self.at = Some(now);
         Some(match r {
             Rule::Stop(why) => format!("song maps stop: {why}"),
-            Rule::Small(why) => format!("song maps go on, on the little cores only: {why}"),
+            Rule::Small(why) => format!("song maps go on, one a minute on the little cores: {why}"),
             Rule::Free => "song maps go on at full pace".to_string(),
         })
     }
@@ -262,8 +265,13 @@ fn work() {
                     }
                 };
                 djsugar_engine::background::keep_to_heat_cores(u8::from(small));
+                // While music plays a map took 38 to 58 % of a core with a 2 s rest: one song, then a minute's
+                // rest, cut short once nothing plays.
                 if small {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let rested = std::time::Instant::now();
+                    while rested.elapsed() < PLAYING_REST && rule_now() != Rule::Free {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
                 }
                 pace.between(false, || true);
                 // A song's AAC let go for its opus while it waited is mapped from the opus.
