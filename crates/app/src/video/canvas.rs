@@ -69,15 +69,86 @@ fn looked() -> &'static Mutex<HashMap<String, Option<PathBuf>>> {
     LOOKED.get_or_init(Mutex::default)
 }
 
+/// The songs whose canvas is being looked up now.
+static LOOKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A song's claim to be looked up by this lookup alone, let go when dropped.
+struct Looking(String);
+
+impl Looking {
+    fn all() -> std::sync::MutexGuard<'static, Vec<String>> {
+        LOOKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn claim(name: &str) -> Option<Self> {
+        let mut all = Self::all();
+        (!all.iter().any(|n| n == name)).then(|| {
+            all.push(name.to_owned());
+            Self(name.to_owned())
+        })
+    }
+
+    fn busy(name: &str) -> bool {
+        Self::all().iter().any(|n| n == name)
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        Self::all().retain(|n| *n != self.0);
+    }
+}
+
+/// The recording codes (ISRC) of songs this launch, by artist and title, as the source of their sound gave them:
+/// the Spotify track is asked by its code before by its name and length.
+static CODES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn coded(artist: &str, title: &str) -> String {
+    format!("{} - {}", artist.trim(), title.trim()).to_lowercase()
+}
+
+/// Says the song `title` by `artist` is the recording `isrc`.
+pub fn code(artist: &str, title: &str, isrc: &str) {
+    let mut codes = CODES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if codes.len() >= 512 {
+        codes.drain(..128);
+    }
+    codes.push((coded(artist, title), isrc.to_owned()));
+}
+
+fn code_of(artist: &str, title: &str) -> Option<String> {
+    let key = coded(artist, title);
+    let codes = CODES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    codes.iter().rev().find(|(k, _)| *k == key).map(|(_, c)| c.clone())
+}
+
+/// Looks the song's canvas up and fetches it to disk before it is shown, as its video's hunt begins: the hunt
+/// that finds no video then hands it over at once, not after its own search and the canvas's fetch.
+pub fn ahead(ask: &Ask) {
+    let ask = ask.clone();
+    let _ = std::thread::Builder::new().name("canvas ahead".into()).spawn(move || {
+        let name = format!("{} - {}", ask.artist, ask.title);
+        let said = |what: &str| crate::log::note(&format!("canvas for {name}, ahead: {what}"));
+        let _ = remembered(looked(), &name, &said, || look(&ask, &said));
+    });
+}
+
 /// The file `name`'s canvas is in, looked up once a launch: `look` says Some(None) when there surely is none, and
 /// None when that is not known, which is not kept so it is asked again.
 fn remembered(
-    memo: &Mutex<HashMap<String, Option<PathBuf>>>,
+    kept: &Mutex<HashMap<String, Option<PathBuf>>>,
     name: &str,
     said: &dyn Fn(&str),
     look: impl FnOnce() -> Option<Option<PathBuf>>,
 ) -> Option<PathBuf> {
-    let memo = || memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let memo = || kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A lookup begun ahead of the song's turn is waited on, not made twice.
+    let Some(_looking) = Looking::claim(name) else {
+        while Looking::busy(name) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        return remembered(kept, name, said, look);
+    };
     // Taken out first: a guard in the match's head would live through its arms, and the insert below would wait on
     // it forever.
     let had = memo().get(name).cloned();
@@ -180,10 +251,21 @@ fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
         return None;
     };
     let at = std::time::Instant::now();
-    let words = format!("{} {}", ask.artist, ask.title);
-    let found = match account {
-        Some(a) => crate::spotify::list(a, &crate::spotify::search(&words), None).map(|p| p.hits),
-        None => sugar_net::spotweb::search(&words),
+    let search = |words: &str| match account {
+        Some(a) => crate::spotify::list(a, &crate::spotify::search(words), None).map(|p| p.hits),
+        None => sugar_net::spotweb::search(words),
+    };
+    // The very recording, by its code: a name in another script or a length a second off is no matter then.
+    let by_code = code_of(&ask.artist, &ask.title).and_then(|isrc| {
+        let hits = search(&format!("isrc:{isrc}")).ok()?;
+        let near = |h: &&Hit| ask.secs == 0 || h.seconds == 0 || h.seconds.abs_diff(ask.secs) <= 10;
+        let hit = hits.iter().filter(|h| !h.id.starts_with(crate::spotify::LIST)).find(near)?.clone();
+        said(&format!("track {} found by its ISRC {isrc} in {} ms", hit.id, at.elapsed().as_millis()));
+        Some(hit)
+    });
+    let found = match by_code.clone() {
+        Some(hit) => Ok(vec![hit]),
+        None => search(&format!("{} {}", ask.artist, ask.title)),
     };
     let found = match found {
         Ok(hits) => hits,
@@ -193,7 +275,7 @@ fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
         }
     };
     let song = Hit { artist: ask.artist.clone(), title: ask.title.clone(), seconds: ask.secs, ..Hit::default() };
-    let Some(hit) = track(&found, &song) else {
+    let Some(hit) = by_code.as_ref().or_else(|| track(&found, &song)) else {
         said(&format!("none, no track of {} found runs {} s under that name", found.len(), ask.secs));
         return Some(None);
     };
@@ -223,11 +305,9 @@ fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
         }
     };
     let _ = std::fs::create_dir_all(&dir);
-    let part = to.with_extension("part");
     let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
-    let got = sugar_net::http::download(&url, &[], &part, None, 1, &going)
-        .map_err(|e| e.to_string())
-        .and_then(|n| std::fs::rename(&part, &to).map(|()| n).map_err(|e| e.to_string()));
+    // In ranges on four threads, kept whole only once all is in: one thread took 21 s over 8.5 MB.
+    let got = sugar_net::http::download(&url, &[], &to, None, 4, &going).map_err(|e| e.to_string());
     match got {
         Ok(n) => {
             said(&format!("found for track {}, {} kB fetched in {} ms", hit.id, n / 1000, at.elapsed().as_millis()));
@@ -235,7 +315,6 @@ fn look(ask: &Ask, said: &dyn Fn(&str)) -> Option<Option<PathBuf>> {
             Some(Some(to))
         }
         Err(e) => {
-            let _ = std::fs::remove_file(&part);
             said(&format!("refused, its video was not fetched: {e}"));
             None
         }

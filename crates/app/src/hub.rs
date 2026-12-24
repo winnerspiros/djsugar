@@ -644,6 +644,9 @@ impl Clients {
             let searched = self.tidal.search(words.trim(), None);
             (isrc.join().ok().flatten(), searched)
         });
+        if let Some(code) = &isrc {
+            crate::video::canvas::code(&hit.artist, &hit.title, code);
+        }
         let coded = isrc.as_deref().and_then(|code| {
             let found = self.tidal.by_isrc(code).inspect_err(|e| crate::log::note(&format!("TIDAL isrc {code}: {e}")));
             let near = |t: &&Hit| hit.seconds == 0 || t.seconds.abs_diff(hit.seconds) <= 3;
@@ -1692,6 +1695,11 @@ impl Hub {
                 }
             };
             let own = ask.id.as_deref().unwrap_or("");
+            // A catalogue's song, with no video of its own, is the likeliest to show its canvas: looked up beside
+            // the hunt, not after it gives up.
+            if own.is_empty() && crate::spotify::account().is_some() {
+                crate::video::canvas::ahead(ask);
+            }
             // Asked behind the songs' own asks: a song's sound never waits for a video.
             let yt = c.youtube.behind();
             let tube = Tube { yt: yt.clone(), c: c.clone() };
