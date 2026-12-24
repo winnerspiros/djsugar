@@ -677,6 +677,103 @@ fn keep(file: &std::path::Path, text: &str) {
 }
 
 /// Why a list did not come, for the DJ: Spotify's own reasons are not for reading.
+/// A deck's load that moves no byte for this long is asked of the other sources too, and the DJ is told.
+const LOAD_STALL: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Whether a load whose bytes last moved `still` ago is asked again on another path: once a load.
+fn stalled(still: std::time::Duration, retried: bool) -> bool {
+    !retried && still >= LOAD_STALL
+}
+
+/// A deck's fetch, `stop` calling it off: with no byte in for [`LOAD_STALL`] the other sources are asked too and
+/// the first file of either is taken. A tap once waited 35 s on a fetch that said nothing more, and was let be.
+#[allow(clippy::too_many_arguments)]
+fn fetch_watched(
+    c: &Arc<Clients>,
+    sv: Service,
+    wanted: &Hit,
+    dir: &std::path::Path,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    tx: &Sender<Reply>,
+    id: &str,
+    began: std::time::Instant,
+) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    let (got_tx, got) = channel();
+    let won = Arc::new(AtomicBool::new(false));
+    // When bytes last came, in ms since `began`.
+    let moved = Arc::new(AtomicU64::new(0));
+    let attempt = |again: bool| {
+        let (c, wanted, dir, tx, id) = (c.clone(), wanted.clone(), dir.to_path_buf(), tx.clone(), id.to_owned());
+        let (stop, won, moved, got_tx) = (stop.clone(), won.clone(), moved.clone(), got_tx.clone());
+        std::thread::spawn(move || {
+            // The last share told and the bytes in.
+            let last = std::sync::Mutex::new((0u8, 0u64));
+            let progress = |done: u64, total: u64| {
+                if stop.load(Relaxed) || won.load(Relaxed) {
+                    return false;
+                }
+                let mut l = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if done > l.1 {
+                    l.1 = done;
+                    moved.store(began.elapsed().as_millis() as u64, Relaxed);
+                }
+                if let Some(pct) = (done * 100).checked_div(total) {
+                    let pct = pct as u8;
+                    if pct != l.0 {
+                        l.0 = pct;
+                        let _ = tx.send(Reply::Progress(id.clone(), f32::from(pct) / 100.0));
+                    }
+                }
+                true
+            };
+            let r = if again {
+                c.elsewhere(sv, &wanted, &dir, &progress)
+                    .ok_or_else(|| sugar_net::Error::Refused("no other source has it".into()))
+            } else {
+                c.fetch(sv, &wanted, &dir, &progress)
+            };
+            let _ = got_tx.send((again, r));
+        });
+    };
+    attempt(false);
+    let (mut out, mut retried) = (1, false);
+    loop {
+        match got.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok((again, Ok(file))) => {
+                won.store(true, Relaxed);
+                if again {
+                    crate::log::note(&format!("{id}: taken from another source, the first path still had nothing"));
+                }
+                return Ok(file);
+            }
+            Ok((_, Err(e))) => {
+                out -= 1;
+                if out == 0 || matches!(e, sugar_net::Error::Stopped) {
+                    won.store(true, Relaxed);
+                    return Err(e);
+                }
+            }
+            // Called off, a path that hangs is not waited on.
+            Err(_) if stop.load(Relaxed) => return Err(sugar_net::Error::Stopped),
+            Err(_) => {
+                let still = began.elapsed().saturating_sub(std::time::Duration::from_millis(moved.load(Relaxed)));
+                if stalled(still, retried) {
+                    retried = true;
+                    out += 1;
+                    crate::log::note(&format!(
+                        "{id}: nothing came in {} ms; the other sources are asked too",
+                        still.as_millis()
+                    ));
+                    let why = format!("Still getting \"{}\": asking other sources too", wanted.title);
+                    let _ = tx.send(Reply::Slow(id.to_owned(), why));
+                    attempt(true);
+                }
+            }
+        }
+    }
+}
+
 fn plain(sv: Service, e: &sugar_net::Error) -> String {
     crate::log::note(&format!("{} did not answer a search: {e:?}", sv.title()));
     if sv == Service::Spotify { "Spotify did not answer. Try again".into() } else { e.to_string() }
@@ -695,6 +792,8 @@ pub enum Reply {
     /// A hit's picture, for the search it was asked in.
     Thumb(String, Art, u64),
     Failed(Option<String>, String),
+    /// A deck's load that is slow to come, named by its key, and what is done about it, for the DJ to see.
+    Slow(String, String),
     /// What the service has that goes with the track asked about, named by its key.
     Suggested(String, Service, Vec<Hit>),
     /// Songs like one of the player's line, named by its key.
@@ -1770,22 +1869,7 @@ impl Hub {
         }
         let (c, tx, dir) = (self.clients.clone(), self.tx.clone(), self.cache.clone());
         std::thread::spawn(move || {
-            let last = std::sync::Mutex::new(0u8);
             let began = std::time::Instant::now();
-            let progress = |done: u64, total: u64| {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return false;
-                }
-                if let Some(pct) = (done * 100).checked_div(total) {
-                    let pct = pct as u8;
-                    let mut l = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if pct != *l {
-                        *l = pct;
-                        let _ = tx.send(Reply::Progress(id.clone(), f32::from(pct) / 100.0));
-                    }
-                }
-                true
-            };
             // The picture and what viewers marked are asked for while the audio comes, not after it.
             let youtube = sv == Service::YouTube;
             // A song kept on the phone is handed on at once: its picture, kept beside it, is not asked again, and
@@ -1869,7 +1953,7 @@ impl Hub {
             });
             // A deck reading a try that stops short waits on the song as a whole: another try may bring it.
             let song = sugar_net::growing::fetching(&dir, &id);
-            let r = c.fetch(sv, &wanted, &dir, &progress);
+            let r = fetch_watched(&c, sv, &wanted, &dir, &stop, &tx, &id, began);
             if r.is_ok() {
                 let (c, wanted, dir) = (c.clone(), wanted.clone(), dir.clone());
                 std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &wanted, &dir)));
@@ -2222,6 +2306,11 @@ impl Hub {
                     self.prefetch();
                     if !append {
                         self.resolve_ahead();
+                    }
+                }
+                Reply::Slow(id, why) => {
+                    if self.fetching.iter().any(|x| x.0 == id) {
+                        self.status = why;
                     }
                 }
                 Reply::Progress(id, f) => {
@@ -2966,6 +3055,14 @@ fn every_page(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_load_with_nothing_in_for_8_s_is_asked_again_once() {
+        let s = std::time::Duration::from_secs;
+        assert!(!super::stalled(s(7), false));
+        assert!(super::stalled(s(8), false));
+        assert!(!super::stalled(s(30), true), "asked again once a load");
+    }
+
     /// A catalogue's track plays from the front of its match's download, found by the match the matcher keeps.
     #[test]
     fn a_catalogue_track_plays_from_the_front_of_its_match() {
