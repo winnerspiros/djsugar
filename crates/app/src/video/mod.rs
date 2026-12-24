@@ -1872,13 +1872,12 @@ mod droid {
                                 crate::log::note(&format!("video {name}: a frame's pixels could not be read: {why}"));
                             }
                             n.unread += 1;
-                            // A phone whose decoder refuses its buffers to the GPU from the start never will:
-                            // this run of the app reads every video from plain buffers instead.
-                            // A codec the system reclaimed (another decoder took its place) is opened anew; the
-                            // GPU reading in place is not to blame, so it is not given up for the run.
+                            // A codec the system reclaimed for another decoder is opened anew, reading in place kept.
                             if why.contains("Reclaimed") {
                                 return Err(format!("{RECLAIMED}: {why}"));
                             }
+                            // A phone whose decoder refuses its buffers to the GPU from the start never will:
+                            // this run of the app reads every video from plain buffers instead.
                             if reader.is_some() && n.handed == 0 && n.unread >= IN_PLACE_TRIES {
                                 IN_PLACE_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
                                 return Err(format!("{IN_PLACE_FAILED}: {why}"));
