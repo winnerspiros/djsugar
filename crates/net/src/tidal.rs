@@ -184,8 +184,8 @@ impl Account {
 
     fn call(&self, url: &str) -> Result<Value> {
         let access = self.lock().1.clone();
-        let req = agent().get(url).header("Authorization", &format!("Bearer {access}"));
-        req = req.header("Accept", "application/json");
+        let req =
+            agent().get(url).header("Authorization", &format!("Bearer {access}")).header("Accept", "application/json");
         let sent = req.config().timeout_global(Some(TIMEOUT)).build().call();
         match read(sent)? {
             (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
