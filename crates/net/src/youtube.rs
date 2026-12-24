@@ -1693,7 +1693,7 @@ impl YouTube {
                 // Pieces are the last resort, as are the files of a client whose files were refused part way.
                 let lesser_here = !good(&formats) || files_refused(c.agent);
                 if song && lesser.is_none() && lesser_here && (sent < fresh || back < sent || held.is_some()) {
-                    let what = fullest(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told);
+                    let what = leading(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told);
                     let wait = if held.is_some() { HELD_BUDGET } else { LESSER_WAIT };
                     crate::note(&format!(
                         "youtube {video} as {}: only {what} here; another client is given {} ms to offer opus",
@@ -1709,7 +1709,7 @@ impl YouTube {
                 if song {
                     crate::note(&format!(
                         "youtube {video}: {} from {}{}",
-                        fullest(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told),
+                        leading(&formats).map_or_else(|| "a stream of pieces (AAC)".to_owned(), told),
                         who(c, signed),
                         if asks_ad_free(c, signed) { ", asked with no advert ahead" } else { ", with no advert ahead" }
                     ));
@@ -2573,6 +2573,12 @@ fn has_opus(f: &[Format]) -> bool {
 /// How the log names a stream: `opus at 147 kbit/s, 48000 Hz`.
 fn told(f: &Format) -> String {
     format!("{} at {} kbit/s, {} Hz", if f.codec.is_empty() { f.ext() } else { &f.codec }, f.bitrate / 1000, f.hz)
+}
+
+/// The sound taken first of a client's ranked `formats`, as the log names what a song comes as: the fullest
+/// by bitrate is often the AAC listed above the opus that is taken.
+fn leading(f: &[Format]) -> Option<&Format> {
+    f.iter().find(|f| f.height == 0 && !f.pieces)
 }
 
 /// The fullest sound among a client's `formats`, none where it lists only pictures or pieces.
