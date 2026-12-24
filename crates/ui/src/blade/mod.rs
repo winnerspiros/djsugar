@@ -368,11 +368,11 @@ impl Staging {
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 enum Target {
     /// No surface while the window is away.
     Surface {
-        surface: Option<gpu::Surface>,
+        /// Boxed: blade's surface is large beside the offscreen target.
+        surface: Option<Box<gpu::Surface>>,
         config: gpu::SurfaceConfig,
     },
     Offscreen {
@@ -561,7 +561,7 @@ impl<'w> Renderer<'w> {
         };
         let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
         let info = surface.info();
-        let target = Target::Surface { surface: Some(surface), config };
+        let target = Target::Surface { surface: Some(Box::new(surface)), config };
         let mut r = Self::build(Arc::new(context), info.format, cache.or(early.cache), target);
         r.seen = info.usage.contains(gpu::TextureUsage::COPY);
         r.window = Some(Box::new(window));
@@ -604,7 +604,7 @@ impl<'w> Renderer<'w> {
             self.context.destroy_surface(&mut made);
             return Err(RendererError::Unsupported);
         }
-        *surface = Some(made);
+        *surface = Some(Box::new(made));
         self.laid = None;
         self.seen = info.usage.contains(gpu::TextureUsage::COPY);
         self.window = Some(Box::new(window));
@@ -792,7 +792,7 @@ impl<'w> Renderer<'w> {
             Err(gpu::SurfaceError::Lost) => {
                 let window = self.window.as_deref()?;
                 self.context.destroy_surface(surface);
-                *surface = self.context.create_surface(&window).ok()?;
+                **surface = self.context.create_surface(&window).ok()?;
             }
         }
         for sync in self.syncs.iter_mut().filter_map(Option::take) {
