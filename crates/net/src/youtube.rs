@@ -2852,10 +2852,17 @@ fn unlocked(f: Format) -> Result<Format> {
     Ok(Format { url, sig: None, ..f })
 }
 
+/// The bitrate from which an AAC stream is a paid account's fuller one, not the ordinary 128 kbit/s.
+const PAID_AAC: u64 = 192_000;
+
 fn rank(mut f: Vec<Format>) -> Vec<Format> {
-    // The fullest first, whatever it is packed in; of two as full, the one at the output's 48 kHz, then the AAC.
-    // A thin stream only when nothing else is.
-    f.sort_by(|a, b| a.low.cmp(&b.low).then(b.bitrate.cmp(&a.bitrate)).then(b.hz.cmp(&a.hz)).then(b.m4a.cmp(&a.m4a)));
+    // Opus before the ordinary AAC at 44.1 kHz, whatever bitrate each is listed at: the AAC's is often listed the
+    // higher, which took it over the opus beside it. A paid account's 256 kbit/s AAC is fuller and goes first.
+    // Then the fullest, then the one at the output's 48 kHz. A thin stream only when nothing else is.
+    let plain_aac = |f: &Format| f.m4a && f.bitrate < PAID_AAC;
+    f.sort_by(|a, b| {
+        a.low.cmp(&b.low).then(plain_aac(a).cmp(&plain_aac(b))).then(b.bitrate.cmp(&a.bitrate)).then(b.hz.cmp(&a.hz))
+    });
     f
 }
 
@@ -3632,6 +3639,13 @@ mod tests {
         let f = player_formats(&v).unwrap();
         assert_eq!(f.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["o", "hi", "lo"]);
         assert_eq!(f[0].ext(), "webm");
+        // An AAC listed at a higher bitrate than the opus beside it still goes after it; a paid one before.
+        let v = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
+            {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "aac", "bitrate": 135_000},
+            {"mimeType": "audio/webm; codecs=\"opus\"", "url": "o", "bitrate": 128_000},
+            {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "paid", "bitrate": 260_000}]}});
+        let f = player_formats(&v).unwrap();
+        assert_eq!(f.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["paid", "o", "aac"]);
     }
 
     #[test]
