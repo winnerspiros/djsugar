@@ -316,6 +316,37 @@ fn instagram(artist: &str, title: &str, seconds: f64) -> Option<String> {
         .flatten()
 }
 
+/// Where the TIDAL account is kept, once the hub has said.
+static TIDAL: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Tells where the TIDAL account is kept, so its words can be asked for from anywhere.
+pub fn tidal_kept_in(file: &std::path::Path) {
+    let _ = TIDAL.set(file.to_path_buf());
+}
+
+/// TIDAL's words for a song, timed where it has them, only while signed in to TIDAL: its recording that runs as
+/// long is looked up by name. None for no account, recording or words; a refusal is logged.
+fn tidal(artist: &str, title: &str, seconds: f64) -> Option<String> {
+    let kept = std::fs::read_to_string(TIDAL.get()?).ok()?;
+    let account = sugar_net::tidal::Account::default();
+    account.restore(&kept);
+    if !account.signed_in() || seconds <= 0.0 {
+        return None;
+    }
+    let want = sugar_net::Hit {
+        id: String::new(),
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        seconds: seconds as u32,
+        art: String::new(),
+    };
+    let asked = account.search(&format!("{artist} {title}"), None).and_then(|(hits, _)| {
+        let Some(t) = crate::spotify::closest(&hits, &want) else { return Ok(None) };
+        account.lyrics(&t.id)
+    });
+    asked.inspect_err(|e| crate::log::note(&format!("lyrics tidal \"{artist}\" \"{title}\": {e}"))).ok().flatten()
+}
+
 /// Whether Instagram is asked for a song's timed lines: only signed in, for a song of known length, and not once
 /// Instagram has suspended the account this launch, which only refused every song again and logged it twice.
 fn instagram_worth_asking(signed_in: bool, suspended: bool, seconds: f64) -> bool {
@@ -687,6 +718,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         return found;
     }
     let first = names.first().cloned();
+    let tidal = first.clone().filter(|n| !n.0.is_empty()).map(|(a, t)| started(move || tidal(&a, &t, seconds)));
     let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
     let instagram = first.clone().filter(|n| !n.0.is_empty()).map(|(a, t)| started(move || instagram(&a, &t, seconds)));
     let under = {
@@ -695,6 +727,13 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     };
     // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
     let until = std::time::Instant::now() + WAIT * 2;
+    // TIDAL's own words for its own recording, timed: before the services that guess the song by its name.
+    let tidal = tidal.and_then(|t| taken(t, until)).flatten().filter(|text| fits("tidal", text));
+    if timed(tidal.as_deref()) {
+        crate::log::note(&format!("lyrics timed from tidal in {} ms", began.elapsed().as_millis()));
+        found.text = tidal;
+        return found;
+    }
     let mut twin = names.first().and_then(twin);
     for (round, answers) in asking.into_iter().flatten() {
         let round = &round[..];
@@ -742,6 +781,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         }
         plain = plain.or(got.map(|t| ("spotify".to_owned(), t)));
     }
+    plain = plain.or(tidal.map(|t| ("tidal".to_owned(), t)));
     if let (Some((a, t)), Some(instagram)) = (names.first(), instagram) {
         let got = taken(instagram, until).flatten().filter(|text| fits("instagram", text));
         if timed(got.as_deref()) {

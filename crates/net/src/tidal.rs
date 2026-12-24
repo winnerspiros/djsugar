@@ -230,6 +230,16 @@ impl Account {
         Ok((hits, more))
     }
 
+    /// A track's words: its timed lines where TIDAL has them, else its plain words; None where it has neither.
+    pub fn lyrics(&self, id: &str) -> Result<Option<String>> {
+        let v = match self.api(&format!("{PLAY}/tracks/{id}/lyrics")) {
+            Err(Error::Status(404)) => return Ok(None),
+            v => v?,
+        };
+        let text = |k: &str| v[k].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+        Ok(text("subtitles").or_else(|| text("lyrics")))
+    }
+
     /// The account's own file for a track, kept on disk: the whole song as the subscription streams it.
     pub fn fetch(&self, id: &str, dir: &Path, progress: crate::Progress<'_>) -> Result<PathBuf> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
