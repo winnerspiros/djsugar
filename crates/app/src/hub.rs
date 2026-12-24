@@ -2356,6 +2356,24 @@ impl Hub {
         let tidal = self.clients.tidal.signed_in();
         let songs: Vec<_> = songs.into_iter().filter(|(h, sv)| readies(*sv, h, &self.cache, tidal)).collect();
         let (lock, changed) = &*self.line;
+        // The next few songs' Spotify canvases are fetched to disk now, so each shows the instant its song plays.
+        if !cfg!(test)
+            && self.clients.videos_on.load(std::sync::atomic::Ordering::Relaxed)
+            && crate::spotify::account().is_some()
+        {
+            for (h, _) in songs.iter().take(3) {
+                crate::video::canvas::ahead(&crate::video::Ask {
+                    id: None,
+                    artist: h.artist.clone(),
+                    title: h.title.clone(),
+                    secs: h.seconds,
+                    dir: crate::video::dir(),
+                    lines: crate::video::QUICK,
+                    smooth: false,
+                    off: Arc::default(),
+                });
+            }
+        }
         let mut line = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         line.songs = songs;
         line.version += 1;

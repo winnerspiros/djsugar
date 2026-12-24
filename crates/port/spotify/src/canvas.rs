@@ -64,13 +64,30 @@ fn fields(mut b: &[u8]) -> Option<Vec<(u64, &[u8])>> {
 /// belongs to in field 5. A still canvas is a picture, not a video, and is passed over.
 pub fn video(reply: &[u8], uri: &str) -> Option<String> {
     let text = |b: &[u8]| std::str::from_utf8(b).ok().map(str::to_owned);
-    fields(reply)?.into_iter().filter(|(n, _)| *n == 1).find_map(|(_, canvas)| {
+    let all = fields(reply)?.into_iter().filter(|(n, _)| *n == 1).filter_map(|(_, canvas)| {
         let inner = fields(canvas)?;
         let get = |n: u64| inner.iter().find(|(m, _)| *m == n).and_then(|(_, b)| text(b));
         let (url, of) = (get(2)?, get(5).unwrap_or_default());
         let mp4 = url.split(['?', '#']).next().is_some_and(|p| p.ends_with(".mp4"));
         (url.starts_with("https://") && mp4 && (of.is_empty() || of == uri)).then_some(url)
-    })
+    });
+    // Where Spotify offers the canvas in several sizes, the smallest that still fills a phone's screen is taken.
+    all.min_by_key(|url| size_rank(url))
+}
+
+/// How a canvas link ranks by its size: an adequate small one (720p or below, not under 480p) first, then larger
+/// ones, the tiniest last; an unmarked link sits among the adequate.
+fn size_rank(url: &str) -> (u8, u32) {
+    let marked = url
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|w| w.strip_suffix('p').and_then(|n| n.parse::<u32>().ok()))
+        .find(|n| (144..=4320).contains(n));
+    match marked {
+        None => (0, 720),
+        Some(h) if (480..=720).contains(&h) => (0, h),
+        Some(h) if h > 720 => (1, h),
+        Some(h) => (2, u32::MAX - h),
+    }
 }
 
 #[cfg(test)]
@@ -78,6 +95,13 @@ mod tests {
     use super::*;
 
     const URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    #[test]
+    fn the_smallest_adequate_canvas_size_ranks_first() {
+        let mut urls = ["https://c/a_1080p.mp4", "https://c/a_360p.mp4", "https://c/a_720p.mp4"];
+        urls.sort_by_key(|u| size_rank(u));
+        assert_eq!(urls, ["https://c/a_720p.mp4", "https://c/a_1080p.mp4", "https://c/a_360p.mp4"]);
+    }
 
     #[test]
     fn the_request_is_one_entity_by_its_uri() {
