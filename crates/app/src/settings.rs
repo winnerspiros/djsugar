@@ -1009,7 +1009,13 @@ impl Settings {
             }
         }
         BPM_RANGE.store(s.get(Opt::BpmRange), std::sync::atomic::Ordering::Relaxed);
+        s.ears();
         s
+    }
+
+    /// The lyrics finder working ahead of the decks reads these from the first song on.
+    fn ears(&self) {
+        crate::lyrics::ears(self.on(Opt::LyricsOnline), self.on(Opt::LyricsByEar));
     }
 
     fn save(&self) {
@@ -1031,6 +1037,9 @@ impl Settings {
         self.values[o as usize] = v;
         if o == Opt::BpmRange {
             BPM_RANGE.store(v, std::sync::atomic::Ordering::Relaxed);
+        }
+        if matches!(o, Opt::LyricsOnline | Opt::LyricsByEar) {
+            self.ears();
         }
         self.save();
     }
