@@ -1791,6 +1791,7 @@ impl Hub {
                     continue;
                 }
                 let began = std::time::Instant::now();
+                let picture = picture_beside(&h, sv);
                 let fetched = if wanted {
                     c.fetch(sv, &h, &dir, &|_, _| true)
                 } else {
@@ -1799,6 +1800,11 @@ impl Hub {
                 match fetched {
                     Ok(file) => {
                         crate::log::note(&got_ahead_line(&h.id, &file, place, began.elapsed().as_millis()));
+                        if !has_picture(&file)
+                            && let Some(bytes) = picture.join().ok().flatten()
+                        {
+                            keep_picture(&file, &bytes);
+                        }
                         got_ahead(&h.id, std::time::Instant::now());
                         let (c, track, dir) = (c.clone(), h.clone(), dir.clone());
                         std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &track, &dir)));
@@ -1814,6 +1820,12 @@ impl Hub {
             }
             for id in &thinner {
                 sugar_net::youtube::ahead(|| c.youtube.better(id, &dir));
+            }
+            // A song kept with no picture of its own beside it has one looked for now, not when it is played.
+            for (h, file) in got.iter().filter(|(_, f)| !has_picture(f)) {
+                if let Some(bytes) = picture_beside(h, sv).join().ok().flatten() {
+                    keep_picture(file, &bytes);
+                }
             }
             for (h, file) in &got {
                 look_ahead(&c, &video, file, h);
@@ -1891,10 +1903,7 @@ impl Hub {
             // what viewers marked comes for the next time rather than holding up the sound.
             let had = youtube.then(|| kept(&dir, &id)).flatten();
             // A kept picture too small or a wide frame is looked for again, once: the `.tried` mark says it was.
-            let had_art = had.as_ref().is_some_and(|f| {
-                let (jpg, tried) = (f.with_extension("jpg"), f.with_extension("tried"));
-                tried.is_file() || std::fs::read(jpg).is_ok_and(|b| worth(&b) >= GOOD)
-            });
+            let had_art = had.as_deref().is_some_and(has_picture);
             if let Some(f) = &had {
                 crate::log::note(&format!(
                     "{id}: kept on the phone as {}, its picture {}",
@@ -1903,54 +1912,8 @@ impl Hub {
                 ));
             }
             let picture = (!had_art).then(|| {
-                let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(&id, size));
-                let small = ["sddefault", "hqdefault"].map(|size| sugar_net::youtube::art(&id, size));
-                let (art, artist, title) = (art.clone(), wanted.artist.clone(), wanted.title.clone());
-                std::thread::spawn(move || {
-                    // The song's own picture asked for large, then the record's square cover from Deezer and Apple
-                    // by the judged name, and only then YouTube's frames: a 16:9 frame is often the cover shown
-                    // small inside a blurred copy of itself, so a square one is worth more than any frame.
-                    let at = std::time::Instant::now();
-                    let mut best: Option<(u32, Vec<u8>, String)> = None;
-                    let take = |urls: &[String], best: &mut Option<(u32, Vec<u8>, String)>| {
-                        for u in urls.iter().filter(|u| !u.is_empty()) {
-                            if best.as_ref().is_some_and(|b| b.0 >= GOOD) {
-                                return;
-                            }
-                            match sugar_net::http::picture(u) {
-                                Ok(b) if worth(&b) > best.as_ref().map_or(0, |b| b.0) => {
-                                    *best = Some((worth(&b), b, u.clone()));
-                                }
-                                Ok(b) => crate::log::note(&format!(
-                                    "picture for \"{title}\" from {u} passed over: {} bytes, {}",
-                                    b.len(),
-                                    image_size(&b).map_or("not read".to_owned(), |(w, h)| format!("{w}x{h}"))
-                                )),
-                                Err(e) => crate::log::note(&format!("picture for \"{title}\" not had from {u}: {e}")),
-                            }
-                        }
-                    };
-                    take(&once_each(vec![sugar_net::catalog::larger(&art), art]), &mut best);
-                    if best.as_ref().is_none_or(|b| b.0 < GOOD) {
-                        take(&sugar_net::catalog::covers(&artist, &title), &mut best);
-                    }
-                    if youtube {
-                        take(&large, &mut best);
-                    }
-                    // A video with no large frame has only the smaller, barred ones: one is better than none.
-                    if youtube && best.is_none() {
-                        take(&small, &mut best);
-                    }
-                    match &best {
-                        Some((_, b, u)) => crate::log::note(&format!(
-                            "picture for \"{title}\": {} from {u} in {} ms",
-                            image_size(b).map_or("of unknown size".to_owned(), |(w, h)| format!("{w}x{h}")),
-                            at.elapsed().as_millis()
-                        )),
-                        None => crate::log::note(&format!("no picture found for \"{title}\"")),
-                    }
-                    best.map(|b| b.1)
-                })
+                let (id, art, artist, title) = (id.clone(), art.clone(), wanted.artist.clone(), wanted.title.clone());
+                std::thread::spawn(move || find_picture(&id, &art, &artist, &title, youtube))
             });
             let marked = (youtube && crate::skips::enabled()).then(|| {
                 let id = id.clone();
@@ -2005,14 +1968,7 @@ impl Hub {
                 let (path, id) = (path.clone(), id.clone());
                 let keep = move || {
                     if let Some(bytes) = picture.and_then(|p| p.join().ok().flatten()) {
-                        let to = path.with_extension("jpg");
-                        let was = std::fs::read(&to).map_or(0, |b| worth(&b));
-                        if worth(&bytes) > was {
-                            let _ = std::fs::write(to, &bytes);
-                        }
-                        if was > 0 {
-                            let _ = std::fs::write(path.with_extension("tried"), b"");
-                        }
+                        keep_picture(&path, &bytes);
                     }
                     // Asked once a track; a failed ask is made again the next time it is got. Not kept for a
                     // song that came from another service instead: the video's marks are not in its sound.
@@ -2694,6 +2650,78 @@ struct Line {
     songs: Vec<(Hit, Service)>,
     version: u64,
     walking: bool,
+}
+
+/// The best picture for a song: its own asked large, then the record's square cover from Deezer and Apple by the
+/// judged name, and only then a video's frames; each tried and why it was not taken is logged.
+fn find_picture(id: &str, art: &str, artist: &str, title: &str, youtube: bool) -> Option<Vec<u8>> {
+    let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(id, size));
+    let small = ["sddefault", "hqdefault"].map(|size| sugar_net::youtube::art(id, size));
+    // A 16:9 frame is often the cover shown small inside a blurred copy of itself: a square one is worth more.
+    let at = std::time::Instant::now();
+    let mut best: Option<(u32, Vec<u8>, String)> = None;
+    let take = |urls: &[String], best: &mut Option<(u32, Vec<u8>, String)>| {
+        for u in urls.iter().filter(|u| !u.is_empty()) {
+            if best.as_ref().is_some_and(|b| b.0 >= GOOD) {
+                return;
+            }
+            match sugar_net::http::picture(u) {
+                Ok(b) if worth(&b) > best.as_ref().map_or(0, |b| b.0) => {
+                    *best = Some((worth(&b), b, u.clone()));
+                }
+                Ok(b) => crate::log::note(&format!(
+                    "picture for \"{title}\" from {u} passed over: {} bytes, {}",
+                    b.len(),
+                    image_size(&b).map_or("not read".to_owned(), |(w, h)| format!("{w}x{h}"))
+                )),
+                Err(e) => crate::log::note(&format!("picture for \"{title}\" not had from {u}: {e}")),
+            }
+        }
+    };
+    take(&once_each(vec![sugar_net::catalog::larger(art), art.to_owned()]), &mut best);
+    if best.as_ref().is_none_or(|b| b.0 < GOOD) {
+        take(&sugar_net::catalog::covers(artist, title), &mut best);
+    }
+    if youtube {
+        take(&large, &mut best);
+    }
+    // A video with no large frame has only the smaller, barred ones: one is better than none.
+    if youtube && best.is_none() {
+        take(&small, &mut best);
+    }
+    match &best {
+        Some((_, b, u)) => crate::log::note(&format!(
+            "picture for \"{title}\": {} from {u} in {} ms",
+            image_size(b).map_or("of unknown size".to_owned(), |(w, h)| format!("{w}x{h}")),
+            at.elapsed().as_millis()
+        )),
+        None => crate::log::note(&format!("no picture found for \"{title}\"")),
+    }
+    best.map(|b| b.1)
+}
+
+/// Whether the song kept at `path` has its picture beside it, or a small one was looked for again already.
+fn has_picture(path: &std::path::Path) -> bool {
+    path.with_extension("tried").is_file() || std::fs::read(path.with_extension("jpg")).is_ok_and(|b| worth(&b) >= GOOD)
+}
+
+/// A song got ahead has its picture looked for while its sound comes, kept beside it once both are in.
+fn picture_beside(h: &Hit, sv: Service) -> std::thread::JoinHandle<Option<Vec<u8>>> {
+    let (id, art, artist, title) = (h.id.clone(), h.art.clone(), h.artist.clone(), h.title.clone());
+    std::thread::spawn(move || find_picture(&id, &art, &artist, &title, sv == Service::YouTube))
+}
+
+/// Keeps `bytes` as the picture beside the song at `path` when it is better than the one kept; a song whose picture
+/// was looked for again is marked, so it is not looked for each time.
+fn keep_picture(path: &std::path::Path, bytes: &[u8]) {
+    let to = path.with_extension("jpg");
+    let was = std::fs::read(&to).map_or(0, |b| worth(&b));
+    if worth(bytes) > was {
+        let _ = std::fs::write(to, bytes);
+    }
+    if was > 0 {
+        let _ = std::fs::write(path.with_extension("tried"), b"");
+    }
 }
 
 /// The sound of the track `id` kept in `dir` already: its opus before its AAC, should both be there.
