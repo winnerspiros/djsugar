@@ -1595,6 +1595,8 @@ pub struct State {
     pub lib_expanded: bool,
     /// The browser under the decks shows the streaming hub, not the collection.
     pub lib_hub: bool,
+    /// Whether the DJ view was up last frame: its models load as it opens.
+    dj_loaded: bool,
     /// The streaming hit the controller's knob points at.
     pub hub_pick: Option<usize>,
     /// The side panel right of the library.
@@ -2017,6 +2019,7 @@ impl State {
             show_waves: true,
             lib_expanded: false,
             lib_hub: false,
+            dj_loaded: false,
             hub_pick: None,
             wave_zoom: zoom_kept,
             zoom_kept,
@@ -2692,6 +2695,12 @@ impl State {
         laps.lap("finished jobs");
         // Heavy work for a song waits a few seconds in the player page, where songs are skipped through.
         djsugar_engine::background::set_player(crate::listen::shown(self));
+        // The DJ view's models load the moment it opens, its stems first; the player loads only its own.
+        let dj = self.view == View::Dj;
+        if dj && !self.dj_loaded {
+            djsugar_engine::preload::dj_view();
+        }
+        self.dj_loaded = dj;
         if let Some(c) = &mut self.control {
             self.telemetry = c.poll();
             for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {

@@ -64,6 +64,7 @@ pub mod paths;
 pub mod patterns;
 pub mod phrases;
 pub mod plugins;
+pub mod preload;
 pub mod preview;
 pub mod process;
 pub mod recorder;

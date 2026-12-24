@@ -550,6 +550,13 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
     None
 }
 
+/// Loads HTDemucs ahead of the DJ view's first stems job (see [`crate::preload`]); it goes again unused as before.
+pub(crate) fn load_ahead() {
+    if demucs().is_some() {
+        crate::note("stems: HTDemucs loaded ahead, the DJ view open");
+    }
+}
+
 /// HTDemucs once it is ready, looked for every few seconds while `keep_going`; the wait is told once.
 fn wait_for_demucs(keep_going: &dyn Fn() -> bool) -> Option<Arc<Demucs>> {
     let mut told = false;

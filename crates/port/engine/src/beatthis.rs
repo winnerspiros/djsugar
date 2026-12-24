@@ -570,6 +570,11 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     None
 }
 
+/// Loads Beat This! ahead where it is not yet, for the DJ view (see [`crate::preload`]).
+pub(crate) fn load_ahead() {
+    let _ = npu();
+}
+
 /// Gives `analysis` the grid Beat This!'s beats and downbeats fit, at the tempo of those beats folded into the BPM range (the
 /// DSP tempo can be far off on slow, soft music, so it isn't used); the range is the track's genre's when it has a known one.
 /// A tempo from tags (in `hint`, as [`crate::analysis::analyse`] takes it) stays steady, with bar 1 moved onto a downbeat.
