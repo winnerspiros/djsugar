@@ -456,6 +456,61 @@ pub fn download_carrying(
     progress: crate::Progress<'_>,
     relink: Option<Relink<'_>>,
 ) -> Result<u64> {
+    // Two fetches of one file (one got ahead, one of a tap) shared its `.part`: the second truncated the first's
+    // and its rename found nothing ("No such file or directory"). The second waits on the first and takes its file.
+    let Some(_alone) = Fetching::claim(to) else {
+        while Fetching::busy(to) {
+            if !progress(0, 0) {
+                return Err(Error::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        crate::note(&format!("{}: joined the fetch of it already under way", to.display()));
+        return std::fs::metadata(to).map(|m| m.len()).map_err(|_| Error::Parse("the fetch joined came to nothing"));
+    };
+    download_alone(urls, headers, to, size, workers, progress, relink)
+}
+
+/// The files being downloaded now, each by one fetch only.
+static FETCHING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A file's claim to be downloaded by this fetch alone, let go when dropped.
+struct Fetching(PathBuf);
+
+impl Fetching {
+    fn all() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+        FETCHING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn claim(to: &Path) -> Option<Self> {
+        let mut all = Self::all();
+        if all.iter().any(|p| p == to) {
+            return None;
+        }
+        all.push(to.to_owned());
+        Some(Self(to.to_owned()))
+    }
+
+    fn busy(to: &Path) -> bool {
+        Self::all().iter().any(|p| p == to)
+    }
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        Self::all().retain(|p| *p != self.0);
+    }
+}
+
+fn download_alone(
+    urls: &[&str],
+    headers: &[(&str, &str)],
+    to: &Path,
+    size: Option<u64>,
+    workers: u64,
+    progress: crate::Progress<'_>,
+    relink: Option<Relink<'_>>,
+) -> Result<u64> {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
     if urls.is_empty() {
         return Err(Error::Parse("no link"));
@@ -718,7 +773,12 @@ pub fn download_carrying(
     drop(file);
     match result {
         Ok(()) => {
-            std::fs::rename(&part, to).map_err(net)?;
+            // Another fetch that put the whole file in first leaves nothing to fail over.
+            if let Err(e) = std::fs::rename(&part, to)
+                && !to.is_file()
+            {
+                return Err(net(e));
+            }
             growing.0.finished(true);
             Ok(done.into_inner())
         }

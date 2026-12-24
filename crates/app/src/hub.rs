@@ -2913,13 +2913,20 @@ fn kind_of(file: &std::path::Path) -> &'static str {
     match file.extension().and_then(|e| e.to_str()) {
         Some("webm" | "opus") => "opus at 48 kHz",
         Some("m4a" | "aac") => "AAC at 44.1 kHz",
+        Some("flac") => "lossless FLAC",
+        Some("mp3") => "MP3",
         _ => "another kind",
     }
 }
 
 /// The line for a song got ahead: what, from which client, how long it took and where it stands in the line.
 fn got_ahead_line(id: &str, file: &std::path::Path, place: usize, ms: u128) -> String {
-    let from = sugar_net::youtube::source_of(id).unwrap_or_else(|| "a source not named here".into());
+    // A file of another service's is named so, as TIDAL's "tidal<id>.flac": only YouTube's clients are kept by ID.
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let from = sugar_net::youtube::source_of(id).unwrap_or_else(|| match stem {
+        _ if stem.starts_with("tidal") => "TIDAL".into(),
+        _ => format!("its file {stem}"),
+    });
     format!(
         "got {id} ahead in {ms} ms, {}, from {from}, number {} in line after the one playing",
         kind_of(file),
