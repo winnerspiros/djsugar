@@ -103,6 +103,7 @@ mod linux {
     }
 
     pub fn main() {
+        djsugar::video_codecs();
         let (width, height) = (1280, 800);
         let renderer = Renderer::offscreen(width, height).unwrap_or_else(|e| fail(&e));
         let mut app = Linux { ui: Ui::new(read_dir_sample), renderer, cursor: (0.0, 0.0) };

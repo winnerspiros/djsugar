@@ -368,6 +368,7 @@ impl Staging {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Target {
     /// No surface while the window is away.
     Surface {

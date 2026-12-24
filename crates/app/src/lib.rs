@@ -809,6 +809,11 @@ pub fn stage(name: &str) {
     diag(&format!("{name} at {} ms", t.as_millis()));
 }
 
+/// Asks the device which picture codecs it decodes, so YouTube pictures come in the best of them.
+pub fn video_codecs() {
+    crate::video::codecs::install();
+}
+
 pub fn fail(e: &dyn std::fmt::Display) -> ! {
     diag(&e.to_string());
     std::process::exit(1);
@@ -1207,7 +1212,7 @@ pub mod native {
     }
 
     pub fn run(event_loop: EventLoop<()>, read: Reader) {
-        crate::video::codecs::install();
+        crate::video_codecs();
         let mut app = Native {
             ui: Ui::new(read),
             gpu: None,
@@ -1617,7 +1622,7 @@ pub(crate) mod android {
         ];
         let _ = permit(&app, &wanted);
         sugar_net::youtube::set_po_token_source(crate::potoken::mint);
-        crate::video::codecs::install();
+        crate::video_codecs();
         crate::stage("permissions");
         crate::droid::run(app, read);
     }

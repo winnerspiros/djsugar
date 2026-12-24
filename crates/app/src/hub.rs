@@ -1877,8 +1877,6 @@ impl Hub {
             let id = id.clone();
             move || sugar_net::sponsorblock::segments(&id).unwrap_or_default()
         });
-        // Turned off meanwhile, the fetch stops: the folder it writes in is deleted.
-        let going = |_: u64, _: u64| !ask.off.load(std::sync::atomic::Ordering::Relaxed);
         // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
         use crate::video::stream::{Listed, PIECE, Renewing, Stream};
         use sugar_net::youtube::Picture;
