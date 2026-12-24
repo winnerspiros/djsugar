@@ -357,7 +357,7 @@ impl Clients {
             }
             let _ = std::fs::remove_file(&found);
         }
-        if let Some(file) = self.from_tidal(sv, hit, dir, progress) {
+        if let Some(file) = self.tidal_sound(sv, hit, dir, progress) {
             let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
             return Ok(file);
         }
@@ -573,7 +573,7 @@ impl Clients {
     /// The song from TIDAL, lossless where it streams so, when an account is signed in there: asked before any
     /// other source's sound, as its whole file beats every stream. None, with why logged, when TIDAL has no
     /// recording that runs as long.
-    fn from_tidal(
+    fn tidal_sound(
         &self,
         sv: Service,
         hit: &Hit,
