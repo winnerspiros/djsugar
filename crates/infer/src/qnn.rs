@@ -315,8 +315,16 @@ fn session(dir: &Path, name: &str) -> Result<Session, String> {
             .commit_from_file(dir.join(name))
             .map_err(|e| e.to_string())
     };
-    // A driver without the direct memory's calls lacks them for every model: tried once a process, not each load.
+    // A driver without the direct memory's calls lacks them for every model: tried once a process, not each load,
+    // and not at all where the phone's FastRPC library lacks the call ONNX Runtime asks for by name.
     static NO_DIRECT: AtomicBool = AtomicBool::new(false);
+    static PROBED: std::sync::Once = std::sync::Once::new();
+    PROBED.call_once(|| {
+        if !registers_buffers() {
+            NO_DIRECT.store(true, Ordering::Relaxed);
+            note("the phone's FastRPC has no remote_register_buf_attr2: tensors are copied, not shared");
+        }
+    });
     let (session, how) = match NO_DIRECT.load(Ordering::Relaxed) {
         true => (open(false)?, "tensors copied".to_owned()),
         false => match open(true) {
@@ -337,6 +345,22 @@ fn session(dir: &Path, name: &str) -> Result<Session, String> {
     );
     lock(&LOADS).push(line);
     Ok(session)
+}
+
+/// Whether the phone's FastRPC library has the buffer registration ONNX Runtime's NPU memory needs: Samsung's
+/// older `libcdsprpc.so` has only `remote_register_buf`, and asking for the memory then fails the whole load once.
+#[allow(unsafe_code, reason = "a symbol looked up in a system library with dlopen")]
+fn registers_buffers() -> bool {
+    // SAFETY: NUL-terminated names; the handle is only used to look up a symbol, then let go.
+    unsafe {
+        let lib = libc::dlopen(c"libcdsprpc.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return false;
+        }
+        let has = !libc::dlsym(lib, c"remote_register_buf_attr2".as_ptr()).is_null();
+        libc::dlclose(lib);
+        has
+    }
 }
 
 /// ONNX Runtime from `dir`, once a process: QNN's libraries first, dependencies before what needs them, as QNN
