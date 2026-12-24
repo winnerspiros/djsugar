@@ -671,6 +671,19 @@ impl Clients {
         let mut whys = Vec::new();
         let chosen = loop {
             match rx.recv() {
+                // The name answered first: the very recording, by its code, is waited for a moment longer, as it
+                // most often follows within a few hundred ms (Apple Music's and Deezer's songs went by name).
+                Ok(Ok(found)) if found.1 == "by its name" => {
+                    let grace = std::time::Instant::now() + std::time::Duration::from_millis(400);
+                    let coded = loop {
+                        match rx.recv_timeout(grace.saturating_duration_since(std::time::Instant::now())) {
+                            Ok(Ok(by_code)) => break Some(by_code),
+                            Ok(Err(why)) => whys.push(why),
+                            Err(_) => break None,
+                        }
+                    };
+                    break Ok(coded.unwrap_or(found));
+                }
                 Ok(Ok(found)) => break Ok(found),
                 Ok(Err(why)) => whys.push(why),
                 Err(_) => break Err(whys.join("; ")),
