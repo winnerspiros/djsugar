@@ -1214,8 +1214,10 @@ impl YouTube {
                 body["playbackContext"]["contentPlaybackContext"]["encryptedHostFlags"] = mark.into();
             }
         }
-        if let Some(t) = tokens.filter(|t| !t.player.is_empty()) {
-            body["playbackContext"]["serviceIntegrityDimensions"] = json!({ "poToken": t.player });
+        // YouTube Music binds its player's token to the visitor, as its files' token, not to the video.
+        let player = tokens.map(|t| if c.name == "WEB_REMIX" { &t.streaming } else { &t.player });
+        if let Some(t) = player.filter(|t| !t.is_empty()) {
+            body["playbackContext"]["serviceIntegrityDimensions"] = json!({ "poToken": t });
         }
         let whose = if signed { cookies } else { "" };
         let (status, v, raw) = self.post_as("player", c, body, SEARCH_TIMEOUT, whose).map_err(|e| (e, false))?;
@@ -1237,6 +1239,12 @@ impl YouTube {
                 Ok(f.into_iter().filter(|f| f.sig.is_none()).collect())
             }
         });
+        // An account's files take a streaming token bound to its session, the answer's datasync ID, as yt-dlp
+        // mints it: the visitor's token on them was refused part way by every signed in client.
+        let formats = match v["responseContext"]["mainAppWebResponseContext"]["datasyncId"].as_str() {
+            Some(sync) if signed && !sync.is_empty() => formats.map(|f| account_token(f, sync, c.agent)),
+            _ => formats,
+        };
         if let Some(link) = caption_link(&v) {
             self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
         }
@@ -2448,6 +2456,22 @@ fn kept_kind(f: &Path) -> &'static str {
         Some("m4a" | "aac") => "AAC at 44.1 kHz",
         _ => "of another kind",
     }
+}
+
+/// `formats` with the streaming token minted for the account session `sync` on their links, where `ua`'s files take one;
+/// [`with_token`] then leaves them as they are.
+fn account_token(mut formats: Vec<Format>, sync: &str, ua: &str) -> Vec<Format> {
+    let Some(source) = PO_TOKEN_SOURCE.get() else { return formats };
+    match source("", sync) {
+        Ok(t) if !t.streaming.is_empty() && wants_pot(ua, &t) => {
+            for f in formats.iter_mut().filter(|f| !f.url.contains("pot=")) {
+                f.url = format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming);
+            }
+        }
+        Ok(_) => {}
+        Err(e) => crate::note(&format!("youtube: no streaming token for the account: {e}")),
+    }
+    formats
 }
 
 /// A file's link with the streaming token on it. Proxied mirror links (no `ua`) carry no signature, so they
