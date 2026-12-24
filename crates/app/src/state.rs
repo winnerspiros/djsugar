@@ -2853,7 +2853,7 @@ impl State {
         self.auto_step();
         laps.lap("plays and the automix");
         #[cfg(test)]
-        TOOK.with(|t| *t.borrow_mut() = laps.took);
+        TOOK.with(|t| *t.borrow_mut() = std::mem::take(&mut laps.took));
     }
 
     /// A track that has played long enough goes into the history, once a load.
