@@ -186,7 +186,7 @@ pub fn takes_hardware_frames() -> bool {
 
 /// The file left while a picture is first drawn in place, and whether it is there: 0 never, 1 written, 2 taken away.
 static IN_PLACE_MARK: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(feature = "blade")]
 static IN_PLACE_MARKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Keeps the in-place mark at `path`; true when the last run's mark was still there, so it ended while drawing.
@@ -200,7 +200,7 @@ pub fn mark_in_place_at(path: std::path::PathBuf) -> bool {
 }
 
 /// Writes the mark before the first in-place picture is drawn, and takes it away once one was.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(feature = "blade")]
 pub(crate) fn mark_in_place(drawing: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(path) = IN_PLACE_MARK.get() else { return };
