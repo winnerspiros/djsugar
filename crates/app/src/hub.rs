@@ -1862,6 +1862,7 @@ impl Hub {
 
     pub fn fetch_hit(&mut self, h: &Hit, sv: Service, deck: usize) {
         if self.fetching.iter().any(|(id, ..)| *id == h.id) {
+            crate::log::note(&format!("\"{}\" is being fetched already; that fetch brings it", h.title));
             return;
         }
         if h.id.starts_with(crate::spotify::LIST) {

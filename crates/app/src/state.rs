@@ -484,6 +484,8 @@ pub enum Target {
     /// The player's History page: opened, which plays it shows, and cleared (asked first).
     ListenHistory,
     HistorySide(u8),
+    /// A play whose song is no longer in the library, by its place among the plays.
+    HistoryPlay(u32),
     HistoryClear,
     /// A song lined up on the player's station, by place.
     ListenStation(u16),
@@ -7863,6 +7865,7 @@ impl State {
         }
         match d.target {
             Some(Target::ListenSong(i)) if !d.moved => self.listen_play(i as usize),
+            Some(Target::HistoryPlay(n)) if !d.moved => self.history_play(n as usize),
             Some(Target::ListenPick(i)) if !d.moved => {
                 self.listen_play(i as usize);
                 self.listen.radio = true;
@@ -9437,10 +9440,38 @@ impl State {
     }
 
     /// Plays the library's song `index`: loaded on the free deck, then crossfaded into.
+    /// Plays again a song of the History whose file is gone: a kept online song is fetched anew by its ID,
+    /// anything else says it is no longer here.
+    fn history_play(&mut self, n: usize) {
+        let Some(play) = self.plays.all.get(n).cloned() else { return };
+        let path = std::path::Path::new(&play.key);
+        let kept = path.parent().is_some_and(|p| p.ends_with("youtube_cache"));
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|_| kept) else {
+            crate::log::note(&format!(
+                "tap on \"{}\" in the History: its file is gone, nothing to fetch it by",
+                play.title
+            ));
+            self.toast = Some((format!("\"{}\" is no longer in the library", play.title), crate::clock::now()));
+            return;
+        };
+        crate::log::note(&format!("tap on \"{}\" in the History: its file is gone, fetched again as {id}", play.title));
+        let hit = sugar_net::Hit { id: id.to_owned(), title: play.title, artist: play.artist, ..Default::default() };
+        (self.listen.failed_in_row, self.listen.retry_at) = (0, None);
+        self.hub.unfound.retain(|u| *u != hit.id);
+        self.listen_settle();
+        let d = self.listen_deck();
+        self.mix_held[d] = None;
+        self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
+        self.listen.radio = true;
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
+        self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
+    }
+
     pub fn listen_play(&mut self, index: usize) {
         if index >= self.entries.len() {
             return;
         }
+        crate::log::note(&format!("tap on \"{}\": played from the library", self.entries[index].title));
         self.listen_settle();
         self.listen.radio = false;
         self.listen.online.line = None;

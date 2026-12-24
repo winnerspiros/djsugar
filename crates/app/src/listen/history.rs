@@ -73,6 +73,11 @@ fn lay(s: &mut State) {
     let days: Vec<Day> = plays::days(&s.plays.all, keep, now, offset);
     let at: std::collections::HashMap<std::borrow::Cow<'_, str>, u32> =
         s.entries.iter().enumerate().map(|(i, e)| (crate::state::key_of(e), i as u32)).collect();
+    // A kept song's file changes its ending when its opus takes the AAC's place: the play is still that song.
+    let bare = |p: &str| std::path::Path::new(p).with_extension("");
+    let by_stem: std::collections::HashMap<std::path::PathBuf, u32> =
+        at.iter().filter(|(k, _)| !k.starts_with("sample:")).map(|(k, &i)| (bare(k), i)).collect();
+    let find = |key: &str| at.get(key).or_else(|| by_stem.get(&bare(key))).copied();
     let (mut lines, mut shown) = (Vec::new(), 0);
     for d in days {
         lines.push(Line::Day(d.name));
@@ -85,7 +90,7 @@ fn lay(s: &mut State) {
             let songs = if t.plays.len() == 1 { "1 song".to_string() } else { format!("{} songs", t.plays.len()) };
             lines.push(Line::Sitting(format!("{} \u{b7} {span} \u{b7} {songs}", plays::part_of_day(t.from, offset))));
             shown += t.plays.len();
-            lines.extend(t.plays.into_iter().map(|n| Line::Play(n, at.get(s.plays.all[n].key.as_str()).copied())));
+            lines.extend(t.plays.into_iter().map(|n| Line::Play(n, find(&s.plays.all[n].key))));
         }
     }
     let songs = s.plays.recent().len();
@@ -167,7 +172,8 @@ pub fn page(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
 /// A play: its cover, title and artist, when and how often, and a breath of glass under the one playing.
 fn play_row(p: &mut Painter, s: &mut State, r: Rect, (n, i): (usize, Option<u32>), seen: (f32, f32), pal: Palette) {
     let Some(play) = s.plays.all.get(n).cloned() else { return };
-    let t = i.map(Target::ListenSong);
+    // A play whose file is gone is fetched again from its service where it came from one, else says why not.
+    let t = Some(i.map_or(Target::HistoryPlay(n as u32), Target::ListenSong));
     let dx = t.map_or(0.0, |t| super::swiped(s, t, p.scale()));
     super::swiped_under(p, r, dx, pal.lit);
     // The finger keeps the row's own place: drawn aside or pressed smaller, the row must not let go of it.
@@ -203,7 +209,7 @@ fn play_row(p: &mut Painter, s: &mut State, r: Rect, (n, i): (usize, Option<u32>
         let on = s.listen_live().is_some_and(|d| s.telemetry.decks[d].playing);
         glass::bars(p, (r.x + r.w - 12.0 - ew - 16.0, r.y + ROW * 0.5), s.listen.springs.clock, on, pal.lit);
     }
-    // A song gone from the library is still told of, faintly, but cannot be played from here.
+    // A song gone from the library is told of faintly.
     let ink = if lit {
         mix(pal.lit, WHITE, 0.3)
     } else if i.is_some() {
