@@ -117,7 +117,7 @@ pub fn carry(old: &Path, moved: &Path, new: &Path) -> Vec<String> {
 
 fn carry_entry(from: &Path, to: &Path) -> Vec<String> {
     let mut said = Vec::new();
-    let mut take = |what: &str, a: Option<PathBuf>, b: Option<PathBuf>| {
+    let take = |said: &mut Vec<String>, what: &str, a: Option<PathBuf>, b: Option<PathBuf>| {
         let (Some(a), Some(b)) = (a, b) else { return };
         let room = b.parent().is_some_and(|d| fs::create_dir_all(d).is_ok());
         if a.exists() && !b.exists() && room && fs::rename(&a, &b).is_ok() {
@@ -125,8 +125,8 @@ fn carry_entry(from: &Path, to: &Path) -> Vec<String> {
         }
     };
     // The song map and the overview are coarse and in seconds: they hold for another decode of the same song.
-    take("song map", Some(from.with_extension("map")), Some(to.with_extension("map")));
-    take("overview", overview_file(from), overview_file(to));
+    take(&mut said, "song map", Some(from.with_extension("map")), Some(to.with_extension("map")));
+    take(&mut said, "overview", overview_file(from), overview_file(to));
     // Stems are sound: those of the AAC hold its cut top at 44.1 kHz, the very thing the opus replaces.
     let stems = |e: &Path| Some(e.parent()?.parent()?.join("stems").join(e.file_name()?));
     if stems(from).filter(|d| d.is_dir()).is_some_and(|d| fs::remove_dir_all(d).is_ok()) {
@@ -134,7 +134,7 @@ fn carry_entry(from: &Path, to: &Path) -> Vec<String> {
     }
     // Beats and key are of the recording, not of the file: worked out again they took Beat This! and the CPU for
     // a song already on a deck. Both decoders take off their own lead in, so the grid holds.
-    take("beats and key", Some(from.to_owned()), Some(to.to_owned()));
+    take(&mut said, "beats and key", Some(from.to_owned()), Some(to.to_owned()));
     said
 }
 
