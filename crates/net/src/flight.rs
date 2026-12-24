@@ -5,6 +5,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The keys under way, and a wake for those waiting on them.
+#[derive(Debug)]
 pub struct Flights {
     on: Mutex<Vec<String>>,
     done: Condvar,
@@ -56,6 +57,7 @@ impl Default for Flights {
 }
 
 /// A key under way; done when dropped.
+#[derive(Debug)]
 pub struct Flight<'a> {
     flights: &'a Flights,
     key: String,
