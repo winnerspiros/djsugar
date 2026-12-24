@@ -841,6 +841,8 @@ fn list_expires(url: &str) -> Option<Instant> {
 /// How long a playlist whose link does not say when it runs out is read again without asking.
 const LIST_KEPT: Duration = Duration::from_secs(20 * 60);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest a search goes on asking one client after another.
+const SEARCH_BUDGET: Duration = Duration::from_secs(12);
 const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
 const MAX_GAP: Duration = Duration::from_millis(500);
@@ -1304,9 +1306,20 @@ impl YouTube {
     pub fn search(&self, query: &str, more: Option<&str>) -> Result<Page> {
         let mut last = Error::Refused("YouTube search failed".into());
         let mut answered = false;
+        let began = Instant::now();
+        // A client that refused the search outright (HTTP 403) refuses its second pass as well: not asked again.
+        let mut refused: Vec<&str> = Vec::new();
         // Music videos first; when none, anything by those words (a song only up as a lyric video or a short).
         let tries = SEARCH_CLIENTS.iter().map(|c| (c, true)).chain(SEARCH_CLIENTS.iter().map(|c| (c, false)));
         for (c, videos) in tries.take(if more.is_some() { SEARCH_CLIENTS.len() } else { usize::MAX }) {
+            if refused.contains(&c.name) {
+                continue;
+            }
+            // Every client refusing, one after another, held a video's hunt 38 s: past this the search gives up.
+            if began.elapsed() >= SEARCH_BUDGET {
+                last = Error::Refused(format!("{last}, and no answer in {} ms", began.elapsed().as_millis()));
+                break;
+            }
             let body = match more {
                 Some(token) => json!({ "continuation": token }),
                 None if videos => json!({ "query": query, "params": "EgIQAQ==", "videoCategoryId": 10 }),
@@ -1326,7 +1339,12 @@ impl YouTube {
                         last = Error::Refused(format!("{} answered a search with no results part", c.name));
                     }
                 }
-                Ok((status, ..)) => last = Error::Status(status),
+                Ok((status, ..)) => {
+                    if (400..500).contains(&status) {
+                        refused.push(c.name);
+                    }
+                    last = Error::Status(status);
+                }
                 Err(e) => last = e,
             }
         }

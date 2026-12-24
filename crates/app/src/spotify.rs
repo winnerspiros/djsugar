@@ -227,6 +227,9 @@ pub fn matched(
     }
 }
 
+/// How long a match is looked for before the searches after the first are left: one took 54.7 s.
+const MATCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
+
 /// The video (or the label's own file, after [`LABEL`]) that is `hit`'s match, remembered in `cache` once judged.
 pub fn match_of(youtube: &YouTube, hit: &Hit, cache: &Path, service: &str, other: &Songs) -> Result<String> {
     // The same track matched at once, the line's and a deck's: the second waits and reads the first's match.
@@ -269,14 +272,17 @@ pub fn match_of(youtube: &YouTube, hit: &Hit, cache: &Path, service: &str, other
             let mut picks = judged(crate::pick::ranked(&songs, &first, hit), hit);
             let spelled;
             // A name in another script that found nothing right is asked once more as the catalogues spell it.
+            // Searches that went unanswered this long are not followed by more: the other sources are asked.
+            let late = || began.elapsed() >= MATCH_BUDGET;
             if picks.is_empty()
+                && !late()
                 && let Some(latin) = spelled_out(&both)
             {
                 crate::log::note(&format!("match: asked again as \"{latin}\""));
                 spelled = ask(&latin);
                 picks = judged(crate::pick::ranked(&[], &spelled, hit), hit);
             }
-            if picks.is_empty() {
+            if picks.is_empty() && !late() {
                 alone = ask(&hit.title);
                 picks = judged(crate::pick::ranked(&[], &alone, hit), hit);
             }
