@@ -1069,7 +1069,7 @@ impl Governor {
 
 static GOVERNOR: Mutex<Governor> = Mutex::new(Governor { paused: false, cool_since: None });
 
-/// Whether the work that can wait stands still for the heat now (see [`Governor`]). The log says once when it
+/// Whether the work that can wait stands still for the heat now (see the governor). The log says once when it
 /// pauses and once when it goes on.
 pub fn held_for_heat() -> bool {
     let heat = heat();
