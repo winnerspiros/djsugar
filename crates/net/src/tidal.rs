@@ -292,7 +292,16 @@ fn manifest(id: &str, v: &Value) -> Result<(String, &'static str)> {
 fn hit(v: &Value) -> Option<Hit> {
     let id = v["id"].as_u64()?.to_string();
     let title = v["title"].as_str().filter(|s| !s.is_empty())?.to_owned();
-    let artist = v["artist"]["name"].as_str().unwrap_or_default().to_owned();
+    // The search's rows name their artists in a list; "artist" alone is left empty on many.
+    let names: Vec<&str> = v["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["name"].as_str())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let artist =
+        if names.is_empty() { v["artist"]["name"].as_str().unwrap_or_default().to_owned() } else { names.join(", ") };
     let seconds = v["duration"].as_u64().unwrap_or(0) as u32;
     let art = v["album"]["cover"].as_str().map_or_else(String::new, art_url);
     Some(Hit { id, title, artist, seconds, art })
@@ -300,7 +309,7 @@ fn hit(v: &Value) -> Option<Hit> {
 
 /// The picture address a cover's UUID names.
 fn art_url(uuid: &str) -> String {
-    format!("https://resources.tidal.com/images/{}/640x640.jpg", uuid.replace('-', "/"))
+    format!("https://resources.tidal.com/images/{}/1280x1280.jpg", uuid.replace('-', "/"))
 }
 
 fn form(q: &[(&str, &str)]) -> String {
@@ -393,10 +402,10 @@ mod tests {
     #[test]
     fn search_rows_keep_id_name_artist_length_and_cover() {
         let v = json!({"id": 5, "title": "T", "duration": 185,
-            "artist": {"name": "A"}, "album": {"cover": "79f3c463-b05f-4d6a-9072-df1e0b09dbd4"}});
+            "artist": {"name": ""}, "artists": [{"name": "A"}], "album": {"cover": "79f3c463-b05f-4d6a-9072-df1e0b09dbd4"}});
         let h = hit(&v).unwrap();
         assert_eq!((h.id.as_str(), h.title.as_str(), h.artist.as_str(), h.seconds), ("5", "T", "A", 185));
-        assert_eq!(h.art, "https://resources.tidal.com/images/79f3c463/b05f/4d6a/9072/df1e0b09dbd4/640x640.jpg");
+        assert_eq!(h.art, "https://resources.tidal.com/images/79f3c463/b05f/4d6a/9072/df1e0b09dbd4/1280x1280.jpg");
         // A row without a title is no row.
         assert!(hit(&json!({"id": 5, "duration": 1})).is_none());
     }

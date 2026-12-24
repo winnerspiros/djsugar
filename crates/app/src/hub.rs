@@ -357,6 +357,10 @@ impl Clients {
             }
             let _ = std::fs::remove_file(&found);
         }
+        if let Some(file) = self.from_tidal(sv, hit, dir, progress) {
+            let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
+            return Ok(file);
+        }
         let why = match self.fetch_from(sv, hit, dir, progress) {
             Ok(file) if right(&file, hit) => return Ok(file),
             Ok(file) => {
@@ -566,31 +570,49 @@ impl Clients {
 }
 
 impl Clients {
-    /// After a track named by a catalogue was got as its match on YouTube, the same recording from TIDAL when an
-    /// account there streams it whole, lossless where it can: kept for every play after this one, so the song
-    /// that waits for it is never the one a deck waits for.
-    fn better_source(&self, sv: Service, hit: &Hit, dir: &std::path::Path) {
-        let named = matches!(sv, Service::Deezer | Service::AppleMusic | Service::Beatport | Service::Spotify);
-        let found = elsewhere_note(sv, hit, dir);
-        if !named || !self.tidal.signed_in() || found.is_file() {
-            return;
+    /// The song from TIDAL, lossless where it streams so, when an account is signed in there: asked before any
+    /// other source's sound, as its whole file beats every stream. None, with why logged, when TIDAL has no
+    /// recording that runs as long.
+    fn from_tidal(
+        &self,
+        sv: Service,
+        hit: &Hit,
+        dir: &std::path::Path,
+        progress: sugar_net::Progress<'_>,
+    ) -> Option<PathBuf> {
+        let songs = matches!(
+            sv,
+            Service::YouTube
+                | Service::Spotify
+                | Service::Deezer
+                | Service::AppleMusic
+                | Service::Beatport
+                | Service::AmazonMusic
+                | Service::Audiomack
+                | Service::Instagram
+                | Service::Vk
+        );
+        if !songs || !self.tidal.signed_in() || hit.title.is_empty() {
+            return None;
         }
         let began = std::time::Instant::now();
-        let words = format!("{} {}", hit.artist, hit.title);
+        let named = crate::pick::as_named(hit);
+        let words = format!("{} {}", named.artist, crate::pick::core_by(&named.artist, &named.title));
         let why = match self.tidal.search(words.trim(), None) {
             Err(e) => e.to_string(),
-            Ok((hits, _)) => match crate::spotify::closest(&hits, hit) {
+            Ok((hits, _)) => match crate::spotify::closest(&hits, &named) {
                 None => "no recording there that runs as long".to_owned(),
-                Some(t) => match self.tidal.fetch(&t.id, dir, &|_, _| true) {
+                Some(t) => match self.tidal.fetch(&t.id, dir, progress) {
                     Ok(file) if right(&file, hit) => {
-                        let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
                         crate::log::note(&format!(
-                            "TIDAL {}: {} kept in {} ms; every play from now on takes it over YouTube's",
+                            "{} {}: got from TIDAL {} as {} in {} ms",
+                            sv.name(),
                             hit.id,
+                            t.id,
                             file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
                             began.elapsed().as_millis()
                         ));
-                        return;
+                        return Some(file);
                     }
                     Ok(file) => {
                         let _ = std::fs::remove_file(file);
@@ -601,10 +623,13 @@ impl Clients {
             },
         };
         crate::log::note(&format!(
-            "TIDAL {}: not kept, YouTube's stays, after {} ms: {why}",
+            "{} {}: not from TIDAL after {} ms ({why}), from {} instead",
+            sv.name(),
             hit.id,
-            began.elapsed().as_millis()
+            began.elapsed().as_millis(),
+            sv.name()
         ));
+        None
     }
 
     /// Takes the cookies a sign-in page left; the account's name, or nothing when they are no sign-in.
@@ -1817,8 +1842,6 @@ impl Hub {
                             keep_picture(&file, &bytes);
                         }
                         got_ahead(&h.id, std::time::Instant::now());
-                        let (c, track, dir) = (c.clone(), h.clone(), dir.clone());
-                        std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &track, &dir)));
                         got.push((h, file));
                     }
                     // Let go by the pacing: not now, it is asked again when the line is walked next.
@@ -1959,10 +1982,6 @@ impl Hub {
             // A deck reading a try that stops short waits on the song as a whole: another try may bring it.
             let song = sugar_net::growing::fetching(&dir, &id);
             let r = fetch_watched(&c, sv, &wanted, &dir, &stop, &tx, &id, began);
-            if r.is_ok() {
-                let (c, wanted, dir) = (c.clone(), wanted.clone(), dir.clone());
-                std::thread::spawn(move || sugar_net::youtube::ahead(|| c.better_source(sv, &wanted, &dir)));
-            }
             song.0.ended(r.as_ref().ok().cloned());
             fetched.store(true, std::sync::atomic::Ordering::Release);
             let early = early.is_some_and(|e| e.join().unwrap_or(false));
