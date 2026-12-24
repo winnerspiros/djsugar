@@ -10980,9 +10980,20 @@ impl State {
         let Some(g) = self.listen.pinch.take() else { return };
         let whole = g.settle();
         if !g.video {
+            // Spread with the videos off, they are turned on and the song's asked for: videos came only by the
+            // visualizer's third choice, so a session that never picked it asked for none.
+            let spread = whole && !g.from_whole;
+            let then = if spread && !self.listen_video {
+                self.listen_vis_mode(2);
+                "the music video is turned on and asked for"
+            } else if spread {
+                "its music video is still coming"
+            } else {
+                "nothing done"
+            };
             if whole != g.from_whole {
                 crate::log::note(&format!(
-                    "two fingers {} on the player by {:.0} %, but no music video shows: nothing done",
+                    "two fingers {} on the player by {:.0} %, but no music video shows: {then}",
                     if whole { "spread" } else { "pinched" },
                     (g.ratio() - 1.0).abs() * 100.0
                 ));
