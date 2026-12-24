@@ -166,7 +166,7 @@ fn by_ctc(
     if !going() {
         return Ok(None);
     }
-    let out = lay_ctc(&e, &al.vocab, words)?;
+    let out = al.early(lay_ctc(&e, &al.vocab, words)?);
     Ok(Some(out.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect()))
 }
 

@@ -292,12 +292,14 @@ pub struct Aligner {
     pub vocab: Vocab,
     pub emitters: Vec<Box<dyn Emitter>>,
     pub hop: usize,
+    /// How many seconds late the part in use hears a line's first letter, as its training measured; 0 if not told.
+    pub late: f64,
 }
 
 impl std::fmt::Debug for Aligner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.emitters.iter().map(|e| e.name()).collect();
-        write!(f, "ctc::Aligner({})", names.join(", "))
+        write!(f, "ctc::Aligner({}, onsets {} s earlier)", names.join(", "), self.late)
     }
 }
 
@@ -316,8 +318,25 @@ impl Aligner {
         if words.is_empty() || sound.is_empty() {
             return Ok(vec![None; words.len()]);
         }
-        place(&self.emissions(sound, level, &|| true)?, &self.vocab, words)
+        Ok(self.early(place(&self.emissions(sound, level, &|| true)?, &self.vocab, words)?))
     }
+
+    /// `times` moved [`Aligner::late`] earlier, none before the start.
+    pub fn early(&self, times: Vec<Option<(f64, f64)>>) -> Vec<Option<(f64, f64)>> {
+        let at = |t: f64| (t - self.late).max(0.0);
+        times.into_iter().map(|t| t.map(|(s, e)| (at(s), at(e)))).collect()
+    }
+}
+
+/// The seconds a part hears onsets late, from `<part>.onset.json` beside it (its training's `{"*": seconds}`, the
+/// median over every language's lines): 0 without one, as a file for another part never fits this one.
+pub fn late(dir: &std::path::Path, part: &str) -> f64 {
+    std::fs::read(dir.join(format!("{part}.onset.json")))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("*").and_then(serde_json::Value::as_f64))
+        .filter(|s| s.is_finite() && s.abs() < 2.0)
+        .unwrap_or(0.0)
 }
 
 /// DJ Sugar's own aligner (fe128b_kac1: xlsr6fe128b fine-tuned further on sung Georgian; XLS-R's first six layers,
@@ -388,8 +407,9 @@ pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>])
         }
     };
     let opened = djsugar_infer::open(&spec, dir, backends, Some(&picks), &check)?;
+    let late = late(dir, &opened.session.kind().file(NAME));
     let part = Part { session: opened.session, classes };
-    Ok(Aligner { vocab, emitters: vec![Box::new(part)], hop: HOP })
+    Ok(Aligner { vocab, emitters: vec![Box::new(part)], hop: HOP, late })
 }
 
 #[cfg(test)]
@@ -595,7 +615,12 @@ mod tests {
         let song: Vec<f32> = [1.0f32, 3.0].repeat(8);
         let (mean, spread) = level(&song);
         assert!((mean - 2.0).abs() < 1e-6 && (spread - 1.0).abs() < 1e-6);
-        let al = Aligner { vocab: Vocab::new(&["-", "a"]), emitters: vec![Box::new(Fake::echo(4, 2, 2))], hop: 4 };
+        let al = Aligner {
+            vocab: Vocab::new(&["-", "a"]),
+            emitters: vec![Box::new(Fake::echo(4, 2, 2))],
+            hop: 4,
+            late: 0.0,
+        };
         // A piece of the song that is all 3s: scaled by the song, it reads 1 everywhere, not 0 as its own would.
         let e = al.emissions(&[3.0; 8], (mean, spread), &|| true).unwrap();
         assert!(e.rows.chunks(2).all(|f| (f[0] - 1.0).abs() < 1e-3), "{:?}", e.rows);
@@ -642,5 +667,19 @@ mod tests {
         let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         eprintln!("rten vs ORT: {same}/{} frames agree, worst {worst}", got.len() / 28);
         assert!(same * 100 >= got.len() / 28 * 98, "{same}");
+    }
+
+    #[test]
+    fn a_part_told_late_moves_its_times_earlier() {
+        let dir = std::env::temp_dir().join(format!("ctc-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ctc.onnx.onset.json"), br#"{"*": 0.16, "ru": 0.38}"#).unwrap();
+        assert_eq!((late(&dir, "ctc.onnx"), late(&dir, "ctc.rten")), (0.16, 0.0));
+        let al = Aligner { vocab: Vocab::new(&["-", "a"]), emitters: Vec::new(), hop: 4, late: 0.5 };
+        assert_eq!(
+            al.early(vec![Some((0.2, 1.0)), None, Some((2.0, 3.0))]),
+            [Some((0.0, 0.5)), None, Some((1.5, 2.5))]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
