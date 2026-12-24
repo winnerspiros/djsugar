@@ -1734,6 +1734,17 @@ impl YouTube {
                         // It answers so for every song: for the session it is asked only once the others failed.
                         (0..GIVE_UP).for_each(|_| failing(c, signed));
                     }
+                    // A picture plays no advert: its links are tried at once, and held only if they refuse.
+                    if !song {
+                        match take(formats.clone(), c.agent) {
+                            Ok(t) => {
+                                came_from(video, c, signed);
+                                return Some(Ok(won(c, signed, song, t)));
+                            }
+                            Err(Error::Stopped) => return Some(Err(Error::Stopped)),
+                            Err(_) => {}
+                        }
+                    }
                     if held.is_none() {
                         let wait =
                             formats[0].ready.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_millis());
@@ -2196,18 +2207,38 @@ impl YouTube {
             return Ok(Picture::Pieces(p));
         }
         let tokens = self.mint(video).ok();
+        // A video's formats kept from an earlier ask, its links still open: nobody is asked.
+        if let Some((formats, ua)) = kept_picture(video) {
+            match self.picture_of(video, (lines, smooth), &formats, ua, tokens.as_ref(), false) {
+                Ok(p) => {
+                    crate::note(&format!("youtube {video}: its picture from links kept earlier, nobody asked"));
+                    return Ok(p);
+                }
+                Err(e) => {
+                    crate::note(&format!("youtube {video}: links kept earlier refused ({e}), asked anew"));
+                    forget_picture(video);
+                }
+            }
+        }
+        // The first sight of a client's answer held for an advert is tried once and let go: the picture plays
+        // no advert, and another client may answer meanwhile. Handed back at the end, it is waited on.
+        let mut tried: Vec<&'static str> = Vec::new();
         self.each_source(video, tokens.as_ref(), |formats, ua| {
             // Held for an advert, its links are tried each second meanwhile: they are often answered sooner.
             let ready = formats.first().and_then(|f| f.ready);
+            let first = ready.is_some() && !tried.contains(&ua);
+            tried.push(ua);
             loop {
                 let left = ready.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
                 match self.picture_of(video, (lines, smooth), &formats, ua, tokens.as_ref(), !left.is_zero()) {
+                    Err(e) if first => return Err(e),
                     Err(_) if !left.is_zero() => std::thread::sleep(left.min(Duration::from_secs(1))),
                     Ok(p) => {
                         if !left.is_zero() {
                             let ms = left.as_millis();
                             crate::note(&format!("youtube {video}: its picture opened {ms} ms before its advert ends"));
                         }
+                        keep_picture(video, &formats, ua);
                         return Ok(p);
                     }
                     Err(e) => return Err(e),
@@ -3216,6 +3247,137 @@ fn named_art(r: &Value, id: &str) -> String {
 /// `hq720` and `maxresdefault` are large and there for most; none of the three is boxed in black bars.
 pub fn art(id: &str, size: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/{size}.jpg")
+}
+
+/// Each video's picture formats lately answered, with the agent asked: read again until the links run out.
+static PICTURES: Mutex<Option<std::collections::HashMap<String, (u64, &'static str, Vec<Format>)>>> = Mutex::new(None);
+/// How long a video's formats are kept where a link does not say when it runs out.
+const PICTURE_KEPT: u64 = 5 * 3600;
+
+fn pictures_file() -> Option<PathBuf> {
+    LEARNED_AT.get().and_then(|p| p.parent()).map(|d| d.join("youtube-pictures.tsv"))
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The agent kept in the file, as one of the clients' own.
+fn agent_named(a: &str) -> &'static str {
+    PLAYER_CLIENTS.iter().map(|c| c.agent).find(|x| *x == a).unwrap_or("")
+}
+
+fn format_line(f: &Format) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        f.height,
+        u8::from(f.fast),
+        u8::from(f.pieces),
+        u8::from(f.m4a),
+        f.size.unwrap_or(0),
+        f.url
+    )
+}
+
+fn format_of(t: &str) -> Option<Format> {
+    let mut p = t.splitn(6, '|');
+    let (h, fast, pieces, m4a, size, url) = (p.next()?, p.next()?, p.next()?, p.next()?, p.next()?, p.next()?);
+    let size: u64 = size.parse().ok()?;
+    Some(Format {
+        url: url.to_owned(),
+        sig: None,
+        m4a: m4a == "1",
+        bitrate: 0,
+        hz: 0,
+        codec: String::new(),
+        low: false,
+        size: (size > 0).then_some(size),
+        pieces: pieces == "1",
+        ready: None,
+        height: h.parse().ok()?,
+        fast: fast == "1",
+    })
+}
+
+fn with_pictures<T>(
+    f: impl FnOnce(&mut std::collections::HashMap<String, (u64, &'static str, Vec<Format>)>) -> T,
+) -> T {
+    let mut all = PICTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let map = all.get_or_insert_with(|| {
+        let text = pictures_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let now = unix_secs();
+        let mut m = std::collections::HashMap::new();
+        for l in text.lines() {
+            let mut p = l.split('\t');
+            let (Some(v), Some(until), Some(ua)) = (p.next(), p.next(), p.next()) else { continue };
+            let Ok(until) = until.parse::<u64>() else { continue };
+            let formats: Vec<Format> = p.filter_map(format_of).collect();
+            if until > now && !formats.is_empty() {
+                m.insert(v.to_owned(), (until, agent_named(ua), formats));
+            } else {
+                m.remove(v);
+            }
+        }
+        m
+    });
+    f(map)
+}
+
+fn save_pictures(all: &std::collections::HashMap<String, (u64, &'static str, Vec<Format>)>) {
+    let Some(p) = pictures_file() else { return };
+    let mut text = String::new();
+    for (v, (until, ua, formats)) in all {
+        let f: Vec<String> = formats.iter().map(format_line).collect();
+        text.push_str(&format!("{v}\t{until}\t{ua}\t{}\n", f.join("\t")));
+    }
+    let _ = std::fs::write(p, text);
+}
+
+/// The picture formats kept for `video` while their links hold.
+fn kept_picture(video: &str) -> Option<(Vec<Format>, &'static str)> {
+    let now = unix_secs();
+    with_pictures(|m| m.get(video).filter(|(until, ..)| *until > now).map(|(_, ua, f)| (f.clone(), *ua)))
+}
+
+/// Keeps `video`'s unlocked picture formats until the soonest of their links runs out, at most [`PICTURE_KEPT`].
+fn keep_picture(video: &str, formats: &[Format], ua: &'static str) {
+    let pictures: Vec<Format> = formats
+        .iter()
+        .filter(|f| f.height > 0 && f.sig.is_none())
+        .cloned()
+        .map(|f| Format { ready: None, ..f })
+        .collect();
+    if pictures.is_empty() {
+        return;
+    }
+    let now = unix_secs();
+    let ends = |u: &str| {
+        let q = u.split_once('?').map_or("", |x| x.1);
+        q.split('&')
+            .find_map(|p| p.strip_prefix("expire="))
+            .or_else(|| u.split_once("/expire/").and_then(|x| x.1.split('/').next()))?
+            .parse::<u64>()
+            .ok()
+    };
+    let until =
+        pictures.iter().filter_map(|f| ends(&f.url)).min().unwrap_or(now + PICTURE_KEPT).min(now + PICTURE_KEPT);
+    let until = until.saturating_sub(120);
+    if until <= now {
+        return;
+    }
+    with_pictures(|m| {
+        m.retain(|_, (u, ..)| *u > now);
+        m.insert(video.to_owned(), (until, ua, pictures));
+        save_pictures(m);
+    });
+}
+
+fn forget_picture(video: &str) {
+    with_pictures(|m| {
+        if m.remove(video).is_some() {
+            save_pictures(m);
+        }
+    });
 }
 
 #[cfg(test)]
