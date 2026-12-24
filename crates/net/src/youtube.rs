@@ -1285,6 +1285,7 @@ impl YouTube {
         p.rest_until = Some(Instant::now() + p.rest);
     }
 
+    #[cfg(test)]
     fn context(&self, c: &Client) -> Value {
         let visitor = if self.bare { String::new() } else { self.visitor() };
         self.context_with(c, &visitor)
@@ -3488,7 +3489,8 @@ pub fn art(id: &str, size: &str) -> String {
 }
 
 /// Each video's picture formats lately answered, with the agent asked: read again until the links run out.
-static PICTURES: Mutex<Option<std::collections::HashMap<String, (u64, &'static str, Vec<Format>)>>> = Mutex::new(None);
+type Kept = std::collections::HashMap<String, (u64, &'static str, Vec<Format>)>;
+static PICTURES: Mutex<Option<Kept>> = Mutex::new(None);
 /// How long a video's formats are kept where a link does not say when it runs out.
 const PICTURE_KEPT: u64 = 5 * 3600;
 
