@@ -789,6 +789,32 @@ pub fn find(path: &std::path::Path, artist: &str, title: &str, seconds: f64, onl
     find_named(path, artist, title, seconds, online).0
 }
 
+/// The files whose lyrics are being looked for now.
+static LOOKING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static LOOKED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One look for a file's lyrics at a time: the same song loaded again meanwhile waits and reads what the first
+/// kept, where four loads of one song each asked every site.
+struct Looking(std::path::PathBuf);
+
+impl Looking {
+    fn begin(path: &std::path::Path) -> Self {
+        let mut all = LOOKING.lock().unwrap_or_else(|e| e.into_inner());
+        while all.iter().any(|p| p == path) {
+            all = LOOKED.wait(all).unwrap_or_else(|e| e.into_inner());
+        }
+        all.push(path.to_owned());
+        Self(path.to_owned())
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        LOOKING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
+        LOOKED.notify_all();
+    }
+}
+
 /// [`find`], and with it what YouTube Music calls the song, where it was asked.
 pub fn find_named(
     path: &std::path::Path,
@@ -797,6 +823,7 @@ pub fn find_named(
     seconds: f64,
     online: bool,
 ) -> (Lyrics, Option<(String, String)>) {
+    let _one = Looking::begin(path);
     let lrc = path.with_extension("lrc");
     let kept = std::fs::read_to_string(&lrc).ok();
     // Credits once taken for a song (a video's crew list, even after being timed by ear) are dropped, so the song's

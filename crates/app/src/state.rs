@@ -9431,7 +9431,7 @@ impl State {
     }
 
     /// Gets the `n`th song the player's search found online and plays it once it is here, songs like it after.
-    /// Asked again within [`ASKED_AGAIN`] while it has not sounded yet, it is not fetched a second time.
+    /// Asked again within [`ASKED_AGAIN`], coming or sounding already, it is not fetched a second time.
     fn listen_online(&mut self, shelf: u8, n: usize) {
         let Some(hit) = self.listen.online.songs(shelf).get(n).cloned() else { return };
         // A song no source found this session is not asked again on a tap: the user is told, nothing plays.
@@ -9441,11 +9441,11 @@ impl State {
         }
         if let Some((id, at)) = &self.listen_asked
             && *id == hit.id
-            && self.listen_start.is_some()
             && at.elapsed() < ASKED_AGAIN
         {
+            // Taps that came on as it loaded each fetched it again on the other deck, mixed into, six in two seconds.
             crate::log::note(&format!(
-                "\"{}\" was asked for again {} ms later while it is still coming; the one fetch goes on",
+                "\"{}\" was asked for again {} ms later; the one load stands",
                 hit.title,
                 at.elapsed().as_millis()
             ));
