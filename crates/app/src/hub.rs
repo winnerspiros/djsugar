@@ -1754,6 +1754,8 @@ impl Hub {
                 Hit { title: ask.title.clone(), artist: ask.artist.clone(), seconds: ask.secs, ..Hit::default() };
             let key = hunt::key(&track, own);
             // No real music video for the song: Spotify's canvas of it is looked for, else its pictures show.
+            // A canvas had before the hunt ends is shown at once, past the choice below.
+            let mut early = None;
             let decided = (|| {
                 let id = match known(own).or_else(|| hunt::kept(&key)) {
                     Some(video) => {
@@ -1790,7 +1792,8 @@ impl Hub {
                                     let _ = later.send(Some(v));
                                 }
                             });
-                            return Some(canvas);
+                            early = Some(canvas);
+                            return None;
                         }
                         hunting.join().ok()?.id?
                     }
@@ -1831,6 +1834,9 @@ impl Hub {
                 };
                 Some(id)
             })();
+            if early.is_some() {
+                return early;
+            }
             use crate::video::canvas::{self, Shown};
             let id = match canvas::choose(decided, ask.off.load(std::sync::atomic::Ordering::Relaxed)) {
                 Shown::Video(id) => id,
