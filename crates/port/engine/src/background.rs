@@ -343,6 +343,11 @@ pub fn set_player(on: bool) {
     PLAYER.store(on, Ordering::Relaxed);
 }
 
+/// Whether the player page is up.
+pub fn in_player() -> bool {
+    PLAYER.load(Ordering::Relaxed)
+}
+
 /// How long a song must have played, in the player page, before its heavy work starts: a run of quick skips
 /// then costs nothing.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
