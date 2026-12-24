@@ -353,7 +353,7 @@ dependencies = [
  "js-sys",
  "log",
  "mint",
- "naga 30.0.0",
+ "naga 31.0.0",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -3303,8 +3303,8 @@ dependencies = [
 
 [[package]]
 name = "naga"
-version = "30.0.0"
-source = "git+https://github.com/kvark/wgpu?rev=9a3cc064f6bfbbd9de7a7e3d0ad13c0cb2483f17#9a3cc064f6bfbbd9de7a7e3d0ad13c0cb2483f17"
+version = "31.0.0"
+source = "git+https://github.com/winnerspiros/wgpu?rev=744a93f35c79dc6f12c98e4eb10d494194e06245#744a93f35c79dc6f12c98e4eb10d494194e06245"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -3317,7 +3317,7 @@ dependencies = [
  "indexmap",
  "libm",
  "log",
- "naga-types 30.0.0",
+ "naga-types 31.0.0",
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
@@ -3354,13 +3354,13 @@ dependencies = [
 
 [[package]]
 name = "naga-types"
-version = "30.0.0"
-source = "git+https://github.com/kvark/wgpu?rev=9a3cc064f6bfbbd9de7a7e3d0ad13c0cb2483f17#9a3cc064f6bfbbd9de7a7e3d0ad13c0cb2483f17"
+version = "31.0.0"
+source = "git+https://github.com/winnerspiros/wgpu?rev=744a93f35c79dc6f12c98e4eb10d494194e06245#744a93f35c79dc6f12c98e4eb10d494194e06245"
 dependencies = [
+ "bytemuck",
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
 ]
 
 [[package]]
