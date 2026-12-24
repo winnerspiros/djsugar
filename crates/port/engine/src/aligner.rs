@@ -176,7 +176,7 @@ fn by_ctc(
     let share = djsugar_asr::ctc::heard_share(&e, &al.vocab, words);
     crate::note(&format!("aligner: {:.0}% of the lyrics' letters heard sung", share * 100.0));
     if share < HEARD {
-        return Err(crate::word_timing::ELSEWHERE.into());
+        return Err(crate::word_timing::UNHEARD.into());
     }
     let out = al.early(lay_ctc(&e, &al.vocab, words)?);
     Ok(Some(out.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect()))
@@ -194,8 +194,9 @@ fn lay_ctc(
 }
 
 /// The least share of the lyrics' letter triples heard sung ([`djsugar_asr::ctc::heard_share`]) for them to be
-/// this song's: below it they are taken for another song's, not laid on this one.
-const HEARD: f64 = 0.2;
+/// this song's: below it they are taken for another song's, not laid on this one. Rap over heavy production is
+/// heard at a third of its letters; a sixth is another song's.
+const HEARD: f64 = 0.15;
 
 /// The sample rate the models listen at.
 const RATE: f64 = djsugar_asr::ctc::RATE;

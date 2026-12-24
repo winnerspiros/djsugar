@@ -1598,6 +1598,11 @@ impl Hub {
                 crate::log::note(&format!("related from TIDAL's radio of {id}: {} songs", hits.len()));
                 hits
             }
+            // Many tracks have no radio: YouTube Music's is asked instead, nothing gone wrong.
+            Err(sugar_net::Error::Status(404)) => {
+                crate::log::note("TIDAL has no radio of this track; related from YouTube Music's");
+                Vec::new()
+            }
             Err(e) => {
                 crate::log::note(&format!("TIDAL's radio of a track: {e}"));
                 Vec::new()

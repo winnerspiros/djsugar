@@ -153,6 +153,14 @@ pub fn retimed(lines: &[Line], speed: f64, offset: f64) -> Vec<Line> {
 /// What the aligner says of lyrics it does not hear sung, or hears sung elsewhere than their lines say.
 pub const ELSEWHERE: &str = "the aligner hears other words, or these elsewhere: another song's";
 
+/// What the aligner says of lyrics it hears too few letters of sung at all: another song's, whoever gave them.
+pub const UNHEARD: &str = "the aligner hears too few of these letters sung: another song's";
+
+/// Whether the aligner's `why` takes the lyrics for another song's.
+pub fn others(why: &str) -> bool {
+    why == ELSEWHERE || why == UNHEARD
+}
+
 /// What [`check_words`] says when the aligner can't place the lines.
 pub const CANT_TELL: &str = "the aligner can't tell where these lines are sung";
 

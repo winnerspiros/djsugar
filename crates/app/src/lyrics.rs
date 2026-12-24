@@ -1117,8 +1117,8 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Words the aligner does not hear sung where they say are taken for another song's: none are shown, and
     // none kept, so the next load looks again.
-    if heard.as_ref().is_err_and(|why| why == djsugar_engine::word_timing::ELSEWHERE) {
-        crate::log::note(&format!("lyrics dropped: {}", djsugar_engine::word_timing::ELSEWHERE));
+    if let Err(why) = heard.as_ref().filter(|why| djsugar_engine::word_timing::others(why)) {
+        crate::log::note(&format!("lyrics dropped: {why}"));
         let _ = std::fs::remove_file(path.with_extension("lrc"));
         return Some(Lyrics::default());
     }
@@ -1146,6 +1146,19 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<L
     let checked = match checked {
         Err(why) if why == CANT_TELL && !kept.trim().is_empty() && !kept.starts_with(UNSURE) => {
             crate::log::note("lyrics: the aligner can't tell where these lines are sung; the source's times are kept");
+            let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
+            return Ok(None);
+        }
+        // Heard sung but not where their lines say, lines a sure source gave for this very song are kept as they
+        // came: the aligner loses its place on rap over heavy production more often than such a source is wrong.
+        Err(why)
+            if why == djsugar_engine::word_timing::ELSEWHERE
+                && !kept.trim().is_empty()
+                && !kept.starts_with(UNSURE) =>
+        {
+            crate::log::note(
+                "lyrics: the aligner hears them sung but not where their lines say; a sure source's, its times are kept",
+            );
             let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
             return Ok(None);
         }
@@ -1182,7 +1195,7 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
     crate::log::note(&format!("lyrics: timing {} untimed lines by {}", lyrics.lines.len(), by(&words)));
     match djsugar_engine::word_timing::time_words(path, &lyrics.lines, report(said)) {
         Ok(lines) => lyrics = Lyrics::of(lines),
-        Err(why) if called_off(path) || why == djsugar_engine::word_timing::ELSEWHERE => return Err(why),
+        Err(why) if called_off(path) || djsugar_engine::word_timing::others(&why) => return Err(why),
         Err(why) => {
             crate::log::note(&format!("lyrics not timed by word: {why}"));
             let levels = djsugar_engine::vocals::analyse(path, None, || true)?;
