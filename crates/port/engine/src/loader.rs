@@ -450,6 +450,32 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
     }
 }
 
+/// The decks whose sound is being restored, a bit each.
+static RESTORING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A deck's restore under way, for as long as it is held.
+struct Restoring(u32);
+
+impl Restoring {
+    fn on(deck: usize) -> Self {
+        let bit = 1u32 << deck.min(31);
+        RESTORING.fetch_or(bit, Ordering::AcqRel);
+        Self(bit)
+    }
+
+    /// Whether a deck other than `deck` that is playing has its sound restored now.
+    fn playing_other(deck: usize) -> bool {
+        let all = RESTORING.load(Ordering::Acquire);
+        (0..32).any(|d| d != deck && all & (1 << d) != 0 && crate::background::deck_playing(d))
+    }
+}
+
+impl Drop for Restoring {
+    fn drop(&mut self) {
+        RESTORING.fetch_and(!self.0, Ordering::AcqRel);
+    }
+}
+
 /// Restores the song's sound in the background once a model is set up (see [`crate::restore::restore_song`]), a
 /// piece at a time from `from` outward, stopping if the deck loads another.
 fn restore_on_load(
@@ -476,9 +502,15 @@ fn restore_on_load(
         let latest = || shared.is_latest(deck, generation);
         let near = || from;
         let song = crate::restore::Song { deck, audio: &audio, kept: kept.as_deref(), near: &near };
+        let _restoring = Restoring::on(deck);
         crate::restore::restore_song(&song, &*model, || {
             // The playing song's sound goes before song maps; a song only lined up waits behind everything.
             let work = if crate::background::deck_playing(deck) { Work::Sound } else { Work::SoundAhead };
+            // The song lined up waits for the playing one's to be done: taking the turn between its pieces, the two
+            // swapped every 430 ms for 10 s.
+            while work == Work::SoundAhead && latest() && Restoring::playing_other(deck) {
+                std::thread::sleep(Duration::from_millis(250));
+            }
             crate::background::turn_while(work, latest)
         });
     });
