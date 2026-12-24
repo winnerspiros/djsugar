@@ -721,9 +721,9 @@ pub const SEARCH_CLIENTS: [Client; 3] = [
 
 pub const PIPED: [&str; 2] = ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"];
 
-/// How long after a kept file starts playing it is fetched again at the best quality: past the song's first minute
-/// on the deck, when its beats, sound and words are being worked out and a fetch beside them cost the most.
-const UPGRADE_AFTER: Duration = Duration::from_secs(60);
+/// How long after a song came as AAC its opus is fetched for the next play: once the deck has opened the file,
+/// not a minute later, when the song may be played again already.
+const UPGRADE_AFTER: Duration = Duration::from_secs(3);
 /// How long the servers holding a file are given to send its first byte before the next answer is taken.
 const FIRST_BYTE: Duration = Duration::from_millis(1500);
 /// Loads under way: a kept file is fetched again at the best quality only once there are none.
@@ -1812,9 +1812,11 @@ impl YouTube {
         {
             return Ok(f.clone());
         }
-        // Kept from before: played at once, and fetched again at the best quality a while later, for next time.
+        // Kept opus from before: played at once, fetched again a while later for next time. Kept AAC is not
+        // played while opus may be had: the fetch below asks for opus first, the AAC staying for when none comes.
         if let Some(f) = &kept
             && !upgrade
+            && f.extension().is_some_and(|e| e == "webm")
         {
             crate::note(&format!(
                 "youtube {video}: playing the kept file, {}, from before the best stream was taken; the best is \
