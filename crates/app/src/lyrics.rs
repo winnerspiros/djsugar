@@ -1047,6 +1047,11 @@ pub fn ahead(path: &std::path::Path, artist: &str, title: &str, seconds: f64) {
     }
 }
 
+/// A file as the log names it: its name alone.
+fn shown(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Whether the deck holding the file at `path` plays.
 fn playing(path: &std::path::Path) -> bool {
     let wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1069,7 +1074,8 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
         Ok(turn) => turn,
         Err(_) => {
             let ahead = HEARD.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            crate::log::note(&format!("lyrics: {:?} waits to be listened to, behind {ahead:?}", path.file_name()));
+            let ahead = ahead.as_deref().map_or_else(|| "another song".to_owned(), shown);
+            crate::log::note(&format!("lyrics: {} waits to be listened to, behind {ahead}", shown(path)));
             TURN.lock().unwrap_or_else(|e| e.into_inner())
         }
     };
@@ -1092,7 +1098,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     let mut said_held = false;
     while djsugar_engine::background::held_for_heat() && !playing(path) {
         if !said_held {
-            crate::log::note(&format!("lyrics: {:?} waits for the phone to cool", path.file_name()));
+            crate::log::note(&format!("lyrics: {} waits for the phone to cool", shown(path)));
             said_held = true;
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1110,7 +1116,26 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     } else if lyrics.untimed() {
         time(path, lyrics, said).map(Some)
     } else if unchecked(path) {
-        check(path, &lyrics, said)
+        // A check that gave way to a song's beats or stems is taken up again once they are done, not left until
+        // the song next loads.
+        let mut tries = 0;
+        loop {
+            let got = check(path, &lyrics, said.clone());
+            let gave_way = got.as_ref().err().is_some_and(|why| why.starts_with("the check gave way to"));
+            if !gave_way || tries >= 3 {
+                break got;
+            }
+            tries += 1;
+            if let Err(why) = &got {
+                crate::log::note(&format!("lyrics of {}: {why}; checked again once that is done", shown(path)));
+            }
+            while djsugar_engine::background::waiting_before(djsugar_engine::background::Work::Words).is_some() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if called_off(path) || !held(path) {
+                    return None;
+                }
+            }
+        }
     } else {
         Ok(None)
     };

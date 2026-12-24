@@ -2579,7 +2579,7 @@ impl State {
                         && let Some(sound) = l.sound.take()
                     {
                         crate::mix::hear(&path, &sound);
-                        c.load(d, &path, sound);
+                        c.load(d, &path, sound, &l.entry.title, &l.entry.artist);
                     }
                     self.decks[d].loaded = Some(l);
                     self.decks[d].loading = false;

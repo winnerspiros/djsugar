@@ -600,12 +600,12 @@ impl Clients {
                 let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
                 crate::log::note(&format!(
                     "{} {}: ready before a tap, from TIDAL whole in {} ms",
-                    sv.name(),
+                    kind_name(sv, &hit.id),
                     hit.id,
                     began.elapsed().as_millis()
                 ));
             }
-            None => crate::log::note(&format!("{} {}: not got ahead from TIDAL", sv.name(), hit.id)),
+            None => crate::log::note(&format!("{} {}: not got ahead from TIDAL", kind_name(sv, &hit.id), hit.id)),
         }
     }
 
@@ -624,7 +624,7 @@ impl Clients {
         }
         let began = std::time::Instant::now();
         // A song TIDAL's radio lined up is its own track: fetched by its ID, not looked for again.
-        if !hit.id.is_empty() && hit.id.bytes().all(|b| b.is_ascii_digit()) && sv == Service::YouTube {
+        if tidal_own(sv, &hit.id) {
             streamed_as(sv, &hit.id, &format!("tidal{}", hit.id));
             match self.tidal_file(&hit.id, hit, dir, progress) {
                 Ok(file) => return Some(file),
@@ -2134,7 +2134,8 @@ impl Hub {
         let (id, art, wanted) = (h.id.clone(), h.art.clone(), h.clone());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.push((id.clone(), stop.clone()));
-        crate::log::note(&format!("get {} {id} for deck {deck}", sv.title()));
+        let kind = if tidal_own(sv, &id) { "TIDAL" } else { sv.title() };
+        crate::log::note(&format!("get {kind} {id} for deck {deck}"));
         self.fetching.push((id.clone(), deck, 0.0));
         self.names.push((id.clone(), h.title.clone(), h.artist.clone()));
         self.status = format!("Getting \"{}\" for {}", h.title, Self::place(deck));
@@ -3334,6 +3335,16 @@ fn under_way(dir: &std::path::Path, sv: Service, id: &str) -> Option<Arc<sugar_n
 
 /// The files another source's sound of a song is fetched to, by service and ID: TIDAL's of a catalogue's song.
 static STREAMED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the song `id` lined up as YouTube's is TIDAL's own track, as its radio lines them up: all digits.
+fn tidal_own(sv: Service, id: &str) -> bool {
+    sv == Service::YouTube && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The source a song is said to be of in the log: TIDAL for its radio's tracks lined up as YouTube's.
+fn kind_name(sv: Service, id: &str) -> &'static str {
+    if tidal_own(sv, id) { "TIDAL" } else { sv.name() }
+}
 
 /// Says the song `id` of `sv` is fetched to the file named `stem`.
 fn streamed_as(sv: Service, id: &str, stem: &str) {

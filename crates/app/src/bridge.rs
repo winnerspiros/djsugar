@@ -174,6 +174,8 @@ pub struct Bridge {
     coming: [Option<(f64, std::time::Instant, bool)>; DECKS],
     /// Where a deck whose track is coming goes on from once the engine has it, in frames; else its start.
     resume: [Option<f64>; DECKS],
+    /// The title and artist the next load is named by where its file's tags say nothing.
+    named: Option<(String, String)>,
     pub last: Telemetry,
     /// The sample rate and buffer asked for, the outputs, the microphone, and vinyl control's inputs: all the
     /// engine is set to, so changing one keeps the rest.
@@ -315,6 +317,7 @@ impl Bridge {
             next: 0,
             coming: [None; DECKS],
             resume: [None; DECKS],
+            named: None,
             last: Telemetry::default(),
             audio: audio.into(),
         }
@@ -516,7 +519,10 @@ impl Bridge {
     }
 
     /// Loads the file on a deck with its sound as already decoded, which the engine plays and analyses.
-    pub fn load(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>) {
+    /// Loads on deck `d`, named `title` by `artist` where the file says no better: a file still coming from TIDAL
+    /// has no tags yet, and was named by its file (\"tidal587085908\").
+    pub fn load(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>, title: &str, artist: &str) {
+        self.named = Some((title.to_owned(), artist.to_owned()));
         self.load_on(d, path, audio, false);
     }
 
@@ -532,6 +538,15 @@ impl Bridge {
             if out == audio.sample_rate { ", played as it is" } else { ", resampled on the deck" }
         ));
         let mut track = scan::read_track(d, path);
+        if let Some((title, artist)) = self.named.take() {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if !title.is_empty() && (track.title.is_empty() || track.title == stem) {
+                track.title = title;
+            }
+            if !artist.is_empty() && track.artist.is_empty() {
+                track.artist = artist;
+            }
+        }
         track.audio = Some(audio);
         let loads = self.get(&deck_group(d), "loads");
         // The engine opens the file on a thread of its own and stops the deck as it takes the track up: a
