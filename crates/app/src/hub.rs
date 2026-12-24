@@ -625,6 +625,7 @@ impl Clients {
         let began = std::time::Instant::now();
         // A song TIDAL's radio lined up is its own track: fetched by its ID, not looked for again.
         if !hit.id.is_empty() && hit.id.bytes().all(|b| b.is_ascii_digit()) && sv == Service::YouTube {
+            streamed_as(sv, &hit.id, &format!("tidal{}", hit.id));
             match self.tidal_file(&hit.id, hit, dir, progress) {
                 Ok(file) => return Some(file),
                 Err(e) => crate::log::note(&format!("TIDAL {}: its own track would not come ({e})", hit.id)),
@@ -660,24 +661,28 @@ impl Clients {
         });
         let why = match chosen {
             Err(why) => why,
-            Ok((t, how)) => match self.tidal_file(&t.id, &t, dir, progress) {
-                Ok(file) if right(&file, hit) => {
-                    crate::log::note(&format!(
-                        "{} {}: got from TIDAL {} {how} as {} in {} ms",
-                        sv.name(),
-                        hit.id,
-                        t.id,
-                        file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
-                        began.elapsed().as_millis()
-                    ));
-                    return Some(file);
+            Ok((t, how)) => {
+                // Named for the deck's wait: it plays TIDAL's file from its front while the rest comes.
+                streamed_as(sv, &hit.id, &format!("tidal{}", t.id));
+                match self.tidal_file(&t.id, &t, dir, progress) {
+                    Ok(file) if right(&file, hit) => {
+                        crate::log::note(&format!(
+                            "{} {}: got from TIDAL {} {how} as {} in {} ms",
+                            sv.name(),
+                            hit.id,
+                            t.id,
+                            file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
+                            began.elapsed().as_millis()
+                        ));
+                        return Some(file);
+                    }
+                    Ok(file) => {
+                        let _ = std::fs::remove_file(file);
+                        format!("its sound found {how} runs another length")
+                    }
+                    Err(e) => e.to_string(),
                 }
-                Ok(file) => {
-                    let _ = std::fs::remove_file(file);
-                    format!("its sound found {how} runs another length")
-                }
-                Err(e) => e.to_string(),
-            },
+            }
         };
         crate::log::note(&format!(
             "{} {}: not from TIDAL after {} ms ({why}), from {} instead",
@@ -721,7 +726,15 @@ impl Clients {
                     gain: a.gain,
                     peak: a.peak,
                 };
-                if let Err(e) = djsugar_engine::tags::fill(&file, &given) {
+                // Written into a copy put in its place: a deck playing the file as it came reads on, unshifted.
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let copy = dir.join(format!("tagging-{name}"));
+                let filled = std::fs::copy(&file, &copy)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| djsugar_engine::tags::fill(&copy, &given))
+                    .and_then(|()| std::fs::rename(&copy, &file).map_err(|e| e.to_string()));
+                if let Err(e) = filled {
+                    let _ = std::fs::remove_file(&copy);
                     crate::log::note(&format!("TIDAL {id}: what TIDAL said was not written into its file ({e})"));
                 }
             }
@@ -3240,7 +3253,28 @@ fn forget(file: &std::path::Path, sv: Service, hit: &Hit, dir: &std::path::Path)
 /// match, written under the match's name (the video's id), as [`crate::spotify::matched`] remembers it.
 fn under_way(dir: &std::path::Path, sv: Service, id: &str) -> Option<Arc<sugar_net::growing::Growing>> {
     sugar_net::growing::named(dir, &own_stem(sv, id))
+        .or_else(|| streamed_stem(sv, id).and_then(|s| sugar_net::growing::named(dir, &s)))
         .or_else(|| crate::spotify::matched_stem(dir, sv.name(), id).and_then(|v| sugar_net::growing::named(dir, &v)))
+}
+
+/// The files another source's sound of a song is fetched to, by service and ID: TIDAL's of a catalogue's song.
+static STREAMED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Says the song `id` of `sv` is fetched to the file named `stem`.
+fn streamed_as(sv: Service, id: &str, stem: &str) {
+    let key = format!("{} {id}", sv.name());
+    let mut all = STREAMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(k, _)| *k != key);
+    if all.len() >= 256 {
+        all.remove(0);
+    }
+    all.push((key, stem.to_owned()));
+}
+
+fn streamed_stem(sv: Service, id: &str) -> Option<String> {
+    let key = format!("{} {id}", sv.name());
+    let all = STREAMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(k, _)| *k == key).map(|(_, s)| s.clone())
 }
 
 /// The name, without its ending, under which a source writes a track's file while it downloads.
