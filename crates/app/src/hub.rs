@@ -717,6 +717,8 @@ pub struct Hub {
     /// Signed in to Instagram on its page just now: the playing song's lyrics are to be asked for again.
     pub instagram_again: bool,
     pub status: String,
+    /// Songs no source could find this session: the player passes over them rather than ask again.
+    pub unfound: Vec<String>,
     /// Downloads under way: video, deck, done 0..1.
     /// What the service suggests for the track of the Related tab, the track it was asked for, and whether the
     /// answer is still awaited.
@@ -841,6 +843,7 @@ impl Hub {
             switched: Vec::new(),
             instagram_again: false,
             status: String::new(),
+            unfound: Vec::new(),
             fetching: Vec::new(),
             suggested: Vec::new(),
             suggested_for: (String::new(), Service::YouTube),
@@ -2256,6 +2259,9 @@ impl Hub {
                         self.stops.retain(|s| s.0 != id);
                         self.fetching.retain(|x| x.0 != id);
                         self.names.retain(|n| n.0 != id);
+                        if why.contains("Nothing found") && !self.unfound.contains(&id) {
+                            self.unfound.push(id);
+                        }
                     }
                     self.status = why;
                     self.dropped();
@@ -2264,6 +2270,11 @@ impl Hub {
         }
         ready
     }
+}
+
+/// The first of `rows` from `at` on, going round, that is not among `unfound`; None when all are.
+pub fn findable(rows: &[Hit], at: usize, unfound: &[String]) -> Option<usize> {
+    (0..rows.len()).map(|k| (at + k) % rows.len()).find(|&r| !unfound.contains(&rows[r].id))
 }
 
 /// Bytes of a download's front that are in before a deck is handed it: a WebM's headers and its first cluster,
@@ -3110,6 +3121,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_song_nothing_found_for_is_passed_over_for_the_next_row() {
+        let rows: Vec<Hit> = ["a", "b", "c"].iter().map(|id| Hit { id: (*id).into(), ..Default::default() }).collect();
+        let unfound = vec!["a".to_owned()];
+        assert_eq!(findable(&rows, 0, &unfound), Some(1), "row 0 failed before: row 1 plays");
+        assert_eq!(findable(&rows, 2, &unfound), Some(2));
+        assert_eq!(findable(&rows, 0, &[]), Some(0));
+        let all: Vec<String> = rows.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(findable(&rows, 0, &all), None, "none left to play");
+    }
 
     #[test]
     fn a_deck_finds_a_prefixed_download_by_its_own_name() {
