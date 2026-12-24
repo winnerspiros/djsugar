@@ -1746,7 +1746,8 @@ impl YouTube {
                     sent += on(sent, true);
                     continue;
                 }
-                if !full(&formats) {
+                // Thin sound matters to a song only: a video's picture is taken from the first that answers.
+                if song && !full(&formats) {
                     crate::note(&format!("youtube {video} as {}: only thin sound; asking on", who(c, signed)));
                     thin.get_or_insert((formats, c, signed));
                     sent += on(sent, held.is_some());
