@@ -640,7 +640,8 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         }
         !(other || again || foreign)
     };
-    let mut plain: Option<String> = sure.clone();
+    // Plain words and where they came from, for the log.
+    let mut plain: Option<(String, String)> = sure.clone().map(|t| ("what the song came with".to_owned(), t));
     // Everything any service has said, for telling whether two of them agree.
     let mut seen: Vec<String> = Vec::new();
     let mut asked = 0;
@@ -729,7 +730,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             found.text = Some(text.clone());
             return found;
         }
-        plain = plain.or_else(|| got.iter().find(|g| !doubted(g)).map(|g| g.2.clone()));
+        plain = plain.or_else(|| got.iter().find(|g| !doubted(g)).map(|g| (g.1.to_owned(), g.2.clone())));
         seen.extend(got.into_iter().map(|g| g.2));
     }
     if let (Some((a, t)), Some(spotify)) = (names.first(), spotify) {
@@ -739,7 +740,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             found.text = got;
             return found;
         }
-        plain = plain.or(got);
+        plain = plain.or(got.map(|t| ("spotify".to_owned(), t)));
     }
     if let (Some((a, t)), Some(instagram)) = (names.first(), instagram) {
         let got = taken(instagram, until).flatten().filter(|text| fits("instagram", text));
@@ -761,15 +762,14 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         let got = if sure.is_none() { plain_pages(&two, &|t| spoken(title, t)) } else { Vec::new() };
         let had = got.into_iter().find_map(|(who, text)| Some((who, text.filter(|t| spoken(title, t))?)));
         if let Some((who, text)) = had {
-            crate::log::note(&format!("lyrics: plain words from {who}"));
-            plain = Some(text);
+            plain = Some((who.to_owned(), text));
         }
-        plain = plain.or(under);
+        plain = plain.or(under.map(|t| ("what is written under the video".to_owned(), t)));
     }
-    let what = if plain.is_some() { "plain words only" } else { "nothing" };
+    let what = plain.as_ref().map_or_else(|| "nothing".to_owned(), |(who, _)| format!("plain words only, from {who}"));
     let took = began.elapsed().as_millis();
     crate::log::note(&format!("lyrics for \"{artist}\" \"{title}\": {what} after {asked} asks, {took} ms"));
-    found.text = plain;
+    found.text = plain.map(|p| p.1);
     found
 }
 
@@ -1075,6 +1075,13 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
         Ok(None)
     };
     *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // Words the aligner does not hear sung where they say are taken for another song's: none are shown, and
+    // none kept, so the next load looks again.
+    if heard.as_ref().is_err_and(|why| why == djsugar_engine::word_timing::ELSEWHERE) {
+        crate::log::note(&format!("lyrics dropped: {}", djsugar_engine::word_timing::ELSEWHERE));
+        let _ = std::fs::remove_file(path.with_extension("lrc"));
+        return Some(Lyrics::default());
+    }
     heard.map_err(|why| crate::log::note(&format!("lyrics not heard: {why}"))).ok().flatten()
 }
 
@@ -1135,7 +1142,7 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
     crate::log::note(&format!("lyrics: timing {} untimed lines by {}", lyrics.lines.len(), by(&words)));
     match djsugar_engine::word_timing::time_words(path, &lyrics.lines, report(said)) {
         Ok(lines) => lyrics = Lyrics::of(lines),
-        Err(why) if called_off(path) => return Err(why),
+        Err(why) if called_off(path) || why == djsugar_engine::word_timing::ELSEWHERE => return Err(why),
         Err(why) => {
             crate::log::note(&format!("lyrics not timed by word: {why}"));
             let levels = djsugar_engine::vocals::analyse(path, None, || true)?;

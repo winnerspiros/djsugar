@@ -150,6 +150,9 @@ pub fn retimed(lines: &[Line], speed: f64, offset: f64) -> Vec<Line> {
         .collect()
 }
 
+/// What the aligner says of lyrics it does not hear sung, or hears sung elsewhere than their lines say.
+pub const ELSEWHERE: &str = "the aligner hears other words, or these elsewhere: another song's";
+
 /// What [`check_words`] says when the aligner can't place the lines.
 pub const CANT_TELL: &str = "the aligner can't tell where these lines are sung";
 
@@ -194,6 +197,7 @@ fn by_aligner_check(path: &Path, lines: &[Line], report: &Report) -> Result<Opti
         return Ok(None);
     };
     let checked = agreed(lines, &lay(lines, &written, times));
+    let enough = lines.iter().filter(|l| l.start.is_some()).count() >= SAMPLE * 3;
     let said = match &checked {
         Some(Checked::Right) => "right",
         Some(Checked::Placed(_)) => "right, words placed",
@@ -202,6 +206,9 @@ fn by_aligner_check(path: &Path, lines: &[Line], report: &Report) -> Result<Opti
     };
     crate::note(&format!("lyrics check: the aligner heard them {said} in {} ms", began.elapsed().as_millis()));
     report(Stage::Listening(100));
+    if checked.is_none() && enough {
+        return Err(ELSEWHERE.into());
+    }
     Ok(checked)
 }
 

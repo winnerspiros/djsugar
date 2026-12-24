@@ -286,6 +286,38 @@ pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Optio
         .collect())
 }
 
+/// How alike the letters the model hears most likely, frame by frame, are to `words`' letters: the Dice share of
+/// their letter triples, counted with repeats, 0 to 1. A forced path lays any words somewhere, so another song's
+/// are told by this, not by where they land.
+pub fn heard_share(e: &Emissions, vocab: &Vocab, words: &[String]) -> f64 {
+    let han = crate::roman::Han::of(&words.concat());
+    let written: Vec<u32> = words.iter().flat_map(|w| vocab.encode_as(w, han)).collect();
+    let mut heard = Vec::new();
+    let mut last = vocab.blank;
+    for t in 0..e.frames() {
+        let row = &e.rows[t * e.classes..(t + 1) * e.classes];
+        let best = row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(vocab.blank, |(i, _)| i as u32);
+        if best != last && best != vocab.blank {
+            heard.push(best);
+        }
+        last = best;
+    }
+    let triples = |l: &[u32]| {
+        let mut m: HashMap<[u32; 3], usize> = HashMap::new();
+        for w in l.windows(3) {
+            *m.entry([w[0], w[1], w[2]]).or_default() += 1;
+        }
+        m
+    };
+    let (a, b) = (triples(&heard), triples(&written));
+    let (na, nb): (usize, usize) = (a.values().sum(), b.values().sum());
+    if na + nb == 0 {
+        return 0.0;
+    }
+    let common: usize = a.iter().map(|(k, n)| (*n).min(b.get(k).copied().unwrap_or(0))).sum();
+    2.0 * common as f64 / (na + nb) as f64
+}
+
 /// A CTC aligner: its alphabet and its ways of running, the first preferred (an NPU, a GPU, then the CPU), and how far
 /// apart its windows are.
 pub struct Aligner {
@@ -420,6 +452,21 @@ pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_heard_are_held_against_the_lyrics() {
+        let vocab = Vocab::new(&["<pad>", "a", "b", "c", "d", "e"]);
+        // Frames heard as "abcde", a blank between each two.
+        let mut rows = Vec::new();
+        for c in [1, 0, 2, 0, 3, 0, 4, 0, 5] {
+            let mut r = vec![-9.0f32; 6];
+            r[c] = 0.0;
+            rows.extend(r);
+        }
+        let e = Emissions { classes: 6, rows, step: 0.02 };
+        assert!((heard_share(&e, &vocab, &["abc".into(), "de".into()]) - 1.0).abs() < 1e-9);
+        assert_eq!(heard_share(&e, &vocab, &["edcba".into()]), 0.0);
+    }
 
     const LOW: f32 = -20.0;
 
