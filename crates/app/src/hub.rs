@@ -635,30 +635,47 @@ impl Clients {
         let words = format!("{} {}", named.artist, crate::pick::core_by(&named.artist, &named.title));
         // The recording's code, from Deezer's catalogue, asked beside TIDAL's search by name: the very recording
         // goes before the closest by name.
-        let deezer = (sv == Service::Deezer).then_some(hit.id.as_str());
-        let (isrc, searched) = std::thread::scope(|s| {
-            // Apple Music names the recording itself: its code is had in one ask, not by a match on Deezer.
-            let isrc = s.spawn(|| {
+        // Whichever answers first with a recording that runs as long wins; the other is left to end on its own.
+        let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<(Hit, String), String>>();
+        {
+            let (tx, tidal, hit, named, sv) = (tx.clone(), self.tidal.clone(), hit.clone(), named.clone(), sv);
+            std::thread::spawn(move || {
+                // Apple Music names the recording itself: its code is had in one ask, not by a match on Deezer.
+                let deezer = (sv == Service::Deezer).then_some(hit.id.as_str());
                 let apple = (sv == Service::AppleMusic).then(|| sugar_net::apple::isrc(&hit.id)).flatten();
-                apple.or_else(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds))
+                let isrc = apple.or_else(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds));
+                let Some(code) = isrc else {
+                    let _ = tx.send(Err("no ISRC".to_owned()));
+                    return;
+                };
+                crate::video::canvas::code(&hit.artist, &hit.title, &code);
+                let found = tidal.by_isrc(&code).inspect_err(|e| crate::log::note(&format!("TIDAL isrc {code}: {e}")));
+                let near = |t: &&Hit| hit.seconds == 0 || t.seconds.abs_diff(hit.seconds) <= 3;
+                let got = found.ok().and_then(|f| f.into_iter().find(|t| near(&t)));
+                let _ =
+                    tx.send(got.map(|t| (t, format!("by its ISRC {code}"))).ok_or_else(|| "no ISRC match".to_owned()));
             });
-            let searched = self.tidal.search(words.trim(), None);
-            (isrc.join().ok().flatten(), searched)
-        });
-        if let Some(code) = &isrc {
-            crate::video::canvas::code(&hit.artist, &hit.title, code);
         }
-        let coded = isrc.as_deref().and_then(|code| {
-            let found = self.tidal.by_isrc(code).inspect_err(|e| crate::log::note(&format!("TIDAL isrc {code}: {e}")));
-            let near = |t: &&Hit| hit.seconds == 0 || t.seconds.abs_diff(hit.seconds) <= 3;
-            found.ok()?.into_iter().find(|t| near(&t)).map(|t| (t, format!("by its ISRC {code}")))
-        });
-        let chosen = coded.map(Ok).unwrap_or_else(|| match &searched {
-            Err(e) => Err(e.to_string()),
-            Ok((hits, _)) => crate::spotify::closest(hits, &named)
-                .map(|t| (t.clone(), "by its name".to_owned()))
-                .ok_or_else(|| "no recording there that runs as long".to_owned()),
-        });
+        {
+            let (tidal, named) = (self.tidal.clone(), named.clone());
+            std::thread::spawn(move || {
+                let got = match tidal.search(words.trim(), None) {
+                    Err(e) => Err(e.to_string()),
+                    Ok((hits, _)) => crate::spotify::closest(&hits, &named)
+                        .map(|t| (t.clone(), "by its name".to_owned()))
+                        .ok_or_else(|| "no recording there that runs as long".to_owned()),
+                };
+                let _ = tx.send(got);
+            });
+        }
+        let mut whys = Vec::new();
+        let chosen = loop {
+            match rx.recv() {
+                Ok(Ok(found)) => break Ok(found),
+                Ok(Err(why)) => whys.push(why),
+                Err(_) => break Err(whys.join("; ")),
+            }
+        };
         let why = match chosen {
             Err(why) => why,
             Ok((t, how)) => {

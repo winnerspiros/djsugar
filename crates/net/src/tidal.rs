@@ -3,7 +3,7 @@
 //! Signed out, the catalogue is Deezer's and the sound of a track its match elsewhere.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -32,9 +32,10 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 /// The refresh token, the access token with when it runs out, the account's country and its user ID.
 type Pass = (String, String, Option<Instant>, String, String);
 
-#[derive(Debug, Default)]
+/// Cloned, it is the same account: one sign-in, shared by every thread that asks.
+#[derive(Clone, Debug, Default)]
 pub struct Account {
-    pass: Mutex<Pass>,
+    pass: Arc<Mutex<Pass>>,
 }
 
 impl Account {
