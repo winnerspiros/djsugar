@@ -557,7 +557,7 @@ impl Clients {
             }
             // Signed in, TIDAL's own sound: the whole track its subscription streams, kept on disk;
             // a track it would not stream to the account is the match, as signed out.
-            Service::Tidal if self.tidal.signed_in() => match self.tidal.fetch(id, dir, progress) {
+            Service::Tidal if self.tidal.signed_in() => match self.tidal_file(id, hit, dir, progress) {
                 Ok(file) => Ok(file),
                 Err(_) => crate::spotify::matched(&self.youtube, hit, dir, sv.name(), &self.songs(), progress),
             },
@@ -596,30 +596,53 @@ impl Clients {
             return None;
         }
         let began = std::time::Instant::now();
+        // A song TIDAL's radio lined up is its own track: fetched by its ID, not looked for again.
+        if !hit.id.is_empty() && hit.id.bytes().all(|b| b.is_ascii_digit()) && sv == Service::YouTube {
+            match self.tidal_file(&hit.id, hit, dir, progress) {
+                Ok(file) => return Some(file),
+                Err(e) => crate::log::note(&format!("TIDAL {}: its own track would not come ({e})", hit.id)),
+            }
+        }
         let named = crate::pick::as_named(hit);
         let words = format!("{} {}", named.artist, crate::pick::core_by(&named.artist, &named.title));
-        let why = match self.tidal.search(words.trim(), None) {
-            Err(e) => e.to_string(),
-            Ok((hits, _)) => match crate::spotify::closest(&hits, &named) {
-                None => "no recording there that runs as long".to_owned(),
-                Some(t) => match self.tidal.fetch(&t.id, dir, progress) {
-                    Ok(file) if right(&file, hit) => {
-                        crate::log::note(&format!(
-                            "{} {}: got from TIDAL {} as {} in {} ms",
-                            sv.name(),
-                            hit.id,
-                            t.id,
-                            file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
-                            began.elapsed().as_millis()
-                        ));
-                        return Some(file);
-                    }
-                    Ok(file) => {
-                        let _ = std::fs::remove_file(file);
-                        "its sound runs another length".to_owned()
-                    }
-                    Err(e) => e.to_string(),
-                },
+        // The recording's code, from Deezer's catalogue, asked beside TIDAL's search by name: the very recording
+        // goes before the closest by name.
+        let deezer = (sv == Service::Deezer).then_some(hit.id.as_str());
+        let (isrc, searched) = std::thread::scope(|s| {
+            let isrc = s.spawn(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds));
+            let searched = self.tidal.search(words.trim(), None);
+            (isrc.join().ok().flatten(), searched)
+        });
+        let coded = isrc.as_deref().and_then(|code| {
+            let found = self.tidal.by_isrc(code).inspect_err(|e| crate::log::note(&format!("TIDAL isrc {code}: {e}")));
+            let near = |t: &&Hit| hit.seconds == 0 || t.seconds.abs_diff(hit.seconds) <= 3;
+            found.ok()?.into_iter().find(|t| near(&t)).map(|t| (t, format!("by its ISRC {code}")))
+        });
+        let chosen = coded.map(Ok).unwrap_or_else(|| match &searched {
+            Err(e) => Err(e.to_string()),
+            Ok((hits, _)) => crate::spotify::closest(hits, &named)
+                .map(|t| (t.clone(), "by its name".to_owned()))
+                .ok_or_else(|| "no recording there that runs as long".to_owned()),
+        });
+        let why = match chosen {
+            Err(why) => why,
+            Ok((t, how)) => match self.tidal_file(&t.id, &t, dir, progress) {
+                Ok(file) if right(&file, hit) => {
+                    crate::log::note(&format!(
+                        "{} {}: got from TIDAL {} {how} as {} in {} ms",
+                        sv.name(),
+                        hit.id,
+                        t.id,
+                        file.extension().and_then(|e| e.to_str()).unwrap_or("its file"),
+                        began.elapsed().as_millis()
+                    ));
+                    return Some(file);
+                }
+                Ok(file) => {
+                    let _ = std::fs::remove_file(file);
+                    format!("its sound found {how} runs another length")
+                }
+                Err(e) => e.to_string(),
             },
         };
         crate::log::note(&format!(
@@ -630,6 +653,47 @@ impl Clients {
             sv.name()
         ));
         None
+    }
+
+    /// TIDAL's own file for its track `id`, kept on disk; fetched fresh, it is given what TIDAL says of the track
+    /// that its tags leave out (tempo, key, album, recording code, ReplayGain, credits), and the log says which.
+    fn tidal_file(
+        &self,
+        id: &str,
+        hit: &Hit,
+        dir: &std::path::Path,
+        progress: sugar_net::Progress<'_>,
+    ) -> sugar_net::Result<PathBuf> {
+        let kept = ["flac", "m4a"].iter().any(|ext| dir.join(format!("tidal{id}.{ext}")).is_file());
+        let file = self.tidal.fetch(id, dir, progress)?;
+        if kept {
+            return Ok(file);
+        }
+        match self.tidal.about(id) {
+            Ok(a) => {
+                crate::log::note(&format!("TIDAL {id}: {a}"));
+                let credits: Vec<String> = a.credits.iter().map(|(role, who)| format!("{role}: {who}")).collect();
+                let given = djsugar_engine::tags::Given {
+                    fields: djsugar_engine::tags::TagFields {
+                        title: hit.title.clone(),
+                        artist: hit.artist.clone(),
+                        album: a.album,
+                        bpm: a.bpm,
+                        key: a.key,
+                        comment: credits.join("; "),
+                        ..Default::default()
+                    },
+                    isrc: a.isrc,
+                    gain: a.gain,
+                    peak: a.peak,
+                };
+                if let Err(e) = djsugar_engine::tags::fill(&file, &given) {
+                    crate::log::note(&format!("TIDAL {id}: what TIDAL said was not written into its file ({e})"));
+                }
+            }
+            Err(e) => crate::log::note(&format!("TIDAL {id}: said nothing more of the track ({e})")),
+        }
+        Ok(file)
     }
 
     /// Takes the cookies a sign-in page left; the account's name, or nothing when they are no sign-in.
@@ -1491,17 +1555,41 @@ impl Hub {
         }
     }
 
+    /// TIDAL's radio of the track it has as long and by that name; logged with how many it gave.
+    fn tidal_radio(c: &Clients, who: &str, what: &str) -> Vec<Hit> {
+        let want = Hit { artist: who.to_owned(), title: what.to_owned(), ..Default::default() };
+        let asked = c.tidal.search(format!("{who} {what}").trim(), None).and_then(|(found, _)| {
+            let seed = found.iter().find(|h| crate::pick::made(h, &want)).or(found.first()).cloned();
+            seed.map_or(Ok((String::new(), Vec::new())), |t| c.tidal.radio(&t.id).map(|r| (t.id, r)))
+        });
+        match asked {
+            Ok((id, hits)) => {
+                crate::log::note(&format!("related from TIDAL's radio of {id}: {} songs", hits.len()));
+                hits
+            }
+            Err(e) => {
+                crate::log::note(&format!("TIDAL's radio of a track: {e}"));
+                Vec::new()
+            }
+        }
+    }
+
     /// The tracks that go with one: the radio YouTube Music keeps for it, else more of its artist; waits on the net.
     fn like(c: &Clients, who: &str, what: &str) -> Vec<Hit> {
         let sv = SUGGESTER;
-        let radio = c.ytmusic.song(format!("{who} {what}").trim(), 0).map(|id| ytmusic::radio(&id));
-        let mut hits = match radio {
+        // Signed in to TIDAL, its radio of the track goes first: its songs play from TIDAL by their own IDs.
+        let mut hits = if c.tidal.signed_in() { Self::tidal_radio(c, who, what) } else { Vec::new() };
+        let radio = hits
+            .is_empty()
+            .then(|| c.ytmusic.song(format!("{who} {what}").trim(), 0).map(|id| ytmusic::radio(&id)))
+            .flatten();
+        hits = match radio {
+            None => hits,
             Some(Ok(hits)) => hits,
             Some(Err(e)) => {
                 crate::log::note(&format!("radio of a track: {e}"));
                 Vec::new()
             }
-            None => Vec::new(),
         };
         if hits.is_empty() {
             let found = c.search(sv, if who.is_empty() { what } else { who }, None, false);

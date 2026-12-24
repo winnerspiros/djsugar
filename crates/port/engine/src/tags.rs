@@ -170,6 +170,41 @@ pub fn write(path: &Path, fields: &TagFields) -> Result<(), String> {
     })
 }
 
+/// What a store says of a song it streamed, for the file it came as.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    pub fields: TagFields,
+    pub isrc: String,
+    /// The track's ReplayGain in dB and its peak, 0 to 1; written when the peak is above 0.
+    pub gain: f64,
+    pub peak: f64,
+}
+
+/// Fills in what the file's tags leave empty from what the store said; what the file has stays.
+pub fn fill(path: &Path, given: &Given) -> Result<(), String> {
+    let f = &given.fields;
+    edit(path, |tag| {
+        let mut put = |key: ItemKey, value: &str| {
+            if tag.get_string(key).is_none_or(|v| v.trim().is_empty()) && !value.trim().is_empty() {
+                tag.insert_text(key, value.trim().to_string());
+            }
+        };
+        put(ItemKey::TrackTitle, &f.title);
+        put(ItemKey::TrackArtist, &f.artist);
+        put(ItemKey::AlbumTitle, &f.album);
+        put(ItemKey::InitialKey, &f.key);
+        put(ItemKey::Comment, &f.comment);
+        put(ItemKey::Isrc, &given.isrc);
+        if f.bpm > 0.0 {
+            put(ItemKey::IntegerBpm, &format!("{}", f.bpm.round() as u32));
+        }
+        if given.peak > 0.0 {
+            put(ItemKey::ReplayGainTrackGain, &format!("{:.2} dB", given.gain));
+            put(ItemKey::ReplayGainTrackPeak, &format!("{:.6}", given.peak));
+        }
+    })
+}
+
 /// The full-size picture embedded in the file's tags: the front cover if
 /// there are several.
 pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {

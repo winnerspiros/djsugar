@@ -475,6 +475,22 @@ pub fn album_songs(id: &str, art: &str) -> Result<Vec<Hit>> {
     Ok(songs)
 }
 
+/// The recording code of a song, from Deezer's catalogue: the track `deezer` names when it is one of Deezer's,
+/// else the one by that artist and title that runs as long, to 3 s. None where Deezer has none.
+pub fn isrc(deezer: Option<&str>, artist: &str, title: &str, seconds: u32) -> Option<String> {
+    let id = match deezer {
+        Some(id) => id.to_owned(),
+        None => {
+            let q = format!("artist:\"{artist}\" track:\"{title}\"");
+            let v = get(&format!("https://api.deezer.com/search?q={}&limit=10", encode(&q))).ok()?;
+            let near = |t: &&Value| t["duration"].as_u64().is_some_and(|d| d.abs_diff(u64::from(seconds)) <= 3);
+            v["data"].as_array()?.iter().find(near)?["id"].as_u64()?.to_string()
+        }
+    };
+    let v = get(&format!("https://api.deezer.com/track/{id}")).ok()?;
+    v["isrc"].as_str().filter(|i| !i.is_empty()).map(str::to_owned)
+}
+
 fn deezer(t: &Value) -> Option<Hit> {
     Some(Hit {
         id: t["id"].as_u64()?.to_string(),

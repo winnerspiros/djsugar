@@ -203,13 +203,14 @@ impl Account {
         let me = self.lock().4.clone();
         let path = match list.strip_prefix(LIST) {
             Some(id) => format!("playlists/{id}/tracks"),
-            None if list == LISTS => format!("users/{me}/playlists"),
+            // The account's own playlists and those it keeps of others, as TIDAL's app lists them.
+            None if list == LISTS => format!("users/{me}/playlistsAndFavoritePlaylists"),
             None => format!("users/{me}/favorites/tracks"),
         };
         let v = self.api(&format!("{PLAY}/{path}?limit={PAGE}&offset={from}&order=DATE&orderDirection=DESC"))?;
         let items = v["items"].as_array().map_or(&[][..], Vec::as_slice);
         let hits = if list == LISTS {
-            items.iter().filter_map(playlist).collect()
+            items.iter().filter_map(|i| playlist(if i["playlist"].is_object() { &i["playlist"] } else { i })).collect()
         } else {
             // A kept track comes as its row under "item"; a playlist's rows are the tracks themselves.
             items.iter().filter_map(|i| hit(if i["item"].is_object() { &i["item"] } else { i })).collect()
@@ -238,6 +239,29 @@ impl Account {
         };
         let text = |k: &str| v[k].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
         Ok(text("subtitles").or_else(|| text("lyrics")))
+    }
+
+    /// The tracks of TIDAL's catalogue with the recording code `isrc`: the very recording another service names.
+    pub fn by_isrc(&self, isrc: &str) -> Result<Vec<Hit>> {
+        let v = self.api(&format!("{PLAY}/tracks?isrc={}", crate::soundcloud::encode(isrc)))?;
+        let items = v["items"].as_array().or(v.as_array()).map_or(&[][..], Vec::as_slice);
+        Ok(items.iter().filter_map(hit).collect())
+    }
+
+    /// TIDAL's radio of a track: the songs it plays after it.
+    pub fn radio(&self, id: &str) -> Result<Vec<Hit>> {
+        let v = self.api(&format!("{PLAY}/tracks/{id}/radio?limit={PAGE}"))?;
+        Ok(v["items"].as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(hit).collect())
+    }
+
+    /// What TIDAL says of a track beyond its row: its recording code, album, tempo, key, loudness, whether it is
+    /// explicit, and who made it. The credits are left out where TIDAL has none to give.
+    pub fn about(&self, id: &str) -> Result<About> {
+        let mut a = about(&self.api(&format!("{PLAY}/tracks/{id}"))?);
+        if let Ok(v) = self.api(&format!("{PLAY}/tracks/{id}/credits")) {
+            a.credits = credits(&v);
+        }
+        Ok(a)
     }
 
     /// The account's own file for a track, kept on disk: the whole song as the subscription streams it.
@@ -350,7 +374,6 @@ pub(crate) fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `n` unguessable characters: the system's hashing keys, the time and a counter, through SHA-256.
 fn playlist(p: &Value) -> Option<Hit> {
     let art = p["squareImage"].as_str().or(p["image"].as_str()).map_or_else(String::new, art_url);
     Some(Hit {
@@ -360,6 +383,88 @@ fn playlist(p: &Value) -> Option<Hit> {
         seconds: 0,
         art,
     })
+}
+
+/// What TIDAL says of a track beyond its row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub isrc: String,
+    pub album: String,
+    /// 0 where TIDAL does not say.
+    pub bpm: f64,
+    /// As a DJ writes it, "F#m"; empty where TIDAL does not say.
+    pub key: String,
+    pub explicit: bool,
+    /// The track's ReplayGain in dB and its peak, 0 to 1; both 0 where TIDAL does not say.
+    pub gain: f64,
+    pub peak: f64,
+    pub seconds: u32,
+    /// Each role with who had it, as "Producer" and its names.
+    pub credits: Vec<(String, String)>,
+}
+
+impl std::fmt::Display for About {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "isrc {}, album \"{}\", {} s", self.isrc, self.album, self.seconds)?;
+        if self.bpm > 0.0 {
+            write!(f, ", {} bpm", self.bpm)?;
+        }
+        if !self.key.is_empty() {
+            write!(f, ", key {}", self.key)?;
+        }
+        if self.peak > 0.0 {
+            write!(f, ", gain {:.2} dB, peak {:.3}", self.gain, self.peak)?;
+        }
+        if self.explicit {
+            f.write_str(", explicit")?;
+        }
+        for (role, who) in &self.credits {
+            write!(f, ", {role}: {who}")?;
+        }
+        Ok(())
+    }
+}
+
+fn about(v: &Value) -> About {
+    let text = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
+    About {
+        isrc: text("isrc"),
+        album: v["album"]["title"].as_str().unwrap_or_default().to_owned(),
+        bpm: v["bpm"].as_f64().filter(|b| (20.0..=400.0).contains(b)).unwrap_or(0.0),
+        key: key(&text("key"), &text("keyScale")),
+        explicit: v["explicit"].as_bool().unwrap_or(false),
+        gain: v["replayGain"].as_f64().unwrap_or(0.0),
+        peak: v["peak"].as_f64().unwrap_or(0.0),
+        seconds: v["duration"].as_u64().unwrap_or(0) as u32,
+        credits: Vec::new(),
+    }
+}
+
+/// TIDAL's key, "FSharp" with "MINOR", as a DJ writes it: "F#m". Empty for none or one it does not know.
+fn key(note: &str, scale: &str) -> String {
+    let named = note.replace("Sharp", "#").replace("Flat", "b");
+    let known = matches!(named.as_bytes().first(), Some(b'A'..=b'G')) && named.len() <= 2;
+    if !known {
+        return String::new();
+    }
+    if scale.eq_ignore_ascii_case("MINOR") { format!("{named}m") } else { named }
+}
+
+/// A credits answer as each role with its names.
+fn credits(v: &Value) -> Vec<(String, String)> {
+    let roles = v.as_array().or(v["items"].as_array()).map_or(&[][..], Vec::as_slice);
+    roles
+        .iter()
+        .filter_map(|r| {
+            let names: Vec<&str> = r["contributors"]
+                .as_array()?
+                .iter()
+                .filter_map(|c| c["name"].as_str())
+                .filter(|n| !n.is_empty())
+                .collect();
+            (!names.is_empty()).then(|| (r["type"].as_str().unwrap_or("Credit").to_owned(), names.join(", ")))
+        })
+        .collect()
 }
 
 /// What a refusal's body says: TIDAL's error and its description.
@@ -418,6 +523,20 @@ mod tests {
         assert_eq!(h.art, "https://resources.tidal.com/images/79f3c463/b05f/4d6a/9072/df1e0b09dbd4/1280x1280.jpg");
         // A row without a title is no row.
         assert!(hit(&json!({"id": 5, "duration": 1})).is_none());
+    }
+
+    #[test]
+    fn a_track_says_its_code_tempo_key_loudness_and_makers() {
+        let v = json!({"isrc": "USUM71703861", "album": {"title": "Rec"}, "bpm": 124, "key": "FSharp",
+            "keyScale": "MINOR", "explicit": true, "replayGain": -9.5, "peak": 0.99, "duration": 200});
+        let a = about(&v);
+        assert_eq!((a.isrc.as_str(), a.album.as_str(), a.bpm, a.key.as_str()), ("USUM71703861", "Rec", 124.0, "F#m"));
+        assert!(a.explicit && a.gain == -9.5 && a.peak == 0.99 && a.seconds == 200);
+        assert_eq!(key("BFlat", "MAJOR"), "Bb");
+        assert_eq!(key("UNKNOWN", ""), "");
+        let c = credits(&json!([{"type": "Producer", "contributors": [{"name": "P"}, {"name": "Q"}]},
+            {"type": "Mixer", "contributors": []}]));
+        assert_eq!(c, [("Producer".to_owned(), "P, Q".to_owned())]);
     }
 
     #[test]
