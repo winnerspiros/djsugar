@@ -377,9 +377,8 @@ pub fn late(dir: &std::path::Path, part: &str) -> f64 {
 }
 
 /// DJ Sugar's own aligner (fe128b_kac1: xlsr6fe128b fine-tuned further on sung Georgian; XLS-R's first six layers,
-/// 85.5M weights, 28 romanized letters; a v73 NPU's part is MMS8 narrowed, eight MMS layers on the same letters
-/// behind a slimmer sound front, 75 ms per 10 s on Snapdragon 8 Gen 2, build `cb11dd20dabb`): its files
-/// (`ctc.onnx` + `ctc.bin` NPU, `ctc.tflite` GPU, `ctc.rten` CPU, `ctc.json` letters), 10 s read at once, 20 ms frames.
+/// 85.5M weights, 28 letters; a v73 NPU's part is MMS8 narrowed, 75 ms per 10 s): its files (`ctc.onnx` + `ctc.bin`
+/// NPU, `ctc.tflite` GPU, `ctc.rten` CPU, `ctc.json` letters), 10 s read at once, 20 ms frames.
 pub const NAME: &str = "ctc";
 pub const WINDOW: usize = 160_000;
 pub const STRIDE: usize = 320;
