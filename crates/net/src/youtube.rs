@@ -405,6 +405,26 @@ fn keep_spare(video: &str, agent: &'static str, formats: &[Format]) {
     all.drain(..over);
 }
 
+/// Another link to the file of `total` bytes `url` is for: on another server the link names, else another
+/// client's of the same length that needs nothing unlocked.
+fn front_elsewhere(video: &str, url: &str, ua: &'static str, total: u64) -> Option<(String, &'static str)> {
+    if let Some(other) = elsewhere(url).into_iter().find(|u| !crate::http::unreached(u)) {
+        return Some((other, ua));
+    }
+    let all = SPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let itag = param(url, "itag");
+    all.iter().filter(|(v, a, _, at)| v == video && *a != ua && at.elapsed() < SPARE_FOR).find_map(|(_, a, f, _)| {
+        let g = f.iter().find(|g| {
+            !g.pieces
+                && g.sig.is_none()
+                && g.size == Some(total)
+                && param(&g.url, "itag") == itag
+                && !crate::http::unreached(&g.url)
+        })?;
+        Some((g.url.clone(), *a))
+    })
+}
+
 /// Whether another client than `ua` has answered for `video` with a file of any kind: refused part way, its file
 /// is taken from the start rather than a link to the same file waited for. The front is a few hundred kB; the wait
 /// for a same file link was 3.4 s in the owner's log, the other client's answer in hand all along.
@@ -2203,7 +2223,18 @@ impl YouTube {
         for f in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| old(p)) {
             let _ = std::fs::remove_file(f);
         }
-        crate::http::get_front(&link.url, headers, &to, total, FRONT_AHEAD)
+        // A dead host is tried once more elsewhere: another server the link names, else another client's link to
+        // a file of the same length.
+        match crate::http::get_front(&link.url, headers, &to, total, FRONT_AHEAD) {
+            Err(Error::Unreachable) => {
+                let (url, ua) = front_elsewhere(video, &link.url, link.ua, total)
+                    .ok_or_else(|| Error::Refused(format!("{} can't be reached", crate::http::host(&link.url))))?;
+                crate::note(&format!("youtube {video}: front from {} instead", crate::http::host(&url)));
+                let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
+                crate::http::get_front(&url, headers, &to, total, FRONT_AHEAD)
+            }
+            r => r,
+        }
     }
 
     /// Whether a link to the video's file is kept and still lasts.

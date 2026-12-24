@@ -165,6 +165,8 @@ pub fn race(urls: &[&str], headers: &[(&str, &str)], wait: Duration) -> (Vec<usi
 const ANSWER: Duration = Duration::from_secs(15);
 const SENDING: Duration = Duration::from_secs(40);
 /// How long connecting to the server holding a file may take: where another holds it too, and where none does.
+/// How long a front asked ahead of a tap waits to connect.
+const FRONT_REACH: Duration = Duration::from_millis(1500);
 const REACHING: Duration = Duration::from_millis(800);
 const REACHING_LAST: Duration = Duration::from_millis(2500);
 
@@ -330,7 +332,17 @@ pub fn get_front(url: &str, headers: &[(&str, &str)], to: &Path, total: u64, n: 
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let mut resp = req.config().timeout_global(Some(ANSWER + SENDING)).build().call().map_err(net)?;
+    // A front is got ahead, with other links to try: a host that does not connect in this is given up on.
+    let timed = req.config().timeout_connect(Some(FRONT_REACH)).timeout_global(Some(ANSWER + SENDING)).build();
+    let mut resp = timed.call().map_err(|e| match e {
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed => {
+            note_unreached(url);
+            Error::Unreachable
+        }
+        e => net(e),
+    })?;
     let status = resp.status().as_u16();
     if status >= 400 {
         return Err(Error::Status(status));
