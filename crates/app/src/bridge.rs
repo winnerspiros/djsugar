@@ -517,6 +517,11 @@ impl Bridge {
 
     /// Loads the file on a deck with its sound as already decoded, which the engine plays and analyses.
     pub fn load(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>) {
+        self.load_on(d, path, audio, false);
+    }
+
+    /// Loads on deck `d`; with `same_song`, the whole file of the song it plays, which no protection holds back.
+    fn load_on(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>, same_song: bool) -> bool {
         self.rate[d] = f64::from(audio.sample_rate.max(1));
         // The song's own rate against the output's: opus is 48 kHz end to end only where the output runs at 48 kHz.
         let out = self.rate();
@@ -532,9 +537,11 @@ impl Bridge {
         // The engine opens the file on a thread of its own and stops the deck as it takes the track up: a
         // start asked for before then would play the last track a moment and be lost.
         self.resume[d] = None;
-        if self.engine.load_track(d, Arc::new(track)) {
+        let loaded = self.engine.load_track(d, Arc::new(track), same_song);
+        if loaded {
             self.coming[d] = Some((loads, std::time::Instant::now(), false));
         }
+        loaded
     }
 
     /// Whether deck `d` still waits for the track last asked for; one that never comes is given up.
@@ -561,7 +568,17 @@ impl Bridge {
     /// As [`Self::load`], then on at frame `at`, playing if `play`: for a track whose file is swapped for a whole
     /// one while it plays.
     pub fn load_at(&mut self, d: usize, path: &Path, audio: Arc<djsugar_engine::Audio>, at: f64, play: bool) {
-        self.load(d, path, audio);
+        let secs = audio.duration();
+        if !self.load_on(d, path, audio, true) {
+            return;
+        }
+        crate::log::note(&format!(
+            "deck {}: the whole song ({:.0} s) takes the place of the part read while it came, at {:.1} s{}",
+            d + 1,
+            secs,
+            at / self.rate[d],
+            if play { ", playing on" } else { "" }
+        ));
         if let Some(c) = &mut self.coming[d] {
             c.2 = play;
             self.resume[d] = Some(at);

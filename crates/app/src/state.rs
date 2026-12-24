@@ -2728,7 +2728,18 @@ impl State {
         }
         self.dj_loaded = dj;
         if let Some(c) = &mut self.control {
+            let before = self.telemetry.decks.map(|d| d.playing);
             self.telemetry = c.poll();
+            for (d, now) in self.telemetry.decks.iter().enumerate() {
+                if before[d] && !now.playing {
+                    // Why a deck fell quiet, so a song that stops early is seen in the log.
+                    let secs = c.value(&djsugar_engine::deck_group(d), "duration");
+                    let rate = self.decks[d].loaded.as_ref().map_or(48_000, |l| l.rate).max(1);
+                    let at = now.position / f64::from(rate);
+                    let why = if secs > 0.0 && at >= secs - 0.5 { "at its end" } else { "stopped, not at its end" };
+                    crate::log::note(&format!("deck {}: {why}, at {at:.1} s of {secs:.1} s", d + 1));
+                }
+            }
             for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {
                 if told.0 != now.position {
                     *told = (now.position, std::time::Instant::now());

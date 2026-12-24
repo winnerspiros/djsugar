@@ -605,9 +605,11 @@ impl AudioEngine {
     /// Puts `track` on `deck` as soon as its file is open; decoding and analysis carry
     /// on in the background (see [`loader`]). Unless `[Controls],AllowTrackLoadToPlayingDeck`
     /// is on, a deck that is playing keeps its track and this returns false.
-    pub fn load_track(&self, deck: usize, track: Arc<Track>) -> bool {
+    /// `same_song` is the whole file of the song the deck already plays, put in its place where it is: that is
+    /// no new track, so the protection of playing decks does not hold it back.
+    pub fn load_track(&self, deck: usize, track: Arc<Track>, same_song: bool) -> bool {
         let on = |group: &str, key: &str| self.registry.get(group, key).is_some_and(|c| c.get_bool());
-        if on(&deck_group(deck), "play") && !on("[Controls]", "AllowTrackLoadToPlayingDeck") {
+        if !same_song && on(&deck_group(deck), "play") && !on("[Controls]", "AllowTrackLoadToPlayingDeck") {
             alert(
                 &self.alerts,
                 format!(
