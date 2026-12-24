@@ -205,6 +205,8 @@ const SAME: f64 = 0.6;
 /// The tag of lyrics found by a title alone, with nothing to bear them out: listening may show them another
 /// song's. And what follows a file's name where such were shown to be, so that they are not taken again.
 const UNSURE: &str = "[re:DJ Sugar unsure]";
+/// What the check says when the aligner hears nothing it can place.
+const CANT_TELL: &str = djsugar_engine::word_timing::CANT_TELL;
 const REFUSED: &str = "lrc.not";
 
 /// An artist without what a channel adds to the name.
@@ -1010,9 +1012,18 @@ pub fn unchecked(path: &std::path::Path) -> bool {
 fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<Lyrics>, String> {
     use djsugar_engine::word_timing::Checked;
     let began = std::time::Instant::now();
-    let checked = djsugar_engine::word_timing::check_words(path, &lyrics.lines, report(said))?;
+    let checked = djsugar_engine::word_timing::check_words(path, &lyrics.lines, report(said));
     let lrc = path.with_extension("lrc");
     let kept = std::fs::read_to_string(&lrc).unwrap_or_default();
+    // Lines a source timed are kept as they came where the aligner can't tell, and not heard again each load.
+    let checked = match checked {
+        Err(why) if why == CANT_TELL && !kept.trim().is_empty() && !kept.starts_with(UNSURE) => {
+            crate::log::note("lyrics: the aligner can't tell where these lines are sung; the source's times are kept");
+            let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
+            return Ok(None);
+        }
+        c => c?,
+    };
     let what = match &checked {
         Checked::Mended(_) => "the times were off and are set by ear",
         Checked::Right => "the times are left as they came",

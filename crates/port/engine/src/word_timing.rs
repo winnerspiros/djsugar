@@ -150,6 +150,9 @@ pub fn retimed(lines: &[Line], speed: f64, offset: f64) -> Vec<Line> {
         .collect()
 }
 
+/// What [`check_words`] says when the aligner can't place the lines.
+pub const CANT_TELL: &str = "the aligner can't tell where these lines are sung";
+
 /// Holds timed lyrics against the track at `path` (they can drift, or be off by what a video adds) with DJ Sugar's
 /// own aligner, setting words where they are heard. Err where it can't tell or its model is not on hand yet.
 pub fn check_words(path: &Path, lines: &[Line], report: Report) -> Result<Checked, String> {
@@ -163,7 +166,7 @@ pub fn check_words(path: &Path, lines: &[Line], report: Report) -> Result<Checke
     // Given way, what was heard is not taken for a check: the lyrics are checked again when the track next loads.
     match GAVE_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         Some(to) => Err(format!("the check gave way to {to} after {:.0} s", began.elapsed().as_secs_f64())),
-        None => checked?.ok_or_else(|| "the aligner can't tell where these lines are sung".into()),
+        None => checked?.ok_or_else(|| CANT_TELL.into()),
     }
 }
 
