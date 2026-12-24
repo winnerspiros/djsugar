@@ -164,7 +164,8 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
             !(ok && s >= n && l.best[s] >= HIGH_KBIT),
             fails[s] >= GIVE_UP,
             refused || useless || c.name == VR.name,
-            !(ok && l.won == Some(s)),
+            // WEB_REMIX's links are refused part way on the owner's phone: it gives the names, not the first link.
+            !(ok && l.won == Some(s) && c.name != "WEB_REMIX"),
             !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
             l.adverts[s] > 0,
             // Of the rest, VISIONOS first: its links need no player script and are not refused part way.
@@ -352,10 +353,26 @@ fn slot(c: &Client, signed: bool) -> Option<usize> {
 /// the session. Its links are refused for every song, as WEB_REMIX's were.
 fn link_refused(url: &str, status: u16) {
     let Some(name) = refused_client(url, status) else { return };
-    crate::note(&format!("youtube: {name}'s link was refused with {status}: asked last for the session"));
+    let mut first = false;
     for s in (0..SLOTS).filter(|&s| at(s).0.name == name) {
-        FAILS[s].fetch_max(GIVE_UP, std::sync::atomic::Ordering::Relaxed);
+        first |= FAILS[s].fetch_max(GIVE_UP, std::sync::atomic::Ordering::Relaxed) < GIVE_UP;
     }
+    // Every thread of a download is refused at once: said once, not once a thread.
+    if !first {
+        return;
+    }
+    crate::note(&format!("youtube: {name}'s link was refused with {status}: asked last for the session"));
+    // Remembered between runs too, by name: WEB_REMIX has no agent of its own, so the next session asked it first
+    // again, as the one that last gave a song, and its link was refused 98 kB in.
+    let now = unix_now();
+    learn(|l| {
+        for s in (0..SLOTS).filter(|&s| at(s).0.name == name) {
+            l.refused[s] = now;
+            if l.won == Some(s) {
+                l.won = None;
+            }
+        }
+    });
 }
 
 /// The client a refused link came from, when the refusal is one that holds for its every link.
@@ -386,6 +403,19 @@ fn keep_spare(video: &str, agent: &'static str, formats: &[Format]) {
     all.push((video.to_owned(), agent, formats.to_vec(), Instant::now()));
     let over = all.len().saturating_sub(SPARES_KEPT);
     all.drain(..over);
+}
+
+/// Whether another client than `ua` has answered for `video` with a file of any kind: refused part way, its file
+/// is taken from the start rather than a link to the same file waited for. The front is a few hundred kB; the wait
+/// for a same file link was 3.4 s in the owner's log, the other client's answer in hand all along.
+fn other_answer_in(all: &[Spare], video: &str, ua: &str) -> bool {
+    all.iter().any(|(v, a, formats, at)| {
+        v == video && *a != ua && at.elapsed() < SPARE_FOR && formats.iter().any(|g| !g.pieces)
+    })
+}
+
+fn other_answer(video: &str, ua: &str) -> bool {
+    other_answer_in(&SPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner), video, ua)
 }
 
 /// Another client's link to the same file of `video` as `f`, asked with an agent not `ua`: same format, same
@@ -1753,6 +1783,12 @@ impl YouTube {
                         crate::note(&format!("youtube {video}: {} spare links already in", out.len()));
                         return out;
                     }
+                    if other_answer(video, ua) {
+                        crate::note(&format!(
+                            "youtube {video}: another client's answer is in: its file from the start"
+                        ));
+                        return out;
+                    }
                     if tokens.is_some()
                         && let Ok(t) = self.mint(video)
                         && let fresh = with_token(&f, Some(&t), ua)
@@ -1795,6 +1831,10 @@ impl YouTube {
                     Err(e @ (Error::Status(403) | Error::Unreachable)) => {
                         if matches!(e, Error::Status(403)) {
                             note_files_refused(ua);
+                            // This client's other files are refused alike: the answer already in is taken next.
+                            if other_answer(video, ua) {
+                                return Err(e);
+                            }
                         }
                         last = e;
                         refused_files = true;
@@ -2890,6 +2930,32 @@ mod named_art_tests {
 #[cfg(test)]
 mod refused_tests {
     use super::*;
+
+    #[test]
+    fn a_refused_file_moves_to_another_clients_answer_of_any_file() {
+        let file = |pieces| Format {
+            url: String::new(),
+            sig: None,
+            m4a: false,
+            bitrate: 0,
+            hz: 0,
+            codec: String::new(),
+            low: false,
+            size: Some(1),
+            pieces,
+            ready: None,
+            height: 0,
+            fast: false,
+        };
+        let now = Instant::now();
+        let all: Vec<Spare> =
+            vec![("v".into(), "remix", vec![file(false)], now), ("v".into(), "vision", vec![file(false)], now)];
+        assert!(other_answer_in(&all, "v", "remix"), "VISIONOS answered: its file is taken from 0");
+        assert!(!other_answer_in(&all[..1], "v", "remix"), "only the refused client's own answer");
+        assert!(!other_answer_in(&all, "w", "remix"), "another song's answers are no use");
+        let pieces: Vec<Spare> = vec![("v".into(), "vision", vec![file(true)], now)];
+        assert!(!other_answer_in(&pieces, "v", "remix"), "a stream of pieces is not a file");
+    }
 
     #[test]
     fn a_403_names_the_client_whose_link_it_was() {
