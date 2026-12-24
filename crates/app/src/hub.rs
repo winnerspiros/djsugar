@@ -801,6 +801,8 @@ pub enum Reply {
     Suggested(String, Service, Vec<Hit>),
     /// Songs like one of the player's line, named by its key.
     Related(String, Vec<Hit>),
+    /// What a sign-in under way asks of the listener, such as TIDAL's code.
+    Said(Service, String),
 }
 
 /// Said before Instagram's sign-in first opens: it may ask for a phone and lock the account it sees.
@@ -1132,13 +1134,22 @@ impl Hub {
         }
         if sv == Service::Tidal {
             self.signing = Some(sv);
-            self.status = "Sign in on the page that opened".into();
+            self.status = "Asking TIDAL for a sign-in code".into();
+            crate::log::note("tidal: sign-in asked by a tap");
+            self.stop.store(false, std::sync::atomic::Ordering::Release);
+            let stop = self.stop.clone();
             std::thread::spawn(move || {
                 let r = c
                     .tidal
-                    .sign_in(|url| {
-                        crate::open::open(url);
-                    })
+                    .sign_in(
+                        |url, code| {
+                            let _ = tx.send(Reply::Said(sv, format!("Confirm {code} on TIDAL's page that opened")));
+                            if !crate::open::open(url) {
+                                crate::log::note("tidal: no browser took the sign-in page");
+                            }
+                        },
+                        || stop.load(std::sync::atomic::Ordering::Acquire),
+                    )
                     .map_err(|e| e.to_string());
                 if r.is_ok() {
                     keep(&c.tidal_file, &c.tidal.kept());
@@ -2243,6 +2254,8 @@ impl Hub {
         while let Ok(r) = self.rx.try_recv() {
             match r {
                 Reply::Page(_, _, era) if era != self.era => {}
+                Reply::Said(sv, said) if self.signing == Some(sv) => self.status = said,
+                Reply::Said(..) => {}
                 Reply::Account(sv, r, signs) => {
                     let fresh = self.signing == Some(sv);
                     if fresh {
@@ -2251,6 +2264,9 @@ impl Hub {
                     match r {
                         Ok(_) if signs != self.signs => {}
                         Ok(name) => {
+                            if fresh {
+                                crate::log::note(&format!("{}: signed in as {name:?}", sv.name().to_lowercase()));
+                            }
                             // A name not known before counts as another account: the lists are asked afresh.
                             let had = self.accounts[sv as usize].replace(name.clone());
                             if fresh && had.is_some_and(|h| h != name) {
@@ -2269,8 +2285,14 @@ impl Hub {
                                 self.show(crate::spotify::LIKED);
                             }
                         }
-                        Err(why) if why == "cancelled" => self.status = String::new(),
-                        Err(_) => self.status = "Sign-in did not finish. Try again".into(),
+                        Err(why) if why == "cancelled" => {
+                            crate::log::note(&format!("{}: sign-in given up", sv.name().to_lowercase()));
+                            self.status = String::new();
+                        }
+                        Err(why) => {
+                            crate::log::note(&format!("{}: sign-in did not finish: {why}", sv.name().to_lowercase()));
+                            self.status = "Sign-in did not finish. Try again".into();
+                        }
                     }
                 }
                 Reply::Channels(all, signs) => {

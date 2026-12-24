@@ -1,49 +1,44 @@
-//! A TIDAL account through its open API: signed in in the browser (OAuth with PKCE, answered on this machine),
-//! then the tracks it keeps, its playlists and its own search; a subscriber's account streams whole tracks to
-//! keep on disk. Signed out, the catalogue is Deezer's and the sound of a track its match elsewhere.
+//! A TIDAL account: signed in with TIDAL's device sign-in (a code the browser confirms, no page to come back
+//! from), then its tracks, playlists and search through the player's API; a subscriber's tracks stream whole.
+//! Signed out, the catalogue is Deezer's and the sound of a track its match elsewhere.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use sha2::Digest;
 
 use crate::http::{agent, net, read};
 use crate::{Error, Hit, Result};
 
-/// DJ Sugar's app at developer.tidal.com, with [`REDIRECT`] among its redirects.
-const CLIENT: &str = "1ZmaImY1cn8F8M7o";
-const PORT: u16 = 5589;
-pub const REDIRECT: &str = "http://127.0.0.1:5589/tidal";
-const SCOPES: &str = "user.read playlists.read collection.read playback";
-const LOGIN: &str = "https://login.tidal.com/authorize";
+/// A TIDAL player's client, as tiddl signs in with: given the device sign-in and the playback answers, which
+/// a developer.tidal.com app is not, whose page with a loopback return was turned away on the phone.
+const CLIENT: &str = "4N3n6Q1x95LL5K7p";
+const SECRET: &str = "oKOXfJW371cX6xaZ0PyhgGNBdNLlBZd4AKKYougMjik=";
+const SCOPES: &str = "r_usr w_usr w_sub";
+const DEVICE: &str = "https://auth.tidal.com/v1/oauth2/device_authorization";
 const TOKEN: &str = "https://auth.tidal.com/v1/oauth2/token";
-const API: &str = "https://openapi.tidal.com/v2";
-/// The player's own API: the search and the playback answers the open API does not give.
+/// The player's own API: the account, its lists, the search and the playback answers.
 const PLAY: &str = "https://api.tidal.com/v1";
 /// The manifest kind holding one whole file; the DASH kind holds many parts and is left to a lower quality.
 const BTS: &str = "application/vnd.tidal.bts";
-/// How many rows a search page holds.
+/// How many rows a page holds.
 const PAGE: u32 = 25;
 pub const LIST: &str = "playlist:";
 pub const LIKED: &str = "liked";
 pub const LISTS: &str = "playlists";
-/// How long the browser is given to sign in.
-const WAIT: Duration = Duration::from_secs(300);
 const TIMEOUT: Duration = Duration::from_secs(12);
-/// Tracks looked up at once.
-const BATCH: usize = 20;
+
+/// The refresh token, the access token with when it runs out, the account's country and its user ID.
+type Pass = (String, String, Option<Instant>, String, String);
 
 #[derive(Debug, Default)]
 pub struct Account {
-    /// The refresh token, the access token with when it runs out, and the account's country.
-    pass: Mutex<(String, String, Option<Instant>, String)>,
+    pass: Mutex<Pass>,
 }
 
 impl Account {
-    fn lock(&self) -> std::sync::MutexGuard<'_, (String, String, Option<Instant>, String)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Pass> {
         self.pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -55,103 +50,142 @@ impl Account {
         *self.lock() = Default::default();
     }
 
-    /// The refresh token and the account's country to keep for the next start.
+    /// The refresh token, the account's country and user ID to keep for the next start.
     pub fn kept(&self) -> String {
         let p = self.lock();
-        if p.3.is_empty() { p.0.clone() } else { format!("{}\n{}", p.0, p.3) }
+        format!("{}\n{}\n{}", p.0, p.3, p.4)
     }
 
     pub fn restore(&self, saved: &str) {
-        let (refresh, country) = match saved.split_once('\n') {
-            Some((r, c)) => (r, c),
-            None => (saved, ""),
-        };
+        let mut lines = saved.lines().map(str::trim);
         let mut p = self.lock();
-        p.0 = refresh.trim().to_owned();
-        p.3 = country.trim().to_owned();
+        p.0 = lines.next().unwrap_or_default().to_owned();
+        p.3 = lines.next().unwrap_or_default().to_owned();
+        p.4 = lines.next().unwrap_or_default().to_owned();
     }
 
-    /// Signs in through the browser `open` shows the page in; the account's name.
-    pub fn sign_in(&self, open: impl FnOnce(&str)) -> Result<String> {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| Error::Network(e.to_string()))?;
-        let verifier = random(48);
-        let state = random(12);
-        let challenge = crate::botguard::b64_url(&sha2::Sha256::digest(verifier.as_bytes())[..]);
-        let q = [
-            ("client_id", CLIENT),
-            ("response_type", "code"),
-            ("redirect_uri", REDIRECT),
-            ("code_challenge_method", "S256"),
-            ("code_challenge", &challenge),
-            ("scope", SCOPES),
-            ("state", &state),
-        ];
-        open(&format!("{LOGIN}?{}", form(&q)));
-        let code = wait_for_code(&listener, &state)?;
-        self.token(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("redirect_uri", REDIRECT),
-            ("client_id", CLIENT),
-            ("code_verifier", &verifier),
-        ])?;
-        let me = self.get(&format!("{API}/users/me"))?;
-        let a = &me["data"]["attributes"];
-        self.lock().3 = a["country"].as_str().unwrap_or_default().to_owned();
-        Ok(["firstName", "username"].iter().find_map(|k| a[k].as_str().filter(|s| !s.is_empty())).unwrap_or("").into())
+    /// Signs in with TIDAL's device sign-in: `open` shows the page that confirms the code, which is asked
+    /// after until the account says yes or no, the code runs out, or `stop` says the wait is given up. The
+    /// account's name.
+    pub fn sign_in(&self, open: impl FnOnce(&str, &str), stop: impl Fn() -> bool) -> Result<String> {
+        let sent = agent()
+            .post(DEVICE)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .send(form(&[("client_id", CLIENT), ("scope", SCOPES)]));
+        let v: Value = match read(sent)? {
+            (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?,
+            (s, body) => return Err(Error::Refused(format!("TIDAL gave no sign-in code ({s}: {})", said(&body)))),
+        };
+        let code = v["deviceCode"].as_str().ok_or(Error::Parse("no device code"))?.to_owned();
+        let user = v["userCode"].as_str().unwrap_or_default();
+        let page = v["verificationUriComplete"].as_str().unwrap_or("link.tidal.com");
+        let page = if page.starts_with("http") { page.to_owned() } else { format!("https://{page}") };
+        let every = Duration::from_secs(v["interval"].as_u64().unwrap_or(2).max(1));
+        let until = Instant::now() + Duration::from_secs(v["expiresIn"].as_u64().unwrap_or(300));
+        crate::note(&format!("tidal: sign-in code {user} opened at {page}"));
+        open(&page, user);
+        while Instant::now() < until {
+            std::thread::sleep(every);
+            if stop() {
+                return Err(Error::Refused("cancelled".into()));
+            }
+            let q = [
+                ("client_id", CLIENT),
+                ("device_code", &code),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("scope", SCOPES),
+            ];
+            match self.token(&q) {
+                Ok(name) => return Ok(name),
+                Err(Error::Refused(why)) if why == "authorization_pending" => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::Refused(format!("the code {user} ran out before it was confirmed")))
     }
 
-    fn token(&self, q: &[(&str, &str)]) -> Result<()> {
+    /// Asks for a token; the account's name when the answer says it. A refusal carries TIDAL's own error.
+    fn token(&self, q: &[(&str, &str)]) -> Result<String> {
+        let basic = crate::audiomack::base64(format!("{CLIENT}:{SECRET}").as_bytes());
         let sent = agent()
             .post(TOKEN)
             .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Authorization", &format!("Basic {basic}"))
             .config()
             .timeout_global(Some(TIMEOUT))
             .build()
             .send(form(q));
         let v: Value = match read(sent)? {
             (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?,
-            (400 | 401, _) => return Err(Error::Refused("TIDAL signed you out. Sign in again".into())),
+            (400 | 401, body) => {
+                let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                let error = v["error"].as_str().unwrap_or_default();
+                if error == "authorization_pending" {
+                    return Err(Error::Refused(error.into()));
+                }
+                return Err(Error::Refused(format!("TIDAL refused the sign-in: {}", said(&body))));
+            }
             (s, _) => return Err(Error::Status(s)),
         };
         let access = v["access_token"].as_str().ok_or(Error::Parse("no token"))?.to_owned();
         let life = Duration::from_secs(v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60));
+        let u = &v["user"];
         let mut p = self.lock();
         if let Some(r) = v["refresh_token"].as_str() {
             p.0 = r.to_owned();
         }
         p.1 = access;
         p.2 = Some(Instant::now() + life);
-        Ok(())
+        if let Some(c) = u["countryCode"].as_str() {
+            p.3 = c.to_owned();
+        }
+        if let Some(id) = u["userId"].as_u64() {
+            p.4 = id.to_string();
+        }
+        Ok(["firstName", "username", "email"]
+            .iter()
+            .find_map(|k| u[k].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .into())
     }
 
-    /// A GET on the open API with the account's pass; the JSON:API kind of answer.
-    fn get(&self, url: &str) -> Result<Value> {
-        self.authed(url, &[("Accept", "application/vnd.api+json")])
-    }
-
-    /// A GET on the player's own API, which names the client and answers plain JSON.
+    /// A GET on the player's API with the account's pass and its country.
     fn api(&self, url: &str) -> Result<Value> {
-        self.authed(url, &[("Accept", "application/json"), ("X-Tidal-Token", CLIENT)])
-    }
-
-    fn authed(&self, url: &str, headers: &[(&str, &str)]) -> Result<Value> {
         let fresh = self.lock().2.is_some_and(|t| Instant::now() < t);
         if !fresh {
             let refresh = self.lock().0.clone();
-            self.token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", CLIENT)])?;
-            // An account kept before its country was: asked for once here, kept from then on. The want is
-            // a bool of its own: the lock must not be held across the ask, which locks again.
-            let wants_country = self.lock().3.is_empty();
-            if wants_country && let Ok(me) = self.get(&format!("{API}/users/me")) {
-                self.lock().3 = me["data"]["attributes"]["country"].as_str().unwrap_or_default().to_owned();
+            self.token(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh),
+                ("client_id", CLIENT),
+                ("scope", SCOPES),
+            ])
+            .map_err(|_| Error::Refused("TIDAL signed you out. Sign in again".into()))?;
+            // An account kept before its country and ID were: asked for once here, kept from then on.
+            if (self.lock().3.is_empty() || self.lock().4.is_empty())
+                && let Ok(me) = self.call(&format!("{PLAY}/sessions"))
+            {
+                let mut p = self.lock();
+                p.3 = me["countryCode"].as_str().unwrap_or_default().to_owned();
+                p.4 = me["userId"].as_u64().map(|i| i.to_string()).unwrap_or_default();
             }
         }
+        let cc = self.lock().3.clone();
+        let url = if cc.is_empty() {
+            url.to_owned()
+        } else {
+            format!("{url}{}countryCode={cc}", if url.contains('?') { '&' } else { '?' })
+        };
+        self.call(&url)
+    }
+
+    fn call(&self, url: &str) -> Result<Value> {
         let access = self.lock().1.clone();
-        let mut req = agent().get(url).header("Authorization", &format!("Bearer {access}"));
-        for &(k, v) in headers {
-            req = req.header(k, v);
-        }
+        let req = agent().get(url).header("Authorization", &format!("Bearer {access}"));
+        req = req.header("Accept", "application/json");
         let sent = req.config().timeout_global(Some(TIMEOUT)).build().call();
         match read(sent)? {
             (200..=299, body) => serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON")),
@@ -160,49 +194,32 @@ impl Account {
         }
     }
 
-    /// A page of the kept tracks, the playlists, or one playlist; `more` is the next page's address.
+    /// A page of the kept tracks, the playlists, or one playlist; `more` is the next page's offset.
     pub fn list(&self, list: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
-        let url = match (more, list.strip_prefix(LIST)) {
-            (Some(next), _) => absolute(next),
-            (None, Some(id)) => format!("{API}/playlists/{id}/relationships/items"),
-            (None, None) if list == LISTS => format!("{API}/playlists?filter%5Bowners.id%5D=me"),
-            (None, None) => format!("{API}/userCollectionTracks/me/relationships/items"),
+        let from: u32 = more.and_then(|m| m.parse().ok()).unwrap_or(0);
+        let me = self.lock().4.clone();
+        let path = match list.strip_prefix(LIST) {
+            Some(id) => format!("playlists/{id}/tracks"),
+            None if list == LISTS => format!("users/{me}/playlists"),
+            None => format!("users/{me}/favorites/tracks"),
         };
-        let v = self.get(&url)?;
-        let next = v["links"]["next"].as_str().map(str::to_owned);
-        let data = v["data"].as_array().map_or(&[][..], Vec::as_slice);
-        if list == LISTS {
-            return Ok((data.iter().filter_map(playlist).collect(), next));
-        }
-        let ids: Vec<&str> = data.iter().filter(|i| i["type"] == "tracks").filter_map(|i| i["id"].as_str()).collect();
-        let mut hits = Vec::new();
-        for batch in ids.chunks(BATCH) {
-            let mut url = format!("{API}/tracks?include=artists");
-            for id in batch {
-                url.push_str("&filter%5Bid%5D=");
-                url.push_str(id);
-            }
-            let mut found = tracks(&self.get(&url)?);
-            // In the order of the list, not of the answer.
-            for id in batch {
-                if let Some(i) = found.iter().position(|h| h.id == *id) {
-                    hits.push(found.swap_remove(i));
-                }
-            }
-        }
-        Ok((hits, next))
+        let v = self.api(&format!("{PLAY}/{path}?limit={PAGE}&offset={from}&order=DATE&orderDirection=DESC"))?;
+        let items = v["items"].as_array().map_or(&[][..], Vec::as_slice);
+        let hits = if list == LISTS {
+            items.iter().filter_map(playlist).collect()
+        } else {
+            // A kept track comes as its row under "item"; a playlist's rows are the tracks themselves.
+            items.iter().filter_map(|i| hit(if i["item"].is_object() { &i["item"] } else { i })).collect()
+        };
+        let total = v["totalNumberOfItems"].as_u64().unwrap_or(0);
+        Ok((hits, (u64::from(from) + u64::from(PAGE) < total).then(|| (from + PAGE).to_string())))
     }
 
     /// A page of TIDAL's own search, whose rows are TIDAL's own ids: what a signed-in account can stream.
     pub fn search(&self, q: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
         let from: u32 = more.and_then(|m| m.parse().ok()).unwrap_or(0);
-        let mut url = format!("{PLAY}/search?query={}&limit={PAGE}&offset={from}", crate::soundcloud::encode(q));
-        let cc = self.lock().3.clone();
-        if !cc.is_empty() {
-            url.push_str("&countryCode=");
-            url.push_str(&cc);
-        }
-        let v = self.api(&url)?;
+        let v =
+            self.api(&format!("{PLAY}/search?query={}&limit={PAGE}&offset={from}", crate::soundcloud::encode(q)))?;
         let found = &v["tracks"];
         let hits = found["items"].as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(hit).collect();
         let total = found["totalNumberOfItems"].as_u64().unwrap_or(0);
@@ -230,17 +247,12 @@ impl Account {
     /// The address of a track's own sound and the kind of file it is: the best quality the account streams as
     /// one whole file; a quality served only in parts is left for the next lower one.
     fn stream(&self, id: &str) -> Result<(String, &'static str)> {
-        let cc = self.lock().3.clone();
         let mut last = Error::Refused("TIDAL would not stream this track to your account".into());
         for quality in ["LOSSLESS", "HIGH"] {
-            let mut url = format!(
+            let url = format!(
                 "{PLAY}/tracks/{id}/playbackinfopostpaywall/v4?audioquality={quality}\
                  &playbackmode=STREAM&assetpresentation=FULL&prefetch=false"
             );
-            if !cc.is_empty() {
-                url.push_str("&countryCode=");
-                url.push_str(&cc);
-            }
             match self.api(&url).and_then(|v| manifest(id, &v)) {
                 Ok(found) => return Ok(found),
                 Err(e) => last = e,
@@ -288,40 +300,6 @@ fn art_url(uuid: &str) -> String {
     format!("https://resources.tidal.com/images/{}/640x640.jpg", uuid.replace('-', "/"))
 }
 
-fn absolute(link: &str) -> String {
-    match link {
-        l if l.starts_with("http") => l.to_owned(),
-        l if l.starts_with("/v2/") => format!("https://openapi.tidal.com{l}"),
-        l => format!("{API}/{}", l.trim_start_matches('/')),
-    }
-}
-
-/// Waits for the browser's return to [`REDIRECT`]; its code, if the state is ours.
-fn wait_for_code(listener: &std::net::TcpListener, state: &str) -> Result<String> {
-    listener.set_nonblocking(true).map_err(|e| Error::Network(e.to_string()))?;
-    let until = Instant::now() + WAIT;
-    while Instant::now() < until {
-        let Ok((mut s, _)) = listener.accept() else {
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        };
-        let _ = s.set_nonblocking(false);
-        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut buf = [0u8; 4096];
-        let n = s.read(&mut buf).unwrap_or(0);
-        let head = String::from_utf8_lossy(&buf[..n]);
-        let query = head.split_whitespace().nth(1).and_then(|p| p.split_once('?')).map_or("", |(_, q)| q);
-        let get = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).map(decode);
-        if get("state").as_deref() != Some(state) {
-            continue;
-        }
-        let page = "<html><body style=\"font-family:sans-serif\">Signed in to TIDAL. Back to DJ Sugar.</body></html>";
-        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{page}", page.len());
-        return get("code").ok_or_else(|| Error::Refused("TIDAL's sign-in was turned down".into()));
-    }
-    Err(Error::Refused("The TIDAL sign-in was not finished".into()))
-}
-
 fn form(q: &[(&str, &str)]) -> String {
     q.iter().map(|(k, v)| format!("{k}={}", crate::soundcloud::encode(v))).collect::<Vec<_>>().join("&")
 }
@@ -351,84 +329,25 @@ pub(crate) fn decode(s: &str) -> String {
 }
 
 /// `n` unguessable characters: the system's hashing keys, the time and a counter, through SHA-256.
-fn random(n: usize) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = sha2::Sha256::new();
-    for i in 0..4u64 {
-        let mut s = std::collections::hash_map::RandomState::new().build_hasher();
-        s.write_u64(i);
-        h.update(s.finish().to_le_bytes());
-    }
-    h.update(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
-    let seed = h.finalize();
-    let mut out = crate::botguard::b64_url(&seed[..]);
-    while out.len() < n {
-        out.push_str(&crate::botguard::b64_url(&sha2::Sha256::digest(out.as_bytes())[..]));
-    }
-    out.truncate(n);
-    out
-}
-
 fn playlist(p: &Value) -> Option<Hit> {
-    (p["type"] == "playlists").then_some(())?;
-    let a = &p["attributes"];
+    let art = p["squareImage"].as_str().or(p["image"].as_str()).map_or_else(String::new, art_url);
     Some(Hit {
-        id: format!("{LIST}{}", p["id"].as_str()?),
-        title: a["name"].as_str().unwrap_or("Playlist").to_owned(),
-        artist: format!("{} tracks", a["numberOfItems"].as_u64().unwrap_or(0)),
+        id: format!("{LIST}{}", p["uuid"].as_str()?),
+        title: p["title"].as_str().unwrap_or("Playlist").to_owned(),
+        artist: format!("{} tracks", p["numberOfTracks"].as_u64().unwrap_or(0)),
         seconds: 0,
-        art: String::new(),
+        art,
     })
 }
 
-/// The tracks of a `/tracks` answer, their artists' names from what it included.
-fn tracks(doc: &Value) -> Vec<Hit> {
-    let included = doc["included"].as_array().map_or(&[][..], Vec::as_slice);
-    let artist = |id: &str| {
-        included.iter().find(|r| r["type"] == "artists" && r["id"] == id).and_then(|r| r["attributes"]["name"].as_str())
-    };
-    doc["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["type"] == "tracks")
-        .filter_map(|t| {
-            let a = &t["attributes"];
-            let mut title = a["title"].as_str()?.to_owned();
-            if let Some(v) = a["version"].as_str().filter(|v| !v.is_empty()) {
-                title = format!("{title} ({v})");
-            }
-            let names: Vec<&str> = t["relationships"]["artists"]["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|l| artist(l["id"].as_str()?))
-                .collect();
-            Some(Hit {
-                id: t["id"].as_str()?.to_owned(),
-                title,
-                artist: names.join(", "),
-                seconds: iso_seconds(a["duration"].as_str().unwrap_or_default()),
-                art: String::new(),
-            })
-        })
-        .collect()
-}
-
-/// Whole seconds in an ISO 8601 duration such as "PT3M5S".
-fn iso_seconds(s: &str) -> u32 {
-    let (mut total, mut num) = (0.0, String::new());
-    for c in s.trim_start_matches("PT").chars() {
-        match c {
-            'H' | 'M' | 'S' => {
-                total += num.parse::<f64>().unwrap_or(0.0)
-                    * [3600.0, 60.0, 1.0][usize::from(c != 'H') + usize::from(c == 'S')];
-                num.clear();
-            }
-            c => num.push(c),
-        }
+/// What a refusal's body says: TIDAL's error and its description.
+fn said(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let e = v["error"].as_str().or(v["userMessage"].as_str()).unwrap_or("no reason given");
+    match v["error_description"].as_str().filter(|d| !d.is_empty()) {
+        Some(d) => format!("{e}, {d}"),
+        None => e.to_owned(),
     }
-    total as u32
 }
 
 #[cfg(test)]
@@ -438,17 +357,15 @@ mod tests {
 
     #[test]
     fn reads_answers() {
-        assert_eq!(iso_seconds("PT3M5S"), 185);
-        assert_eq!(iso_seconds("PT1H2M3.5S"), 3723);
-        assert_eq!(crate::botguard::b64_url(b"hello"), "aGVsbG8");
         assert_eq!(decode("a%20b+c"), "a b c");
         assert_eq!(decode("%A\u{e9}"), "?\u{fffd}");
-        assert_eq!(random(43).len(), 43);
-        let doc = json!({"data": [{"type": "tracks", "id": "1", "attributes": {"title": "T", "version": "Edit",
-            "duration": "PT2M"}, "relationships": {"artists": {"data": [{"id": "9"}]}}}],
-            "included": [{"type": "artists", "id": "9", "attributes": {"name": "A"}}]});
-        let h = &tracks(&doc)[0];
-        assert_eq!((h.title.as_str(), h.artist.as_str(), h.seconds), ("T (Edit)", "A", 120));
+        assert_eq!(
+            said(r#"{"error":"expired_token","error_description":"Device code expired"}"#),
+            "expired_token, Device code expired"
+        );
+        assert_eq!(said("<html>"), "no reason given");
+        let p = playlist(&json!({"uuid": "u-1", "title": "Mine", "numberOfTracks": 3})).unwrap();
+        assert_eq!((p.id.as_str(), p.title.as_str(), p.artist.as_str()), ("playlist:u-1", "Mine", "3 tracks"));
     }
 
     #[test]
@@ -485,14 +402,13 @@ mod tests {
     fn the_kept_account_round_trips() {
         let a = Account::default();
         assert!(!a.signed_in());
-        a.restore("refresh\nUS");
+        a.restore("refresh\nUS\n42");
         assert!(a.signed_in());
-        assert_eq!(a.kept(), "refresh\nUS");
-        assert_eq!(a.lock().3, "US");
-        // What was kept before the country was, is still its refresh token.
+        assert_eq!(a.kept(), "refresh\nUS\n42");
+        assert_eq!((a.lock().3.as_str(), a.lock().4.as_str()), ("US", "42"));
+        // What was kept before the country and ID were, is still its refresh token.
         a.restore("plain");
-        assert_eq!(a.kept(), "plain");
-        assert_eq!(a.lock().3, "");
+        assert_eq!((a.lock().0.as_str(), a.lock().3.as_str(), a.lock().4.as_str()), ("plain", "", ""));
     }
 
     #[test]
