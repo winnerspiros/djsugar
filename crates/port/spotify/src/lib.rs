@@ -373,21 +373,41 @@ async fn token_request(form: &[(&str, &str)]) -> Result<serde_json::Value, Strin
     serde_json::from_slice(&response).map_err(|e| format!("Spotify login: {e}"))
 }
 
-/// Runs `work` to the end on a thread of its own and waits for it: the
-/// caller's stack may be too small for the session's large futures, and a
-/// panic there ends in an error message, not in a crashed app.
+/// Runs `work` on a large-stack thread, kept a while for the next call, and waits:
+/// the session's futures are large, and a panic there ends in an error message.
 fn guarded<T, Fut>(work: impl FnOnce() -> Fut + Send + 'static) -> Result<T, String>
 where
     T: Send + 'static,
     Fut: Future<Output = Result<T, String>>,
 {
+    type Job = Box<dyn FnOnce() + Send>;
+    static IDLE: Mutex<Vec<std::sync::mpsc::Sender<Job>>> = Mutex::new(Vec::new());
+    const KEPT: Duration = Duration::from_secs(60);
+    let (done, answer) = std::sync::mpsc::channel();
+    let mut job: Job = Box::new(move || {
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime().block_on(work())));
+        let _ = done.send(out.unwrap_or_else(|_| Err("Spotify: internal error".to_owned())));
+    });
+    // A thread kept idle too long has gone: its job comes back and the next is asked.
+    while let Some(idle) = IDLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop() {
+        match idle.send(job) {
+            Ok(()) => return answer.recv().unwrap_or_else(|_| Err("Spotify: internal error".to_owned())),
+            Err(back) => job = back.0,
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    tx.send(job).map_err(|_| "Spotify: internal error".to_owned())?;
     std::thread::Builder::new()
         .name("spotify-call".to_owned())
         .stack_size(WORK_STACK)
-        .spawn(move || runtime().block_on(work()))
-        .map_err(|e| format!("Spotify: {e}"))?
-        .join()
-        .unwrap_or_else(|_| Err("Spotify: internal error".to_owned()))
+        .spawn(move || {
+            while let Ok(job) = rx.recv_timeout(KEPT) {
+                job();
+                IDLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(tx.clone());
+            }
+        })
+        .map_err(|e| format!("Spotify: {e}"))?;
+    answer.recv().unwrap_or_else(|_| Err("Spotify: internal error".to_owned()))
 }
 
 /// Login on Spotify's web page: `open` gets the page to show, and the page
