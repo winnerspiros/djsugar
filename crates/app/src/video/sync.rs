@@ -202,7 +202,7 @@ fn kept_dir() -> Option<std::path::PathBuf> {
 /// The onsets of video `id`'s sound kept from an earlier launch: its sound is not fetched again to match.
 pub fn kept_onsets(id: &str) -> Option<Vec<f32>> {
     let bytes = std::fs::read(kept_dir()?.join(format!("{id}.onsets"))).ok()?;
-    let o: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let o: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     (!o.is_empty()).then_some(o)
 }
 

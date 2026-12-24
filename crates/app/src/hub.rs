@@ -1936,7 +1936,7 @@ impl Hub {
             std::thread::spawn(move || {
                 let going = |_: u64, _: u64| !off.load(std::sync::atomic::Ordering::Relaxed);
                 let base = dir;
-                let o = (|| {
+                let o = {
                     // A folder of its own: the video of a song skipped past may still be fetching its sound.
                     static TAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                     let take = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1978,7 +1978,7 @@ impl Hub {
                             None
                         }
                     }
-                })();
+                };
                 let _ = cell2.set(o);
             });
             cell
