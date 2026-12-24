@@ -356,10 +356,12 @@ fn pace(i: usize, names: usize) -> std::time::Duration {
     known.max(LATE).min(WAIT)
 }
 
+/// A song's names, and what each plain lyrics page gave for them.
+type PagesGave = (Vec<(String, String)>, Vec<(&'static str, Option<String>)>);
+
 /// What the plain lyrics pages gave each song asked this session, by its names: one asked again (its deck
 /// reloaded, the other view) is not asked of the sites twice, nothing found included.
-static PAGES_ASKED: std::sync::Mutex<Vec<(Vec<(String, String)>, Vec<(&'static str, Option<String>)>)>> =
-    std::sync::Mutex::new(Vec::new());
+static PAGES_ASKED: std::sync::Mutex<Vec<PagesGave>> = std::sync::Mutex::new(Vec::new());
 
 /// The answer kept for `names` this session, if they were asked.
 fn pages_asked(names: &[(String, String)]) -> Option<Vec<(&'static str, Option<String>)>> {
