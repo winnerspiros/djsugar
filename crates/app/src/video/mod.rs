@@ -1658,14 +1658,22 @@ mod droid {
     /// Frames refused in a row, none shown yet, before reading in place is given up.
     const IN_PLACE_TRIES: u32 = 3;
     const IN_PLACE_FAILED: &str = "the GPU could not read the decoder's frames in place";
+    /// The error of a decoder the system took back for another: opened again, at most twice.
+    const RECLAIMED: &str = "the system took the decoder back";
 
     /// Plays `file`, falling back on the video's other pictures, best first, while one gives no picture.
     pub fn play(link: &Link, file: &Path, key: &str, round: u64) -> Result<(), String> {
         let mut tried = 1;
+        let mut reopened = 0;
         let mut trim = Trim::new(&file.display().to_string(), key);
         loop {
             let why = match play_one(link, file, round, &mut trim) {
                 Err(why) if why.starts_with(NO_PICTURE) => why,
+                Err(why) if why.starts_with(RECLAIMED) && reopened < 2 => {
+                    reopened += 1;
+                    crate::log::note(&format!("video {}: {why}; its decoder opened again", file.display()));
+                    continue;
+                }
                 // The flag is set, so the next try fills plain buffers: no loop.
                 Err(why) if why.starts_with(IN_PLACE_FAILED) => {
                     crate::log::note(&format!("video {}: {why}; played again from plain buffers", file.display()));
@@ -1866,6 +1874,11 @@ mod droid {
                             n.unread += 1;
                             // A phone whose decoder refuses its buffers to the GPU from the start never will:
                             // this run of the app reads every video from plain buffers instead.
+                            // A codec the system reclaimed (another decoder took its place) is opened anew; the
+                            // GPU reading in place is not to blame, so it is not given up for the run.
+                            if why.contains("Reclaimed") {
+                                return Err(format!("{RECLAIMED}: {why}"));
+                            }
                             if reader.is_some() && n.handed == 0 && n.unread >= IN_PLACE_TRIES {
                                 IN_PLACE_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
                                 return Err(format!("{IN_PLACE_FAILED}: {why}"));
