@@ -630,9 +630,9 @@ impl Videos {
         ));
         let ask = Ask {
             id: Some(got.id.clone()),
-            artist: String::new(),
-            title: String::new(),
-            secs: 0,
+            artist: song.artist.clone(),
+            title: song.title.clone(),
+            secs: song.secs,
             dir: self.dir.clone(),
             lines: want,
             smooth,
@@ -1363,7 +1363,7 @@ mod droid {
     use ndk::media::media_format::MediaFormat;
 
     use super::bands::Trim;
-    use super::planes::{Layout, Plane};
+    use super::planes::Layout;
     use super::stream::Reader;
     use super::ts::Reel;
     use super::{Chase, Lap, Link, Take, colours_told, hand, lock, unseen, wait_for, wanted};
@@ -1389,8 +1389,8 @@ mod droid {
         const BUFFERS: i32 = 5;
 
         fn new(w: i32, h: i32) -> Result<Self, String> {
-            let usage = HardwareBufferUsage::GPU_SAMPLED_IMAGE | HardwareBufferUsage::CPU_READ_OFTEN;
-            let reader = ImageReader::new_with_usage(w, h, ImageFormat::YUV_420_888, usage, Self::BUFFERS)
+            let usage = HardwareBufferUsage::GPU_SAMPLED_IMAGE;
+            let reader = ImageReader::new_with_usage(w, h, ImageFormat::PRIVATE, usage, Self::BUFFERS)
                 .map_err(|e| format!("no reader of frames for the GPU: {e}"))?;
             let window = reader.window().map_err(|e| e.to_string())?;
             Ok(Self { reader, window })
@@ -1409,38 +1409,16 @@ mod droid {
     }
 
     impl Picture {
-        /// Where its pixels lie, cut to its picture, in the one mapping of its buffer that holds them all.
-        fn layout(&self) -> Result<(Layout, &[u8]), String> {
-            let i = &self.0;
+        /// Makes `f` this picture, cut to its crop, left in its buffer for the GPU: never locked for the CPU,
+        /// since a decoder's surface buffers (private, often compressed) refuse a CPU lock.
+        fn fill(self: &Arc<Self>, f: &mut sugar_ui::VideoFrame) -> Result<(), String> {
             let e = |e: ndk::media_error::MediaError| e.to_string();
-            let span = |p: i32| i.plane_data(p).map(|s| (s.as_ptr() as usize, s.len())).map_err(e);
-            let (y, u, v) = (span(0)?, span(1)?, span(2)?);
-            let base = y.0.min(u.0).min(v.0);
-            let end = [y, u, v].iter().map(|&(at, len)| at + len).max().unwrap_or(base);
-            // SAFETY: the planes are views into one locked buffer, alive with the image.
-            let raw = unsafe { std::slice::from_raw_parts(base as *const u8, end - base) };
-            let plane = |p: i32, at: usize| -> Result<Plane, String> {
-                let step = i.plane_pixel_stride(p).map_err(e)? as usize;
-                Ok(Plane { at: at - base, step, row: i.plane_row_stride(p).map_err(e)? as usize })
-            };
-            let (width, height) = (i.width().map_err(e)? as u32, i.height().map_err(e)? as u32);
-            let (luma, u, v) = (plane(0, y.0)?, plane(1, u.0)?, plane(2, v.0)?);
-            let whole = Layout { width, height, luma, u, v, sample: 1, low: false };
-            let c = i.crop_rect().map_err(e)?;
-            let cut = whole.cut(c.left as u32, c.top as u32, (c.right - c.left) as u32, (c.bottom - c.top) as u32);
-            Ok((cut, raw))
-        }
-
-        /// Makes `f` this picture, as far as `l` of it, left in its buffer.
-        fn fill(self: &Arc<Self>, l: &Layout, f: &mut sugar_ui::VideoFrame) -> Result<(), String> {
-            let (_, raw) = self.layout()?;
-            let luma = self.0.plane_data(0).map_err(|e| e.to_string())?.as_ptr() as usize;
-            let into = l.luma.at - (luma - raw.as_ptr() as usize);
-            let origin = (((into % l.luma.row) / l.luma.step) as u32, (into / l.luma.row) as u32);
-            let buffer = self.0.hardware_buffer().map_err(|e| e.to_string())?;
+            let c = self.0.crop_rect().map_err(e)?;
+            let buffer = self.0.hardware_buffer().map_err(e)?;
             let d = buffer.describe();
             let ptr = NonNull::new(buffer.as_ptr().cast()).ok_or("no buffer")?;
-            (f.width, f.height, f.sample, f.low) = (l.width, l.height, 1, false);
+            let origin = (c.left.max(0) as u32, c.top.max(0) as u32);
+            (f.width, f.height, f.sample, f.low) = ((c.right - c.left) as u32, (c.bottom - c.top) as u32, 1, false);
             f.luma.clear();
             f.chroma.clear();
             f.hardware =
@@ -1824,14 +1802,9 @@ mod droid {
                     };
                     let read = match image {
                         Some(image) => image.and_then(|image| {
-                            let (l, raw) = image.layout()?;
                             hand(link, |f| {
-                                let cut = if plain { l } else { trim.laid(l, raw, full) };
-                                let ms = was.elapsed().as_secs_f32() * 1000.0;
-                                was = std::time::Instant::now();
-                                f.bars =
-                                    if plain { [0.0; 4] } else { mask.look(raw, &cut, if full { 0 } else { 16 }, ms) };
-                                image.fill(&cut, f)?;
+                                f.bars = [0.0; 4];
+                                image.fill(f)?;
                                 f.colours = colours;
                                 Ok(())
                             })
@@ -1872,13 +1845,13 @@ mod droid {
                                 crate::log::note(&format!("video {name}: a frame's pixels could not be read: {why}"));
                             }
                             n.unread += 1;
-                            // A codec the system reclaimed for another decoder is opened anew, reading in place kept.
-                            if why.contains("Reclaimed") {
+                            // Refused before any frame was shown, reading in place is given up for the run (a
+                            // reclaim included); a codec reclaimed mid-play is opened anew, in place kept.
+                            let first = reader.is_some() && n.handed == 0;
+                            if why.contains("Reclaimed") && !first {
                                 return Err(format!("{RECLAIMED}: {why}"));
                             }
-                            // A phone whose decoder refuses its buffers to the GPU from the start never will:
-                            // this run of the app reads every video from plain buffers instead.
-                            if reader.is_some() && n.handed == 0 && n.unread >= IN_PLACE_TRIES {
+                            if first && (why.contains("Reclaimed") || n.unread >= IN_PLACE_TRIES) {
                                 IN_PLACE_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
                                 return Err(format!("{IN_PLACE_FAILED}: {why}"));
                             }

@@ -195,6 +195,8 @@ pub(crate) fn judge<'a>(hits: &'a [Hit], track: &Hit, own: &str) -> Judged<'a> {
             Some(g) if g > longer && theirs => Some("far longer than the song"),
             Some(g) if g > longer => Some("a stranger's upload of another length"),
             None if stranger => Some("a stranger's upload whose length cannot be compared"),
+            // "#brawlstars kleidia-Snik": a stranger's hashtags mark a fan's or a game's edit, not the video.
+            _ if stranger && h.title.contains('#') && !track.title.contains('#') => Some("a stranger's tagged edit"),
             _ if stranger && more > 2 => Some("a stranger's upload naming more than the song"),
             _ => None,
         });
@@ -535,6 +537,8 @@ mod tests {
         assert_eq!(why.get("beat"), Some(&"a type beat"));
         assert_eq!(why.get("words"), Some(&"lyrics only"));
         assert!(why.contains_key("cover") && why.contains_key("fan"), "{why:?}");
+        let tagged = [hit("tag", "#brawlstars ZEN & MORO - PLAKA", "someone99", 170)];
+        assert_eq!(judge(&tagged, &track, "").refused.first().map(|r| r.1), Some("a stranger's tagged edit"));
         let same = [hit("up", "ZEN & MORO - PLAKA", "fan upload", 172)];
         assert_eq!(judge(&same, &track, "").likely.len(), 1, "a stranger's upload of the whole name and length is it");
     }
