@@ -153,7 +153,12 @@ pub fn progress() -> (usize, usize) {
 
 /// Asks for these songs to be mapped, the first first (the caller puts songs in a set and the newest added
 /// ahead). Kept maps are read, not made again. Asking again replaces the order of what is still waiting.
-pub fn want(mut paths: Vec<PathBuf>) {
+pub fn want(paths: Vec<PathBuf>) {
+    // Each file's age is read from the disk: on the screen's thread that held the first frames 830 ms at launch.
+    let _ = std::thread::Builder::new().name("song-maps-order".into()).spawn(move || order(paths));
+}
+
+fn order(mut paths: Vec<PathBuf>) {
     // Newest files first: what was just added is what a set is being made of.
     let age = |x: &PathBuf| std::fs::metadata(x).and_then(|m| m.modified()).ok();
     paths.sort_by_cached_key(|x| std::cmp::Reverse(age(x)));
