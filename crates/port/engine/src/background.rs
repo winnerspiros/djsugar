@@ -412,7 +412,7 @@ const LONGEST: u32 = 60;
 /// Whether work for `deck` waits for the phone to cool: only while it is very warm, another deck plays and this
 /// one does not, so the song heard goes first. In the player page it waits until the phone cools or the song
 /// plays (the DSP grid covers it meanwhile); in the DJ view a minute at most, as before.
-fn held_for_heat(heat: u8, playing: u8, deck: usize, player: bool, waited: u32) -> bool {
+fn song_held_for_heat(heat: u8, playing: u8, deck: usize, player: bool, waited: u32) -> bool {
     let other_plays = playing != 0 && playing.checked_shr(deck as u32).is_some_and(|d| d & 1 == 0);
     heat >= SEVERE && other_plays && (player || waited < LONGEST)
 }
@@ -437,12 +437,12 @@ fn hold(
     mut note: impl FnMut(&str),
 ) -> bool {
     let mut level = heat();
-    if !held_for_heat(level, playing(), deck, player(), 0) {
+    if !song_held_for_heat(level, playing(), deck, player(), 0) {
         return true;
     }
     note(&format!("{what} for deck {deck} held back: heat level {level} of 4 while another deck plays"));
     let mut waited = 0;
-    while held_for_heat(level, playing(), deck, player(), waited) {
+    while song_held_for_heat(level, playing(), deck, player(), waited) {
         if !wanted() {
             note(&format!("{what} for deck {deck} dropped after {waited} s held back: the song left"));
             return false;
@@ -1142,12 +1142,12 @@ mod tests {
 
     #[test]
     fn work_for_a_song_not_heard_waits_while_the_phone_is_very_warm() {
-        assert!(!held_for_heat(2, 0b01, 1, true, 0), "a phone only warm holds nothing back");
-        assert!(!held_for_heat(3, 0b10, 1, true, 0), "the song heard goes on");
-        assert!(!held_for_heat(3, 0, 1, true, 0), "with nothing playing the DJ waits for it");
-        assert!(held_for_heat(3, 0b01, 1, false, 0));
-        assert!(held_for_heat(4, 0b01, 1, true, 600), "in the player page it waits as long as it is hot");
-        assert!(!held_for_heat(4, 0b01, 1, false, LONGEST), "in the DJ view no later than a minute");
+        assert!(!song_held_for_heat(2, 0b01, 1, true, 0), "a phone only warm holds nothing back");
+        assert!(!song_held_for_heat(3, 0b10, 1, true, 0), "the song heard goes on");
+        assert!(!song_held_for_heat(3, 0, 1, true, 0), "with nothing playing the DJ waits for it");
+        assert!(song_held_for_heat(3, 0b01, 1, false, 0));
+        assert!(song_held_for_heat(4, 0b01, 1, true, 600), "in the player page it waits as long as it is hot");
+        assert!(!song_held_for_heat(4, 0b01, 1, false, LONGEST), "in the DJ view no later than a minute");
         let levels = std::cell::RefCell::new(vec![2, 3, 4, 3]);
         let heat = || levels.borrow_mut().pop().unwrap();
         let mut said = Vec::new();
