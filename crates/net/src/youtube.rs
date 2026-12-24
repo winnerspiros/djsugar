@@ -589,8 +589,9 @@ pub const SEARCH_CLIENTS: [Client; 3] = [
 
 pub const PIPED: [&str; 2] = ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"];
 
-/// How long after a kept file starts playing it is fetched again at the best quality: the deck's own start first.
-const UPGRADE_AFTER: Duration = Duration::from_secs(2);
+/// How long after a kept file starts playing it is fetched again at the best quality: past the song's first minute
+/// on the deck, when its beats, sound and words are being worked out and a fetch beside them cost the most.
+const UPGRADE_AFTER: Duration = Duration::from_secs(60);
 /// How long the servers holding a file are given to send its first byte before the next answer is taken.
 const FIRST_BYTE: Duration = Duration::from_millis(1500);
 /// Loads under way: a kept file is fetched again at the best quality only once there are none.

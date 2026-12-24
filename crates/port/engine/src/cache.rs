@@ -132,10 +132,9 @@ fn carry_entry(from: &Path, to: &Path) -> Vec<String> {
     if stems(from).filter(|d| d.is_dir()).is_some_and(|d| fs::remove_dir_all(d).is_ok()) {
         said.push("stems made again from the opus, those of the AAC dropped".into());
     }
-    // The beat grid is not carried: an AAC decode may begin some tens of ms off the opus, too far for a grid.
-    if fs::remove_file(from).is_ok() {
-        said.push("beats and key worked out again on the opus".into());
-    }
+    // Beats and key are of the recording, not of the file: worked out again they took Beat This! and the CPU for
+    // a song already on a deck. Both decoders take off their own lead in, so the grid holds.
+    take("beats and key", Some(from.to_owned()), Some(to.to_owned()));
     said
 }
 
@@ -536,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn an_opus_in_place_of_its_aac_keeps_its_map_and_overview_and_makes_grid_and_stems_again() {
+    fn an_opus_in_place_of_its_aac_keeps_its_map_overview_grid_and_key_and_makes_stems_again() {
         let root = std::env::temp_dir().join(format!("djsugar-carry-{}", std::process::id()));
         let (from, to) = (root.join("analysis/aaaa"), root.join("analysis/bbbb"));
         fs::create_dir_all(root.join("analysis")).unwrap();
@@ -550,11 +549,11 @@ mod tests {
         let read = |p: PathBuf| fs::read(p).unwrap_or_default();
         let got = (read(to.with_extension("map")), read(root.join("overviews/bbbb")));
         let stems_gone = !root.join("stems/aaaa").exists() && !root.join("stems/bbbb").exists();
-        let grid_gone = !from.exists() && !to.exists();
+        let grid = read(to.clone());
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(got, (b"map".to_vec(), b"ov".to_vec()));
         assert!(stems_gone);
-        assert!(grid_gone, "a grid found on the AAC is not trusted on the opus");
+        assert_eq!(grid, b"grid".to_vec(), "beats and key of the same recording are carried");
         assert_eq!(said.len(), 4, "{said:?}");
     }
 }
