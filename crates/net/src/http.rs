@@ -10,27 +10,36 @@ use crate::{Error, Result};
 /// One agent for the whole app: its connection pool is reused by every call.
 pub fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let tls = Arc::new(rustls_rustcrypto::provider());
-        let config = ureq::Agent::config_builder()
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::Rustls)
-                    .unversioned_rustls_crypto_provider(tls)
-                    .root_certs(ureq::tls::RootCerts::new_with_certs(&roots()))
-                    .build(),
-            )
-            // A phone connects in well under a second; a server that takes longer is down or blocked.
-            .timeout_connect(Some(Duration::from_secs(3)))
-            .http_status_as_error(false)
-            // A download asks one host on up to eight threads and a search asks many hosts at once: kept
-            // connections save a TLS handshake each, which costs a phone hundreds of ms.
-            .max_idle_connections(32)
-            .max_idle_connections_per_host(8)
-            .max_idle_age(Duration::from_secs(30))
-            .build();
-        ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), FourFirst::default())
-    })
+    AGENT.get_or_init(|| built(true))
+}
+
+/// An agent that keeps no connection: an ask that stalled on a kept one, gone dead while the phone slept, is
+/// asked again on a new one.
+pub fn fresh_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| built(false))
+}
+
+fn built(keep: bool) -> ureq::Agent {
+    let tls = Arc::new(rustls_rustcrypto::provider());
+    let config = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(tls)
+                .root_certs(ureq::tls::RootCerts::new_with_certs(&roots()))
+                .build(),
+        )
+        // A phone connects in well under a second; a server that takes longer is down or blocked.
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .http_status_as_error(false)
+        // A download asks one host on up to eight threads and a search asks many hosts at once: kept
+        // connections save a TLS handshake each, which costs a phone hundreds of ms.
+        .max_idle_connections(if keep { 32 } else { 0 })
+        .max_idle_connections_per_host(if keep { 8 } else { 0 })
+        .max_idle_age(Duration::from_secs(30))
+        .build();
+    ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), FourFirst::default())
 }
 
 /// Resolves as the system does, its IPv4 addresses first and IPv6 only behind them: YouTube refuses asks and file

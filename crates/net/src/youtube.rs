@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::http::{agent, download_any, net, read};
+use crate::http::{agent, download_any, fresh_agent, net, read};
 use crate::{Error, Hit, Result};
 
 /// One InnerTube client identity.
@@ -843,6 +843,8 @@ const LIST_KEPT: Duration = Duration::from_secs(20 * 60);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest a search goes on asking one client after another.
 const SEARCH_BUDGET: Duration = Duration::from_secs(12);
+/// The longest one search ask waits for its answer: a healthy one comes in under a second or two.
+const SEARCH_ASK: Duration = Duration::from_secs(4);
 const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
 const MAX_GAP: Duration = Duration::from_millis(500);
@@ -1012,6 +1014,8 @@ pub struct YouTube {
     early: bool,
     /// Asks sent as a new visitor: no visitor ID, so one the session's ID was refused for is asked afresh.
     bare: bool,
+    /// Asks sent on a new connection, none kept: one that stalled on a kept connection is asked so once more.
+    fresh: bool,
     /// Region for searches, two letters ("US", "GR").
     pub region: String,
 }
@@ -1272,7 +1276,7 @@ impl YouTube {
             "MWEB" => "https://m.youtube.com",
             _ => "https://www.youtube.com",
         };
-        let mut req = agent()
+        let mut req = (if self.fresh { fresh_agent() } else { agent() })
             .post(format!("{site}/youtubei/v1/{endpoint}"))
             .config()
             .timeout_global(Some(timeout))
@@ -1353,8 +1357,19 @@ impl YouTube {
                 None => json!({ "query": query }),
             };
             // One ask never runs past the search's budget: a stalled ask held the hunt 14 s per search.
-            let left = SEARCH_BUDGET.saturating_sub(began.elapsed()).clamp(Duration::from_secs(2), SEARCH_TIMEOUT);
-            match self.post("search", c, body, left) {
+            let left = SEARCH_BUDGET.saturating_sub(began.elapsed()).clamp(Duration::from_secs(2), SEARCH_ASK);
+            // An ask that stalls is mostly a kept connection gone dead: asked once more at once on a new one.
+            let got = match self.post("search", c, body.clone(), left) {
+                Err(e) if e.to_string().contains("timeout") => {
+                    crate::note(&format!(
+                        "youtube: search by {} stalled ({e}): asked again on a new connection",
+                        c.name
+                    ));
+                    Self { fresh: true, ..self.clone() }.post("search", c, body, SEARCH_ASK)
+                }
+                got => got,
+            };
+            match got {
                 Ok((200, v, _)) => {
                     let hits = parse_search(&v, RESULTS);
                     if !hits.is_empty() {

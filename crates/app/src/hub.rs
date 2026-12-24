@@ -1757,17 +1757,23 @@ impl Hub {
             // A canvas had before the hunt ends is shown at once, past the choice below.
             let mut early = None;
             let decided = (|| {
-                let id = match known(own).or_else(|| hunt::kept(&key)) {
+                let id = match known(if own.is_empty() { &key } else { own }).or_else(|| hunt::kept(&key)) {
                     Some(video) => {
                         let shown = video.as_deref().unwrap_or("none, its pictures");
-                        crate::log::note(&format!("video {own}: shown as decided earlier: {shown}"));
+                        crate::log::note(&format!("video {key}: shown as decided earlier: {shown}"));
                         video?
                     }
                     None if own.is_empty() => {
                         let hunting = std::thread::spawn({
                             let (tube, track, key) = (tube.clone(), track.clone(), key.clone());
                             move || {
-                                let found = hunt::hunt(&tube, &track, "");
+                                let mut found = hunt::hunt(&tube, &track, "");
+                                // A hunt some of whose searches went unanswered is run once more, on new
+                                // connections: a canvas shown meanwhile is only a stand-in for the real video.
+                                if found.id.is_none() && !found.sure {
+                                    crate::log::note(&format!("video {key}: some searches unanswered, hunted again"));
+                                    found = hunt::hunt(&tube, &track, "");
+                                }
                                 if found.sure {
                                     hunt::keep(&key, found.id.as_deref());
                                 }

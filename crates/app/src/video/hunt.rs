@@ -384,7 +384,7 @@ fn said(found: Found, track: &Hit) -> Found {
 }
 
 /// Days a song found with no video is left before it is hunted again: videos come out after their songs.
-const NONE_DAYS: u64 = 7;
+const NONE_DAYS: u64 = 2;
 
 /// The name a song's decision is kept under: its own upload, else its artist and title as they sound.
 pub(crate) fn key(track: &Hit, own: &str) -> String {
@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn decisions_are_kept_across_launches_and_a_none_only_a_week() {
+    fn decisions_are_kept_across_launches_and_a_none_only_two_days() {
         let day = 86_400;
         let text = [line("aaa", Some("v1"), 0), line("bbb", None, 10 * day), line("ccc", None, 0)].concat();
         let read = read(&text, 10 * day + 5);
