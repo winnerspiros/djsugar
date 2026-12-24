@@ -345,7 +345,13 @@ fn order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<us
 /// Who to ask for a video's picture: as [`order`], without the clients YouTube tells to reload the page, which
 /// answer so for every video and would only take a place in the race the picture's first frame waits on.
 fn picture_order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -> Vec<usize> {
-    order(won, fails, signed, resting).into_iter().filter(|&s| !reloads(at(s).0)).collect()
+    let mut slots: Vec<usize> = order(won, fails, signed, resting).into_iter().filter(|&s| !reloads(at(s).0)).collect();
+    // VISIONOS first, its plain links needing no script nor token; signed in, those with no advert ahead next.
+    slots.sort_by_cached_key(|&s| {
+        let (c, signed) = at(s);
+        (fails[s] >= GIVE_UP, !(c.name == "VISIONOS" && !signed), signed && !asks_ad_free(c, signed))
+    });
+    slots
 }
 
 /// Whether YouTube answers this client that the page needs to be reloaded, as it does the Cobalt television.
@@ -1195,6 +1201,28 @@ impl YouTube {
         tokens: Option<&PoTokens>,
         cookies: &str,
     ) -> std::result::Result<Vec<Format>, (Error, bool)> {
+        let out = self.answer_with(video, c, signed, tokens, cookies);
+        // Called a bot unsigned: a token minted afresh for the session's visitor, and the same client asked once
+        // more, rather than falling through to a signed in client with an advert ahead.
+        if !signed && matches!(out, Err((_, true))) {
+            let at = Instant::now();
+            if let Ok(t) = self.mint(video) {
+                let ms = at.elapsed().as_millis();
+                crate::note(&format!("youtube {video} as {}: token minted afresh in {ms} ms, asked again", c.name));
+                return self.answer_with(video, c, signed, Some(&t), cookies);
+            }
+        }
+        out
+    }
+
+    fn answer_with(
+        &self,
+        video: &str,
+        c: &'static Client,
+        signed: bool,
+        tokens: Option<&PoTokens>,
+        cookies: &str,
+    ) -> std::result::Result<Vec<Format>, (Error, bool)> {
         let sts = if c.js {
             let at = Instant::now();
             let p = crate::cipher::load().map_err(|e| (Error::Refused(format!("player script: {e}")), false))?;
@@ -1535,8 +1563,7 @@ impl YouTube {
         // given up on or not. Only the Samsung signed in was asked for one, and it waited out its advert.
         let tap = song && !early;
         let fresh = if tap { slots.len() } else { slots.iter().filter(|&&s| fails[s] < GIVE_UP).count() };
-        let first =
-            if song { first_asks(&known, &mut slots, fresh, unix_now()) } else { slots.len().min(3).min(fresh.max(1)) };
+        let first = if song { first_asks(&known, &mut slots, fresh, unix_now()) } else { slots.len() };
         let first = if tap { tap_asks(&known, &mut slots, first, unix_now()) } else { first };
         let asked: Vec<(&'static Client, bool)> = slots.iter().map(|&s| at(s)).collect();
         // Links held back for an advert ahead of the video: the next clients are asked meanwhile, as one
@@ -2508,8 +2535,33 @@ impl YouTube {
         links.get(video).is_some_and(|l| l.until > Instant::now())
     }
 
+    /// Gets the session a visitor ID of its own, once, before any token is minted for it.
+    fn ensure_visitor(&self) {
+        if self.bare || !self.visitor().is_empty() {
+            return;
+        }
+        let at = Instant::now();
+        let asked = self.post("visitor_id", &MOBILE, json!({}), Duration::from_secs(5));
+        let got = if self.visitor().is_empty() { "not had" } else { "had" };
+        let why = asked.err().map_or_else(String::new, |e| format!(": {e}"));
+        crate::note(&format!("youtube: visitor ID {got} in {} ms{why}", at.elapsed().as_millis()));
+    }
+
+    /// At launch, off the screen's thread: a visitor ID and its token minted before the first song or video
+    /// asks, so the first ask is not taken for a bot's.
+    pub fn prewarm(&self) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let _ = crate::cipher::load();
+            let _ = me.mint("");
+        });
+    }
+
     fn mint(&self, video: &str) -> std::result::Result<PoTokens, String> {
         let source = PO_TOKEN_SOURCE.get().ok_or("no token source")?;
+        // Minted with no visitor, the token was bound to the video and the player asked with no visitor ID:
+        // the TV clients called that a bot.
+        self.ensure_visitor();
         let t = source(video, &self.visitor())?;
         if !t.visitor.is_empty() && t.visitor != video {
             self.lock().visitor.clone_from(&t.visitor);

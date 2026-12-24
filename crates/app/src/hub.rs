@@ -1186,6 +1186,7 @@ impl Hub {
             tx,
             rx,
         };
+        hub.clients.youtube.prewarm();
         hub.ask_channels();
         hub.better_kept();
         hub
