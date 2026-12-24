@@ -47,12 +47,16 @@ const VR: Client = Client {
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
     )
 };
-const PLAYSTATION: Client = client(
-    "TVHTML5_SIMPLY",
-    "1.0",
-    "75",
-    "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15",
-);
+/// Asked with the `tcl` player's eight digit stamp, its links unlocked by that player.
+const PLAYSTATION: Client = Client {
+    js: true,
+    ..client(
+        "TVHTML5_SIMPLY",
+        "1.0",
+        "75",
+        "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15",
+    )
+};
 
 /// The client whose links last gave a video's picture, as a place in [`order`]'s count. Songs learn apart.
 static WON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -149,6 +153,7 @@ fn learned() -> Learned {
 
 /// Where what the clients taught is kept, `dir` being the songs': said before a link is got ahead too.
 pub fn keep_learned_in(dir: &Path) {
+    crate::cipher::keep_in(dir);
     if LEARNED_AT.set(dir.join("youtube-clients.txt")).is_err() {
         return;
     }
@@ -614,7 +619,7 @@ pub fn note_files_refused(agent: &str, url: &str) {
 }
 
 /// Who to ask for audio, in order.
-pub const PLAYER_CLIENTS: [Client; 9] = [
+pub const PLAYER_CLIENTS: [Client; 10] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
         make: "Samsung",
@@ -670,6 +675,19 @@ pub const PLAYER_CLIENTS: [Client; 9] = [
     PLAYSTATION,
     MOBILE,
     MUSIC,
+    // YouTube's producer app, after yt-dlp: no token nor player script, H.264 and AAC only, last of all.
+    Client {
+        make: "Apple",
+        model: "iPhone16,2",
+        os: "iPhone",
+        os_version: "18.3.2.22D82",
+        ..client(
+            "IOS_PRODUCER",
+            "0.147.945",
+            "92",
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        )
+    },
 ];
 
 /// YouTube's site on a tablet: with the music page, the client asked without an advert ahead.
@@ -1223,9 +1241,11 @@ impl YouTube {
         tokens: Option<&PoTokens>,
         cookies: &str,
     ) -> std::result::Result<Vec<Format>, (Error, bool)> {
+        // The TV clients but the Samsung refuse a five digit stamp: the page needs to be reloaded, they say.
+        let tcl = sts_v8(c);
         let sts = if c.js {
             let at = Instant::now();
-            let p = crate::cipher::load().map_err(|e| (Error::Refused(format!("player script: {e}")), false))?;
+            let p = crate::cipher::load_as(tcl).map_err(|e| (Error::Refused(format!("player script: {e}")), false))?;
             // Noted when it was fetched, not each time it is taken from memory.
             if at.elapsed() >= Duration::from_millis(20) {
                 crate::note(&format!("youtube: player script in {} ms", at.elapsed().as_millis()));
@@ -1266,7 +1286,7 @@ impl YouTube {
         let formats = player_formats(&v).and_then(|f| {
             if c.js {
                 // One link that will not unlock leaves the others.
-                let open: Vec<Format> = f.into_iter().filter_map(|f| unlocked(f).ok()).collect();
+                let open: Vec<Format> = f.into_iter().filter_map(|f| unlocked(f, tcl).ok()).collect();
                 if open.is_empty() {
                     Err(Error::Refused("The player script unlocked no link".into()))
                 } else {
@@ -2553,6 +2573,7 @@ impl YouTube {
         let me = self.clone();
         std::thread::spawn(move || {
             let _ = crate::cipher::load();
+            let _ = crate::cipher::load_as(true);
             let _ = me.mint("");
         });
     }
@@ -2636,7 +2657,7 @@ fn with_token(f: &Format, tokens: Option<&PoTokens>, ua: &str) -> String {
 fn wants_pot(ua: &str, t: &PoTokens) -> bool {
     let Some(c) = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).find(|c| c.agent == ua) else { return true };
     match c.name {
-        "VISIONOS" | "TVHTML5" => false,
+        "VISIONOS" | "TVHTML5" | "IOS_PRODUCER" => false,
         "ANDROID" | "IOS" => t.player.is_empty(),
         _ => true,
     }
@@ -2976,11 +2997,16 @@ fn unescape(s: &str) -> String {
 }
 
 /// A link with its signature and `n` value unlocked by the player script.
-fn unlocked(f: Format) -> Result<Format> {
+/// Whether `c` wants the eight digit stamp of the `tcl` player: the TV clients but the Samsung's, as yt-dlp has.
+fn sts_v8(c: &Client) -> bool {
+    c.name.starts_with("TVHTML5") && c.make != "Samsung"
+}
+
+fn unlocked(f: Format, tcl: bool) -> Result<Format> {
     if f.pieces {
         // A playlist link carries the value as a step of its path.
         let Some(n) = f.url.split_once("/n/").and_then(|(_, rest)| rest.split('/').next()) else { return Ok(f) };
-        let (_, new) = crate::cipher::solve(None, &unescape(n))?;
+        let (_, new) = crate::cipher::solve_as(tcl, None, &unescape(n))?;
         let url =
             if new.is_empty() { f.url.clone() } else { f.url.replacen(&format!("/n/{n}/"), &format!("/n/{new}/"), 1) };
         return Ok(Format { url, ..f });
@@ -2989,7 +3015,8 @@ fn unlocked(f: Format) -> Result<Format> {
     if f.sig.is_none() && n.is_none() {
         return Ok(f);
     }
-    let (sig, n_new) = crate::cipher::solve(f.sig.as_ref().map(|(s, _)| s.as_str()), n.as_deref().unwrap_or(""))?;
+    let (sig, n_new) =
+        crate::cipher::solve_as(tcl, f.sig.as_ref().map(|(s, _)| s.as_str()), n.as_deref().unwrap_or(""))?;
     let mut url = f.url.clone();
     if let (Some(old), false) = (&n, n_new.is_empty()) {
         url = url.replacen(&format!("n={}", crate::soundcloud::encode(old)), &format!("n={n_new}"), 1);
