@@ -174,8 +174,8 @@ fn learn(change: impl FnOnce(&mut Learned)) {
 }
 
 /// Who to ask for a song: an account's paid stream, then the one that last gave a song, then those asked with no
-/// advert ahead, then the rest; those refused part way within [`REFUSED_FOR`], those that lately answered with
-/// nothing to play and the headset (refused now) late.
+/// advert ahead, then the rest; those refused part way within [`REFUSED_FOR`] and those that lately answered with
+/// nothing to play late. The headset is not asked for songs: its files are refused, as yt-dlp has it since August.
 fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now: u64) -> Vec<usize> {
     let mut slots = order(l.won.unwrap_or(0), fails, signed, resting);
     let n = PLAYER_CLIENTS.len();
@@ -188,7 +188,7 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
         (
             !(ok && s >= n && l.best[s] >= HIGH_KBIT),
             fails[s] >= GIVE_UP,
-            refused || useless || c.name == VR.name,
+            refused || useless,
             // WEB_REMIX's links are refused part way on the owner's phone: it gives the names, not the first link.
             !(ok && l.won == Some(s) && c.name != "WEB_REMIX"),
             !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
@@ -608,7 +608,7 @@ pub fn note_files_refused(agent: &str, url: &str) {
 }
 
 /// Who to ask for audio, in order.
-pub const PLAYER_CLIENTS: [Client; 10] = [
+pub const PLAYER_CLIENTS: [Client; 9] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
         make: "Samsung",
@@ -648,7 +648,6 @@ pub const PLAYER_CLIENTS: [Client; 10] = [
         )
     },
     Client { js: true, ..client("TVHTML5", "5.20260707", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version") },
-    VR,
     Client {
         make: "Apple",
         model: "iPhone16,2",
@@ -2492,7 +2491,7 @@ fn wants_pot(ua: &str, t: &PoTokens) -> bool {
     let Some(c) = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).find(|c| c.agent == ua) else { return true };
     match c.name {
         "VISIONOS" | "TVHTML5" => false,
-        "ANDROID_VR" | "ANDROID" | "IOS" => t.player.is_empty(),
+        "ANDROID" | "IOS" => t.player.is_empty(),
         _ => true,
     }
 }
@@ -3676,7 +3675,7 @@ mod tests {
         l.won = Some(1);
         let mut slots = song_order(&l, &fails, false, false, 0);
         assert_eq!(slots[0], 1);
-        assert_eq!(slots[n - 4], 0, "the advert client is asked after all but the headset and those given up on");
+        assert_eq!(slots[n - 3], 0, "the advert client is asked after all but those given up on");
         assert_eq!(first_asks(&l, &mut slots, n, 0), 2, "two asks where one has given songs before: a spare link");
         // Kept between runs, as a few words beside the songs.
         assert_eq!(Learned::read(&l.text()), l);
@@ -3728,7 +3727,7 @@ mod tests {
     fn a_tap_asks_two_with_no_advert_at_once() {
         let mut l = Learned::default();
         l.adverts[0] = 3;
-        let vr = slot(&VR, false).unwrap();
+        let vr = 4;
         // The Samsung first, the others given up on and at the back.
         let mut slots = vec![0, 2, 3, 1, vr];
         let first = tap_asks(&l, &mut slots, 1, 0);
@@ -3739,9 +3738,9 @@ mod tests {
     #[test]
     fn one_refusal_does_not_put_a_client_last() {
         let min = Duration::from_secs(60);
-        let mut seen = vec![("VISIONOS", "a", min), ("VISIONOS", "a", min), ("ANDROID_VR", "b", min)];
+        let mut seen = vec![("VISIONOS", "a", min), ("VISIONOS", "a", min), ("IOS", "b", min)];
         assert_eq!(files_refused_of(&seen, "VISIONOS"), 1, "one file, however many threads were refused");
-        let free = ["ANDROID_VR", "VISIONOS"];
+        let free = ["IOS", "VISIONOS"];
         assert!(!demotes("VISIONOS", 1, &free, &[]));
         seen.push(("VISIONOS", "b", min));
         // An hour old, a refusal is let go.
@@ -3751,7 +3750,7 @@ mod tests {
         assert_eq!(files_refused_of(&seen, "VISIONOS"), 3);
         assert!(demotes("VISIONOS", 3, &free, &[]));
         // The last client with no advert ahead stays, however often refused.
-        assert!(!demotes("VISIONOS", 3, &free, &["ANDROID_VR"]));
+        assert!(!demotes("VISIONOS", 3, &free, &["IOS"]));
         assert!(!demotes("VISIONOS", 9, &["VISIONOS"], &[]));
     }
 
@@ -3761,17 +3760,19 @@ mod tests {
         l.adverts[0] = 2;
         let free = advert_free(&l, 0);
         assert!(!free.contains(&"TVHTML5"), "one of the televisions had an advert: all go by its name");
-        assert!(free.contains(&"VISIONOS") && free.contains(&"ANDROID_VR"));
-        l.useless[slot(&VR, false).unwrap()] = 10;
-        assert!(!advert_free(&l, 20).contains(&"ANDROID_VR"));
+        assert!(free.contains(&"VISIONOS") && free.contains(&"IOS"));
+        l.useless[4] = 10;
+        assert!(!advert_free(&l, 20).contains(&"IOS"));
+        assert!(!free.contains(&"ANDROID_VR"), "the headset is not asked for songs");
     }
 
     #[test]
     fn only_the_browsers_files_take_the_streaming_token() {
         let t = PoTokens { player: "p".into(), streaming: "s".into(), visitor: "v".into() };
         assert!(!wants_pot(PLAYER_CLIENTS[1].agent, &t), "VISIONOS");
-        assert!(!wants_pot(VR.agent, &t), "the headset, its player sent a token");
-        assert!(wants_pot(VR.agent, &PoTokens { player: String::new(), ..t.clone() }));
+        let ios = &PLAYER_CLIENTS[4];
+        assert!(!wants_pot(ios.agent, &t), "the phone, its player sent a token");
+        assert!(wants_pot(ios.agent, &PoTokens { player: String::new(), ..t.clone() }));
         assert!(wants_pot(MOBILE.agent, &t));
         assert!(!wants_pot(PLAYER_CLIENTS[0].agent, &t), "the Samsung");
     }
@@ -3851,15 +3852,14 @@ mod tests {
     }
 
     #[test]
-    fn opus_with_no_advert_is_asked_first_and_refused_files_and_the_headset_last() {
+    fn opus_with_no_advert_is_asked_first_and_refused_files_last() {
         let n = PLAYER_CLIENTS.len();
         let fails = [0; SLOTS];
         let (mobile, music) = (slot(&MOBILE, false).unwrap(), slot(&MUSIC, false).unwrap());
-        let vr = slot(&VR, false).unwrap();
         let mut l = Learned { won: Some(1), ..Learned::default() };
         let slots = song_order(&l, &fails, false, false, 1_000_000);
         assert_eq!(slots[..3], [1, mobile, music], "the one that gave songs, then the clients with no advert");
-        assert_eq!(slots[n - 1], vr, "the headset, whose files are refused, last");
+        assert_eq!(slot(&VR, false), None, "the headset, whose files are refused, is not asked");
         // A client whose files were refused part way two days ago is asked after the others; a week on, again.
         l.refused[mobile] = 1_000_000 - 2 * 24 * 3600;
         let slots = song_order(&l, &fails, false, false, 1_000_000);
