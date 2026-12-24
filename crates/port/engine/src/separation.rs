@@ -333,7 +333,7 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
                 // Its 144 MB context does not fit beside the restorer's and Beat This!'s: idle ones go first.
                 crate::npu::make_room("HTDemucs");
                 let opened = crate::npu::open("HTDemucs", || djsugar_asr::npu::Part::open(&dir, NPU_PART));
-                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("stems: {l}")));
+                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 // Only a full NPU sends the stems to the GPU; a restart is recovered from as HTDemucs opens.
                 if opened.as_ref().is_err_and(|e| crate::npu::full(e)) && !NPU_FULL.swap(true, Relaxed) {
                     crate::note("stems: the NPU has no room for HTDemucs, the GPU makes the stems from now on");

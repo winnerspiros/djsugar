@@ -408,14 +408,14 @@ fn npu() -> Option<Arc<dyn Chunks>> {
                 );
             }
         }
-        crate::note(&format!("beats: loading Beat This! onto {chip}, the CPU finds the beats meanwhile"));
+        crate::note(&format!("beats: loading Beat This! onto {chip}, the track waits for it"));
         let began = Instant::now();
         let opened = match route {
             Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
             Route::Npu => {
                 djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
                 let opened = crate::npu::open("Beat This!", || djsugar_asr::npu::Part::open(&dir, PART)).map(Core::Npu);
-                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("beats: {l}")));
+                djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 opened
             }
         };

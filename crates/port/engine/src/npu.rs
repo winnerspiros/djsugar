@@ -53,9 +53,9 @@ fn start_reaping() {
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(2));
             for (name, go, _) in HOLDERS.iter().filter(|h| h.2) {
-                // The restorer stays while a deck plays: each song is restored as it loads, and its reload warmed
-                // the phone every few songs. Room for a bigger model is still made with it.
-                if *name == RESTORER && crate::background::playing() {
+                // The restorer and Beat This! stay while a deck plays: each song is restored and beaten as it loads,
+                // and reloading them every song warmed the phone. Room for a bigger model is still made with them.
+                if *name != "HTDemucs" && crate::background::playing() {
                     continue;
                 }
                 if go(GRACE) {

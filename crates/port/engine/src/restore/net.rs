@@ -204,7 +204,7 @@ impl Net {
         let opened = crate::npu::open("the restorer", || {
             djsugar_infer::open(&spec_of(), &self.dir, &backends, None, &|_| Ok(()))
         });
-        crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
+        crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
         match opened {
             Ok(opened) => {
                 let ms = began.elapsed().as_millis();
@@ -236,7 +236,7 @@ impl Net {
         let opened = crate::npu::open("the restorer", || {
             djsugar_infer::open(&spec_of(), &self.dir, &backends, None, &|_| Ok(()))
         });
-        crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
+        crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
         if let Ok(opened) = opened {
             crate::note("better sound: the restoring model is back on the NPU");
             (chip.session, chip.kind, chip.npu_tried) = (Some(opened.session), Kind::Qnn, None);
@@ -314,7 +314,7 @@ pub fn open(dir: &Path) -> Result<Net, String> {
     });
     let opened =
         crate::npu::open("the restorer", || djsugar_infer::open(&spec_of(), dir, &backends, None, &|_| Ok(())))?;
-    crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("better sound: {l}")));
+    crate::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
     for (kind, why) in &opened.refused {
         crate::note(&format!("better sound: the restoring model did not open on {kind}: {why}"));
     }
