@@ -1925,54 +1925,64 @@ impl Hub {
             let held = c.onsets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).cloned();
             held.or_else(|| crate::video::sync::kept_onsets(&id))
         };
-        let onsets = other.then(|| match kept() {
-            Some(o) => {
-                crate::log::note(&format!("video {id}: its sound's onsets kept from earlier, no sound fetched"));
-                Some(o)
-            }
-            None => {
-                // A folder of its own: the video of a song skipped past may still be fetching its sound.
-                static TAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                let take = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let (at, dir) = (std::time::Instant::now(), ask.dir.join(format!("sound-{take}")));
-                // Out of the pieces its picture comes in where it can be: no client is asked a second time.
-                let sound = match yt.sound_by_kept_list(&id, &dir, &going) {
-                    Err(e) if going(0, 1) => {
-                        crate::log::note(&format!("video {id}: no sound out of its pieces ({e}), fetched alone"));
-                        yt.fetch(&id, &dir, &going)
+        let kept = kept();
+        if other && kept.is_some() {
+            crate::log::note(&format!("video {id}: its sound's onsets kept from earlier, no sound fetched"));
+        }
+        // Not kept, its sound is read for its onsets after it is handed over: it is shown meanwhile.
+        let later = (other && kept.is_none()).then(|| {
+            let cell = Arc::new(std::sync::OnceLock::<Option<Vec<f32>>>::new());
+            let (c, yt, id, dir, off, cell2) =
+                (c.clone(), yt.clone(), id.clone(), ask.dir.clone(), ask.off.clone(), cell.clone());
+            std::thread::spawn(move || {
+                let going = |_: u64, _: u64| !off.load(std::sync::atomic::Ordering::Relaxed);
+                let base = dir;
+                let o = (|| {
+                    // A folder of its own: the video of a song skipped past may still be fetching its sound.
+                    static TAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let take = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let (at, dir) = (std::time::Instant::now(), base.join(format!("sound-{take}")));
+                    // Out of the pieces its picture comes in where it can be: no client is asked a second time.
+                    let sound = match yt.sound_by_kept_list(&id, &dir, &going) {
+                        Err(e) if going(0, 1) => {
+                            crate::log::note(&format!("video {id}: no sound out of its pieces ({e}), fetched alone"));
+                            yt.fetch(&id, &dir, &going)
+                        }
+                        got => got,
+                    };
+                    let heard = sound
+                        .map_err(|e| e.to_string())
+                        .and_then(|f| sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}")));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    match heard {
+                        Ok(t) => {
+                            let per = crate::state::DETAIL_FRAMES as f64 / f64::from(t.rate.max(1));
+                            let bands = crate::state::bands(&t, crate::state::DETAIL_FRAMES);
+                            let o = crate::video::sync::onsets(&bands, per);
+                            crate::log::note(&format!(
+                                "video {id}: its sound fetched and read into {} onsets in {} ms",
+                                o.len(),
+                                at.elapsed().as_millis()
+                            ));
+                            c.onsets
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(id.clone(), o.clone());
+                            crate::video::sync::keep_onsets(&id, &o);
+                            Some(o)
+                        }
+                        Err(e) => {
+                            crate::log::note(&format!(
+                                "video {id}: no sound to match it to the song after {} ms: {e}",
+                                at.elapsed().as_millis()
+                            ));
+                            None
+                        }
                     }
-                    got => got,
-                };
-                let heard = sound
-                    .map_err(|e| e.to_string())
-                    .and_then(|f| sugar_decode::file(&f).map_err(|e| format!("its sound could not be read: {e}")));
-                let _ = std::fs::remove_dir_all(&dir);
-                match heard {
-                    Ok(t) => {
-                        let per = crate::state::DETAIL_FRAMES as f64 / f64::from(t.rate.max(1));
-                        let bands = crate::state::bands(&t, crate::state::DETAIL_FRAMES);
-                        let o = crate::video::sync::onsets(&bands, per);
-                        crate::log::note(&format!(
-                            "video {id}: its sound fetched and read into {} onsets in {} ms",
-                            o.len(),
-                            at.elapsed().as_millis()
-                        ));
-                        c.onsets
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(id.clone(), o.clone());
-                        crate::video::sync::keep_onsets(&id, &o);
-                        Some(o)
-                    }
-                    Err(e) => {
-                        crate::log::note(&format!(
-                            "video {id}: no sound to match it to the song after {} ms: {e}",
-                            at.elapsed().as_millis()
-                        ));
-                        None
-                    }
-                }
-            }
+                })();
+                let _ = cell2.set(o);
+            });
+            cell
         });
         let secs = crate::video::length(&file);
         Some(crate::video::Got {
@@ -1981,7 +1991,8 @@ impl Hub {
             secs,
             marked: marked.join().unwrap_or_default(),
             other,
-            onsets: onsets.flatten(),
+            onsets: kept.filter(|_| other),
+            onsets_later: later,
             stream: Some(stream),
             canvas: false,
         })

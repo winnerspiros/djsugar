@@ -86,6 +86,8 @@ pub struct Got {
     /// Another video than the song's own was taken, the song's own having only a still to show.
     pub other: bool,
     pub onsets: Option<Vec<f32>>,
+    /// The onsets still being read off the screen's thread, the video shown meanwhile.
+    pub onsets_later: Option<Arc<std::sync::OnceLock<Option<Vec<f32>>>>>,
     /// The video streamed as it plays, when it is: `file` is then where its decoder reads it.
     pub stream: Option<Arc<stream::Stream>>,
     /// A Spotify Canvas, shown for a song with no music video: looped as it is, never matched to the song.
@@ -133,6 +135,8 @@ struct Kept {
     /// Decided: the map, or none when the song and video could not be matched.
     map: Option<Option<Map>>,
     mapping: Option<Receiver<Option<Map>>>,
+    /// The map a video is shown by while it is still being matched: it moves to the match once sure, or goes.
+    guess: Option<Map>,
     /// Times asked for, and when it may be asked again after coming to nothing.
     asks: u32,
     again: Option<Instant>,
@@ -149,7 +153,8 @@ impl Kept {
     /// The video and its map, once both are there and sure.
     fn ready(&self) -> Option<(&Got, &Map)> {
         let real = || Some((self.got.as_ref()?, self.map.as_ref()?.as_ref()?));
-        real().or_else(|| self.canvas_left.as_ref().map(|(g, m)| (g, m)))
+        let guessed = || Some((self.got.as_ref()?, self.guess.as_ref().filter(|_| self.map.is_none())?));
+        real().or_else(|| self.canvas_left.as_ref().map(|(g, m)| (g, m))).or_else(guessed)
     }
 
     /// A video came after the canvas shown, and is matched: it fades in over the canvas.
@@ -695,7 +700,16 @@ impl Videos {
                 k.map = Some(Some(map));
                 continue;
             }
-            let Some(video) = got.onsets.clone() else {
+            // Shown at once from its start while matched off the screen's thread: a sure match moves it there.
+            if k.guess.is_none() && !got.canvas && k.canvas_left.is_none() {
+                crate::log::note(&format!("video for {}: shown while it is matched", k.key));
+                k.guess = Some(Map::same());
+            }
+            let later = got.onsets_later.as_ref().map(|l| l.get().cloned());
+            if matches!(later, Some(None)) {
+                continue;
+            }
+            let Some(video) = got.onsets.clone().or_else(|| later.flatten().flatten()) else {
                 crate::log::note(&format!("video for {}: its sound could not be had to match, not shown", k.key));
                 k.map = Some(None);
                 continue;
