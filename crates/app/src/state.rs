@@ -39,6 +39,8 @@ thread_local! {
 /// Times the stages of one tick while the app comes up, and tells the slow ones.
 struct Laps {
     on: bool,
+    began: std::time::Instant,
+    slowest: (&'static str, std::time::Duration),
     #[cfg(test)]
     took: Vec<(&'static str, std::time::Duration)>,
     at: std::time::Instant,
@@ -48,6 +50,8 @@ impl Laps {
     fn new(on: bool) -> Self {
         Self {
             on,
+            began: std::time::Instant::now(),
+            slowest: ("", std::time::Duration::ZERO),
             at: std::time::Instant::now(),
             #[cfg(test)]
             took: Vec::new(),
@@ -55,10 +59,14 @@ impl Laps {
     }
 
     fn lap(&mut self, stage: &'static str) {
+        let now = std::time::Instant::now();
+        if now - self.at > self.slowest.1 {
+            self.slowest = (stage, now - self.at);
+        }
         if !self.on {
+            self.at = now;
             return;
         }
-        let now = std::time::Instant::now();
         #[cfg(test)]
         self.took.push((stage, now - self.at));
         if now - self.at >= START_STAGE {
@@ -67,6 +75,31 @@ impl Laps {
         self.at = now;
     }
 }
+
+impl Drop for Laps {
+    /// A tick that held the screen's thread past a frame says which of its stages took longest, at most once a second.
+    fn drop(&mut self) {
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let took = self.began.elapsed();
+        if took < SLOW_FRAME || cfg!(test) {
+            return;
+        }
+        static FROM: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let secs = FROM.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+        if SAID.swap(secs, std::sync::atomic::Ordering::Relaxed) == secs {
+            return;
+        }
+        crate::log::note(&format!(
+            "the screen's thread took {} ms over one tick, most in {} ({} ms)",
+            took.as_millis(),
+            self.slowest.0,
+            self.slowest.1.as_millis()
+        ));
+    }
+}
+
+/// A tick longer than a frame at 60 Hz.
+const SLOW_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The view switch fade, as long as the reference's reflow transition.
 pub const VIEW_FADE: std::time::Duration = std::time::Duration::from_millis(150);
@@ -1395,8 +1428,8 @@ fn pad_slot(deck: usize, pad: usize) -> usize {
 pub(crate) enum Job {
     /// A deck's track, with the deck's load number when it was asked for.
     Deck(usize, u64),
-    /// A picture found online for the own song at this path on a deck.
-    Art(usize, std::sync::Arc<std::path::Path>),
+    /// A picture found online for the own song at this path on a deck, made ready to draw off the screen's thread.
+    Art(usize, std::sync::Arc<std::path::Path>, Option<Art>, Option<Art>),
     /// A sampler sound, whether to play it once loaded, and on which slot.
     Sample(usize, bool, Option<usize>),
     /// Tracks a look found, None where they are those already shown; and whether the look is over, or this is
@@ -2610,12 +2643,11 @@ impl State {
                         Err(why) => Some(why),
                     };
                 }
-                (Job::Art(d, path), _) => {
+                (Job::Art(d, path, small, big), _) => {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
                     {
-                        let secs = (l.frames / l.rate.max(1) as usize) as u32;
-                        (l.art, l.big) = art(&path, &l.entry.artist, &l.entry.title, secs, || {});
+                        (l.art, l.big) = (small, big);
                     }
                 }
                 (Job::Skips(d, path), _) => {
@@ -8982,15 +9014,19 @@ fn analyse(
     let (art, big) = match &entry.source {
         Source::File(p) if !detail.is_empty() => {
             // A picture found online once the song is on its deck is shown there then, not at its next load.
+            let secs = (t.frames.len() / t.rate.max(1) as usize) as u32;
             let found_later = {
                 let (tx, p, deck) = (tx.clone(), p.clone(), if let Job::Deck(d, _) = *job { Some(d) } else { None });
+                let (artist, title) = (entry.artist.clone(), entry.title.clone());
+                // Decoded and scaled here, off the screen's thread: a big cover took it tens of ms.
                 move || {
                     if let Some(d) = deck {
-                        let _ = tx.send((Job::Art(d, p), None));
+                        let (small, big) = art(&p, &artist, &title, secs, || {});
+                        let _ = tx.send((Job::Art(d, p, small, big), None));
                     }
                 }
             };
-            art(p, &entry.artist, &entry.title, (t.frames.len() / t.rate.max(1) as usize) as u32, found_later)
+            art(p, &entry.artist, &entry.title, secs, found_later)
         }
         _ => (None, None),
     };

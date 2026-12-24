@@ -545,7 +545,13 @@ impl Shell {
             self.told = now;
         }
         let Some((_, renderer)) = &mut self.gpu else { return };
+        let drawing = std::time::Instant::now();
         self.ui.render(renderer);
+        let drew = drawing.elapsed();
+        // Drawing past a frame is named apart from the tick's own stages: lists filled, words laid out, pictures sent.
+        if drew >= std::time::Duration::from_millis(16) {
+            crate::log::note(&format!("the screen's thread took {} ms drawing one frame", drew.as_millis()));
+        }
         self.dirty = false;
         if let (Some(at), None) = self.redrawn {
             self.redrawn = (None, Some(at.elapsed().as_millis()));
