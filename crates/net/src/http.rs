@@ -29,8 +29,37 @@ pub fn agent() -> &'static ureq::Agent {
             .max_idle_connections_per_host(8)
             .max_idle_age(Duration::from_secs(30))
             .build();
-        ureq::Agent::new_with_config(config)
+        ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), FourFirst::default())
     })
+}
+
+/// Resolves as the system does, its IPv4 addresses first and IPv6 only behind them: YouTube refuses asks and file
+/// links from IPv6 far more often (yt-dlp #18226, #11868), and a phone on mobile data is often given IPv6 first.
+/// The player and its files are then reached by the same family.
+#[derive(Debug, Default)]
+struct FourFirst(ureq::unversioned::resolver::DefaultResolver);
+
+impl ureq::unversioned::resolver::Resolver for FourFirst {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut addrs = self.0.resolve(uri, config, timeout)?;
+        addrs.sort_by_key(std::net::SocketAddr::is_ipv6);
+        let host = uri.host().unwrap_or_default();
+        static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if (host.ends_with("youtube.com") || host.ends_with("googlevideo.com"))
+            && !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let six = addrs.iter().any(std::net::SocketAddr::is_ipv6);
+            let family =
+                if addrs.first().is_some_and(std::net::SocketAddr::is_ipv4) { "IPv4" } else { "IPv6, no IPv4 given" };
+            crate::note(&format!("net: {host} is asked over {family}{}", if six { ", IPv6 behind it" } else { "" }));
+        }
+        Ok(addrs)
+    }
 }
 
 /// Mozilla's root certificates, built in so no platform store is needed.
