@@ -205,6 +205,12 @@ const SAME: f64 = 0.6;
 /// The tag of lyrics found by a title alone, with nothing to bear them out: listening may show them another
 /// song's. And what follows a file's name where such were shown to be, so that they are not taken again.
 const UNSURE: &str = "[re:DJ Sugar unsure]";
+/// The tag of lyrics from the very recording, its track found by its ISRC.
+const EXACT: &str = "[re:DJ Sugar exact]";
+/// The least share of letters heard sung for lyrics heard not where their lines say to be kept: from the very
+/// recording, and from a source otherwise sure.
+const KEEP_EXACT: f64 = 0.30;
+const KEEP_SURE: f64 = 0.40;
 /// What the check says when the aligner hears nothing it can place.
 const CANT_TELL: &str = djsugar_engine::word_timing::CANT_TELL;
 const REFUSED: &str = "lrc.not";
@@ -507,6 +513,8 @@ struct Found {
     text: Option<String>,
     /// Found by a title alone, and borne out by nothing else.
     unsure: bool,
+    /// From the very recording, found by its ISRC.
+    exact: bool,
     /// What YouTube Music calls the song a video is of.
     song: Option<(String, String)>,
 }
@@ -773,10 +781,12 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         seen.extend(got.into_iter().map(|g| g.2));
     }
     if let (Some((a, t)), Some(spotify)) = (names.first(), spotify) {
-        let got = taken(spotify, until).flatten().filter(|text| fits("spotify", text));
+        let (got, exact) = taken(spotify, until).flatten().map_or((None, false), |(text, exact)| (Some(text), exact));
+        let got = got.filter(|text| fits("spotify", text));
         if timed(got.as_deref()) {
-            crate::log::note(&format!("lyrics timed from spotify as \"{a}\" \"{t}\""));
-            found.text = got;
+            let how = if exact { "by ISRC" } else { "by name, unsure" };
+            crate::log::note(&format!("lyrics timed from spotify as \"{a}\" \"{t}\", {how}"));
+            (found.text, found.exact, found.unsure) = (got, exact, !exact);
             return found;
         }
         plain = plain.or(got.map(|t| ("spotify".to_owned(), t)));
@@ -906,7 +916,11 @@ pub fn find_named(
     if let Some(text) = &found.text
         && better(text, kept.as_deref())
     {
-        let mark = if found.unsure { format!("{UNSURE}\n") } else { String::new() };
+        let mark = match (found.unsure, found.exact) {
+            (true, _) => format!("{UNSURE}\n"),
+            (false, true) => format!("{EXACT}\n"),
+            _ => String::new(),
+        };
         let _ = std::fs::write(&lrc, format!("{mark}{text}"));
         return (Lyrics::parse(text), found.song);
     }
@@ -1174,16 +1188,20 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<L
             let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
             return Ok(None);
         }
-        // Heard sung but not where their lines say, lines a sure source gave for this very song are kept as they
-        // came: the aligner loses its place on rap over heavy production more often than such a source is wrong.
+        // Heard not where their lines say, a sure source's lines are kept only when enough of their letters are
+        // heard: a third for the very recording's (found by ISRC), two fifths for others. Fewer is another song's.
         Err(why)
             if why == djsugar_engine::word_timing::ELSEWHERE
                 && !kept.trim().is_empty()
-                && !kept.starts_with(UNSURE) =>
+                && !kept.starts_with(UNSURE)
+                && djsugar_engine::aligner::last_share()
+                    >= if kept.contains(EXACT) { KEEP_EXACT } else { KEEP_SURE } =>
         {
-            crate::log::note(
-                "lyrics: the aligner hears them sung but not where their lines say; a sure source's, its times are kept",
-            );
+            crate::log::note(&format!(
+                "lyrics: heard not where their lines say, but {:.0}% of letters heard and the source sure{}: kept",
+                djsugar_engine::aligner::last_share() * 100.0,
+                if kept.contains(EXACT) { " (by ISRC)" } else { "" }
+            ));
             let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
             return Ok(None);
         }

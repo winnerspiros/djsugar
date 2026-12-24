@@ -175,6 +175,7 @@ fn by_ctc(
     }
     let share = djsugar_asr::ctc::heard_share(&e, &al.vocab, words);
     crate::note(&format!("aligner: {:.0}% of the lyrics' letters heard sung", share * 100.0));
+    SHARE.store(share.to_bits(), std::sync::atomic::Ordering::Relaxed);
     if share < HEARD {
         return Err(crate::word_timing::UNHEARD.into());
     }
@@ -197,6 +198,14 @@ fn lay_ctc(
 /// this song's: below it they are taken for another song's, not laid on this one. Rap over heavy production is
 /// heard at a third of its letters; a sixth is another song's.
 const HEARD: f64 = 0.15;
+
+/// The share of letters heard sung in the last lyrics the aligner was given, as bits of an f64.
+static SHARE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The share of the last lyrics' letters heard sung, 0 to 1.
+pub fn last_share() -> f64 {
+    f64::from_bits(SHARE.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// The sample rate the models listen at.
 const RATE: f64 = djsugar_asr::ctc::RATE;

@@ -152,14 +152,28 @@ pub fn account() -> Option<&'static Path> {
     ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d)).map(PathBuf::as_path)
 }
 
-/// Spotify's lyrics for a track of any origin: the track is looked up by name and must run as long, to the
-/// few seconds. None without an account, a match or lyrics.
-pub fn words(artist: &str, title: &str, seconds: f64) -> Option<String> {
+/// Spotify's lyrics for a track of any origin, and whether its track is the very recording: looked up by its
+/// ISRC first where the song's source gave one, else by name, where it must run as long and carry the name.
+pub fn words(artist: &str, title: &str, seconds: f64) -> Option<(String, bool)> {
     let dir = ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d))?;
-    let found = list(dir, &search(&format!("{artist} {title}")), None).ok()?;
     let long = seconds.round() as u32;
-    let same = found.hits.iter().find(|h| !h.id.starts_with(LIST) && long > 0 && h.seconds.abs_diff(long) <= 3)?;
-    djsugar_spotify::lyrics(dir, &same.id).ok().flatten()
+    let tracks = |q: &str| list(dir, &search(q), None).map(|p| p.hits).unwrap_or_default();
+    let isrc = crate::video::canvas::code_of(artist, title);
+    let exact = isrc.as_ref().and_then(|code| {
+        let near = |h: &&Hit| long == 0 || h.seconds == 0 || h.seconds.abs_diff(long) <= 10;
+        tracks(&format!("isrc:{code}")).into_iter().filter(|h| !h.id.starts_with(LIST)).find(|h| near(&h))
+    });
+    let (same, how) = match exact {
+        Some(h) => (h, format!("by its ISRC {}", isrc.unwrap_or_default())),
+        None => {
+            let found = tracks(&format!("{artist} {title}"));
+            let fits = |h: &&Hit| !h.id.starts_with(LIST) && long > 0 && h.seconds.abs_diff(long) <= 3;
+            (found.iter().filter(fits).find(|h| named(h, title))?.clone(), "by name and length".to_owned())
+        }
+    };
+    let text = djsugar_spotify::lyrics(dir, &same.id).ok().flatten()?;
+    crate::log::note(&format!("lyrics: Spotify's track {} \"{}\", matched {how}", same.id, same.title));
+    Some((text, how.starts_with("by its ISRC")))
 }
 
 /// What Spotify knows of a song by name: its artist's genres, its tempo and key. None without an account or

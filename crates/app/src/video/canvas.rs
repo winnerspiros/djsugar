@@ -116,7 +116,7 @@ pub fn code(artist: &str, title: &str, isrc: &str) {
     codes.push((coded(artist, title), isrc.to_owned()));
 }
 
-fn code_of(artist: &str, title: &str) -> Option<String> {
+pub(crate) fn code_of(artist: &str, title: &str) -> Option<String> {
     let key = coded(artist, title);
     let codes = CODES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     codes.iter().rev().find(|(k, _)| *k == key).map(|(_, c)| c.clone())
