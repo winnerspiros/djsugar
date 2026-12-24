@@ -1142,6 +1142,8 @@ fn art(
 pub struct DeckUi {
     pub loaded: Option<Loaded>,
     pub loading: bool,
+    /// The song last asked of this deck, known before it loads: its video is asked for from the tap.
+    pub asked: Option<library::Entry>,
     /// Counts the loads asked of this deck: a track that comes after a newer one was asked for is dropped.
     pub load_number: u64,
     /// The load whose play went into the history, once it has played long enough to count.
@@ -3547,6 +3549,9 @@ impl State {
     }
 
     fn load_entry(&mut self, job: Job, entry: library::Entry) {
+        if let Job::Deck(d, _) = &job {
+            self.decks[*d].asked = Some(entry.clone());
+        }
         // A song still coming plays from its front; one kept whole is read whole.
         if let (Job::Deck(d, n), Source::File(p)) = (&job, &entry.source)
             && !p.is_file()
@@ -10486,13 +10491,22 @@ impl State {
             }),
             Source::Sample(_) => None,
         };
+        // A song tapped and still loading: its video is hunted from the tap, not once the song plays.
+        let loading = self.listen_start.map(|s| s.0).filter(|&d| self.decks[d].loading);
+        let tapped = loading.and_then(|d| self.decks[d].asked.as_ref()).and_then(|e| song(e, 0));
         let live = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref());
-        let Some(now) = live.and_then(|l| song(&l.entry, (l.frames as u64 / u64::from(l.rate.max(1))) as u32)) else {
+        let now = live.and_then(|l| song(&l.entry, (l.frames as u64 / u64::from(l.rate.max(1))) as u32));
+        let Some(now) = now.or_else(|| tapped.clone()) else {
             return Vec::new();
         };
         let mut v = vec![now.clone()];
-        if let Some(e) = self.listen_upcoming(1).first().and_then(|&i| self.entries.get(i as usize)) {
-            v.extend(song(e, 0).filter(|s| s.key != now.key));
+        match tapped.filter(|t| t.key != now.key) {
+            Some(t) => v.push(t),
+            None => {
+                if let Some(e) = self.listen_upcoming(1).first().and_then(|&i| self.entries.get(i as usize)) {
+                    v.extend(song(e, 0).filter(|s| s.key != now.key));
+                }
+            }
         }
         // The song playing, once another takes over, is the one before.
         if let Some(p) = self.video_prev_now.replace(now.clone())
