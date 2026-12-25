@@ -298,6 +298,12 @@ impl Ui {
         self.state.frame_gap()
     }
 
+    /// Whether nothing on the page moves faster than sixty frames a second (a video's pictures, the song's bar),
+    /// so the screen may refresh at sixty instead of its top rate.
+    pub fn slow_screen(&self) -> bool {
+        self.state.pace().gap().0 >= std::time::Duration::from_millis(16)
+    }
+
     /// Whether the screen is held the way it is, whichever way the phone turns.
     pub fn rotation_locked(&self) -> bool {
         self.state.settings.on(crate::settings::Opt::LockRotation)

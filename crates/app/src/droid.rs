@@ -101,14 +101,13 @@ mod beat {
 /// The rate asked for when the display's own rates cannot be read: the system gives the nearest it has.
 const TOP_HZ: f32 = 120.0;
 
-/// Asks the system to refresh the screen at its top rate while the app's surface is shown, and says what came of it:
-/// a phone otherwise may keep the app at 60 Hz. How often frames are drawn on it stays the app's own choice.
-fn top_rate(native: &ndk::native_window::NativeWindow) -> String {
+/// Asks the system to refresh the app's surface at `hz` where it can without a visible switch, and says what came of
+/// it: at the top rate while things move, as a phone otherwise may keep the app at 60 Hz.
+fn rate(native: &ndk::native_window::NativeWindow, hz: f32) -> String {
     use ndk::native_window::{ChangeFrameRateStrategy, FrameRateCompatibility};
     let fits = (FrameRateCompatibility::Default, ChangeFrameRateStrategy::OnlyIfSeamless);
-    let hz = top_hz();
     match native.set_frame_rate_with_change_strategy(hz, fits.0, fits.1) {
-        Ok(()) => format!("asked the screen for {hz} Hz for the app's surface, its top rate: the system took it"),
+        Ok(()) => format!("asked the screen for {hz} Hz for the app's surface: the system took it"),
         Err(e) => format!("asked the screen for {hz} Hz for the app's surface: the system refused it ({e})"),
     }
 }
@@ -165,6 +164,10 @@ struct Shell {
     beat: Beat,
     /// The phone's time on the first finger landing or lifting not yet drawn, in ns; 0 for none.
     touched: i64,
+    /// The screen was asked for sixty refreshes a second, as nothing shown moved faster.
+    slow: bool,
+    /// The display's top rate, read as the window opens.
+    top: f32,
 }
 
 /// The highest refresh rate the phone's display offers, read from its modes, with what was found said once in the
@@ -434,7 +437,9 @@ impl Shell {
         self.started = true;
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
         let _ = native.set_buffers_geometry(0, 0, None);
-        crate::log::note(&top_rate(&native));
+        self.top = top_hz();
+        crate::log::note(&format!("{}, its top rate", rate(&native, self.top)));
+        self.slow = false;
         // Read once, before any refresh is seen; the rate stands for the screen's period until refreshes show it.
         if self.beat.seen == 0 && self.beat.period == Beat::PERIOD {
             self.beat.period = (1e9 / f64::from(top_hz())) as i64;
@@ -543,6 +548,17 @@ impl Shell {
             // plugged in, a touch on the field): it is given them, or it would type on from words long gone.
             crate::android::keyboard_on(&self.app, &now.0, anchor, at, false);
             self.told = now;
+        }
+        // A page showing only a video or the song's bar needs no 120 refreshes a second: each costs the panel power.
+        let slow = self.ui.slow_screen();
+        if slow != self.slow
+            && let Some(native) = self.app.native_window()
+        {
+            self.slow = slow;
+            let said = rate(&native, if slow { 60.0_f32.min(self.top) } else { self.top });
+            if said.contains("refused") {
+                crate::log::note(&said);
+            }
         }
         let Some((_, renderer)) = &mut self.gpu else { return };
         let drawing = std::time::Instant::now();
@@ -803,6 +819,8 @@ pub fn run(app: AndroidApp, read: Reader) {
             answered: Vec::new(),
         },
         touched: 0,
+        slow: false,
+        top: TOP_HZ,
     };
     crate::stage("waiting for window");
     loop {
