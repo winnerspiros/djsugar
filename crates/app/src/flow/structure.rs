@@ -187,6 +187,8 @@ pub struct Structure {
     pub cues: Vec<Cue>,
     /// Who named the sections: "rules" or a model's name.
     pub source: String,
+    /// Each bar's pitch classes (0 to 255), kept so the form can be read again without the sound.
+    pub chroma: Vec<[u8; 12]>,
 }
 
 impl Structure {
@@ -516,8 +518,8 @@ fn file(song: &Path) -> Option<PathBuf> {
 }
 
 /// What the kept form was read from; read again when it changes (new lyrics, a new analysis).
-fn sig(frames: usize, input: &Input) -> String {
-    format!("{frames}:{}:{}:{}", input.bars.len(), input.lines.len(), input.words.len())
+fn sig(frames: usize, stems: bool, input: &Input) -> String {
+    format!("{frames}:{}:{}:{}:{}", input.bars.len(), input.lines.len(), input.words.len(), u8::from(stems))
 }
 
 /// The song's kept form, as read when last loaded, for Flow's songs not on a deck.
@@ -526,15 +528,16 @@ pub fn cached(song: &Path) -> Option<Structure> {
 }
 
 /// The kept form when read from the same, else read now and kept.
-pub fn kept(song: Option<&Path>, frames: usize, input: &Input) -> Structure {
+pub fn kept(song: Option<&Path>, frames: usize, stems: bool, input: &Input) -> Structure {
     let at = song.and_then(file);
-    let sig = sig(frames, input);
+    let sig = sig(frames, stems, input);
     if let Some((s, was)) = at.as_deref().and_then(load)
         && was == sig
     {
         return s;
     }
-    let s = read(input, None);
+    let mut s = read(input, None);
+    s.chroma = input.bars.iter().map(|b| b.chroma.unwrap_or_default().map(|v| (v * 255.0).round() as u8)).collect();
     if let Some(at) = at
         && at.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
     {
@@ -570,6 +573,7 @@ pub fn to_json(s: &Structure) -> Value {
         "loops": s.loops.iter().map(|l| json!([l.from, l.bars, take_name(l.take), l.score])).collect::<Vec<_>>(),
         "sung": s.vocals.sung.iter().map(|&b| u8::from(b)).collect::<Vec<_>>(),
         "acapella": s.vocals.acapella,
+        "chroma": s.chroma,
         "cues": s.cues.iter().map(|c| json!([c.bar, c.at, c.mix_in, c.score])).collect::<Vec<_>>(),
     })
 }
@@ -617,6 +621,13 @@ pub fn from_json(v: &Value) -> Option<Structure> {
     s.vocals.sung = v["sung"].as_array()?.iter().map(|b| b.as_u64() == Some(1)).collect();
     for x in v["acapella"].as_array()? {
         s.vocals.acapella.push((u(&x[0])?, u(&x[1])?));
+    }
+    for x in v["chroma"].as_array().into_iter().flatten() {
+        let mut c = [0u8; 12];
+        for (o, y) in c.iter_mut().zip(x.as_array()?) {
+            *o = y.as_u64()? as u8;
+        }
+        s.chroma.push(c);
     }
     for x in v["cues"].as_array()? {
         s.cues.push(Cue { bar: u(&x[0])?, at: x[1].as_f64()?, mix_in: x[2].as_bool()?, score: f(&x[3])? });
@@ -683,23 +694,72 @@ pub fn chroma(frames: &[[f32; 2]], rate: u32, first: f64, bar: f64, bars: usize)
 }
 
 /// A loaded song's form: its aura's bars with chroma from its sound and its lyrics, kept in the app's data.
-/// `sound` is its frames and rate, when decoded; `length` its frames.
-pub fn of_song(
-    song: Option<&Path>,
-    a: &super::Aura,
-    sound: (&[[f32; 2]], u32),
-    length: usize,
-    lyric: &Lyric,
-) -> Structure {
+/// What a song's form is read from besides its aura.
+#[derive(Clone, Copy, Default)]
+pub struct Sources<'a> {
+    /// Its decoded frames and rate, when on hand: the chroma is heard from them.
+    pub sound: Option<(&'a [[f32; 2]], u32)>,
+    /// Else the chroma read before.
+    pub chroma: &'a [[u8; 12]],
+    /// Each stem's level (drums, bass, other, vocals), `djsugar_engine::vocals::RATE` a second.
+    pub stems: Option<&'a [[u8; 4]]>,
+    /// Its length in frames.
+    pub length: usize,
+}
+
+/// Each bar's mean of each stem's level, brought to the song's loudest bar of that stem.
+fn stem_bars(levels: &[[u8; 4]], rate: f64, first: f64, bar: f64, bars: usize) -> Vec<[f32; 4]> {
+    let mut out: Vec<[f32; 4]> = (0..bars)
+        .map(|b| {
+            let a = ((first + b as f64 * bar) * rate) as usize;
+            let e = ((first + (b + 1) as f64 * bar) * rate) as usize;
+            let span = levels.get(a..e.min(levels.len())).unwrap_or_default();
+            let n = span.len().max(1) as f32;
+            let mut m = [0f32; 4];
+            for l in span {
+                for (k, v) in m.iter_mut().enumerate() {
+                    *v += f32::from(l[k]) / n;
+                }
+            }
+            m
+        })
+        .collect();
+    for k in 0..4 {
+        let top = out.iter().map(|m| m[k]).fold(0.0, f32::max).max(1e-3);
+        for m in &mut out {
+            m[k] /= top;
+        }
+    }
+    out
+}
+
+/// A loaded song's form: its aura's bars with chroma, stem levels and lyrics, kept in the app's data.
+pub fn of_song(song: Option<&Path>, a: &super::Aura, from: Sources, lyric: &Lyric) -> Structure {
     let mut bars = bars_from_aura(a);
-    if !sound.0.is_empty() {
-        for (b, c) in bars.iter_mut().zip(chroma(sound.0, sound.1, a.first, a.bar, a.bars.len())) {
-            b.chroma = Some(c);
+    let tones: Vec<[u8; 12]> = match from.sound.filter(|s| !s.0.is_empty()) {
+        Some((frames, rate)) => chroma(frames, rate, a.first, a.bar, bars.len())
+            .into_iter()
+            .map(|c| c.map(|v| (v * 255.0).round() as u8))
+            .collect(),
+        None => from.chroma.to_vec(),
+    };
+    for (b, c) in bars.iter_mut().zip(&tones) {
+        b.chroma = Some(c.map(|v| f32::from(v) / 255.0));
+    }
+    if let Some(levels) = from.stems.filter(|l| !l.is_empty()) {
+        for (b, m) in bars.iter_mut().zip(stem_bars(levels, djsugar_engine::vocals::RATE, a.first, a.bar, a.bars.len()))
+        {
+            b.stems = Some(m);
+            b.vocal = b.vocal.max(m[3]);
         }
     }
     let lines: Vec<(f64, f64, &str)> = lyric.lines.iter().map(|l| (l.0, l.1, &*l.2)).collect();
     let input = Input { bar: a.bar, first: a.first, bars, words: &lyric.words, lines: &lines };
-    kept(song, length, &input)
+    let mut s = kept(song, from.length, from.stems.is_some(), &input);
+    if s.chroma.is_empty() {
+        s.chroma = tones;
+    }
+    s
 }
 
 /// Bars from Flow's aura, where nothing richer is at hand.

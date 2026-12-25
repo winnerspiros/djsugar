@@ -1609,6 +1609,8 @@ pub(crate) enum Job {
     Failed(String),
     /// Lyrics found online for the track now on a deck, by its file.
     Lyrics(usize, std::sync::Arc<std::path::Path>, crate::lyrics::Lyrics),
+    /// A deck's song structure read again, as its timed lyrics came.
+    Structure(usize, std::sync::Arc<std::path::Path>, Box<crate::flow::structure::Structure>),
     /// A file's lyrics were looked for online, and with them what YouTube Music calls the song.
     Named(std::sync::Arc<std::path::Path>, Option<(String, String)>),
     /// What is not music in the file on a deck has been learnt.
@@ -2892,7 +2894,18 @@ impl State {
                                 d + 1
                             ));
                         }
+                        let changed = shape(&l.lyrics) != (n, timed, mended);
                         l.lyrics = ly;
+                        if changed && timed > 0 {
+                            self.structure_again(d, path);
+                        }
+                    }
+                }
+                (Job::Structure(d, path, st), _) => {
+                    if let Some(l) = &mut self.decks[d].loaded
+                        && matches!(&l.entry.source, Source::File(p) if *p == path)
+                    {
+                        l.structure = Some(*st);
                     }
                 }
                 (Job::Named(path, song), _) => self.name(&path, song),
@@ -3699,6 +3712,20 @@ impl State {
         let (a, b) = pick(s)?;
         let rate = f64::from(l.rate);
         Some((s.seconds(a) * rate, s.seconds(b) * rate))
+    }
+
+    /// Reads deck `d`'s song structure again off the screen's thread, its lyrics as they are now.
+    fn structure_again(&self, d: usize, path: std::sync::Arc<std::path::Path>) {
+        let Some(l) = &self.decks[d].loaded else { return };
+        let Some(grid) = l.grid.filter(|_| !l.detail.is_empty()) else { return };
+        let (detail, phrases, lines) = (l.detail.clone(), l.phrases.clone(), l.lyrics.lines.clone());
+        let chroma = l.structure.as_ref().map(|s| s.chroma.clone()).unwrap_or_default();
+        let (rate, length, key, tx) = (l.rate, l.frames, l.key, self.job_sender());
+        std::thread::spawn(move || {
+            let at = SongAt { path: Some(&*path), detail: &detail, grid, rate, length, key, phrases: &phrases };
+            let st = song_structure(&at, &lines, None, &chroma);
+            let _ = tx.send((Job::Structure(d, path, Box::new(st)), None));
+        });
     }
 
     /// A song's structure by its file: from a deck holding it, else as kept when it was last loaded.
@@ -10107,23 +10134,8 @@ fn analyse(
     };
     let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
     let structure = grid.filter(|_| !detail.is_empty()).map(|g| {
-        let vocals = entry.path().and_then(djsugar_engine::vocals::cached);
-        let lyric = crate::flow::structure::lyric_spans(&lyrics.lines, Some(g), &phrases);
-        let aura = crate::flow::aura(&crate::flow::Facts {
-            detail: &detail,
-            per: DETAIL_FRAMES,
-            grid: Some(g),
-            rate: t.rate,
-            frames: length,
-            key,
-            phrases: &phrases,
-            lufs: None,
-            genre: None,
-            stems: false,
-            vocals: vocals.as_deref(),
-            vocal_rate: djsugar_engine::vocals::RATE,
-        });
-        crate::flow::structure::of_song(entry.path(), &aura, (&t.frames, t.rate), length, &lyric)
+        let at = SongAt { path: entry.path(), detail: &detail, grid: g, rate: t.rate, length, key, phrases: &phrases };
+        song_structure(&at, &lyrics.lines, Some((&t.frames, t.rate)), &[])
     });
     // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
     let sound = (sound && !detail.is_empty()).then(|| Arc::new(djsugar_engine::Audio::from_slice(t.rate, &t.frames)));
@@ -10162,6 +10174,46 @@ fn analyse(
         phrases,
         structure,
     }
+}
+
+/// What a deck's song structure is read from, as loaded.
+struct SongAt<'a> {
+    path: Option<&'a std::path::Path>,
+    detail: &'a [[u8; 4]],
+    grid: sugar_analysis::Grid,
+    rate: u32,
+    length: usize,
+    key: Option<sugar_analysis::Key>,
+    phrases: &'a [djsugar_engine::phrases::Phrase],
+}
+
+/// A deck's song structure: its aura with the vocal and stem levels kept for it, its lyrics, and its chroma
+/// heard from `sound` or read before.
+fn song_structure(
+    at: &SongAt,
+    lines: &[djsugar_engine::lyrics::Line],
+    sound: Option<(&[[f32; 2]], u32)>,
+    chroma: &[[u8; 12]],
+) -> crate::flow::structure::Structure {
+    let vocals = at.path.and_then(djsugar_engine::vocals::cached);
+    let stems = at.path.and_then(djsugar_engine::vocals::stems_cached);
+    let lyric = crate::flow::structure::lyric_spans(lines, Some(at.grid), at.phrases);
+    let aura = crate::flow::aura(&crate::flow::Facts {
+        detail: at.detail,
+        per: DETAIL_FRAMES,
+        grid: Some(at.grid),
+        rate: at.rate,
+        frames: at.length,
+        key: at.key,
+        phrases: at.phrases,
+        lufs: None,
+        genre: None,
+        stems: stems.is_some(),
+        vocals: vocals.as_deref(),
+        vocal_rate: djsugar_engine::vocals::RATE,
+    });
+    let from = crate::flow::structure::Sources { sound, chroma, stems: stems.as_deref(), length: at.length };
+    crate::flow::structure::of_song(at.path, &aura, from, &lyric)
 }
 
 /// How loud a track is as ears hear it (EBU R128, quiet intros and silence not counted), and its peak.

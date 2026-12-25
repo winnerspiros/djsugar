@@ -31,13 +31,14 @@ pub type Levels = Vec<u8>;
 
 /// The vocal shares of decoded `audio` (0 to 255, see [`to_levels`]). Stops early, with an error, when
 /// `keep_going` turns false.
-fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>, String> {
+fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<(Vec<u8>, Vec<[u8; 4]>), String> {
     let net = crate::separation::net().ok_or("m8w is not on hand yet")?;
     // Read a stretch at a time from the song's chunks, at the model's rate, rather than copied whole.
     let read = |s: usize, e: usize| audio.channels(s, e - s);
     let at = AtModel::new(&read, audio.decoded(), audio.sample_rate);
     let len = at.len();
     let mut shares = vec![0u8; len.div_ceil(HOP)];
+    let mut stems = vec![[0u8; 4]; len.div_ceil(HOP)];
     let chunk = 256 * HOP;
     let complete = crate::separation::stems_in_chunks(
         &net,
@@ -47,8 +48,12 @@ fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>
         chunk,
         0,
         |k, parts| {
-            for (i, share) in shares[k * chunk / HOP..].iter_mut().take(parts[0][0].len().div_ceil(HOP)).enumerate() {
-                *share = vocal_share(&parts, i * HOP..((i + 1) * HOP).min(parts[0][0].len()));
+            let hops = parts[0][0].len().div_ceil(HOP);
+            let at = k * chunk / HOP;
+            for (i, (share, level)) in shares[at..].iter_mut().zip(stems[at..].iter_mut()).take(hops).enumerate() {
+                let frames = i * HOP..((i + 1) * HOP).min(parts[0][0].len());
+                *share = vocal_share(&parts, frames.clone());
+                *level = stem_levels(&parts, frames);
             }
             keep_going()
         },
@@ -56,7 +61,50 @@ fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>
     if !complete {
         return Err("stopped".into());
     }
-    Ok(shares)
+    Ok((shares, stems))
+}
+
+/// Each stem's loudness over `frames` (drums, bass, other, vocals), as an RMS amplitude, 0 to 255 at full scale.
+fn stem_levels(parts: &[[&[f32]; 2]], frames: std::ops::Range<usize>) -> [u8; 4] {
+    let n = (frames.len() * 2).max(1) as f64;
+    let mut out = [0u8; 4];
+    for (o, stem) in out.iter_mut().zip(parts) {
+        let p: f64 = stem.iter().flat_map(|c| &c[frames.clone()]).map(|&x| f64::from(x * x)).sum();
+        *o = ((p / n).sqrt().min(1.0) * 255.0).round() as u8;
+    }
+    out
+}
+
+/// Where each stem's levels of `path` are kept, beside its vocals.
+fn stems_file(path: &Path) -> Option<PathBuf> {
+    let entry = crate::cache::entry(path)?;
+    Some(entry.parent()?.parent()?.join("stem_levels").join(entry.file_name()?))
+}
+
+const STEMS_MAGIC: &[u8; 8] = b"ODJSTL01";
+
+/// Each stem's level of `path` (drums, bass, other, vocals; 0 to 255), [`RATE`] a second, when its stems
+/// were made since these were kept.
+pub fn stems_cached(path: &Path) -> Option<Vec<[u8; 4]>> {
+    let data = fs::read(stems_file(path)?).ok()?;
+    let body = data.strip_prefix(STEMS_MAGIC)?;
+    let levels: Vec<[u8; 4]> = body.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    (!levels.is_empty()).then_some(levels)
+}
+
+fn store_stems(path: &Path, levels: &[[u8; 4]]) {
+    let Some(file) = stems_file(path) else { return };
+    let write = || -> std::io::Result<()> {
+        fs::create_dir_all(file.parent().unwrap())?;
+        let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+        let mut data = STEMS_MAGIC.to_vec();
+        data.extend(levels.iter().flatten());
+        fs::write(&tmp, &data)?;
+        fs::rename(&tmp, &file)
+    };
+    if let Err(e) = write() {
+        crate::note(&format!("could not keep stem levels {}: {e}", file.display()));
+    }
 }
 
 /// The vocals' share of all the stems' power over `frames` (as amplitudes, 0 to 255): the last stem is the voice.
@@ -141,9 +189,10 @@ pub fn analyse(path: &Path, audio: Option<&Audio>, keep_going: impl FnMut() -> b
             &decoded
         }
     };
-    let shares = detect(audio, keep_going)?;
+    let (shares, stems) = detect(audio, keep_going)?;
     if !shares.is_empty() {
         store(path, &shares);
+        store_stems(path, &stems);
     }
     Ok(shares_to_levels(&shares))
 }
