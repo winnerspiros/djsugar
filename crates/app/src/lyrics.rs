@@ -1029,6 +1029,20 @@ pub fn ears(online: bool, ear: bool) {
     EARS.store(u8::from(online) | u8::from(ear) << 1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether lyrics timed by ear are written down as the song's `.lrc`, as Save lyrics to device says.
+static SAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn save_timed(on: bool) {
+    SAVE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Writes timed lyrics, marked checked so they are not heard again, when they are to be saved.
+fn keep_timed(lrc: &std::path::Path, text: &str) {
+    if SAVE.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = std::fs::write(lrc, format!("{CHECKED}\n{text}"));
+    }
+}
+
 /// Lets go of the song lined up next unless it is the one with YouTube `id`: the line changed. Its listening stops.
 pub fn next_is(id: &str) {
     let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1185,7 +1199,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<L
     let checked = match checked {
         Err(why) if why == CANT_TELL && !kept.trim().is_empty() && !kept.starts_with(UNSURE) => {
             crate::log::note("lyrics: the aligner can't tell where these lines are sung; the source's times are kept");
-            let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
+            keep_timed(&lrc, &kept);
             return Ok(None);
         }
         // Heard not where their lines say, a sure source's lines are kept only when enough of their letters are
@@ -1202,7 +1216,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<L
                 djsugar_engine::aligner::last_share() * 100.0,
                 if kept.contains(EXACT) { " (by ISRC)" } else { "" }
             ));
-            let _ = std::fs::write(&lrc, format!("{CHECKED}\n{kept}"));
+            keep_timed(&lrc, &kept);
             return Ok(None);
         }
         c => c?,
@@ -1218,7 +1232,7 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<L
         Some(lines) => lrc::to_lrc(lines),
         None => kept.strip_prefix(UNSURE).unwrap_or(&kept).trim_start().to_owned(),
     };
-    let _ = std::fs::write(lrc, format!("{CHECKED}\n{kept}"));
+    keep_timed(&lrc, &kept);
     Ok(mended.map(Lyrics::of))
 }
 
@@ -1252,7 +1266,7 @@ pub fn time(path: &std::path::Path, mut lyrics: Lyrics, said: Said) -> Result<Ly
         }
     }
     crate::log::note(&format!("lyrics timed by {} in {:.0} s", by(&words), began.elapsed().as_secs_f64()));
-    let _ = std::fs::write(path.with_extension("lrc"), format!("{CHECKED}\n{}", lrc::to_lrc(&lyrics.lines)));
+    keep_timed(&path.with_extension("lrc"), &lrc::to_lrc(&lyrics.lines));
     Ok(lyrics)
 }
 

@@ -76,6 +76,8 @@ pub enum Opt {
     Calm,
     Sections,
     StemsCache,
+    SaveSongs,
+    SaveLyrics,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -134,7 +136,7 @@ pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 
-pub const OPTIONS: [Spec; 70] = [
+pub const OPTIONS: [Spec; 72] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -711,6 +713,22 @@ pub const OPTIONS: [Spec; 70] = [
         kind: Kind::Menu(&STEMS_CACHE_NAMES),
         default: if cfg!(any(target_os = "android", target_os = "ios")) { 1 } else { 3 },
     },
+    Spec {
+        opt: Opt::SaveSongs,
+        key: "save_songs",
+        title: "Save songs to device",
+        detail: "Songs played from TIDAL, YouTube, Deezer and other services stay in the app's music folder, to play again offline. Off, each is deleted once another song takes its deck.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::SaveLyrics,
+        key: "save_lyrics",
+        title: "Save lyrics to device",
+        detail: "Lyrics timed word by word are saved beside the song as an enhanced .lrc, so they are not timed again. Off, they are kept only while the app runs.",
+        kind: Kind::Switch,
+        default: 1,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1018,6 +1036,8 @@ pub fn page(
                 Row::Heading("TEMPO"),
                 Row::Opt(Opt::BpmRange),
                 Row::Heading("STORAGE"),
+                Row::Opt(Opt::SaveSongs),
+                Row::Opt(Opt::SaveLyrics),
                 Row::Opt(Opt::StemsCache),
                 Row::Info(
                     "Stems",
@@ -1274,6 +1294,7 @@ impl Settings {
     /// The lyrics finder working ahead of the decks reads these from the first song on.
     fn ears(&self) {
         crate::lyrics::ears(self.on(Opt::LyricsOnline), self.on(Opt::LyricsByEar));
+        crate::lyrics::save_timed(self.on(Opt::SaveLyrics));
     }
 
     /// The updater reads these: auto update, and whether models are used.
@@ -1308,7 +1329,7 @@ impl Settings {
         if o == Opt::BpmRange {
             BPM_RANGE.store(v, std::sync::atomic::Ordering::Relaxed);
         }
-        if matches!(o, Opt::LyricsOnline | Opt::LyricsByEar) {
+        if matches!(o, Opt::LyricsOnline | Opt::LyricsByEar | Opt::SaveLyrics) {
             self.ears();
         }
         if matches!(o, Opt::VideoLines | Opt::VideoSmooth) {
@@ -1576,6 +1597,15 @@ mod tests {
         for (i, o) in OPTIONS.iter().enumerate() {
             assert_eq!(o.opt as usize, i);
         }
+    }
+
+    #[test]
+    fn saving_songs_and_lyrics_is_on_by_default_under_collection() {
+        let rows = page(5, &[], 0, "", (&[], 0));
+        let has = |o| rows.iter().any(|r| matches!(r, Row::Opt(x) if *x == o));
+        assert_eq!(PAGES[5], "Collection");
+        assert!(has(Opt::SaveSongs) && has(Opt::SaveLyrics));
+        assert!(Settings::default().on(Opt::SaveSongs) && Settings::default().on(Opt::SaveLyrics));
     }
 
     #[test]

@@ -2501,6 +2501,20 @@ impl State {
         self.set_auto_gain(d, true);
     }
 
+    /// With Save songs to device off, a streamed song's file is deleted once another takes deck `d`, unless the
+    /// other deck has it too.
+    fn let_go_streamed(&self, d: usize, was: Option<Loaded>) {
+        let Some(Source::File(p)) = was.map(|w| w.entry.source) else { return };
+        let on = |n: usize| {
+            self.decks[n].loaded.as_ref().is_some_and(|l| matches!(&l.entry.source, Source::File(q) if *q == p))
+        };
+        let streamed = p.parent().is_some_and(|dir| dir.ends_with("youtube_cache"));
+        if streamed && !self.settings.on(crate::settings::Opt::SaveSongs) && !on(0) && !on(1) {
+            crate::log::note(&format!("{}: not saved to the device, deleted after play", p.display()));
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
     fn on_disk(&self, source: &Source) -> Option<std::path::PathBuf> {
         match source {
             Source::File(p) => Some(p.to_path_buf()),
@@ -2837,7 +2851,8 @@ impl State {
                         crate::mix::hear(&path, &sound);
                         c.load(d, &path, sound, &l.entry.title, &l.entry.artist);
                     }
-                    self.decks[d].loaded = Some(l);
+                    let was = self.decks[d].loaded.replace(l);
+                    self.let_go_streamed(d, was);
                     self.decks[d].loading = false;
                     self.listen.failed[d] = 0;
                     self.listen.failed_in_row = 0;
