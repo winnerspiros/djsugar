@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,20 +38,70 @@ static OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 static CHECKPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Instagram's challenge named its page for a suspended or disabled account: nothing the app asks is answered
 /// until the owner settles that in Instagram's own app, so nothing is asked until signed in anew.
-static SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Where the session Instagram suspended is kept, so a later launch asks nothing of it either.
-static SUSPENDED_AT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-/// Whether this launch has read what an earlier one kept of a suspension.
-static SUSPENDED_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SUSPENDED: Suspension = Suspension::new();
+
+/// A suspension of the account, kept on disk for the launches after until signed in anew. Found before the
+/// songs' folder is known, it is written once it is; read once a launch, whatever is asked first.
+struct Suspension {
+    at: Mutex<Option<PathBuf>>,
+    on: AtomicBool,
+    read: AtomicBool,
+}
+
+impl Suspension {
+    const fn new() -> Self {
+        Self { at: Mutex::new(None), on: AtomicBool::new(false), read: AtomicBool::new(false) }
+    }
+
+    fn file(&self) -> Option<PathBuf> {
+        self.at.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn keep_in(&self, dir: &Path) {
+        let f = dir.join("instagram-suspended.txt");
+        *self.at.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
+        if self.on.load(Ordering::Relaxed) {
+            let _ = std::fs::write(f, "suspended");
+        }
+    }
+
+    /// Marks the account suspended and keeps that; true when it was not yet.
+    fn found(&self) -> bool {
+        self.read.store(true, Ordering::Relaxed);
+        let new = !self.on.swap(true, Ordering::Relaxed);
+        if let Some(f) = self.file() {
+            let _ = std::fs::write(f, "suspended");
+        }
+        new
+    }
+
+    /// Whether the account is suspended: this launch, or kept from one before (read once the folder is known).
+    fn holds(&self) -> bool {
+        if let Some(f) = self.file()
+            && !self.read.swap(true, Ordering::Relaxed)
+            && std::fs::read_to_string(f).is_ok_and(|kept| !kept.trim().is_empty())
+            && !self.on.swap(true, Ordering::Relaxed)
+        {
+            crate::note(
+                "instagram: the account was found suspended on an earlier launch; not asked until signed in anew",
+            );
+        }
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// Signed in anew: asked again, on this launch and the next.
+    fn cleared(&self) {
+        self.read.store(true, Ordering::Relaxed);
+        self.on.store(false, Ordering::Relaxed);
+        if let Some(f) = self.file() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
 
 /// Keeps a suspension of the account in `dir` for the launches after.
 pub fn keep_in(dir: &std::path::Path) {
-    let _ = SUSPENDED_AT.set(dir.join("instagram-suspended.txt"));
-}
-
-/// The part of `cookies` that names the session: a suspension holds for it until signed in anew.
-fn session_of(cookies: &str) -> &str {
-    cookies.split(';').find_map(|p| p.trim().strip_prefix("sessionid=")).unwrap_or("")
+    SUSPENDED.keep_in(dir);
 }
 
 /// The one silent refresh of the session a launch makes when Instagram refuses it.
@@ -62,7 +112,7 @@ static CONFIRM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0
 /// Whether Instagram has suspended or disabled the account this launch: nothing is asked of it until signed in
 /// anew, so callers can pass it over without asking and logging the same refusal for every song.
 pub fn account_suspended() -> bool {
-    SUSPENDED.load(Ordering::Relaxed)
+    SUSPENDED.holds()
 }
 
 /// Whether Instagram refused the account even after its session was refreshed, and the owner has not yet been
@@ -175,10 +225,7 @@ impl Account {
     pub fn sign_in(&self, cookies: &str) -> Result<String> {
         // Signed in anew, the account may have passed Instagram's check: asked the app's way again.
         CHALLENGED.store(false, Ordering::Relaxed);
-        SUSPENDED.store(false, Ordering::Relaxed);
-        if let Some(f) = SUSPENDED_AT.get() {
-            let _ = std::fs::remove_file(f);
-        }
+        SUSPENDED.cleared();
         if CONFIRM.swap(2, Ordering::Relaxed) == 1 {
             crate::note("instagram: signed in again, so it is no longer taken as refused");
         }
@@ -195,21 +242,7 @@ impl Account {
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
         // A session an earlier launch found suspended is still: nothing asked until signed in anew.
-        // Read once both the folder and the session are known: an ask before either no longer spends the read.
-        let held = self.held();
-        if let Some(f) = SUSPENDED_AT.get()
-            && !session_of(&held).is_empty()
-            && !SUSPENDED_READ.swap(true, Ordering::Relaxed)
-            && let Ok(kept) = std::fs::read_to_string(f)
-            && !kept.trim().is_empty()
-            && kept.trim() == session_of(&held).trim()
-        {
-            SUSPENDED.store(true, Ordering::Relaxed);
-            crate::note(
-                "instagram: the account was found suspended on an earlier launch; not asked until signed in anew",
-            );
-        }
-        if SUSPENDED.load(Ordering::Relaxed) {
+        if SUSPENDED.holds() {
             return Err(Error::Refused(SUSPENDED_WHY.into()));
         }
         match self.ask_as(AGENT, APP, path, form) {
@@ -293,10 +326,7 @@ impl Account {
                     );
                 }
                 Challenge::Checkpoint(url) if suspended(url) => {
-                    if !SUSPENDED.swap(true, Ordering::Relaxed) {
-                        if let Some(f) = SUSPENDED_AT.get() {
-                            let _ = std::fs::write(f, session_of(&self.held()));
-                        }
+                    if SUSPENDED.found() {
                         crate::note(&format!(
                             "instagram: {SUSPENDED_WHY} ({url}), so it is not asked again until signed in anew"
                         ));
@@ -414,7 +444,7 @@ impl Account {
     /// and asked again; refused still, the owner is to be asked to confirm the account on Instagram's page.
     fn found_refreshed(&self, query: &str) -> Result<Value> {
         let why = match self.found(query) {
-            Err(Error::Refused(why)) if self.signed_in() && !SUSPENDED.load(Ordering::Relaxed) => why,
+            Err(Error::Refused(why)) if self.signed_in() && !SUSPENDED.holds() => why,
             answer => return answer,
         };
         if !REFRESHED.swap(true, Ordering::Relaxed) {
@@ -731,6 +761,27 @@ fn phrases(lyrics: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_suspension_holds_on_the_next_launch_whatever_comes_first() {
+        let dir = std::env::temp_dir().join(format!("ig-suspended-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // Found before the songs' folder is known: written once it is.
+        let first = Suspension::new();
+        assert!(first.found() && !first.found(), "said once");
+        first.keep_in(&dir);
+        // The next launch asks before the folder is known, then after: the kept suspension holds from then on.
+        let next = Suspension::new();
+        assert!(!next.holds(), "nothing to read yet, and the read is not spent");
+        next.keep_in(&dir);
+        assert!(next.holds() && next.holds());
+        // Signed in anew: asked again, and so on the launch after.
+        next.cleared();
+        let after = Suspension::new();
+        after.keep_in(&dir);
+        assert!(!next.holds() && !after.holds());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_timed_phrases_of_the_track_that_runs_as_long() {
