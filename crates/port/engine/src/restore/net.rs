@@ -365,5 +365,51 @@ impl Restorer for Net {
     }
 }
 
+/// The restorer opened on its chip only once a song needs restoring: launched with songs whose top is whole, the
+/// NPU context was loaded for nothing.
+pub struct Lazy {
+    dir: std::path::PathBuf,
+    marker: String,
+    net: std::sync::OnceLock<Result<Net, String>>,
+}
+
+/// The model in `dir`, opened on the first piece it restores (see [`open`]).
+pub fn open_when_needed(dir: &Path) -> Result<Lazy, String> {
+    let size = std::fs::metadata(dir.join(Kind::Rten.file(NAME))).map_err(|e| format!("no {NAME}.rten: {e}"))?.len();
+    Ok(Lazy { dir: dir.to_owned(), marker: format!("{NAME} {size}"), net: std::sync::OnceLock::new() })
+}
+
+impl Lazy {
+    fn net(&self) -> Result<&Net, String> {
+        let net = self.net.get_or_init(|| {
+            let net = open(&self.dir);
+            match &net {
+                Ok(n) => crate::note(&format!("better sound: the restoring model opened on {}", n.chip())),
+                Err(why) => crate::note(&format!("better sound: the restoring model did not open: {why}")),
+            }
+            net
+        });
+        net.as_ref().map_err(Clone::clone)
+    }
+}
+
+impl Restorer for Lazy {
+    fn marker(&self) -> &str {
+        &self.marker
+    }
+
+    fn piece_frames(&self) -> usize {
+        NET_PIECE
+    }
+
+    fn restore(&self, input: &[[f32; 2]], cut_hz: f32, out: &mut [[f32; 2]]) -> Result<(), String> {
+        self.net()?.restore(input, cut_hz, out)
+    }
+
+    fn let_go_npu(&self, idle: Duration) -> bool {
+        self.net.get().and_then(|n| n.as_ref().ok()).is_some_and(|n| n.let_go_npu(idle))
+    }
+}
+
 #[cfg(test)]
 mod tests;

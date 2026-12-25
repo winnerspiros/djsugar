@@ -147,11 +147,8 @@ fn restorer_on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>, hash: impl
 #[cfg(target_os = "android")]
 fn set_restorer(dir: &std::path::Path) {
     static SET: std::sync::Once = std::sync::Once::new();
-    SET.call_once(|| match djsugar_engine::restore::net::open(dir) {
-        Ok(net) => {
-            crate::log::note(&format!("better sound: the restoring model opened on {}", net.chip()));
-            djsugar_engine::restore::set_restorer(Some(std::sync::Arc::new(net)));
-        }
+    SET.call_once(|| match djsugar_engine::restore::net::open_when_needed(dir) {
+        Ok(net) => djsugar_engine::restore::set_restorer(Some(std::sync::Arc::new(net))),
         Err(why) => crate::log::note(&format!("better sound: the restoring model did not open: {why}")),
     });
 }
