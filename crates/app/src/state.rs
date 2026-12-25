@@ -1748,6 +1748,8 @@ pub struct State {
     /// A deck Listen loads to play: it starts, or is mixed into, once a load asked for after this one has ended
     /// there, be it of the very song the deck held.
     pub listen_start: Option<(usize, u64, std::time::Instant)>,
+    /// The idle deck the queue's first song was readied on: songs queued after it wait their turn.
+    pub queue_readied: Option<usize>,
     /// The deck Listen last started or mixed into: while both play, it is the song coming on.
     pub listen_newest: Option<usize>,
     /// The online song last asked for by a tap, and when: the same asked again before it sounds is one fetch.
@@ -2206,6 +2208,7 @@ impl State {
             auto: None,
             listen_tab: 0,
             listen_start: None,
+            queue_readied: None,
             listen_newest: None,
             listen_asked: None,
             trial: None,
@@ -10744,10 +10747,15 @@ impl State {
             // Nothing plays: it plays now.
             return self.listen_up(up, None);
         };
+        if self.queue_readied.is_some_and(|d| d == live || self.telemetry.decks[d].playing) {
+            self.queue_readied = None;
+        }
         self.listen.up_next.push(up);
         self.listen_auto_on(live);
         let other = 1 - live;
-        if self.listen.up_next.len() == 1 && !self.telemetry.decks[other].playing && self.listen_start.is_none() {
+        let idle = !self.telemetry.decks[other].playing;
+        if self.listen.up_next.len() == 1 && idle && self.listen_start.is_none() && self.queue_readied != Some(other) {
+            self.queue_readied = Some(other);
             let up = self.listen.up_next.remove(0);
             // The radio leaves the song playing be: what follows it is chosen.
             self.listen.radio_for = self.decks[live].loaded.as_ref().map(|l| entry_key(&l.entry));
