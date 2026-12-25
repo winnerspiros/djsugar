@@ -197,7 +197,8 @@ fn let_demucs_go(idle: std::time::Duration, users: usize) -> bool {
 /// The routes whose HTDemucs parts are in `dir`, in the order they are tried.
 #[cfg(target_os = "android")]
 fn found(dir: &Path) -> Vec<Route> {
-    routes(dir.join(GPU_PART).is_file(), dir.join(NPU_PART).is_file())
+    // m8w, where it is on hand, is the NPU's stems model in HTDemucs's place.
+    routes(dir.join(GPU_PART).is_file(), dir.join(NPU_PART).is_file() || dir.join(M8W_PART).is_file())
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -296,7 +297,11 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
     for route in found(&dir) {
         #[cfg(target_os = "android")]
         {
-            let file = if route == Route::Gpu { GPU_PART } else { NPU_PART };
+            let file = match route {
+                Route::Gpu => GPU_PART,
+                _ if dir.join(M8W_PART).is_file() => M8W_PART,
+                _ => NPU_PART,
+            };
             if let Some(why) = djsugar_infer::litert::given_up(&dir, file) {
                 crate::note(&format!("stems: {} is passed over for HTDemucs: {why} (remembered)", route.name()));
                 continue;

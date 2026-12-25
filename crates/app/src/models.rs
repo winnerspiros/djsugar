@@ -72,13 +72,30 @@ fn soc() -> String {
 #[cfg(any(target_os = "android", test))]
 fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize) {
     let ctc = |l: &&str| l.starts_with(djsugar_engine::aligner::CTC_PARTS);
-    let mut lines: Vec<&str> = listed.lines().filter(|l| !qwen(l) && !ctc(l)).collect();
+    let mut lines: Vec<&str> = listed.lines().filter(|l| !qwen(l) && !ctc(l) && !superseded(listed, l)).collect();
     let beats = |l: &&str| l.starts_with("lib") || l.starts_with("beatthis");
     lines.sort_by_key(|l| !beats(l));
     let first = lines.iter().filter(|l| beats(l)).count();
     let small = lines.len();
     lines.extend(listed.lines().filter(ctc));
     (lines, first, small)
+}
+
+/// Whether a listed part is HTDemucs's where the list has m8w, which makes the stems in its place: never fetched.
+#[cfg(any(target_os = "android", test))]
+fn superseded(listed: &str, name: &str) -> bool {
+    name.starts_with("htdemucs") && listed.lines().any(|l| l.starts_with(djsugar_engine::separation::M8W_PART))
+}
+
+/// Removes HTDemucs's parts, and the hashes kept beside them, where m8w has taken their place.
+#[cfg(target_os = "android")]
+fn forget_htdemucs(dir: &std::path::Path, listed: &str) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    for e in read.flatten() {
+        if superseded(listed, &e.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Whether a listed part, or the hash kept beside it, is one of Qwen3-ForcedAligner's NPU parts, no longer fetched.
@@ -213,6 +230,7 @@ pub fn npu() {
             // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's hundreds, and run as
             // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
+            forget_htdemucs(&dir, &listed);
             let (lines, first, small) = fetch_order(&listed);
             let own = lines.len() > small;
             for (k, line) in lines.into_iter().enumerate() {
@@ -486,6 +504,16 @@ mod tests {
         assert_eq!(names, ["libQnnHtp.so", "beatthis.bin", "beatthis.onnx", "htdemucs.onnx", "ctc.bin"]);
         assert_eq!((first, small), (3, 4));
         assert!(names[..first].contains(&djsugar_engine::beatthis::PART));
+    }
+
+    /// Where the list has m8w, HTDemucs's parts are never fetched: m8w makes the stems with no fallback.
+    #[test]
+    fn m8w_takes_htdemucss_place() {
+        let listed = "htdemucs.onnx 5 b\nhtdemucs.bin 5 c\nm8w.onnx 4 d\nm8w.bin 4 e\nbeatthis.bin 2 f\n";
+        let (lines, _, _) = super::fetch_order(listed);
+        assert!(lines.iter().all(|l| !l.starts_with("htdemucs")));
+        assert_eq!(lines.len(), 3);
+        assert!(!super::superseded("htdemucs.onnx 5 b\n", "htdemucs.onnx"));
     }
 
     /// Parts kept whole on the phone are put to work from the kept list alone; a part of the wrong size (a cut
